@@ -14,6 +14,8 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.107] - 2026-12-03
+
 ### Changed
 
 - **Optics v0.0.96 adopted.** Every `ming2k/optics` workspace dependency
