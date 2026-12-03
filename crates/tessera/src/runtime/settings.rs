@@ -55,23 +55,30 @@ impl CompositorRuntime<'_> {
             &mut self.input_acc,
             &self.ipc,
         );
-        if result.is_ok()
-            && let tessera_protocol::SettingsAction::SetDisplay { settings } = &snapshot
-        {
-            if settings.tentative {
-                self.pending_display_revert = previous.map(|settings| PendingDisplayRevert {
-                    settings,
-                    deadline: std::time::Instant::now()
-                        + std::time::Duration::from_secs(DISPLAY_REVERT_SECONDS),
-                });
-                self.system_status.display.pending_revert_seconds = self
-                    .pending_display_revert
-                    .is_some()
-                    .then_some(DISPLAY_REVERT_SECONDS as u32);
-                self.publish_settings();
-            } else {
-                self.pending_display_revert = None;
-                self.system_status.display.pending_revert_seconds = None;
+        if result.is_ok() {
+            match &snapshot {
+                tessera_protocol::SettingsAction::SetDisplay { settings } => {
+                    if settings.tentative {
+                        self.pending_display_revert =
+                            previous.map(|settings| PendingDisplayRevert {
+                                settings,
+                                deadline: std::time::Instant::now()
+                                    + std::time::Duration::from_secs(DISPLAY_REVERT_SECONDS),
+                            });
+                        self.system_status.display.pending_revert_seconds = self
+                            .pending_display_revert
+                            .is_some()
+                            .then_some(DISPLAY_REVERT_SECONDS as u32);
+                        self.publish_settings();
+                    } else {
+                        self.pending_display_revert = None;
+                        self.system_status.display.pending_revert_seconds = None;
+                    }
+                }
+                tessera_protocol::SettingsAction::SetWallpaper { .. } => {
+                    self.wallpaper_reload_pending = true;
+                }
+                _ => {}
             }
         }
         result
@@ -141,6 +148,7 @@ fn display_settings_for_status(
         scale: (!mirror).then_some(f64::from(output.geometry.scale.as_f32())),
         position: (!mirror).then_some(output.geometry.logical_origin),
         primary: !mirror && index == 0,
+        vrr: Some(status.vrr_modes.get(connector).copied().unwrap_or_default()),
         tentative: false,
     })
 }
@@ -326,15 +334,44 @@ pub(super) fn commit_settings_parts(
                 "parallax" => tessera_config::WallpaperMode::Parallax,
                 _ => tessera_config::WallpaperMode::Image,
             };
+            let source = settings
+                .source
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            if matches!(
+                mode,
+                tessera_config::WallpaperMode::Video | tessera_config::WallpaperMode::ThreeD
+            ) && source.is_none()
+            {
+                return Err(format!(
+                    "wallpaper mode '{}' requires a source path",
+                    settings.mode
+                ));
+            }
+            if let Some(src) = source.as_deref()
+                && !(mode == tessera_config::WallpaperMode::ThreeD && src == "builtin")
+                && mode != tessera_config::WallpaperMode::Parallax
+            {
+                let resolved = configured_asset_path(config_path, src);
+                let is_file = std::fs::metadata(&resolved).is_ok_and(|meta| meta.is_file());
+                if !is_file {
+                    return Err(format!(
+                        "wallpaper source '{}' does not exist or is not a regular file",
+                        resolved.display()
+                    ));
+                }
+            }
             config_writer
                 .apply_and_wait(tessera_config::ConfigEdit::SetWallpaper {
                     mode,
-                    source: settings.source.clone(),
+                    source: source.clone(),
                 })
                 .map_err(|error| format!("failed to persist wallpaper settings: {error}"))?;
             if let Some(current) = config.as_mut() {
                 current.wallpaper.mode = mode;
-                current.wallpaper.source = settings.source;
+                current.wallpaper.source = source;
             }
             if let Some(path) = config_path {
                 *reload = Some(tessera_config::ReloadWatcher::at(path));

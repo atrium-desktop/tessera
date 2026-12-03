@@ -65,6 +65,8 @@ mod tests {
                 color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
                 role: tessera_desktop::output::OutputRole::Extend,
                 role_source: tessera_desktop::output::OutputRoleSource::Auto,
+                vrr: Default::default(),
+                scanout_device: Default::default(),
             },
             tessera_desktop::output::OutputInfo {
                 connector: "DP-1".into(),
@@ -84,6 +86,8 @@ mod tests {
                 color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
                 role: tessera_desktop::output::OutputRole::Extend,
                 role_source: tessera_desktop::output::OutputRoleSource::Auto,
+                vrr: Default::default(),
+                scanout_device: Default::default(),
             },
         ]
     }

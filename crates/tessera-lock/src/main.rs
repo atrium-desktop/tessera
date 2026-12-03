@@ -1,7 +1,4 @@
 mod auth;
-mod profile;
-mod render;
-mod style;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -10,8 +7,8 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use profile::Profile;
-use render::{Graphics, LockRenderSurface};
+use tessera_lock::profile::Profile;
+use tessera_lock::render::{Graphics, LockRenderSurface};
 use tessera_lock::{AuthResult, LockAction, LockState, PresentationMode};
 use tessera_wl_client::{KeyEvent, Keysym, Modifiers, XkbKeyboard, run_event_loop};
 use wayland_client::{

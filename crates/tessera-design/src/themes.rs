@@ -1,6 +1,6 @@
 //! optics-ui theme factories for product-level surfaces.
 
-use optics_ui::{Color, Theme};
+use optics_ui::{Color, Shadow, Theme};
 
 use crate::Design;
 
@@ -36,12 +36,26 @@ pub fn menu_disabled(menu: Theme, design: &Design) -> Theme {
 #[must_use]
 pub fn application(design: &Design) -> Theme {
     let base = application_base(design);
+    let menu_surface = design.surfaces.menu;
+    let overlay_alpha = (menu_surface.shadow_alpha * 255.0)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let overlay_shadow = Shadow::new(
+        0.0,
+        menu_surface.shadow_offset_y,
+        menu_surface.shadow_blur,
+        0.0,
+        design.colors.shadow_ink.with_alpha(overlay_alpha),
+    );
     base.with_bg(design.colors.application_surface)
         .with_fg(design.colors.application_text)
         .with_accent(design.colors.application_accent)
         .with_border(design.colors.application_border)
         .with_hover(design.colors.application_surface_hover)
         .with_active(design.colors.application_surface_active)
+        .with_error(design.colors.critical)
+        .with_success(design.colors.validation)
+        .with_overlay_shadow(overlay_shadow)
         .with_corner_radius(design.radii.control)
         .with_border_width(design.strokes.hairline)
         .with_slider_track_color(design.colors.slider_track)
@@ -130,6 +144,8 @@ mod tests {
         assert_eq!(theme.bg(), design.colors.application_surface);
         assert_eq!(theme.fg(), design.colors.application_text);
         assert_eq!(theme.accent(), design.colors.application_accent);
+        assert_eq!(theme.error(), design.colors.critical);
+        assert_eq!(theme.success(), design.colors.validation);
     }
 
     #[test]
@@ -139,6 +155,8 @@ mod tests {
         assert_eq!(theme.bg(), design.colors.application_surface);
         assert_eq!(theme.fg(), design.colors.application_text);
         assert_eq!(theme.accent(), design.colors.application_accent);
+        assert_eq!(theme.error(), design.colors.critical);
+        assert_eq!(theme.success(), design.colors.validation);
     }
 
     #[test]

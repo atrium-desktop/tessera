@@ -43,7 +43,8 @@ pub use tessera_wayland_protocols::{
     ext_session_lock_manager_v1_interface, ext_session_lock_surface_v1_interface,
     ext_session_lock_v1_interface, wp_color_management_output_v1_interface,
     wp_color_management_surface_feedback_v1_interface, wp_color_management_surface_v1_interface,
-    wp_color_manager_v1_interface, wp_cursor_shape_device_v1_interface,
+    wp_color_manager_v1_interface, wp_content_type_manager_v1_interface,
+    wp_content_type_v1_interface, wp_cursor_shape_device_v1_interface,
     wp_cursor_shape_manager_v1_interface, wp_fractional_scale_manager_v1_interface,
     wp_fractional_scale_v1_interface, wp_image_description_creator_icc_v1_interface,
     wp_image_description_creator_params_v1_interface, wp_image_description_info_v1_interface,
@@ -246,6 +247,12 @@ pub const WP_FRACTIONAL_SCALE_V1_PREFERRED_SCALE: u32 = 0;
 
 // wp_tearing_control_manager_v1 error
 pub const WP_TEARING_CONTROL_MANAGER_V1_ERROR_TEARING_CONTROL_EXISTS: u32 = 0;
+
+// wp_content_type_manager_v1 error
+pub const WP_CONTENT_TYPE_MANAGER_V1_ERROR_ALREADY_CONSTRUCTED: u32 = 0;
+
+// wl_display error used for a request argument outside its protocol enum.
+pub const WL_DISPLAY_ERROR_INVALID_METHOD: u32 = 1;
 
 // wp_tearing_control_v1 presentation_hint enum
 pub const WP_TEARING_CONTROL_V1_PRESENTATION_HINT_VSYNC: u32 = 0;
@@ -912,6 +919,21 @@ pub struct wp_tearing_control_v1_interface_impl {
     pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
 }
 
+/// `wp_content_type_manager_v1`: destroy, get_surface_content_type.
+#[repr(C)]
+pub struct wp_content_type_manager_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub get_surface_content_type:
+        unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32, *mut wl_resource),
+}
+
+/// `wp_content_type_v1`: destroy, set_content_type.
+#[repr(C)]
+pub struct wp_content_type_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub set_content_type: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
+}
+
 /// `zwp_idle_inhibit_manager_v1`: destroy, create_inhibitor.
 #[repr(C)]
 pub struct zwp_idle_inhibit_manager_v1_interface_impl {
@@ -1496,6 +1518,8 @@ declare_vtables! {
     wp_fractional_scale_v1_interface => wp_fractional_scale_v1_interface_impl,
     wp_tearing_control_manager_v1_interface => wp_tearing_control_manager_v1_interface_impl,
     wp_tearing_control_v1_interface => wp_tearing_control_v1_interface_impl,
+    wp_content_type_manager_v1_interface => wp_content_type_manager_v1_interface_impl,
+    wp_content_type_v1_interface => wp_content_type_v1_interface_impl,
     zwp_idle_inhibit_manager_v1_interface => zwp_idle_inhibit_manager_v1_interface_impl,
     zwp_idle_inhibitor_v1_interface => zwp_idle_inhibitor_v1_interface_impl,
     ext_idle_notifier_v1_interface => ext_idle_notifier_v1_interface_impl,

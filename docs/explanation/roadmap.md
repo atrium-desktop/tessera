@@ -134,6 +134,20 @@ share one presentation domain and therefore retire at its slowest CRTC; the
 constraint and state lifecycle are recorded in
 [ADR-0077](../adr/0077-presentation-domain-redraw-state-machine.md).
 
+Beyond the base backend, M4 now also carries the presentation paths that sit
+directly on KMS: windowed overlay offload and subsurface video underlay with
+Primary hole-punching ([ADR-0235](../adr/0235-overlay-offload-is-a-topmost-opaque-single-surface-candidate.md),
+[ADR-0277](../adr/0277-subsurface-video-underlay-with-primary-hole-punching.md)),
+per-output color pipelines ([ADR-0274](../adr/0274-per-output-color-pipelines.md)),
+adaptive sync ([ADR-0272](../adr/0272-adaptive-sync-follows-fullscreen-ownership-and-is-proven-before-commit.md)),
+output transforms ([ADR-0273](../adr/0273-output-transforms-compose-upright-and-rotate-once.md)),
+and multi-GPU scanout with one render device and explicit cross-device copies
+([ADR-0276](../adr/0276-multi-gpu-scanout-devices-and-cross-device-buffers.md)).
+All have unit and integration coverage and are still pending hardware
+verification; overlay and underlay offload additionally stay behind the
+`TESSERA_OVERLAY_OFFLOAD` gate until the
+[validation runbook](../how-to/kms-overlay-validation.md) passes.
+
 ## M5: Configuration and IPC
 
 **Outcome.** A single declarative TOML file provides a versioned schema and
@@ -241,8 +255,8 @@ surfaces. Multi-monitor rendering correctness and gesture/tablet
 feel need real hardware to verify. The per-output display policy landed as
 `[[output]]` config entries: scale, live DRM mode selection, position,
 primary, and the extend-or-mirror role are in effect and editable on the
-Settings Display page (ADR-0243); the output transform is parsed but deferred
-until the renderer applies it. Absolute devices bind to outputs and respect a
+Settings Display page (ADR-0243); the output transform applies on DRM
+(ADR-0273), composed upright and rotated once into each panel. Absolute devices bind to outputs and respect a
 mirror's letterbox content rectangle (ADR-0245). DRM normal and special chrome presentation now uses one native target per
 physical output; mirrors blit their source target. Capture, screenshot freeze,
 streams, session lock, and overlay fallback retain a dedicated union capture
@@ -279,7 +293,9 @@ screen-reader and basic accessibility hooks.
 **Status.** In progress. Landed: notifications served by the `Chrome` trait
 (queue, IPC, toast and status chrome), screen lock
 (`ext-session-lock-v1`, fail-closed with secure-frame confirmation) and idle
-(`ext-idle-notify-v1` + `zwp-idle-inhibit-v1`), the reduced-motion half
+(`ext-idle-notify-v1` + `zwp-idle-inhibit-v1`, plus a session-bus
+`org.freedesktop.ScreenSaver` bridge in `tessera-idle`, ADR-0271), the
+reduced-motion half
 of the animation policy ([ADR-0029](../adr/0029-animation-and-effect-policy.md)) —
 one `[ui] reduced_motion` switch resolves every chrome and optics-ui transition
 in a single frame, live on reload — and the declarative transition mechanism

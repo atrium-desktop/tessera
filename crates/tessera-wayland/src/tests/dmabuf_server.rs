@@ -605,6 +605,10 @@ fn registry_exposes_clipboard_and_host_ime_protocols() {
         stdout.contains("interface: 'wp_tearing_control_manager_v1'"),
         "wp_tearing_control_manager_v1 global missing:\n{stdout}"
     );
+    assert!(
+        stdout.contains("interface: 'wp_content_type_manager_v1'"),
+        "wp_content_type_manager_v1 global missing:\n{stdout}"
+    );
     if server.state.syncobj_device.is_some() {
         assert!(
             stdout.contains("interface: 'wp_linux_drm_syncobj_manager_v1'"),
@@ -669,4 +673,142 @@ fn test_inv_arch_159_per_output_buffer_retirement_isolates_sibling_outputs() {
     // Once HDMI-A-1 presents, both entries drain cleanly.
     server.release_retired_buffers_on_outputs(Some(&["HDMI-A-1"]), None);
     assert!(!server.retired_buffers_pending());
+}
+
+#[test]
+fn test_inv_arch_173_per_surface_dmabuf_feedback_targets_surface_scanout_device() {
+    use tessera_primitives::dmabuf::{DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_XRGB8888, DmabufFormat};
+
+    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+        eprintln!("skipping: XDG_RUNTIME_DIR not set");
+        return;
+    }
+    const IGPU_DEV: u64 = 0xE200;
+    const DGPU_DEV: u64 = 0xE201;
+    let linear_fmt = vec![DmabufFormat {
+        fourcc: DRM_FORMAT_XRGB8888,
+        modifiers: vec![DRM_FORMAT_MOD_LINEAR],
+    }];
+    let mut server = Server::new_with_dmabuf_feedback(
+        true,
+        true,
+        linear_fmt.clone(),
+        Some(IGPU_DEV),
+        linear_fmt.clone(),
+        Some(IGPU_DEV),
+    )
+    .expect("Server::new_with_dmabuf_feedback");
+
+    // Two outputs on two different GPUs: eDP-1 (iGPU) at x=0 and HDMI-A-1 (dGPU) at x=1920.
+    let output =
+        |connector: &str, x: i32, dev_id: u64, foreign: bool| tessera_desktop::output::OutputInfo {
+            connector: connector.into(),
+            geometry: tessera_desktop::output::OutputGeometry {
+                mode: tessera_desktop::output::OutputMode {
+                    width: 1920,
+                    height: 1080,
+                    refresh_mhz: 60_000,
+                },
+                scale: tessera_desktop::output::Scale::IDENTITY,
+                transform: tessera_primitives::Transform::Normal,
+                logical_origin: tessera_primitives::Point { x, y: 0 },
+                logical_size_override: None,
+            },
+            kind: tessera_desktop::output::OutputKind::External,
+            available_modes: Vec::new(),
+            color_caps: Default::default(),
+            role: tessera_desktop::output::OutputRole::Extend,
+            role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: tessera_desktop::output::OutputScanoutDevice { dev_id, foreign },
+        };
+    server.set_display_topology(tessera_desktop::output::DisplayTopology::Extend);
+    server.set_outputs(vec![
+        output("eDP-1", 0, IGPU_DEV, false),
+        output("HDMI-A-1", 1920, DGPU_DEV, true),
+    ]);
+    server.set_output_dmabuf_scanout(std::collections::HashMap::from([
+        ("eDP-1".into(), (IGPU_DEV, linear_fmt.clone())),
+        ("HDMI-A-1".into(), (DGPU_DEV, linear_fmt)),
+    ]));
+
+    // Default feedback (no surface) targets the session scanout device (iGPU).
+    let (default_dev, _) = protocol::resolve_feedback_scanout_target(&server.state, None);
+    assert_eq!(default_dev, Some(IGPU_DEV));
+
+    // Each connector resolves its own scanout GPU for its per-surface SCANOUT
+    // tranche: eDP-1 stays on the iGPU, HDMI-A-1 targets the dGPU.
+    let (edp_dev, edp_formats) =
+        protocol::feedback_scanout_target_for_connector(&server.state, Some("eDP-1"));
+    assert_eq!(edp_dev, Some(IGPU_DEV));
+    assert_eq!(edp_formats.len(), 1);
+    let (hdmi_dev, hdmi_formats) =
+        protocol::feedback_scanout_target_for_connector(&server.state, Some("HDMI-A-1"));
+    assert_eq!(
+        hdmi_dev,
+        Some(DGPU_DEV),
+        "a surface on the foreign dGPU output must target the dGPU in its SCANOUT tranche"
+    );
+    assert_eq!(hdmi_formats.len(), 1);
+
+    // Unknown connectors fall back to the session default (never a silent GPU swap).
+    let (unknown_dev, _) =
+        protocol::feedback_scanout_target_for_connector(&server.state, Some("DP-9"));
+    assert_eq!(unknown_dev, Some(IGPU_DEV));
+
+    // The surface path resolves the same answer through the window's output.
+    let win_id = tessera_desktop::window::WindowId(99);
+    let fake_surface_res = 0x1234_5678usize as *mut ffi::wl_resource;
+    let mut rec = Box::new(SurfaceRec::new(fake_surface_res));
+    rec.state = server.state.as_mut();
+    rec.xdg_toplevel = 0x8765_4321usize as *mut ffi::wl_resource;
+    rec.mapped = true;
+    rec.window.id = win_id;
+    rec.window.position = tessera_primitives::Point { x: 2000, y: 100 };
+    rec.window.size = tessera_primitives::Size { w: 1280, h: 720 };
+    rec.position = rec.window.position;
+    rec.width = 1280;
+    rec.height = 720;
+    rec.pixels = vec![0xff; 1280 * 720 * 4];
+    let rec_ptr: *mut SurfaceRec = rec.as_mut();
+    server.state.surfaces.push(rec_ptr);
+
+    let workspace_for = |server: &Server, connector: &str| {
+        server
+            .workspace_snapshot()
+            .outputs
+            .iter()
+            .find(|output| output.connector == connector)
+            .and_then(|output| output.workspaces.first())
+            .map(|ws| ws.id)
+            .expect("output workspace")
+    };
+    server
+        .state
+        .workspaces
+        .place_toplevel(workspace_for(&server, "HDMI-A-1"), win_id);
+    let (surface_dev, _) =
+        protocol::resolve_feedback_scanout_target(&server.state, Some(fake_surface_res as usize));
+    assert_eq!(
+        surface_dev,
+        Some(DGPU_DEV),
+        "a surface whose window sits on HDMI-A-1 must target the dGPU"
+    );
+
+    // Moving the window back onto the local iGPU output switches target_device
+    // so clients can reallocate for zero-copy direct scanout (ADR-0276).
+    rec.window.position = tessera_primitives::Point { x: 100, y: 100 };
+    server
+        .state
+        .workspaces
+        .move_toplevel(win_id, workspace_for(&server, "eDP-1"));
+    let (local_dev, _) =
+        protocol::resolve_feedback_scanout_target(&server.state, Some(fake_surface_res as usize));
+    assert_eq!(
+        local_dev,
+        Some(IGPU_DEV),
+        "a surface moved back to eDP-1 must target the iGPU again"
+    );
+
+    server.state.surfaces.clear();
 }

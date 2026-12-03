@@ -1,12 +1,12 @@
-//! Motion curves, stagger choreography, and easing primitives for Tessera chrome.
+//! Motion curves and easing primitives for Tessera chrome.
 //!
 //! This module is the shared motion vocabulary every chrome component draws
 //! from (ADR-0139, ADR-0172): closed-form analytic springs, decays, easing curves,
-//! and the reduced-motion rule, powered by Optics' canonical `optics-motion` library
-//! (Optics ADR-0077, ADR-0106).
+//! and the reduced-motion rule, powered by Optics' canonical `optics_ui::motion`
+//! module (Optics ADR-0077, ADR-0106, ADR-0177).
 //!
 //! It is pure math on caller-owned state — mechanism without a timeline. A component
-//! decides *what* moves and *when* (policy); `optics-motion` says *how a scalar travels
+//! decides *what* moves and *when* (policy); `optics_ui::motion` says *how a scalar travels
 //! between two values* (mechanism). Nothing here schedules frames, owns a clock,
 //! or draws: components keep driving `dt` from the frame input and retain their own
 //! animation state.
@@ -14,36 +14,21 @@
 //! # Reduced motion
 //!
 //! The ADR-0029 rule is one global switch, not a per-effect one: when reduced motion
-//! is on, every animation resolves to its end state in at most one frame. Every
-//! `optics-motion` advance primitive takes it as a final `reduced_motion: bool`, so callers
-//! pass the flag straight through ([`approach`], [`decay`], [`blend`], [`Spring::advance`],
-//! [`Smoother::step`], [`Hysteresis::step`]) instead of hand-writing a per-site snap.
+//! is on, every animation resolves to its end state in at most one frame. Each
+//! `optics_ui::motion` advance primitive takes it as a final `reduced_motion: bool`, so
+//! callers pass the flag straight through ([`approach`], [`Spring::advance`],
+//! [`Hysteresis::step`]) instead of hand-writing a per-site snap.
+//!
+//! # Surface
+//!
+//! This module is the crate's motion *entry point*, not a second implementation: it
+//! re-exports exactly the `optics_ui::motion` names chrome uses and adds the one
+//! Tessera-specific coefficient ([`blend`]). Nothing is re-exported "for later", so
+//! the compiler keeps the list honest.
 
-#[allow(unused_imports)]
-pub use optics_motion::{
-    Hysteresis, Smoother, Spring, SpringParams, approach, decay, dt_clamp, ease_in_cubic,
-    ease_in_out_cubic, ease_out_back, ease_out_cubic, smoothstep,
+pub use optics_ui::motion::{
+    Hysteresis, Spring, SpringParams, approach, ease_in_cubic, ease_out_cubic, smoothstep,
 };
-
-/// One frame's delta time clamped to the range an animation may integrate
-/// over. Delegates directly to [`optics_motion::dt_clamp`].
-#[inline]
-pub fn frame_dt(dt_seconds: f32) -> f32 {
-    optics_motion::dt_clamp(dt_seconds)
-}
-
-/// Advance a spring toward `target` using bounded sub-steps (each <= 1/60 s)
-/// to prevent discrete jumps under irregular frame delivery (ADR-0108 / ADR-0179).
-#[inline]
-pub fn spring_advance_substep(
-    spring: &mut Spring,
-    target: f32,
-    params: SpringParams,
-    dt_seconds: f32,
-    reduced_motion: bool,
-) -> f32 {
-    spring.advance_substep(target, params, dt_seconds, 1.0 / 60.0, reduced_motion)
-}
 
 /// The fraction of the remaining distance an exponential follower covers this
 /// frame: `1 - e^(-rate·dt)`, frame-rate independent and clamped to `[0, 1]`.
@@ -51,23 +36,13 @@ pub fn spring_advance_substep(
 /// This is exactly the coefficient [`approach`] applies internally, exposed for
 /// callers that drive their own persistence — a rect that eases toward a target
 /// through a `lerp`, a per-slot card blend — while still delegating the *math*
-/// to Optics `optics-motion` per `[INV-ARCH-49]`. Never re-derive this with a bare
+/// to `optics_ui::motion` per `[INV-ARCH-49]`. Never re-derive this with a bare
 /// `1.0 - (-rate * dt).exp()`: that duplicates mechanism the ADR places in
-/// `optics-motion` and loses the NaN/dt clamping the library guarantees. Under
+/// `optics_ui::motion` and loses the NaN/dt clamping the library guarantees. Under
 /// reduced motion the coefficient is `1.0` (one-frame resolve).
 #[inline]
 pub fn blend(rate: f32, dt_seconds: f32, reduced_motion: bool) -> f32 {
     approach(0.0, 1.0, rate, dt_seconds, reduced_motion)
-}
-
-/// Calculate a staggered reveal progress: returns 0.0 until `reveal` exceeds `delay`,
-/// then linearly interpolates to 1.0 as `reveal` reaches 1.0.
-#[inline]
-pub fn stagger(reveal: f32, delay: f32) -> f32 {
-    if delay >= 1.0 {
-        return if reveal >= 1.0 { 1.0 } else { 0.0 };
-    }
-    ((reveal - delay) / (1.0 - delay)).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -95,22 +70,6 @@ mod tests {
         assert_eq!(smoothstep(-0.5), 0.0);
         assert_eq!(smoothstep(1.5), 1.0);
         assert!(smoothstep(0.3) < smoothstep(0.4));
-    }
-
-    #[test]
-    fn test_stagger() {
-        assert_eq!(stagger(0.0, 0.2), 0.0);
-        assert_eq!(stagger(0.2, 0.2), 0.0);
-        assert!((stagger(0.6, 0.2) - 0.5).abs() < 1e-6);
-        assert_eq!(stagger(1.0, 0.2), 1.0);
-    }
-
-    #[test]
-    fn test_frame_dt_clamps() {
-        assert_eq!(frame_dt(0.0), 0.0);
-        assert_eq!(frame_dt(-1.0), 0.0);
-        assert!((frame_dt(1.0 / 60.0) - 1.0 / 60.0).abs() < 1e-6);
-        assert_eq!(frame_dt(1.0), 1.0 / 30.0);
     }
 
     #[test]

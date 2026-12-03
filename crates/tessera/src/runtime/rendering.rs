@@ -257,7 +257,7 @@ pub(super) fn draw_wallpaper_background(
         canvas.scale(scale, scale);
     }
     if let Some(wallpaper) = wallpaper.as_mut() {
-        wallpaper.draw(device, canvas, logical_size.0 as f32, logical_size.1 as f32);
+        wallpaper.draw_cover(device, canvas, logical_size.0 as f32, logical_size.1 as f32);
     }
     canvas.restore();
 }
@@ -271,7 +271,7 @@ pub(super) fn draw_client_scene(
     retain_preview_sources: bool,
     soft_shadows: Option<&tessera_composite::SoftShadowLayer<'_>>,
     shadow_style: tessera_desktop::window::WindowShadowStyle,
-    overlay_window: Option<tessera_desktop::window::WindowId>,
+    offloaded_layer: Option<OffloadedSceneLayer>,
 ) {
     canvas.save();
     if scale != 1.0 {
@@ -342,9 +342,16 @@ pub(super) fn draw_client_scene(
             );
             canvas.restore();
         }
-    } else if let Some(overlay_window) = overlay_window {
-        let excluded = std::collections::HashSet::from([overlay_window]);
-        renderer.draw_surfaces_ordered_with_window_shadows_excluding(
+    } else if let Some(offloaded) = offloaded_layer {
+        let (excluded, underlay_hole) = match offloaded {
+            OffloadedSceneLayer::OverlayWindow(window) => {
+                (std::collections::HashSet::from([window]), None)
+            }
+            OffloadedSceneLayer::UnderlayHole(surface_id) => {
+                (std::collections::HashSet::new(), Some(surface_id))
+            }
+        };
+        renderer.draw_surfaces_ordered_with_window_shadows_and_underlay(
             device,
             canvas,
             &surface_order,
@@ -354,6 +361,7 @@ pub(super) fn draw_client_scene(
             soft_shadows,
             shadow_style,
             &excluded,
+            underlay_hole,
         );
     } else {
         renderer.draw_surfaces_ordered_with_window_shadows(

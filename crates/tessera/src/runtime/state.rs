@@ -146,6 +146,19 @@ pub(super) struct OutputTarget {
     /// Last hardware-cursor bounding rect drawn into this mirror target in
     /// mirror-local physical pixels (used to localize mirror cursor damage).
     pub(super) last_mirror_cursor_rect: Option<tessera_primitives::Rect>,
+    /// Retained upright composition of a transformed output (ADR-0273).
+    pub(super) upright: Option<UprightComposition>,
+}
+
+/// A transformed output's scene, composed upright and retained across
+/// frames so each frame repaints only its own damage, then drawn once under
+/// the output transform into the mode-sized target (ADR-0273).
+pub(super) struct UprightComposition {
+    pub(super) image: optics_gfx::Image,
+    pub(super) size: (u32, u32),
+    pub(super) transform: tessera_primitives::Transform,
+    /// False until a complete pass has painted it; a reset repaints in full.
+    pub(super) valid: bool,
 }
 
 /// A display edit applied as a preview with an automatic revert deadline.
@@ -356,6 +369,7 @@ pub(super) struct CompositorRuntime<'engine> {
     pub(super) agent_activity_sequence: u64,
     pub(super) start: std::time::Instant,
     pub(super) wallpaper: Option<wallpaper::Wallpaper>,
+    pub(super) wallpaper_reload_pending: bool,
     pub(super) clear: u32,
     pub(super) frame_count: u64,
     /// Per-output retained GPU/KMS completion fences for `NoDamage` fast-exit
@@ -393,6 +407,34 @@ pub(super) struct CompositorRuntime<'engine> {
     /// Overlay placement and transition policy. The pure state machine owns
     /// activation, buffer-only updates, replacement, and deactivation.
     pub(super) overlay_state: tessera_composite::presentation::OverlayState,
+    /// The last overlay configuration the kernel rejected (ADR-0270). The
+    /// planner refuses that exact key, so an unscalable candidate costs one
+    /// failed proof instead of a failed commit and full repaint per frame.
+    pub(super) overlay_rejections: tessera_composite::presentation::OverlayRejectionMemo,
+    /// Dual-channel video-underlay engagement tracker (ADR-0277): fast path
+    /// for `ContentType::Video`/YUV and bounded hysteresis for untagged RGB
+    /// subsurfaces.
+    pub(super) underlay_activity: tessera_composite::presentation::UnderlayActivityTracker,
+    /// Aggregated underlay rejection telemetry (ADR-0277).
+    pub(super) underlay_telemetry: tessera_composite::presentation::UnderlayTelemetry,
+    /// Resolved content type per physical output (ADR-0271): the type of the
+    /// fullscreen window owning it, else none. Changes are pushed to the
+    /// connector; presentation policy (VRR) reads it too.
+    pub(super) output_content_types:
+        std::collections::BTreeMap<String, tessera_primitives::ContentType>,
+    /// Whether adaptive sync is accepted as enabled per physical output
+    /// (ADR-0272). Absent means "never requested", i.e. off.
+    pub(super) output_vrr: std::collections::BTreeMap<String, bool>,
+    /// Throttles cursor-only atomic commits on outputs with VRR engaged so
+    /// pointer motion does not spike panel refresh rates (ADR-0272).
+    pub(super) vrr_cursor_throttle: tessera_composite::presentation::VrrCursorThrottle,
+    /// Marks whether the most recent `PresentationOutcome::Submitted` was a
+    /// cursor-only commit so the VRR cadence tracker ignores it as content.
+    pub(super) last_submission_was_cursor_only: bool,
+    /// Whether per-output render targets currently allow applying output
+    /// transforms on DRM (ADR-0273). Drops to `false` with a diagnostic if
+    /// target allocation fails and falls back to union scanout.
+    pub(super) output_transforms_supported: bool,
     pub(super) keyboard_capture: tessera_primitives::input::KeyboardCaptureState,
     pub(super) double_super: tessera_desktop::keybind::DoubleSuperDetector,
     pub(super) keymap: tessera_desktop::keybind::Keymap,

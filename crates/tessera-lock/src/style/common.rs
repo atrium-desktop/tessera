@@ -17,8 +17,8 @@ use std::time::Instant;
 
 use optics_ui::{Align, Color, LayoutOpts, Theme};
 use tessera_config::LockScreenStyle;
-use tessera_lock::LockState;
 
+use crate::LockState;
 use crate::profile::Profile;
 use crate::render::{AvatarStatus, LockBackground, LockPalette, LockVisual};
 
@@ -157,7 +157,7 @@ pub fn centered_layer() -> LayoutOpts {
 
 pub fn aligned_layer(alignment: Align) -> LayoutOpts {
     LayoutOpts {
-        pad: 0.0,
+        padding: optics_ui::Insets::ZERO,
         cross: alignment,
         ..tessera_design::materials::surface_layout()
     }

@@ -5,6 +5,7 @@ use tessera_desktop::output::ModeSpec;
 use tessera_desktop::output::OutputInfo;
 use tessera_desktop::output::OutputMode;
 use tessera_desktop::output::OutputRole;
+use tessera_desktop::output::VrrMode;
 use tessera_desktop::settings::DisplaySettings;
 use tessera_desktop::settings::DisplayStatus;
 use tessera_desktop::settings::SettingsAction;
@@ -30,6 +31,10 @@ const ROLE_AUTO: i32 = 0;
 const ROLE_EXTEND: i32 = 1;
 const ROLE_MIRROR: i32 = 2;
 
+const VRR_OFF: i32 = 0;
+const VRR_AUTO: i32 = 1;
+const VRR_ON: i32 = 2;
+
 /// Display editor with an explicit apply boundary.
 pub(crate) struct DisplayModule {
     status: DisplayStatus,
@@ -38,6 +43,7 @@ pub(crate) struct DisplayModule {
     scale: f32,
     primary: bool,
     role: i32,
+    vrr: i32,
     mirror_source_index: i32,
     topology_index: i32,
     layout: i32,
@@ -56,6 +62,7 @@ impl DisplayModule {
             scale: 1.0,
             primary: true,
             role: ROLE_AUTO,
+            vrr: VRR_OFF,
             mirror_source_index: 0,
             topology_index: 0,
             layout: LAYOUT_RIGHT,
@@ -72,6 +79,7 @@ impl DisplayModule {
             self.output_index = 0;
             self.mode_index = 0;
             self.role = ROLE_AUTO;
+            self.vrr = VRR_OFF;
             self.mirror_source_index = 0;
             self.editor_connector = None;
             self.dirty = false;
@@ -95,6 +103,17 @@ impl DisplayModule {
             .unwrap_or(0) as i32;
         self.scale = output.geometry.scale.as_f32().clamp(0.25, 4.0);
         self.primary = preferred == 0;
+        self.vrr = match self
+            .status
+            .vrr_modes
+            .get(&output.connector)
+            .copied()
+            .unwrap_or_default()
+        {
+            VrrMode::Off => VRR_OFF,
+            VrrMode::Automatic => VRR_AUTO,
+            VrrMode::On => VRR_ON,
+        };
         self.role = if output.role_source.is_auto() {
             ROLE_AUTO
         } else if output.role.is_mirror() {
@@ -466,6 +485,32 @@ impl SettingsModule for DisplayModule {
                         self.dirty = true;
                     }
 
+                    frame.label_with(
+                        i18n.text(Message::AdaptiveSync),
+                        &optics_ui::LabelOpts {
+                            size: design.typography.label,
+                            ..Default::default()
+                        },
+                    );
+                    if output.vrr.capable {
+                        let vrr_labels = [
+                            i18n.text(Message::Off),
+                            i18n.text(Message::AdaptiveSyncAuto),
+                            i18n.text(Message::On),
+                        ];
+                        if frame.dropdown("##settings-display-vrr", &mut self.vrr, &vrr_labels) {
+                            self.dirty = true;
+                        }
+                    } else {
+                        frame.label_with(
+                            i18n.text(Message::AdaptiveSyncUnavailable),
+                            &optics_ui::LabelOpts {
+                                size: design.typography.footnote,
+                                ..Default::default()
+                            },
+                        );
+                    }
+
                     if self.primary {
                         frame.label_with(
                             i18n.text(Message::PrimaryDisplay),
@@ -633,6 +678,11 @@ impl SettingsModule for DisplayModule {
                         frame.size_next(190.0, 30.0);
                         let apply = frame.button(i18n.text(Message::ApplyDisplaySettings));
                         if apply && self.dirty {
+                            let selected_vrr = output.vrr.capable.then_some(match self.vrr {
+                                VRR_AUTO => VrrMode::Automatic,
+                                VRR_ON => VrrMode::On,
+                                _ => VrrMode::Off,
+                            });
                             let settings = if mirroring {
                                 mirror_source.clone().map(|source| DisplaySettings {
                                     connector: output.connector.clone(),
@@ -641,6 +691,7 @@ impl SettingsModule for DisplayModule {
                                     scale: None,
                                     position: None,
                                     primary: false,
+                                    vrr: selected_vrr,
                                     tentative: true,
                                 })
                             } else {
@@ -657,6 +708,7 @@ impl SettingsModule for DisplayModule {
                                         scale: Some(f64::from(self.scale.clamp(0.25, 4.0))),
                                         position: Some(position),
                                         primary: self.primary,
+                                        vrr: selected_vrr,
                                         tentative: true,
                                     })
                             };
@@ -797,6 +849,8 @@ mod tests {
             color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         }
     }
 
@@ -811,6 +865,7 @@ mod tests {
                     output("eDP-1", 0, 0, 1920, 1080),
                     output("DP-1", 1920, 0, 2560, 1440),
                 ],
+                vrr_modes: std::collections::BTreeMap::from([("DP-1".into(), VrrMode::Automatic)]),
                 error: None,
                 pending_revert_seconds: None,
             },
@@ -820,6 +875,7 @@ mod tests {
         assert_eq!(module.output_index, 1);
         assert_eq!(module.mode_index, 0);
         assert_eq!(module.layout, LAYOUT_RIGHT);
+        assert_eq!(module.vrr, VRR_AUTO);
         assert!(!module.primary);
         assert_eq!(module.x.as_str(), "1920");
         assert_eq!(module.y.as_str(), "0");
@@ -839,6 +895,7 @@ mod tests {
                 configurable: true,
                 topology: tessera_desktop::output::DisplayTopology::Auto,
                 outputs: vec![output("eDP-1", 0, 0, 1920, 1080), mirror],
+                vrr_modes: Default::default(),
                 error: None,
                 pending_revert_seconds: None,
             },
@@ -867,6 +924,7 @@ mod tests {
                     output("DP-1", 1920, 0, 1920, 1080),
                     mirror,
                 ],
+                vrr_modes: Default::default(),
                 error: None,
                 pending_revert_seconds: None,
             },

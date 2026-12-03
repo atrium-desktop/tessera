@@ -6,9 +6,10 @@
 //! complete plane set with `TEST_ONLY` before anything bypasses composition
 //! (ADR-0234, ADR-0235).
 //!
-//! The policy starts deliberately narrow: one topmost, single-surface,
-//! opaque dma-buf window, with identity geometry and no chrome or software
-//! cursor above it. Video and zero-copy client buffers are the expected first
+//! The policy is deliberately narrow: one topmost, single-surface, opaque
+//! dma-buf window whose buffer mapping plane `SRC_*`/`CRTC_*` can express
+//! (normal transform; a `wp_viewport` crop or scale is allowed and left to
+//! `TEST_ONLY`, ADR-0270), with no chrome or software cursor above it. Video and zero-copy client buffers are the expected first
 //! users. Notifications, menus, shadows, wallpaper, always-on-top bands, and
 //! chrome are never candidates.
 //!
@@ -19,6 +20,7 @@
 
 use tessera_desktop::window::WindowId;
 use tessera_primitives::Rect;
+use tessera_primitives::ScanoutSource;
 use tessera_primitives::SurfaceDmabuf;
 
 /// Stable rejection vocabulary for overlay audit telemetry.
@@ -38,7 +40,7 @@ pub enum OverlayRejectReason {
     ClientOverlay,
     SceneFeedback,
     NotOpaque,
-    NotIdentityMapped,
+    UnsupportedMapping,
     ColorManaged,
     ChromeOverlap,
     SoftwareCursorOverlap,
@@ -65,7 +67,7 @@ impl OverlayRejectReason {
             Self::ClientOverlay => "client-overlay",
             Self::SceneFeedback => "scene-feedback",
             Self::NotOpaque => "not-opaque",
-            Self::NotIdentityMapped => "not-identity-mapped",
+            Self::UnsupportedMapping => "unsupported-mapping",
             Self::ColorManaged => "color-managed",
             Self::ChromeOverlap => "chrome-overlap",
             Self::SoftwareCursorOverlap => "software-cursor-overlap",
@@ -115,9 +117,12 @@ pub struct OverlaySurfaceFacts {
     /// The candidate must cover exactly this output-local rectangle.
     pub target: Rect,
     pub opaque: bool,
-    /// The buffer maps 1:1 onto `target`: normal transform, no viewport crop,
-    /// and buffer extent equal to the physical target extent.
-    pub identity_mapped: bool,
+    /// The raw buffer rectangle the plane samples onto `target`, or `None`
+    /// when plane `SRC_*`/`CRTC_*` cannot reproduce the composited mapping
+    /// (non-normal transform, out-of-buffer viewport, or a composited
+    /// destination different from `target`). A crop or scale is accepted
+    /// here; whether the plane can scale is proven by `TEST_ONLY` (ADR-0270).
+    pub source: Option<ScanoutSource>,
     /// Whether the compositor paints feedback on/around this window (modal
     /// dimming, attention pulse, focus affordance). Such feedback lives in
     /// Primary and would be hidden by an overlay plane.
@@ -138,6 +143,10 @@ pub struct OverlayPlaneFacts {
     /// The backend validates the range; this pure policy does not guess at
     /// driver constraints it cannot observe.
     pub zpos: Option<u32>,
+    /// The kernel already rejected this exact candidate configuration
+    /// (see [`OverlayProofKey`]). Planning it again would cost a failed
+    /// commit and a full Primary repaint every frame.
+    pub kms_rejected: bool,
 }
 
 /// Complete overlay plan for one frame. Allocation is still the backend's
@@ -216,6 +225,11 @@ pub struct OverlayPlacement {
     pub output: String,
     pub target: Rect,
     pub zpos: Option<u32>,
+    /// True when the plane sits *below* an alpha-enabled hole-punched Primary
+    /// (ADR-0277) rather than above an opaque Primary (ADR-0235).
+    pub underlay: bool,
+    /// Optional mutable Primary `zpos` override paired with `underlay == true`.
+    pub primary_zpos: Option<u32>,
 }
 
 impl OverlayPlacement {
@@ -229,6 +243,8 @@ impl OverlayPlacement {
             output,
             target,
             zpos: plan.zpos(),
+            underlay: false,
+            primary_zpos: None,
         })
     }
 
@@ -237,6 +253,9 @@ impl OverlayPlacement {
             && self.output == other.output
             && self.target == other.target
             && self.zpos == other.zpos
+            && self.underlay == other.underlay
+            && self.primary_zpos == other.primary_zpos
+            && (!self.underlay || self.surface_id == other.surface_id)
     }
 }
 
@@ -294,6 +313,8 @@ impl OverlayState {
                 active.output = wanted.output;
                 active.target = wanted.target;
                 active.zpos = wanted.zpos;
+                active.underlay = wanted.underlay;
+                active.primary_zpos = wanted.primary_zpos;
                 self.active = Some(active);
                 change
             }
@@ -395,8 +416,11 @@ pub fn plan_overlay(
     if !surface.opaque {
         return OverlayPlan::composite(OverlayRejectReason::NotOpaque, plausible_candidate);
     }
-    if !surface.identity_mapped {
-        return OverlayPlan::composite(OverlayRejectReason::NotIdentityMapped, plausible_candidate);
+    if surface.source.is_none() {
+        return OverlayPlan::composite(
+            OverlayRejectReason::UnsupportedMapping,
+            plausible_candidate,
+        );
     }
     if surface.color_managed {
         return OverlayPlan::composite(OverlayRejectReason::ColorManaged, plausible_candidate);
@@ -419,7 +443,74 @@ pub fn plan_overlay(
     if !plane.format_supported || !plane.modifier_supported {
         return OverlayPlan::composite(OverlayRejectReason::PlaneFormat, plausible_candidate);
     }
+    if plane.kms_rejected {
+        return OverlayPlan::composite(OverlayRejectReason::KmsRejected, plausible_candidate);
+    }
     OverlayPlan::candidate(candidate, surface, plane)
+}
+
+/// Everything the kernel's verdict on one overlay candidate depends on: the
+/// buffer layout, the sampled source, and the placement. A `TEST_ONLY` or
+/// commit rejection is remembered under this key, so the same configuration
+/// is not retried every frame. Any change (a resize, a new viewport crop, a
+/// different format, another output) gets one fresh attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverlayProofKey {
+    pub window: WindowId,
+    pub output: String,
+    pub drm_format: u32,
+    pub modifier: u64,
+    pub buffer: (i32, i32),
+    pub source: Option<ScanoutSource>,
+    pub target: Rect,
+    pub zpos: Option<u32>,
+}
+
+impl OverlayProofKey {
+    pub fn new(
+        window: WindowId,
+        surface: &SurfaceDmabuf,
+        output: &str,
+        target: Rect,
+        zpos: Option<u32>,
+    ) -> Self {
+        Self {
+            window,
+            output: output.to_owned(),
+            drm_format: surface.drm_format,
+            modifier: surface.modifier,
+            buffer: (surface.width, surface.height),
+            source: surface
+                .geometry
+                .scanout_source(surface.width, surface.height),
+            target,
+            zpos,
+        }
+    }
+}
+
+/// The most recent overlay configuration the kernel rejected. One entry is
+/// enough: a candidate repeats the same key every frame until something
+/// about it changes, and a changed key deserves a fresh proof.
+#[derive(Debug, Default)]
+pub struct OverlayRejectionMemo {
+    rejected: Option<OverlayProofKey>,
+}
+
+impl OverlayRejectionMemo {
+    pub fn record(&mut self, key: OverlayProofKey) {
+        self.rejected = Some(key);
+    }
+
+    pub fn is_rejected(&self, key: &OverlayProofKey) -> bool {
+        self.rejected.as_ref() == Some(key)
+    }
+
+    /// Forget the rejection, e.g. after an output reconfiguration that can
+    /// change the driver's answer for the same key.
+    pub fn clear(&mut self) {
+        self.rejected = None;
+    }
 }
 
 /// Whether a candidate rectangle intersects any rectangle in `regions`.
@@ -531,7 +622,7 @@ mod tests {
             window: WindowId(7),
             target: rect(100, 100, 640, 480),
             opaque: true,
-            identity_mapped: true,
+            source: Some(ScanoutSource::full(640, 480)),
             scene_feedback: false,
             color_managed: false,
         }
@@ -575,6 +666,7 @@ mod tests {
             format_supported: true,
             modifier_supported: true,
             zpos: Some(2),
+            kms_rejected: false,
         }
     }
 
@@ -635,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn test_inv_arch_129_overlay_rejects_translucent_scaled_or_color_managed() {
+    fn test_inv_arch_129_overlay_rejects_translucent_unmappable_or_color_managed() {
         let mut facts = surface();
         facts.opaque = false;
         let plan = plan_overlay(scene(), Some(facts), Some(&candidate()), plane());
@@ -645,11 +737,11 @@ mod tests {
         );
 
         let mut facts = surface();
-        facts.identity_mapped = false;
+        facts.source = None;
         let plan = plan_overlay(scene(), Some(facts), Some(&candidate()), plane());
         assert_eq!(
             plan.rejection().map(|rejection| rejection.reason),
-            Some(OverlayRejectReason::NotIdentityMapped)
+            Some(OverlayRejectReason::UnsupportedMapping)
         );
 
         let mut facts = surface();
@@ -766,6 +858,8 @@ mod tests {
             output: "DP-1".into(),
             target: rect(100, 100, 640, 480),
             zpos: Some(2),
+            underlay: false,
+            primary_zpos: None,
         }
     }
 
@@ -868,7 +962,7 @@ mod tests {
                 window: WindowId(7),
                 target: rect(100, 100, 640, 480),
                 opaque,
-                identity_mapped: identity,
+                source: identity.then(|| ScanoutSource::full(640, 480)),
                 scene_feedback: feedback,
                 color_managed,
             };
@@ -877,6 +971,7 @@ mod tests {
                 format_supported,
                 modifier_supported: format_supported,
                 zpos: None,
+                kms_rejected: false,
             };
             let plan = plan_overlay(scene, Some(surface), Some(&candidate()), capabilities);
             if plan.rejection().is_none() {
@@ -894,6 +989,59 @@ mod tests {
                 prop_assert!(format_supported);
             }
         }
+    }
+
+    #[test]
+    fn test_inv_arch_163_scaled_or_cropped_source_reaches_test_only() {
+        // A 1920x1080 video cropped to 1280x720 and shown in a 640x480 rect:
+        // the planner accepts it and leaves the scaling proof to TEST_ONLY.
+        let mut facts = surface();
+        facts.source = Some(ScanoutSource {
+            x: 320 << 16,
+            y: 180 << 16,
+            w: 1280 << 16,
+            h: 720 << 16,
+        });
+        let plan = plan_overlay(scene(), Some(facts), Some(&candidate()), plane());
+        assert!(plan.rejection().is_none());
+    }
+
+    #[test]
+    fn test_inv_arch_164_kernel_rejected_configuration_is_not_retried() {
+        let target = rect(100, 100, 640, 480);
+        let key = OverlayProofKey::new(WindowId(7), &candidate(), "DP-1", target, Some(2));
+        let mut memo = OverlayRejectionMemo::default();
+        assert!(!memo.is_rejected(&key));
+        memo.record(key.clone());
+        assert!(memo.is_rejected(&key));
+
+        let mut planes = plane();
+        planes.kms_rejected = memo.is_rejected(&key);
+        let plan = plan_overlay(scene(), Some(surface()), Some(&candidate()), planes);
+        assert_eq!(
+            plan.rejection().map(|rejection| rejection.reason),
+            Some(OverlayRejectReason::KmsRejected)
+        );
+
+        // Any change to what the kernel judged earns one fresh attempt.
+        let mut resized = candidate();
+        resized.width = 1280;
+        resized.height = 720;
+        let resized = OverlayProofKey::new(WindowId(7), &resized, "DP-1", target, Some(2));
+        assert!(!memo.is_rejected(&resized));
+        let moved = OverlayProofKey::new(
+            WindowId(7),
+            &candidate(),
+            "DP-1",
+            rect(0, 0, 640, 480),
+            Some(2),
+        );
+        assert!(!memo.is_rejected(&moved));
+        let elsewhere =
+            OverlayProofKey::new(WindowId(7), &candidate(), "HDMI-A-1", target, Some(2));
+        assert!(!memo.is_rejected(&elsewhere));
+        memo.clear();
+        assert!(!memo.is_rejected(&key));
     }
 
     #[test]

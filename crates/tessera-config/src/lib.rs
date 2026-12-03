@@ -836,7 +836,7 @@ fn default_interaction_domain_cpu_weight() -> u16 {
 #[serde(deny_unknown_fields)]
 pub struct ScreenshotConfig {
     /// Directory to write screenshots into. Defaults to
-    /// `$XDG_PICTURES_DIR/screenshots`.
+    /// `$XDG_PICTURES_DIR/screenshots`, resolved through `user-dirs.dirs`.
     #[serde(default = "default_screenshot_save_dir")]
     pub save_dir: String,
     /// Include the physical-seat cursor in saved screenshots. This defaults
@@ -853,11 +853,91 @@ pub fn xdg_config_dir() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
 }
 
-/// Standard XDG pictures directory: `$XDG_PICTURES_DIR`, falling back to `~/Pictures`.
-pub fn xdg_picture_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_PICTURES_DIR")
+/// The home directory, or `None` when `$HOME` is unset or empty.
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Pictures")))
+        .filter(|home| !home.as_os_str().is_empty())
+}
+
+/// Path of the XDG user-directories file: `$XDG_CONFIG_HOME/user-dirs.dirs`,
+/// falling back to `~/.config/user-dirs.dirs`.
+pub fn xdg_user_dirs_file() -> Option<PathBuf> {
+    xdg_config_dir().map(|dir| dir.join("user-dirs.dirs"))
+}
+
+/// Resolve one XDG user directory such as `XDG_PICTURES_DIR` or
+/// `XDG_DESKTOP_DIR`.
+///
+/// `user-dirs.dirs` is the authoritative source for the localized user
+/// directories (`xdg-user-dirs-update` rewrites it whenever the locale or the
+/// user's choice changes), so a user who keeps pictures in `$HOME/pictures`
+/// gets that directory rather than a hard-coded `$HOME/Pictures`. The file is
+/// shell syntax, so `$HOME`/`${HOME}` are expanded and an unquoted relative
+/// value is taken relative to the home directory. Values referencing any other
+/// variable, and entries that cannot be made absolute, yield `None`.
+pub fn xdg_user_dir(key: &str) -> Option<PathBuf> {
+    let contents = std::fs::read_to_string(xdg_user_dirs_file()?).ok()?;
+    user_dir_from(&contents, key, home_dir().as_deref())
+}
+
+/// Pure `user-dirs.dirs` lookup used by [`xdg_user_dir`]. Later assignments
+/// win, mirroring the shell sourcing of the file.
+fn user_dir_from(contents: &str, key: &str, home: Option<&Path>) -> Option<PathBuf> {
+    contents.lines().rev().find_map(|line| {
+        let line = line.trim();
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let (name, value) = line.split_once('=')?;
+        if name.trim() != key {
+            return None;
+        }
+        expand_user_dir_value(value, home)
+    })
+}
+
+/// Expand one `user-dirs.dirs` value into a path.
+fn expand_user_dir_value(value: &str, home: Option<&Path>) -> Option<PathBuf> {
+    let value = value.trim();
+    // `xdg-user-dirs-update` quotes every value; take the quoted span so a
+    // trailing `#` comment cannot leak into the path.
+    let value = match value.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or_default(),
+        None => value.split([' ', '\t', '#']).next()?,
+    };
+    if value.is_empty() {
+        return None;
+    }
+    let Some(home) = home else {
+        // Without `$HOME` only a literal absolute path is usable.
+        if value.contains('$') {
+            return None;
+        }
+        let path = PathBuf::from(value);
+        return path.is_absolute().then_some(path);
+    };
+    let home_text = home.to_string_lossy();
+    let expanded = value
+        .replace("${HOME}", &home_text)
+        .replace("$HOME", &home_text);
+    if expanded.contains('$') {
+        // Some other variable (`$XDG_DATA_HOME`, …): refuse to guess.
+        return None;
+    }
+    let path = PathBuf::from(expanded);
+    Some(if path.is_absolute() {
+        path
+    } else {
+        home.join(path)
+    })
+}
+
+/// Standard XDG pictures directory: `XDG_PICTURES_DIR` from `user-dirs.dirs`,
+/// then the `$XDG_PICTURES_DIR` environment variable (kept for setups that
+/// never wrote the file), then `~/Pictures`.
+pub fn xdg_picture_dir() -> Option<PathBuf> {
+    xdg_user_dir("XDG_PICTURES_DIR")
+        .or_else(|| std::env::var_os("XDG_PICTURES_DIR").map(PathBuf::from))
+        .or_else(|| home_dir().map(|home| home.join("Pictures")))
 }
 
 /// Default screenshot directory from the XDG user Pictures directory,
@@ -865,7 +945,6 @@ pub fn xdg_picture_dir() -> Option<PathBuf> {
 /// `<current-directory>/screenshots`.
 pub fn default_screenshot_dir() -> PathBuf {
     xdg_picture_dir()
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Pictures")))
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
         .join("screenshots")
 }
@@ -1219,8 +1298,8 @@ pub struct OutputConfig {
     pub position: Option<OutputPosition>,
     /// Output transform name (`normal`, `90`, `180`, `270`, `flipped`,
     /// `flipped-90`, `flipped-180`, `flipped-270`; see
-    /// [`tessera_primitives::Transform::from_name`]). Parsed and validated now;
-    /// applied once the renderer supports output transforms.
+    /// [`tessera_primitives::Transform::from_name`]). Applied by the DRM
+    /// backend to extended outputs that no mirror copies (ADR-0273).
     #[serde(default)]
     pub transform: Option<String>,
     /// Whether this output is the primary (focused) one.
@@ -1248,6 +1327,11 @@ pub struct OutputConfig {
     /// default: 203.0). Valid range is 80.0 through 500.0.
     #[serde(default)]
     pub sdr_white_nits: Option<f32>,
+    /// Adaptive sync (VRR): `"off"` (default), `"on"`, or `"auto"` (only while
+    /// a fullscreen window owns the output). Ignored on connectors without
+    /// VRR support (ADR-0272).
+    #[serde(default)]
+    pub vrr: tessera_desktop::output::VrrMode,
 }
 
 /// The `position` table of a `[[output]]` entry: logical-pixel coordinates
@@ -1619,6 +1703,7 @@ impl Config {
                 && !output.deep_color
                 && output.sdr_white_nits.is_none()
                 && output.icc_profile.is_none()
+                && output.vrr == tessera_desktop::output::VrrMode::Off
             {
                 diagnostics.push(Diagnostic::new(
                     Some(format!("output.{index}")),
@@ -1978,6 +2063,7 @@ impl Config {
                     hdr: output.hdr,
                     deep_color: output.deep_color,
                     sdr_white_nits: output.sdr_white_nits,
+                    vrr: output.vrr,
                 },
             );
         }
@@ -2583,6 +2669,7 @@ fn apply_output(document: &mut DocumentMut, settings: tessera_desktop::settings:
         scale,
         position,
         primary,
+        vrr,
         tentative: _,
     } = settings;
     let mirror_source = role
@@ -2688,6 +2775,19 @@ fn apply_output(document: &mut DocumentMut, settings: tessera_desktop::settings:
             }
         }
     }
+    if let Some(vrr) = vrr {
+        match vrr {
+            tessera_desktop::output::VrrMode::Off => {
+                output.remove("vrr");
+            }
+            tessera_desktop::output::VrrMode::On => {
+                output["vrr"] = toml_edit::value("on");
+            }
+            tessera_desktop::output::VrrMode::Automatic => {
+                output["vrr"] = toml_edit::value("auto");
+            }
+        }
+    }
     // An Automatic edit that clears the last override must not leave an
     // entry that the schema rejects as "has no effect".
     let keep = output_table_has_override(output);
@@ -2742,11 +2842,22 @@ fn output_table_has_override(table: &toml_edit::Table) -> bool {
         "transform",
         "role",
         "mirror_of",
+        "vrr",
+        "sdr_white_nits",
+        "icc_profile",
     ]
     .iter()
     .any(|key| table.contains_key(key))
         || table
             .get("primary")
+            .and_then(toml_edit::Item::as_bool)
+            .unwrap_or(false)
+        || table
+            .get("hdr")
+            .and_then(toml_edit::Item::as_bool)
+            .unwrap_or(false)
+        || table
+            .get("deep_color")
             .and_then(toml_edit::Item::as_bool)
             .unwrap_or(false)
 }

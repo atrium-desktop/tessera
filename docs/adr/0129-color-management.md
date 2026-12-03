@@ -10,6 +10,7 @@ superseded_by: null
 
 - Status: Accepted
 - Date: 2026-08-16
+- Amended by: [ADR-0274](0274-per-output-color-pipelines.md) — the uniform encoding becomes the common floor of per-output pipelines, then per-output end to end
 
 ## Context
 

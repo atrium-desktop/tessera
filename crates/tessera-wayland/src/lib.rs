@@ -814,6 +814,14 @@ pub struct SurfaceRec {
     pub(crate) pending_presentation_hint: tessera_primitives::PresentationHint,
     /// Committed presentation hint (vsync by default, or async for tearing).
     pub(crate) presentation_hint: tessera_primitives::PresentationHint,
+    // ----- wp_content_type_v1 state -----
+    /// The `wp_content_type_v1` resource bound for this surface, if any.
+    pub(crate) content_type_object: *mut ffi::wl_resource,
+    /// Pending content type from `set_content_type` (or `destroy`), applied
+    /// at commit.
+    pub(crate) pending_content_type: tessera_primitives::ContentType,
+    /// Committed content type.
+    pub(crate) content_type: tessera_primitives::ContentType,
     /// Committed xdg-shell window geometry (excluding client shadows). Its
     /// size is the window rect's size; its origin is the frame inset by
     /// which the buffer sits up-left of the window rect (see
@@ -939,6 +947,9 @@ impl SurfaceRec {
             tearing_control: std::ptr::null_mut(),
             pending_presentation_hint: tessera_primitives::PresentationHint::Vsync,
             presentation_hint: tessera_primitives::PresentationHint::Vsync,
+            content_type_object: std::ptr::null_mut(),
+            pending_content_type: tessera_primitives::ContentType::None,
+            content_type: tessera_primitives::ContentType::None,
             window_geometry: None,
             pending_window_geometry: None,
             input_region: None,
@@ -1717,6 +1728,22 @@ pub(crate) struct VirtualOutputRecord {
     pub(crate) info: tessera_desktop::output::OutputInfo,
 }
 
+/// Saved window geometry for restoring a Show Desktop batch.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ShowDesktopWindow {
+    pub(crate) id: tessera_desktop::window::WindowId,
+    pub(crate) rect: tessera_primitives::Rect,
+}
+
+/// Snapshot captured on Show Desktop minimization so a repeat trigger can
+/// restore the exact prior layout if nothing changed in between.
+#[derive(Debug, Clone)]
+pub(crate) struct ShowDesktopState {
+    pub(crate) windows: Vec<ShowDesktopWindow>,
+    pub(crate) focused: Option<tessera_desktop::window::WindowId>,
+    pub(crate) post_minimize_signature: u64,
+}
+
 pub(crate) struct State {
     pub(crate) display: *mut ffi::wl_display,
     authority: InteractionDomainModel,
@@ -1921,6 +1948,9 @@ pub(crate) struct State {
     /// (ADR-0028). Applied to every backend-reported output set in
     /// `set_outputs`.
     output_policies: std::collections::HashMap<String, tessera_desktop::output::OutputPolicy>,
+    /// Whether the presentation backend composes transformed outputs
+    /// (ADR-0273). Only then does `[[output]] transform` reach geometry.
+    output_transforms_supported: bool,
     /// Session policy for connectors without an explicit role (ADR-0243).
     display_topology: tessera_desktop::output::DisplayTopology,
     /// The session color pipeline actually in effect (reported by the
@@ -1930,6 +1960,16 @@ pub(crate) struct State {
     /// Live `wp_color_management_output_v1` resources, for
     /// `image_description_changed` broadcasts on pipeline changes.
     pub(crate) color_management_outputs: Vec<*mut ffi::wl_resource>,
+    /// The connector each `wp_color_management_output_v1` describes
+    /// (ADR-0274), keyed by resource.
+    pub(crate) color_output_connectors: std::collections::HashMap<*mut ffi::wl_resource, String>,
+    /// Per-output color pipelines reported by the backend (ADR-0274).
+    /// Connectors absent here use `color_pipeline`, the session floor.
+    pub(crate) output_color_pipelines:
+        std::collections::HashMap<String, tessera_desktop::output::ColorPipeline>,
+    /// Description identities for pipelines other than the session's, one
+    /// per variant (a description is a pure function of its pipeline).
+    pub(crate) color_variant_identities: [u32; 3],
     /// Next `wp_image_description_v1` identity to hand out (non-zero, never
     /// recycled within the session per the protocol).
     pub(crate) color_identity_next: u32,
@@ -1941,6 +1981,9 @@ pub(crate) struct State {
     /// current workspace at first map; rendering and input see only the
     /// visible set (`visible_toplevels`).
     workspaces: tessera_desktop::workspace::WorkspaceModel,
+    /// Snapshot captured when Show Desktop minimizes visible windows, allowing
+    /// a second activation to restore the exact prior layout when unchanged.
+    pub(crate) show_desktop: Option<ShowDesktopState>,
     /// Focused output for new surfaces and workspace commands.
     output: tessera_desktop::workspace::OutputId,
     /// Monotonic counter for durable window identifiers (ADR-0032). Starts
@@ -1990,6 +2033,11 @@ pub(crate) struct State {
     pub(crate) dmabuf_main_device: Option<u64>,
     /// Linux `dev_t` of the KMS node targeted by the SCANOUT tranche.
     pub(crate) dmabuf_scanout_device: Option<u64>,
+    /// Per-output `(scanout_dev_id, primary_plane_formats)` for multi-GPU
+    /// per-surface `linux-dmabuf` v4 feedback `target_device` tranches
+    /// (ADR-0276, `[INV-ARCH-173]`).
+    pub(crate) dmabuf_output_scanout:
+        std::collections::HashMap<String, (u64, Vec<tessera_primitives::dmabuf::DmabufFormat>)>,
     next_window_id: u64,
 }
 

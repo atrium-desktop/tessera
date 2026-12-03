@@ -4,6 +4,7 @@ pub mod check_boundaries;
 pub mod check_docs;
 pub mod check_install_manifest;
 pub mod check_panics;
+pub mod check_profile;
 pub mod check_system_files;
 pub mod check_vtables;
 pub mod optics;

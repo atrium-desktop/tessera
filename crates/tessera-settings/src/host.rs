@@ -187,12 +187,22 @@ impl SettingsHost {
     /// Queue an intent, keeping only the newest draft of each kind: instant
     /// controls emit one intent per change while a slider drags, and only the
     /// final value needs to travel.
+    ///
+    /// When a single UI commit emits multiple distinct actions (for example
+    /// `SetDesktopPreferences` followed by `SetWallpaper`), each succeeding
+    /// action expects the revision produced by the previous one so the batch
+    /// applies cleanly instead of colliding on a stale revision.
     pub fn queue(&mut self, action: SettingsAction) {
-        let revision = self.snapshot.as_ref().map(|snapshot| snapshot.revision);
+        let base_revision = self.snapshot.as_ref().map(|snapshot| snapshot.revision);
         self.outbox.retain(|(_, queued)| {
             std::mem::discriminant(queued) != std::mem::discriminant(&action)
         });
-        self.outbox.push((revision, action));
+        self.outbox.push((base_revision, action));
+        if let Some(base) = base_revision {
+            for (index, (expected, _)) in self.outbox.iter_mut().enumerate() {
+                *expected = Some(base.saturating_add(index as u64));
+            }
+        }
     }
 
     /// Drain the intents to send. Nothing leaves while the link is down; the
@@ -289,7 +299,7 @@ impl SettingsHost {
             .with_opts(&LayoutOpts {
                 width: size.0,
                 height: size.1.max(1.0),
-                pad: if compact { 8.0 } else { 12.0 },
+                padding: optics_ui::Insets::all(if compact { 8.0 } else { 12.0 }),
                 gap: 4.0,
                 bg: palette.surface_recessed,
                 cross: Align::Stretch,
@@ -413,7 +423,7 @@ impl SettingsHost {
             .with_opts(&LayoutOpts {
                 width: size.0.max(1.0),
                 height: size.1.max(1.0),
-                pad: PAGE_PAD,
+                padding: optics_ui::Insets::all(PAGE_PAD),
                 gap: 16.0,
                 cross: Align::Center,
                 ..Default::default()
@@ -505,7 +515,7 @@ fn sidebar_row(
         .row()
         .with_opts(&LayoutOpts {
             height: SIDEBAR_ROW_H,
-            pad: 10.0,
+            padding: optics_ui::Insets::all(10.0),
             gap: 10.0,
             corner_radii: optics_ui::CornerRadii::uniform(design.radii.control),
             cross: Align::Center,
@@ -543,7 +553,7 @@ fn notice_banner(
     f.row()
         .with_opts(&LayoutOpts {
             width,
-            pad: 12.0,
+            padding: optics_ui::Insets::all(12.0),
             gap: 10.0,
             cross: Align::Center,
             corner_radii: optics_ui::CornerRadii::uniform(design.radii.card),
@@ -661,8 +671,9 @@ mod tests {
         host.queue(idle(20));
         let out = host.take_outbox();
         assert_eq!(out.len(), 2);
+        assert_eq!(out[0].0, Some(1));
         assert!(matches!(out[0].1, SettingsAction::SetDock { .. }));
-        assert_eq!(out[1], (Some(1), idle(20)));
+        assert_eq!(out[1], (Some(2), idle(20)));
         assert!(host.take_outbox().is_empty());
     }
 
@@ -762,5 +773,31 @@ mod tests {
         host.apply_snapshot(light);
         assert!(host.design().is_light());
         assert!((host.text_scale() - 1.25).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn queued_multi_action_batch_chains_expected_revisions_sequentially() {
+        let mut host = SettingsHost::new(None);
+        host.apply_snapshot(snapshot(7));
+
+        host.queue(SettingsAction::SetDesktopPreferences {
+            preferences: tessera_desktop::settings::DesktopPreferences::default(),
+        });
+        host.queue(SettingsAction::SetWallpaper {
+            settings: tessera_desktop::settings::WallpaperSettings {
+                mode: "video".into(),
+                source: Some("assets/wallpapers/wallpaper.mp4".into()),
+            },
+        });
+
+        let outbox = host.take_outbox();
+        assert_eq!(outbox.len(), 2);
+        assert_eq!(outbox[0].0, Some(7));
+        assert_eq!(outbox[1].0, Some(8));
+        assert!(matches!(
+            outbox[0].1,
+            SettingsAction::SetDesktopPreferences { .. }
+        ));
+        assert!(matches!(outbox[1].1, SettingsAction::SetWallpaper { .. }));
     }
 }

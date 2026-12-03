@@ -589,7 +589,10 @@ fn hot_zones_config_validates_slots_and_component_capabilities() {
          target = \"dock\"\n\
          [[hot_zones.binding]]\n\
          slot = \"top-left\"\n\
-         target = \"overview\"\n",
+         target = \"overview\"\n\
+         [[hot_zones.binding]]\n\
+         slot = \"bottom-right\"\n\
+         target = \"show-desktop\"\n",
     )
     .unwrap();
     let policy = cfg.hot_zones.resolve(cfg.dock.position);
@@ -598,6 +601,15 @@ fn hot_zones_config_validates_slots_and_component_capabilities() {
     assert_eq!(
         policy.dock_slot(),
         Some(tessera_desktop::hot_zone::HotZoneSlot::Top)
+    );
+    assert_eq!(
+        policy
+            .binding_for(tessera_desktop::hot_zone::HotZoneSlot::BottomRight)
+            .map(|b| (b.target, b.trigger)),
+        Some((
+            tessera_desktop::hot_zone::HotZoneTarget::ShowDesktop,
+            tessera_desktop::hot_zone::HotZoneTrigger::Click,
+        ))
     );
 
     // Dock cannot mount on a corner
@@ -789,6 +801,7 @@ fn config_store_rejects_an_invalid_edit_without_replacing_a_valid_document() {
                 scale: Some(5.0),
                 position: Some(tessera_primitives::Point::default()),
                 primary: true,
+                vrr: None,
                 tentative: false,
             },
         })
@@ -843,6 +856,7 @@ fn config_store_composes_typed_edits_without_losing_fields() {
                 scale: Some(1.0),
                 position: Some(tessera_primitives::Point::default()),
                 primary: true,
+                vrr: None,
                 tentative: false,
             },
         })
@@ -1624,6 +1638,40 @@ fn output_mode_position_transform_and_primary_parse() {
 }
 
 #[test]
+fn output_vrr_parses_resolves_and_rejects_unknown_values() {
+    use tessera_desktop::output::VrrMode;
+    let cfg = Config::parse(
+        "schema_version = 2\n\
+             [[output]]\n\
+             connector = \"DP-1\"\n\
+             vrr = \"auto\"\n\
+             [[output]]\n\
+             connector = \"HDMI-A-1\"\n\
+             vrr = \"on\"\n\
+             [[output]]\n\
+             connector = \"eDP-1\"\n\
+             mode = \"1920x1080\"\n",
+    )
+    .unwrap();
+    assert_eq!(cfg.outputs[0].vrr, VrrMode::Automatic);
+    assert_eq!(cfg.outputs[1].vrr, VrrMode::On);
+    assert_eq!(cfg.outputs[2].vrr, VrrMode::Off, "VRR defaults to off");
+    let policies = cfg.output_policies();
+    assert_eq!(policies["DP-1"].vrr, VrrMode::Automatic);
+    assert_eq!(policies["eDP-1"].vrr, VrrMode::Off);
+
+    // An entry whose only setting is `vrr` still has an effect.
+    assert!(
+        Config::parse("schema_version = 2\n[[output]]\nconnector = \"DP-2\"\nvrr = \"on\"\n")
+            .is_ok()
+    );
+    assert!(
+        Config::parse("schema_version = 2\n[[output]]\nconnector = \"DP-2\"\nvrr = \"always\"\n")
+            .is_err()
+    );
+}
+
+#[test]
 fn output_mode_and_transform_errors_are_diagnosed() {
     let err = Config::parse(
         "schema_version = 2\n\
@@ -1758,6 +1806,74 @@ fn screenshot_config_defaults_and_parses() {
 }
 
 #[test]
+fn xdg_user_dir_follows_user_dirs_file() {
+    let home = Path::new("/home/alice");
+    // The file is shell syntax: quotes are stripped, `$HOME`/`${HOME}` expand,
+    // comments and unrelated entries are ignored, and later assignments win.
+    let file = "# Written by xdg-user-dirs-update\n\
+                XDG_DESKTOP_DIR=\"$HOME/Desktop\"\n\
+                # XDG_PICTURES_DIR=\"$HOME/ignored\"\n\
+                XDG_PICTURES_DIR=\"$HOME/pictures\" # custom\n\
+                XDG_PICTURES_DIR=\"${HOME}/photos\"\n";
+    assert_eq!(
+        user_dir_from(file, "XDG_PICTURES_DIR", Some(home)),
+        Some(PathBuf::from("/home/alice/photos"))
+    );
+    assert_eq!(
+        user_dir_from(file, "XDG_DESKTOP_DIR", Some(home)),
+        Some(PathBuf::from("/home/alice/Desktop"))
+    );
+    // Absolute values are honored verbatim; relative ones resolve against `$HOME`.
+    assert_eq!(
+        user_dir_from(
+            "XDG_PICTURES_DIR=\"/srv/pictures\"\n",
+            "XDG_PICTURES_DIR",
+            Some(home)
+        ),
+        Some(PathBuf::from("/srv/pictures"))
+    );
+    assert_eq!(
+        user_dir_from(
+            "XDG_PICTURES_DIR=\"Pictures\"\n",
+            "XDG_PICTURES_DIR",
+            Some(home)
+        ),
+        Some(PathBuf::from("/home/alice/Pictures"))
+    );
+    // Missing entry, foreign variables, and a home-less relative value give up
+    // so the caller can fall back instead of guessing.
+    assert_eq!(
+        user_dir_from(
+            "XDG_DESKTOP_DIR=\"$HOME/Desktop\"\n",
+            "XDG_PICTURES_DIR",
+            Some(home)
+        ),
+        None
+    );
+    assert_eq!(
+        user_dir_from(
+            "XDG_PICTURES_DIR=\"$XDG_DATA_HOME/pictures\"\n",
+            "XDG_PICTURES_DIR",
+            Some(home)
+        ),
+        None
+    );
+    assert_eq!(
+        user_dir_from("XDG_PICTURES_DIR=\"Pictures\"\n", "XDG_PICTURES_DIR", None),
+        None
+    );
+    assert_eq!(
+        user_dir_from(
+            "XDG_PICTURES_DIR=\"/srv/pictures\"\n",
+            "XDG_PICTURES_DIR",
+            None
+        ),
+        Some(PathBuf::from("/srv/pictures"))
+    );
+    assert_eq!(user_dir_from("", "XDG_PICTURES_DIR", Some(home)), None);
+}
+
+#[test]
 fn interaction_domain_sandbox_policy_is_default_deny_and_app_overrides_are_last_wins() {
     let cfg = Config::parse(
         "schema_version = 2\n\
@@ -1848,6 +1964,7 @@ fn config_store_persists_output_atomically_and_keeps_unrelated_fields() {
                 scale: Some(1.5),
                 position: Some(tessera_primitives::Point { x: 120, y: -40 }),
                 primary: true,
+                vrr: None,
                 tentative: false,
             },
         })
@@ -1937,6 +2054,7 @@ fn applying_a_mirror_settings_edit_round_trips_through_the_schema() {
                 scale: None,
                 position: None,
                 primary: false,
+                vrr: None,
                 tentative: false,
             },
         })
@@ -1988,6 +2106,7 @@ fn applying_automatic_role_removes_the_last_override() {
                 scale: None,
                 position: None,
                 primary: false,
+                vrr: None,
                 tentative: false,
             },
         })
@@ -2001,6 +2120,7 @@ fn applying_automatic_role_removes_the_last_override() {
                 scale: None,
                 position: None,
                 primary: false,
+                vrr: None,
                 tentative: false,
             },
         })
@@ -2011,6 +2131,91 @@ fn applying_automatic_role_removes_the_last_override() {
         config.outputs.is_empty(),
         "an automatic edit with no remaining override removes the entry"
     );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn output_vrr_edit_round_trips_and_clears_on_off() {
+    let path = temp_config_path("vrr-edit");
+    let _ = std::fs::remove_file(&path);
+    let store = ConfigStore::new(&path);
+
+    // Setting only VRR keeps the [[output]] table alive.
+    store
+        .apply(ConfigEdit::SetOutput {
+            settings: tessera_desktop::settings::DisplaySettings {
+                connector: "DP-1".into(),
+                role: None,
+                mode: None,
+                scale: None,
+                position: None,
+                primary: false,
+                vrr: Some(tessera_desktop::output::VrrMode::Automatic),
+                tentative: false,
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        load(&path).unwrap().unwrap().output_policies()["DP-1"].vrr,
+        tessera_desktop::output::VrrMode::Automatic
+    );
+
+    // An edit with vrr = None preserves the existing VRR setting.
+    store
+        .apply(ConfigEdit::SetOutput {
+            settings: tessera_desktop::settings::DisplaySettings {
+                connector: "DP-1".into(),
+                role: Some(tessera_desktop::output::OutputRole::Extend),
+                mode: None,
+                scale: None,
+                position: None,
+                primary: false,
+                vrr: None,
+                tentative: false,
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        load(&path).unwrap().unwrap().output_policies()["DP-1"].vrr,
+        tessera_desktop::output::VrrMode::Automatic
+    );
+
+    // Setting vrr = On updates it, and vrr = Off clears it (and removes the
+    // table once no other override remains).
+    store
+        .apply(ConfigEdit::SetOutput {
+            settings: tessera_desktop::settings::DisplaySettings {
+                connector: "DP-1".into(),
+                role: None,
+                mode: None,
+                scale: None,
+                position: None,
+                primary: false,
+                vrr: Some(tessera_desktop::output::VrrMode::On),
+                tentative: false,
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        load(&path).unwrap().unwrap().output_policies()["DP-1"].vrr,
+        tessera_desktop::output::VrrMode::On
+    );
+
+    store
+        .apply(ConfigEdit::SetOutput {
+            settings: tessera_desktop::settings::DisplaySettings {
+                connector: "DP-1".into(),
+                role: None,
+                mode: None,
+                scale: None,
+                position: None,
+                primary: false,
+                vrr: Some(tessera_desktop::output::VrrMode::Off),
+                tentative: false,
+            },
+        })
+        .unwrap();
+    assert!(load(&path).unwrap().unwrap().outputs.is_empty());
     let _ = std::fs::remove_file(&path);
 }
 

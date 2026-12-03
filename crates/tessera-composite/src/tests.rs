@@ -1,5 +1,30 @@
 use super::*;
 
+fn painted(
+    source: OrderedSurfaceSource,
+    window: Option<tessera_desktop::window::WindowId>,
+    feedback: bool,
+) -> OrderedWindowSurface {
+    OrderedWindowSurface {
+        source,
+        window,
+        feedback,
+        paint: true,
+    }
+}
+
+fn shadow_only(
+    source: OrderedSurfaceSource,
+    window: tessera_desktop::window::WindowId,
+) -> OrderedWindowSurface {
+    OrderedWindowSurface {
+        source,
+        window: Some(window),
+        feedback: false,
+        paint: false,
+    }
+}
+
 #[test]
 fn window_feedback_follows_complete_mixed_backing_tree_before_modal() {
     use OrderedSurfaceSource::{Dmabuf, Shm};
@@ -27,13 +52,13 @@ fn window_feedback_follows_complete_mixed_backing_tree_before_modal() {
     assert_eq!(
         surfaces,
         vec![
-            (Shm(0), Some(WindowId(1)), false),
-            (Dmabuf(0), Some(WindowId(1)), false),
-            (Shm(1), Some(WindowId(1)), false),
-            (Dmabuf(1), Some(WindowId(1)), true),
-            (Shm(2), Some(WindowId(2)), false),
-            (Dmabuf(2), Some(WindowId(2)), true),
-            (Shm(3), Some(WindowId(3)), true),
+            painted(Shm(0), Some(WindowId(1)), false),
+            painted(Dmabuf(0), Some(WindowId(1)), false),
+            painted(Shm(1), Some(WindowId(1)), false),
+            painted(Dmabuf(1), Some(WindowId(1)), true),
+            painted(Shm(2), Some(WindowId(2)), false),
+            painted(Dmabuf(2), Some(WindowId(2)), true),
+            painted(Shm(3), Some(WindowId(3)), true),
         ]
     );
 }
@@ -60,14 +85,14 @@ fn workspace_feedback_excludes_filtered_and_unordered_windows() {
     assert_eq!(
         surfaces,
         vec![
-            (Shm(1), Some(WindowId(2)), false),
-            (Shm(2), Some(WindowId(2)), true),
+            painted(Shm(1), Some(WindowId(2)), false),
+            painted(Shm(2), Some(WindowId(2)), true),
         ]
     );
 }
 
 #[test]
-fn excluded_window_tree_and_feedback_leave_the_primary_pass() {
+fn excluded_window_tree_and_feedback_leave_the_primary_pass_but_keep_shadow() {
     use OrderedSurfaceSource::Shm;
     use tessera_desktop::window::WindowId;
     let sources = ordered_surface_sources(&[10, 20, 21], &[10, 20, 21], &[]);
@@ -84,7 +109,42 @@ fn excluded_window_tree_and_feedback_leave_the_primary_pass() {
         None,
         Some(&excluded),
     );
-    assert_eq!(surfaces, vec![(Shm(0), Some(WindowId(1)), true)]);
+    assert_eq!(
+        surfaces,
+        vec![
+            painted(Shm(0), Some(WindowId(1)), true),
+            shadow_only(Shm(1), WindowId(2)),
+            shadow_only(Shm(2), WindowId(2)),
+        ]
+    );
+}
+
+#[test]
+fn excluded_overlay_window_keeps_its_shadow_anchor_in_z_order() {
+    use OrderedSurfaceSource::Shm;
+    use tessera_desktop::window::WindowId;
+    // Window 2 is offloaded but sits between windows 1 and 3. Its shadow
+    // anchor must stay ahead of window 3 and must not steal or suppress the
+    // feedback of the windows around it.
+    let sources = ordered_surface_sources(&[10, 20, 30], &[10, 20, 30], &[]);
+    let excluded = HashSet::from([WindowId(2)]);
+    let surfaces = ordered_window_surfaces(
+        sources,
+        |source| match source {
+            Shm(index) => Some(WindowId(index as u64 + 1)),
+            _ => unreachable!(),
+        },
+        None,
+        Some(&excluded),
+    );
+    assert_eq!(
+        surfaces,
+        vec![
+            painted(Shm(0), Some(WindowId(1)), true),
+            shadow_only(Shm(1), WindowId(2)),
+            painted(Shm(2), Some(WindowId(3)), true),
+        ]
+    );
 }
 
 #[test]
@@ -99,8 +159,32 @@ fn unowned_surfaces_do_not_receive_window_feedback() {
     );
     assert_eq!(
         surfaces,
-        vec![(Shm(0), Some(WindowId(1)), true), (Shm(1), None, false),]
+        vec![
+            painted(Shm(0), Some(WindowId(1)), true),
+            painted(Shm(1), None, false),
+        ]
     );
+}
+
+#[test]
+fn test_inv_arch_161_outer_shadow_is_not_overlay_scene_feedback() {
+    use tessera_desktop::window::{Window, WindowId};
+    let mut window = Window {
+        id: WindowId(7),
+        size: tessera_primitives::Size { w: 640, h: 480 },
+        layout_role: tessera_desktop::layout::LayoutRole::Floating,
+        ..Default::default()
+    };
+    // A plain floating window casts a shadow but does not modulate its own
+    // pixels, so it stays an overlay candidate.
+    assert!(window_casts_shadow(&window));
+    assert!(!window_modulates_own_pixels(&window));
+
+    window.attention_pulse = true;
+    assert!(window_modulates_own_pixels(&window));
+    window.attention_pulse = false;
+    window.suspended_by_modal = true;
+    assert!(window_modulates_own_pixels(&window));
 }
 
 #[test]

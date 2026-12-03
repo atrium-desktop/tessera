@@ -34,4 +34,5 @@ maintainers.
 The machine-checked gates these standards describe are implemented by
 `xtask/`, clippy configuration, and the CI workflow: package conformity, crate
 dependency boundaries, bootstrap admission, vtable admission, ADR registry,
-panic discipline, chrome motion purity, formatting, and typos.
+build-profile contracts, panic discipline, chrome motion purity, formatting,
+and typos.

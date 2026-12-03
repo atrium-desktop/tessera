@@ -234,6 +234,12 @@ pub struct Window {
     /// Whether this window is currently displaying an attention pulse animation.
     #[cfg_attr(feature = "serde", serde(default))]
     pub attention_pulse: bool,
+    /// Content kind the client declared through `wp_content_type_v1`,
+    /// resolved over the window's whole surface tree (the most
+    /// timing-sensitive type wins, so a video subsurface marks the window as
+    /// video).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub content_type: tessera_primitives::ContentType,
     pub size_hints: SizeHints,
     pub state: WindowState,
     /// This snapshot is a presentation-only mirror for the physical human

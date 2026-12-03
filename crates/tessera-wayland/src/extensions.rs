@@ -23,6 +23,7 @@ use crate::{State, SurfaceRec, ffi};
 
 pub(crate) mod activation;
 mod color_management;
+mod content_type;
 mod cursor_shape;
 mod decoration;
 pub(crate) mod drm_syncobj;
@@ -46,6 +47,7 @@ mod xdg_foreign;
 
 pub(crate) use activation::*;
 pub(crate) use color_management::*;
+pub(crate) use content_type::*;
 pub(crate) use cursor_shape::*;
 pub(crate) use decoration::*;
 pub(crate) use drm_syncobj::*;

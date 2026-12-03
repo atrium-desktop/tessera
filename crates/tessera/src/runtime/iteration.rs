@@ -792,27 +792,8 @@ impl CompositorRuntime<'_> {
                 .as_ref()
                 .map(|config| config.wallpaper.clone())
                 .unwrap_or_default();
-            if wallpaper_before_reload != wallpaper_after_reload && !wallpaper_source_overridden() {
-                let size = self.host.physical_size();
-                match load_wallpaper(
-                    self.config.as_ref(),
-                    self.config_path.as_deref(),
-                    self.device,
-                    self.surface,
-                    size,
-                    DEFAULT_WALLPAPER,
-                ) {
-                    Ok((wallpaper, label)) => {
-                        self.wallpaper = Some(wallpaper);
-                        self.damage.force_full_redraw = true;
-                        log::info!("wallpaper: reloaded ({label})");
-                    }
-                    Err(error) => {
-                        log::warn!(
-                            "wallpaper: configured reload failed; keeping previous scene: {error}"
-                        );
-                    }
-                }
+            if wallpaper_before_reload != wallpaper_after_reload {
+                self.wallpaper_reload_pending = true;
             }
             if let Some(wallpaper) = self.wallpaper.as_mut() {
                 wallpaper.set_reduced_motion(
@@ -873,6 +854,7 @@ impl CompositorRuntime<'_> {
                 configurable: self.host.name() == "drm",
                 topology: configured_display_topology(self.config.as_ref()),
                 outputs: self.server.output_infos(),
+                vrr_modes: configured_vrr_modes(self.config.as_ref()),
                 error: None,
                 pending_revert_seconds: None,
             };
@@ -900,6 +882,34 @@ impl CompositorRuntime<'_> {
             // Theme selection follows the same live-reload contract as the
             // rest of the effective desktop-preferences snapshot.
             self.queue_app_scan();
+        }
+
+        if std::mem::take(&mut self.wallpaper_reload_pending) && !wallpaper_source_overridden() {
+            let size = self.host.physical_size();
+            match load_wallpaper(
+                self.config.as_ref(),
+                self.config_path.as_deref(),
+                self.device,
+                self.surface,
+                size,
+                DEFAULT_WALLPAPER,
+            ) {
+                Ok((mut wallpaper, label)) => {
+                    wallpaper.set_reduced_motion(
+                        self.config
+                            .as_ref()
+                            .is_some_and(|config| config.ui.reduced_motion),
+                    );
+                    self.wallpaper = Some(wallpaper);
+                    self.damage.force_full_redraw = true;
+                    log::info!("wallpaper: reloaded ({label})");
+                }
+                Err(error) => {
+                    log::warn!(
+                        "wallpaper: configured reload failed; keeping previous scene: {error}"
+                    );
+                }
+            }
         }
 
         if app_scan_due(

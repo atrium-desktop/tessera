@@ -6,7 +6,7 @@
 //!
 //! Follows the Model-Motion-View (MMV) architecture:
 //! - [`state`]: Headless, deterministic search, catalog, and action execution state machine.
-//! - [`motion`]: Progressive disclosure visibility dynamics driven via Optics `optics-motion`.
+//! - [`motion`]: Progressive disclosure visibility dynamics driven via `optics_ui::motion`.
 //! - [`rendering`]: Stateless UI projection using optics-ui Frame, typography tokens, and painted fills.
 
 pub mod motion;

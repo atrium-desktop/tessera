@@ -46,7 +46,8 @@ TESSERA_BACKEND=drm RUST_BACKTRACE=1 RUST_LOG=info \
 Replace `/dev/dri/card1` with the card that owns the display connectors being
 tested.
 
-Stage the development prefix from [Setup](../setup.md#build-and-run) before
+Stage the development prefix from the
+[Local Development Run Loop](../local-dev.md#1-start-a-session) before
 switching VTs when this test must include discovery of the Settings
 executable and its XDG metadata.
 

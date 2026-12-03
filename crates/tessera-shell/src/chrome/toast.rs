@@ -17,13 +17,14 @@ use std::sync::{Arc, Mutex};
 
 use optics_ui::{Align, Frame, Input, LayoutOpts, Rect};
 
-use crate::component::{Chrome, ChromeEvents, ChromeUpdate, Localizer, ellipsize};
+use crate::component::{Chrome, ChromeEvents, ChromeUpdate, ellipsize};
 use tessera_design::materials;
 use tessera_design::{Design, SurfaceRole};
 use tessera_desktop::notify::Notification;
 use tessera_desktop::notify::NotificationQueue;
 use tessera_desktop::window::Window;
 use tessera_desktop::workspace::WorkspaceSnapshot;
+use tessera_i18n::Localizer;
 
 const TOAST_W: f32 = 300.0;
 const TOAST_H: f32 = 64.0;
@@ -216,7 +217,7 @@ impl Chrome for Toast {
                         width: rect.w,
                         height: rect.h,
                         gap: 3.0,
-                        pad: 9.0,
+                        padding: optics_ui::Insets::all(9.0),
                         cross: Align::Start,
                         ..Default::default()
                     })

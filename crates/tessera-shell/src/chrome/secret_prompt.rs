@@ -265,7 +265,7 @@ impl Chrome for SecretPrompt {
                     border: design.colors.application_border,
                     border_width: design.strokes.hairline,
                     corner_radii: optics_ui::CornerRadii::uniform(design.radii.control),
-                    pad: 0.0,
+                    padding: optics_ui::Insets::ZERO,
                     ..materials::surface_layout()
                 },
             ),
@@ -301,7 +301,7 @@ impl Chrome for SecretPrompt {
                 },
                 LayoutOpts {
                     bg: design.colors.application_text,
-                    pad: 0.0,
+                    padding: optics_ui::Insets::ZERO,
                     ..materials::surface_layout()
                 },
             ),

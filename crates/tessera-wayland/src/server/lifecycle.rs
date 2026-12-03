@@ -242,6 +242,15 @@ impl Server {
                 data,
                 extensions::tearing_control_bind,
             );
+            // wp_content_type_v1 (staging) at v1: per-surface content kind
+            // hints for connector content type and presentation policy.
+            ffi::wl_global_create(
+                display,
+                &ffi::wp_content_type_manager_v1_interface,
+                1,
+                data,
+                extensions::content_type_bind,
+            );
             // wp_color_management_v1 (staging) at v1: parametric + ICC image
             // descriptions for client content tagging.
             ffi::wl_global_create(

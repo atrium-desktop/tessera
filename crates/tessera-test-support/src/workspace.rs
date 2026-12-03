@@ -111,8 +111,8 @@ fn package_for_binary(name: &str) -> Option<&'static str> {
     Some(match name {
         "tessera" => "tessera",
         "tessera-mcp" => "tessera-mcp",
-        "tessera-lock" | "tessera-lock-preview" => "tessera-lock",
-        "tessera-settings" | "tessera-settings-preview" => "tessera-settings",
+        "tessera-lock" => "tessera-lock",
+        "tessera-settings" => "tessera-settings",
         "tessera-idle" => "tessera-idle",
         "tessera-cast" | "tessera-castd" => "tessera-cast",
         _ => return None,

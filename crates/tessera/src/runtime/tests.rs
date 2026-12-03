@@ -344,7 +344,21 @@ fn icon_raster_scale_uses_effective_output_policy() {
 #[test]
 fn builtin_scopes_are_fail_closed_allowlists() {
     let scopes = builtin_ipc_scopes();
-    assert_eq!(scopes.len(), 5, "only the five built-in component scopes");
+    assert_eq!(scopes.len(), 6, "only the six built-in component scopes");
+
+    // The idle daemon may hold an idle inhibitor and do nothing else
+    // (ADR-0271): no command, no capture, no settings.
+    let idle = scopes
+        .get(tessera_protocol::LOCAL_IDLE_SCOPE)
+        .expect("built-in idle scope");
+    assert_eq!(
+        idle.ops.as_deref(),
+        Some(&[tessera_protocol::ActorCapability::IdleInhibit][..])
+    );
+    assert!(!idle.permits(&tessera_protocol::Command::Focus {
+        id: tessera_desktop::window::WindowId(9),
+        reveal: true,
+    }));
 
     // The Settings scope carries no operation: its lease authorizes settings
     // transactions only, and the IPC server refuses its commands by name.
@@ -580,6 +594,23 @@ fn builtin_scope_executables_cover_every_builtin_scope() {
             std::path::PathBuf::from("/usr/bin/tessera-settings"),
             std::path::PathBuf::from("/usr/local/bin/tessera-settings"),
         ]
+    );
+    // The idle scope admits the installed daemon, and in addition only the
+    // trusted sibling the compositor itself spawns (absent in unit tests).
+    let idle = builtin_scope_executables(tessera_protocol::LOCAL_IDLE_SCOPE).unwrap();
+    assert_eq!(
+        idle[..3],
+        [
+            std::path::PathBuf::from("/usr/bin/tessera-idle"),
+            std::path::PathBuf::from("/usr/libexec/tessera-idle"),
+            std::path::PathBuf::from("/usr/local/bin/tessera-idle"),
+        ]
+    );
+    assert!(
+        idle[3..]
+            .iter()
+            .all(|path| path.file_name() == Some(std::ffi::OsStr::new("tessera-idle"))),
+        "{idle:?}"
     );
     assert!(builtin_scope_executables("some-agent-scope").is_none());
 }

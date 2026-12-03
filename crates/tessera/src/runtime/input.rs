@@ -1520,7 +1520,7 @@ impl CompositorRuntime<'_> {
         let cursor_motion_plain = had_input
             && !non_cursor_input
             && pointer_motion_only
-            && !self.host.uses_software_cursor()
+            && !self.uses_software_cursor()
             && !session_locked
             && self.server.interactive().is_none()
             && !self.server.drag_active()
@@ -1542,7 +1542,7 @@ impl CompositorRuntime<'_> {
         if cursor_plane_only {
             had_input = false;
         }
-        let cursor_fast_path = self.host.supports_hardware_cursor()
+        let cursor_fast_path = self.hardware_cursor_available()
             && cursor_plane_only
             && (!cursor_hidden || client_cursor_hw_offload)
             && pointer_before != self.input_acc.cursor;
@@ -1991,6 +1991,8 @@ mod tests {
             color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
             role,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         }
     }
 

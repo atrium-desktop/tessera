@@ -481,6 +481,9 @@ pub struct DisplayStatus {
     /// Session default for connectors without an explicit role.
     pub topology: crate::output::DisplayTopology,
     pub outputs: Vec<OutputInfo>,
+    /// Per-connector configured adaptive-sync policy (`[[output]] vrr`, ADR-0272).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub vrr_modes: std::collections::BTreeMap<String, crate::output::VrrMode>,
     /// Last persistence/application failure, cleared by a successful edit.
     pub error: Option<String>,
     /// Seconds left before a tentative display edit is automatically reverted.
@@ -516,6 +519,9 @@ pub struct DisplaySettings {
     pub scale: Option<f64>,
     pub position: Option<Point>,
     pub primary: bool,
+    /// Optional adaptive-sync policy update (`None` keeps the existing setting).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub vrr: Option<crate::output::VrrMode>,
     /// Apply as a preview: the compositor starts a revert timer and only a
     /// matching [`SettingsAction::ConfirmDisplay`] keeps the change.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -889,6 +895,7 @@ mod tests {
             scale: Some(1.5),
             position: Some(Point { x: 0, y: 0 }),
             primary: true,
+            vrr: Some(crate::output::VrrMode::Automatic),
             tentative: false,
         };
         assert!(

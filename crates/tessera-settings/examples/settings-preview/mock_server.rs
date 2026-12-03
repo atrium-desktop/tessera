@@ -1,8 +1,8 @@
-//! In-process wire-level mock compositor IPC server for `tessera-settings-preview`
-//! (ADR-0257).
+//! In-process wire-level mock compositor IPC server for `settings-preview`
+//! (ADR-0257, ADR-0278).
 //!
 //! Serves the real `tessera_ipc::Server` protocol on a local unix socket so
-//! `tessera-settings-preview` (and `--mock-server-only` + production
+//! `settings-preview` (and `--mock-server-only` + production
 //! `tessera-settings --socket PATH`) exercises the real two-connection `Link`,
 //! scope negotiation, revisioned transactions, and `SettingsChanged` event
 //! fan-out without launching a compositor.
@@ -154,7 +154,7 @@ impl State {
     }
 }
 
-/// Wire-level mock IPC handler backing `tessera-settings-preview`.
+/// Wire-level mock IPC handler backing `settings-preview`.
 pub struct MockSettingsHandler {
     mode: FaultMode,
     state: Mutex<State>,
@@ -401,6 +401,17 @@ fn apply_display_edit(display: &mut DisplayStatus, edit: &DisplaySettings) -> Re
         }
     }
 
+    if let Some(vrr) = edit.vrr {
+        match vrr {
+            tessera_desktop::output::VrrMode::Off => {
+                display.vrr_modes.remove(&edit.connector);
+            }
+            mode => {
+                display.vrr_modes.insert(edit.connector.clone(), mode);
+            }
+        }
+    }
+
     if let Some(mode_spec) = edit.mode {
         if let Some(matched) = target
             .available_modes
@@ -448,6 +459,8 @@ fn make_output(
         color_caps: Default::default(),
         role: OutputRole::Extend,
         role_source: OutputRoleSource::Auto,
+        vrr: Default::default(),
+        scanout_device: Default::default(),
     }
 }
 
@@ -514,6 +527,7 @@ fn snapshot_desktop() -> SettingsSnapshot {
             )],
             error: None,
             pending_revert_seconds: None,
+            ..DisplayStatus::default()
         },
         material: Some(resolve_material(preferences.material, [])),
         preferences,
@@ -620,6 +634,7 @@ fn snapshot_laptop() -> SettingsSnapshot {
             )],
             error: None,
             pending_revert_seconds: None,
+            ..DisplayStatus::default()
         },
         material: Some(material),
         preferences,
@@ -654,6 +669,7 @@ fn snapshot_minimal() -> SettingsSnapshot {
             )],
             error: None,
             pending_revert_seconds: None,
+            ..DisplayStatus::default()
         },
         material: Some(resolve_material(preferences.material, [])),
         preferences,
@@ -770,6 +786,7 @@ mod tests {
                         scale: Some(1.5),
                         position: Some(Point { x: 2048, y: 0 }),
                         primary: false,
+                        vrr: None,
                         tentative: true,
                     },
                 },

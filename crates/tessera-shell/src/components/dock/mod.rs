@@ -5,7 +5,7 @@
 //!
 //! Follows the Model-Motion-View (MMV) architecture (ADR-0174):
 //! - [`state`]: Headless state machine (apps, drag-reorder, four-edge layout, autohide).
-//! - [`motion`]: Motion dynamics powered by Optics `optics-motion` (slide/fade & magnification springs).
+//! - [`motion`]: Motion dynamics powered by `optics_ui::motion` (slide/fade & magnification springs).
 //! - [`rendering`]: Pure presentation projection onto optics-ui Frame, Live Previews, and elevation.
 
 pub mod motion;
@@ -136,7 +136,7 @@ pub struct Dock {
     pub last_cursor: Option<(f32, f32)>,
     /// Most recently rendered logical display size.
     pub last_display: Option<(f32, f32)>,
-    /// Motion dynamics state (Optics `optics-motion` reveal spring and drain ring).
+    /// Motion dynamics state (`optics_ui::motion` reveal spring and drain ring).
     pub motion: DockMotion,
     /// Per-tile size springs keyed by tile key.
     pub sizes: HashMap<String, SpringState>,

@@ -5,8 +5,8 @@ use optics_gfx::{CanvasCommands, GradientStop};
 use optics_ui::{Align, Color, Rect};
 use tessera_config::LockScreenStyle;
 use tessera_design::materials::chrome_place;
-use tessera_lock::lock_layout_for;
 
+use crate::lock_layout_for;
 use crate::profile::Profile;
 use crate::render::{LockBackground, LockVisual};
 use crate::style::common::{
@@ -44,8 +44,7 @@ impl StylePainter for CinematicPainter {
             frame.logical.1 as f32,
         );
         let progress = frame.progress.clamp(0.0, 1.0);
-        if frame.state.presentation() == tessera_lock::PresentationMode::Ambient && progress <= 0.02
-        {
+        if frame.state.presentation() == crate::PresentationMode::Ambient && progress <= 0.02 {
             return;
         }
         let field_x = (layout.field_x + frame.feedback_offset) * frame.scale;
@@ -255,7 +254,7 @@ impl StylePainter for CinematicPainter {
                     h: layout.field_height,
                 },
                 optics_ui::LayoutOpts {
-                    pad: 0.0,
+                    padding: optics_ui::Insets::ZERO,
                     cross: Align::Stretch,
                     ..tessera_design::materials::surface_layout()
                 },
@@ -265,7 +264,7 @@ impl StylePainter for CinematicPainter {
                     .with_opts(&optics_ui::LayoutOpts {
                         width: layout.field_width,
                         height: layout.field_height,
-                        pad: 0.0,
+                        padding: optics_ui::Insets::ZERO,
                         cross: Align::Center,
                         ..Default::default()
                     })

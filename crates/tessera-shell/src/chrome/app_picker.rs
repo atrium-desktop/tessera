@@ -412,7 +412,7 @@ impl Chrome for AppPicker {
                 }
             };
             material.corner_radii = optics_ui::CornerRadii::uniform(design.radii.menu_item);
-            material.pad = 0.0;
+            material.padding = optics_ui::Insets::ZERO;
             let id = format!("tessera-app-picker-row-{pos}");
             frame.place(&id, &materials::chrome_place(rect, material), |frame| {
                 frame.row().with_opts(&stretch(rect)).show(|frame| {

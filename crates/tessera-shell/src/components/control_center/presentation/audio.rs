@@ -159,7 +159,7 @@ impl ControlCenter {
                         width: 80.0,
                         height: 36.0,
                         corner_radii: optics_ui::CornerRadii::uniform(10.0),
-                        pad: 6.0,
+                        padding: optics_ui::Insets::all(6.0),
                         gap: 4.0,
                         bg: hud.surface_recessed,
                         cross: Align::Center,
@@ -261,7 +261,7 @@ fn render_capture_banner(
             bg: hud.surface_recessed,
             border: hud.border,
             border_width: 1.0,
-            pad: 8.0,
+            padding: optics_ui::Insets::all(8.0),
             cross: Align::Center,
             gap: 6.0,
             ..Default::default()
@@ -325,7 +325,7 @@ fn render_output_rows(
                     .with_opts(&LayoutOpts {
                         width: area.w,
                         height: 44.0,
-                        pad: 8.0,
+                        padding: optics_ui::Insets::all(8.0),
                         corner_radii: optics_ui::CornerRadii::uniform(12.0),
                         bg: hud.surface_recessed,
                         cross: Align::Center,
@@ -389,7 +389,7 @@ fn render_input_rows(
                     .with_opts(&LayoutOpts {
                         width: area.w,
                         height: 44.0,
-                        pad: 8.0,
+                        padding: optics_ui::Insets::all(8.0),
                         corner_radii: optics_ui::CornerRadii::uniform(12.0),
                         bg: hud.surface_recessed,
                         cross: Align::Center,

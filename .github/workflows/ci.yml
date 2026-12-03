@@ -54,6 +54,8 @@ jobs:
         run: cargo run --package xtask -- check-install-manifest
       - name: Documentation links, anchors, and audience scope
         run: cargo run --package xtask -- check-docs
+      - name: Build-profile contracts (ADR-0279)
+        run: cargo run --package xtask -- check-profile
       - name: Install cargo-deny
         uses: taiki-e/install-action@v2
         with:
@@ -190,9 +192,18 @@ jobs:
             path="target/release/$bin"
             test -x "$path"
             needed=$(readelf -d -- "$path" | sed -n \
-              's/.*(NEEDED).*Shared library: \[\(liboptics_\(gfx\|ui\|scene\|svg\|text\|window\|material\|app\)\.so[^]]*\)\]/\1/p')
+              's/.*(NEEDED).*Shared library: \[\(liboptics_[a-z0-9_]*\.so[^]]*\)\]/\1/p')
             if [ -n "$needed" ]; then
               echo "ERROR: $path dynamically links Optics: $needed" >&2
+              exit 1
+            fi
+          done
+      - name: Verify release binaries ship stripped (ADR-0279)
+        run: |
+          for path in target/release/tessera target/release/tessera-*; do
+            [ -x "$path" ] || continue
+            if readelf -S -- "$path" | grep -q '\.symtab'; then
+              echo "ERROR: $path retains a symbol table; the shipping profile must strip" >&2
               exit 1
             fi
           done

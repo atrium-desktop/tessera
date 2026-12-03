@@ -4,7 +4,6 @@
 pub mod clipboard;
 pub mod gpu;
 pub mod input;
-#[allow(dead_code)]
 pub mod instance;
 pub mod link;
 
@@ -16,7 +15,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tessera_i18n::{Localizer, Message};
-use tessera_settings::SettingsHost;
 use tessera_wl_client::{
     AxisScroll, KeyEvent, Keysym, Modifiers, WakeReceiver, WakeSender, WakeSignal, XkbKeyboard,
     pipe_pair, run_event_loop, wake_channel,
@@ -62,6 +60,7 @@ use wayland_protocols::xdg::shell::client::{
     xdg_wm_base::{self, XdgWmBase},
 };
 
+use crate::SettingsHost;
 use gpu::{Graphics, RenderSurface};
 use input::InputState;
 use link::{Link, LinkEvent};

@@ -52,7 +52,7 @@ impl ControlCenter {
                                         width: 80.0,
                                         height: 36.0,
                                         corner_radii: optics_ui::CornerRadii::uniform(10.0),
-                                        pad: 6.0,
+                                        padding: optics_ui::Insets::all(6.0),
                                         gap: 4.0,
                                         bg: hud.surface_recessed,
                                         cross: Align::Center,
@@ -129,7 +129,7 @@ impl ControlCenter {
                                     };
                                     f.column().with_opts(&LayoutOpts {
                                             width: area.w,
-                                            pad: 12.0,
+                                            padding: optics_ui::Insets::all(12.0),
                                             corner_radii: optics_ui::CornerRadii::uniform(12.0),
                                             bg: hud.surface_recessed,
                                             border: hud.border,
@@ -153,7 +153,7 @@ impl ControlCenter {
                                     if status.cast.sessions.is_empty() {
                                         f.column().with_opts(&LayoutOpts {
                                                 width: area.w,
-                                                pad: 12.0,
+                                                padding: optics_ui::Insets::all(12.0),
                                                 corner_radii: optics_ui::CornerRadii::uniform(12.0),
                                                 bg: hud.surface_recessed,
                                                 cross: Align::Start,
@@ -182,7 +182,7 @@ impl ControlCenter {
                                             let (row, _) = f.row().with_opts(&LayoutOpts {
                                                     width: area.w,
                                                     height: 56.0,
-                                                    pad: 10.0,
+                                                    padding: optics_ui::Insets::all(10.0),
                                                     corner_radii: optics_ui::CornerRadii::uniform(12.0),
                                                     bg: hud.selection_surface,
                                                     border: hud.accent.with_alpha(80),
@@ -290,7 +290,7 @@ impl ControlCenter {
                                         f.row().with_opts(&LayoutOpts {
                                                 width: area.w,
                                                 height: 40.0,
-                                                pad: 8.0,
+                                                padding: optics_ui::Insets::all(8.0),
                                                 corner_radii: optics_ui::CornerRadii::uniform(10.0),
                                                 bg: hud.surface_recessed,
                                                 cross: Align::Center,
@@ -312,7 +312,7 @@ impl ControlCenter {
                                     if status.cast.sinks.is_empty() {
                                         f.column().with_opts(&LayoutOpts {
                                                 width: area.w,
-                                                pad: 16.0,
+                                                padding: optics_ui::Insets::all(16.0),
                                                 corner_radii: optics_ui::CornerRadii::uniform(12.0),
                                                 bg: hud.surface_recessed,
                                                 cross: Align::Center,
@@ -340,7 +340,7 @@ impl ControlCenter {
                                             let (row, _) = f.row().with_opts(&LayoutOpts {
                                                     width: area.w,
                                                     height: 56.0,
-                                                    pad: 8.0,
+                                                    padding: optics_ui::Insets::all(8.0),
                                                     corner_radii: optics_ui::CornerRadii::uniform(12.0),
                                                     bg: hud.surface_recessed,
                                                     cross: Align::Center,
@@ -441,7 +441,7 @@ impl ControlCenter {
                                     // Guidance
                                     f.row().with_opts(&LayoutOpts {
                                             width: area.w,
-                                            pad: 12.0,
+                                            padding: optics_ui::Insets::all(12.0),
                                             corner_radii: optics_ui::CornerRadii::uniform(12.0),
                                             bg: hud.surface_recessed,
                                             border: hud.border,

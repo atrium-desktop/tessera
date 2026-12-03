@@ -141,7 +141,7 @@ impl ControlCenter {
                     .with_opts(&LayoutOpts {
                         width: surface.w,
                         height: surface.h,
-                        pad: TRAY_PAD,
+                        padding: optics_ui::Insets::all(TRAY_PAD),
                         gap: TRAY_GAP,
                         cross: Align::Center,
                         ..Default::default()
@@ -440,7 +440,7 @@ impl ControlCenter {
                         width: popover_bounds.w,
                         height: popover_bounds.h,
                         gap: 0.0,
-                        pad: MENU_PAD,
+                        padding: optics_ui::Insets::all(MENU_PAD),
                         ..Default::default()
                     })
                     .show(|f| {

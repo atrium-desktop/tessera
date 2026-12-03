@@ -85,7 +85,7 @@ survive; its execution session cannot.
 | `GetWorkspaces` | `Workspaces` | `query`; Actor: `ObserveWorkspaces` |
 | `GetNotifications` | `Notifications` | `query`; Actor: `ObserveNotifications` |
 | `GetOutputs` | `Outputs` | `query`; Actor: `ObserveOutputs` |
-| `EnumerateOutputs` | `Outputs` (lean: connector, primary, physical rect, and role) | `query`; Actor: `ObserveOutputs` (protocol 29; role since 34) |
+| `EnumerateOutputs` | `Outputs` (lean: connector, primary, physical rect, role, and per-output `vrr`/`scanout_device` status) | `query`; Actor: `ObserveOutputs` (protocol 29; role since 34; `vrr` and `scanout_device` since 36) |
 | `GetJournal { since }` | `Journal` | `query`; Actor: `ObserveJournal` |
 | `GetInteractionDomains` | `InteractionDomains` | `query`; Actor: `ObserveInteractionDomains` |
 | `GetSettings` | `Settings` with a revisioned snapshot | `query`; Actor: `ObserveSettings` |
@@ -104,7 +104,7 @@ survive; its execution session cannot.
 | `Transact { expected_journal_seq?, expected_interaction_domain_revision?, ops }` | `Transact` with a commit receipt or a precondition conflict | `control`; every op authorized like its `Command` (protocol 28) |
 | `StreamOutputStart { max_fps, target, dmabuf, cursor }` | `StreamOutputStarted` | `control` + `StreamOutput` scope op |
 | `StreamOutputStop { stream_id }` | `StreamOutputStopped` | `control` + `StreamOutput` scope op |
-| `SetIdleInhibit { inhibit }` | `IdleInhibitSet { inhibited }` | `control` + `IdleInhibit` scope op |
+| `SetIdleInhibit { inhibit }` | `IdleInhibitSet { inhibited }` | `control` + `IdleInhibit` scope op (held by the `atrium-portal` and `tessera-idle` built-in scopes; the latter forwards session-bus `org.freedesktop.ScreenSaver` inhibitors, ADR-0271) |
 
 `Observe` (protocol 28, ADR-0125; the Observe primitive) reads windows,
 workspaces, outputs, notifications, Interaction Domains, and the journal
@@ -396,7 +396,7 @@ Nonzero stage times must be strictly increasing in the order shown.
 | Action | Payload | Effect |
 |--------|---------|--------|
 | `SetInput` | complete `InputConfig` (keyboard, mouse, touchpad, absolute-device mappings) | Validate, persist `[input]`, apply the mouse and touchpad profiles to live libinput devices, install absolute-device output bindings, and advertise the keyboard repeat rate to clients. |
-| `SetDisplay` | connector, optional role (`extend` or `mirror` + source; omitted = automatic), optional mode, scale, and position, and primary flag | Validate, atomically persist the output entry, and reconcile the live direct-DRM output. A mirror rejects scale/position/primary and follows its source's logical geometry (ADR-0243). |
+| `SetDisplay` | connector, optional role (`extend` or `mirror` + source; omitted = automatic), optional mode, scale, position, optional `vrr` (`off`/`auto`/`on`; omitted keeps the existing entry), and primary flag | Validate, atomically persist the output entry, and reconcile the live direct-DRM output. A mirror rejects scale/position/primary and follows its source's logical geometry (ADR-0243). `vrr` persists as `[[output]] vrr` (ADR-0272) and is ignored on connectors without `vrr_capable`. |
 | `SetDisplayTopology` | `auto`, `extend`, or `mirror` | Persist `[display] topology` and re-resolve connectors without an explicit role. |
 | `SetDesktopPreferences` | complete `DesktopPreferences` | Validate, atomically persist the `[appearance]` and preference-related `[ui]` fields, apply chrome and cursor policy, and refresh application icons. |
 | `SetIdle` | complete `IdleSettings` | Validate and atomically persist `[idle]`, then replace the supervised idle policy client. |

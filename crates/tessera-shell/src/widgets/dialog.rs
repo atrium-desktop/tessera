@@ -107,7 +107,7 @@ pub fn render_action_button(
             LayoutOpts {
                 bg,
                 corner_radii: optics_ui::CornerRadii::uniform(design.radii.control),
-                pad: 0.0,
+                padding: optics_ui::Insets::ZERO,
                 ..materials::surface_layout()
             },
         ),

@@ -442,3 +442,130 @@ mod tests {
         assert_eq!(Transform::from_name(""), None);
     }
 }
+
+mod scanout_source {
+    use super::*;
+
+    fn geometry() -> SurfaceGeometry {
+        SurfaceGeometry::default()
+    }
+
+    #[test]
+    fn whole_buffer_without_viewport_is_identity() {
+        let source = ScanoutSource::full(1920, 1080);
+        assert_eq!(geometry().scanout_source(1920, 1080), Some(source));
+        assert_eq!(source.w, 1920 << 16);
+        assert!(source.is_identity((1920, 1080), (1920, 1080)));
+        // Same source scaled onto a smaller destination is not identity.
+        assert!(!source.is_identity((1920, 1080), (960, 540)));
+    }
+
+    #[test]
+    fn viewport_crop_maps_through_buffer_scale_to_16_16() {
+        let geometry = SurfaceGeometry {
+            buffer_scale: 2,
+            viewport_src: Some(Rect::new(10, 20, 640, 360)),
+            viewport_dst: Some(Size { w: 1280, h: 720 }),
+            ..geometry()
+        };
+        assert_eq!(
+            geometry.scanout_source(1920, 1080),
+            Some(ScanoutSource {
+                x: 20 << 16,
+                y: 40 << 16,
+                w: 1280 << 16,
+                h: 720 << 16,
+            })
+        );
+    }
+
+    #[test]
+    fn inexpressible_mappings_are_rejected() {
+        let rotated = SurfaceGeometry {
+            transform: Transform::Rotate90,
+            ..geometry()
+        };
+        assert_eq!(rotated.scanout_source(640, 480), None);
+
+        let outside = SurfaceGeometry {
+            viewport_src: Some(Rect::new(600, 0, 100, 100)),
+            ..geometry()
+        };
+        assert_eq!(outside.scanout_source(640, 480), None);
+
+        let empty = SurfaceGeometry {
+            viewport_src: Some(Rect::new(0, 0, 0, 100)),
+            ..geometry()
+        };
+        assert_eq!(empty.scanout_source(640, 480), None);
+
+        let animating = SurfaceGeometry {
+            transition_size: Some(Size { w: 320, h: 240 }),
+            ..geometry()
+        };
+        assert_eq!(animating.scanout_source(640, 480), None);
+        assert_eq!(geometry().scanout_source(0, 480), None);
+    }
+}
+
+mod content_type {
+    use super::*;
+
+    #[test]
+    fn protocol_values_map_and_unknown_values_are_rejected() {
+        assert_eq!(ContentType::from_protocol(0), Some(ContentType::None));
+        assert_eq!(ContentType::from_protocol(1), Some(ContentType::Photo));
+        assert_eq!(ContentType::from_protocol(2), Some(ContentType::Video));
+        assert_eq!(ContentType::from_protocol(3), Some(ContentType::Game));
+        assert_eq!(ContentType::from_protocol(4), None);
+        assert_eq!(ContentType::from_protocol(u32::MAX), None);
+    }
+
+    #[test]
+    fn mixed_trees_resolve_to_the_most_timing_sensitive_type() {
+        assert_eq!(
+            ContentType::None.max(ContentType::Photo),
+            ContentType::Photo
+        );
+        assert_eq!(
+            ContentType::Video.max(ContentType::Photo),
+            ContentType::Video
+        );
+        assert_eq!(ContentType::Video.max(ContentType::Game), ContentType::Game);
+        assert_eq!(ContentType::Game.max(ContentType::None), ContentType::Game);
+    }
+}
+
+mod surface_to_buffer_matrix {
+    use super::*;
+
+    #[test]
+    fn test_inv_arch_169_matrix_equals_the_point_map_for_every_transform() {
+        let dims = (2560, 1440);
+        for transform in [
+            Transform::Normal,
+            Transform::Rotate90,
+            Transform::Rotate180,
+            Transform::Rotate270,
+            Transform::FlipHorizontal,
+            Transform::FlipRotate90,
+            Transform::FlipRotate180,
+            Transform::FlipRotate270,
+        ] {
+            let m = transform.surface_to_buffer_matrix(dims);
+            let (uw, uh) = if transform.swap_axes() {
+                (1440.0, 2560.0)
+            } else {
+                (2560.0, 1440.0)
+            };
+            for (x, y) in [(0.0, 0.0), (uw, 0.0), (0.0, uh), (uw, uh), (123.5, 77.25)] {
+                let expected = transform.map_surface_point_to_buffer((x, y), dims);
+                let got = (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+                assert!(
+                    (got.0 - expected.0).abs() < 1e-9 && (got.1 - expected.1).abs() < 1e-9,
+                    "{transform:?} ({x},{y}): matrix {got:?} vs map {expected:?}"
+                );
+            }
+        }
+    }
+}

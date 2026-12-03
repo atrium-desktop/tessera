@@ -191,14 +191,17 @@ Expected deactivation/fallback:
 
 ## Candidate Setup
 
-The first policy accepts one topmost, single-surface, opaque dma-buf toplevel
-with identity geometry. It rejects floating windows that cast compositor
-shadows, windows with transitions or attention feedback, and any window
-overlapped by chrome, a software cursor, IME popup, drag icon, or client cursor
-surface.
+The policy accepts one topmost, single-surface, opaque dma-buf toplevel whose
+buffer mapping a plane can express: a normal transform, optionally cropped or
+scaled through `wp_viewport` or a buffer size different from the window
+(ADR-0270). Floating windows qualify: their compositor shadow stays in
+Primary around the overlay plane (ADR-0269). It rejects windows with
+transitions, attention feedback, or a modal dim, and any window overlapped by
+chrome, a software cursor, IME popup, drag icon, or client cursor surface.
 
-The reliable trigger is **two tiled windows with an opaque video client on
-top**. Set `~/.config/tessera/config.toml`:
+The simplest trigger is **an opaque floating video window on top of a normal
+window**. Launch the clients below and raise the video window. To also cover
+the tiled path, set `~/.config/tessera/config.toml`:
 
 ```toml
 [layout]
@@ -231,6 +234,10 @@ Alternative single-surface dma-buf clients such as `weston-simple-egl` or
 | Scenario | Action | Expected |
 | --- | --- | --- |
 | Activation | Two tiled windows, focus the opaque video window | `overlay offload active for window ...` |
+| Floating with shadow | Float the opaque video window above another window and focus it | `overlay offload active for window ...`; the shadow around the video looks the same as in the disabled baseline |
+| Scaled video | Set the output to a fractional scale (for example 1.25) and repeat Activation. The client's buffer then differs from the physical target, so the plane scales | Either `overlay offload active for window ...` with geometry matching the disabled baseline and no edge artifacts, or one `kms-rejected` followed by stable composition; never repeated activation and fallback |
+| Cropped or viewport-scaled video | Use a single-surface dma-buf client that sets a `wp_viewport` source or destination (not `mpv --vo=dmabuf-wayland`, which uses a subsurface and is rejected as `not-single-surface`) | Only the viewport source region is shown, at the same position and size as with overlay disabled |
+| Focus shadow repaint | With the floating video offloaded, move focus away without covering the video (for example, click the desktop background or a window that does not overlap it), then focus the video again | The video's shadow switches between inactive and active alpha each time; no stale shadow band; overlay placement stays active |
 | Direct-scanout precedence | Make the same client fullscreen, hide chrome | `direct scanout active`; no overlay placement or overlay commit |
 | Buffer updates | Play, pause, seek, and scrub the video | No flicker, stale bands, or tearing |
 | Chrome overlap | `Super+S` (Control Center) | Overlay deactivates; `overlay offload inactive; compositing` |
@@ -269,16 +276,16 @@ Candidate policy rejection labels come from
 | `not-single-surface` | Subsurface/popup tree present | Use a single-surface client |
 | `shm-surface` | Candidate or its tree uses SHM | Use a dma-buf client |
 | `client-overlay` | IME, drag icon, or client cursor overlay is visible | Close it |
-| `scene-feedback` | Shadow, attention pulse, modal dim, or transition | Use tiled/maximized window |
+| `scene-feedback` | Attention pulse, modal dim, or transition | Wait for the transition; dismiss the modal or attention request |
 | `not-opaque` | Alpha or incomplete opaque region | Use XRGB or a full opaque region |
-| `not-identity-mapped` | Scaling, crop, viewport, or non-normal transform | Use a 1:1 buffer |
+| `unsupported-mapping` | Non-normal buffer transform, viewport source outside the buffer, or a surface whose composited rect is not the window rect (for example CSD shadows) | Use a client without buffer rotation or client-side decorations |
 | `color-managed` | Plane cannot express the surface color transform | Disable the color-managed path for now |
 | `chrome-overlap` | Dock/panel/menu intersects the candidate | Hide chrome or use the work area |
 | `software-cursor-overlap` | No hardware cursor plane while cursor is visible | Check cursor-plane allocation |
 | `outside-output` | Rectangle is not wholly inside one output | Move the window |
 | `no-overlay-plane` | No overlay plane discovered for this CRTC | Inspect the startup plane allocation log |
 | `plane-format` | Format/modifier unsupported by the overlay plane | Inspect plane formats/modifiers |
-| `kms-rejected` | Complete-set `TEST_ONLY` failed, including plane geometry, `zpos`, fence, or color constraints | Collect the kernel error and plane state |
+| `kms-rejected` | Complete-set `TEST_ONLY` failed, including plane geometry, scaling ratio, `zpos`, fence, or color constraints. The configuration is remembered and not retried until it changes | Collect the kernel error and plane state; note the buffer and target sizes for scaling refusals |
 
 `overlay presentation rejected; falling back to composition` means the
 `TEST_ONLY` or real commit failed after policy acceptance. The runtime disables
@@ -316,6 +323,11 @@ Removing the `TESSERA_OVERLAY_OFFLOAD` gate and enabling overlay offload by
 default may happen only after:
 
 - [ ] Activation and deactivation work on at least one real KMS driver.
+- [ ] A floating offloaded window keeps a correct shadow, and focus changes
+      repaint it without stale bands.
+- [ ] Scaled and cropped candidates either scan out with correct geometry or
+      are refused once and composite stably; the scaling limits observed per
+      driver are recorded.
 - [ ] The complete-set `TEST_ONLY` is accepted for the candidate format.
 - [ ] Video updates show no flicker, tearing, stale bands, or holes.
 - [ ] Chrome, overview, switcher, screenshot, lock, VT switch, and hotplug all
@@ -332,6 +344,80 @@ The architecture is already ratified by
 [ADR-0235](../adr/0235-overlay-offload-is-a-topmost-opaque-single-surface-candidate.md);
 this runbook is the hardware gate for changing the default policy from
 `Disabled` to enabled.
+
+## Video Underlay
+
+Subsurface video underlay (ADR-0277) is part of the same
+`TESSERA_OVERLAY_OFFLOAD=1` gate. It puts one opaque dma-buf **subsurface**
+below Primary and punches a transparent hole in Primary at its z-order, so
+browser and player video keeps its controls and subtitles composited above.
+
+Requirements:
+
+- a Primary plane that lists the alpha twin of the active scanout format
+  (`ARGB8888`/`ABGR8888`/`ABGR2101010`/`ARGB2101010`) with the same modifier;
+- a `zpos` range that admits an overlay plane strictly below Primary, either
+  because Primary's fixed `zpos` is above the overlay's minimum or because
+  Primary's writable `zpos` can be raised;
+- per-output render targets (not the union-scanout fallback).
+
+The most direct trigger is a video player that renders through a
+`wl_subsurface`, which ADR-0235 rejects as `not-single-surface` but underlay
+accepts:
+
+```bash
+mpv --no-config --vo=dmabuf-wayland --wayland-app-id=mpv /path/to/video.mkv &
+```
+
+Inspect:
+
+```bash
+grep -nE 'underlay candidate accepted|video underlay unavailable|overlay offload (active|inactive)' "$LOG"
+```
+
+| Scenario | Action | Expected |
+| --- | --- | --- |
+| Activation (fast path) | A browser `<video>` or `mpv --vo=dmabuf-wayland` with `content_type` video | `underlay candidate accepted by policy`; video plays with zero compositor redraws of its region |
+| Activation (untagged) | A player that never sets `wp_content_type_v1` | Underlay engages after roughly half a second of steady playback, not on the first frame |
+| Controls above the hole | Hover the player to reveal controls/subtitles | Controls and subtitles draw normally over the video; no black band, no clipped video |
+| Glass veto | Dock or Control Center overlapping the video | Underlay is refused (`backdrop-overlap`); the video composites normally and the glass shows real content, never black |
+| Pause | Pause playback and wait | Underlay disengages after the idle timeout and Primary returns to opaque `XRGB` |
+| Resize or move | Drag or resize the video window | Underlay disengages during the change and re-engages only after the geometry settles; no flicker loop |
+| Fallback | A driver that refuses the hole-punched set | One `kms-rejected`/`primary-alpha-unsupported`, then stable composition; never repeated attempts |
+| Overview / switcher / capture / lock | `Super+O`, `Super+Tab`, `tessera display capture`, `Super+L` | Underlay deactivates and each scene renders the video normally |
+
+Collect `drm_info` plane state (`zpos` ranges, Primary `pixel blend mode`, and
+alpha formats) for whatever driver you test.
+
+## Multi-GPU
+
+Multi-GPU (ADR-0276) lights outputs on every KMS card. Verify on a hybrid
+laptop plus an external port, and on a dock:
+
+1. **Discovery.** With both cards present, `tessera display` lists outputs from
+   every card, each with its `scanout_device` (`dev_id`, `foreign`). A desktop
+   whose monitors all hang off the discrete GPU must report the discrete card
+   as non-`foreign`; a hybrid laptop with the panel on the iGPU must report the
+   iGPU as non-`foreign`.
+2. **Render-device choice.** Check the logs: the compositor must pick the card
+   driving the internal panel (or `boot_vga`/integrated), so the dGPU can enter
+   RTD3 while the desktop is static. Confirm with `cat
+   /sys/bus/pci/devices/<dGPU>/power/runtime_status` staying `suspended` at
+   idle.
+3. **Cross-device presentation.** Move a window onto the foreign output. The
+   log reports either `DirectPeerImport` or `LinearStagingCopy` per connector;
+   a staging copy logs a warning above 4 ms. Video and scrolling must stay
+   smooth, with no tearing and no frame-rate collapse.
+4. **Direct scanout on a foreign output.** Run a fullscreen game on the
+   discrete-wired monitor with `DRI_PRIME`/`VK_ICD` selecting the discrete GPU.
+   Expect `direct scanout active` and no compositor redraw.
+5. **Feedback re-targeting.** Drag a window from the iGPU output to the dGPU
+   output and back. A client honoring `linux-dmabuf` v4 feedback reallocates for
+   the new `target_device`; check that `wayland-info`/client logs show the new
+   preferred tranche and that `LinearStagingCopy` stops being needed.
+6. **Unplug isolation.** Unplug the dock or the discrete card's output. Only
+   that card's outputs disappear; the primary desktop keeps running and no
+   atomic-commit errors appear for the surviving card.
 
 ## Related Documents
 

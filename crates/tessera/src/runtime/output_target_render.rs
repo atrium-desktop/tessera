@@ -135,6 +135,7 @@ struct TargetMeta {
     source: String,
     needs_present: bool,
     last_mirror_cursor_rect: Option<tessera_primitives::Rect>,
+    upright: Option<super::state::UprightComposition>,
 }
 
 /// Temporarily splits a presentation group's targets into disjoint `meta`,
@@ -173,6 +174,7 @@ impl GroupTargets {
                     source: target.source,
                     needs_present: target.needs_present,
                     last_mirror_cursor_rect: target.last_mirror_cursor_rect,
+                    upright: target.upright,
                 });
                 canvases.push(target.canvas);
                 surfaces.push(target.surface);
@@ -215,6 +217,7 @@ impl GroupTargets {
                     source: meta.source,
                     needs_present: meta.needs_present,
                     last_mirror_cursor_rect: meta.last_mirror_cursor_rect,
+                    upright: meta.upright,
                 },
             );
         }
@@ -509,7 +512,9 @@ impl CompositorRuntime<'_> {
         let Some(source) = self.host.output_source_rect(&output.connector) else {
             return Some(FrameDamage::Full);
         };
-        target_damage_frame(damage, source, target.mode)
+        // A transformed output's damage stays in its upright drawing space;
+        // the render loop rotates it for the scanout target (ADR-0273).
+        target_damage_frame(damage, source, drawing_size(output, target.mode))
     }
 
     /// Present a composed union image through every physical output target.
@@ -530,7 +535,7 @@ impl CompositorRuntime<'_> {
         };
         let groups = self.presentation_groups().to_vec();
         let outputs = self.server.output_infos();
-        let software_cursor = self.host.uses_software_cursor();
+        let software_cursor = self.uses_software_cursor();
         let explicit_sync = self.host.explicit_sync();
         let cursor = self.input_acc.cursor;
         let format = gfx_format_for_drm(presented.fourcc);
@@ -653,9 +658,24 @@ impl CompositorRuntime<'_> {
                                 .wait_dmabuf_acquire(image, fence)
                                 .map_err(|error| error.to_string())?;
                         }
+                        // A transformed output's union slice is upright; draw it
+                        // once under the transform to fill its panel (ADR-0273).
+                        let union_transform = output.geometry.transform;
+                        let (draw_rect, transformed) = if !output.role.is_mirror()
+                            && union_transform != tessera_primitives::Transform::Normal
+                        {
+                            let upright = drawing_size(output, mode);
+                            ((0.0, 0.0, upright.0 as f32, upright.1 as f32), true)
+                        } else {
+                            ((dst_x, dst_y, dst_w, dst_h), false)
+                        };
+                        if transformed {
+                            session.save();
+                            apply_output_transform(&session, union_transform, mode);
+                        }
                         session.draw_image_with(
                             image,
-                            (dst_x, dst_y, dst_w, dst_h),
+                            draw_rect,
                             &optics_gfx::ImageDrawOpts {
                                 src: Some((
                                     source_rect.origin.x as f32 / full_w,
@@ -667,6 +687,9 @@ impl CompositorRuntime<'_> {
                                 ..Default::default()
                             },
                         );
+                        if transformed {
+                            session.restore();
+                        }
                         if output.role.is_mirror() && !software_cursor && !cursor_hidden {
                             let source_scale = outputs
                                 .iter()
@@ -832,9 +855,10 @@ impl CompositorRuntime<'_> {
     )> {
         let active = self.overlay_state.active()?.clone();
         let sets = self.server.desktop_frame_sets();
-        let frame = self
-            .server
-            .toplevel_dmabuf_frames_with(&sets.visible, &sets.occluded)
+        // `sets.dmabuf` covers both toplevel surfaces (overlay above Primary)
+        // and subsurfaces (video underlay below Primary, ADR-0277).
+        let frame = sets
+            .dmabuf
             .into_iter()
             .find(|frame| frame.id == active.surface_id)?;
         Some((active, frame))
@@ -882,7 +906,9 @@ impl CompositorRuntime<'_> {
             Some((active, frame)) => (Some(active), Some(frame)),
             None => (None, None),
         };
-        let excluded_overlay_window = active_overlay.as_ref().map(|overlay| overlay.window);
+        let offloaded_scene_layer = active_overlay
+            .as_ref()
+            .map(OffloadedSceneLayer::from_placement);
         let target_primary_damage = if active_overlay.is_some() {
             primary_damage
         } else {
@@ -923,7 +949,7 @@ impl CompositorRuntime<'_> {
         let special_full = drew_preview_sources || model_active;
         let shell_composes = self.shell.requires_composition();
         let backdrop_material = self.shell.design().material;
-        let software_cursor = self.host.uses_software_cursor();
+        let software_cursor = self.uses_software_cursor();
         let explicit_sync = self.host.explicit_sync();
         let cursor = self.input_acc.cursor;
 
@@ -936,6 +962,10 @@ impl CompositorRuntime<'_> {
         let mut cursor_fallback = false;
         let mut reconfigured_or_inactive = false;
         let mut overlay_rejected = false;
+        // Set only when a complete-set overlay commit was refused. The
+        // overlay-only swap also reports `ScanoutUnsupported` for transient
+        // placement mismatches, which must not be memoized (ADR-0270).
+        let mut overlay_commit_refused = false;
         let mut began_renderer_frame = false;
 
         let mut targets = std::mem::take(&mut self.output_targets);
@@ -1004,6 +1034,8 @@ impl CompositorRuntime<'_> {
                             output: &active.output,
                             target: active.target,
                             zpos: active.zpos,
+                            underlay: active.underlay,
+                            primary_zpos: active.primary_zpos,
                         }) {
                         Ok(kms_fence) => {
                             kms_fence.append_to(&mut committed_fences);
@@ -1070,12 +1102,66 @@ impl CompositorRuntime<'_> {
                         group_ok = false;
                         break;
                     };
-                    let mode = group_targets.meta[idx].mode;
+                    let target_mode = group_targets.meta[idx].mode;
+                    let output_transform = output.geometry.transform;
+                    let rotated = output_transform != tessera_primitives::Transform::Normal;
+                    // Drawing space: upright for a transformed output, whose
+                    // retained composition is then drawn once under the
+                    // transform into the mode-sized target (ADR-0273).
+                    let mode = drawing_size(output, target_mode);
                     let logical = output.geometry.logical_size();
                     let logical_size = (logical.w.max(1) as u32, logical.h.max(1) as u32);
                     let scale = output.geometry.scale.as_f32().max(0.01);
                     let origin = output.geometry.logical_origin;
-                    let gfx_damage = target_current_damage.to_gfx_damage();
+                    let upright_reset = rotated
+                        && !group_targets.meta[idx]
+                            .upright
+                            .as_ref()
+                            .is_some_and(|upright| {
+                                upright.valid
+                                    && upright.size == mode
+                                    && upright.transform == output_transform
+                            });
+                    if !rotated {
+                        group_targets.meta[idx].upright = None;
+                    } else if upright_reset {
+                        match optics_gfx::Image::render_target(
+                            self.device,
+                            mode.0,
+                            mode.1,
+                            group_targets.meta[idx].format,
+                        ) {
+                            Ok(image) => {
+                                group_targets.meta[idx].upright =
+                                    Some(super::state::UprightComposition {
+                                        image,
+                                        size: mode,
+                                        transform: output_transform,
+                                        valid: false,
+                                    });
+                            }
+                            Err(error) => {
+                                log::warn!(
+                                    "{}: upright composition for transformed {connector} failed: {error}",
+                                    self.host.name()
+                                );
+                                permanently_failed.insert(connector.clone());
+                                group_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    let drawing_damage = if upright_reset {
+                        FrameDamage::Full
+                    } else {
+                        target_current_damage.clone()
+                    };
+                    let gfx_damage = if rotated {
+                        rotate_frame_damage(&drawing_damage, output_transform, target_mode)
+                            .to_gfx_damage()
+                    } else {
+                        target_current_damage.to_gfx_damage()
+                    };
                     let mut frame = match group_targets.surfaces[idx]
                         .begin_frame_timeout_with_damage(TARGET_ACQUIRE_TIMEOUT_NS, &gfx_damage)
                     {
@@ -1108,7 +1194,15 @@ impl CompositorRuntime<'_> {
                             FrameDamage::Full
                         }
                     };
-                    let canvas_damage = frame_damage_scope(&repaint, mode);
+                    // The scanout slot's own history (physical); a transformed
+                    // output draws only this frame's upright damage into its
+                    // retained composition, then copies the slot's history.
+                    let target_canvas_damage = frame_damage_scope(&repaint, target_mode);
+                    let canvas_damage = if rotated {
+                        frame_damage_scope(&drawing_damage, mode)
+                    } else {
+                        target_canvas_damage.clone()
+                    };
                     let chrome_in_damage_scope = if canvas_damage.is_empty() {
                         true
                     } else {
@@ -1200,7 +1294,7 @@ impl CompositorRuntime<'_> {
                                             color_scheme,
                                             soft_shadow_layer.as_ref(),
                                             shadow_style,
-                                            excluded_overlay_window,
+                                            offloaded_scene_layer,
                                         );
                                         canvas.restore();
                                         drawn
@@ -1223,97 +1317,150 @@ impl CompositorRuntime<'_> {
                         None => None,
                     };
                     let submitted = (|| -> Result<optics_gfx::SubmittedFrame<'_>, String> {
-                        let session = super::presentation::begin_desktop_output(
-                            &mut group_targets.canvases[idx],
-                            self.device,
-                            &mut frame,
-                            &mut self.wallpaper,
-                            logical_size,
-                            scale,
-                            self.clear,
-                            canvas_damage,
-                            model_active,
-                            wallpaper_occluded,
-                        )
-                        .map_err(|error| error.to_string())?;
-                        session.save();
-                        session.translate(-(origin.x as f32), -(origin.y as f32));
-                        draw_direct_desktop_scene(
-                            &session,
-                            self.device,
-                            self.renderer,
-                            self.server,
-                            RenderGeometry {
+                        let mut draw_body =
+                            |session: &optics_gfx::CanvasCommands<'_>| -> Result<(), String> {
+                                session.save();
+                                session.translate(-(origin.x as f32), -(origin.y as f32));
+                                draw_direct_desktop_scene(
+                                    session,
+                                    self.device,
+                                    self.renderer,
+                                    self.server,
+                                    RenderGeometry {
+                                        logical_size,
+                                        scale,
+                                    },
+                                    overview_active,
+                                    overview_progress,
+                                    window_switcher,
+                                    color_scheme,
+                                    soft_shadow_layer.as_ref(),
+                                    shadow_style,
+                                    offloaded_scene_layer,
+                                )
+                                .map_err(|error| error.to_string())?;
+                                session.restore();
+                                if let Some(slab) = backdrop_slab.as_ref() {
+                                    slab.draw(session);
+                                }
+                                if is_primary && shell_composes && chrome_in_damage_scope {
+                                    let _uploads = self.device.uploads_begin();
+                                    if let Err(error) =
+                                        unsafe { self.shell.submit(session.as_raw() as *mut _) }
+                                    {
+                                        log::warn!(
+                                            "compositor: shell chrome render failed on {connector}: {error}"
+                                        );
+                                    }
+                                }
+                                if is_primary {
+                                    if let Some(presentation) = window_switcher {
+                                        draw_window_switcher_cards(
+                                            session,
+                                            self.device,
+                                            self.renderer,
+                                            self.server,
+                                            scale,
+                                            presentation,
+                                        );
+                                    } else {
+                                        draw_live_preview_scenes(
+                                            session,
+                                            self.device,
+                                            self.renderer,
+                                            self.server,
+                                            scale,
+                                            live_previews,
+                                        );
+                                    }
+                                }
+                                session.save();
+                                session.translate(-(origin.x as f32), -(origin.y as f32));
+                                draw_client_overlays(
+                                    session,
+                                    self.device,
+                                    self.renderer,
+                                    self.server,
+                                    scale,
+                                    !client_cursor_on_hw_plane,
+                                    None,
+                                );
+                                if software_cursor && !cursor_hidden {
+                                    draw_software_cursor(
+                                        session,
+                                        self.device,
+                                        &mut self.cursor_cache,
+                                        cursor,
+                                        cursor_shape,
+                                        scale,
+                                    );
+                                }
+                                session.restore();
+                                Ok(())
+                            };
+                        if rotated {
+                            let upright = group_targets.meta[idx]
+                                .upright
+                                .as_mut()
+                                .ok_or_else(|| "upright composition missing".to_owned())?;
+                            // A failed pass leaves the retained image unknown.
+                            upright.valid = false;
+                            let session = super::presentation::begin_desktop_output_into_image(
+                                &mut group_targets.canvases[idx],
+                                self.device,
+                                optics_gfx::ImageTarget {
+                                    frame: &mut frame,
+                                    image: &mut upright.image,
+                                },
+                                &mut self.wallpaper,
                                 logical_size,
                                 scale,
-                            },
-                            overview_active,
-                            overview_progress,
-                            window_switcher,
-                            color_scheme,
-                            soft_shadow_layer.as_ref(),
-                            shadow_style,
-                            excluded_overlay_window,
-                        )
-                        .map_err(|error| error.to_string())?;
-                        session.restore();
-                        if let Some(slab) = backdrop_slab.as_ref() {
-                            slab.draw(&session);
-                        }
-                        if is_primary && shell_composes && chrome_in_damage_scope {
-                            let _uploads = self.device.uploads_begin();
-                            if let Err(error) =
-                                unsafe { self.shell.submit(session.as_raw() as *mut _) }
-                            {
-                                log::warn!(
-                                    "compositor: shell chrome render failed on {connector}: {error}"
-                                );
-                            }
-                        }
-                        if is_primary {
-                            if let Some(presentation) = window_switcher {
-                                draw_window_switcher_cards(
-                                    &session,
-                                    self.device,
-                                    self.renderer,
-                                    self.server,
-                                    scale,
-                                    presentation,
-                                );
-                            } else {
-                                draw_live_preview_scenes(
-                                    &session,
-                                    self.device,
-                                    self.renderer,
-                                    self.server,
-                                    scale,
-                                    live_previews,
-                                );
-                            }
-                        }
-                        session.save();
-                        session.translate(-(origin.x as f32), -(origin.y as f32));
-                        draw_client_overlays(
-                            &session,
-                            self.device,
-                            self.renderer,
-                            self.server,
-                            scale,
-                            !client_cursor_on_hw_plane,
-                            None,
-                        );
-                        if software_cursor && !cursor_hidden {
-                            draw_software_cursor(
-                                &session,
-                                self.device,
-                                &mut self.cursor_cache,
-                                cursor,
-                                cursor_shape,
-                                scale,
+                                self.clear,
+                                canvas_damage,
+                                wallpaper_occluded,
+                            )
+                            .map_err(|error| error.to_string())?;
+                            draw_body(&session)?;
+                            session.end().map_err(|error| error.to_string())?;
+                            let blit = group_targets.canvases[idx]
+                                .begin_session(
+                                    &mut frame,
+                                    optics_gfx::CanvasPassOptions {
+                                        clear: Some(optics_gfx::rgba(0, 0, 0, 255)),
+                                        damage: target_canvas_damage,
+                                    },
+                                )
+                                .map_err(|error| error.to_string())?;
+                            blit.save();
+                            apply_output_transform(&blit, output_transform, target_mode);
+                            blit.draw_image_with(
+                                &upright.image,
+                                (0.0, 0.0, mode.0 as f32, mode.1 as f32),
+                                &optics_gfx::ImageDrawOpts {
+                                    opaque_only: true,
+                                    ..Default::default()
+                                },
                             );
+                            blit.restore();
+                            blit.end().map_err(|error| error.to_string())?;
+                            upright.valid = true;
+                        } else {
+                            let session = super::presentation::begin_desktop_output(
+                                &mut group_targets.canvases[idx],
+                                self.device,
+                                &mut frame,
+                                &mut self.wallpaper,
+                                logical_size,
+                                scale,
+                                self.clear,
+                                canvas_damage,
+                                model_active,
+                                wallpaper_occluded,
+                            )
+                            .map_err(|error| error.to_string())?;
+                            draw_body(&session)?;
+                            session.end().map_err(|error| error.to_string())?;
                         }
-                        session.restore();
-                        session.end().map_err(|error| error.to_string())?;
                         frame.submit().map_err(|error| error.to_string())
                     })();
                     let submitted = match submitted {
@@ -1357,8 +1504,14 @@ impl CompositorRuntime<'_> {
                         lease: std::rc::Rc::new(exported.lease),
                         origin,
                         scale,
-                        mode,
-                        source_damage: target_current_damage.clone(),
+                        // The exported target is mode-sized; a transformed
+                        // output's damage is rotated into it (ADR-0273).
+                        mode: target_mode,
+                        source_damage: if rotated {
+                            rotate_frame_damage(&drawing_damage, output_transform, target_mode)
+                        } else {
+                            target_current_damage.clone()
+                        },
                     });
                 }
 
@@ -1672,6 +1825,8 @@ impl CompositorRuntime<'_> {
                                 output: &active.output,
                                 target: active.target,
                                 zpos: active.zpos,
+                                underlay: active.underlay,
+                                primary_zpos: active.primary_zpos,
                             })
                         }
                         _ => None,
@@ -1726,6 +1881,7 @@ impl CompositorRuntime<'_> {
                                     self.host.name()
                                 );
                                 overlay_rejected = true;
+                                overlay_commit_refused = true;
                             } else {
                                 match classify_target_commit_error(&error) {
                                     TargetCommitFailure::CursorFallback => {
@@ -1772,6 +1928,9 @@ impl CompositorRuntime<'_> {
         self.output_targets = targets;
 
         if overlay_rejected {
+            if overlay_commit_refused && let Some(surface) = overlay_frame.as_ref() {
+                self.remember_overlay_rejection(surface);
+            }
             self.overlay_state.deactivate();
             self.damage.force_full_redraw = true;
             self.invalidate_all_surface_damage();
@@ -1841,7 +2000,7 @@ impl CompositorRuntime<'_> {
             // without claiming any surface was resampled, and release any
             // retired buffers that became idle.
             if mirror_cursor_dirty
-                && self.host.supports_hardware_cursor()
+                && self.hardware_cursor_available()
                 && let Err(HostError::Drm(DrmError::CursorFallback)) = self.host.present_cursor()
             {
                 self.damage.force_full_redraw = true;
@@ -1928,6 +2087,55 @@ impl CompositorRuntime<'_> {
 
 /// Clip union-physical damage to one target and translate it into target-local
 /// `FrameDamage`. `None` means this target has no changed pixels.
+/// The size an output's scene is drawn at: its target mode, or the upright
+/// extent for a transformed output (ADR-0273).
+fn drawing_size(output: &tessera_desktop::output::OutputInfo, mode: (u32, u32)) -> (u32, u32) {
+    if output.geometry.transform == tessera_primitives::Transform::Normal {
+        mode
+    } else {
+        let (w, h) = output.geometry.upright_size();
+        (w.max(1) as u32, h.max(1) as u32)
+    }
+}
+
+/// Map upright drawing-space damage into the scanout target (ADR-0273).
+fn rotate_frame_damage(
+    damage: &FrameDamage,
+    transform: tessera_primitives::Transform,
+    mode: (u32, u32),
+) -> FrameDamage {
+    match damage {
+        FrameDamage::Area(rects) => FrameDamage::Area(
+            rects
+                .iter()
+                .map(|rect| {
+                    transform.map_surface_rect_to_buffer(*rect, (mode.0 as i32, mode.1 as i32))
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Make subsequent drawing map upright coordinates into the framebuffer of a
+/// `mode`-sized target under `transform` (ADR-0273).
+fn apply_output_transform(
+    canvas: &optics_gfx::CanvasCommands<'_>,
+    transform: tessera_primitives::Transform,
+    mode: (u32, u32),
+) {
+    let m = transform.surface_to_buffer_matrix((mode.0 as i32, mode.1 as i32));
+    // SAFETY: `canvas` is an active pass; the matrix is finite by construction.
+    unsafe {
+        optics_gfx::sys::optics_gfx_canvas_transform(
+            canvas.as_raw(),
+            optics_gfx::sys::optics_gfx_mat3x2 {
+                m: m.map(|value| value as f32),
+            },
+        );
+    }
+}
+
 fn target_damage_frame(
     damage: &FrameDamage,
     source: tessera_primitives::Rect,
@@ -2108,6 +2316,8 @@ mod tests {
             color_caps: Default::default(),
             role,
             role_source: OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         }
     }
 
@@ -2526,5 +2736,160 @@ mod tests {
         .unwrap();
         session.end().unwrap();
         retry_frame.submit().unwrap().present().unwrap();
+    }
+
+    #[test]
+    fn test_inv_arch_169_rotated_target_damage_matches_the_output_mapping() {
+        use tessera_primitives::{Rect, Transform};
+        for transform in [
+            Transform::Rotate90,
+            Transform::Rotate180,
+            Transform::Rotate270,
+            Transform::FlipRotate90,
+        ] {
+            let geometry = tessera_desktop::output::OutputGeometry {
+                mode: tessera_desktop::output::OutputMode {
+                    width: 2560,
+                    height: 1440,
+                    refresh_mhz: 60_000,
+                },
+                scale: tessera_desktop::output::Scale::IDENTITY,
+                transform,
+                logical_origin: tessera_primitives::Point::default(),
+                logical_size_override: None,
+            };
+            let info = tessera_desktop::output::OutputInfo {
+                connector: "DP-1".into(),
+                geometry,
+                kind: tessera_desktop::output::OutputKind::External,
+                available_modes: Vec::new(),
+                color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
+                role: tessera_desktop::output::OutputRole::Extend,
+                role_source: tessera_desktop::output::OutputRoleSource::Auto,
+                vrr: Default::default(),
+                scanout_device: Default::default(),
+            };
+            let upright = drawing_size(&info, (2560, 1440));
+            assert_eq!(
+                upright,
+                if transform.swap_axes() {
+                    (1440, 2560)
+                } else {
+                    (2560, 1440)
+                }
+            );
+            // Upright drawing-space damage rotates to exactly the framebuffer
+            // rect the shared output mapping produces for the same pixels.
+            let rect = Rect::new(100, 300, 50, 20);
+            let rotated =
+                rotate_frame_damage(&FrameDamage::Area(vec![rect]), transform, (2560, 1440));
+            assert_eq!(
+                rotated,
+                FrameDamage::Area(vec![geometry.logical_rect_to_physical(rect).unwrap()]),
+                "{transform:?}"
+            );
+            assert_eq!(
+                rotate_frame_damage(&FrameDamage::Full, transform, (2560, 1440)),
+                FrameDamage::Full
+            );
+        }
+    }
+
+    #[test]
+    fn test_inv_arch_170_union_srgb_blit_into_hdr_target_encodes_pq_at_output_white() {
+        let Ok(device) = optics_gfx::Device::new(true, &[], &[], 0) else {
+            return;
+        };
+        let render_sdr_white_into_hdr = |sdr_white_nits: f32| -> [u8; 4] {
+            let surface = optics_gfx::Surface::offscreen_with_color_options(
+                &device,
+                8,
+                8,
+                optics_gfx::SurfaceColorOptions {
+                    color_spaces: &[optics_gfx::ColorSpace::BT2020_PQ],
+                    hdr: Some(optics_gfx::SurfaceHdr {
+                        sdr_white_nits,
+                        metadata: None,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("HDR offscreen surface");
+            assert_eq!(surface.info().format, optics_gfx::Format::Rgb10a2Unorm);
+            let mut canvas = optics_gfx::Canvas::new(&surface).expect("HDR canvas");
+            // Floor-SDR white union image tagged sRGB, matching TargetImportCache.
+            let pixels = vec![255u8; 8 * 8 * 4];
+            let image = optics_gfx::Image::from_bytes_with_color_space(
+                &device,
+                8,
+                8,
+                optics_gfx::Format::Rgba8Unorm,
+                &pixels,
+                optics_gfx::ImageColorSpace {
+                    space: Some(optics_gfx::ColorSpace::SRGB),
+                    icc: None,
+                },
+            )
+            .expect("sRGB union image");
+            let mut frame = surface
+                .begin_frame_timeout_with_damage(
+                    TARGET_ACQUIRE_TIMEOUT_NS,
+                    &optics_gfx::Damage::Full,
+                )
+                .expect("begin HDR frame");
+            let session = canvas
+                .begin_session(
+                    &mut frame,
+                    optics_gfx::CanvasPassOptions {
+                        clear: Some(optics_gfx::rgba(0, 0, 0, 255)),
+                        damage: Vec::new(),
+                    },
+                )
+                .expect("begin HDR session");
+            session.draw_image_with(
+                &image,
+                (0.0, 0.0, 8.0, 8.0),
+                &optics_gfx::ImageDrawOpts {
+                    opaque_only: true,
+                    ..Default::default()
+                },
+            );
+            session.end().expect("end HDR session");
+            frame
+                .submit()
+                .expect("submit HDR frame")
+                .present()
+                .expect("present HDR frame");
+            let mut readback = vec![0u8; 8 * 8 * 4];
+            surface
+                .read_pixels(&mut readback)
+                .expect("read back HDR pixels");
+            [readback[0], readback[1], readback[2], readback[3]]
+        };
+
+        let p203 = render_sdr_white_into_hdr(203.0);
+        let p350 = render_sdr_white_into_hdr(350.0);
+        // `read_pixels` unpacks RGB10A2 to RGBA8:
+        // ST 2084 PQ(203/10000) ≈ 0.5807 (~148/255); PQ(350/10000) ≈ 0.6426 (~164/255).
+        // Verify conversion occurred (nowhere near 255 raw passthrough) and
+        // responds to per-output sdr_white_nits while staying neutral D65 white.
+        assert!(
+            (138..=158).contains(&p203[0])
+                && (138..=158).contains(&p203[1])
+                && (138..=158).contains(&p203[2])
+                && p203[3] == 255,
+            "expected PQ-encoded 203-nit white (~148/255), got {p203:?}"
+        );
+        assert!(
+            (154..=174).contains(&p350[0])
+                && (154..=174).contains(&p350[1])
+                && (154..=174).contains(&p350[2])
+                && p350[3] == 255,
+            "expected PQ-encoded 350-nit white (~164/255), got {p350:?}"
+        );
+        assert!(
+            p350[0] > p203[0] + 8,
+            "350 nits ({p350:?}) must exceed 203 nits ({p203:?})"
+        );
     }
 }

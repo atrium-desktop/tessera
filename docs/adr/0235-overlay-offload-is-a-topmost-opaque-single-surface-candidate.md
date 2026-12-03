@@ -15,7 +15,7 @@ negative_knowledge: true
 - Deciders: Tessera Architecture Working Group
 - Consulted: `crates/tessera-composite` (candidate policy), `crates/tessera-platform` (plane capabilities/commit), `crates/tessera` (scene facts/damage)
 - Amends: [ADR-0101](0101-dual-presentation-paths-and-conservative-kms-plane-allocation.md), [ADR-0234](0234-output-layers-are-plane-allocation-contracts-not-scene-layers.md)
-- Amended by: [ADR-0236](0236-overlay-placement-is-a-pure-state-machine.md) — placement transitions are a pure state machine with an explicit Primary-repaint contract; [ADR-0237](0237-a-direct-scanned-primary-excludes-overlay-offload.md) — a direct-scanned Primary excludes overlay offload; [ADR-0268](0268-per-output-overlay-offload-and-overlay-only-commits.md) — integrates overlay offload into per-output render targets and adds the zero-GPU overlay-only commit fast path.
+- Amended by: [ADR-0236](0236-overlay-placement-is-a-pure-state-machine.md) — placement transitions are a pure state machine with an explicit Primary-repaint contract; [ADR-0237](0237-a-direct-scanned-primary-excludes-overlay-offload.md) — a direct-scanned Primary excludes overlay offload; [ADR-0268](0268-per-output-overlay-offload-and-overlay-only-commits.md) — integrates overlay offload into per-output render targets and adds the zero-GPU overlay-only commit fast path; [ADR-0269](0269-compositor-outer-shadows-stay-in-primary-under-overlay-offload.md) — a compositor outer shadow is not scene feedback and stays in Primary under an offloaded window; [ADR-0270](0270-scaled-and-cropped-overlay-candidates-and-kernel-rejection-memo.md) — `[INV-ARCH-129]` accepts a plane-expressible crop or scale, proven by `TEST_ONLY`, and refused configurations are not retried unchanged.
 
 ---
 
@@ -179,7 +179,10 @@ records the architecture, and the runbook records the hardware gate.
   covers the policy gate, and the KMS system test covers the kernel proof.
 - `[INV-ARCH-129] Overlay Content Is Opaque, Identity-Mapped, and
   Color-Expressible.` Translucent, color-managed, scaled, cropped, or
-  transformed candidates are rejected. **Enforcement:**
+  transformed candidates are rejected. *Amended by
+  [ADR-0270](0270-scaled-and-cropped-overlay-candidates-and-kernel-rejection-memo.md):
+  a crop or scale that plane `SRC_*`/`CRTC_*` can express is accepted and
+  proven by `TEST_ONLY`.* **Enforcement:**
   `test_inv_arch_129_overlay_rejects_translucent_scaled_or_color_managed`
   and the accepted-plan `proptest`.
 
@@ -290,8 +293,10 @@ records the architecture, and the runbook records the hardware gate.
 - `Host::probe_overlay` / `DrmBackend::probe_overlay` import the candidate
   buffer, program Primary + Cursor + Overlay, and run `TEST_ONLY`. They never
   commit, never arm a page flip, and release the import immediately.
-- `Renderer::draw_surfaces_ordered_with_window_shadows_excluding` can remove a
-  complete window tree (including shadow and feedback) from the Primary pass.
+- `Renderer::draw_surfaces_ordered_with_window_shadows_excluding` removes the
+  excluded window's client surfaces and feedback from the Primary pass. Since
+  [ADR-0269](0269-compositor-outer-shadows-stay-in-primary-under-overlay-offload.md)
+  the window's compositor outer shadow stays in Primary at its z-order.
 - `DrmBackend::present_with_overlay` imports the client buffer through the
   client scanout cache, restates Primary + Cursor + Overlay, runs `TEST_ONLY`,
   then commits the complete set. `OverlayScanout` retires with the page flip

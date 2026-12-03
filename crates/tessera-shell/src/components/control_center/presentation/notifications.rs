@@ -42,7 +42,7 @@ impl ControlCenter {
                     .with_opts(&LayoutOpts {
                         width: rect.w,
                         height: rect.h,
-                        pad: layout::CARD_PAD,
+                        padding: optics_ui::Insets::all(layout::CARD_PAD),
                         gap: layout::SECTION_GAP,
                         cross: Align::Stretch,
                         ..Default::default()
@@ -175,7 +175,7 @@ fn notification_card(
         .with_opts(&LayoutOpts {
             width,
             height: NOTIFICATION_H,
-            pad: 12.0,
+            padding: optics_ui::Insets::all(12.0),
             gap: 10.0,
             corner_radii: optics_ui::CornerRadii::uniform(12.0),
             bg: hud.surface_recessed,

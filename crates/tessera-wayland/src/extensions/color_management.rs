@@ -193,6 +193,41 @@ fn pipeline_identity(state: *mut State) -> u32 {
     }
 }
 
+/// The pipeline one output presents (ADR-0274): its own when the backend
+/// reported one, else the session floor.
+fn connector_pipeline(state: *mut State, connector: Option<&str>) -> ColorPipeline {
+    unsafe {
+        if state.is_null() {
+            return ColorPipeline::Sdr;
+        }
+        connector
+            .and_then(|connector| (*state).output_color_pipelines.get(connector).copied())
+            .unwrap_or((*state).color_pipeline)
+    }
+}
+
+/// The identity naming `pipeline`'s output description: the session
+/// record's for the session pipeline, else one fixed identity per variant.
+fn pipeline_identity_for(state: *mut State, pipeline: ColorPipeline) -> u32 {
+    unsafe {
+        if state.is_null() {
+            return 1;
+        }
+        if pipeline == (*state).color_pipeline {
+            return (*state).color_pipeline_identity;
+        }
+        let index = match pipeline {
+            ColorPipeline::Sdr => 0,
+            ColorPipeline::SdrDeepColor => 1,
+            ColorPipeline::Hdr => 2,
+        };
+        if (*state).color_variant_identities[index] == 0 {
+            (*state).color_variant_identities[index] = (*state).alloc_color_identity();
+        }
+        (*state).color_variant_identities[index]
+    }
+}
+
 /// A fresh identity for a client-created description record.
 fn fresh_identity(state: *mut State) -> u32 {
     unsafe {
@@ -328,7 +363,7 @@ unsafe extern "C" fn color_manager_get_output(
     client: *mut ffi::wl_client,
     mgr: *mut ffi::wl_resource,
     id: u32,
-    _output: *mut ffi::wl_resource,
+    output: *mut ffi::wl_resource,
 ) {
     unsafe {
         let state = ffi::wl_resource_get_user_data(mgr) as *mut State;
@@ -350,6 +385,17 @@ unsafe extern "C" fn color_manager_get_output(
         );
         if !state.is_null() {
             (*state).color_management_outputs.push(res);
+            // Remember which connector this object describes (ADR-0274).
+            let global = if output.is_null() {
+                std::ptr::null_mut()
+            } else {
+                ffi::wl_resource_get_user_data(output) as *mut crate::OutputGlobal
+            };
+            if !global.is_null() {
+                (*state)
+                    .color_output_connectors
+                    .insert(res, (*global).info.connector.clone());
+            }
         }
     }
 }
@@ -370,6 +416,7 @@ unsafe extern "C" fn color_output_resource_destroy(res: *mut ffi::wl_resource) {
             (*state)
                 .color_management_outputs
                 .retain(|&entry| entry != res);
+            (*state).color_output_connectors.remove(&res);
         }
     }
 }
@@ -381,13 +428,19 @@ unsafe extern "C" fn color_output_get_image_description(
 ) {
     unsafe {
         let state = ffi::wl_resource_get_user_data(res) as *mut State;
+        let connector = if state.is_null() {
+            None
+        } else {
+            (*state).color_output_connectors.get(&res).cloned()
+        };
+        let pipeline = connector_pipeline(state, connector.as_deref());
         create_image_description_resource(
             client,
             ffi::wl_resource_get_version(res) as u32,
             id,
-            pipeline_description(state),
+            ContentColor::Parametric(pipeline.output_color()),
             true,
-            pipeline_identity(state),
+            pipeline_identity_for(state, pipeline),
         );
     }
 }
@@ -630,15 +683,22 @@ unsafe extern "C" fn color_feedback_get_preferred(
             return;
         }
         let state = (*(*feedback).surface).state;
-        // The preferred description is what the framebuffer is written in:
-        // matching it exactly skips every conversion.
+        // The preferred description is what the surface's output is written
+        // in (ADR-0274): matching it exactly skips every conversion.
+        let root = crate::surface_root_toplevel((*feedback).surface);
+        let connector = if state.is_null() || root.is_null() {
+            None
+        } else {
+            crate::human_output_connector_for_window(&*state, (*root).window.id).map(str::to_owned)
+        };
+        let pipeline = connector_pipeline(state, connector.as_deref());
         create_image_description_resource(
             client,
             ffi::wl_resource_get_version(res) as u32,
             id,
-            pipeline_description(state),
+            ContentColor::Parametric(pipeline.output_color()),
             true,
-            pipeline_identity(state),
+            pipeline_identity_for(state, pipeline),
         );
     }
 }
@@ -1499,5 +1559,34 @@ mod tests {
             hdr.luminances,
             Some(tessera_primitives::color::Luminances::HDR)
         );
+    }
+
+    #[test]
+    fn test_inv_arch_170_each_output_describes_its_own_pipeline() {
+        if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+            eprintln!("skipping: XDG_RUNTIME_DIR not set");
+            return;
+        }
+        let mut server = crate::Server::new().expect("Server::new");
+        server.set_color_pipeline(ColorPipeline::Sdr);
+        server.set_output_color_pipelines(std::collections::HashMap::from([(
+            "DP-1".to_owned(),
+            ColorPipeline::Hdr,
+        )]));
+        let state: *mut State = server.state.as_mut();
+        // The upgraded output presents HDR; others, and unknown objects,
+        // present the session floor.
+        assert_eq!(connector_pipeline(state, Some("DP-1")), ColorPipeline::Hdr);
+        assert_eq!(
+            connector_pipeline(state, Some("HDMI-A-1")),
+            ColorPipeline::Sdr
+        );
+        assert_eq!(connector_pipeline(state, None), ColorPipeline::Sdr);
+        // Each pipeline has one stable identity, distinct from the session's.
+        let session = pipeline_identity_for(state, ColorPipeline::Sdr);
+        let hdr = pipeline_identity_for(state, ColorPipeline::Hdr);
+        assert_ne!(session, hdr);
+        assert_ne!(hdr, 0);
+        assert_eq!(pipeline_identity_for(state, ColorPipeline::Hdr), hdr);
     }
 }

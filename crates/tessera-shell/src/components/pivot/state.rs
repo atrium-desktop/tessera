@@ -3,10 +3,11 @@
 //! Owns application filtering, query state, category selections, and action execution
 //! with zero graphical, GPU, or optics-ui dependencies.
 
-use crate::component::{ChromeEvents, Message};
+use crate::component::ChromeEvents;
 use tessera_desktop::app::{BuiltInApplication, Entry};
 use tessera_desktop::launcher::{Launch, Launcher as SearchBrain};
 use tessera_desktop::system::SystemAction;
+use tessera_i18n::Message;
 use tessera_launch_services::{IntentAction, SystemCmd};
 
 /// Standard categories for visual application inventory.

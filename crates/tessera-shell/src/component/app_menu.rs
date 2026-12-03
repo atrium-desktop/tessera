@@ -379,7 +379,7 @@ impl AppMenu {
                         width: bounds.w,
                         height: bounds.h,
                         gap: 0.0,
-                        pad: MENU_PAD,
+                        padding: optics_ui::Insets::all(MENU_PAD),
                         ..Default::default()
                     })
                     .show(|frame| {

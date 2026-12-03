@@ -31,8 +31,8 @@ pub use popup::{POPUP_GAP, POPUP_MARGIN, PopupSide, place_popup, place_popup_sid
 pub use preview::{LivePreviewPresentation, PreviewCard, WindowSwitcherPresentation};
 pub use text::{ellipsize, truncate};
 
-/// Backward compatibility alias for legacy imports.
-pub use tessera_i18n::{Language, Localizer, Message};
+/// Localization vocabulary carried across the chrome contract.
+pub use tessera_i18n::{Localizer, Message};
 
 pub use tessera_desktop::settings::SettingsAction;
 pub use tessera_desktop::system::ResourceStats;
@@ -477,9 +477,6 @@ pub enum InteractionDomainIntent {
     },
 }
 
-/// Canonical panel event sink alias (ADR-0155).
-pub type PanelEvents = ChromeEvents;
-
 /// Interaction intents chrome components emit during a frame. The core
 /// collects these and the main loop drains them into server window-management
 /// actions or, for [`ChromeEvents::spawn`], into `tessera-launch`. Scalar intents
@@ -723,9 +720,6 @@ pub enum ChromeUpdate<'a> {
     /// edge Hot Zone stands down while the Dock is already permanently shown).
     DockExpanded(bool),
 }
-
-/// Canonical panel component trait alias (ADR-0155).
-pub use Chrome as Panel;
 
 /// One piece of compositor chrome.
 ///
@@ -1201,7 +1195,7 @@ mod tests {
                 "a full-output veil has no corners"
             );
             assert_eq!(material.border_width, 0.0);
-            assert_eq!(material.pad, 0.0);
+            assert_eq!(material.padding, optics_ui::Insets::ZERO);
             let veil = material.bg.components().3;
             assert!(veil > 0, "the veil carries a visible wash");
             assert!(

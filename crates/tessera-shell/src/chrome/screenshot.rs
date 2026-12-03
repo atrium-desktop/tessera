@@ -412,7 +412,7 @@ impl ScreenshotSelector {
                 .with_opts(&LayoutOpts {
                     width: rect.w,
                     height: rect.h,
-                    pad: STATUS_PAD,
+                    padding: optics_ui::Insets::all(STATUS_PAD),
                     cross: Align::Center,
                     ..Default::default()
                 })
@@ -720,7 +720,7 @@ fn render_rounded_scrim_corners(frame: &mut Frame, hole: UiRect, radius: f32, co
     }
     let layer = LayoutOpts {
         gap: 0.0,
-        pad: 0.0,
+        padding: optics_ui::Insets::ZERO,
         cross: Align::Stretch,
         ..materials::surface_layout()
     };
@@ -734,7 +734,7 @@ fn render_rounded_scrim_corners(frame: &mut Frame, hole: UiRect, radius: f32, co
                     width: hole.w,
                     height: hole.h,
                     gap: 0.0,
-                    pad: 0.0,
+                    padding: optics_ui::Insets::ZERO,
                     cross: Align::Stretch,
                     ..Default::default()
                 })
@@ -761,7 +761,7 @@ fn render_scrim_corner_band(frame: &mut Frame, width: f32, band: CornerBand, col
             width,
             height: band.height,
             gap: 0.0,
-            pad: 0.0,
+            padding: optics_ui::Insets::ZERO,
             cross: Align::Stretch,
             ..Default::default()
         })

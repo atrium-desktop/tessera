@@ -390,6 +390,8 @@ fn test_output(
         color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
         role: tessera_desktop::output::OutputRole::Extend,
         role_source: tessera_desktop::output::OutputRoleSource::Auto,
+        vrr: Default::default(),
+        scanout_device: Default::default(),
     }
 }
 

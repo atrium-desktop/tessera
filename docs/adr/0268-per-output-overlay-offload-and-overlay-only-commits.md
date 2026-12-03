@@ -19,6 +19,8 @@ negative_knowledge: true
   [ADR-0247](0247-per-output-render-targets.md)
   (removes the mutual exclusion between per-output render targets and KMS
   overlay offload)
+- Amended by: [ADR-0270](0270-scaled-and-cropped-overlay-candidates-and-kernel-rejection-memo.md) — overlay commits program the derived 16.16 source rectangle; refused configurations are remembered instead of retried every frame.
+- Amended by: [ADR-0269](0269-compositor-outer-shadows-stay-in-primary-under-overlay-offload.md) — floating windows that cast compositor shadows are eligible; activation changes damage Primary so the overlay-only path never keeps a stale shadow.
 
 ---
 

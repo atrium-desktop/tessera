@@ -659,10 +659,20 @@ struct OrderedSurfaceOptions<'a> {
     map: Option<&'a WindowMap<'a>>,
     windows: Option<&'a [tessera_desktop::window::Window]>,
     window_filter: Option<&'a HashSet<tessera_desktop::window::WindowId>>,
-    /// Windows whose complete surface trees are painted by another output
-    /// layer (today: a validated overlay candidate). Excluded windows also
-    /// lose their shadow and window feedback in this pass.
+    /// Windows whose client surface trees are painted by another output
+    /// layer (today: a validated overlay candidate). Their surfaces and
+    /// window feedback contribute no pixels to this pass, but their
+    /// compositor-owned outer shadow is still painted at the window's
+    /// z-order (ADR-0269): the shadow lies outside or beneath the opaque
+    /// window rect, so the overlay plane covers exactly what the client
+    /// blit would have covered.
     window_exclude: Option<&'a HashSet<tessera_desktop::window::WindowId>>,
+    /// One dma-buf subsurface id whose exact composited rectangle is cleared
+    /// to transparent `(0, 0, 0, 0)` at its z-order instead of drawing its
+    /// buffer, so a proven KMS underlay plane below Primary shows through
+    /// while controls, subtitles, and overlapping windows above it composite
+    /// normally (ADR-0277, `[INV-ARCH-172]`).
+    underlay_hole_surface: Option<usize>,
     mapped_style: Option<MappedSurfaceStyle>,
     /// Per-window blurred shadow images, pre-rendered by the composition
     /// root through the Optics shadow operator (ADR-0139). Keyed by window
@@ -764,29 +774,44 @@ fn ordered_surface_sources(
     sources
 }
 
+/// One ordered surface of the Primary pass with its window decorations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OrderedWindowSurface {
+    source: OrderedSurfaceSource,
+    window: Option<tessera_desktop::window::WindowId>,
+    /// Last painted surface of its owning window: carries window feedback.
+    feedback: bool,
+    /// Whether the client pixels are blitted in this pass. False for a window
+    /// another output layer scans out; the entry still anchors that window's
+    /// shadow at its z-order (ADR-0269).
+    paint: bool,
+}
+
 // Attach feedback only to the last visible surface of its owning window.
 // Resolve ownership after filtering so hidden trees never emit decorations.
+// Excluded windows keep their entries (unpainted, without feedback) so their
+// compositor shadow stays in the Primary pass.
 fn ordered_window_surfaces(
     sources: Vec<OrderedSurfaceSource>,
     owner: impl Fn(OrderedSurfaceSource) -> Option<tessera_desktop::window::WindowId>,
     filter: Option<&HashSet<tessera_desktop::window::WindowId>>,
     exclude: Option<&HashSet<tessera_desktop::window::WindowId>>,
-) -> Vec<(
-    OrderedSurfaceSource,
-    Option<tessera_desktop::window::WindowId>,
-    bool,
-)> {
+) -> Vec<OrderedWindowSurface> {
     let mut surfaces = sources
         .into_iter()
         .filter_map(|source| {
             let window = owner(source);
-            (surface_passes_window_filter(window, filter) && !surface_is_excluded(window, exclude))
-                .then_some((source, window, false))
+            surface_passes_window_filter(window, filter).then_some(OrderedWindowSurface {
+                source,
+                window,
+                feedback: false,
+                paint: !surface_is_excluded(window, exclude),
+            })
         })
         .collect::<Vec<_>>();
     let mut seen = HashSet::new();
-    for (_, window, last) in surfaces.iter_mut().rev() {
-        *last = window.is_some_and(|window| seen.insert(window));
+    for surface in surfaces.iter_mut().rev().filter(|surface| surface.paint) {
+        surface.feedback = surface.window.is_some_and(|window| seen.insert(window));
     }
     surfaces
 }
@@ -834,6 +859,18 @@ fn surface_is_excluded(
 /// by the inline stroke path and the Optics blurred-shadow path (ADR-0139).
 pub fn window_casts_shadow(window: &tessera_desktop::window::Window) -> bool {
     window_casts_resize_shadow(window)
+}
+
+/// Whether compositor feedback modulates the window's *own* pixels this
+/// frame: the modal-suspension dim, the attention-pulse border, or an
+/// in-flight open/close/move transition. A window like that cannot be
+/// scanned out unmodified on an overlay plane.
+///
+/// The compositor's outer shadow is deliberately not part of this: it is
+/// painted outside (or beneath) the opaque window rect and stays in Primary
+/// when the window is offloaded (ADR-0269, `[INV-ARCH-161]`).
+pub fn window_modulates_own_pixels(window: &tessera_desktop::window::Window) -> bool {
+    window.attention_pulse || window.suspended_by_modal || window.transition.is_some()
 }
 
 fn window_casts_resize_shadow(window: &tessera_desktop::window::Window) -> bool {
@@ -1165,13 +1202,15 @@ impl Renderer {
         );
     }
 
-    /// Ordered mixed-backing drawing with shadows, excluding complete window
-    /// trees that another output layer will scan out.
+    /// Ordered mixed-backing drawing with shadows, excluding the client
+    /// surface trees that another output layer will scan out.
     ///
     /// The caller must have proven the excluded window opaque and topmost, and
-    /// must own the old/new Primary damage when the excluded set changes. This
-    /// method only guarantees that the excluded tree (including its shadow and
-    /// modal/attention feedback) contributes no pixels to this pass.
+    /// must own the old/new Primary damage when the excluded set changes. The
+    /// excluded tree's surfaces and modal/attention feedback contribute no
+    /// pixels to this pass; its compositor-owned outer shadow is still drawn
+    /// at the window's z-order so it shows around the overlay plane
+    /// (ADR-0269).
     #[allow(clippy::too_many_arguments)]
     pub fn draw_surfaces_ordered_with_window_shadows_excluding(
         &mut self,
@@ -1185,6 +1224,37 @@ impl Renderer {
         shadow_style: tessera_desktop::window::WindowShadowStyle,
         excluded: &HashSet<tessera_desktop::window::WindowId>,
     ) {
+        self.draw_surfaces_ordered_with_window_shadows_and_underlay(
+            device,
+            canvas,
+            order,
+            shm,
+            dmabuf,
+            windows,
+            soft_shadows,
+            shadow_style,
+            excluded,
+            None,
+        );
+    }
+
+    /// Ordered mixed-backing drawing with shadows, excluding overlay windows
+    /// (ADR-0269) and optionally punching a transparent `(0, 0, 0, 0)` hole at
+    /// `underlay_hole_surface`'s exact z-order (ADR-0277, `[INV-ARCH-172]`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_surfaces_ordered_with_window_shadows_and_underlay(
+        &mut self,
+        device: &optics_gfx::Device,
+        canvas: &optics_gfx::CanvasCommands<'_>,
+        order: &[usize],
+        shm: &[SurfacePixels<'_>],
+        dmabuf: &[SurfaceDmabuf],
+        windows: &[tessera_desktop::window::Window],
+        soft_shadows: Option<&SoftShadowLayer<'_>>,
+        shadow_style: tessera_desktop::window::WindowShadowStyle,
+        excluded: &HashSet<tessera_desktop::window::WindowId>,
+        underlay_hole_surface: Option<usize>,
+    ) {
         self.draw_surfaces_ordered_impl(
             device,
             canvas,
@@ -1196,6 +1266,7 @@ impl Renderer {
                 soft_shadows,
                 shadow_style,
                 window_exclude: Some(excluded),
+                underlay_hole_surface,
                 ..Default::default()
             },
         );
@@ -1349,7 +1420,13 @@ impl Renderer {
             options.window_filter,
             options.window_exclude,
         );
-        for (source, window_id, last) in surfaces {
+        for OrderedWindowSurface {
+            source,
+            window: window_id,
+            feedback,
+            paint,
+        } in surfaces
+        {
             if let Some(window_id) = window_id
                 && shadowed.insert(window_id)
                 && let Some(window) = windows.as_ref().and_then(|windows| windows.get(&window_id))
@@ -1433,6 +1510,9 @@ impl Renderer {
                     }
                 }
             }
+            if !paint {
+                continue;
+            }
             match source {
                 OrderedSurfaceSource::Shm(index) => self.draw_toplevels_impl(
                     device,
@@ -1441,15 +1521,28 @@ impl Renderer {
                     map,
                     mapped_style,
                 ),
-                OrderedSurfaceSource::Dmabuf(index) => self.draw_dmabuf_toplevels_impl(
-                    device,
-                    canvas,
-                    std::slice::from_ref(&dmabuf[index]),
-                    map,
-                    mapped_style,
-                ),
+                OrderedSurfaceSource::Dmabuf(index) => {
+                    let frame = &dmabuf[index];
+                    if options.underlay_hole_surface == Some(frame.id) {
+                        let rect = presentation::SurfacePlacement::resolve(
+                            &frame.geometry,
+                            frame.width,
+                            frame.height,
+                        )
+                        .rect();
+                        punch_underlay_hole_rect(canvas, rect);
+                    } else {
+                        self.draw_dmabuf_toplevels_impl(
+                            device,
+                            canvas,
+                            std::slice::from_ref(frame),
+                            map,
+                            mapped_style,
+                        );
+                    }
+                }
             }
-            if last && let Some(window) = window_id.and_then(|id| windows.as_ref()?.get(&id)) {
+            if feedback && let Some(window) = window_id.and_then(|id| windows.as_ref()?.get(&id)) {
                 draw_window_feedback(canvas, window);
             }
         }
@@ -2719,6 +2812,108 @@ mod placement_agreement {
             );
         }
     }
+
+    #[test]
+    fn test_inv_arch_172_hole_punch_clears_underlay_rect_and_composites_above() {
+        let Ok(device) = optics_gfx::Device::new(true, &[], &[], 0) else {
+            return;
+        };
+        let surface = optics_gfx::Surface::offscreen(&device, 16, 16).expect("offscreen surface");
+        let mut canvas = optics_gfx::Canvas::new(&surface).expect("canvas");
+        let mut frame = surface
+            .begin_frame_timeout_with_damage(1_000_000_000, &optics_gfx::Damage::Full)
+            .expect("begin frame");
+        let session = canvas
+            .begin_session(
+                &mut frame,
+                optics_gfx::CanvasPassOptions {
+                    clear: Some(optics_gfx::rgba(40, 80, 120, 255)),
+                    damage: Vec::new(),
+                },
+            )
+            .expect("begin session");
+        // Punch a transparent (0, 0, 0, 0) hole at [4..12, 4..12].
+        crate::punch_underlay_hole_rect(&session, Rect::new(4, 4, 8, 8));
+        // Composite an opaque red subtitle/control strip across [8..12, 4..12] above the hole.
+        session.fill_rect(8.0, 4.0, 4.0, 8.0, optics_gfx::rgba(220, 30, 40, 255));
+        session.end().expect("end session");
+        frame.submit().expect("submit").present().expect("present");
+
+        let mut rgba = vec![0u8; 16 * 16 * 4];
+        surface.read_pixels(&mut rgba).expect("read pixels");
+        let px = |x: usize, y: usize| {
+            let i = (y * 16 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        // Outside hole: original opaque background preserved.
+        assert_eq!(px(1, 1)[3], 255, "background outside hole must stay opaque");
+        assert!(
+            px(1, 1)[2] > px(1, 1)[0],
+            "background blue dominates red: {:?}",
+            px(1, 1)
+        );
+        // Inside uncovered hole: completely transparent (0, 0, 0, 0) for KMS underlay show-through.
+        assert_eq!(
+            px(5, 6),
+            [0, 0, 0, 0],
+            "uncovered underlay hole must be fully transparent"
+        );
+        // Above-hole control/subtitle: opaque red composited normally over the hole.
+        let ctrl = px(10, 6);
+        assert_eq!(ctrl[3], 255, "above-hole control must be opaque: {ctrl:?}");
+        assert!(
+            ctrl[0] > 200 && ctrl[1] < 50,
+            "above-hole control must be red: {ctrl:?}"
+        );
+    }
+}
+
+/// Clear the exact composited rectangle of an underlay subsurface to
+/// transparent `(0, 0, 0, 0)` with `BlendMode::Src` so a proven KMS underlay
+/// plane shows through while controls, subtitles, and overlapping windows
+/// above it composite normally (ADR-0277, `[INV-ARCH-172]`).
+pub fn punch_underlay_hole_rect(
+    canvas: &optics_gfx::CanvasCommands<'_>,
+    rect: tessera_primitives::Rect,
+) {
+    if rect.size.w <= 0 || rect.size.h <= 0 {
+        return;
+    }
+    let geom = optics_gfx::sys::optics_gfx_geometry {
+        kind: optics_gfx::sys::optics_gfx_geom_kind::OPTICS_GFX_GEOM_RECT,
+        _pad: [0; 3],
+        stroke: optics_gfx::sys::optics_gfx_stroke_style {
+            width: 0.0,
+            ..Default::default()
+        },
+        __bindgen_anon_1: optics_gfx::sys::optics_gfx_geometry__bindgen_ty_1 {
+            rect: optics_gfx::sys::optics_gfx_geom_rect_data {
+                rect: optics_gfx::sys::optics_gfx_rect {
+                    x: rect.origin.x as f32,
+                    y: rect.origin.y as f32,
+                    w: rect.size.w as f32,
+                    h: rect.size.h as f32,
+                },
+            },
+        },
+    };
+    let brush = optics_gfx::sys::optics_gfx_brush {
+        kind: optics_gfx::sys::optics_gfx_brush_kind::OPTICS_GFX_BRUSH_SOLID,
+        blend: optics_gfx::sys::optics_gfx_blend_mode::OPTICS_GFX_BLEND_SRC,
+        opacity: 1.0,
+        __bindgen_anon_1: optics_gfx::sys::optics_gfx_brush__bindgen_ty_1 {
+            solid: optics_gfx::sys::optics_gfx_brush_solid_data {
+                color: optics_gfx::rgba(0, 0, 0, 0),
+            },
+        },
+    };
+    let opts = optics_gfx::sys::optics_gfx_canvas_draw_geometry_opts {
+        geom: &geom,
+        brush: &brush,
+    };
+    // SAFETY: `canvas.as_raw()` is an active canvas session and `geom`/`brush`
+    // are fully initialized stack structs consumed synchronously.
+    unsafe { optics_gfx::sys::optics_gfx_canvas_draw_geometry(canvas.as_raw(), &opts) };
 }
 
 pub mod capture;

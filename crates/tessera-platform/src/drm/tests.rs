@@ -44,8 +44,7 @@ fn overlay_plane_request_carries_full_geometry_and_optional_properties() {
         &fake_overlay_plane(true, true, true, true),
         framebuffer,
         crtc,
-        640,
-        480,
+        tessera_primitives::ScanoutSource::full(640, 480),
         tessera_primitives::Rect::new(100, 50, 640, 480),
         Some(2),
         Some(&fence),
@@ -64,36 +63,59 @@ fn overlay_plane_request_supported_rejects_unsupported_zpos_fence_and_geometry()
     let fence: OwnedFd = std::fs::File::open("/dev/null").unwrap().into();
     assert!(!overlay_plane_request_supported(
         &fake_overlay_plane(false, false, false, false),
-        640,
-        480,
+        tessera_primitives::ScanoutSource::full(640, 480),
         tessera_primitives::Rect::new(0, 0, 640, 480),
         Some(2),
         None,
     ));
     assert!(!overlay_plane_request_supported(
         &fake_overlay_plane(false, false, false, false),
-        640,
-        480,
+        tessera_primitives::ScanoutSource::full(640, 480),
         tessera_primitives::Rect::new(0, 0, 640, 480),
         None,
         Some(&fence),
     ));
     assert!(!overlay_plane_request_supported(
         &fake_overlay_plane(false, false, false, false),
-        0,
-        480,
+        tessera_primitives::ScanoutSource {
+            w: 0,
+            ..tessera_primitives::ScanoutSource::full(640, 480)
+        },
         tessera_primitives::Rect::new(0, 0, 640, 480),
         None,
         None,
     ));
     assert!(overlay_plane_request_supported(
         &fake_overlay_plane(true, true, true, true),
-        640,
-        480,
+        tessera_primitives::ScanoutSource::full(640, 480),
         tessera_primitives::Rect::new(0, 0, 640, 480),
         Some(2),
         Some(&fence),
     ));
+}
+
+#[test]
+fn test_inv_arch_163_overlay_request_programs_cropped_source_onto_scaled_target() {
+    // A 1920x1080 buffer cropped to its centre 1280x720 and scanned out into
+    // a 640x360 rect: SRC carries the 16.16 crop, CRTC the destination.
+    let raw = |value| std::num::NonZeroU32::new(value).expect("non-zero test handle");
+    let source = tessera_primitives::ScanoutSource {
+        x: 320 << 16,
+        y: 180 << 16,
+        w: 1280 << 16,
+        h: 720 << 16,
+    };
+    let values = overlay_plane_request(
+        &fake_overlay_plane(true, false, false, false),
+        control::framebuffer::Handle::from(raw(20)),
+        crtc::Handle::from(raw(21)),
+        source,
+        tessera_primitives::Rect::new(40, 30, 640, 360),
+        None,
+        None,
+    );
+    assert_eq!(values.src, (320 << 16, 180 << 16, 1280 << 16, 720 << 16));
+    assert_eq!(values.dst, (40, 30, 640, 360));
 }
 
 #[test]
@@ -903,6 +925,7 @@ fn mirror_disabled_cursor_plane_is_always_explicitly_cleared_on_commit() {
         },
     };
     let action = plan_cursor_plane_commit(
+        "HDMI-A-1",
         None,
         Some(cursor),
         crtc::Handle::from(raw(152)),
@@ -914,6 +937,7 @@ fn mirror_disabled_cursor_plane_is_always_explicitly_cleared_on_commit() {
     assert_eq!(action, CursorPlaneCommit::Disable(cursor.handle));
 
     let skip = plan_cursor_plane_commit(
+        "HDMI-A-1",
         None,
         None,
         crtc::Handle::from(raw(152)),
@@ -923,6 +947,97 @@ fn mirror_disabled_cursor_plane_is_always_explicitly_cleared_on_commit() {
         &[],
     );
     assert_eq!(skip, CursorPlaneCommit::Skip);
+}
+
+#[test]
+fn test_inv_arch_169_rotated_cursor_sprite_and_hotspot_agree_with_output_mapping() {
+    use tessera_primitives::Transform;
+    let size = (3u32, 5u32);
+    let hotspot = (1u32, 2u32);
+    // Tag every pixel uniquely with its upright (sx, sy) coordinates.
+    let mut pixels = vec![0u8; (size.0 * size.1 * 4) as usize];
+    for sy in 0..size.1 {
+        for sx in 0..size.0 {
+            let idx = ((sy * size.0 + sx) as usize) * 4;
+            pixels[idx] = sx as u8;
+            pixels[idx + 1] = sy as u8;
+            pixels[idx + 2] = (sx * 10 + sy) as u8;
+            pixels[idx + 3] = 255;
+        }
+    }
+
+    for transform in [
+        Transform::Normal,
+        Transform::Rotate90,
+        Transform::Rotate180,
+        Transform::Rotate270,
+        Transform::FlipHorizontal,
+        Transform::FlipRotate90,
+        Transform::FlipRotate180,
+        Transform::FlipRotate270,
+    ] {
+        let sprite = rotate_cursor_sprite(&pixels, size, hotspot, transform);
+        let (rotated, (rw, rh), (rhx, rhy)) = (sprite.pixels, sprite.size, sprite.hotspot);
+        assert_eq!(
+            (rw, rh),
+            if transform.swap_axes() {
+                (size.1, size.0)
+            } else {
+                size
+            }
+        );
+        // Every pixel center (sx+0.5, sy+0.5) must land at the exact buffer
+        // pixel `map_surface_point_to_buffer` predicts.
+        for sy in 0..size.1 {
+            for sx in 0..size.0 {
+                let (bx_f, by_f) = transform.map_surface_point_to_buffer(
+                    (f64::from(sx) + 0.5, f64::from(sy) + 0.5),
+                    (rw as i32, rh as i32),
+                );
+                let bx = bx_f.floor() as u32;
+                let by = by_f.floor() as u32;
+                let dst = ((by * rw + bx) as usize) * 4;
+                assert_eq!(
+                    &rotated[dst..dst + 4],
+                    &[sx as u8, sy as u8, (sx * 10 + sy) as u8, 255],
+                    "{transform:?} ({sx},{sy}) -> ({bx},{by})"
+                );
+            }
+        }
+        // The hotspot pixel in the rotated sprite must carry the original
+        // hotspot texel `(hotspot.0, hotspot.1)`.
+        let hot_dst = ((rhy * rw + rhx) as usize) * 4;
+        assert_eq!(
+            &rotated[hot_dst..hot_dst + 2],
+            &[hotspot.0 as u8, hotspot.1 as u8],
+            "{transform:?} rotated hotspot"
+        );
+    }
+
+    // Verify CRTC placement math for a Rotate90 1440x2560 panel:
+    // Logical (50, 30) -> OutputGeometry::logical_point_to_physical -> CRTC
+    // hotspot minus rotated hotspot puts the hotspot pixel on the exact
+    // physical target coordinate.
+    let geometry = tessera_desktop::output::OutputGeometry {
+        mode: tessera_desktop::output::OutputMode {
+            width: 1440,
+            height: 2560,
+            refresh_mhz: 60_000,
+        },
+        scale: tessera_desktop::output::Scale::IDENTITY,
+        transform: Transform::Rotate90,
+        logical_origin: tessera_primitives::Point { x: 0, y: 0 },
+        logical_size_override: None,
+    };
+    let (px, py) = geometry.logical_point_to_physical((50.0, 30.0));
+    let pos = (px.round() as i32, py.round() as i32);
+    let rot_hot = transform_cursor_pixel((0, 0), (10, 20), Transform::Rotate90);
+    // Upright (0, 0) under Rotate90 moves to rotated (0, 9) in a 20x10 sprite.
+    assert_eq!(rot_hot, (0, 9));
+    let rect = cursor_plane_rect(pos, rot_hot, (64, 64), (0, 0), (1440, 2560))
+        .expect("cursor intersects rotated panel");
+    assert_eq!(rect.dst.0 + rot_hot.0 as i32, pos.0);
+    assert_eq!(rect.dst.1 + rot_hot.1 as i32, pos.1);
 }
 
 #[test]
@@ -1013,4 +1128,204 @@ fn overlay_commit_allows_subset_target_only_for_owned_output() {
         Some(1),
         &[0],
     ));
+}
+
+#[test]
+fn test_inv_arch_170_an_output_runs_above_the_floor_only_when_its_plane_can() {
+    use super::output::output_color_upgrade;
+    let ten_bit = [DrmFourcc::Xbgr2101010 as u32, DrmFourcc::Xrgb8888 as u32];
+    let modifiers = |_| vec![0_u64];
+    // An HDR output in an SDR-floor session upgrades on a 10-bit plane.
+    assert_eq!(
+        output_color_upgrade(
+            DisplayColorMode::Sdr,
+            DisplayColorMode::Hdr,
+            false,
+            &ten_bit,
+            modifiers
+        ),
+        Some((DisplayColorMode::Hdr, vec![0]))
+    );
+    // Never at or below the floor, never when mirrored.
+    assert_eq!(
+        output_color_upgrade(
+            DisplayColorMode::Hdr,
+            DisplayColorMode::Hdr,
+            false,
+            &ten_bit,
+            modifiers
+        ),
+        None
+    );
+    assert_eq!(
+        output_color_upgrade(
+            DisplayColorMode::Sdr,
+            DisplayColorMode::Hdr,
+            true,
+            &ten_bit,
+            modifiers
+        ),
+        None
+    );
+    // An 8-bit-only plane, or a 10-bit format without modifiers, stays at the floor.
+    assert_eq!(
+        output_color_upgrade(
+            DisplayColorMode::Sdr,
+            DisplayColorMode::Hdr,
+            false,
+            &[DrmFourcc::Xrgb8888 as u32],
+            modifiers
+        ),
+        None
+    );
+    assert_eq!(
+        output_color_upgrade(
+            DisplayColorMode::Sdr,
+            DisplayColorMode::SdrDeepColor,
+            false,
+            &ten_bit,
+            |_| Vec::new()
+        ),
+        None
+    );
+    // The first 10-bit candidate the plane lists wins.
+    assert_eq!(
+        output_color_upgrade(
+            DisplayColorMode::Sdr,
+            DisplayColorMode::SdrDeepColor,
+            false,
+            &[DrmFourcc::Abgr2101010 as u32],
+            |format| if format == DrmFourcc::Abgr2101010 {
+                vec![7]
+            } else {
+                Vec::new()
+            }
+        ),
+        Some((DisplayColorMode::SdrDeepColor, vec![7]))
+    );
+}
+
+#[test]
+fn test_inv_arch_170_hdr_white_level_and_metadata_are_per_output() {
+    use super::device::{hdr_output_metadata_bytes_for, sdr_white_nits_for_output};
+    use tessera_primitives::edid::EdidColorCapabilities;
+
+    let mut configured = HashMap::new();
+    configured.insert(
+        "DP-1".to_owned(),
+        ColorPolicy {
+            hdr: true,
+            deep_color: false,
+            sdr_white_nits: Some(250.0),
+        },
+    );
+    configured.insert(
+        "HDMI-A-1".to_owned(),
+        ColorPolicy {
+            hdr: true,
+            deep_color: false,
+            sdr_white_nits: Some(320.0),
+        },
+    );
+    configured.insert(
+        "DP-2".to_owned(),
+        ColorPolicy {
+            hdr: true,
+            deep_color: false,
+            sdr_white_nits: None,
+        },
+    );
+
+    assert_eq!(sdr_white_nits_for_output(&configured, Some("DP-1")), 250.0);
+    assert_eq!(
+        sdr_white_nits_for_output(&configured, Some("HDMI-A-1")),
+        320.0
+    );
+    // An unconfigured HDR output uses the 203 cd/m² default, never another output's value.
+    assert_eq!(sdr_white_nits_for_output(&configured, Some("DP-2")), 203.0);
+
+    let panel_a = EdidColorCapabilities {
+        hdr_pq: true,
+        max_luminance_nits: Some(600),
+        max_fall_nits: Some(250),
+        min_luminance_0001_nits: Some(10),
+        ..Default::default()
+    };
+    let panel_b = EdidColorCapabilities {
+        hdr_pq: true,
+        max_luminance_nits: Some(1400),
+        max_fall_nits: Some(500),
+        min_luminance_0001_nits: Some(5),
+        ..Default::default()
+    };
+    let bytes_a = hdr_output_metadata_bytes_for(&panel_a, Some(300.0));
+    let bytes_b = hdr_output_metadata_bytes_for(&panel_b, Some(203.0));
+    assert_ne!(bytes_a, bytes_b);
+
+    // Inspect little-endian CTA-861.3 luminance fields at bytes 22..30:
+    // max_mastering (22..24), min_mastering (24..26), max_cll (26..28), max_fall (28..30).
+    let u16_at =
+        |bytes: &[u8; 32], offset: usize| u16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
+    assert_eq!(u16_at(&bytes_a, 22), 600);
+    assert_eq!(u16_at(&bytes_a, 24), 10);
+    assert_eq!(u16_at(&bytes_a, 26), 600);
+    // sdr_white_nits (300) raises max_fall above EDID's 250, clamped to max_cll.
+    assert_eq!(u16_at(&bytes_a, 28), 300);
+
+    assert_eq!(u16_at(&bytes_b, 22), 1400);
+    assert_eq!(u16_at(&bytes_b, 24), 5);
+    assert_eq!(u16_at(&bytes_b, 26), 1400);
+    assert_eq!(u16_at(&bytes_b, 28), 500);
+
+    // Without EDID luminance or custom white level, defaults stay 1000 / 50 / 1000 / 400.
+    let default_bytes = hdr_output_metadata_bytes_for(&EdidColorCapabilities::default(), None);
+    assert_eq!(u16_at(&default_bytes, 22), 1000);
+    assert_eq!(u16_at(&default_bytes, 24), 50);
+    assert_eq!(u16_at(&default_bytes, 26), 1000);
+    assert_eq!(u16_at(&default_bytes, 28), 400);
+}
+
+#[test]
+fn test_inv_arch_172_primary_alpha_fourcc_and_underlay_zpos_contract() {
+    use super::planes::{alpha_twin_fourcc, resolve_underlay_zpos};
+
+    // Opaque scanout formats map cleanly to their same-layout alpha twins.
+    assert_eq!(
+        alpha_twin_fourcc(DrmFourcc::Xrgb8888),
+        Some(DrmFourcc::Argb8888)
+    );
+    assert_eq!(
+        alpha_twin_fourcc(DrmFourcc::Xbgr8888),
+        Some(DrmFourcc::Abgr8888)
+    );
+    assert_eq!(
+        alpha_twin_fourcc(DrmFourcc::Xbgr2101010),
+        Some(DrmFourcc::Abgr2101010)
+    );
+    assert_eq!(
+        alpha_twin_fourcc(DrmFourcc::Xrgb2101010),
+        Some(DrmFourcc::Argb2101010)
+    );
+    assert_eq!(alpha_twin_fourcc(DrmFourcc::Nv12), None);
+
+    // Case 1: Fixed Primary zpos strictly above overlay's min zpos needs no Primary override.
+    assert_eq!(
+        resolve_underlay_zpos(Some((1, 1)), Some(1), false, Some((0, 3))),
+        Some((0, None))
+    );
+    // Case 2: Mutable Primary starting at 0 can lift to 1 so overlay takes 0.
+    assert_eq!(
+        resolve_underlay_zpos(Some((0, 3)), Some(0), true, Some((0, 3))),
+        Some((0, Some(1)))
+    );
+    // Case 3: Immutable Primary at 0 with overlay min 0 cannot place underlay below Primary.
+    assert_eq!(
+        resolve_underlay_zpos(Some((0, 0)), Some(0), false, Some((0, 3))),
+        None
+    );
+    // Case 4: Overlay without a zpos property cannot prove ordering below Primary.
+    assert_eq!(
+        resolve_underlay_zpos(Some((0, 3)), Some(1), true, None),
+        None
+    );
 }

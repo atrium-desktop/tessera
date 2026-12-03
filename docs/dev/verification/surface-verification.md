@@ -14,7 +14,7 @@ never stands in for a result from another.
 Ladder layers 2–4 for the interactive shell surfaces. Start with the cheapest
 layer that can fail for the change and finish on a physical session only when
 the change crosses a hardware or authentication boundary. The ladder, the
-presentation-toggle and inspection-harness rules, and the shared nested
+presentation-toggle and preview rules, and the shared nested
 isolation block are defined in
 [Verification Standards](../standards/verification.md); unit-test rules are in
 [Testing Standards](../standards/testing.md#4-writing-unit-tests).
@@ -41,7 +41,7 @@ change touches rendering.
 ### Control Center Preview in a Nested Session
 
 The Control Center is compositor chrome, so its preview runs the production compositor
-with a presentation toggle rather than a harness binary.
+with a presentation toggle rather than a preview example.
 
 The host compositor intercepts global `Super` shortcuts in nested sessions, so
 open the sheet one of two ways.
@@ -107,23 +107,21 @@ dimensions are the physical-pixel equivalent of the logical region.
 
 ## Verify Settings
 
-Settings (`tessera-settings`, [ADR-0238](../../adr/0238-settings-is-a-standalone-application-behind-its-own-scope.md)) follows the same ladder and inspection-harness contract ([ADR-0257](../../adr/0257-explicit-ipc-socket-override-and-settings-preview-harness.md)).
+Settings (`tessera-settings`, [ADR-0238](../../adr/0238-settings-is-a-standalone-application-behind-its-own-scope.md)) follows the same ladder and preview contract ([ADR-0257](../../adr/0257-explicit-ipc-socket-override-and-settings-preview-harness.md)).
 
 ### Unit and Wire-Level Mock Tests
 
 ```bash
-cargo nextest run --locked -p tessera-settings --all-features
+cargo nextest run --locked -p tessera-settings
 cargo nextest run --locked -p tessera-tests desktop_settings
 ```
 
 ### Run the Settings Preview
 
-The Settings preview is a development-only binary gated by the non-default `dev-preview` feature. It runs an in-process wire-level `tessera_ipc::Server` so the production Settings window, two-connection `Link`, scope negotiation, revisioned transactions, and `SettingsChanged` broadcasts all run end to end without a compositor:
+The Settings preview is the development-only `settings-preview` Cargo example of the `tessera-settings` package ([ADR-0278](../../adr/0278-development-previews-are-cargo-examples.md)). It runs an in-process wire-level `tessera_ipc::Server` so the production Settings window, two-connection `Link`, scope negotiation, revisioned transactions, and `SettingsChanged` broadcasts all run end to end without a compositor:
 
 ```bash
-cargo run --locked -p tessera-settings \
-  --features dev-preview \
-  --bin tessera-settings-preview -- [OPTIONS] [PAGE]
+cargo run --locked -p tessera-settings --example settings-preview -- [OPTIONS] [PAGE]
 ```
 
 The Preview creates an ordinary `xdg_toplevel` with app ID `dev.tessera.SettingsPreview` and never touches the production single-instance socket.
@@ -154,7 +152,7 @@ preview_region=$(printf '%s' "$windows" | jq -r \
 cargo run --locked -p tessera -- window focus "$preview_id"
 cargo run --locked -p tessera -- display capture \
   --region "$preview_region" \
-  /tmp/tessera-settings-preview.png
+  /tmp/settings-preview.png
 ```
 
 ### Nested Integration: Live Compositor Feedback
@@ -179,18 +177,15 @@ or **inside** the nested compositor by adding `WAYLAND_DISPLAY=wayland-N` (logge
 ### Run the Lock Preview
 
 The lock preview follows the
-[inspection-harness rule](../standards/verification.md#4-writing-rules): a development-only
-binary target in the `tessera-lock` package, selected by the non-default
-`dev-preview` feature:
+[preview rule](../standards/verification.md#4-writing-rules): the
+development-only `lock-preview` Cargo example of the `tessera-lock` package:
 
 ```bash
-cargo run --locked -p tessera-lock \
-  --features dev-preview \
-  --bin tessera-lock-preview -- [OPTIONS]
+cargo run --locked -p tessera-lock --example lock-preview -- [OPTIONS]
 ```
 
-Use `cargo build --locked` with the same package, feature, and target when a
-script needs the stable path `target/debug/tessera-lock-preview`.
+Use `cargo build --locked -p tessera-lock --example lock-preview` when a script
+needs the stable path `target/debug/examples/lock-preview`.
 
 The Preview creates an ordinary `xdg_toplevel` with app ID
 `dev.tessera.LockPreview`. It uses the production `LockState`, identity loader,
@@ -221,9 +216,7 @@ translated lock copy, set the process locale:
 
 ```bash
 LC_ALL=zh_CN.UTF-8 \
-cargo run --locked -p tessera-lock \
-  --features dev-preview \
-  --bin tessera-lock-preview -- --state unavailable
+cargo run --locked -p tessera-lock --example lock-preview -- --state unavailable
 ```
 
 Interactive submissions retain the checking state briefly so the selected
@@ -274,7 +267,7 @@ preview_region=$(printf '%s' "$windows" | jq -r \
 cargo run --locked -p tessera -- window focus "$preview_id"
 cargo run --locked -p tessera -- display capture \
   --region "$preview_region" \
-  /tmp/tessera-lock-preview.png
+  /tmp/lock-preview.png
 ```
 
 The capture readiness and HiDPI notes from the Control Center recipe apply unchanged.
@@ -352,27 +345,22 @@ can only observe. For the full hardware procedure, see
 
 ## Verify Production Exclusion
 
-The `dev-preview` feature changes target availability, not production lock
-logic. Build the production target explicitly in a fresh target directory and
-assert that only it exists:
+Previews are Cargo examples, so no feature or flag can put them in a release
+build: `cargo build` builds only library and `bin` targets. Confirm it in a
+fresh target directory:
 
 ```bash
 tessera_prod_target=$(mktemp -d)
 cargo build --locked --release \
   --target-dir "$tessera_prod_target" \
-  -p tessera-lock --bin tessera-lock --no-default-features
+  -p tessera-lock -p tessera-settings
 
 test -x "$tessera_prod_target/release/tessera-lock"
-test ! -e "$tessera_prod_target/release/tessera-lock-preview"
-
-cargo build --locked --release \
-  --target-dir "$tessera_prod_target" \
-  -p tessera-settings --bin tessera-settings --no-default-features
-
 test -x "$tessera_prod_target/release/tessera-settings"
-test ! -e "$tessera_prod_target/release/tessera-settings-preview"
+test ! -e "$tessera_prod_target/release/examples/lock-preview"
+test ! -e "$tessera_prod_target/release/examples/settings-preview"
+rm -rf "$tessera_prod_target"
 ```
 
-Distribution builds must not enable `dev-preview`, and install manifests must
-name `target/release/tessera-lock` explicitly. Do not install binaries through a
+Install manifests must name `target/release/tessera-lock` explicitly. Do not install binaries through a
 `target/release/tessera-*` wildcard.

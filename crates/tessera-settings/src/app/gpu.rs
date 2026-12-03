@@ -8,10 +8,10 @@ use ash::vk::{self, Handle};
 use optics_ui::{CursorHint, Input, Ui};
 use tessera_design::{Design, themes};
 use tessera_i18n::Localizer;
-use tessera_settings::SettingsHost;
 use wayland_client::{Connection, Proxy, protocol::wl_surface};
 
 use super::clipboard;
+use crate::SettingsHost;
 
 const INSTANCE_EXTENSIONS: [&CStr; 2] = [c"VK_KHR_surface", c"VK_KHR_wayland_surface"];
 const DEVICE_EXTENSIONS: [&CStr; 1] = [c"VK_KHR_swapchain"];

@@ -21,3 +21,5 @@ mod mcp_bridge;
 mod cast;
 #[cfg(feature = "native")]
 mod composite_overlay;
+#[cfg(feature = "native")]
+mod composite_underlay;

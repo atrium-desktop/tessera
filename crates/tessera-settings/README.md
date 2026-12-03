@@ -74,12 +74,11 @@ Follow the four-layer workflow ([ADR-0257](../../docs/adr/0257-explicit-ipc-sock
 
 ```bash
 # Layer 1: unit & wire-level mock tests (no display server)
-cargo nextest run --locked -p tessera-settings --all-features
+cargo nextest run --locked -p tessera-settings
 
 # Layer 2: standalone preview window with wire-level mock IPC (no compositor)
-cargo run --locked -p tessera-settings \
-  --features dev-preview \
-  --bin tessera-settings-preview -- --preset multi-display display
+cargo run --locked -p tessera-settings --example settings-preview -- \
+  --preset multi-display display
 
 # Layer 3: split-screen or in-nested end-to-end against ./scripts/run-nested-dev.sh
 TESSERA_IPC_SOCKET=/tmp/tessera-dev/tessera.sock \

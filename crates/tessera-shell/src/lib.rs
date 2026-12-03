@@ -7,13 +7,14 @@ pub use crate::component::{
     AgentActivity, AppCatalog, AppPickParams, BatteryAlertParams, CapabilityPickParams,
     CapabilityPickResult, Chrome, ChromeCommand, ChromeEvents, ChromeUpdate,
     CompositionRequirements, ConfirmAnswer, ConfirmPickParams, CursorShape, Input,
-    InteractionDomainIntent, LivePreviewPresentation, Localizer, MirrorMove, OsdKind, OsdParams,
-    PickerMode, PinAction, Reserved, ResourceStats, SecretPromptParams, SystemAction, SystemStatus,
+    InteractionDomainIntent, LivePreviewPresentation, MirrorMove, OsdKind, OsdParams, PickerMode,
+    PinAction, Reserved, ResourceStats, SecretPromptParams, SystemAction, SystemStatus,
     WindowAction, WindowSwitcherPresentation,
 };
 #[cfg(test)]
 use optics_ui::Frame;
 use optics_ui::Ui;
+pub use tessera_i18n::Localizer;
 
 mod chrome;
 pub mod clock;

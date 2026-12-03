@@ -140,11 +140,12 @@ Direct-scanout rejection telemetry uses the following stable labels.
 | `no-dmabuf-candidate` | No client dma-buf can supply the primary plane |
 | `multiple-dmabuf-surfaces` | More than one client dma-buf surface is visible |
 | `not-single-toplevel` | The only dma-buf is not the complete toplevel scene |
-| `non-trivial-transform` | The candidate uses a non-normal buffer transform |
+| `non-trivial-transform` | The candidate's buffer transform differs from the output transform (ADR-0273) |
 | `non-zero-origin` | The candidate does not begin at physical origin `(0, 0)` |
 | `viewport` | The candidate uses a `wp_viewport` that is not an identity mapping: its source does not cover the complete physical buffer at `(0, 0)`, or its destination does not equal the complete logical output |
 | `geometry-mismatch` | The candidate dimensions do not match the physical domain |
 | `not-fully-opaque` | Alpha may expose content below the candidate |
+| `color-mismatch` | The candidate's color description (untagged means sRGB) is not the output pipeline's encoding, so it must be converted (ADR-0274) |
 | `plane-unsupported` | The primary-plane format or modifier intersection rejects the buffer |
 | `kms-rejected` | KMS rejected an otherwise plausible direct atomic commit |
 
@@ -233,14 +234,31 @@ A rejected candidate is composited; partial scanout is forbidden.
 
 ### Overlay Candidate Policy
 
-The first candidate contract is deliberately narrow (ADR-0235): at most one
-overlay per output, and it must be a topmost, single-surface, fully opaque
-dma-buf toplevel with identity geometry, inside one output, not overlapped by
+The candidate contract is deliberately narrow (ADR-0235): at most one overlay
+per output, and it must be a topmost, single-surface, fully opaque dma-buf
+toplevel whose buffer mapping a plane can express, inside one output, not overlapped by
 chrome or a software cursor, and free of color management, transitions,
-captures, streams, overview, window-switcher, and session-lock state.
+attention or modal feedback, captures, streams, overview, window-switcher, and
+session-lock state.
 
-Wallpaper, chrome, menus, notifications, shadows, effects, translucent
-windows, and always-on-top as a policy are never candidates. Overlay content
+A floating window that casts a compositor shadow is still a candidate
+(ADR-0269). The shadow is outer decoration and never blends over the window's
+pixels. While the window is offloaded, Primary keeps painting its shadow at the
+window's z-order and skips only the client surfaces. Activation changes,
+moves, and resizes damage Primary over the shadow's reach, so the overlay-only
+path never leaves a stale shadow.
+
+Plane-expressible means a normal buffer transform and a composited rect equal
+to the window rect. A `wp_viewport` crop or a buffer of a different size from
+the target is allowed (ADR-0270). `SRC_*` carries the 16.16 buffer source,
+`CRTC_*` carries the target, and the complete-set `TEST_ONLY` proves the plane
+can scale between them. KMS does not advertise scaling limits, so the planner
+never guesses them. A configuration the kernel refused is remembered and
+offered again only once something about it changes, so an unscalable video
+costs one fallback rather than one per frame.
+
+Wallpaper, chrome, menus, notifications, shadows themselves, effects,
+translucent windows, and always-on-top as a policy are never candidates. Overlay content
 damage belongs to the overlay plane; geometry, stacking, or visibility changes
 must repaint the old and new Primary rectangles.
 
@@ -257,13 +275,106 @@ a policy-accepted candidate runs a complete-set Primary + Cursor + Overlay
 request, and releases the import without committing or arming a page flip.
 
 Setting `TESSERA_OVERLAY_OFFLOAD=1` enables the explicit hardware-validation
-path: the candidate window is excluded from the Primary scene, the overlay
+path: the candidate window's client surfaces are excluded from the Primary
+scene (its shadow stays), the overlay
 plane is committed with Primary and Cursor in one atomic set, and the client
 buffer retires with the page flip. Rejection falls back to composition. The
-first path still submits Primary alongside overlay content updates; an
-overlay-only commit is a follow-up optimization, not a correctness requirement. Hardware
+overlay-only commit (ADR-0268) updates just the overlay plane when an in-place
+buffer swap leaves Primary undamaged. Any Primary damage, including a focus
+change that alters the offloaded window's shadow, takes the full path. Hardware
 bring-up and the full scenario matrix live in
 [How to Validate KMS Overlay Offload](../how-to/kms-overlay-validation.md).
+
+## Content Type
+
+Clients describe their content through `wp_content_type_v1` (none, photo,
+video, game; ADR-0271). The type is double-buffered per surface and folds
+over a window's surface tree with game > video > photo > none. An output
+presents a type only while a fullscreen window covers it; an ordinary
+desktop is "none" whatever its windows declare.
+
+On connectors that expose `content type` (typically HDMI), the DRM backend
+maps the output's type to "No Data", "Photo", "Cinema", or "Game". Some
+drivers treat a change as modeset-class, so it is applied only when a
+connector-only `TEST_ONLY` without `ALLOW_MODESET` accepts it, or inside a
+modeset that happens anyway. A content type never causes a blank.
+
+## Adaptive Sync
+
+`[[output]] vrr` selects off (default), on, or auto per output (ADR-0272).
+Auto engages adaptive sync while a fullscreen window owns the output (any
+content except a declared still photo) and keeps a fixed rate otherwise. The
+signal is fullscreen ownership rather than the direct-scanout decision,
+because direct scanout flips whenever the pointer or chrome appears.
+
+`VRR_ENABLED` is programmed only on connectors whose `vrr_capable` reads 1.
+A change is proven with a CRTC-only `TEST_ONLY`, and commits carry only the
+accepted value, so a refusing driver never fails presentation. The redraw
+state machine already follows the client's rate. `wp_presentation` reports
+the mode period, the fastest rate, which the protocol allows for
+variable-rate outputs.
+
+While adaptive sync is engaged, cursor-only atomic commits are paced to the
+client's recent frame cadence (bounded to 16–42 ms) and skipped entirely while
+a content flip is in flight, so high-rate pointer motion cannot drag a panel
+out of its low-rate operating point. Fixed-refresh outputs are untouched.
+
+IPC protocol 36 reports both axes per output: `OutputInfo::vrr.capable`
+(hardware) and `OutputInfo::vrr.engaged` (the runtime's live decision), and
+`DisplayStatus::vrr_modes` carries the persisted `[[output]] vrr` choice.
+
+## Multi-GPU Scanout
+
+Every KMS card that drives a connected display becomes a scanout device
+(ADR-0276). One card stays the single render device and is chosen
+deterministically: an explicit `TESSERA_RENDER_DEVICE`/`TESSERA_DRM_DEVICE`
+override first, otherwise only cards with an active output, preferring an
+internal panel, then the boot-VGA device, then an integrated GPU. A desktop
+whose monitors all hang off the discrete GPU therefore never renders on an idle
+iGPU, and a hybrid laptop keeps the dGPU asleep on the desktop.
+
+An output records its `scanout_device` (`dev_id`, `foreign`). Composing for a
+foreign output either imports the render target's dma-buf directly on that card
+or copies it with a fenced posted write into scanout-side linear memory; it
+never reads render-GPU VRAM across PCIe during scanout. Direct client scanout
+stays available on foreign outputs (so a dGPU game on a dGPU-wired monitor is
+still zero-copy), while overlay and underlay offload are refused there in the
+first iteration. `linux-dmabuf` v4 per-surface feedback advertises the scanout
+GPU of the output the surface occupies as its preferred `SCANOUT` tranche
+`target_device`, and re-sends when a window crosses GPUs.
+
+## Video Underlay
+
+A single opaque dma-buf *subsurface* can sit on a plane *below* Primary while
+Primary punches a transparent hole at that subsurface's z-order (ADR-0277), so
+browser and player video keeps its controls, subtitles, and overlapping windows
+composited above it. This is the complement of overlay offload, which needs one
+topmost single-surface window.
+
+Underlay engages through a dual signal: `wp_content_type_v1` "video" (or a YUV
+buffer) engages immediately, and an untagged RGB subsurface engages only after
+sustained in-place updates (about 15 fps for half a second), leaving Primary
+opaque `XRGB` for static content. Any glass/blur backdrop region that overlaps
+the candidate vetoes the underlay, because a blur sampling a transparent hole
+would show black instead of video. The hole is proven with the complete plane
+set under `TEST_ONLY` (Primary alpha twin fourcc, premultiplied blending, and a
+`zpos` strictly below Primary), and a refusal composes the subsurface normally.
+
+## Output Transform
+
+`[[output]] transform` applies on the DRM backend to extended outputs that no
+mirror copies (ADR-0273). Such an output takes an upright slice of the shared
+framebuffer, so capture, streams, and damage stay upright. Its per-output
+target composes the scene into a retained upright image, repainting only this
+frame's damage, then draws that image once under the transform matrix into
+the mode-sized target. The copy covers the scanout slot's own repaint
+history. Union frames (capture, lock, screenshot freeze) are drawn into the
+target under the same matrix.
+
+While any output is transformed the pointer is composited, absolute input
+rotates through the same mapping, direct scanout accepts only buffers whose
+`buffer_transform` equals the output transform, and overlay offload is
+refused. A transformed output shows the 2D wallpaper in place of a 3D model.
 
 ## Primary-Plane State
 

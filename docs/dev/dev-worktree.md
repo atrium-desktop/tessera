@@ -1,11 +1,62 @@
-# Local Optics Development
+# Dev Worktree
 
-This guide defines how to develop and integrate Tessera against a local sibling
-**Optics** checkout. To keep canonical builds isolated from local overrides,
-the workflow uses a linked Git worktree: the primary worktree (`main`) stays
-canonical and statically linked for production and CI, while the linked
-worktree (`dev`) patches the sibling Optics checkout and links shared libraries
-for fast iteration.
+Tessera is developed in two Git worktrees of the same repository: a primary
+worktree on `main` that is always canonical, and a linked worktree on `dev`
+that is free to build against unpublished sibling-repository state. This guide
+explains why that split exists, what it isolates, and how to work and promote
+across it.
+
+The pattern is general: any sibling repository that Tessera depends on through
+a tagged Git source can be iterated on this way. Today the only such sibling is
+**Optics** (the native graphics/UI stack), so the concrete setup below is
+written for `../optics`.
+
+Contributors who change only Tessera do not need a dev worktree; they follow
+the canonical workflow in [Setup](setup.md).
+
+## Why a Dev Worktree
+
+### The problem
+
+A Tessera feature often needs a matching change in Optics. That collides with
+how `main` is built:
+
+1. **`main` pins a published release.** `Cargo.toml` depends on a tagged Optics
+   Git source, and CI builds with `--locked`. Unpublished Optics changes are
+   invisible to that build.
+2. **Consuming local Optics needs a `[patch]`, and the patch must never land.**
+   Redirecting the Optics crates to `../optics/crates/*` rewrites `Cargo.lock`
+   with local paths. If either the patch or that lockfile reaches `main`, `main`
+   stops building anywhere except your machine.
+3. **Production links statically; iteration wants shared libraries.** `main`
+   embeds `liboptics_*.a` archives, so every C or shader edit in Optics means a
+   Rust relink. Linking `../optics/build` dynamically with an `rpath` lets a
+   `meson compile` take effect immediately.
+4. **Both graphs are needed at the same time.** You still have to verify,
+   promote, and release from a canonical tree while local work is in flight.
+
+### Why not something simpler
+
+| Alternative | What goes wrong |
+|-------------|-----------------|
+| Commit the `[patch]` on a feature branch | `Cargo.toml` diverges between branches, and the patch rides along into squash merges and rebases |
+| Toggle `.cargo/config.toml` in one checkout | Every toggle rewrites `Cargo.lock` and invalidates `target/`; a polluted lockfile is one `git add -A` away; canonical and patched builds can never run side by side |
+| A second full clone | Works, but duplicates the object store, and `dev`/`main` stop sharing refs, so squash-promotion and reset have to go through a remote |
+| Environment variables only | Cargo cannot express a dependency `[patch]` through the environment |
+
+### How the dev worktree resolves it
+
+A linked worktree shares one repository (objects, refs, hooks) but has its own
+working directory, so each problem gets an isolated home:
+
+| Problem | Resolution |
+|---------|------------|
+| Local Optics state must not reach `main` | The `[patch]` lives only in `tessera-dev/.cargo/config.toml`, which is untracked; `Cargo.toml` is identical on both branches |
+| Patched `Cargo.lock` must not be committed | Each worktree has its own working copy of `Cargo.lock`; the pre-commit hook refuses a staged lockfile in local mode |
+| Static production vs. fast dynamic iteration | `OPTICS_DYNAMIC = "1"` is set only in the dev worktree's Cargo config; `main` keeps the default `static` feature |
+| Cache thrash between graphs | Each worktree keeps its own `target/` |
+| Canonical tree always available | `../tessera` on `main` is never patched, so promotion and releases run there while `dev` keeps working |
+| Getting work from `dev` to `main` | Shared refs make `git merge --squash dev` and `git reset --hard main` local operations |
 
 ## Architecture and Invariants
 
@@ -88,7 +139,7 @@ cargo nextest run -p tessera
 
 # After `../optics` bumps its workspace version ahead of `Cargo.toml`:
 cargo update -p optics-build -p optics-gfx -p optics-gfx-sys -p optics-ui \
-  -p optics-ui-sys -p optics-motion
+  -p optics-ui-sys
 
 # Verify the production static closure inside dev on demand:
 OPTICS_DYNAMIC=0 cargo build -p tessera

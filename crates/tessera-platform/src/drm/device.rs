@@ -89,7 +89,17 @@ fn composite_fb_reapable(reusable: bool, users: u32) -> bool {
 }
 
 fn composite_fb_slot_conflicts(existing: CompositeFbKey, candidate: CompositeFbKey) -> bool {
-    existing.epoch == candidate.epoch && existing.slot == candidate.slot && existing != candidate
+    // Allow an opaque (`XRGB`) and alpha (`ARGB`) framebuffer handle for the
+    // exact same dma-buf backing to coexist in the cache so toggling Primary
+    // for underlay hole-punching (ADR-0277) requires zero reallocation or
+    // cache churn.
+    existing.epoch == candidate.epoch
+        && existing.slot == candidate.slot
+        && (existing.identity != candidate.identity
+            || existing.width != candidate.width
+            || existing.height != candidate.height
+            || existing.stride != candidate.stride
+            || existing.modifier != candidate.modifier)
 }
 
 /// Whether any target CRTC in this commit still requires `ALLOW_MODESET`.
@@ -371,14 +381,15 @@ impl DrmBackend {
                 .map_err(|error| DrmError::Seat(format!("initial dispatch: {error:?}")))?;
         }
 
-        let (card, displays) = open_card_and_outputs(
-            &seat,
-            &configured_modes,
-            &configured_color,
-            &configured_icc,
-            configured_topology,
-            &configured_policies,
-        )?;
+        let (card, render_dev_id, displays, secondary_cards) =
+            multi_gpu::open_all_cards_and_outputs(
+                &seat,
+                &configured_modes,
+                &configured_color,
+                &configured_icc,
+                configured_topology,
+                &configured_policies,
+            )?;
         let size = displays.size;
         let cursor_extent = (
             card.get_driver_capability(DriverCapability::CursorWidth)
@@ -518,6 +529,8 @@ impl DrmBackend {
             input: Some(input),
             hotplug,
             card: Some(card),
+            render_dev_id,
+            secondary_cards,
             displays,
             active: true,
             failed: false,
@@ -554,7 +567,6 @@ impl DrmBackend {
             surface_color_mode: DisplayColorMode::Sdr,
             surface_icc: None,
             gamma_blob: None,
-            hdr_metadata_blob: None,
             surface_stale: false,
             configured_modes,
             configured_topology,
@@ -607,10 +619,14 @@ impl DrmBackend {
     }
 
     /// Target SDR white luminance in nits for HDR mode (default 203.0).
-    fn configured_sdr_white_nits(&self) -> Option<f32> {
-        self.configured_color
-            .values()
-            .find_map(|policy| policy.sdr_white_nits)
+    ///
+    /// When `output` is named, resolves that output's own configured
+    /// `sdr_white_nits` (ADR-0274) and defaults to 203.0 cd/m² rather than
+    /// leaking another output's value. When `output` is `None` (the shared
+    /// union framebuffer), uses the first configured value across active
+    /// outputs.
+    fn configured_sdr_white_nits(&self, output: Option<&str>) -> f32 {
+        sdr_white_nits_for_output(&self.configured_color, output)
     }
 
     /// Build an exportable surface with the session's color format, modifier
@@ -622,25 +638,45 @@ impl DrmBackend {
         device: &optics_gfx::Device,
         width: u32,
         height: u32,
+        output: Option<&str>,
     ) -> Result<(optics_gfx::Surface, DisplayColorMode), DrmError> {
-        let color_mode = self.displays.color_mode;
+        let modifiers = self.displays.modifiers.clone();
+        self.create_exportable_surface_as(
+            device,
+            width,
+            height,
+            self.displays.color_mode,
+            &modifiers,
+            output,
+        )
+    }
+
+    /// Build an exportable surface in an explicit pipeline and modifier set:
+    /// the session's for the union and mirrors, or one output's own when it
+    /// runs above the session floor (ADR-0274).
+    fn create_exportable_surface_as(
+        &self,
+        device: &optics_gfx::Device,
+        width: u32,
+        height: u32,
+        color_mode: DisplayColorMode,
+        modifiers: &[u64],
+        output: Option<&str>,
+    ) -> Result<(optics_gfx::Surface, DisplayColorMode), DrmError> {
         let icc_space = match color_mode {
             DisplayColorMode::Sdr | DisplayColorMode::SdrDeepColor => self.configured_icc_space(),
             DisplayColorMode::Hdr => None,
         };
         let surface = match (color_mode, icc_space) {
-            (DisplayColorMode::Sdr, None) => optics_gfx::Surface::offscreen_dmabuf(
-                device,
-                width,
-                height,
-                &self.displays.modifiers,
-            )?,
+            (DisplayColorMode::Sdr, None) => {
+                optics_gfx::Surface::offscreen_dmabuf(device, width, height, modifiers)?
+            }
             (DisplayColorMode::Sdr, Some(space)) => {
                 optics_gfx::Surface::offscreen_dmabuf_with_color_options(
                     device,
                     width,
                     height,
-                    &self.displays.modifiers,
+                    modifiers,
                     optics_gfx::SurfaceColorOptions {
                         color_spaces: &[space],
                         ..Default::default()
@@ -657,7 +693,7 @@ impl DrmBackend {
                     device,
                     width,
                     height,
-                    &self.displays.modifiers,
+                    modifiers,
                     optics_gfx::SurfaceColorOptions {
                         color_spaces: &spaces,
                         offscreen_formats: &[optics_gfx::Format::Rgb10a2Unorm],
@@ -666,15 +702,17 @@ impl DrmBackend {
                 )?
             }
             (DisplayColorMode::Hdr, _) => {
-                let sdr_white = self.configured_sdr_white_nits().unwrap_or(203.0);
+                let sdr_white = self.configured_sdr_white_nits(output);
+                // Omit `offscreen_formats` here: `optics-gfx` picks RGB10A2
+                // first by default for PQ, and passing a non-empty slice hits
+                // a dangling-pointer bug in the `optics-gfx` v0.0.96 wrapper.
                 optics_gfx::Surface::offscreen_dmabuf_with_color_options(
                     device,
                     width,
                     height,
-                    &self.displays.modifiers,
+                    modifiers,
                     optics_gfx::SurfaceColorOptions {
                         color_spaces: &[optics_gfx::ColorSpace::BT2020_PQ],
-                        offscreen_formats: &[optics_gfx::Format::Rgb10a2Unorm],
                         hdr: Some(optics_gfx::SurfaceHdr {
                             sdr_white_nits: sdr_white,
                             metadata: None,
@@ -702,7 +740,7 @@ impl DrmBackend {
         // images; a recreated surface never reuses them.
         self.presented_composite = None;
         let (width, height) = self.physical_size();
-        let (surface, color_mode) = self.create_exportable_surface(device, width, height)?;
+        let (surface, color_mode) = self.create_exportable_surface(device, width, height, None)?;
         let info = surface.info();
         log::info!(
             "drm: compositor output {color_mode:?}: {}x{} {:?} content {:?}",
@@ -726,29 +764,6 @@ impl DrmBackend {
         self.surface_modifiers = self.displays.modifiers.clone();
         self.surface_color_mode = color_mode;
         self.surface_icc = self.displays.icc_profile.clone();
-        // The HDR static-metadata blob rides every connector commit in HDR
-        // mode; build it with the surface and retire it when leaving HDR.
-        match color_mode {
-            DisplayColorMode::Hdr if self.hdr_metadata_blob.is_none() => {
-                match self
-                    .card()
-                    .create_property_blob(&Self::hdr_output_metadata_bytes()[..])
-                {
-                    Ok(value @ property::Value::Blob(id)) => {
-                        self.hdr_metadata_blob = Some((value, id));
-                    }
-                    other => {
-                        log::warn!("drm: HDR_OUTPUT_METADATA blob allocation failed: {other:?}");
-                    }
-                }
-            }
-            DisplayColorMode::Sdr | DisplayColorMode::SdrDeepColor => {
-                if let Some((_, id)) = self.hdr_metadata_blob.take() {
-                    let _ = self.card().destroy_property_blob(id);
-                }
-            }
-            DisplayColorMode::Hdr => {}
-        }
         self.surface_stale = false;
         self.sync_capable = optics_gfx::dmabuf_sync_supported(device);
         self.explicit_sync = self
@@ -869,6 +884,90 @@ impl DrmBackend {
         }
     }
 
+    /// Upload or promote one already-oriented BGRA8 cursor sprite into the
+    /// bounded dumb-buffer LRU cache, returning its framebuffer handle.
+    fn ensure_cursor_buffer(
+        &mut self,
+        size: (u32, u32),
+        pixels: &[u8],
+    ) -> Result<control::framebuffer::Handle, DrmError> {
+        let (width, height) = size;
+        if width > self.cursor_extent.0 || height > self.cursor_extent.1 {
+            return Err(DrmError::CursorUnsupported(
+                "sprite exceeds the DRM cursor-size capability",
+            ));
+        }
+        // Move-to-front LRU: the hot sprite sits at index 0, so the common
+        // case (cursor position changes every motion event while the sprite
+        // stays identical) hits on the first comparison instead of scanning
+        // the whole history. `matches` pre-filters on size and length before
+        // the pixel comparison, so misses stay cheap.
+        if let Some(index) = self
+            .cursor_buffers
+            .iter()
+            .position(|buffer| buffer.matches(size, pixels))
+        {
+            if index != 0 {
+                let entry = self.cursor_buffers.remove(index);
+                self.cursor_buffers.insert(0, entry);
+            }
+            return Ok(self.cursor_buffers[0].framebuffer);
+        }
+
+        let card = self.card();
+        let mut dumb = card.create_dumb_buffer(self.cursor_extent, DrmFourcc::Argb8888, 32)?;
+        let pitch = dumb.pitch() as usize;
+        {
+            let mut mapping = card.map_dumb_buffer(&mut dumb)?;
+            mapping.fill(0);
+            let row_bytes = width as usize * 4;
+            for row in 0..height as usize {
+                let source = &pixels[row * row_bytes..(row + 1) * row_bytes];
+                let destination = &mut mapping[row * pitch..row * pitch + row_bytes];
+                destination.copy_from_slice(source);
+            }
+        }
+        let imported = ImportedBuffer {
+            size: self.cursor_extent,
+            stride: dumb.pitch(),
+            modifier: DrmModifier::Invalid,
+            format: DrmFourcc::Argb8888,
+            offset: 0,
+            gem: dumb.handle(),
+        };
+        let framebuffer = match card.add_planar_framebuffer(&imported, FbCmd2Flags::empty()) {
+            Ok(framebuffer) => framebuffer,
+            Err(error) => {
+                let _ = card.destroy_dumb_buffer(dumb);
+                return Err(error.into());
+            }
+        };
+        self.cursor_buffers.insert(
+            0,
+            CursorBuffer {
+                framebuffer,
+                dumb,
+                pixels: pixels.to_vec(),
+                content_size: size,
+                len: pixels.len(),
+            },
+        );
+        // Evict least-recently-used (tail) entries beyond the bound.
+        while self.cursor_buffers.len() > MAX_CURSOR_BUFFERS {
+            let Some(evicted) = self.cursor_buffers.pop() else {
+                break;
+            };
+            let card = self.card();
+            if let Err(error) = card.destroy_framebuffer(evicted.framebuffer) {
+                log::warn!("DRM: failed to destroy evicted cursor framebuffer: {error}");
+            }
+            if let Err(error) = card.destroy_dumb_buffer(evicted.dumb) {
+                log::warn!("DRM: failed to destroy evicted cursor buffer: {error}");
+            }
+        }
+        Ok(framebuffer)
+    }
+
     pub fn set_hardware_cursor(
         &mut self,
         cursor: Option<crate::host::HardwareCursor<'_>>,
@@ -893,96 +992,80 @@ impl DrmBackend {
                 "sprite must be non-empty tightly packed BGRA8",
             ));
         }
-        if width > self.cursor_extent.0 || height > self.cursor_extent.1 {
-            return Err(DrmError::CursorUnsupported(
-                "sprite exceeds the DRM cursor-size capability",
-            ));
-        }
         if cursor.hotspot.0 >= width || cursor.hotspot.1 >= height {
             return Err(DrmError::CursorUnsupported(
                 "hotspot lies outside the sprite",
             ));
         }
 
-        // Move-to-front LRU: the hot sprite sits at index 0, so the common
-        // case (cursor position changes every motion event while the sprite
-        // stays identical) hits on the first comparison instead of scanning
-        // the whole history. `matches` pre-filters on size and length before
-        // the pixel comparison, so misses stay cheap. `cursor_state.buffer`
-        // is rewritten at the end of this function, so no intermediate index
-        // fix-up is needed.
-        let buffer = if let Some(index) = self
-            .cursor_buffers
-            .iter()
-            .position(|buffer| buffer.matches(cursor.size, cursor.pixels))
-        {
-            if index != 0 {
-                let entry = self.cursor_buffers.remove(index);
-                self.cursor_buffers.insert(0, entry);
-            }
-            0
-        } else {
-            let card = self.card();
-            let mut dumb = card.create_dumb_buffer(self.cursor_extent, DrmFourcc::Argb8888, 32)?;
-            let pitch = dumb.pitch() as usize;
+        if cursor.placements.is_empty() {
+            let fb = self.ensure_cursor_buffer(cursor.size, cursor.pixels)?;
+            let buffer = self
+                .cursor_buffers
+                .iter()
+                .position(|entry| entry.framebuffer == fb)
+                .unwrap_or(0);
+            self.cursor_state = Some(CursorState {
+                buffer,
+                position: cursor.position,
+                hotspot: cursor.hotspot,
+                per_output: Vec::new(),
+            });
+            return Ok(());
+        }
+
+        // Upload/promote one rotated dumb buffer per distinct output transform
+        // (at most 8, well inside MAX_CURSOR_BUFFERS), then resolve every
+        // placement's live buffer index after the LRU stops moving.
+        let mut by_transform: Vec<(
+            tessera_primitives::Transform,
+            control::framebuffer::Handle,
+            (u32, u32),
+        )> = Vec::new();
+        for placement in cursor.placements {
+            if by_transform
+                .iter()
+                .any(|(transform, _, _)| *transform == placement.transform)
             {
-                let mut mapping = card.map_dumb_buffer(&mut dumb)?;
-                mapping.fill(0);
-                let row_bytes = width as usize * 4;
-                for row in 0..height as usize {
-                    let source = &cursor.pixels[row * row_bytes..(row + 1) * row_bytes];
-                    let destination = &mut mapping[row * pitch..row * pitch + row_bytes];
-                    destination.copy_from_slice(source);
-                }
+                continue;
             }
-            let imported = ImportedBuffer {
-                size: self.cursor_extent,
-                stride: dumb.pitch(),
-                modifier: DrmModifier::Invalid,
-                format: DrmFourcc::Argb8888,
-                offset: 0,
-                gem: dumb.handle(),
-            };
-            let framebuffer = match card.add_planar_framebuffer(&imported, FbCmd2Flags::empty()) {
-                Ok(framebuffer) => framebuffer,
-                Err(error) => {
-                    let _ = card.destroy_dumb_buffer(dumb);
-                    return Err(error.into());
-                }
-            };
-            self.cursor_buffers.insert(
-                0,
-                CursorBuffer {
-                    framebuffer,
-                    dumb,
-                    pixels: cursor.pixels.to_vec(),
-                    content_size: cursor.size,
-                    len: cursor.pixels.len(),
-                },
+            let rotated = rotate_cursor_sprite(
+                cursor.pixels,
+                cursor.size,
+                cursor.hotspot,
+                placement.transform,
             );
-            // Evict least-recently-used (tail) entries beyond the bound. The
-            // freshly inserted sprite is at index 0 and is never evicted;
-            // `cursor_state` is rewritten below, so no live index can go
-            // stale while entries are dropped.
-            while self.cursor_buffers.len() > MAX_CURSOR_BUFFERS {
-                let evicted = self
-                    .cursor_buffers
-                    .pop()
-                    .expect("bound check ensures an entry");
-                let card = self.card();
-                if let Err(error) = card.destroy_framebuffer(evicted.framebuffer) {
-                    log::warn!("DRM: failed to destroy evicted cursor framebuffer: {error}");
-                }
-                if let Err(error) = card.destroy_dumb_buffer(evicted.dumb) {
-                    log::warn!("DRM: failed to destroy evicted cursor buffer: {error}");
-                }
-            }
-            0
-        };
+            let fb = self.ensure_cursor_buffer(rotated.size, &rotated.pixels)?;
+            by_transform.push((placement.transform, fb, rotated.hotspot));
+        }
+        let mut per_output = Vec::with_capacity(cursor.placements.len());
+        for placement in cursor.placements {
+            let Some(&(_, fb, rotated_hotspot)) = by_transform
+                .iter()
+                .find(|(transform, _, _)| *transform == placement.transform)
+            else {
+                continue;
+            };
+            let Some(buffer) = self
+                .cursor_buffers
+                .iter()
+                .position(|entry| entry.framebuffer == fb)
+            else {
+                continue;
+            };
+            per_output.push(OutputCursorPlacement {
+                connector: placement.connector.clone(),
+                buffer,
+                position: placement.position,
+                hotspot: rotated_hotspot,
+            });
+        }
+        let fallback_buffer = per_output.first().map_or(0, |entry| entry.buffer);
         self.cursor_state = Some(CursorState {
-            buffer,
+            buffer: fallback_buffer,
             position: cursor.position,
             hotspot: cursor.hotspot,
+            per_output,
         });
         Ok(())
     }
@@ -1096,6 +1179,115 @@ impl DrmBackend {
         }
     }
 
+    /// Request a connector `content type` for one output (ADR-0271). The new
+    /// value is proven with a connector-only `TEST_ONLY` that does not allow a
+    /// modeset; if the driver accepts it, the next commit carries it.
+    /// Otherwise it waits for the next modeset that happens for another
+    /// reason: switching a TV into game mode must never blank the screen.
+    pub fn set_output_content_type(
+        &mut self,
+        output: &str,
+        content_type: tessera_primitives::ContentType,
+    ) {
+        let Some(index) = self
+            .displays
+            .outputs
+            .iter()
+            .position(|candidate| candidate.name == output)
+        else {
+            return;
+        };
+        let Some(property) = self.displays.outputs[index].props.connector_content_type else {
+            return;
+        };
+        let value = property.value_for(content_type);
+        let connector = self.displays.outputs[index].connector;
+        let state = &mut self.displays.outputs[index].content_type;
+        state.wanted = value;
+        if state.written == value
+            || !self.active
+            || !self.slots.get(index).is_some_and(|slot| slot.modeset_done)
+        {
+            return;
+        }
+        let mut request = atomic::AtomicModeReq::new();
+        request.add_property(
+            connector,
+            property.handle,
+            property::Value::UnsignedRange(value),
+        );
+        match self
+            .card()
+            .atomic_commit(AtomicCommitFlags::TEST_ONLY, request)
+        {
+            Ok(()) => {
+                self.displays.outputs[index].content_type.written = value;
+                log::info!("drm: {output} content type -> {content_type:?}");
+            }
+            Err(error) => log::info!(
+                "drm: {output} content type {content_type:?} needs a modeset ({error}); deferred to the next modeset"
+            ),
+        }
+    }
+
+    /// Record the transform the compositor applies to each output
+    /// (ADR-0273). Outputs absent from `transforms` keep `Normal`.
+    pub fn set_output_transforms(
+        &mut self,
+        transforms: &std::collections::HashMap<String, tessera_primitives::Transform>,
+    ) {
+        for output in &mut self.displays.outputs {
+            output.transform = transforms
+                .get(&output.name)
+                .copied()
+                .unwrap_or(tessera_primitives::Transform::Normal);
+        }
+    }
+
+    /// Request adaptive sync on or off for one output (ADR-0272). A change is
+    /// proven with a CRTC-only `TEST_ONLY` before any commit carries it; a
+    /// refusal leaves the accepted value in place. Returns whether VRR is
+    /// now accepted as enabled.
+    pub fn set_output_vrr(&mut self, output: &str, enabled: bool) -> bool {
+        let Some(index) = self
+            .displays
+            .outputs
+            .iter()
+            .position(|candidate| candidate.name == output)
+        else {
+            return false;
+        };
+        let Some(vrr_enabled) = self.displays.outputs[index].props.crtc_vrr_enabled else {
+            return false;
+        };
+        let crtc = self.displays.outputs[index].crtc;
+        if !self.displays.outputs[index].vrr.request(enabled) || !self.active {
+            return self.displays.outputs[index].vrr.written;
+        }
+        let mut request = atomic::AtomicModeReq::new();
+        request.add_property(
+            crtc,
+            vrr_enabled,
+            property::Value::UnsignedRange(u64::from(enabled)),
+        );
+        match self
+            .card()
+            .atomic_commit(AtomicCommitFlags::TEST_ONLY, request)
+        {
+            Ok(()) => {
+                self.displays.outputs[index].vrr.written = enabled;
+                log::info!(
+                    "drm: {output} adaptive sync {}",
+                    if enabled { "enabled" } else { "disabled" }
+                );
+            }
+            Err(error) => {
+                log::warn!("drm: {output} refused adaptive sync change to {enabled}: {error}");
+            }
+        }
+        self.displays.outputs[index].vrr.written
+    }
+
     /// Validate one overlay output layer against the complete current plane
     /// set with a single atomic `TEST_ONLY` request. No pixels change and no
     /// page flip is armed; the imported client buffer is released before
@@ -1131,11 +1323,17 @@ impl DrmBackend {
             || layer.target.origin.y < 0
             || layer.target.origin.x.saturating_add(layer.target.size.w) > width as i32
             || layer.target.origin.y.saturating_add(layer.target.size.h) > height as i32
-            || sw != layer.target.size.w
-            || sh != layer.target.size.h
         {
             return Err(DrmError::ScanoutUnsupported);
         }
+        // The plane samples this buffer rectangle onto `target`, scaling when
+        // their sizes differ (ADR-0270). An inexpressible mapping is refused
+        // before any import.
+        let source = layer
+            .surface
+            .geometry
+            .scanout_source(sw, sh)
+            .ok_or(DrmError::ScanoutUnsupported)?;
         let plane_index = self.displays.outputs[output_index]
             .planes
             .overlay
@@ -1183,7 +1381,7 @@ impl DrmBackend {
             add_cursor_plane_to_commit(
                 &mut request,
                 output,
-                self.cursor_state,
+                self.cursor_state.as_ref(),
                 &self.cursor_buffers,
             );
             request.add_property(
@@ -1255,8 +1453,7 @@ impl DrmBackend {
                 plane,
                 scanout.framebuffer,
                 scanout.acquire_fence.as_ref(),
-                layer.surface.width,
-                layer.surface.height,
+                source,
                 layer.target,
                 layer.zpos,
             );
@@ -1312,9 +1509,18 @@ impl DrmBackend {
             || layer.target.origin.y < 0
             || layer.target.origin.x.saturating_add(layer.target.size.w) > width as i32
             || layer.target.origin.y.saturating_add(layer.target.size.h) > height as i32
-            || sw != layer.target.size.w
-            || sh != layer.target.size.h
         {
+            return Err(DrmError::ScanoutUnsupported);
+        }
+        // The plane samples this buffer rectangle onto `target`, scaling when
+        // their sizes differ (ADR-0270). An inexpressible mapping is refused
+        // before any import.
+        let source = layer
+            .surface
+            .geometry
+            .scanout_source(sw, sh)
+            .ok_or(DrmError::ScanoutUnsupported)?;
+        if layer.underlay && layer.zpos.is_none() {
             return Err(DrmError::ScanoutUnsupported);
         }
         let plane = self.displays.outputs[output_index]
@@ -1360,10 +1566,11 @@ impl DrmBackend {
             ownership: scanout.ownership,
             output: layer.output.to_owned(),
             plane: plane_handle,
-            width: sw,
-            height: sh,
+            source,
             target: layer.target,
             zpos: layer.zpos,
+            underlay: layer.underlay,
+            primary_zpos: layer.primary_zpos,
         })
     }
 
@@ -1583,12 +1790,60 @@ impl DrmBackend {
         device: &optics_gfx::Device,
         width: u32,
         height: u32,
+        output: &str,
     ) -> Result<optics_gfx::Surface, DrmError> {
         if width == 0 || height == 0 || self.displays.modifiers.is_empty() {
             return Err(DrmError::DmabufUnsupported);
         }
-        let (surface, _) = self.create_exportable_surface(device, width, height)?;
+        // A foreign output on a secondary scanout card gets a LINEAR (or
+        // peer-compatible) exportable target from the single render device
+        // (ADR-0276, `[INV-ARCH-173]`).
+        if let Some(secondary) = self
+            .secondary_cards
+            .iter()
+            .find(|card| card.slot_index_for(output).is_some())
+        {
+            let modifiers = secondary.foreign_target_modifiers();
+            let (surface, _) = self.create_exportable_surface_as(
+                device,
+                width,
+                height,
+                DisplayColorMode::Sdr,
+                &modifiers,
+                Some(output),
+            )?;
+            return Ok(surface);
+        }
+        // An output above the session floor gets a target in its own
+        // pipeline, with the modifiers its plane scans in that format.
+        if let Some(own) = self.displays.outputs.iter().find(|candidate| {
+            candidate.name == output
+                && candidate.color_mode != self.displays.color_mode
+                && !candidate.target_modifiers.is_empty()
+        }) {
+            let (surface, _) = self.create_exportable_surface_as(
+                device,
+                width,
+                height,
+                own.color_mode,
+                &own.target_modifiers,
+                Some(output),
+            )?;
+            return Ok(surface);
+        }
+        let (surface, _) = self.create_exportable_surface(device, width, height, Some(output))?;
         Ok(surface)
+    }
+
+    /// The pipeline an output's own target runs (ADR-0274): the session
+    /// floor, or the output's higher pipeline when its plane carries it.
+    pub fn output_color_pipeline(&self, output: &str) -> tessera_desktop::output::ColorPipeline {
+        self.displays
+            .outputs
+            .iter()
+            .find(|candidate| candidate.name == output)
+            .map_or(self.displays.color_mode, |candidate| candidate.color_mode)
+            .pipeline()
     }
 
     /// Present a mode-sized compositor target with a 1:1 source rectangle.
@@ -1641,6 +1896,35 @@ impl DrmBackend {
         if self.pending_resize.is_some() {
             return Err(DrmError::Reconfigured);
         }
+        // Partition targets between the single render card and any secondary
+        // scanout cards (ADR-0276, `[INV-ARCH-173]`: atomic commits never span
+        // two DRM cards).
+        let mut local_targets = Vec::with_capacity(targets.len());
+        let mut foreign_targets = Vec::new();
+        for target in targets {
+            if self.slot_index_for_connector(&target.connector).is_some() {
+                local_targets.push(target);
+            } else {
+                foreign_targets.push(target);
+            }
+        }
+        let mut merged_fences: Vec<OwnedFd> = Vec::new();
+        for target in foreign_targets {
+            let connector = target.connector.clone();
+            let Some(secondary) = self
+                .secondary_cards
+                .iter_mut()
+                .find(|card| card.slot_index_for(&connector).is_some())
+            else {
+                return Err(DrmError::ScanoutUnsupported);
+            };
+            let fence = secondary.present_foreign_target(target)?;
+            fence.append_to(&mut merged_fences);
+        }
+        if local_targets.is_empty() {
+            return Ok(crate::sync::merge_live_sync_fences(merged_fences));
+        }
+        let targets = local_targets;
         let mut indices = Vec::with_capacity(targets.len());
         for target in &targets {
             let index = self
@@ -1659,7 +1943,34 @@ impl DrmBackend {
             .collect::<Vec<_>>();
         for (&index, target) in indices.iter().zip(targets) {
             let epoch = target_composite_epoch(&target.connector);
-            match self.import_scanout_with_epoch(target.dmabuf, epoch) {
+            let output_underlay = overlay
+                .as_ref()
+                .is_some_and(|layer| layer.underlay && layer.output == target.connector);
+            let format_override = if output_underlay {
+                let output = &self.displays.outputs[index];
+                let base_format = match output.color_mode {
+                    DisplayColorMode::Sdr => self.displays.format,
+                    DisplayColorMode::SdrDeepColor | DisplayColorMode::Hdr => {
+                        DrmFourcc::Xbgr2101010
+                    }
+                };
+                let Some(alpha_fourcc) = planes::alpha_twin_fourcc(base_format) else {
+                    self.release_scanout_options(&mut scanouts);
+                    return Err(DrmError::ScanoutUnsupported);
+                };
+                if !output
+                    .planes
+                    .primary
+                    .supports_alpha(alpha_fourcc as u32, target.dmabuf.modifier)
+                {
+                    self.release_scanout_options(&mut scanouts);
+                    return Err(DrmError::ScanoutUnsupported);
+                }
+                Some(alpha_fourcc)
+            } else {
+                None
+            };
+            match self.import_scanout_with_epoch_and_format(target.dmabuf, epoch, format_override) {
                 Ok(mut scanout) => {
                     scanout.lease = Some(target.lease);
                     scanouts[index] = Some(scanout);
@@ -1670,7 +1981,7 @@ impl DrmBackend {
                 }
             }
         }
-        self.commit_scanout(
+        let local_fence = self.commit_scanout(
             &mut scanouts,
             &indices,
             Some(&[]),
@@ -1678,7 +1989,9 @@ impl DrmBackend {
             PrimaryScanoutGeometry::ModeSizedTarget,
             false,
             overlay,
-        )
+        )?;
+        local_fence.append_to(&mut merged_fences);
+        Ok(crate::sync::merge_live_sync_fences(merged_fences))
     }
 
     /// Zero-GPU-composite steady-state overlay update (ADR-0268).
@@ -1724,6 +2037,8 @@ impl DrmBackend {
                 && cur.plane == overlay_scanout.plane
                 && cur.target == overlay_scanout.target
                 && cur.zpos == overlay_scanout.zpos
+                && cur.underlay == overlay_scanout.underlay
+                && cur.primary_zpos == overlay_scanout.primary_zpos
         });
         if !steady_state_same_placement {
             self.release_overlay_scanout(overlay_scanout);
@@ -1746,7 +2061,7 @@ impl DrmBackend {
         add_cursor_plane_to_commit(
             &mut request,
             output,
-            self.cursor_state,
+            self.cursor_state.as_ref(),
             &self.cursor_buffers,
         );
         add_overlay_plane_to_commit(
@@ -1755,8 +2070,7 @@ impl DrmBackend {
             overlay_plane,
             overlay_scanout.framebuffer,
             overlay_scanout.acquire_fence.as_ref(),
-            overlay_scanout.width,
-            overlay_scanout.height,
+            overlay_scanout.source,
             overlay_scanout.target,
             overlay_scanout.zpos,
         );
@@ -1882,6 +2196,19 @@ impl DrmBackend {
             // a different CRTC. Let the runtime composite once to clear it;
             // the next frame can enter direct scanout cleanly.
             return Err(DrmError::ScanoutUnsupported);
+        }
+        // Direct client scanout on a foreign output imports directly on that
+        // secondary scanout card (zero-copy dGPU game on dGPU external monitor,
+        // ADR-0276).
+        if self.slot_index_for_connector(target).is_none() {
+            let Some(secondary) = self
+                .secondary_cards
+                .iter_mut()
+                .find(|card| card.slot_index_for(target).is_some())
+            else {
+                return Err(DrmError::ScanoutUnsupported);
+            };
+            return secondary.present_direct_scanout(target, client);
         }
         let target_index = self
             .slot_index_for_connector(target)
@@ -2014,7 +2341,7 @@ impl DrmBackend {
             add_cursor_plane_to_commit(
                 &mut request,
                 output,
-                self.cursor_state,
+                self.cursor_state.as_ref(),
                 &self.cursor_buffers,
             );
         }
@@ -2094,8 +2421,17 @@ impl DrmBackend {
         dmabuf: optics_gfx::SurfaceDmabuf,
         epoch: u64,
     ) -> Result<PrimaryScanout, DrmError> {
+        self.import_scanout_with_epoch_and_format(dmabuf, epoch, None)
+    }
+
+    fn import_scanout_with_epoch_and_format(
+        &mut self,
+        dmabuf: optics_gfx::SurfaceDmabuf,
+        epoch: u64,
+        format_override: Option<DrmFourcc>,
+    ) -> Result<PrimaryScanout, DrmError> {
         let modifier = DrmModifier::from(dmabuf.modifier);
-        let format = self.displays.format;
+        let format = format_override.unwrap_or(self.displays.format);
         let identity = match dmabuf_identity(dmabuf.fd.as_fd()) {
             Ok(identity) => Some(identity),
             Err(error) => {
@@ -2192,55 +2528,16 @@ impl DrmBackend {
         }
     }
 
-    /// CTA-861.3 static metadata type 1 for the BT.2020 PQ framebuffer, as
+    /// CTA-861.3 static metadata type 1 for an HDR BT.2020 PQ output, as
     /// `struct hdr_output_metadata` (linux/hdmi.h): metadata_type 1, EOTF
-    /// ST 2084, BT.2020 primaries, D65 white, 1000 cd/m² mastering. Padded to
-    /// the kernel struct's 32-byte size.
-    fn hdr_output_metadata_bytes() -> [u8; 32] {
-        #[repr(C)]
-        struct HdrMetadataInfoframe {
-            eotf: u8,
-            metadata_type: u8,
-            display_primaries: [[u16; 2]; 3],
-            white_point: [u16; 2],
-            max_display_mastering_luminance: u16,
-            min_display_mastering_luminance: u16,
-            max_cll: u16,
-            max_fall: u16,
-        }
-        #[repr(C)]
-        struct HdrOutputMetadata {
-            metadata_type: u32,
-            hdmi_metadata_type1: HdrMetadataInfoframe,
-            _pad: [u8; 2],
-        }
-        const _: () = assert!(std::mem::size_of::<HdrOutputMetadata>() == 32);
-        const fn xy(v_millionths: u32) -> u16 {
-            // 0.00002 units => divide millionths by 20 with rounding.
-            ((v_millionths + 10) / 20) as u16
-        }
-        let metadata = HdrOutputMetadata {
-            metadata_type: 1, // HDMI static metadata type 1
-            hdmi_metadata_type1: HdrMetadataInfoframe {
-                eotf: 2,          // ST 2084 (PQ)
-                metadata_type: 0, // static metadata type 1
-                display_primaries: [
-                    [xy(708_000), xy(292_000)], // BT.2020 R
-                    [xy(170_000), xy(797_000)], // BT.2020 G
-                    [xy(131_000), xy(46_000)],  // BT.2020 B
-                ],
-                white_point: [xy(312_700), xy(329_000)], // D65
-                max_display_mastering_luminance: 1000,   // cd/m²
-                min_display_mastering_luminance: 50,     // 50 × 0.0001 = 0.005 cd/m²
-                max_cll: 1000,
-                max_fall: 400,
-            },
-            _pad: [0; 2],
-        };
-        // SAFETY: `HdrOutputMetadata` is `#[repr(C)]`, 32 bytes, all fields
-        // initialized (no uninitialized padding: u32 at 0..4, u8+u8 at 4..6,
-        // twelve u16 at 6..30, [u8; 2] at 30..32).
-        unsafe { std::mem::transmute::<HdrOutputMetadata, [u8; 32]>(metadata) }
+    /// ST 2084, BT.2020 primaries, D65 white, and per-output mastering/CLL/FALL
+    /// luminances derived from the panel's EDID capabilities and configured
+    /// `sdr_white_nits` (falling back to 1000 / 0.005 / 400 cd/m²).
+    pub(super) fn hdr_output_metadata_bytes(
+        color_caps: &tessera_primitives::edid::EdidColorCapabilities,
+        sdr_white_nits: Option<f32>,
+    ) -> [u8; 32] {
+        hdr_output_metadata_bytes_for(color_caps, sdr_white_nits)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2371,7 +2668,7 @@ impl DrmBackend {
             add_cursor_plane_to_commit(
                 &mut request,
                 output,
-                self.cursor_state,
+                self.cursor_state.as_ref(),
                 &self.cursor_buffers,
             );
             request.add_property(
@@ -2399,10 +2696,21 @@ impl DrmBackend {
             // Color pipeline signaling. These connector properties are
             // sticky, so every commit sets them explicitly: an SDR commit
             // after HDR must reset Colorspace and clear the HDR metadata.
+            // A mode-sized target, or a direct client buffer (which the
+            // planner admits only in its output's encoding), carries the
+            // output's own pipeline; the union framebuffer carries the
+            // session floor (ADR-0274).
+            let signaled_mode = if geometry == PrimaryScanoutGeometry::ModeSizedTarget
+                || source == PrimaryPlaneSource::DirectClient
+            {
+                output.color_mode
+            } else {
+                self.displays.color_mode
+            };
             if let Some((colorspace, default_value, bt2020_value)) =
                 output.props.connector_colorspace
             {
-                let value = match self.displays.color_mode {
+                let value = match signaled_mode {
                     DisplayColorMode::Hdr => bt2020_value,
                     DisplayColorMode::Sdr | DisplayColorMode::SdrDeepColor => default_value,
                 };
@@ -2415,8 +2723,8 @@ impl DrmBackend {
                 );
             }
             if let Some(hdr_metadata) = output.props.connector_hdr_metadata {
-                let value = match self.displays.color_mode {
-                    DisplayColorMode::Hdr => self
+                let value = match signaled_mode {
+                    DisplayColorMode::Hdr => output
                         .hdr_metadata_blob
                         .as_ref()
                         .map(|(value, _)| *value)
@@ -2427,8 +2735,29 @@ impl DrmBackend {
                 };
                 request.add_property(output.connector, hdr_metadata, value);
             }
+            if let Some(content_type) = output.props.connector_content_type {
+                // Restate the accepted value; only a modeset commit may carry
+                // a value no TEST_ONLY has proven (ADR-0271).
+                request.add_property(
+                    output.connector,
+                    content_type.handle,
+                    property::Value::UnsignedRange(
+                        output
+                            .content_type
+                            .commit_value(targets_need_modeset(&self.slots, targets)),
+                    ),
+                );
+            }
+            if let Some(vrr_enabled) = output.props.crtc_vrr_enabled {
+                // Only a TEST_ONLY-proven value is ever committed (ADR-0272).
+                request.add_property(
+                    output.crtc,
+                    vrr_enabled,
+                    property::Value::UnsignedRange(output.vrr.commit_value()),
+                );
+            }
             if let Some(max_bpc) = output.props.connector_max_bpc {
-                let bpc = match self.displays.color_mode {
+                let bpc = match signaled_mode {
                     DisplayColorMode::Sdr => 8,
                     DisplayColorMode::SdrDeepColor | DisplayColorMode::Hdr => 10,
                 };
@@ -2495,6 +2824,36 @@ impl DrmBackend {
                     property::Value::SignedRange(acquire_fd as i64),
                 );
             }
+            let output_underlay = overlay_scanout
+                .as_ref()
+                .filter(|overlay| overlay.underlay && overlay.output == output.name);
+            if let Some((blend_prop, premultiplied, none)) = plane_props.pixel_blend_mode {
+                // Enable premultiplied alpha blending on Primary only while a
+                // proven underlay sits beneath it; otherwise restore opaque
+                // ("None") blending (ADR-0277, `[INV-ARCH-172]`).
+                let value = if output_underlay.is_some() {
+                    premultiplied
+                } else {
+                    none
+                };
+                request.add_property(
+                    primary.handle,
+                    blend_prop,
+                    property::Value::UnsignedRange(value),
+                );
+            }
+            if let Some(zpos_prop) = plane_props.zpos {
+                let target_zpos = output_underlay
+                    .and_then(|overlay| overlay.primary_zpos.map(u64::from))
+                    .or(primary.default_zpos);
+                if let Some(zpos) = target_zpos {
+                    request.add_property(
+                        primary.handle,
+                        zpos_prop,
+                        property::Value::UnsignedRange(zpos),
+                    );
+                }
+            }
             // Damage hint for PSR-style scanout: every commit sets the
             // property explicitly so no stale clip can linger regardless of
             // kernel stickiness. An untouched output gets blob 0 (NULL: "no
@@ -2549,8 +2908,7 @@ impl DrmBackend {
                             overlay_plane,
                             overlay.framebuffer,
                             overlay.acquire_fence.as_ref(),
-                            overlay.width,
-                            overlay.height,
+                            overlay.source,
                             overlay.target,
                             overlay.zpos,
                         );
@@ -2709,9 +3067,14 @@ impl DrmBackend {
                 .iter()
                 .map(|&index| self.displays.outputs[index].crtc),
         );
+        let committed_modeset = targets_need_modeset(&self.slots, targets);
         for &index in targets {
             self.slots[index].modeset_done = true;
             self.displays.outputs[index].link_bad = false;
+            if committed_modeset {
+                let state = &mut self.displays.outputs[index].content_type;
+                state.written = state.wanted;
+            }
         }
         let fences = out_fence_fds
             .into_iter()
@@ -2846,6 +3209,23 @@ mod tests {
     }
 
     #[test]
+    fn test_inv_arch_172_opaque_and_alpha_fourcc_of_one_dmabuf_coexist() {
+        // Toggling Primary between `XRGB`/`ARGB` for underlay hole-punching must
+        // reuse one imported dma-buf with two cached framebuffers instead of
+        // reallocating or evicting the other (ADR-0277, `[INV-ARCH-172]`).
+        let opaque = key(4, 1, 100);
+        let mut alpha = opaque;
+        alpha.fourcc = DrmFourcc::Argb8888 as u32;
+        assert_ne!(opaque, alpha, "the alpha twin is a distinct cache entry");
+        assert!(
+            !composite_fb_slot_conflicts(opaque, alpha),
+            "XRGB and ARGB of one dma-buf must coexist in the framebuffer cache"
+        );
+        // A genuinely different slot or storage still conflicts.
+        assert!(composite_fb_slot_conflicts(opaque, key(4, 1, 101)));
+    }
+
+    #[test]
     fn invalidated_cache_entry_waits_for_last_scanout_reference() {
         assert!(!composite_fb_reapable(true, 0));
         assert!(!composite_fb_reapable(false, 1));
@@ -2861,6 +3241,105 @@ mod tests {
         assert!(scanout_acquire_fence_supported(true, true));
         assert!(!scanout_acquire_fence_supported(true, false));
     }
+}
+
+const DEFAULT_SDR_WHITE_NITS: f32 = 203.0;
+const DEFAULT_HDR_MAX_LUMINANCE_NITS: u16 = 1000;
+const DEFAULT_HDR_MIN_LUMINANCE_0001_NITS: u16 = 50; // 0.005 cd/m²
+const DEFAULT_HDR_MAX_FALL_NITS: u16 = 400;
+
+/// Resolve target SDR white luminance (cd/m²) for an HDR surface (ADR-0274).
+///
+/// Named output targets resolve only their own `[[output]]` entry so one
+/// display's calibration never leaks onto another; the shared union surface
+/// (`output == None`) falls back to the first configured entry.
+pub(super) fn sdr_white_nits_for_output(
+    configured_color: &HashMap<String, ColorPolicy>,
+    output: Option<&str>,
+) -> f32 {
+    let explicit = match output {
+        Some(name) => configured_color
+            .get(name)
+            .and_then(|policy| policy.sdr_white_nits),
+        None => configured_color
+            .values()
+            .find_map(|policy| policy.sdr_white_nits),
+    };
+    explicit
+        .filter(|nits| nits.is_finite() && *nits > 0.0)
+        .unwrap_or(DEFAULT_SDR_WHITE_NITS)
+}
+
+/// Build the 32-byte `struct hdr_output_metadata` (CTA-861.3 static metadata
+/// type 1, ST 2084 PQ, BT.2020 primaries, D65 white) for a single HDR output
+/// from its EDID luminance capabilities and optional `sdr_white_nits`.
+pub(super) fn hdr_output_metadata_bytes_for(
+    color_caps: &tessera_primitives::edid::EdidColorCapabilities,
+    sdr_white_nits: Option<f32>,
+) -> [u8; 32] {
+    #[repr(C)]
+    struct HdrMetadataInfoframe {
+        eotf: u8,
+        metadata_type: u8,
+        display_primaries: [[u16; 2]; 3],
+        white_point: [u16; 2],
+        max_display_mastering_luminance: u16,
+        min_display_mastering_luminance: u16,
+        max_cll: u16,
+        max_fall: u16,
+    }
+    #[repr(C)]
+    struct HdrOutputMetadata {
+        metadata_type: u32,
+        hdmi_metadata_type1: HdrMetadataInfoframe,
+        _pad: [u8; 2],
+    }
+    const _: () = assert!(std::mem::size_of::<HdrOutputMetadata>() == 32);
+    const fn xy(v_millionths: u32) -> u16 {
+        // 0.00002 units => divide millionths by 20 with rounding.
+        ((v_millionths + 10) / 20) as u16
+    }
+
+    let max_lum = color_caps
+        .max_luminance_nits
+        .filter(|&nits| nits > 0)
+        .unwrap_or(DEFAULT_HDR_MAX_LUMINANCE_NITS);
+    let min_lum = color_caps
+        .min_luminance_0001_nits
+        .unwrap_or(DEFAULT_HDR_MIN_LUMINANCE_0001_NITS);
+    let base_fall = color_caps
+        .max_fall_nits
+        .filter(|&nits| nits > 0)
+        .unwrap_or(DEFAULT_HDR_MAX_FALL_NITS)
+        .min(max_lum);
+    let sdr_white_u16 = sdr_white_nits
+        .filter(|nits| nits.is_finite() && *nits > 0.0)
+        .map(|nits| nits.round().clamp(1.0, f32::from(u16::MAX)) as u16)
+        .unwrap_or(0);
+    let max_fall = base_fall.max(sdr_white_u16).min(max_lum);
+
+    let metadata = HdrOutputMetadata {
+        metadata_type: 1, // HDMI static metadata type 1
+        hdmi_metadata_type1: HdrMetadataInfoframe {
+            eotf: 2,          // ST 2084 (PQ)
+            metadata_type: 0, // static metadata type 1
+            display_primaries: [
+                [xy(708_000), xy(292_000)], // BT.2020 R
+                [xy(170_000), xy(797_000)], // BT.2020 G
+                [xy(131_000), xy(46_000)],  // BT.2020 B
+            ],
+            white_point: [xy(312_700), xy(329_000)], // D65
+            max_display_mastering_luminance: max_lum,
+            min_display_mastering_luminance: min_lum,
+            max_cll: max_lum,
+            max_fall,
+        },
+        _pad: [0; 2],
+    };
+    // SAFETY: `HdrOutputMetadata` is `#[repr(C)]`, 32 bytes, all fields
+    // initialized (no uninitialized padding: u32 at 0..4, u8+u8 at 4..6,
+    // twelve u16 at 6..30, [u8; 2] at 30..32).
+    unsafe { std::mem::transmute::<HdrOutputMetadata, [u8; 32]>(metadata) }
 }
 
 #[cfg(test)]

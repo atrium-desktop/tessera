@@ -85,7 +85,7 @@ pub fn card_material(design: &Design, state: PreviewCardState, corner_radius: f3
         PreviewCardState::Selected => materials::selection(design, true),
     };
     material.corner_radii = optics_ui::CornerRadii::uniform(corner_radius);
-    material.pad = 0.0;
+    material.padding = optics_ui::Insets::ZERO;
     material
 }
 

@@ -463,7 +463,7 @@ impl Chrome for CapabilityPrompt {
                         border: design.colors.application_border,
                         border_width: design.strokes.hairline,
                         corner_radii: optics_ui::CornerRadii::uniform(design.radii.control),
-                        pad: 0.0,
+                        padding: optics_ui::Insets::ZERO,
                         ..materials::surface_layout()
                     },
                 ),
@@ -527,7 +527,7 @@ impl Chrome for CapabilityPrompt {
                         LayoutOpts {
                             bg: Color::TRANSPARENT,
                             corner_radii: optics_ui::CornerRadii::uniform(design.radii.control),
-                            pad: 0.0,
+                            padding: optics_ui::Insets::ZERO,
                             ..materials::surface_layout()
                         }
                     },
@@ -545,7 +545,7 @@ impl Chrome for CapabilityPrompt {
                     &materials::chrome_place(
                         chevron_rect(rect),
                         LayoutOpts {
-                            pad: 0.0,
+                            padding: optics_ui::Insets::ZERO,
                             ..materials::transparent()
                         },
                     ),
@@ -578,7 +578,7 @@ impl Chrome for CapabilityPrompt {
                         border: design.colors.application_border,
                         border_width: design.strokes.hairline,
                         corner_radii: optics_ui::CornerRadii::uniform(design.radii.control),
-                        pad: 0.0,
+                        padding: optics_ui::Insets::ZERO,
                         ..materials::surface_layout()
                     },
                 ),

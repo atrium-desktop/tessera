@@ -696,6 +696,8 @@ impl Handler for TestHandler {
             available_modes: Some(vec![spec.mode]),
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: tessera_protocol::OutputVrrStatus::default(),
+            scanout_device: Default::default(),
         })
     }
     fn resize_virtual_output(
@@ -722,6 +724,8 @@ impl Handler for TestHandler {
             available_modes: Some(vec![mode]),
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: tessera_protocol::OutputVrrStatus::default(),
+            scanout_device: Default::default(),
         })
     }
     fn destroy_virtual_output(&self, _conn_id: u64, connector: String) -> Result<String, String> {
@@ -1062,6 +1066,8 @@ fn sample_outputs() -> Vec<tessera_protocol::OutputInfo> {
             }]),
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: tessera_protocol::OutputVrrStatus::default(),
+            scanout_device: Default::default(),
         },
         tessera_protocol::OutputInfo {
             connector: "DP-1".into(),
@@ -1084,6 +1090,8 @@ fn sample_outputs() -> Vec<tessera_protocol::OutputInfo> {
             }]),
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: tessera_protocol::OutputVrrStatus::default(),
+            scanout_device: Default::default(),
         },
     ]
 }

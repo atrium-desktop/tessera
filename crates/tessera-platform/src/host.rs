@@ -26,6 +26,18 @@ use tessera_primitives::input::TextInputState;
 /// frames ago — exactly the one on screen until the pending flip lands).
 const FRAMES_IN_FLIGHT: u32 = 3;
 
+/// Per-output CRTC-local physical cursor placement computed through
+/// `OutputGeometry::logical_point_to_physical` (ADR-0273).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HardwareCursorPlacement {
+    pub connector: String,
+    /// Hotspot position in that output's CRTC physical pixels.
+    pub position: (i32, i32),
+    /// Transform applied to this output (rotates sprite & hotspot into
+    /// framebuffer orientation on upload).
+    pub transform: tessera_primitives::Transform,
+}
+
 /// One compositor-owned cursor sprite for a KMS cursor plane. Pixels are
 /// premultiplied BGRA8, which is the in-memory byte order of DRM ARGB8888 on
 /// little-endian Linux.
@@ -33,8 +45,13 @@ pub struct HardwareCursor<'a> {
     pub pixels: &'a [u8],
     pub size: (u32, u32),
     pub hotspot: (u32, u32),
-    /// Global physical-pixel hotspot position.
+    /// Global physical-pixel hotspot position (fallback when `placements` is
+    /// empty).
     pub position: (i32, i32),
+    /// Per-output CRTC-local physical placements and transforms (ADR-0273).
+    /// When non-empty, each DRM output looks up its connector here instead of
+    /// subtracting its union-layout origin from `position`.
+    pub placements: &'a [HardwareCursorPlacement],
 }
 
 /// User-selected presentation backend.
@@ -192,6 +209,14 @@ pub struct OverlayPlaneInfo {
     pub alpha: bool,
     pub in_fence_fd: bool,
     pub fb_damage_clips: bool,
+    /// Underlay `zpos` strictly below Primary when hardware ranges permit it
+    /// (ADR-0277). `None` when this plane cannot sit below Primary.
+    pub underlay_zpos: Option<u32>,
+    /// Optional Primary `zpos` override needed alongside `underlay_zpos`.
+    pub primary_zpos_for_underlay: Option<u32>,
+    /// Alpha formats (`ARGB8888`/`ABGR2101010` class) and modifiers supported
+    /// by this output's Primary plane for hole-punched underlay commits.
+    pub primary_alpha_formats: Vec<OverlayFormatInfo>,
 }
 
 impl OverlayPlaneInfo {
@@ -200,18 +225,36 @@ impl OverlayPlaneInfo {
             .iter()
             .any(|format| format.fourcc == fourcc && format.modifiers.contains(&modifier))
     }
+
+    pub fn supports_primary_alpha(&self, fourcc: u32, modifier: u64) -> bool {
+        self.primary_alpha_formats
+            .iter()
+            .any(|format| format.fourcc == fourcc && format.modifiers.contains(&modifier))
+    }
+
+    pub fn supports_underlay(&self) -> bool {
+        self.underlay_zpos.is_some() && !self.primary_alpha_formats.is_empty()
+    }
 }
 
-/// One proposed overlay output layer for a complete-set `TEST_ONLY` probe.
+/// One proposed overlay (or underlay, ADR-0277) output layer for a
+/// complete-set `TEST_ONLY` probe.
 ///
 /// `target` is the physical destination rectangle in output-local coordinates.
-/// The backend imports the client buffer, programs the overlay plane, and
-/// validates primary + cursor + overlay together; it never presents.
+/// The backend imports the client buffer, programs the plane, and validates
+/// primary + cursor + overlay/underlay together; it never presents.
 pub struct OverlayLayer<'a> {
     pub surface: &'a tessera_primitives::SurfaceDmabuf,
     pub output: &'a str,
     pub target: tessera_primitives::Rect,
     pub zpos: Option<u32>,
+    /// When `true`, place this plane *below* Primary (`zpos < primary zpos`),
+    /// import Primary with its alpha twin fourcc, and enable premultiplied
+    /// Primary blending so transparent hole pixels reveal this plane
+    /// (ADR-0277).
+    pub underlay: bool,
+    /// Optional mutable Primary `zpos` override paired with `underlay == true`.
+    pub primary_zpos: Option<u32>,
 }
 
 /// One runtime-selected compositor host.
@@ -471,10 +514,19 @@ impl Host {
         device: &optics_gfx::Device,
         width: u32,
         height: u32,
+        output: &str,
     ) -> Result<optics_gfx::Surface, HostError> {
         match self {
             Self::Nested(_) => Err(HostError::Drm(DrmError::ScanoutUnsupported)),
-            Self::Drm(host) => Ok(host.create_render_target(device, width, height)?),
+            Self::Drm(host) => Ok(host.create_render_target(device, width, height, output)?),
+        }
+    }
+
+    /// The color pipeline one output's own target runs (ADR-0274).
+    pub fn output_color_pipeline(&self, output: &str) -> tessera_desktop::output::ColorPipeline {
+        match self {
+            Self::Nested(host) => host.color_pipeline(),
+            Self::Drm(host) => host.output_color_pipeline(output),
         }
     }
 
@@ -716,6 +768,39 @@ impl Host {
         }
     }
 
+    /// Tell the backend which transform the compositor applies to each output
+    /// (ADR-0273), for absolute-input mapping. Nested has no device binding.
+    pub fn set_output_transforms(
+        &mut self,
+        transforms: &std::collections::HashMap<String, tessera_primitives::Transform>,
+    ) {
+        if let Self::Drm(host) = self {
+            host.set_output_transforms(transforms);
+        }
+    }
+
+    /// Request adaptive sync for one output (ADR-0272). Returns whether the
+    /// backend now has VRR enabled there; nested presentation has no CRTC.
+    pub fn set_output_vrr(&mut self, output: &str, enabled: bool) -> bool {
+        match self {
+            Self::Nested(_) => false,
+            Self::Drm(host) => host.set_output_vrr(output, enabled),
+        }
+    }
+
+    /// Request the connector `content type` for one output (ADR-0271).
+    /// Best-effort: the DRM backend applies it without ever forcing a
+    /// modeset; nested presentation has no connector.
+    pub fn set_output_content_type(
+        &mut self,
+        output: &str,
+        content_type: tessera_primitives::ContentType,
+    ) {
+        if let Self::Drm(host) = self {
+            host.set_output_content_type(output, content_type);
+        }
+    }
+
     /// Validate one overlay layer against Primary and Cursor in one atomic
     /// complete-set `TEST_ONLY` request. No pixels change, no page flip is
     /// armed, and the imported client buffer is released immediately.
@@ -731,6 +816,17 @@ impl Host {
     /// Format/modifier intersection accepted by every active DRM primary
     /// plane. Nested mode has no local KMS planes and therefore no scanout
     /// tranche to advertise.
+    /// Per-output `(scanout_dev_id, primary_plane_formats)` across every
+    /// active KMS card for per-surface `linux-dmabuf` v4 feedback (ADR-0276).
+    pub fn output_dmabuf_scanout(
+        &self,
+    ) -> HashMap<String, (u64, Vec<tessera_primitives::dmabuf::DmabufFormat>)> {
+        match self {
+            Self::Nested(_) => HashMap::new(),
+            Self::Drm(host) => host.output_dmabuf_scanout(),
+        }
+    }
+
     pub fn dmabuf_scanout_formats(&self) -> Vec<tessera_primitives::dmabuf::DmabufFormat> {
         match self {
             Self::Nested(_) => Vec::new(),
@@ -1038,6 +1134,9 @@ mod tests {
             alpha: true,
             in_fence_fd: true,
             fb_damage_clips: false,
+            underlay_zpos: None,
+            primary_zpos_for_underlay: None,
+            primary_alpha_formats: Vec::new(),
         };
         assert!(plane.supports(0x34325258, 0));
         assert!(plane.supports(0x34325258, 7));

@@ -10,7 +10,7 @@ pub(crate) fn settings_card_layout(design: &Design) -> LayoutOpts {
     LayoutOpts {
         min_height: 96.0,
         gap: 8.0,
-        pad: 15.0,
+        padding: optics_ui::Insets::all(15.0),
         cross: Align::Stretch,
         ..materials::card(design)
     }

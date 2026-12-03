@@ -17,6 +17,7 @@ negative_knowledge: true
 - Related: [ADR-0206](0206-pure-compositor-dependency-hygiene-and-build-parallelism.md)
 - Amended by: [ADR-0242](0242-networkmanager-owns-station-networking-behind-a-neutral-service.md) — the network half is implemented: NetworkManager and iwd live in `tessera-networkd`, and the compositor has no network D-Bus edge. Bluetooth remains tracked separately.
 - Amended by: [ADR-0222](0222-one-in-process-svg-compiler-for-every-vector-asset.md) — its pre-baked-cursor half
+- Amended by: [ADR-0271](0271-content-type-hints-connector-content-type-and-screensaver-inhibit-bridge.md) — the session-bus `org.freedesktop.ScreenSaver` service lives in `tessera-idle`, forwarding over IPC
 
 ---
 

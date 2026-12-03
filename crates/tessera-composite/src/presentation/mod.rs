@@ -1,13 +1,17 @@
 //! GPU presentation, frame damage, scanout planning, and capture-stream production.
 //! Delivery and security policy are supplied by the session through callbacks.
 
+mod content_type;
 mod damage;
 mod geometry;
 mod overlay;
 mod scanout;
 mod scheduler;
 mod stream;
+mod underlay;
+mod vrr;
 
+pub use content_type::{output_content_type, output_fullscreen_owner};
 pub use damage::{
     AssessedFrameDamage, ClientDamage, ClientDamageTracker, DamageAssessment, FrameDamage,
     SplitClientDamage, SurfaceDamageFrame, SurfacePlacement, frame_damage_scope,
@@ -15,9 +19,9 @@ pub use damage::{
 };
 pub use geometry::{clamp_logical_region, crop_rgba, logical_rect_to_physical};
 pub use overlay::{
-    OverlayChange, OverlayPlacement, OverlayPlan, OverlayPlaneFacts, OverlayRejectReason,
-    OverlayRejection, OverlaySceneFacts, OverlayState, OverlaySurfaceFacts, OverlayTelemetry,
-    intersects_any, overlay_transition_damage, plan_overlay,
+    OverlayChange, OverlayPlacement, OverlayPlan, OverlayPlaneFacts, OverlayProofKey,
+    OverlayRejectReason, OverlayRejection, OverlayRejectionMemo, OverlaySceneFacts, OverlayState,
+    OverlaySurfaceFacts, OverlayTelemetry, intersects_any, overlay_transition_damage, plan_overlay,
 };
 pub use scanout::{
     PrimaryPlanePlan, PrimaryPlaneState, SCANOUT_SUSTAINED_BLOCK_WARNING, ScanoutLogEvent,
@@ -39,6 +43,11 @@ pub use stream::{
     render_offscreen_stream_dmabuf, render_offscreen_stream_shm, resolve_output_rect,
     submit_capture_frame, window_stream_cursor, window_stream_render_due,
 };
+pub use underlay::{
+    UnderlayActivityTracker, UnderlayCandidateFacts, UnderlayPlan, UnderlayPlaneFacts,
+    UnderlayRejectReason, UnderlaySceneFacts, UnderlayTelemetry, is_yuv_fourcc, plan_underlay,
+};
+pub use vrr::{CursorCommitDecision, VrrCursorThrottle, vrr_wanted};
 
 /// The trailing `" (detail)"` suffix for the most recent gfx FFI error, or
 /// the empty string when gfx recorded none. Shared by every crate that

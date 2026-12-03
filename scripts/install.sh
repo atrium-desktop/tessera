@@ -180,7 +180,7 @@ check_no_optics_shared() {
     [ -x /usr/bin/readelf ] || return 0
 
     needed=$(/usr/bin/readelf -d -- "$bin" | sed -n \
-        's/.*(NEEDED).*Shared library: \[\(liboptics_\(gfx\|ui\|scene\|svg\|text\|window\|material\|app\)\.so[^]]*\)\]/\1/p')
+        's/.*(NEEDED).*Shared library: \[\(liboptics_[a-z0-9_]*\.so[^]]*\)\]/\1/p')
     if [ -n "$needed" ]; then
         die "refusing to install $bin with dynamically linked Optics library: $needed"
     fi

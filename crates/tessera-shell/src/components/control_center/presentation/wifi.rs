@@ -42,7 +42,7 @@ impl ControlCenter {
                                         width: 80.0,
                                         height: 36.0,
                                         corner_radii: optics_ui::CornerRadii::uniform(10.0),
-                                        pad: 6.0,
+                                        padding: optics_ui::Insets::all(6.0),
                                         gap: 4.0,
                                         bg: hud.surface_recessed,
                                         cross: Align::Center,
@@ -171,7 +171,7 @@ impl ControlCenter {
                                             let (row_resp, _) = f.row().with_opts(&LayoutOpts {
                                                     width: area.w,
                                                     height: 48.0,
-                                                    pad: 8.0,
+                                                    padding: optics_ui::Insets::all(8.0),
                                                     corner_radii: optics_ui::CornerRadii::uniform(12.0),
                                                     bg: card_bg,
                                                     border: card_border,
@@ -355,7 +355,7 @@ impl ControlCenter {
                                                 f.row().with_opts(&LayoutOpts {
                                                         width: area.w,
                                                         height: 38.0,
-                                                        pad: 6.0,
+                                                        padding: optics_ui::Insets::all(6.0),
                                                         corner_radii: optics_ui::CornerRadii::uniform(10.0),
                                                         bg: hud.surface,
                                                         cross: Align::Center,

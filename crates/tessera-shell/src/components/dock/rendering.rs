@@ -1402,7 +1402,7 @@ fn tile_opts() -> LayoutOpts {
         border: Color::TRANSPARENT,
         border_width: 0.0,
         corner_radii: optics_ui::CornerRadii::uniform(0.0),
-        pad: 0.0,
+        padding: optics_ui::Insets::ZERO,
         cross: Align::Center,
         ..surface_layout()
     }
@@ -1734,7 +1734,7 @@ fn render_live_preview_chrome(
                 LayoutOpts {
                     bg: Color::TRANSPARENT,
                     corner_radii: optics_ui::CornerRadii::uniform(design.radii.control),
-                    pad: 0.0,
+                    padding: optics_ui::Insets::ZERO,
                     cross: Align::Center,
                     ..surface_layout()
                 },
@@ -1745,7 +1745,7 @@ fn render_live_preview_chrome(
                     .with_opts(&LayoutOpts {
                         width: label_rect.w,
                         height: label_rect.h,
-                        pad: 8.0,
+                        padding: optics_ui::Insets::all(8.0),
                         cross: Align::Center,
                         ..Default::default()
                     })
@@ -1778,7 +1778,7 @@ fn render_live_preview_chrome(
                     LayoutOpts {
                         bg: pin_bg,
                         corner_radii: optics_ui::CornerRadii::uniform(pin_rect.h * 0.5),
-                        pad: 0.0,
+                        padding: optics_ui::Insets::ZERO,
                         cross: Align::Center,
                         ..surface_layout()
                     },
@@ -1789,7 +1789,7 @@ fn render_live_preview_chrome(
                         .with_opts(&LayoutOpts {
                             width: pin_rect.w,
                             height: pin_rect.h,
-                            pad: 0.0,
+                            padding: optics_ui::Insets::ZERO,
                             cross: Align::Center,
                             ..Default::default()
                         })
@@ -1814,7 +1814,7 @@ fn render_live_preview_chrome(
                     LayoutOpts {
                         bg: design.surfaces.for_role(SurfaceRole::Chip).body,
                         corner_radii: optics_ui::CornerRadii::uniform(close_rect.h * 0.5),
-                        pad: 0.0,
+                        padding: optics_ui::Insets::ZERO,
                         cross: Align::Center,
                         ..surface_layout()
                     },
@@ -1825,7 +1825,7 @@ fn render_live_preview_chrome(
                         .with_opts(&LayoutOpts {
                             width: close_rect.w,
                             height: close_rect.h,
-                            pad: 0.0,
+                            padding: optics_ui::Insets::ZERO,
                             cross: Align::Center,
                             ..Default::default()
                         })
@@ -2396,7 +2396,7 @@ impl Dock {
                         border: dock_colors.launchpad_tile_border,
                         border_width: 1.0,
                         corner_radii: optics_ui::CornerRadii::uniform(s * 0.22),
-                        pad: s * 0.2,
+                        padding: optics_ui::Insets::all(s * 0.2),
                         cross: Align::Center,
                         ..surface_layout()
                     };

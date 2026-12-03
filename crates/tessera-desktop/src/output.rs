@@ -175,9 +175,33 @@ pub fn presentation_groups(outputs: &[OutputInfo]) -> Vec<PresentationGroup> {
     presentation_groups_for_windows(outputs, &[])
 }
 
+fn same_scanout_device(a: &OutputInfo, b: &OutputInfo) -> bool {
+    // Outputs whose scanout device ids are both known and distinct belong to
+    // different KMS cards and can never share one atomic commit or
+    // PresentationGroup (ADR-0276, `[INV-ARCH-173]`).
+    a.scanout_device.dev_id == 0
+        || b.scanout_device.dev_id == 0
+        || a.scanout_device.dev_id == b.scanout_device.dev_id
+}
+
+fn group_scanout_device(group: &PresentationGroup, outputs: &[OutputInfo]) -> u64 {
+    group
+        .outputs
+        .iter()
+        .find_map(|connector| {
+            outputs
+                .iter()
+                .find(|output| output.connector == *connector)
+                .map(|output| output.scanout_device.dev_id)
+                .filter(|&dev_id| dev_id != 0)
+        })
+        .unwrap_or(0)
+}
+
 /// Group physical outputs, additionally merging any groups that share a
 /// visible window. A window spanning a seam therefore forces those groups into
-/// one atomic presentation generation until the window stops spanning.
+/// one atomic presentation generation until the window stops spanning, except
+/// across distinct GPU scanout devices (`[INV-ARCH-173]`).
 pub fn presentation_groups_for_windows(
     outputs: &[OutputInfo],
     windows: &[crate::window::Window],
@@ -186,6 +210,10 @@ pub fn presentation_groups_for_windows(
     if groups.len() < 2 || windows.is_empty() {
         return groups;
     }
+    let group_devs: Vec<u64> = groups
+        .iter()
+        .map(|group| group_scanout_device(group, outputs))
+        .collect();
     let output_to_group: std::collections::HashMap<String, usize> = groups
         .iter()
         .enumerate()
@@ -219,10 +247,17 @@ pub fn presentation_groups_for_windows(
                 touched.push(group);
             }
         }
-        if let Some(&first) = touched.first() {
-            for &group in &touched[1..] {
+        // Only merge touched groups that live on the same scanout device;
+        // atomic KMS commits never cross DRM cards (ADR-0276).
+        for (i, &first) in touched.iter().enumerate() {
+            for &second in &touched[i + 1..] {
+                let da = group_devs[first];
+                let db = group_devs[second];
+                if da != 0 && db != 0 && da != db {
+                    continue;
+                }
                 let a = find(&mut parent, first);
-                let b = find(&mut parent, group);
+                let b = find(&mut parent, second);
                 if a != b {
                     parent[b] = a;
                 }
@@ -283,12 +318,16 @@ fn base_presentation_groups(outputs: &[OutputInfo]) -> Vec<PresentationGroup> {
             && let Some(source_index) = physical
                 .iter()
                 .position(|candidate| candidate.connector == source)
+            && same_scanout_device(output, physical[source_index])
         {
             union(&mut parent, index, source_index);
         }
     }
     for a in 0..physical.len() {
         for b in (a + 1)..physical.len() {
+            if !same_scanout_device(physical[a], physical[b]) {
+                continue;
+            }
             if physical[a].geometry.mode.refresh_mhz != physical[b].geometry.mode.refresh_mhz {
                 continue;
             }
@@ -579,11 +618,39 @@ impl std::str::FromStr for ModeSpec {
     }
 }
 
+/// Adaptive-sync (VRR) policy for one output (`[[output]] vrr`, ADR-0272).
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VrrMode {
+    /// Fixed refresh. The default: some panels (notably OLED) flicker or
+    /// shift gamma as the refresh rate varies on a mostly static desktop.
+    #[default]
+    Off,
+    /// Adaptive sync whenever the connector supports it.
+    On,
+    /// Adaptive sync only while one fullscreen window owns the output (a
+    /// game or video), fixed refresh on the ordinary desktop.
+    #[cfg_attr(feature = "serde", serde(rename = "auto"))]
+    Automatic,
+}
+
+/// An output's adaptive-sync capability as the backend reports it. Whether
+/// VRR is currently engaged is runtime state, not part of this snapshot: it
+/// can change every time a fullscreen window comes and goes.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OutputVrr {
+    /// The connector advertises `vrr_capable` and its CRTC has `VRR_ENABLED`.
+    pub capable: bool,
+}
+
 /// Per-connector output configuration policy (ADR-0028): the resolved form
 /// of one `[[output]]` config entry. `scale`, `position`, and `primary` are
 /// applied by the server as outputs appear; `mode` is consumed by the
-/// backend at modeset time. `transform` is parsed and validated but its
-/// application is deferred until renderer output-transform support lands.
+/// backend at modeset time. `transform` applies on backends that compose
+/// transformed outputs (DRM), to extended outputs no mirror copies
+/// ([`applied_output_transform`], ADR-0273).
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct OutputPolicy {
@@ -598,7 +665,7 @@ pub struct OutputPolicy {
     /// Top-left in the global logical layout; `None` keeps the
     /// backend-assigned position.
     pub position: Option<Point>,
-    /// Output transform. Parsed but not yet applied (see the type docs).
+    /// Output transform (see the type docs for when it applies).
     pub transform: Option<Transform>,
     /// Whether this output is the primary (focused) one.
     pub primary: bool,
@@ -614,6 +681,8 @@ pub struct OutputPolicy {
     /// Target SDR white luminance in cd/m² (nits) in HDR mode (ITU-R BT.2408
     /// default: 203.0). Valid range is 80.0 through 500.0.
     pub sdr_white_nits: Option<f32>,
+    /// Adaptive-sync policy (ADR-0272).
+    pub vrr: VrrMode,
 }
 
 /// Per-connector color policy (the `hdr` / `deep_color` / `sdr_white_nits` fields of a
@@ -627,6 +696,41 @@ pub struct ColorPolicy {
     pub deep_color: bool,
     /// Target SDR white luminance in cd/m² (nits) for HDR mode.
     pub sdr_white_nits: Option<f32>,
+}
+
+impl ColorPipeline {
+    /// Ordering by bit depth and range: SDR < deep color < HDR.
+    const fn rank(self) -> u8 {
+        match self {
+            ColorPipeline::Sdr => 0,
+            ColorPipeline::SdrDeepColor => 1,
+            ColorPipeline::Hdr => 2,
+        }
+    }
+
+    /// The pipeline one output can run on its own (ADR-0274): HDR when its
+    /// policy opts in and its EDID proves ST 2084, deep color when it opts
+    /// into either deep color or HDR (HDR always implies a 10-bit
+    /// container), SDR otherwise.
+    pub fn for_output(
+        policy: Option<&ColorPolicy>,
+        caps: &tessera_primitives::edid::EdidColorCapabilities,
+    ) -> ColorPipeline {
+        match policy {
+            Some(policy) if policy.hdr && caps.hdr_pq => ColorPipeline::Hdr,
+            Some(policy) if policy.hdr || policy.deep_color => ColorPipeline::SdrDeepColor,
+            _ => ColorPipeline::Sdr,
+        }
+    }
+
+    /// The common floor of several outputs' pipelines: what one shared
+    /// framebuffer can carry for all of them. An empty set is SDR.
+    pub fn shared_floor(pipelines: impl IntoIterator<Item = ColorPipeline>) -> ColorPipeline {
+        pipelines
+            .into_iter()
+            .min_by_key(|pipeline| pipeline.rank())
+            .unwrap_or(ColorPipeline::Sdr)
+    }
 }
 
 /// The session-wide color pipeline actually in effect (the compositor
@@ -763,6 +867,26 @@ pub fn automatic_scale(
     Some(Scale(scale as f32))
 }
 
+/// Scanout GPU ownership of one physical output (ADR-0276, `[INV-ARCH-173]`).
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OutputScanoutDevice {
+    /// Linux DRM `dev_t` of the KMS card owning this CRTC (`0` when virtual or
+    /// unknown).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub dev_id: u64,
+    /// True when this output's scanout card differs from the compositor's
+    /// single render device.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub foreign: bool,
+}
+
+impl OutputScanoutDevice {
+    pub fn is_default(&self) -> bool {
+        self.dev_id == 0 && !self.foreign
+    }
+}
+
 /// One output's identity + geometry — the wire shape the IPC exposes for an
 /// output. The connector is the stable identity; the geometry is its current
 /// mode, scale, transform, and position.
@@ -797,6 +921,16 @@ pub struct OutputInfo {
     /// choice. Settings uses this to show and restore "Automatic".
     #[cfg_attr(feature = "serde", serde(default))]
     pub role_source: OutputRoleSource,
+    /// Adaptive-sync capability and current state (ADR-0272).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub vrr: OutputVrr,
+    /// Scanout GPU ownership (ADR-0276). Skipped when default so existing
+    /// single-GPU wire fixtures stay identical.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "OutputScanoutDevice::is_default")
+    )]
+    pub scanout_device: OutputScanoutDevice,
 }
 
 impl OutputInfo {
@@ -907,6 +1041,108 @@ impl OutputGeometry {
             size: self.logical_size(),
         }
     }
+
+    /// The scanout framebuffer's `(width, height)`: the mode, never rotated.
+    pub fn physical_size(&self) -> (i32, i32) {
+        (self.mode.width.max(1), self.mode.height.max(1))
+    }
+
+    /// The output in upright device pixels: the mode with axes swapped for a
+    /// 90°/270° transform. Content is composed in this orientation and then
+    /// transformed into the framebuffer (ADR-0273).
+    pub fn upright_size(&self) -> (i32, i32) {
+        let (w, h) = self.physical_size();
+        if self.transform.swap_axes() {
+            (h, w)
+        } else {
+            (w, h)
+        }
+    }
+
+    fn effective_scale(&self) -> f64 {
+        let scale = f64::from(self.scale.0);
+        if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        }
+    }
+
+    /// Map a global logical point to framebuffer pixels (ADR-0273).
+    ///
+    /// The framebuffer relates to the upright, scaled output exactly as a raw
+    /// client buffer relates to its surface under `wl_surface.set_buffer_transform`
+    /// with the same transform: a client rendering with `buffer_transform`
+    /// equal to the output transform produces framebuffer-oriented pixels.
+    /// Both conventions therefore share [`Transform::map_surface_point_to_buffer`].
+    pub fn logical_point_to_physical(&self, point: (f64, f64)) -> (f64, f64) {
+        let scale = self.effective_scale();
+        let upright = (
+            (point.0 - f64::from(self.logical_origin.x)) * scale,
+            (point.1 - f64::from(self.logical_origin.y)) * scale,
+        );
+        self.transform
+            .map_surface_point_to_buffer(upright, self.physical_size())
+    }
+
+    /// Inverse of [`Self::logical_point_to_physical`]: a framebuffer (or
+    /// absolute input device) position back to the global logical layout.
+    pub fn physical_point_to_logical(&self, point: (f64, f64)) -> (f64, f64) {
+        let scale = self.effective_scale();
+        let upright = self
+            .transform
+            .map_buffer_point_to_surface(point, self.physical_size());
+        (
+            upright.0 / scale + f64::from(self.logical_origin.x),
+            upright.1 / scale + f64::from(self.logical_origin.y),
+        )
+    }
+
+    /// Map a global logical rectangle to the framebuffer pixels it touches,
+    /// rounded outward and clamped to the framebuffer. `None` when it lies
+    /// entirely outside this output. Damage uses this, so it must never lose
+    /// an edge pixel.
+    pub fn logical_rect_to_physical(&self, rect: Rect) -> Option<Rect> {
+        let scale = self.effective_scale();
+        let origin = self.logical_origin;
+        let (uw, uh) = self.upright_size();
+        let x0 = ((f64::from(rect.origin.x - origin.x)) * scale)
+            .floor()
+            .max(0.0);
+        let y0 = ((f64::from(rect.origin.y - origin.y)) * scale)
+            .floor()
+            .max(0.0);
+        let x1 = ((f64::from(rect.origin.x - origin.x + rect.size.w)) * scale)
+            .ceil()
+            .min(f64::from(uw));
+        let y1 = ((f64::from(rect.origin.y - origin.y + rect.size.h)) * scale)
+            .ceil()
+            .min(f64::from(uh));
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let upright = Rect::new(x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32);
+        Some(
+            self.transform
+                .map_surface_rect_to_buffer(upright, self.physical_size()),
+        )
+    }
+}
+
+/// The transform the compositor applies to an output (ADR-0273): the
+/// configured `[[output]] transform`, but only for an extended output that no
+/// mirror copies. A mirror blits its source's framebuffer, so a rotated source
+/// or a rotated mirror would carry pixels in the wrong orientation; both keep
+/// `Normal` until mirror blits become transform-aware.
+pub fn applied_output_transform(
+    role: &OutputRole,
+    is_mirror_source: bool,
+    policy: Option<&OutputPolicy>,
+) -> Transform {
+    match policy.and_then(|policy| policy.transform) {
+        Some(transform) if !role.is_mirror() && !is_mirror_source => transform,
+        _ => Transform::Normal,
+    }
 }
 
 /// Resolve the effective [`OutputRole`] of every output from explicit
@@ -948,6 +1184,28 @@ pub fn resolve_output_roles(
         return roles;
     }
 
+    // Validate explicit mirror sources first so invalid configurations (e.g.
+    // self-mirror, missing target, or a foreign-GPU mirror source per ADR-0276)
+    // degrade cleanly to Extend before automatic source selection runs.
+    for (index, role) in explicit.iter().enumerate() {
+        let Some(OutputRole::Mirror { source }) = role else {
+            continue;
+        };
+        let valid = outputs
+            .iter()
+            .position(|output| output.connector == *source)
+            .is_some_and(|source_index| {
+                source_index != index
+                    && outputs[source_index].kind.is_physical()
+                    && !outputs[source_index].scanout_device.foreign
+                    && !roles[source_index].is_mirror()
+                    && !matches!(explicit[source_index], Some(OutputRole::Mirror { .. }))
+            });
+        if !valid {
+            roles[index] = OutputRole::Extend;
+        }
+    }
+
     // An explicit primary policy wins; otherwise prefer the internal panel so
     // a docked laptop keeps its panel as the mirror source. A primary cannot
     // itself be a mirror: fall through to the next usable physical output.
@@ -966,36 +1224,15 @@ pub fn resolve_output_roles(
         physical
             .iter()
             .copied()
-            .filter(|index| !roles[*index].is_mirror())
+            .filter(|index| !roles[*index].is_mirror() && !outputs[*index].scanout_device.foreign)
     };
     let source = preferred_source
-        .filter(|index| !roles[*index].is_mirror())
+        .filter(|index| !roles[*index].is_mirror() && !outputs[*index].scanout_device.foreign)
         .or_else(|| extended_physical().find(|index| outputs[*index].kind == OutputKind::Internal))
         .or_else(|| extended_physical().next())
         .unwrap_or(physical[0]);
     if roles.get(source).is_none_or(OutputRole::is_mirror) {
         return roles;
-    }
-
-    // Validate explicit mirror sources before auto-assigning anything: a
-    // source must exist, be physical, not be the output itself, and must not
-    // itself be a mirror. Invalid configuration degrades to Extend.
-    for (index, role) in explicit.iter().enumerate() {
-        let Some(OutputRole::Mirror { source }) = role else {
-            continue;
-        };
-        let valid = outputs
-            .iter()
-            .position(|output| output.connector == *source)
-            .is_some_and(|source_index| {
-                source_index != index
-                    && outputs[source_index].kind.is_physical()
-                    && !roles[source_index].is_mirror()
-                    && !matches!(explicit[source_index], Some(OutputRole::Mirror { .. }))
-            });
-        if !valid {
-            roles[index] = OutputRole::Extend;
-        }
     }
     // A source that an explicit mirror selected must stay extended even when
     // the session topology would otherwise mirror it.
@@ -1116,6 +1353,8 @@ mod tests {
             color_caps: Default::default(),
             role: crate::output::OutputRole::Extend,
             role_source: crate::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         }
     }
 
@@ -1470,6 +1709,8 @@ mod tests {
             color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
             role: OutputRole::Extend,
             role_source: crate::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         }
     }
 
@@ -1672,6 +1913,8 @@ mod tests {
             color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
             role,
             role_source: OutputRoleSource::Explicit,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         }
     }
 
@@ -1734,6 +1977,8 @@ mod tests {
             color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
             role,
             role_source: OutputRoleSource::Explicit,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         }
     }
 
@@ -1810,5 +2055,255 @@ mod tests {
         assert_eq!(geometry.logical_rect(), Rect::new(320, 10, 1280, 720));
         geometry.logical_size_override = None;
         assert_eq!(geometry.logical_size(), Size { w: 1280, h: 720 });
+    }
+
+    mod output_transform {
+        use super::*;
+
+        const ALL: [Transform; 8] = [
+            Transform::Normal,
+            Transform::Rotate90,
+            Transform::Rotate180,
+            Transform::Rotate270,
+            Transform::FlipHorizontal,
+            Transform::FlipRotate90,
+            Transform::FlipRotate180,
+            Transform::FlipRotate270,
+        ];
+
+        fn geometry(transform: Transform, scale: f32) -> OutputGeometry {
+            OutputGeometry {
+                mode: OutputMode {
+                    width: 2560,
+                    height: 1440,
+                    refresh_mhz: 60_000,
+                },
+                scale: Scale(scale),
+                transform,
+                logical_origin: Point { x: 1920, y: 0 },
+                logical_size_override: None,
+            }
+        }
+
+        #[test]
+        fn test_inv_arch_169_points_round_trip_for_every_transform_and_scale() {
+            for transform in ALL {
+                for scale in [1.0, 1.25, 2.0] {
+                    let output = geometry(transform, scale);
+                    let size = output.logical_size();
+                    for (fx, fy) in [(0.0, 0.0), (0.25, 0.75), (0.5, 0.5), (1.0, 1.0)] {
+                        let logical = (1920.0 + f64::from(size.w) * fx, f64::from(size.h) * fy);
+                        let physical = output.logical_point_to_physical(logical);
+                        assert!(
+                            physical.0 >= -1e-6
+                                && physical.1 >= -1e-6
+                                && physical.0 <= 2560.0 + 1e-6
+                                && physical.1 <= 1440.0 + 1e-6,
+                            "{transform:?}@{scale}: {logical:?} -> {physical:?} leaves the framebuffer"
+                        );
+                        let back = output.physical_point_to_logical(physical);
+                        assert!(
+                            (back.0 - logical.0).abs() < 1e-6 && (back.1 - logical.1).abs() < 1e-6,
+                            "{transform:?}@{scale}: {logical:?} -> {physical:?} -> {back:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn test_inv_arch_169_known_corners_follow_wayland_output_transform() {
+            // The logical top-left lands where a buffer_transform-matched
+            // client's buffer top-left would: the framebuffer origin for
+            // normal, and the framebuffer's bottom-left for 90 (content
+            // rotated 90 degrees counter-clockwise on the panel).
+            let origin = (1920.0, 0.0);
+            let corner = |transform| geometry(transform, 1.0).logical_point_to_physical(origin);
+            assert_eq!(corner(Transform::Normal), (0.0, 0.0));
+            assert_eq!(corner(Transform::Rotate90), (0.0, 1440.0));
+            assert_eq!(corner(Transform::Rotate180), (2560.0, 1440.0));
+            assert_eq!(corner(Transform::Rotate270), (2560.0, 0.0));
+            assert_eq!(corner(Transform::FlipHorizontal), (2560.0, 0.0));
+            assert_eq!(corner(Transform::FlipRotate90), (0.0, 0.0));
+            assert_eq!(corner(Transform::FlipRotate180), (0.0, 1440.0));
+            assert_eq!(corner(Transform::FlipRotate270), (2560.0, 1440.0));
+            // A 90 degree output is portrait in logical space.
+            assert_eq!(
+                geometry(Transform::Rotate90, 1.0).logical_size(),
+                Size { w: 1440, h: 2560 }
+            );
+        }
+
+        #[test]
+        fn test_inv_arch_169_damage_rects_cover_their_mapped_points_without_loss() {
+            for transform in ALL {
+                for scale in [1.0, 1.5, 2.0] {
+                    let output = geometry(transform, scale);
+                    let size = output.logical_size();
+                    let whole = output.logical_rect();
+                    let full = output.logical_rect_to_physical(whole).unwrap();
+                    assert_eq!(full, Rect::new(0, 0, 2560, 1440), "{transform:?}@{scale}");
+
+                    let rect = Rect::new(1920 + size.w / 3, size.h / 5, 37, 23);
+                    let mapped = output.logical_rect_to_physical(rect).unwrap();
+                    // Every corner of the logical rect lands inside the damage.
+                    for (x, y) in [
+                        (rect.origin.x, rect.origin.y),
+                        (rect.origin.x + rect.size.w, rect.origin.y),
+                        (rect.origin.x, rect.origin.y + rect.size.h),
+                        (rect.origin.x + rect.size.w, rect.origin.y + rect.size.h),
+                    ] {
+                        let (px, py) =
+                            output.logical_point_to_physical((f64::from(x), f64::from(y)));
+                        assert!(
+                            px >= f64::from(mapped.origin.x) - 1e-6
+                                && py >= f64::from(mapped.origin.y) - 1e-6
+                                && px <= f64::from(mapped.origin.x + mapped.size.w) + 1e-6
+                                && py <= f64::from(mapped.origin.y + mapped.size.h) + 1e-6,
+                            "{transform:?}@{scale}: corner ({x},{y}) -> ({px},{py}) outside {mapped:?}"
+                        );
+                    }
+                    // Rotation never shrinks damage: area is preserved up to
+                    // outward rounding.
+                    let expected = (f64::from(rect.size.w) * f64::from(scale)).ceil()
+                        * (f64::from(rect.size.h) * f64::from(scale)).ceil();
+                    let area = f64::from(mapped.size.w) * f64::from(mapped.size.h);
+                    assert!(area >= expected - 1.0, "{transform:?}@{scale}: {mapped:?}");
+
+                    // A rect on another output maps to nothing.
+                    assert_eq!(
+                        output.logical_rect_to_physical(Rect::new(0, 0, 100, 100)),
+                        None
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_inv_arch_169_transforms_apply_only_to_unmirrored_extended_outputs() {
+        let policy = OutputPolicy {
+            transform: Some(Transform::Rotate90),
+            ..Default::default()
+        };
+        let extend = OutputRole::Extend;
+        let mirror = OutputRole::Mirror {
+            source: "eDP-1".into(),
+        };
+        assert_eq!(
+            applied_output_transform(&extend, false, Some(&policy)),
+            Transform::Rotate90
+        );
+        // A mirror source, or a mirror itself, stays upright: mirror blits
+        // would otherwise carry rotated pixels.
+        assert_eq!(
+            applied_output_transform(&extend, true, Some(&policy)),
+            Transform::Normal
+        );
+        assert_eq!(
+            applied_output_transform(&mirror, false, Some(&policy)),
+            Transform::Normal
+        );
+        assert_eq!(
+            applied_output_transform(&extend, false, None),
+            Transform::Normal
+        );
+    }
+
+    #[test]
+    fn test_inv_arch_170_each_output_resolves_its_own_color_pipeline() {
+        use tessera_primitives::edid::EdidColorCapabilities;
+        let pq = EdidColorCapabilities {
+            hdr_pq: true,
+            ..Default::default()
+        };
+        let plain = EdidColorCapabilities::default();
+        let policy = |hdr, deep_color| ColorPolicy {
+            hdr,
+            deep_color,
+            sdr_white_nits: None,
+        };
+        assert_eq!(ColorPipeline::for_output(None, &pq), ColorPipeline::Sdr);
+        assert_eq!(
+            ColorPipeline::for_output(Some(&policy(true, false)), &pq),
+            ColorPipeline::Hdr
+        );
+        // HDR requested on a panel without ST 2084 still gets 10 bits.
+        assert_eq!(
+            ColorPipeline::for_output(Some(&policy(true, false)), &plain),
+            ColorPipeline::SdrDeepColor
+        );
+        assert_eq!(
+            ColorPipeline::for_output(Some(&policy(false, true)), &plain),
+            ColorPipeline::SdrDeepColor
+        );
+        assert_eq!(
+            ColorPipeline::for_output(Some(&policy(false, false)), &pq),
+            ColorPipeline::Sdr
+        );
+    }
+
+    #[test]
+    fn test_inv_arch_170_a_shared_framebuffer_runs_the_common_floor() {
+        use ColorPipeline::{Hdr, Sdr, SdrDeepColor};
+        assert_eq!(ColorPipeline::shared_floor([Hdr, Hdr]), Hdr);
+        assert_eq!(
+            ColorPipeline::shared_floor([Hdr, SdrDeepColor]),
+            SdrDeepColor
+        );
+        assert_eq!(ColorPipeline::shared_floor([Hdr, Sdr, SdrDeepColor]), Sdr);
+        assert_eq!(ColorPipeline::shared_floor([]), Sdr);
+    }
+
+    #[test]
+    fn test_inv_arch_173_presentation_groups_never_span_scanout_devices() {
+        let mut local = group_info("eDP-1", 60_000, 0, OutputRole::Extend);
+        local.scanout_device = OutputScanoutDevice {
+            dev_id: 226 << 8,
+            foreign: false,
+        };
+        let mut foreign = group_info("HDMI-A-1", 60_000, 1920, OutputRole::Extend);
+        foreign.scanout_device = OutputScanoutDevice {
+            dev_id: (226 << 8) + 1,
+            foreign: true,
+        };
+        let spanning_window = crate::window::Window {
+            position: Point { x: 1800, y: 100 },
+            size: Size { w: 400, h: 300 },
+            ..crate::window::Window::default()
+        };
+        let groups =
+            presentation_groups_for_windows(&[local.clone(), foreign.clone()], &[spanning_window]);
+        assert_eq!(
+            groups.len(),
+            2,
+            "cross-GPU groups must never merge: {groups:?}"
+        );
+        assert_eq!(groups[0].outputs, vec!["eDP-1"]);
+        assert_eq!(groups[1].outputs, vec!["HDMI-A-1"]);
+
+        // A foreign output mirroring a local source is allowed as a mirror
+        // destination, still in its own scanout-device PresentationGroup.
+        let mut foreign_mirror = foreign.clone();
+        foreign_mirror.role = OutputRole::Mirror {
+            source: "eDP-1".into(),
+        };
+        let mirror_groups = presentation_groups(&[local.clone(), foreign_mirror]);
+        assert_eq!(mirror_groups.len(), 2);
+
+        // Explicit mirror using a foreign output as mirror *source* degrades
+        // to Extend per ADR-0276.
+        let mut policies = std::collections::HashMap::new();
+        policies.insert(
+            "eDP-1".to_owned(),
+            OutputPolicy {
+                role: Some(OutputRole::Mirror {
+                    source: "HDMI-A-1".into(),
+                }),
+                ..Default::default()
+            },
+        );
+        let roles = resolve_output_roles(&[local, foreign], &policies, DisplayTopology::Extend);
+        assert_eq!(roles[0], OutputRole::Extend);
     }
 }

@@ -20,8 +20,9 @@ use tessera_desktop::hot_zone::{
 };
 use tessera_desktop::window::{SpaceUse, Window};
 use tessera_desktop::workspace::WorkspaceSnapshot;
+use tessera_i18n::Localizer;
 
-use crate::component::{Chrome, ChromeEvents, ChromeUpdate, CursorShape, Localizer};
+use crate::component::{Chrome, ChromeEvents, ChromeUpdate, CursorShape};
 use crate::widgets::geom::contains;
 use crate::widgets::motion::approach;
 
@@ -752,7 +753,7 @@ impl Chrome for HotZones {
                         corner_radii,
                         corner_curvature: HOT_ZONE_CURVATURE,
                         border_width: 0.0,
-                        pad: 0.0,
+                        padding: optics_ui::Insets::ZERO,
                         ..materials::surface_layout()
                     },
                 ),
@@ -1051,6 +1052,17 @@ mod tests {
         assert!(ptr_dmg[0].h <= CORNER_ARC_RADIUS + 4.0);
         assert!(!hz.captures_pointer(30.0, 30.0, display, &[], &ws));
         assert!(!hz.captures_pointer(960.0, 1078.0, display, &[], &ws));
+
+        // Bottom-right Show Desktop hot corner captures clicks strictly inside
+        // its tight corner hitbox and localizes hover damage.
+        assert!(hz.captures_pointer(1918.0, 1078.0, display, &[], &ws));
+        let br_dmg = hz
+            .pointer_damage_regions(1918.0, 1078.0, display, &[], &ws)
+            .expect("HotZones must localize bottom-right hover damage");
+        assert_eq!(br_dmg.len(), 1);
+        assert!(br_dmg[0].w <= CORNER_ARC_RADIUS + 4.0);
+        assert!(br_dmg[0].h <= CORNER_ARC_RADIUS + 4.0);
+        assert!(!hz.captures_pointer(1890.0, 1050.0, display, &[], &ws));
     }
 
     #[test]
@@ -1082,5 +1094,26 @@ mod tests {
         assert!(!hz.anim_pending());
         assert!(!hz.damage_pending());
         assert!(!hz.requires_composition());
+    }
+
+    #[test]
+    fn bottom_right_hot_corner_click_emits_show_desktop_summon() {
+        let mut shell = crate::Shell::headless().expect("headless shell");
+        shell.add(Box::new(HotZones::default()));
+
+        let mut press = Input::new((1920.0, 1080.0), 0.016);
+        press.set_cursor(1918.0, 1078.0);
+        press.set_mouse_down(optics_ui::MouseButton::Left, true);
+        shell.frame_headless(&press);
+        assert_eq!(shell.take_hot_zone_summon(), None);
+
+        let mut release = Input::new((1920.0, 1080.0), 0.016);
+        release.set_cursor(1918.0, 1078.0);
+        release.set_mouse_down(optics_ui::MouseButton::Left, false);
+        shell.frame_headless(&release);
+        assert_eq!(
+            shell.take_hot_zone_summon(),
+            Some((HotZoneSlot::BottomRight, HotZoneTarget::ShowDesktop))
+        );
     }
 }

@@ -500,7 +500,7 @@ impl CompositorRuntime<'_> {
     /// only); a client-provided cursor surface is already composited into
     /// the frame as an overlay and is likewise left alone.
     pub(super) fn stream_shm_cursor_state(&self) -> Option<CaptureCursorState> {
-        if !self.streams.any_shm_embedded() || self.host.uses_software_cursor() {
+        if !self.streams.any_shm_embedded() || self.uses_software_cursor() {
             return None;
         }
         let state = self.capture_cursor_state();
@@ -627,7 +627,7 @@ impl CompositorRuntime<'_> {
         // (ADR-0127). On the software-cursor fallback the presented frame
         // already contains the cursor; drawing a second one would double it
         // (and `hidden` cannot subtract it there — nested/degraded only).
-        let cursor_state = (!self.host.uses_software_cursor())
+        let cursor_state = (!self.uses_software_cursor())
             .then(|| self.capture_cursor_state())
             .filter(|state| !state.hidden && !state.client_surface);
         let mut draw_cursor = |canvas: &optics_gfx::CanvasCommands<'_>, blit: &StreamCursorBlit| {

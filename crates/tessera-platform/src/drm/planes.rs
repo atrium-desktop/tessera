@@ -180,6 +180,13 @@ pub(super) struct PrimaryPlaneProperties {
     /// drivers. Absent on planes/kernels without damage tracking; commits
     /// then carry no hint at all.
     pub(super) fb_damage_clips: Option<property::Handle>,
+    /// Mutable `zpos` property on Primary (when writable), used to lift
+    /// Primary above an underlay plane (ADR-0277).
+    pub(super) zpos: Option<property::Handle>,
+    /// `pixel blend mode` property handle plus its `(Pre-multiplied, None)`
+    /// enum values (ADR-0277). Absent when the driver lacks the property
+    /// (premultiplied blending is the KMS default).
+    pub(super) pixel_blend_mode: Option<(property::Handle, u64, u64)>,
 }
 
 #[derive(Debug)]
@@ -189,6 +196,71 @@ pub(super) struct PrimaryPlane {
     /// Pre-created `FB_DAMAGE_CLIPS` blob covering the output's whole
     /// framebuffer rectangle, reused by full/unknown-damage commits.
     pub(super) full_damage_blob: Option<(property::Value<'static>, u64)>,
+    /// Driver-declared `zpos` range on Primary (mutable or immutable).
+    pub(super) zpos_range: Option<(u64, u64)>,
+    /// Initial `zpos` value read from Primary at probe time.
+    pub(super) default_zpos: Option<u64>,
+    /// Whether Primary's `zpos` property is writable (range min < max and not immutable).
+    pub(super) zpos_mutable: bool,
+    /// Alpha formats (`ARGB8888`, `ABGR8888`, `ABGR2101010`, `ARGB2101010`)
+    /// and modifiers accepted by Primary for hole-punched underlay commits
+    /// (ADR-0277).
+    pub(super) alpha_formats: Vec<OverlayFormatCapabilities>,
+}
+
+impl PrimaryPlane {
+    pub(super) fn supports_alpha(&self, fourcc: u32, modifier: u64) -> bool {
+        self.alpha_formats
+            .iter()
+            .any(|format| format.fourcc == fourcc && format.modifiers.contains(&modifier))
+    }
+}
+
+/// Map an opaque compositor scanout fourcc to its same-layout alpha twin for
+/// hole-punched Primary underlay commits (ADR-0277).
+pub(crate) fn alpha_twin_fourcc(opaque: DrmFourcc) -> Option<DrmFourcc> {
+    match opaque {
+        DrmFourcc::Xrgb8888 | DrmFourcc::Argb8888 => Some(DrmFourcc::Argb8888),
+        DrmFourcc::Xbgr8888 | DrmFourcc::Abgr8888 => Some(DrmFourcc::Abgr8888),
+        DrmFourcc::Xbgr2101010 | DrmFourcc::Abgr2101010 => Some(DrmFourcc::Abgr2101010),
+        DrmFourcc::Xrgb2101010 | DrmFourcc::Argb2101010 => Some(DrmFourcc::Argb2101010),
+        _ => None,
+    }
+}
+
+/// Choose `(underlay_zpos, primary_zpos_override)` placing an overlay plane
+/// strictly below Primary (ADR-0277).
+///
+/// Returns `None` when the hardware `zpos` ranges cannot put the overlay
+/// below Primary.
+pub(crate) fn resolve_underlay_zpos(
+    primary_range: Option<(u64, u64)>,
+    primary_default: Option<u64>,
+    primary_mutable: bool,
+    overlay_range: Option<(u64, u64)>,
+) -> Option<(u32, Option<u32>)> {
+    let (ov_min, ov_max) = overlay_range?;
+    let ov_min_u32 = u32::try_from(ov_min).ok()?;
+    // Case 1: Primary's current/fixed zpos is already strictly above overlay's minimum.
+    if let Some(p_def) = primary_default
+        && ov_min < p_def
+        && ov_min <= ov_max
+    {
+        return Some((ov_min_u32, None));
+    }
+    // Case 2: Primary's zpos is mutable and can be raised strictly above `ov_min`.
+    if primary_mutable
+        && let Some((p_min, p_max)) = primary_range
+        && ov_min <= ov_max
+    {
+        let needed_primary = ov_min.saturating_add(1).max(p_min);
+        if needed_primary <= p_max
+            && let Ok(primary_u32) = u32::try_from(needed_primary)
+        {
+            return Some((ov_min_u32, Some(primary_u32)));
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Copy)]

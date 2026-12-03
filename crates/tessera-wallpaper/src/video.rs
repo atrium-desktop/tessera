@@ -1,20 +1,22 @@
 //! Video wallpaper source backed by an external `ffmpeg` child process.
 //!
-//! `ffmpeg` decodes the source, scales to the requested resolution via
-//! `-vf fps=...,scale=...`, and writes raw tightly-packed BGRA8 frames
-//! to stdout (one `width * height * 4`-byte frame per source-tick). We
-//! spawn it once at load and pull the first frame synchronously so
-//! callers always have valid pixels on return from `open`.
+//! `ffmpeg` decodes the source, loops seamlessly via `-stream_loop -1`, scales
+//! with aspect-preserving cover crop via `-vf fps=...,scale=...,crop=...`, and
+//! writes raw tightly-packed BGRA8 frames to stdout (one `width * height * 4`
+//! byte frame per source tick). We spawn it once at load and pull the first
+//! frame synchronously so callers always have valid pixels on return from
+//! `open`.
 //!
-//! A background reader thread then keeps the most recently decoded frame
-//! in a shared slot; the compositor's main thread reads it non-blocking
-//! on each `poll`. When `ffmpeg` reaches EOF (short video), the reader
-//! respawns it so playback loops. `Drop` flips a shutdown flag that the
-//! reader checks between frames; the next ffmpeg exit ends the thread.
+//! A background reader thread keeps the most recently decoded frame in a
+//! shared slot and recycles previous frame buffers so steady-state playback
+//! performs zero per-frame heap allocations. The compositor's main thread reads
+//! the slot non-blocking on each `poll`. `Drop` flips a shutdown flag, kills
+//! the active `ffmpeg` child immediately so `read` unblocks in microseconds,
+//! and joins the reader thread so the child is always reaped cleanly.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -29,8 +31,9 @@ const VIDEO_FPS: u32 = 24;
 const VIDEO_FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / VIDEO_FPS as u64);
 
 /// How long `open` waits for the first frame before declaring ffmpeg
-/// unusable for this source.
-const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+/// unusable for this source. High-resolution (e.g. 8K) videos may need a few
+/// seconds to probe, decode, and scale the initial frame on slower CPUs.
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Idle poll interval while waiting for the first frame.
 const FIRST_FRAME_POLL: Duration = Duration::from_millis(20);
@@ -39,6 +42,9 @@ const FIRST_FRAME_POLL: Duration = Duration::from_millis(20);
 struct Slot {
     /// Most recently decoded frame, or `None` until the first arrives.
     pixels: Option<Vec<u8>>,
+    /// Recycled frame buffer returned by the consumer to avoid per-frame
+    /// multi-megabyte allocations on the reader thread.
+    recycled: Option<Vec<u8>>,
     /// Bumped on every successful publish so consumers can detect
     /// "new since last I looked" without comparing bytes.
     seq: u64,
@@ -49,8 +55,9 @@ pub(super) struct VideoSource {
     height: u32,
     slot: Arc<Mutex<Slot>>,
     shutdown: Arc<AtomicBool>,
-    /// Keeps the reader thread alive for the lifetime of this source.
-    _reader: thread::JoinHandle<()>,
+    active_child: Arc<Mutex<Option<Child>>>,
+    /// Background decode reader thread; joined cleanly on `Drop`.
+    reader: Option<thread::JoinHandle<()>>,
     /// Local copy of the most recently observed frame; updated in `poll`.
     current: Vec<u8>,
     /// `Slot::seq` value already copied into `current`.
@@ -60,6 +67,8 @@ pub(super) struct VideoSource {
     /// Next wall-clock assessment when no decoded frame is already waiting.
     /// Unrelated compositor redraws do not move this deadline.
     next_poll_at: Instant,
+    /// Accessibility reduced-motion mode freezes playback on the current frame.
+    reduced_motion: bool,
 }
 
 impl VideoSource {
@@ -76,9 +85,11 @@ impl VideoSource {
         }
         let slot = Arc::new(Mutex::new(Slot {
             pixels: None,
+            recycled: None,
             seq: 0,
         }));
         let shutdown = Arc::new(AtomicBool::new(false));
+        let active_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
 
         let reader = thread::Builder::new()
             .name("tessera-wallpaper-video".into())
@@ -86,11 +97,12 @@ impl VideoSource {
                 let path = path.to_path_buf();
                 let slot = slot.clone();
                 let shutdown = shutdown.clone();
+                let active_child = active_child.clone();
                 move || {
                     if let Some(init) = on_worker_start {
                         init();
                     }
-                    reader_loop(path, target_w, target_h, slot, shutdown)
+                    reader_loop(path, target_w, target_h, slot, shutdown, active_child)
                 }
             })
             .map_err(Error::FfmpegSpawn)?;
@@ -106,6 +118,11 @@ impl VideoSource {
             }
             if Instant::now() >= deadline {
                 shutdown.store(true, Ordering::Release);
+                if let Some(ref mut child) = *active_child.lock().unwrap_or_else(|e| e.into_inner())
+                {
+                    let _ = child.kill();
+                }
+                let _ = reader.join();
                 return Err(Error::FfmpegEmpty(path.to_path_buf()));
             }
             thread::sleep(FIRST_FRAME_POLL);
@@ -116,24 +133,49 @@ impl VideoSource {
             height: target_h,
             slot,
             shutdown,
-            _reader: reader,
+            active_child,
+            reader: Some(reader),
             current: Vec::new(),
             last_seen_seq: 0,
             r#gen: 0,
             next_poll_at: Instant::now(),
+            reduced_motion: false,
         })
+    }
+
+    pub(super) fn set_reduced_motion(&mut self, reduced: bool) {
+        if self.reduced_motion != reduced {
+            self.reduced_motion = reduced;
+            if !reduced {
+                self.next_poll_at = Instant::now();
+            }
+        }
     }
 }
 
 impl Drop for VideoSource {
     fn drop(&mut self) {
-        // The reader checks this between full frames; the next ffmpeg
-        // exit (or the spawn path) observes it and returns.
         self.shutdown.store(true, Ordering::Release);
+        // Kill the active ffmpeg child while stdout is still held by the
+        // reader thread so read() returns EOF immediately without pipe spam
+        // and the reader reaps the child before join() returns.
+        if let Some(ref mut child) = *self.active_child.lock().unwrap_or_else(|e| e.into_inner()) {
+            let _ = child.kill();
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
     }
 }
 
-fn reader_loop(path: PathBuf, w: u32, h: u32, slot: Arc<Mutex<Slot>>, shutdown: Arc<AtomicBool>) {
+fn reader_loop(
+    path: PathBuf,
+    w: u32,
+    h: u32,
+    slot: Arc<Mutex<Slot>>,
+    shutdown: Arc<AtomicBool>,
+    active_child: Arc<Mutex<Option<Child>>>,
+) {
     let frame_size = (w as usize) * (h as usize) * 4;
     let mut buf = vec![0u8; frame_size];
 
@@ -143,47 +185,83 @@ fn reader_loop(path: PathBuf, w: u32, h: u32, slot: Arc<Mutex<Slot>>, shutdown: 
             Err(e) => {
                 log::error!("wallpaper: ffmpeg spawn failed: {e}");
                 // Avoid a tight respawn loop if ffmpeg is missing or
-                // permanently rejecting this input.
-                thread::sleep(Duration::from_secs(2));
+                // permanently rejecting this input, while remaining responsive
+                // to shutdown.
+                for _ in 0..20 {
+                    if shutdown.load(Ordering::Acquire) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
                 continue;
             }
         };
         let mut stdout = child.stdout.take().expect("piped stdout configured");
+        {
+            let mut guard = active_child.lock().unwrap_or_else(|e| e.into_inner());
+            if shutdown.load(Ordering::Acquire) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+            *guard = Some(child);
+        }
 
         while !shutdown.load(Ordering::Acquire) {
             match read_exact_or_eof(&mut stdout, &mut buf) {
                 Ok(true) => {
                     let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
-                    // Hand the filled buffer to the consumer by value and
-                    // keep a fresh allocation for the next frame: at 1080p
-                    // this runs 24 times a second, and the previous
-                    // `buf.clone()` made an extra full-frame copy per frame
-                    // on this thread.
-                    s.pixels = Some(std::mem::replace(&mut buf, vec![0u8; frame_size]));
+                    // Publish the filled buffer by value and recycle an old
+                    // buffer (either returned by the consumer or an unread
+                    // frame we are superseding) to avoid allocating a fresh
+                    // multi-megabyte Vec on every frame.
+                    let next_buf = s
+                        .recycled
+                        .take()
+                        .or_else(|| s.pixels.take())
+                        .filter(|v| v.len() == frame_size)
+                        .unwrap_or_else(|| vec![0u8; frame_size]);
+                    let published = std::mem::replace(&mut buf, next_buf);
+                    s.pixels = Some(published);
                     s.seq = s.seq.wrapping_add(1);
                 }
-                Ok(false) => break, // EOF — outer loop respawns.
+                Ok(false) => break, // EOF or killed on shutdown.
                 Err(e) => {
-                    log::warn!("wallpaper: ffmpeg read error: {e}");
+                    if !shutdown.load(Ordering::Acquire) {
+                        log::warn!("wallpaper: ffmpeg read error: {e}");
+                    }
                     break;
                 }
             }
         }
 
-        if shutdown.load(Ordering::Acquire) {
-            let _ = child.kill();
+        // Reap the child process before looping or exiting so no zombie
+        // ffmpeg processes accumulate.
+        let child = active_child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(mut child) = child {
+            if shutdown.load(Ordering::Acquire) {
+                let _ = child.kill();
+            }
             let _ = child.wait();
-            return;
         }
-        let _ = child.wait();
     }
 }
 
-fn spawn_ffmpeg(path: &Path, w: u32, h: u32) -> Result<std::process::Child, std::io::Error> {
-    let vf = format!("fps={VIDEO_FPS},scale={w}:{h}:flags=lanczos");
+fn spawn_ffmpeg(path: &Path, w: u32, h: u32) -> Result<Child, std::io::Error> {
+    let vf = format!(
+        "fps={VIDEO_FPS},scale={w}:{h}:force_original_aspect_ratio=increase:flags=bilinear,crop={w}:{h}"
+    );
     Command::new("ffmpeg")
+        .arg("-nostdin")
         .arg("-loglevel")
         .arg("error")
+        // Loop seamlessly inside a single ffmpeg process so short videos do
+        // not hitch while respawning the decoder at every loop boundary.
+        .arg("-stream_loop")
+        .arg("-1")
         // Without realtime input pacing ffmpeg decodes and loops as fast as
         // the CPU allows; the compositor would then sample arbitrary frames
         // and playback speed would depend on unrelated redraw traffic.
@@ -224,14 +302,24 @@ impl Source for VideoSource {
     }
 
     fn poll(&mut self, now: Instant) -> (&[u8], u64) {
+        // Under reduced motion, hold the current frame once at least one frame
+        // has been decoded so the desktop still shows a valid image without
+        // continuous motion.
+        if self.reduced_motion && !self.current.is_empty() {
+            return (&self.current, self.r#gen);
+        }
+
+        let expected_len = (self.width as usize) * (self.height as usize) * 4;
         let newer: Option<Vec<u8>> = {
             let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
             if s.seq != self.last_seen_seq {
                 self.last_seen_seq = s.seq;
-                // Take the frame by value: cloning here made a second
-                // full-frame copy per frame on the compositor thread, on
-                // top of the reader's handoff and this buffer's copy below.
-                s.pixels.take()
+                let taken = s.pixels.take();
+                if taken.is_some() && self.current.len() == expected_len {
+                    let old = std::mem::take(&mut self.current);
+                    s.recycled = Some(old);
+                }
+                taken
             } else {
                 None
             }
@@ -255,6 +343,9 @@ impl Source for VideoSource {
     }
 
     fn next_frame_in(&self) -> Option<Duration> {
+        if self.reduced_motion && !self.current.is_empty() {
+            return None;
+        }
         let frame_ready =
             self.slot.lock().unwrap_or_else(|e| e.into_inner()).seq != self.last_seen_seq;
         Some(next_video_poll_in(
@@ -300,6 +391,71 @@ mod tests {
                 now + Duration::from_millis(10)
             ),
             VIDEO_FRAME_INTERVAL - Duration::from_millis(10)
+        );
+    }
+
+    #[test]
+    fn video_source_decodes_advances_respects_reduced_motion_and_drops_cleanly() {
+        let sample =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/wallpapers/wallpaper.mp4");
+        if !sample.is_file() {
+            return;
+        }
+        if Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_err()
+        {
+            return;
+        }
+        let mut source = VideoSource::open(&sample, 320, 180, None)
+            .expect("sample wallpaper.mp4 should open via ffmpeg");
+        assert_eq!(source.dimensions(), (320, 180));
+
+        let (pixels, first_gen) = source.poll(Instant::now());
+        assert_eq!(pixels.len(), 320 * 180 * 4);
+        assert!(
+            pixels.iter().any(|&b| b != 0),
+            "first decoded video frame should contain non-zero pixel data"
+        );
+        assert!(first_gen > 0);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut advanced_gen = first_gen;
+        while Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(25));
+            let (next_pixels, next_gen) = source.poll(Instant::now());
+            if next_gen != first_gen {
+                assert_eq!(next_pixels.len(), 320 * 180 * 4);
+                advanced_gen = next_gen;
+                break;
+            }
+        }
+        assert_ne!(
+            advanced_gen, first_gen,
+            "video wallpaper should advance to subsequent frames"
+        );
+
+        // Reduced motion freezes playback on the current frame and stops
+        // scheduling wakeups.
+        source.set_reduced_motion(true);
+        assert_eq!(source.next_frame_in(), None);
+        thread::sleep(Duration::from_millis(80));
+        let (_, frozen_gen) = source.poll(Instant::now());
+        assert_eq!(frozen_gen, advanced_gen);
+
+        // Turning reduced motion off resumes scheduling.
+        source.set_reduced_motion(false);
+        assert!(source.next_frame_in().is_some());
+
+        // Drop must kill ffmpeg and join the reader thread promptly.
+        let drop_start = Instant::now();
+        drop(source);
+        assert!(
+            drop_start.elapsed() < Duration::from_secs(1),
+            "VideoSource::drop should terminate ffmpeg and join cleanly"
         );
     }
 }

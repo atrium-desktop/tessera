@@ -599,6 +599,7 @@ impl Server {
         &self,
         in_set: impl Fn(&SurfaceRec) -> bool,
     ) -> Vec<tessera_desktop::window::Window> {
+        let content_types = self.window_content_types();
         self.state
             .live_surfaces()
             .map(|p| unsafe { &*p })
@@ -631,6 +632,10 @@ impl Server {
                 };
                 // Check if attention pulse is active
                 w.attention_pulse = self.attention_pulse_active(w.id);
+                w.content_type = content_types
+                    .get(&(s as *const SurfaceRec))
+                    .copied()
+                    .unwrap_or_default();
                 // Publish only in-flight transitions; settled ones are noise
                 // to chrome and IPC consumers (ADR-0029).
                 let target = tessera_primitives::Rect {
@@ -708,8 +713,33 @@ impl Server {
         signature
     }
 
+    /// Committed `wp_content_type_v1` type per toplevel, folded over every
+    /// mapped surface of its tree (subsurfaces and popups included). Only
+    /// roots with a non-`None` type appear.
+    fn window_content_types(
+        &self,
+    ) -> std::collections::HashMap<*const SurfaceRec, tessera_primitives::ContentType> {
+        let mut types = std::collections::HashMap::new();
+        for pointer in self.state.live_surfaces() {
+            let surface = unsafe { &*pointer };
+            if !surface.mapped || surface.content_type == tessera_primitives::ContentType::None {
+                continue;
+            }
+            let root = unsafe { crate::surface_root_toplevel(pointer) };
+            if root.is_null() {
+                continue;
+            }
+            let entry = types
+                .entry(root as *const SurfaceRec)
+                .or_insert(tessera_primitives::ContentType::None);
+            *entry = entry.max(surface.content_type);
+        }
+        types
+    }
+
     fn windows_signature_filtered(&self, in_set: impl Fn(&SurfaceRec) -> bool) -> u64 {
         use std::hash::{Hash, Hasher};
+        let content_types = self.window_content_types();
         let now = self.now_ms();
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for s in self
@@ -749,6 +779,11 @@ impl Server {
             w.size.w.hash(&mut hasher);
             w.size.h.hash(&mut hasher);
             self.attention_pulse_active(w.id).hash(&mut hasher);
+            content_types
+                .get(&(s as *const SurfaceRec))
+                .copied()
+                .unwrap_or_default()
+                .hash(&mut hasher);
             // Only in-flight transitions are published; settled ones read as
             // `None` in the snapshot (ADR-0029).
             let target = tessera_primitives::Rect {
@@ -869,6 +904,168 @@ impl Server {
             return;
         }
         unsafe { minimize_toplevel_record(rec) };
+    }
+
+    /// Layout fingerprint for Show Desktop restore checks. Covers workspace
+    /// topology, active workspaces, z-order, tiling mode, and each visible
+    /// seat-controlled toplevel's minimized/maximized/fullscreen state and live
+    /// geometry (for non-minimized windows), while ignoring transient fields
+    /// such as window titles or in-flight animations.
+    fn show_desktop_layout_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.state.workspaces.signature().hash(&mut hasher);
+        self.state.layout_params.gaps.hash(&mut hasher);
+        self.state
+            .layout_params
+            .master_ratio
+            .to_bits()
+            .hash(&mut hasher);
+        let visible = self.state.workspaces.visible_toplevels();
+        for s in self
+            .state
+            .live_surfaces()
+            .map(|p| unsafe { &*p })
+            .filter(|s| {
+                s.mapped
+                    && !s.xdg_toplevel.is_null()
+                    && visible.contains(&s.window.id)
+                    && self.human_controls_window(s.window.id)
+            })
+        {
+            s.window.id.hash(&mut hasher);
+            s.window.minimized.hash(&mut hasher);
+            s.window.state.maximized.hash(&mut hasher);
+            s.window.state.fullscreen.hash(&mut hasher);
+            s.window.always_on_top.hash(&mut hasher);
+            (s.window.layout_role as u8).hash(&mut hasher);
+            if !s.window.minimized {
+                s.position.x.hash(&mut hasher);
+                s.position.y.hash(&mut hasher);
+                s.window.size.w.hash(&mut hasher);
+                s.window.size.h.hash(&mut hasher);
+            }
+        }
+        hasher.finish()
+    }
+
+    /// Restore a minimized toplevel directly to an explicit pre-minimize rect
+    /// (preserving maximized/tiled geometry without touching `saved_floating_rect`).
+    unsafe fn restore_toplevel_to_rect(
+        &mut self,
+        rec: *mut SurfaceRec,
+        rect: tessera_primitives::Rect,
+    ) {
+        unsafe {
+            if rec.is_null() || !(*rec).window.minimized {
+                return;
+            }
+            let window_id = (*rec).window.id;
+            let from = minimize_flight_target(&self.state, window_id, rect);
+            let styled = self.state.minimize_targets.contains_key(&window_id);
+            reposition_toplevel_with_popups(rec, rect.origin);
+            (*rec).window.size = rect.size;
+            (*rec).window.minimized = false;
+            if styled && !self.state.reduced_motion {
+                (*rec).window.transition = Some(minimize_transition(&self.state, window_id, from));
+            } else {
+                self.note_transition(rec, from);
+            }
+        }
+    }
+
+    /// Toggle Show Desktop (triggered by the bottom-right hot corner):
+    ///
+    /// - If a prior Show Desktop snapshot exists and the layout has not changed
+    ///   since it was taken, restore every window in that snapshot to its exact
+    ///   previous geometry and restore keyboard focus.
+    /// - Otherwise, discard any stale snapshot and minimize all currently
+    ///   visible, seat-controlled toplevels on active workspaces, recording a
+    ///   fresh snapshot for a subsequent restore.
+    ///
+    /// Returns `true` if any window state changed.
+    pub fn toggle_show_desktop(&mut self) -> bool {
+        // `take` claims the snapshot for this call: a matching layout restores it,
+        // and a changed one is discarded here rather than lingering into the
+        // minimize path below.
+        if let Some(saved) = self.state.show_desktop.take()
+            && self.show_desktop_layout_signature() == saved.post_minimize_signature
+        {
+            let mut restored_any = false;
+            for entry in &saved.windows {
+                if !self.human_controls_window(entry.id) {
+                    continue;
+                }
+                let rec = self.find_surface_by_window_id(entry.id);
+                if rec.is_null()
+                    || unsafe {
+                        (*rec).xdg_toplevel.is_null() || !(*rec).mapped || !(*rec).window.minimized
+                    }
+                {
+                    continue;
+                }
+                unsafe { self.restore_toplevel_to_rect(rec, entry.rect) };
+                restored_any = true;
+            }
+            if let Some(focused_id) = saved.focused
+                && self.human_controls_window(focused_id)
+            {
+                let rec = self.find_surface_by_window_id(focused_id);
+                if !rec.is_null()
+                    && unsafe {
+                        !(*rec).xdg_toplevel.is_null() && (*rec).mapped && !(*rec).window.minimized
+                    }
+                {
+                    let resource = unsafe { (*rec).resource };
+                    self.change_keyboard_focus(resource);
+                }
+            }
+            if restored_any {
+                unsafe { ffi::wl_display_flush_clients(self.state.display) };
+            }
+            return restored_any;
+        }
+
+        let visible = self.state.workspaces.visible_toplevels();
+        let focused = self.focused_toplevel_id();
+        let entries: Vec<ShowDesktopWindow> = self
+            .state
+            .live_surfaces()
+            .map(|p| unsafe { &*p })
+            .filter(|s| {
+                s.mapped
+                    && !s.xdg_toplevel.is_null()
+                    && !s.window.minimized
+                    && visible.contains(&s.window.id)
+                    && self.human_controls_window(s.window.id)
+            })
+            .map(|s| ShowDesktopWindow {
+                id: s.window.id,
+                rect: tessera_primitives::Rect {
+                    origin: s.position,
+                    size: s.window.size,
+                },
+            })
+            .collect();
+
+        if entries.is_empty() {
+            return false;
+        }
+
+        for entry in &entries {
+            let rec = self.find_surface_by_window_id(entry.id);
+            if !rec.is_null() && unsafe { !(*rec).window.minimized } {
+                unsafe { minimize_toplevel_record(rec) };
+            }
+        }
+        unsafe { ffi::wl_display_flush_clients(self.state.display) };
+        let post_minimize_signature = self.show_desktop_layout_signature();
+        self.state.show_desktop = Some(ShowDesktopState {
+            windows: entries,
+            focused,
+            post_minimize_signature,
+        });
+        true
     }
 
     /// Set or clear compositor-managed maximization. The existing

@@ -213,7 +213,7 @@ impl WindowSwitcher {
             selected_index,
             self.mode,
         );
-        // Reduced motion is a one-frame resolve, expressed once by `optics-motion`
+        // Reduced motion is a one-frame resolve, expressed once by `optics_ui::motion`
         // (`blend == 1.0`), so no separate branch is needed for the panel or
         // the fixed strip.
         let blend = crate::widgets::motion::blend(SLIDE_RATE, dt, self.reduced_motion);
@@ -389,21 +389,18 @@ impl WindowSwitcher {
                 .as_ref()
                 .map(|presentation| presentation.panel)
         })?;
-        let mut region = panel;
-        for (halo, _) in tessera_design::materials::elevation_halo_for_body(
+        let halo = tessera_design::materials::elevation_bounds(
             &self.design,
             tessera_design::SurfaceRole::FloatingPanel,
             to_ui(panel),
-            self.design.radii.panel_lg,
             1.0,
-        ) {
-            region = region.union(tessera_primitives::Rect::new(
-                halo.x.floor() as i32,
-                halo.y.floor() as i32,
-                (halo.x + halo.w).ceil() as i32 - halo.x.floor() as i32,
-                (halo.y + halo.h).ceil() as i32 - halo.y.floor() as i32,
-            ));
-        }
+        );
+        let region = panel.union(tessera_primitives::Rect::new(
+            halo.x.floor() as i32,
+            halo.y.floor() as i32,
+            (halo.x + halo.w).ceil() as i32 - halo.x.floor() as i32,
+            (halo.y + halo.h).ceil() as i32 - halo.y.floor() as i32,
+        ));
         let display = tessera_primitives::Rect::new(
             0,
             0,
@@ -589,7 +586,7 @@ impl Chrome for WindowSwitcher {
                             width: label_rect.w,
                             height: label_rect.h,
                             gap: 7.0,
-                            pad: 8.0,
+                            padding: optics_ui::Insets::all(8.0),
                             cross: Align::Center,
                             ..Default::default()
                         })

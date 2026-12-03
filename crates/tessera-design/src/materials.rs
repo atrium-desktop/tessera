@@ -9,7 +9,9 @@
 
 use std::cell::RefCell;
 
-use optics_ui::{Align, Band, Color, CornerRadii, LayoutOpts, PlaceMode, PlaceOpts, Rect};
+use optics_ui::{
+    Align, Band, Color, CornerRadii, Insets, LayoutOpts, PlaceMode, PlaceOpts, Rect, Shadow,
+};
 
 use crate::Design;
 use crate::tokens::SurfaceRole;
@@ -80,7 +82,7 @@ fn report_backdrop_body(design: &Design, bounds: Rect, radius: f32, opacity: f32
 pub fn surface_layout() -> LayoutOpts {
     LayoutOpts {
         gap: 4.0,
-        pad: 6.0,
+        padding: Insets::all(6.0),
         ..Default::default()
     }
 }
@@ -110,7 +112,7 @@ pub fn popover(design: &Design) -> LayoutOpts {
         border: design.colors.popover_border,
         border_width: design.strokes.hairline,
         corner_radii: CornerRadii::uniform(design.radii.popover),
-        pad: 0.0,
+        padding: Insets::ZERO,
         ..surface_layout()
     }
 }
@@ -129,127 +131,88 @@ pub fn panel(design: &Design) -> LayoutOpts {
         border: style.border,
         border_width: style.border_width,
         corner_radii: CornerRadii::uniform(style.radius),
-        pad: 0.0,
+        padding: Insets::ZERO,
         cross: Align::Center,
         ..surface_layout()
     }
 }
 
-/// Painted elevation halo for a floating body.
+/// Analytic elevation shadow for a floating body (Optics v0.0.92, ADR-0180).
 ///
-/// A flat product still needs to separate a floating surface from arbitrary
-/// content beneath it, and it cannot buy that separation from a blur or a
-/// shader. Instead each halo step is one inflated rounded rect at a low,
-/// pre-multiplied alpha: two steps approximate a soft edge at the cost of two
-/// fills, which is what keeps chrome's per-frame cost proportional to its
-/// area rather than to a sampling radius. The steps are ordered outermost
-/// first, so a caller places them beneath the body in iteration order.
+/// Optics paints the shadow directly beneath the body's rounded-rect
+/// silhouette with no offscreen pass and includes its halo in UI damage
+/// tracking. Reach is capped by the body's own thickness so a thin capsule
+/// (such as a 4 px collapsed dock) casts a contact shadow rather than a wide
+/// ring around itself.
 ///
-/// Reach is capped by the body's own thickness: see the comment inside. A body
-/// that is not thicker than twice the nominal blur would otherwise be
-/// surrounded by a painted ring instead of lifted above a shadow.
-///
-/// Returns an empty list for a role that does not float (a tile sits on a
-/// panel canvas and must not cast).
+/// Returns [`Shadow::NONE`] for a role that does not float or a body faded to
+/// zero opacity.
 #[must_use]
-pub fn elevation_halo(
-    design: &Design,
-    role: SurfaceRole,
-    bounds: Rect,
-    opacity: f32,
-) -> Vec<(Rect, LayoutOpts)> {
-    elevation_halo_for_body(
-        design,
-        role,
-        bounds,
-        design.surfaces.for_role(role).radius,
-        opacity,
-    )
-}
-
-/// [`elevation_halo`] for a body whose corner radius is its own.
-///
-/// A role's styled radius is the radius at rest. A body that morphs — the dock
-/// capsule is a 2 px stadium at rest and an 18 px panel expanded — has to cast
-/// the silhouette it is actually painting, or the halo reads as a second,
-/// differently-shaped object behind it.
-#[must_use]
-pub fn elevation_halo_for_body(
-    design: &Design,
-    role: SurfaceRole,
-    bounds: Rect,
-    body_radius: f32,
-    opacity: f32,
-) -> Vec<(Rect, LayoutOpts)> {
+pub fn elevation_shadow(design: &Design, role: SurfaceRole, bounds: Rect, opacity: f32) -> Shadow {
     if !role.floats() {
-        return Vec::new();
+        return Shadow::NONE;
     }
     let style = design.surfaces.for_role(role);
     if style.shadow_alpha <= 0.0 || style.shadow_blur <= 0.0 || opacity <= 0.0 {
-        return Vec::new();
+        return Shadow::NONE;
     }
-    // A halo is the silhouette of the body that casts it, pushed outward, so it
-    // can never be larger than that body. A body thinner than twice the nominal
-    // blur cannot own the full reach: the dock's collapsed capsule is 4 px tall,
-    // and a 12 px halo around it reached six times the capsule's own thickness
-    // on every side. That does not read as elevation underneath the pill, it
-    // reads as a dark painted ring around it — and it is why a parked dock had a
-    // grey outline that the hairline alone cannot explain.
-    //
-    // Reach and offset shrink together, in proportion, so the halo stays a
-    // contact shadow *of the same shape* rather than a taller body with a
-    // misplaced shadow: at 4 px the capsule gets a 2 px skirt one pixel below
-    // itself, and the expanded 74 px bar is past the cap and keeps its full
-    // reach.
     let thickness = bounds.w.min(bounds.h);
     if thickness <= 0.0 {
-        return Vec::new();
+        return Shadow::NONE;
     }
     let reach_scale = (thickness * 0.5 / style.shadow_blur).min(1.0);
-    // Two steps, each reaching a fraction of the nominal blur: the wider step
-    // is fainter so the pair reads as a gradient rather than as two rings.
-    let steps = [(1.0, 0.38_f32), (0.55, 0.42_f32)];
-    steps
-        .iter()
-        .map(|(reach, share)| {
-            let spread = style.shadow_blur * reach * reach_scale;
-            let alpha = (style.shadow_alpha * share * opacity * 255.0)
-                .round()
-                .clamp(0.0, 255.0);
-            let halo = Rect {
-                x: bounds.x - spread,
-                y: bounds.y - spread + style.shadow_offset_y * reach_scale,
-                w: bounds.w + spread * 2.0,
-                h: bounds.h + spread * 2.0,
-            };
-            let material = LayoutOpts {
-                bg: design.colors.shadow_ink.with_alpha(alpha as u8),
-                border: Color::TRANSPARENT,
-                border_width: 0.0,
-                corner_radii: CornerRadii::uniform(body_radius + spread),
-                pad: 0.0,
-                ..surface_layout()
-            };
-            (halo, material)
-        })
-        .collect()
+    let blur = style.shadow_blur * reach_scale;
+    let offset_y = style.shadow_offset_y * reach_scale;
+    let alpha = (style.shadow_alpha * opacity * 255.0)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    if alpha == 0 {
+        return Shadow::NONE;
+    }
+    Shadow::new(
+        0.0,
+        offset_y,
+        blur,
+        0.0,
+        design.colors.shadow_ink.with_alpha(alpha),
+    )
 }
 
-/// Place a floating body together with its painted elevation halo.
+/// Union of `bounds` and the outer extent of its analytic elevation shadow.
 ///
-/// The halo steps are placed first (outermost first) and the body last, so the
-/// body always paints over its own shadow. `id` names the body; the halo steps
-/// derive stable child ids from it, which keeps optics-ui's damage and hit-testing
-/// identity stable across frames.
+/// Used by chrome components that report their own compositor damage band.
+#[must_use]
+pub fn elevation_bounds(design: &Design, role: SurfaceRole, bounds: Rect, opacity: f32) -> Rect {
+    let shadow = elevation_shadow(design, role, bounds, opacity);
+    if shadow.blur <= 0.0 || shadow.color.components().3 == 0 {
+        return bounds;
+    }
+    let reach = shadow.blur + shadow.spread.max(0.0);
+    let sx0 = bounds.x + shadow.offset_x - reach;
+    let sy0 = bounds.y + shadow.offset_y - reach;
+    let sx1 = bounds.x + bounds.w + shadow.offset_x + reach;
+    let sy1 = bounds.y + bounds.h + shadow.offset_y + reach;
+    let x0 = bounds.x.min(sx0);
+    let y0 = bounds.y.min(sy0);
+    let x1 = (bounds.x + bounds.w).max(sx1);
+    let y1 = (bounds.y + bounds.h).max(sy1);
+    Rect {
+        x: x0,
+        y: y0,
+        w: (x1 - x0).max(0.0),
+        h: (y1 - y0).max(0.0),
+    }
+}
+
+/// Place a floating body together with its analytic elevation shadow.
+///
+/// Attaches [`elevation_shadow`] directly onto `body.shadow` (unless the
+/// caller already supplied an explicit shadow), so Optics draws the halo under
+/// the body's exact rounded-rect silhouette with no extra scene nodes.
 ///
 /// Under a backdrop-sampling material the body is also reported to the
 /// active [`record_backdrop_bodies`] ledger, which is how the compositor
 /// learns where its frost goes.
-///
-/// The halo takes the **body's** corner radius, not the role's styled one: a
-/// body that morphs (the dock capsule) or overrides its corners still has to
-/// cast its own silhouette, and a halo rounded differently from the body it
-/// sits under is visible as a second shape.
 pub fn place_floating(
     frame: &mut optics_ui::Frame,
     id: &str,
@@ -257,24 +220,11 @@ pub fn place_floating(
     design: &Design,
     bounds: Rect,
     opacity: f32,
-    body: LayoutOpts,
+    mut body: LayoutOpts,
     place: impl FnOnce(&mut optics_ui::Frame),
 ) {
-    for (index, (rect, material)) in elevation_halo_for_body(
-        design,
-        role,
-        bounds,
-        body.corner_radii.max_radius(),
-        opacity,
-    )
-    .into_iter()
-    .enumerate()
-    {
-        frame.place(
-            &format!("{id}-elevation-{index}"),
-            &chrome_place(rect, material),
-            |_| {},
-        );
+    if body.shadow.blur <= 0.0 && body.shadow.color == Color::TRANSPARENT {
+        body.shadow = elevation_shadow(design, role, bounds, opacity);
     }
     report_backdrop_body(design, bounds, body.corner_radii.max_radius(), opacity);
     frame.place(id, &chrome_place(bounds, body), place);
@@ -316,7 +266,7 @@ pub fn selection(design: &Design, selected: bool) -> LayoutOpts {
         border: Color::TRANSPARENT,
         border_width: 0.0,
         corner_radii: CornerRadii::uniform(design.radii.control),
-        pad: 0.0,
+        padding: Insets::ZERO,
         ..surface_layout()
     }
 }
@@ -341,7 +291,7 @@ pub fn canvas_panel(colors: &crate::ControlCenterColors) -> LayoutOpts {
         border: colors.border,
         border_width: 1.0,
         corner_radii: CornerRadii::uniform(16.0),
-        pad: 0.0,
+        padding: Insets::ZERO,
         ..surface_layout()
     }
 }
@@ -363,7 +313,7 @@ pub fn modal_scrim(design: &Design, opacity: f32) -> LayoutOpts {
         border: Color::TRANSPARENT,
         border_width: 0.0,
         corner_radii: CornerRadii::ZERO,
-        pad: 0.0,
+        padding: Insets::ZERO,
         ..surface_layout()
     }
 }
@@ -375,7 +325,7 @@ pub fn modal_scrim(design: &Design, opacity: f32) -> LayoutOpts {
 pub fn transparent() -> LayoutOpts {
     LayoutOpts {
         bg: Color::TRANSPARENT,
-        pad: 0.0,
+        padding: Insets::ZERO,
         ..surface_layout()
     }
 }
@@ -422,7 +372,7 @@ mod tests {
         assert_eq!(material.border, colors.popover_border);
         assert_eq!(material.border_width, 1.0);
         assert_eq!(material.corner_radii, CornerRadii::uniform(12.0));
-        assert_eq!(material.pad, 0.0);
+        assert_eq!(material.padding, Insets::ZERO);
     }
 
     #[test]
@@ -512,32 +462,27 @@ mod tests {
     }
 
     #[test]
-    fn elevation_halo_is_two_faint_fills_ordered_outermost_first() {
+    fn elevation_shadow_is_analytic_and_neutral() {
         let design = Design::dark();
+        let style = design.surfaces.for_role(SurfaceRole::Dock);
         let bounds = Rect {
             x: 100.0,
             y: 900.0,
             w: 200.0,
             h: 60.0,
         };
-        let halo = elevation_halo(&design, SurfaceRole::Dock, bounds, 1.0);
-        assert_eq!(halo.len(), 2, "a soft edge from two fills, not a blur pass");
-        // Outermost first, so a caller places them in order beneath the body.
-        assert!(halo[0].0.w > halo[1].0.w, "the wider step comes first");
-        for (rect, material) in &halo {
-            assert!(rect.w >= bounds.w && rect.h >= bounds.h);
-            let alpha = material.bg.components().3;
-            assert!(
-                alpha > 0 && alpha < 140,
-                "each step is a faint wash: {alpha}"
-            );
-            assert_eq!(material.border_width, 0.0, "a halo never draws an edge");
-            assert_eq!(material.bg.components().0, 0, "a shadow is neutral black");
-        }
+        let shadow = elevation_shadow(&design, SurfaceRole::Dock, bounds, 1.0);
+        assert!((shadow.blur - style.shadow_blur).abs() < 0.001);
+        assert!((shadow.offset_y - style.shadow_offset_y).abs() < 0.001);
+        let (r, g, b, alpha) = shadow.color.components();
+        assert!(alpha > 0, "floating body casts a visible analytic shadow");
+        assert_eq!((r, g, b), (0, 0, 0), "dark shadow is neutral black");
+        let outer = elevation_bounds(&design, SurfaceRole::Dock, bounds, 1.0);
+        assert!(outer.w > bounds.w && outer.h > bounds.h);
     }
 
     #[test]
-    fn elevation_halo_is_absent_for_a_role_that_does_not_float() {
+    fn elevation_shadow_is_absent_for_a_role_that_does_not_float() {
         let design = Design::dark();
         let bounds = Rect {
             x: 0.0,
@@ -545,21 +490,26 @@ mod tests {
             w: 40.0,
             h: 40.0,
         };
-        assert!(
-            elevation_halo(&design, SurfaceRole::Tile, bounds, 1.0).is_empty(),
+        assert_eq!(
+            elevation_shadow(&design, SurfaceRole::Tile, bounds, 1.0),
+            Shadow::NONE,
             "a tile sits on a panel canvas and must not cast"
         );
-        assert!(
-            elevation_halo(&design, SurfaceRole::Dock, bounds, 0.0).is_empty(),
+        assert_eq!(
+            elevation_shadow(&design, SurfaceRole::Dock, bounds, 0.0),
+            Shadow::NONE,
             "a body faded to nothing casts nothing"
+        );
+        assert_eq!(
+            elevation_bounds(&design, SurfaceRole::Tile, bounds, 1.0),
+            bounds
         );
     }
 
     /// A body thinner than twice the nominal blur cannot own the full reach.
     ///
-    /// The dock's resting capsule is 4 px tall; a 12 px halo around it reached
-    /// six times the capsule's own thickness on every side, which does not read
-    /// as elevation underneath it — it reads as a dark painted ring around it.
+    /// The dock's resting capsule is 4 px tall; capping blur and offset in
+    /// proportion keeps it a contact shadow rather than a wide ring.
     #[test]
     fn a_thin_body_casts_a_contact_shadow_instead_of_a_ring() {
         let design = Design::dark();
@@ -570,27 +520,13 @@ mod tests {
             w: 140.0,
             h: 4.0,
         };
-        let halo =
-            elevation_halo_for_body(&design, SurfaceRole::Dock, capsule, capsule.h * 0.5, 1.0);
-        assert_eq!(halo.len(), 2);
-        for (rect, material) in &halo {
-            // A halo that is wider than the body's own thickness on each side
-            // is a ring, not a shadow.
-            let spread = (rect.h - capsule.h) * 0.5;
-            assert!(
-                spread <= capsule.h * 0.5 + f32::EPSILON,
-                "a 4 px capsule cannot carry a {spread} px skirt"
-            );
-            assert!(spread < style.shadow_blur, "the reach is capped");
-            // The corner follows the body it belongs to, so a 2 px stadium does
-            // not cast a 18 px-radius rounded rect behind itself.
-            let body_radius = capsule.h * 0.5;
-            assert!(
-                (material.corner_radii.tl - (body_radius + spread)).abs() < 0.001,
-                "the halo takes the body's corners: {}",
-                material.corner_radii.tl
-            );
-        }
+        let shadow = elevation_shadow(&design, SurfaceRole::Dock, capsule, 1.0);
+        assert!(
+            shadow.blur <= capsule.h * 0.5 + f32::EPSILON,
+            "a 4 px capsule cannot carry a {} px blur",
+            shadow.blur
+        );
+        assert!(shadow.blur < style.shadow_blur, "the reach is capped");
         // A body past the cap keeps the role's full reach.
         let bar = Rect {
             x: 400.0,
@@ -598,8 +534,8 @@ mod tests {
             w: 1120.0,
             h: 74.0,
         };
-        let full = elevation_halo(&design, SurfaceRole::Dock, bar, 1.0);
-        assert!((full[0].0.h - bar.h - style.shadow_blur * 2.0).abs() < 0.001);
+        let full = elevation_shadow(&design, SurfaceRole::Dock, bar, 1.0);
+        assert!((full.blur - style.shadow_blur).abs() < 0.001);
     }
 
     #[test]
@@ -638,7 +574,7 @@ mod tests {
             assert_eq!(material.border, colors.border);
             assert_eq!(material.border_width, 1.0);
             assert_eq!(material.corner_radii, CornerRadii::uniform(16.0));
-            assert_eq!(material.pad, 0.0);
+            assert_eq!(material.padding, Insets::ZERO);
             assert_eq!(material.bg.components().3, 255);
         }
     }
@@ -650,7 +586,7 @@ mod tests {
         assert_eq!(material.border, Color::TRANSPARENT);
         assert_eq!(material.border_width, 0.0);
         assert_eq!(material.corner_radii, CornerRadii::ZERO);
-        assert_eq!(material.pad, 0.0);
+        assert_eq!(material.padding, Insets::ZERO);
         assert_eq!(material.gap, surface_layout().gap);
     }
 

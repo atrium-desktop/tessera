@@ -47,6 +47,46 @@ fn window_shadow_damage_margin(style: tessera_desktop::window::WindowShadowStyle
     }
 }
 
+/// Logical reach repainted around a window whose activation changed. It
+/// must cover every shadow style's painted reach: activation changes the
+/// shadow's alpha, and the change must reach Primary even when the window's
+/// own pixels are scanned out on an overlay plane, whose in-place buffer
+/// commits leave Primary undamaged (ADR-0269).
+const FOCUS_CHANGE_DAMAGE_MARGIN: i32 = 48;
+
+/// Primary damage for a focus change: the newly and previously activated
+/// windows' rects inflated by [`FOCUS_CHANGE_DAMAGE_MARGIN`]. Returns the
+/// rects plus the focused window to remember; no rects when focus is
+/// unchanged.
+fn focus_change_damage_rects(
+    windows: &[tessera_desktop::window::Window],
+    last_focused: Option<tessera_desktop::window::WindowId>,
+) -> (
+    Vec<tessera_primitives::Rect>,
+    Option<tessera_desktop::window::WindowId>,
+) {
+    let focused = windows.iter().find(|window| window.state.activated);
+    let focused_id = focused.map(|window| window.id);
+    if focused_id == last_focused {
+        return (Vec::new(), focused_id);
+    }
+    let previous = last_focused.and_then(|id| windows.iter().find(|window| window.id == id));
+    let rects = focused
+        .into_iter()
+        .chain(previous)
+        .map(|window| {
+            inflate_damage_rect(
+                tessera_primitives::Rect {
+                    origin: window.position,
+                    size: window.size,
+                },
+                FOCUS_CHANGE_DAMAGE_MARGIN,
+            )
+        })
+        .collect();
+    (rects, focused_id)
+}
+
 fn inflate_damage_rect(rect: tessera_primitives::Rect, margin: i32) -> tessera_primitives::Rect {
     if margin <= 0 {
         return rect;
@@ -248,6 +288,51 @@ impl CompositorRuntime<'_> {
         // changes feed both the scene and the chrome in full.
         let workspace_changed = self.last_ws_sig != Some(ws_sig);
         let outputs_changed = self.last_outputs_revision != Some(outputs_revision);
+        if outputs_changed {
+            // Absolute input follows each output's applied transform
+            // (ADR-0273); backend outputs are rebuilt as Normal.
+            let transforms = self
+                .server
+                .output_infos()
+                .into_iter()
+                .map(|output| (output.connector, output.geometry.transform))
+                .collect();
+            self.host.set_output_transforms(&transforms);
+            // Each output's own color pipeline reaches its color-management
+            // description (ADR-0274).
+            let pipelines = self
+                .server
+                .output_infos()
+                .into_iter()
+                .filter(|output| output.kind.is_physical())
+                .map(|output| {
+                    let pipeline = self.host.output_color_pipeline(&output.connector);
+                    (output.connector, pipeline)
+                })
+                .collect();
+            self.server.set_output_color_pipelines(pipelines);
+            self.server
+                .set_output_dmabuf_scanout(self.host.output_dmabuf_scanout());
+            // A mode, scale, or topology change can change the kernel's
+            // answer for an identical overlay key (ADR-0270).
+            self.overlay_rejections.clear();
+            // Rebuilt outputs start from "No Data" and VRR off; resend all.
+            self.output_content_types.clear();
+            self.output_vrr.clear();
+            self.live.set_output_vrr(std::collections::BTreeMap::new());
+            // Re-upload cursor sprites and per-output placements on the next
+            // frame in case any output's transform, origin, or scale changed.
+            self.damage.reset_cursor_baseline();
+        }
+        // Window changes move fullscreen ownership; a config reload
+        // (`chrome_dirty`) can change `[[output]] vrr`.
+        if outputs_changed
+            || self.damage.chrome_dirty
+            || self.last_windows_hash != Some(windows_hash)
+        {
+            self.update_output_presentation_policy();
+            self.server.refresh_surface_dmabuf_feedback();
+        }
         let interaction_domains_changed =
             self.last_interaction_domain_revision != Some(interaction_domain_revision);
         let chrome_mode_changed = self.damage.last_chrome_mode != Some(chrome_mode);
@@ -321,29 +406,10 @@ impl CompositorRuntime<'_> {
         // 4. When window focus changes without client buffer commits:
         if self.last_windows_hash != Some(windows_hash) {
             let windows = self.server.windows();
-            let focused_window = windows.iter().find(|w| w.state.activated);
-            let focused_id = focused_window.map(|w| w.id);
-            if focused_id != self.damage.last_focused_window {
-                if let Some(win) = focused_window {
-                    chrome_extra_rects.push(tessera_primitives::Rect::new(
-                        win.position.x - 48,
-                        win.position.y - 48,
-                        win.size.w + 96,
-                        win.size.h + 96,
-                    ));
-                }
-                if let Some(prev_id) = self.damage.last_focused_window
-                    && let Some(prev_win) = windows.iter().find(|w| w.id == prev_id)
-                {
-                    chrome_extra_rects.push(tessera_primitives::Rect::new(
-                        prev_win.position.x - 48,
-                        prev_win.position.y - 48,
-                        prev_win.size.w + 96,
-                        prev_win.size.h + 96,
-                    ));
-                }
-                self.damage.last_focused_window = focused_id;
-            }
+            let (rects, focused_id) =
+                focus_change_damage_rects(&windows, self.damage.last_focused_window);
+            chrome_extra_rects.extend(rects);
+            self.damage.last_focused_window = focused_id;
         }
 
         // Chrome damage: in-flight animations, plus the one-shot structural
@@ -580,5 +646,63 @@ mod tests {
         // Clamped to display edges without leaking full-output bounds.
         let edge = software_cursor_swept_rect((4.0, 4.0), None, 32.0, 1.0, (1920.0, 1080.0));
         assert_eq!(edge, tessera_primitives::Rect::new(0, 0, 36, 36));
+    }
+
+    fn floating(id: u64, x: i32, y: i32, activated: bool) -> tessera_desktop::window::Window {
+        let mut window = tessera_desktop::window::Window {
+            id: tessera_desktop::window::WindowId(id),
+            position: tessera_primitives::Point { x, y },
+            size: tessera_primitives::Size { w: 640, h: 480 },
+            layout_role: tessera_desktop::layout::LayoutRole::Floating,
+            ..Default::default()
+        };
+        window.state.activated = activated;
+        window
+    }
+
+    #[test]
+    fn focus_change_margin_covers_every_shadow_style() {
+        use tessera_desktop::window::WindowShadowStyle;
+        for style in [
+            WindowShadowStyle::None,
+            WindowShadowStyle::Resize,
+            WindowShadowStyle::Soft,
+        ] {
+            assert!(
+                window_shadow_damage_margin(style) <= FOCUS_CHANGE_DAMAGE_MARGIN,
+                "{style:?} shadow reaches beyond the focus-change repaint"
+            );
+        }
+    }
+
+    #[test]
+    fn test_inv_arch_162_overlay_window_activation_toggle_dirties_primary_shadow() {
+        use tessera_desktop::window::WindowId;
+        // Window 7 is the offloaded overlay window. Its buffer never commits
+        // while focus toggles, so only this path can repaint its shadow.
+        let active = [floating(7, 100, 100, true), floating(8, 900, 100, false)];
+        let (rects, focused) = focus_change_damage_rects(&active, Some(WindowId(8)));
+        assert_eq!(focused, Some(WindowId(7)));
+        let expected = |x| {
+            tessera_primitives::Rect::new(
+                x - FOCUS_CHANGE_DAMAGE_MARGIN,
+                100 - FOCUS_CHANGE_DAMAGE_MARGIN,
+                640 + FOCUS_CHANGE_DAMAGE_MARGIN * 2,
+                480 + FOCUS_CHANGE_DAMAGE_MARGIN * 2,
+            )
+        };
+        assert_eq!(rects, vec![expected(100), expected(900)]);
+
+        // Deactivating it (focus to chrome: nothing activated) still repaints it.
+        let inactive = [floating(7, 100, 100, false), floating(8, 900, 100, false)];
+        let (rects, focused) = focus_change_damage_rects(&inactive, Some(WindowId(7)));
+        assert_eq!(focused, None);
+        assert_eq!(rects, vec![expected(100)]);
+
+        // Unchanged focus adds no Primary damage, so steady-state buffer
+        // swaps can stay on the overlay-only path.
+        let (rects, focused) = focus_change_damage_rects(&active, Some(WindowId(7)));
+        assert!(rects.is_empty());
+        assert_eq!(focused, Some(WindowId(7)));
     }
 }

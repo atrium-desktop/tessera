@@ -441,7 +441,7 @@ impl Chrome for Overview {
                                 width: tile.size.w as f32,
                                 height: tile.size.h as f32,
                                 gap: 3.0,
-                                pad: 10.0,
+                                padding: optics_ui::Insets::all(10.0),
                                 cross: Align::Start,
                                 ..Default::default()
                             })

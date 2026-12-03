@@ -1,8 +1,7 @@
 // backdrop_stats.comp.slang
 // Per-region backdrop statistics for the liquid-glass material (ADR-0065, ADR-0156).
 
-[[vk::binding(0, 0)]] Texture2D u_sampled[];
-[[vk::binding(2, 0)]] SamplerState u_samplers[];
+#include "optics/gfx/shaders/optics_gfx_bindless.slang"
 
 struct BackdropStatsPush {
     uint input_handle;
@@ -31,8 +30,8 @@ float luminance_rec709(float3 colour)
 
 float3 sample_rgb(uint handle, float2 uv)
 {
-    return u_sampled[NonUniformResourceIndex(handle & 0x0FFFFFFFu)].SampleLevel(
-        u_samplers[NonUniformResourceIndex(pc.sampler_handle & 0x0FFFFFFFu)],
+    return optics_gfx_bindless_sampled[NonUniformResourceIndex(optics_gfx_bindless_slot(handle))].SampleLevel(
+        optics_gfx_bindless_samplers[NonUniformResourceIndex(optics_gfx_bindless_slot(pc.sampler_handle))],
         clamp(uv, float2(0.0), float2(1.0)),
         0.0
     ).rgb;

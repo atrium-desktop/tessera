@@ -579,7 +579,7 @@ clipboard. IPC and Interaction Domain captures do not modify that clipboard.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `save_dir` | string | `$XDG_PICTURES_DIR/screenshots` | Directory for timestamped screenshots. Falls back to `~/Pictures/screenshots` when the XDG user Pictures directory is unavailable. |
+| `save_dir` | string | `$XDG_PICTURES_DIR/screenshots` | Directory for timestamped screenshots. `$XDG_PICTURES_DIR` comes from `user-dirs.dirs` (the `xdg-user-dir PICTURES` value), then the `XDG_PICTURES_DIR` environment variable, then `~/Pictures`, so a localized or user-moved Pictures directory is honored. |
 | `include_cursor` | boolean | `true` | Include the physical-seat cursor in saved screenshots. This does not affect output-capture or screencast IPC. |
 
 ```toml
@@ -704,10 +704,11 @@ never engage for them.
 | `scale` | float | automatic on DRM; host-reported when nested | Output scale override, 0.25–4.0. Integer scales advertise through `wl_output`; fractional scales through `wp_fractional_scale_v1`. A fractional override logs a warning: clients without `wp_fractional_scale_v1` render at `ceil(scale)` and cannot be scanned out directly. Applied live on reload. |
 | `mode` | string | highest pixel count and refresh rate | Requested display mode, `"WxH"` or `"WxH@Hz"` (e.g. `"2560x1440@144"`). Without `@Hz` the highest-refresh mode of that size is used. A mode the connector does not advertise falls back to the highest-pixel mode at its highest refresh rate with a log warning. Direct DRM sessions apply changes live after the current page flip retires; nested sessions remain host-managed. |
 | `position` | table | backend arrangement | Top-left of the output in the global logical layout, written `position = { x = 1920, y = 0 }`. Applied live on reload. |
-| `transform` | string | `normal` | Output transform: `normal`, `90`, `180`, `270`, `flipped`, `flipped-90`, `flipped-180`, `flipped-270` (the `wl_output` underscore spellings are also accepted). Parsed and validated now, but not yet applied: until renderer output-transform support lands, a configured transform logs a warning and the output renders untransformed. |
+| `transform` | string | `normal` | Output transform: `normal`, `90`, `180`, `270`, `flipped`, `flipped-90`, `flipped-180`, `flipped-270` (the `wl_output` underscore spellings are also accepted). Applied under the DRM backend (ADR-0273): the output composes upright and is rotated once into its panel, the logical size swaps for `90`/`270`, clients are told through `wl_output`, and touch and tablet input rotate with it. Mirrors and outputs that a mirror copies stay untransformed, as does the nested backend; those cases log a warning. |
 | `primary` | boolean | `false` | Whether this output is the primary (focused) one. When several entries claim primary, the first in the backend's output order wins. Applied live on reload. |
-| `hdr` | boolean | `false` | Allow HDR (BT.2020 PQ) output on this connector (ADR-0129). HDR engages only when *every* active output opts in here and advertises ST 2084 through its EDID — the compositor renders one shared framebuffer — and its plane supports 10-bit scanout; anything less stays SDR. HDR commits program the connector `Colorspace`/`HDR_OUTPUT_METADATA`/`max bpc` properties. |
-| `deep_color` | boolean | `false` | Allow a 10-bit deep-color (RGB10A2-class) framebuffer in SDR for reduced banding. Engages when every active output opts in and every primary plane supports the format. |
+| `hdr` | boolean | `false` | Allow HDR (BT.2020 PQ) output on this connector (ADR-0129). Each output resolves its own pipeline (ADR-0274): HDR when it opts in here and its EDID advertises ST 2084, otherwise at least 10-bit deep color. The shared framebuffer runs the lowest pipeline across all outputs; an extended output that no mirror copies runs its own higher pipeline on its own target when its primary plane scans 10-bit. HDR commits program the connector `Colorspace`/`HDR_OUTPUT_METADATA`/`max bpc` properties. |
+| `deep_color` | boolean | `false` | Allow a 10-bit deep-color (RGB10A2-class) framebuffer in SDR for reduced banding. Each output resolves its own pipeline (ADR-0274); an extended output that no mirror copies runs it on its own target when its primary plane scans 10-bit, even if other outputs stay SDR. |
+| `vrr` | `"off"`, `"on"`, or `"auto"` | `"off"` | Adaptive sync (variable refresh rate) on connectors that report `vrr_capable`. `auto` engages it only while a fullscreen window owns the output (games, video; not a fullscreen still image), so the ordinary desktop keeps a fixed rate. Ignored on connectors without VRR support (ADR-0272). |
 | `icc_profile` | string | unset | Path to this output's ICC display profile (matrix+TRC profiles). The framebuffer is then written in the display's actual color space — exact for a single-output session, an approximation across mixed displays. LUT-only profiles and HDR mode are ignored with a log warning. |
 
 ```toml
@@ -1020,6 +1021,7 @@ naming the scope resolves only when the peer's canonicalized
 | `tessera-agent-admin` | `tessera` in `/usr/bin`, `/usr/local/bin` |
 | `tessera-interaction-domain-admin` | `tessera` in `/usr/bin`, `/usr/local/bin` |
 | `tessera-settings` | `tessera-settings` in `/usr/bin`, `/usr/local/bin`; in debug builds also the sibling of the running `tessera` binary |
+| `tessera-idle` | `tessera-idle` in `/usr/bin`, `/usr/libexec`, `/usr/local/bin`, plus the trusted sibling of the running `tessera` binary that the compositor spawns. Grants only `IdleInhibit` (ADR-0271) |
 
 The `[ipc.scope_executables]` sub-table replaces the compiled-in allowlist
 per scope: a scope named there admits exactly the listed paths — an empty

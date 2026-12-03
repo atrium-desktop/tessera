@@ -14,7 +14,7 @@ pub fn stretch(rect: Rect) -> LayoutOpts {
     LayoutOpts {
         width: rect.w,
         height: rect.h,
-        pad: 0.0,
+        padding: optics_ui::Insets::ZERO,
         gap: 0.0,
         cross: Align::Center,
         ..Default::default()
@@ -27,7 +27,7 @@ pub fn stretch_top(rect: Rect) -> LayoutOpts {
     LayoutOpts {
         width: rect.w,
         height: rect.h,
-        pad: 0.0,
+        padding: optics_ui::Insets::ZERO,
         gap: 0.0,
         cross: Align::Start,
         ..Default::default()
@@ -40,7 +40,7 @@ pub fn stretch_pad(rect: Rect, pad: f32) -> LayoutOpts {
     LayoutOpts {
         width: rect.w,
         height: rect.h,
-        pad,
+        padding: optics_ui::Insets::all(pad),
         gap: 0.0,
         cross: Align::Center,
         ..Default::default()
@@ -53,7 +53,7 @@ pub fn stretch_gap(rect: Rect, gap: f32) -> LayoutOpts {
     LayoutOpts {
         width: rect.w,
         height: rect.h,
-        pad: 0.0,
+        padding: optics_ui::Insets::ZERO,
         gap,
         cross: Align::Center,
         ..Default::default()

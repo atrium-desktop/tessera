@@ -29,23 +29,24 @@ const F_SEAL_GROW: i32 = 0x0004;
 const F_SEAL_WRITE: i32 = 0x0008;
 const F_ADD_SEALS: i32 = 1033;
 
-/// One live v4 feedback subscription. Keeping the optional surface identity
-/// lets a future per-surface plane policy reorder tranches without changing
-/// resource lifecycle; it is deliberately opaque today and is never
-/// dereferenced after the request returns.
-#[derive(Clone, Copy)]
+/// One live v4 feedback subscription. Per-surface subscriptions resolve the
+/// output the surface predominantly occupies and target that output's scanout
+/// GPU (`target_device`) in their preferred SCANOUT tranche (ADR-0276).
+#[derive(Clone)]
 pub(crate) struct DmabufFeedbackResource {
     resource: *mut ffi::wl_resource,
     surface: Option<usize>,
+    last_signature: Option<DmabufFeedbackSignature>,
 }
 
 /// The dynamic part of the feedback stream as clients actually observe it.
 /// Renderer formats and MAIN_DEVICE are immutable for a Server lifetime; only
-/// the preferred KMS scanout tranche changes after hotplug/reconfigure.
+/// the preferred KMS scanout tranche changes after hotplug/reconfigure or when
+/// a surface moves across GPU scanout devices.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct DmabufFeedbackSignature {
-    scanout_device: Option<u64>,
-    scanout_indices: Vec<u16>,
+pub(crate) struct DmabufFeedbackSignature {
+    pub(crate) scanout_device: Option<u64>,
+    pub(crate) scanout_indices: Vec<u16>,
 }
 
 unsafe extern "C" {
@@ -293,14 +294,60 @@ fn borrowed_wl_array<T>(values: &[T]) -> ffi::wl_array {
     }
 }
 
+/// Resolve the `(target_device, scanout_formats)` for one connector, or the
+/// session default when the connector is unknown (`None`). Pure over state so
+/// per-surface resolution can be unit-tested without live protocol objects.
+pub(crate) fn feedback_scanout_target_for_connector<'a>(
+    state: &'a State,
+    connector: Option<&str>,
+) -> (Option<u64>, &'a [tessera_primitives::dmabuf::DmabufFormat]) {
+    if let Some(connector) = connector
+        && let Some((dev_id, formats)) = state.dmabuf_output_scanout.get(connector)
+    {
+        return (Some(*dev_id), formats.as_slice());
+    }
+    (
+        state.dmabuf_scanout_device,
+        state.dmabuf_scanout_formats.as_slice(),
+    )
+}
+
+/// Resolve the `(target_device, scanout_formats)` for one feedback object:
+/// per-surface feedback targets the scanout GPU of the output the surface's
+/// owning window currently occupies (ADR-0276, `[INV-ARCH-173]`), falling back
+/// to the session's default scanout device when absent.
+pub(crate) fn resolve_feedback_scanout_target(
+    state: &State,
+    surface_res_id: Option<usize>,
+) -> (Option<u64>, &[tessera_primitives::dmabuf::DmabufFormat]) {
+    let connector = surface_res_id
+        .filter(|_| !state.dmabuf_output_scanout.is_empty())
+        .and_then(|surface_id| {
+            // Validate `surface_id` against live surfaces before dereferencing.
+            let surface_ptr = state
+                .live_surfaces_pub()
+                .find(|&p| unsafe { (*p).resource as usize == surface_id })?;
+            let root = unsafe { crate::surface_root_toplevel(surface_ptr) };
+            if root.is_null() {
+                return None;
+            }
+            crate::human_output_connector_for_window(state, unsafe { (*root).window.id })
+        });
+    feedback_scanout_target_for_connector(state, connector)
+}
+
 /// Send one complete linux-dmabuf feedback batch. Clients keep their previous
 /// feedback current until the final DONE, so rebuilding the sealed table
 /// before posting the first event makes an allocation failure non-destructive.
-unsafe fn send_dmabuf_feedback(feedback: *mut ffi::wl_resource, state: &State) -> bool {
+unsafe fn send_dmabuf_feedback_for(
+    feedback: *mut ffi::wl_resource,
+    surface_res_id: Option<usize>,
+    state: &State,
+) -> Option<DmabufFeedbackSignature> {
     unsafe {
         let Some(main_device) = state.dmabuf_main_device else {
             log::error!("[dmabuf] v4 feedback requested without a main DRM device");
-            return false;
+            return None;
         };
 
         let mut pairs = dmabuf_format_pairs(&state.dmabuf_formats);
@@ -315,7 +362,7 @@ unsafe fn send_dmabuf_feedback(feedback: *mut ffi::wl_resource, state: &State) -
         }
         if pairs.is_empty() {
             log::error!("[dmabuf] renderer exposed no usable format/modifier pairs");
-            return false;
+            return None;
         }
         let table = format_table_bytes(&pairs);
         let table_size = u32::try_from(table.len()).expect("dmabuf feedback table fits u32");
@@ -323,7 +370,7 @@ unsafe fn send_dmabuf_feedback(feedback: *mut ffi::wl_resource, state: &State) -
             Ok(fd) => fd,
             Err(error) => {
                 log::error!("[dmabuf] cannot create feedback format table: {error}");
-                return false;
+                return None;
             }
         };
 
@@ -336,8 +383,8 @@ unsafe fn send_dmabuf_feedback(feedback: *mut ffi::wl_resource, state: &State) -
         );
 
         // `dev_t` is sent as an opaque native byte array. MAIN_DEVICE names
-        // the renderer; a preferred SCANOUT tranche below may target the KMS
-        // primary node separately.
+        // the renderer; a preferred SCANOUT tranche below targets the output's
+        // scanout GPU (which may differ on multi-GPU systems, ADR-0276).
         let main_device_bytes = [main_device];
         let mut main_device_array = borrowed_wl_array(&main_device_bytes);
         ffi::wl_resource_post_event(
@@ -346,14 +393,13 @@ unsafe fn send_dmabuf_feedback(feedback: *mut ffi::wl_resource, state: &State) -
             &mut main_device_array as *mut ffi::wl_array,
         );
 
-        // Prefer buffers that both gfx can import and every active primary
-        // plane can scan out. This tranche must precede the renderer fallback
-        // so Mesa/Firefox chooses a KMS-compatible modifier for video frames.
-        let scanout_indices = scanout_format_indices(&pairs, &state.dmabuf_scanout_formats);
-        if let Some(scanout_device) = state.dmabuf_scanout_device
-            && !scanout_indices.is_empty()
+        let (scanout_device, scanout_formats) =
+            resolve_feedback_scanout_target(state, surface_res_id);
+        let sig = feedback_signature(&state.dmabuf_formats, scanout_formats, scanout_device);
+        if let Some(target_device) = sig.scanout_device
+            && !sig.scanout_indices.is_empty()
         {
-            let scanout_device_bytes = [scanout_device];
+            let scanout_device_bytes = [target_device];
             let mut scanout_device_array = borrowed_wl_array(&scanout_device_bytes);
             ffi::wl_resource_post_event(
                 feedback,
@@ -365,7 +411,7 @@ unsafe fn send_dmabuf_feedback(feedback: *mut ffi::wl_resource, state: &State) -
                 ffi::ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS,
                 ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SCANOUT,
             );
-            let mut scanout_indices_array = borrowed_wl_array(&scanout_indices);
+            let mut scanout_indices_array = borrowed_wl_array(&sig.scanout_indices);
             ffi::wl_resource_post_event(
                 feedback,
                 ffi::ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FORMATS,
@@ -398,7 +444,7 @@ unsafe fn send_dmabuf_feedback(feedback: *mut ffi::wl_resource, state: &State) -
         );
         ffi::wl_resource_post_event(feedback, ffi::ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_DONE);
         ffi::wl_resource_post_event(feedback, ffi::ZWP_LINUX_DMABUF_FEEDBACK_V1_DONE);
-        true
+        Some(sig)
     }
 }
 
@@ -444,15 +490,18 @@ unsafe fn create_dmabuf_feedback(
             ffi::wl_resource_destroy(feedback);
             return;
         };
+        let surface_id = surface.map(|surface| surface as usize);
+        let Some(sig) = send_dmabuf_feedback_for(feedback, surface_id, state) else {
+            ffi::wl_resource_destroy(feedback);
+            return;
+        };
         state
             .dmabuf_feedback_resources
             .push(DmabufFeedbackResource {
                 resource: feedback,
-                surface: surface.map(|surface| surface as usize),
+                surface: surface_id,
+                last_signature: Some(sig),
             });
-        if !send_dmabuf_feedback(feedback, state) {
-            ffi::wl_resource_destroy(feedback);
-        }
     }
 }
 
@@ -499,20 +548,56 @@ impl Server {
         if previous == next {
             return false;
         }
+        let _ = self.refresh_surface_dmabuf_feedback();
+        true
+    }
 
-        // Clone only the small, pointer-sized subscription descriptors. The
-        // event loop is single-threaded and resource destroy callbacks cannot
-        // interleave with this iteration.
-        let feedbacks = self.state.dmabuf_feedback_resources.clone();
-        for feedback in feedbacks {
-            // Keep the surface/default distinction alive in the update path;
-            // both intentionally use the same policy until per-plane feedback
-            // is introduced.
-            let _surface = feedback.surface;
-            unsafe {
-                if !send_dmabuf_feedback(feedback.resource, self.state.as_ref()) {
-                    log::warn!("[dmabuf] could not refresh a live feedback object");
+    /// Replace the per-output `(scanout_dev_id, primary_plane_formats)` map
+    /// used by per-surface `linux-dmabuf` v4 feedback (ADR-0276) and re-send
+    /// feedback to any surface whose target scanout device or modifier set
+    /// changed.
+    pub fn set_output_dmabuf_scanout(
+        &mut self,
+        outputs: std::collections::HashMap<
+            String,
+            (u64, Vec<tessera_primitives::dmabuf::DmabufFormat>),
+        >,
+    ) -> bool {
+        self.state.dmabuf_output_scanout = outputs;
+        self.refresh_surface_dmabuf_feedback()
+    }
+
+    /// Re-evaluate every live `linux-dmabuf` v4 feedback object and re-send
+    /// feedback only to objects whose resolved `(target_device, scanout_indices)`
+    /// changed (e.g. a window moved from the iGPU panel to a dGPU monitor,
+    /// ADR-0276, `[INV-ARCH-173]`).
+    pub fn refresh_surface_dmabuf_feedback(&mut self) -> bool {
+        let mut updates: Vec<(
+            usize,
+            *mut ffi::wl_resource,
+            Option<usize>,
+            DmabufFeedbackSignature,
+        )> = Vec::new();
+        for (idx, feedback) in self.state.dmabuf_feedback_resources.iter().enumerate() {
+            let (scanout_device, scanout_formats) =
+                resolve_feedback_scanout_target(self.state.as_ref(), feedback.surface);
+            let next =
+                feedback_signature(&self.state.dmabuf_formats, scanout_formats, scanout_device);
+            if feedback.last_signature.as_ref() != Some(&next) {
+                updates.push((idx, feedback.resource, feedback.surface, next));
+            }
+        }
+        if updates.is_empty() {
+            return false;
+        }
+        for (idx, resource, surface, _) in updates {
+            let sent = unsafe { send_dmabuf_feedback_for(resource, surface, self.state.as_ref()) };
+            if let Some(sig) = sent {
+                if let Some(entry) = self.state.dmabuf_feedback_resources.get_mut(idx) {
+                    entry.last_signature = Some(sig);
                 }
+            } else {
+                log::warn!("[dmabuf] could not refresh a live feedback object");
             }
         }
         unsafe { ffi::wl_display_flush_clients(self.state.display) };

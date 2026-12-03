@@ -12,7 +12,7 @@ rust-version.workspace = true
 optics-gfx = { workspace = true }
 optics-gfx-sys = { workspace = true }
 tessera-scene = { workspace = true }
-optics-motion = { workspace = true }
+optics-ui = { workspace = true }
 tessera-image = { workspace = true }
 log.workspace = true
 

@@ -586,6 +586,11 @@ pub trait Handler: Send + Sync {
     fn set_idle_inhibit(&self, _conn_id: u64, _inhibit: bool) -> Result<bool, String> {
         Err("idle inhibit unsupported".into())
     }
+    /// Reset compositor idle timers on behalf of a scoped idle bridge
+    /// (`SimulateUserActivity`, ADR-0271).
+    fn simulate_user_activity(&self, _conn_id: u64) -> Result<(), String> {
+        Err("simulate user activity unsupported".into())
+    }
     /// Notification that a connection holding an idle inhibitor
     /// disconnected. The server releases the inhibitor; the main loop drops
     /// its per-connection state.

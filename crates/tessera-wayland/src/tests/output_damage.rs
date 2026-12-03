@@ -51,6 +51,8 @@ fn backend_outputs_reconcile_workspace_connectors_and_geometry() {
             color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         },
         tessera_desktop::output::OutputInfo {
             connector: "HDMI-A-1".into(),
@@ -60,6 +62,8 @@ fn backend_outputs_reconcile_workspace_connectors_and_geometry() {
             color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         },
     ]);
 
@@ -115,6 +119,8 @@ fn output_policies_apply_scale_position_and_primary() {
             color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         },
         tessera_desktop::output::OutputInfo {
             connector: "HDMI-A-1".into(),
@@ -124,6 +130,8 @@ fn output_policies_apply_scale_position_and_primary() {
             color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         },
     ]);
 
@@ -770,6 +778,8 @@ fn test_inv_arch_74_physical_output_always_outranks_virtual_primary() {
         color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
         role: tessera_desktop::output::OutputRole::Extend,
         role_source: tessera_desktop::output::OutputRoleSource::Auto,
+        vrr: Default::default(),
+        scanout_device: Default::default(),
     }]);
     let virt = server
         .create_virtual_output(
@@ -835,6 +845,8 @@ fn test_inv_arch_76_virtual_output_does_not_evict_the_physical_scene() {
         color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
         role: tessera_desktop::output::OutputRole::Extend,
         role_source: tessera_desktop::output::OutputRoleSource::Auto,
+        vrr: Default::default(),
+        scanout_device: Default::default(),
     }]);
     server
         .create_virtual_output(
@@ -965,6 +977,8 @@ fn test_inv_arch_75_connection_disconnect_reclaims_virtual_outputs_and_relocates
         color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
         role: tessera_desktop::output::OutputRole::Extend,
         role_source: tessera_desktop::output::OutputRoleSource::Auto,
+        vrr: Default::default(),
+        scanout_device: Default::default(),
     }]);
     server
         .create_virtual_output(
@@ -1055,6 +1069,8 @@ fn test_inv_arch_78_output_scoped_input_rejects_out_of_bounds_and_locked_session
         color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
         role: tessera_desktop::output::OutputRole::Extend,
         role_source: tessera_desktop::output::OutputRoleSource::Auto,
+        vrr: Default::default(),
+        scanout_device: Default::default(),
     }]);
     server
         .create_virtual_output(
@@ -1363,6 +1379,8 @@ mod damage_sequence_properties {
                 color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
                 role: tessera_desktop::output::OutputRole::Extend,
                 role_source: tessera_desktop::output::OutputRoleSource::Auto,
+                vrr: Default::default(),
+                scanout_device: Default::default(),
             };
         server.set_outputs(vec![
             output(
@@ -1418,6 +1436,8 @@ mod damage_sequence_properties {
                 color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
                 role: tessera_desktop::output::OutputRole::Extend,
                 role_source: tessera_desktop::output::OutputRoleSource::Auto,
+                vrr: Default::default(),
+                scanout_device: Default::default(),
             },
             tessera_desktop::output::OutputInfo {
                 connector: "HDMI-A-1".into(),
@@ -1427,6 +1447,8 @@ mod damage_sequence_properties {
                 color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
                 role: tessera_desktop::output::OutputRole::Extend,
                 role_source: tessera_desktop::output::OutputRoleSource::Auto,
+                vrr: Default::default(),
+                scanout_device: Default::default(),
             },
         ]);
         server.set_output_policies(std::collections::HashMap::from([(
@@ -1477,4 +1499,71 @@ mod damage_sequence_properties {
             "a mirror must not own a workspace strip"
         );
     }
+}
+
+#[test]
+fn test_inv_arch_169_any_transformed_physical_output_is_detected() {
+    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+        eprintln!("skipping: XDG_RUNTIME_DIR not set");
+        return;
+    }
+    let mut server = Server::new().expect("Server::new");
+    server.set_display_topology(tessera_desktop::output::DisplayTopology::Extend);
+    let info = |connector: &str, x, transform| tessera_desktop::output::OutputInfo {
+        connector: connector.into(),
+        geometry: tessera_desktop::output::OutputGeometry {
+            mode: tessera_desktop::output::OutputMode {
+                width: 1920,
+                height: 1080,
+                refresh_mhz: 60_000,
+            },
+            scale: tessera_desktop::output::Scale::IDENTITY,
+            transform,
+            logical_origin: tessera_primitives::Point { x, y: 0 },
+            logical_size_override: None,
+        },
+        kind: tessera_desktop::output::OutputKind::External,
+        available_modes: Vec::new(),
+        color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
+        role: tessera_desktop::output::OutputRole::Extend,
+        role_source: tessera_desktop::output::OutputRoleSource::Auto,
+        vrr: Default::default(),
+        scanout_device: Default::default(),
+    };
+    let mut policies = std::collections::HashMap::new();
+    policies.insert(
+        "DP-2".to_owned(),
+        tessera_desktop::output::OutputPolicy {
+            transform: Some(tessera_primitives::Transform::Rotate90),
+            ..Default::default()
+        },
+    );
+    server.set_output_policies(policies);
+    let outputs = vec![
+        info("DP-1", 0, tessera_primitives::Transform::Normal),
+        info("DP-2", 1920, tessera_primitives::Transform::Normal),
+    ];
+    server.set_outputs(outputs);
+    // A backend that cannot compose transformed outputs never applies one.
+    assert!(!server.any_output_transformed());
+
+    server.set_output_transforms_supported(true);
+    assert!(
+        server.any_output_transformed(),
+        "a rotated physical output switches the session to the composited cursor"
+    );
+    let rotated = server
+        .output_infos()
+        .into_iter()
+        .find(|output| output.connector == "DP-2")
+        .unwrap();
+    assert_eq!(
+        rotated.geometry.transform,
+        tessera_primitives::Transform::Rotate90
+    );
+    assert_eq!(
+        rotated.geometry.logical_size(),
+        tessera_primitives::Size { w: 1080, h: 1920 },
+        "a 90 degree output is portrait in logical space"
+    );
 }

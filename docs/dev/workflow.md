@@ -18,8 +18,9 @@ documentation that must move in the same change:
 | **Render, scanout, damage, or plane-role behavior** | `docs/reference/rendering.md` |
 | **Subsystem architectural refactoring or crate boundary change** | New ADR under `docs/adr/`, plus `docs/dev/architecture.md` and `xtask/dependency-policy.toml` when edges move |
 | **Chrome, control surface, or user-visible workflow change** | The matching `docs/how-to/` guide and `docs/dev/design/` where visual language is affected |
-| **Build system, test runner, or CI pipeline change** | `docs/dev/setup.md`, `docs/dev/standards/testing.md`, and this document |
-| **Contributor bootstrap or local Optics workflow change** | `docs/dev/setup.md` or `docs/dev/optics-local-development.md` |
+| **Build system, test runner, or CI pipeline change** | `docs/dev/setup.md`, `docs/dev/local-dev.md`, `docs/dev/standards/testing.md`, and this document |
+| **Change to the user-facing build or startup path** | `docs/how-to/build-and-run.md`, plus `docs/dev/local-dev.md` when the development loop moves with it |
+| **Contributor bootstrap or dev worktree workflow change** | `docs/dev/setup.md` or `docs/dev/dev-worktree.md` |
 | **New end-to-end user journey or capability** | `CHANGELOG.md`, a `docs/how-to/` guide, and `docs/tutorials/` when it changes first-run flow |
 | **Production outage, security incident, or data loss** | A postmortem following [Postmortem Standards](standards/postmortems.md), and a triage page when the symptom class is recurring |
 | **New invariant tag** | The declaring ADR's `### Invariants & Behavioral Boundaries` section, following [Invariant Standards](invariants.md) |
@@ -46,6 +47,7 @@ user-visible.
 | System files | `cargo run -p xtask -- check-system-files` | ADR-0241: `system/` mirrors the install tree; manifest, file modes, and documented `system/` paths agree | Yes |
 | Install manifest | `cargo run -p xtask -- check-install-manifest` | Every binary the workspace builds is installed by `scripts/install.sh` and listed in the packaging manifest, and vice versa | Yes |
 | Documentation | `cargo run -p xtask -- check-docs` | Relative links and anchors resolve, no public page links into `docs/dev/`, no retired repository owner, no unresolved version placeholder | Yes |
+| Build profiles | `cargo run -p xtask -- check-profile` | ADR-0279: debuginfo survives the effective strip, `release` ships stripped, diagnostic profiles keep symbolication and skip LTO | Yes |
 | Desktop entries | `desktop-file-validate system/share/applications/*.desktop` | freedesktop Desktop Entry specification | Yes |
 | Shell scripts | `shellcheck -x system/bin/* scripts/*.sh` | The session entry point, installer, and developer run scripts | Yes |
 | Supply chain | `cargo deny check` | Advisories, license allowlist, wildcard requirements, and dependency sources (`deny.toml`) | Yes |
@@ -78,7 +80,7 @@ The CI column reflects `.github/workflows/ci.yml`. Every mechanical gate runs in
    `Cargo.toml` must be created with local Optics mode disabled, staging the
    regenerated canonical `Cargo.lock` together with the version bump, and
    verified with `cargo check --locked --workspace`. See
-   [Local Optics Development](optics-local-development.md) for the
+   [Dev Worktree](dev-worktree.md) for the
    worktree mechanics.
 3. **Changelog Integrity**: Add user-visible features, breaking changes, and
    migrations to `CHANGELOG.md` under `## [Unreleased]`, following

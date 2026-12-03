@@ -9,7 +9,9 @@ change by hand, ordered by the
 [verification ladder](../standards/verification.md#2-the-verification-ladder).
 Every block is copy-paste ready from the repository root.
 
-For first-time build and startup, see the [Build & Run Guide](../build-and-run.md).
+For first-time build and startup, see the
+[Build and Run guide](../../how-to/build-and-run.md) and the
+[Local Development Run Loop](../local-dev.md).
 For area-specific depth, see [Surface Verification](surface-verification.md)
 and [VT/DRM Verification](vt-drm-verification.md). Record results in the
 [Support Matrix](support-matrix.md).
@@ -71,16 +73,14 @@ Test lock screen layout, avatars, input animations, and credential handling
 without touching PAM or locking the actual host session:
 
 ```bash
-cargo run --locked -p tessera-lock \
-  --features dev-preview \
-  --bin tessera-lock-preview
+cargo run --locked -p tessera-lock --example lock-preview
 ```
 
 - Type any text and press `Enter` to simulate successful authentication.
 - Press `Escape` to close the preview window.
 - `Backspace` and `Ctrl+U` test production credential buffer edits.
 - Pass `--background <path>` to test independent wallpaper rendering.
-- For deep harness conventions, see [Surface Verification](surface-verification.md).
+- For preview conventions, see [Surface Verification](surface-verification.md).
 
 ### 1B. 3D Persona & VRM Avatar Preview
 
@@ -106,7 +106,7 @@ preview_region=$(printf '%s' "$windows" | jq -r \
 
 cargo run --locked -p tessera -- display capture \
   --region "$preview_region" \
-  /tmp/tessera-lock-preview.png
+  /tmp/lock-preview.png
 ```
 
 ### 1D. Settings Preview (Wire-Level Mock IPC)
@@ -114,16 +114,15 @@ cargo run --locked -p tessera -- display capture \
 Inspect Settings pages, responsive `<640px` rail layout, multi-display/touchpad controls, and rejection banners without starting a compositor ([ADR-0257](../../adr/0257-explicit-ipc-socket-override-and-settings-preview-harness.md)):
 
 ```bash
-cargo run --locked -p tessera-settings \
-  --features dev-preview \
-  --bin tessera-settings-preview -- --preset multi-display display
+cargo run --locked -p tessera-settings --example settings-preview -- \
+  --preset multi-display display
 ```
 
 - Presets: `--preset desktop|multi-display|laptop|minimal`
 - Fault/authority modes: `--mode live|read-only|reject-stale|reject-locked|disconnected`
 - Fixed sizes: `--size 540x720` (compact icon rail), `--size 960x680` (standard), `--size 1440x900` (wide)
 - Run `--mock-server-only --socket /tmp/mock-settings.sock` to test an unmodified production `tessera-settings --socket /tmp/mock-settings.sock` or `tessera --socket /tmp/mock-settings.sock`.
-- For full harness options and agent capture recipes, see [Surface Verification](surface-verification.md#verify-settings).
+- For full preview options and agent capture recipes, see [Surface Verification](surface-verification.md#verify-settings).
 
 ---
 

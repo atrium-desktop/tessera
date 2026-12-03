@@ -1,4 +1,9 @@
-//! Development-only xdg-shell host for the production lock-screen renderer.
+//! `lock-preview`: development-only xdg-shell host for the production
+//! lock-screen renderer (ADR-0278).
+//!
+//! A Cargo example, so `cargo build` and `cargo install` never produce it. It
+//! renders through [`tessera_lock::render`] in an ordinary toplevel and never
+//! authenticates: passwords are checked against `--password`, not PAM.
 
 use std::fs::File;
 use std::io::Write;
@@ -28,8 +33,8 @@ use wayland_protocols::xdg::shell::client::{
     xdg_wm_base::{self, XdgWmBase},
 };
 
-use crate::profile::Profile;
-use crate::render::{Graphics, GraphicsOptions, LockRenderSurface};
+use tessera_lock::profile::Profile;
+use tessera_lock::render::{Graphics, GraphicsOptions, LockRenderSurface};
 
 const DEFAULT_SIZE: (u32, u32) = (1280, 800);
 const MAX_DIMENSION: u32 = 16_384;
@@ -116,7 +121,7 @@ enum ParsedCommand {
     Version,
 }
 
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     let options = match parse_args(std::env::args().skip(1))? {
         ParsedCommand::Run(options) => options,
         ParsedCommand::Help => {
@@ -124,7 +129,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         ParsedCommand::Version => {
-            println!("tessera-lock-preview {}", env!("CARGO_PKG_VERSION"));
+            println!("lock-preview {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
     };
@@ -977,7 +982,7 @@ fn print_help() {
     print!(
         "{}",
         concat!(
-            "Usage: tessera-lock-preview [OPTIONS]\n\n",
+            "Usage: lock-preview [OPTIONS]\n\n",
             "Preview the production lock-screen renderer in an ordinary Wayland window.\n\n",
             "Options:\n",
             "  --state STATE       Initial state: ready, typing, checking, rejected,\n",
@@ -1005,6 +1010,15 @@ fn clock_minute() -> u64 {
         .unwrap_or_default()
         .as_secs()
         / 60
+}
+
+fn main() {
+    tessera_env::init("info");
+    if let Err(error) = run() {
+        log::error!("lock preview: {error}");
+        eprintln!("lock-preview: {error}");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]

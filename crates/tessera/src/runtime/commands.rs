@@ -8,6 +8,28 @@ pub(super) struct RenderGeometry {
     pub(super) scale: f32,
 }
 
+/// How an active hardware overlay or underlay modifies Primary composition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OffloadedSceneLayer {
+    /// Topmost opaque window excluded from Primary (outer shadow stays, ADR-0269).
+    OverlayWindow(tessera_desktop::window::WindowId),
+    /// Subsurface cleared to transparent `(0, 0, 0, 0)` at its z-order so the
+    /// underlay plane beneath Primary shows through (ADR-0277).
+    UnderlayHole(usize),
+}
+
+impl OffloadedSceneLayer {
+    pub(super) fn from_placement(
+        placement: &tessera_composite::presentation::OverlayPlacement,
+    ) -> Self {
+        if placement.underlay {
+            Self::UnderlayHole(placement.surface_id)
+        } else {
+            Self::OverlayWindow(placement.window)
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_direct_desktop_scene(
     canvas: &optics_gfx::CanvasCommands<'_>,
@@ -21,7 +43,7 @@ pub(super) fn draw_direct_desktop_scene(
     scheme: tessera_desktop::settings::ColorScheme,
     soft_shadows: Option<&tessera_composite::SoftShadowLayer<'_>>,
     shadow_style: tessera_desktop::window::WindowShadowStyle,
-    overlay_window: Option<tessera_desktop::window::WindowId>,
+    offloaded_layer: Option<OffloadedSceneLayer>,
 ) -> Result<(), optics_gfx::Error> {
     let RenderGeometry {
         logical_size,
@@ -48,7 +70,7 @@ pub(super) fn draw_direct_desktop_scene(
             window_switcher.is_some(),
             soft_shadows,
             shadow_style,
-            overlay_window,
+            offloaded_layer,
         );
         if let Some(presentation) = window_switcher {
             draw_window_switcher_scrim(canvas, logical_size, scale, presentation, scheme);

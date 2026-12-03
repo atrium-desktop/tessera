@@ -6,7 +6,9 @@ see what has been verified so far. Procedures here follow
 [Testing Standards](../standards/testing.md).
 
 To build Tessera and start it for the first time, begin with the
-[Build & Run Guide](../build-and-run.md).
+[Build and Run guide](../../how-to/build-and-run.md); the local loop (wrappers,
+debugger, hot reload, test lanes) is in the
+[Local Development Run Loop](../local-dev.md).
 
 ---
 
@@ -16,7 +18,7 @@ To build Tessera and start it for the first time, begin with the
 | :--- | :--- |
 | Pick the cheapest check for a change and run it | [Manual Verification Playbook](manual-verification.md) |
 | See what is verified, where, and when | [Support Matrix](support-matrix.md) |
-| Inspect one surface in its own window | [Preview Harnesses](preview-harnesses.md) |
+| Inspect one surface in its own window | [Previews](previews.md) |
 | Release an area that touches real hardware | The acceptance gate for that area, below |
 
 ---
@@ -27,7 +29,7 @@ To build Tessera and start it for the first time, begin with the
 | :--- | :--- | :--- | :--- |
 | [`manual-verification.md`](manual-verification.md) | Playbook | 1–4 | Scenario decision matrix, native-free logic lane, previews, nested sessions, client injection, VT/DRM entry, smoke checklist. |
 | [`support-matrix.md`](support-matrix.md) | Support matrix | 2–4 | Recorded status of every area, with date, environment, and procedure. |
-| [`preview-harnesses.md`](preview-harnesses.md) | Harness guide | 2 | Using `tessera-settings-preview` and `tessera-lock-preview`; the authoring contract for new harnesses. |
+| [`previews.md`](previews.md) | Preview guide | 2 | Using `settings-preview` and `lock-preview`; the authoring contract for new previews. |
 | [`surface-verification.md`](surface-verification.md) | Procedure | 2–4 | Control Center, Settings, and lock screen: previews, agent pixel capture, nested lock, physical lock, production exclusion. |
 | [`vt-drm-verification.md`](vt-drm-verification.md) | Procedure | 4 | Bare-metal DRM/KMS session: desktop pass, presentation loop, planes and direct scanout, client GPU acceleration. |
 | [`multi-output-acceptance.md`](multi-output-acceptance.md) | Acceptance gate | 4 | Output roles, mirror letterbox, absolute input, simultaneous direct scanout, tentative display revert, per-output targets. |

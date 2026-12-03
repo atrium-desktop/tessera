@@ -111,6 +111,9 @@ pub enum ScanoutRejectReason {
     Viewport,
     GeometryMismatch,
     NotFullyOpaque,
+    /// The buffer's color description is not the output pipeline's, so the
+    /// compositor must convert it (ADR-0274).
+    ColorMismatch,
     PlaneUnsupported,
     KmsRejected,
 }
@@ -162,6 +165,7 @@ impl ScanoutRejectReason {
             Self::MultipleDmabufSurfaces => "multiple-dmabuf-surfaces",
             Self::NotSingleToplevel => "not-single-toplevel",
             Self::NonTrivialTransform => "non-trivial-transform",
+            Self::ColorMismatch => "color-mismatch",
             Self::NonZeroOrigin => "non-zero-origin",
             Self::Viewport => "viewport",
             Self::GeometryMismatch => "geometry-mismatch",
@@ -206,6 +210,13 @@ pub struct ScanoutSceneFacts {
     pub dmabuf_surface_count: usize,
     pub toplevel_dmabuf_count: usize,
     pub candidate_matches_scene: bool,
+    /// The transform the target output applies (ADR-0273). A client buffer
+    /// scans out only when it already carries the same `buffer_transform`,
+    /// i.e. it is in framebuffer orientation.
+    pub output_transform: tessera_primitives::Transform,
+    /// The target output's color pipeline (ADR-0274). A client buffer scans
+    /// out only when its description is what the output is written in.
+    pub output_pipeline: tessera_desktop::output::ColorPipeline,
 }
 
 impl ScanoutSceneFacts {
@@ -270,13 +281,37 @@ fn surface_is_fully_opaque(surface: &tessera_primitives::SurfaceDmabuf) -> bool 
     tessera_desktop::presentation::SurfacePresentation::from_dmabuf(surface).is_opaque()
 }
 
+/// `physical_size` is the unrotated framebuffer (mode) extent and
+/// `logical_size` the upright logical output. On a transformed output the
+/// client must render with `buffer_transform == output_transform`: its raw
+/// buffer is then in framebuffer orientation and scans out unmodified
+/// (ADR-0273). Any other transform needs the compositor to rotate.
+/// Whether a buffer tagged `color` (untagged means sRGB) is already in the
+/// encoding `pipeline` scans out, so no conversion is skipped by bypassing
+/// composition (ADR-0274). Primaries and transfer must match; luminance
+/// anchoring is advisory; ICC-tagged buffers always composite.
+pub fn scanout_color_matches(
+    color: Option<&tessera_primitives::color::ContentColor>,
+    pipeline: tessera_desktop::output::ColorPipeline,
+) -> bool {
+    let expected = pipeline.output_color();
+    let actual = match color {
+        None => tessera_primitives::color::ContentColor::SRGB,
+        Some(tessera_primitives::color::ContentColor::Parametric(parametric)) => *parametric,
+        Some(tessera_primitives::color::ContentColor::Icc(_)) => return false,
+    };
+    actual.primaries == expected.primaries && actual.transfer == expected.transfer
+}
+
 pub fn evaluate_surface(
     surface: &tessera_primitives::SurfaceDmabuf,
     physical_size: (u32, u32),
     logical_size: (u32, u32),
     plane_supported: bool,
+    output_transform: tessera_primitives::Transform,
+    output_pipeline: tessera_desktop::output::ColorPipeline,
 ) -> Result<(), ScanoutRejectReason> {
-    if surface.geometry.transform != tessera_primitives::Transform::Normal {
+    if surface.geometry.transform != output_transform {
         return Err(ScanoutRejectReason::NonTrivialTransform);
     }
     if surface.geometry.position != (tessera_primitives::Point { x: 0, y: 0 }) {
@@ -290,9 +325,15 @@ pub fn evaluate_surface(
     // through the composite path.
     if let Some(src) = surface.geometry.viewport_src {
         let scale = surface.geometry.buffer_scale.max(1);
+        // The viewport source is in post-transform surface coordinates.
+        let (buffer_w, buffer_h) = if surface.geometry.transform.swap_axes() {
+            (surface.height, surface.width)
+        } else {
+            (surface.width, surface.height)
+        };
         let covers_full_buffer = src.origin == (tessera_primitives::Point { x: 0, y: 0 })
-            && src.size.w.saturating_mul(scale) == surface.width
-            && src.size.h.saturating_mul(scale) == surface.height;
+            && src.size.w.saturating_mul(scale) == buffer_w
+            && src.size.h.saturating_mul(scale) == buffer_h;
         if !covers_full_buffer {
             return Err(ScanoutRejectReason::Viewport);
         }
@@ -310,6 +351,9 @@ pub fn evaluate_surface(
     }
     if !surface_is_fully_opaque(surface) {
         return Err(ScanoutRejectReason::NotFullyOpaque);
+    }
+    if !scanout_color_matches(surface.color.as_ref(), output_pipeline) {
+        return Err(ScanoutRejectReason::ColorMismatch);
     }
     if !plane_supported {
         return Err(ScanoutRejectReason::PlaneUnsupported);
@@ -345,8 +389,14 @@ pub fn plan_scanout(
     let Some(candidate) = candidate else {
         return reject(ScanoutRejectReason::NoDmabufCandidate);
     };
-    if let Err(reason) = evaluate_surface(&candidate, physical_size, logical_size, plane_supported)
-    {
+    if let Err(reason) = evaluate_surface(
+        &candidate,
+        physical_size,
+        logical_size,
+        plane_supported,
+        facts.output_transform,
+        facts.output_pipeline,
+    ) {
         return reject(reason);
     }
     PrimaryPlanePlan::direct(candidate)
@@ -621,7 +671,14 @@ mod tests {
         // placement, extent, opacity, and plane support are the entire policy.
         assert_eq!(evaluate_scene(eligible_scene()), Ok(()));
         assert_eq!(
-            evaluate_surface(&surface, (3072, 1920), (1536, 960), true),
+            evaluate_surface(
+                &surface,
+                (3072, 1920),
+                (1536, 960),
+                true,
+                tessera_primitives::Transform::Normal,
+                tessera_desktop::output::ColorPipeline::Sdr,
+            ),
             Ok(())
         );
     }
@@ -669,7 +726,14 @@ mod tests {
         let mut surface = candidate(tessera_primitives::dmabuf::DRM_FORMAT_ARGB8888);
         surface.opaque_region = Some(vec![tessera_primitives::Rect::new(0, 0, 1536, 960)]);
         assert_eq!(
-            evaluate_surface(&surface, (3072, 1920), (1536, 960), true),
+            evaluate_surface(
+                &surface,
+                (3072, 1920),
+                (1536, 960),
+                true,
+                tessera_primitives::Transform::Normal,
+                tessera_desktop::output::ColorPipeline::Sdr,
+            ),
             Ok(())
         );
     }
@@ -679,7 +743,14 @@ mod tests {
         let mut surface = candidate(tessera_primitives::dmabuf::DRM_FORMAT_ARGB8888);
         surface.opaque_region = Some(vec![tessera_primitives::Rect::new(0, 0, 1535, 960)]);
         assert_eq!(
-            evaluate_surface(&surface, (3072, 1920), (1536, 960), true),
+            evaluate_surface(
+                &surface,
+                (3072, 1920),
+                (1536, 960),
+                true,
+                tessera_primitives::Transform::Normal,
+                tessera_desktop::output::ColorPipeline::Sdr,
+            ),
             Err(ScanoutRejectReason::NotFullyOpaque)
         );
     }
@@ -689,7 +760,14 @@ mod tests {
         let mut surface = candidate(tessera_primitives::dmabuf::DRM_FORMAT_XRGB8888);
         surface.width -= 1;
         assert_eq!(
-            evaluate_surface(&surface, (3072, 1920), (1536, 960), true),
+            evaluate_surface(
+                &surface,
+                (3072, 1920),
+                (1536, 960),
+                true,
+                tessera_primitives::Transform::Normal,
+                tessera_desktop::output::ColorPipeline::Sdr,
+            ),
             Err(ScanoutRejectReason::GeometryMismatch)
         );
     }
@@ -705,7 +783,14 @@ mod tests {
         surface.geometry.viewport_src = Some(tessera_primitives::Rect::new(0, 0, 3072, 1920));
         surface.geometry.viewport_dst = Some(tessera_primitives::Size { w: 1536, h: 960 });
         assert_eq!(
-            evaluate_surface(&surface, (3072, 1920), (1536, 960), true),
+            evaluate_surface(
+                &surface,
+                (3072, 1920),
+                (1536, 960),
+                true,
+                tessera_primitives::Transform::Normal,
+                tessera_desktop::output::ColorPipeline::Sdr,
+            ),
             Ok(())
         );
     }
@@ -717,7 +802,14 @@ mod tests {
         surface.geometry.viewport_src = Some(tessera_primitives::Rect::new(0, 0, 3000, 1920));
         surface.geometry.viewport_dst = Some(tessera_primitives::Size { w: 1536, h: 960 });
         assert_eq!(
-            evaluate_surface(&surface, (3072, 1920), (1536, 960), true),
+            evaluate_surface(
+                &surface,
+                (3072, 1920),
+                (1536, 960),
+                true,
+                tessera_primitives::Transform::Normal,
+                tessera_desktop::output::ColorPipeline::Sdr,
+            ),
             Err(ScanoutRejectReason::Viewport)
         );
     }
@@ -731,7 +823,14 @@ mod tests {
         // requires GPU scaling and must not be scanned out.
         surface.geometry.viewport_dst = Some(tessera_primitives::Size { w: 1000, h: 960 });
         assert_eq!(
-            evaluate_surface(&surface, (3072, 1920), (1536, 960), true),
+            evaluate_surface(
+                &surface,
+                (3072, 1920),
+                (1536, 960),
+                true,
+                tessera_primitives::Transform::Normal,
+                tessera_desktop::output::ColorPipeline::Sdr,
+            ),
             Err(ScanoutRejectReason::Viewport)
         );
     }
@@ -748,7 +847,14 @@ mod tests {
         surface.geometry.viewport_dst = Some(tessera_primitives::Size { w: 1536, h: 960 });
         surface.opaque_region = Some(vec![tessera_primitives::Rect::new(0, 0, 1536, 960)]);
         assert_eq!(
-            evaluate_surface(&surface, (3072, 1920), (1536, 960), true),
+            evaluate_surface(
+                &surface,
+                (3072, 1920),
+                (1536, 960),
+                true,
+                tessera_primitives::Transform::Normal,
+                tessera_desktop::output::ColorPipeline::Sdr,
+            ),
             Ok(())
         );
     }
@@ -982,5 +1088,114 @@ mod tests {
                 .count();
         }
         assert_eq!(summaries, 3, "one summary at 0 s, 5 s, and 10 s");
+    }
+
+    #[test]
+    fn test_inv_arch_169_transformed_outputs_scan_out_only_pre_rotated_buffers() {
+        use tessera_primitives::Transform;
+        // A 2560x1440 panel mounted portrait (output transform 90): logical
+        // 1440x2560. A client that renders with buffer_transform 90 submits a
+        // 2560x1440 raw buffer in framebuffer orientation.
+        let surface = |transform: Transform, width: i32, height: i32| {
+            let mut surface = candidate(tessera_primitives::dmabuf::DRM_FORMAT_XRGB8888);
+            surface.width = width;
+            surface.height = height;
+            surface.stride = width as u32 * 4;
+            surface.geometry.buffer_scale = 1;
+            surface.geometry.transform = transform;
+            surface
+        };
+        let evaluate = |surface: &tessera_primitives::SurfaceDmabuf, output: Transform| {
+            evaluate_surface(
+                surface,
+                (2560, 1440),
+                (1440, 2560),
+                true,
+                output,
+                tessera_desktop::output::ColorPipeline::Sdr,
+            )
+        };
+        assert_eq!(
+            evaluate(
+                &surface(Transform::Rotate90, 2560, 1440),
+                Transform::Rotate90
+            ),
+            Ok(())
+        );
+        // An upright buffer would need the compositor to rotate it.
+        assert_eq!(
+            evaluate(&surface(Transform::Normal, 1440, 2560), Transform::Rotate90),
+            Err(ScanoutRejectReason::NonTrivialTransform)
+        );
+        // A different rotation is a mismatch too.
+        assert_eq!(
+            evaluate(
+                &surface(Transform::Rotate270, 2560, 1440),
+                Transform::Rotate90
+            ),
+            Err(ScanoutRejectReason::NonTrivialTransform)
+        );
+        // On a normal output, nothing changes: a rotated buffer still composites.
+        assert_eq!(
+            evaluate_surface(
+                &surface(Transform::Rotate90, 2560, 1440),
+                (2560, 1440),
+                (2560, 1440),
+                true,
+                Transform::Normal,
+                tessera_desktop::output::ColorPipeline::Sdr,
+            ),
+            Err(ScanoutRejectReason::NonTrivialTransform)
+        );
+        // A full-buffer viewport source is checked in post-transform space.
+        let mut viewported = surface(Transform::Rotate90, 2560, 1440);
+        viewported.geometry.viewport_src = Some(tessera_primitives::Rect::new(0, 0, 1440, 2560));
+        viewported.geometry.viewport_dst = Some(tessera_primitives::Size { w: 1440, h: 2560 });
+        assert_eq!(evaluate(&viewported, Transform::Rotate90), Ok(()));
+    }
+
+    #[test]
+    fn test_inv_arch_170_scanout_requires_the_output_pipelines_encoding() {
+        use tessera_desktop::output::ColorPipeline;
+        use tessera_primitives::color::{
+            ContentColor, ContentPrimaries, ContentTransfer, NamedPrimaries, NamedTransfer,
+        };
+        let pq = ContentColor::Parametric(ColorPipeline::Hdr.output_color());
+        let p3 = ContentColor::Parametric(tessera_primitives::color::ParametricColor {
+            primaries: ContentPrimaries::Named(NamedPrimaries::DisplayP3),
+            transfer: ContentTransfer::Named(NamedTransfer::Srgb),
+            ..ContentColor::SRGB
+        });
+        // Untagged or sRGB-tagged buffers scan out on SDR and deep color.
+        for pipeline in [ColorPipeline::Sdr, ColorPipeline::SdrDeepColor] {
+            assert!(scanout_color_matches(None, pipeline));
+            assert!(scanout_color_matches(
+                Some(&ContentColor::Parametric(ContentColor::SRGB)),
+                pipeline
+            ));
+            assert!(!scanout_color_matches(Some(&pq), pipeline));
+            assert!(!scanout_color_matches(Some(&p3), pipeline));
+        }
+        // An HDR output scans out only PQ content; sRGB must be converted.
+        assert!(scanout_color_matches(Some(&pq), ColorPipeline::Hdr));
+        assert!(!scanout_color_matches(None, ColorPipeline::Hdr));
+        assert!(!scanout_color_matches(
+            Some(&ContentColor::Icc(std::sync::Arc::from(&b"icc"[..]))),
+            ColorPipeline::Sdr
+        ));
+        // The planner reports the mismatch instead of scanning out.
+        let mut surface = candidate(tessera_primitives::dmabuf::DRM_FORMAT_XRGB8888);
+        surface.color = Some(pq);
+        assert_eq!(
+            evaluate_surface(
+                &surface,
+                (3072, 1920),
+                (1536, 960),
+                true,
+                tessera_primitives::Transform::Normal,
+                ColorPipeline::Sdr,
+            ),
+            Err(ScanoutRejectReason::ColorMismatch)
+        );
     }
 }

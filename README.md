@@ -26,12 +26,12 @@ The safest first run is a nested session inside an existing Wayland desktop.
 Tessera requires Rust 1.89 or later and the native build dependencies listed in
 the [Getting Started tutorial](docs/tutorials/01-getting-started.md).
 
-Install the Optics `v0.0.88` native libraries from a distribution package or
+Install the Optics `v0.0.96` native libraries from a distribution package or
 build the matching source release. Building Optics needs a C23 compiler,
 Meson, and `slangc` (Slang 2026.17+; recent Vulkan SDKs bundle it):
 
 ```bash
-git clone --branch "v0.0.88" --depth 1 \
+git clone --branch "v0.0.96" --depth 1 \
   https://github.com/ming2k/optics.git ../optics
 meson setup ../optics/build ../optics \
   -Dtests=false -Dbuildtype=debugoptimized
@@ -42,8 +42,10 @@ pkg-config --modversion optics-gfx optics-ui optics-text
 ```
 
 From the Tessera repository root, start the compositor. Use the
-`release-fast` profile for real desktop use: the debug profile is for stepping
-through code, and its `opt-level = 1` cannot hold a 120 Hz 5 MP frame budget.
+`release-fast` profile for real desktop use: it runs release codegen without
+ThinLTO relinks and keeps symbol names and line tables, so backtraces and
+`perf` samples resolve. The debug profile is for stepping through code, and its
+`opt-level = 1` cannot hold a 120 Hz 5 MP frame budget.
 
 ```bash
 cargo build --locked -p tessera-idle -p tessera-lock \
@@ -54,7 +56,10 @@ cargo run --locked --profile release-fast -p tessera
 The additional packages build the supervised companion binaries
 (`tessera-networkd` and `tessera-castd`); the compositor locates them as
 trusted siblings. Without `tessera-networkd` the Control Center reports the
-network service as unavailable instead of showing stale state.
+network service as unavailable instead of showing stale state. The companion
+binaries are separate packages: to debug or test one, build just that package
+(for example `cargo build --locked --profile release-fast -p tessera-idle`) in
+the profile you run.
 
 For a debug session, prefer `./scripts/run-nested-dev.sh` (it defaults to
 `release-fast`) and set `TESSERA_DEV_PROFILE=debug` only when a debugger is
@@ -74,7 +79,7 @@ to prevent audit store lock contention with the host compositor.
 
 ### How the C libraries are selected
 
-The Rust bindings (`optics-gfx`, `optics-ui`, `optics-motion`, ...) are ordinary crates
+The Rust bindings (`optics-gfx`, `optics-ui`, ...) are ordinary crates
 compiled into the compositor binary. The installer builds Optics with
 `-Ddefault_library=static` and sets `OPTICS_STATIC=1`, so released Tessera
 executables embed the archives (`liboptics_gfx.a`, `liboptics_ui.a`,
@@ -127,6 +132,7 @@ lifecycle.
 
 - [Documentation home](docs/index.md)
 - [Getting Started](docs/tutorials/01-getting-started.md)
+- [How to Build and Run Tessera](docs/how-to/build-and-run.md)
 - [Daily-use guides](docs/how-to/index.md)
 - [Configuration reference](docs/reference/config.md)
 - [Architecture](docs/explanation/architecture.md)

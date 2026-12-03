@@ -15,7 +15,6 @@ optics-gfx = { path = "../optics/crates/optics-gfx" }
 optics-gfx-sys = { path = "../optics/crates/optics-gfx-sys" }
 optics-ui = { path = "../optics/crates/optics-ui" }
 optics-ui-sys = { path = "../optics/crates/optics-ui-sys" }
-optics-motion = { path = "../optics/crates/optics-motion" }
 
 # Point the `-sys` build scripts explicitly at the sibling Optics checkout and
 # override the workspace's default `static` Optics feature during local

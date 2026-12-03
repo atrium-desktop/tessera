@@ -25,6 +25,7 @@ fn print_usage() {
            check-install-manifest\n  \
            check-system-files\n  \
            check-panics [--update]\n  \
+           check-profile\n  \
            optics [--tag-only | --set <TAG>]"
     );
 }
@@ -67,6 +68,7 @@ fn main() -> Result<()> {
             }
             tasks::check_panics::run(parsed)
         }
+        "check-profile" => tasks::check_profile::run(),
         "optics" => {
             let mut parsed = tasks::optics::Args::default();
             while let Some(arg) = args.next() {

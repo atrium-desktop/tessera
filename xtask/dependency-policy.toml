@@ -136,12 +136,12 @@ build = ["pkg-config"]
 dev = []
 
 [tessera-shell]
-normal = ["optics-gfx", "optics-gfx-sys", "optics-ui", "optics-ui-sys", "libc", "log", "tessera-assets", "tessera-authority", "tessera-avatar", "tessera-dbus", "tessera-design", "tessera-desktop", "tessera-i18n", "tessera-launch-services", "tessera-primitives", "optics-motion", "zeroize"]
+normal = ["optics-gfx", "optics-gfx-sys", "optics-ui", "optics-ui-sys", "libc", "log", "tessera-assets", "tessera-authority", "tessera-avatar", "tessera-dbus", "tessera-design", "tessera-desktop", "tessera-i18n", "tessera-launch-services", "tessera-primitives", "zeroize"]
 build = []
 dev = ["flate2"]
 
 [tessera-wallpaper]
-normal = ["optics-gfx", "optics-gfx-sys", "tessera-image", "log", "optics-motion", "tessera-scene"]
+normal = ["optics-gfx", "optics-gfx-sys", "optics-ui", "tessera-image", "log", "tessera-scene"]
 build = []
 dev = ["tessera-composite"]
 

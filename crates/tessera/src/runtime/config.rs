@@ -336,15 +336,25 @@ fn load_configured_wallpaper(
     }
 }
 
-fn configured_asset_path(config_path: Option<&std::path::Path>, value: &str) -> std::path::PathBuf {
+pub(super) fn configured_asset_path(
+    config_path: Option<&std::path::Path>,
+    value: &str,
+) -> std::path::PathBuf {
     let path = std::path::Path::new(value);
     if path.is_absolute() {
         return path.to_path_buf();
     }
-    config_path
+    let beside_config = config_path
         .and_then(std::path::Path::parent)
         .unwrap_or_else(|| std::path::Path::new("."))
-        .join(path)
+        .join(path);
+    if beside_config.exists() {
+        return beside_config;
+    }
+    if path.exists() {
+        return path.to_path_buf();
+    }
+    beside_config
 }
 
 fn has_extension(path: &str, wanted: &str) -> bool {
@@ -395,6 +405,20 @@ pub(super) fn configured_display_topology(
     config
         .map(tessera_config::Config::display_topology)
         .unwrap_or_default()
+}
+
+/// Configured per-connector adaptive-sync policy (`[[output]] vrr`, ADR-0272)
+/// surfaced in [`tessera_desktop::settings::DisplayStatus`].
+pub(super) fn configured_vrr_modes(
+    config: Option<&tessera_config::Config>,
+) -> std::collections::BTreeMap<String, tessera_desktop::output::VrrMode> {
+    config
+        .map(|c| c.output_policies())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, policy)| policy.vrr != tessera_desktop::output::VrrMode::Off)
+        .map(|(connector, policy)| (connector, policy.vrr))
+        .collect()
 }
 
 /// `[[output]]` color policy as the backend's connector → `ColorPolicy`
@@ -676,6 +700,7 @@ pub(super) fn apply_display_settings(
         configurable: true,
         topology: configured_display_topology(config.as_ref()),
         outputs,
+        vrr_modes: configured_vrr_modes(config.as_ref()),
         error: None,
         pending_revert_seconds: None,
     };
@@ -715,6 +740,7 @@ pub(super) fn apply_display_topology(
         configurable: true,
         topology,
         outputs,
+        vrr_modes: configured_vrr_modes(config.as_ref()),
         error: None,
         pending_revert_seconds: None,
     };
@@ -956,6 +982,19 @@ pub(super) fn builtin_ipc_scopes() -> std::collections::HashMap<String, tessera_
                 ..tessera_protocol::Scope::default()
             },
         ),
+        // The idle daemon (ADR-0271): forwards session-bus ScreenSaver
+        // inhibitors as one connection-scoped inhibitor, and nothing else.
+        (
+            tessera_protocol::LOCAL_IDLE_SCOPE.to_string(),
+            tessera_protocol::Scope {
+                windows: None,
+                workspaces: None,
+                outputs: None,
+                interaction_domains: None,
+                ops: Some(vec![tessera_protocol::ActorCapability::IdleInhibit]),
+                ask_ops: None,
+            },
+        ),
         // The portal backend (ADR-0075; mechanisms ADR-0052/0054) serves
         // compositor-owned capture, inhibit, target/app/consent prompts, and
         // notification/wallpaper actions through explicit fail-closed ops.
@@ -1006,6 +1045,19 @@ pub(super) fn builtin_scope_executables(name: &str) -> Option<Vec<std::path::Pat
             .into_iter()
             .map(|dir| executable(dir, "tessera-settings"))
             .collect(),
+        tessera_protocol::LOCAL_IDLE_SCOPE => {
+            let mut paths: Vec<std::path::PathBuf> = ["/usr/bin", "/usr/libexec", "/usr/local/bin"]
+                .into_iter()
+                .map(|dir| executable(dir, "tessera-idle"))
+                .collect();
+            // The compositor spawns the daemon from its own directory after
+            // the trusted-sibling ownership and permission checks, in every
+            // build; that exact binary may claim the scope.
+            if let Ok(sibling) = super::session::trusted_sibling_program("tessera-idle") {
+                paths.push(std::path::PathBuf::from(sibling));
+            }
+            paths
+        }
         tessera_protocol::LOCAL_OWNER_ADMIN_SCOPE
         | tessera_protocol::LOCAL_AGENT_ADMIN_SCOPE
         | tessera_protocol::LOCAL_INTERACTION_DOMAIN_ADMIN_SCOPE => ["/usr/bin", "/usr/local/bin"]

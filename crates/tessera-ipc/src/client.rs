@@ -628,6 +628,10 @@ impl Client {
                     color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
                     role: output.role,
                     role_source: output.role_source,
+                    vrr: tessera_desktop::output::OutputVrr {
+                        capable: output.vrr.capable,
+                    },
+                    scanout_device: Default::default(),
                 })
                 .collect()),
             Response::Error { message } => Err(io::Error::other(message)),
@@ -1340,6 +1344,35 @@ impl Client {
     /// portal, ADR-0075), returning the state the server confirmed. Requires
     /// `control` and an explicit `IdleInhibit` op in the connection's scope.
     /// The server releases the inhibitor when this connection drops.
+    /// Whether the server closed this connection. Non-blocking, for holders
+    /// of connection-scoped state that otherwise never read (an idle
+    /// inhibitor): such a connection receives nothing unsolicited, so a
+    /// readable end-of-stream means the compositor is gone and the state it
+    /// held has been released.
+    pub fn peer_closed(&self) -> bool {
+        use std::os::fd::AsRawFd as _;
+        let mut byte = 0_u8;
+        // SAFETY: `byte` is a valid one-byte buffer for the duration of the
+        // call; MSG_PEEK | MSG_DONTWAIT neither consumes data nor blocks, and
+        // leaves the socket's blocking mode untouched.
+        let received = unsafe {
+            libc::recv(
+                self.stream.as_raw_fd(),
+                (&raw mut byte).cast(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        match received {
+            0 => true,
+            n if n > 0 => false,
+            _ => !matches!(
+                io::Error::last_os_error().kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ),
+        }
+    }
+
     pub fn set_idle_inhibit(&mut self, inhibit: bool) -> io::Result<bool> {
         write_msg(&mut self.stream, &Request::SetIdleInhibit { inhibit })?;
         match read_msg::<_, Response>(&mut self.stream)? {
@@ -1348,6 +1381,18 @@ impl Client {
             other => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("expected IdleInhibitSet, got {other:?}"),
+            )),
+        }
+    }
+
+    pub fn simulate_user_activity(&mut self) -> io::Result<()> {
+        write_msg(&mut self.stream, &Request::SimulateUserActivity)?;
+        match read_msg::<_, Response>(&mut self.stream)? {
+            Response::UserActivitySimulated => Ok(()),
+            Response::Error { message } => Err(io::Error::other(message)),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("expected UserActivitySimulated, got {other:?}"),
             )),
         }
     }
@@ -1523,5 +1568,39 @@ impl std::os::fd::AsRawFd for Client {
     /// there instead of dedicating a thread to blocking reads.
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
         self.stream.as_raw_fd()
+    }
+}
+
+#[cfg(test)]
+mod peer_closed_tests {
+    use super::*;
+
+    fn client(stream: UnixStream) -> Client {
+        Client {
+            stream,
+            caps: ConnectionCapabilities::QUERY,
+            scope: Scope::default(),
+            lease: None,
+            session: None,
+            agent: None,
+        }
+    }
+
+    #[test]
+    fn an_idle_connection_reports_its_peer_closing() {
+        let (local, remote) = UnixStream::pair().expect("socket pair");
+        let client = client(local);
+        assert!(!client.peer_closed(), "a live, silent peer is not closed");
+        drop(remote);
+        assert!(
+            client.peer_closed(),
+            "end-of-stream means the server is gone"
+        );
+        // The probe restores blocking mode for ordinary request/response use.
+        let mut byte = [0_u8; 1];
+        assert_eq!(
+            std::io::Read::read(&mut &client.stream, &mut byte).ok(),
+            Some(0)
+        );
     }
 }

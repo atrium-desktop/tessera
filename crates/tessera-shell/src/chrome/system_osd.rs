@@ -181,7 +181,7 @@ impl Chrome for SystemOsd {
                         width: rect.w,
                         height: rect.h,
                         gap: 6.0,
-                        pad: OSD_PAD,
+                        padding: optics_ui::Insets::all(OSD_PAD),
                         ..Default::default()
                     })
                     .show(|_| {});
@@ -274,7 +274,7 @@ impl Chrome for SystemOsd {
                     LayoutOpts {
                         bg: design.colors.slider_track,
                         corner_radii: optics_ui::CornerRadii::uniform(GAUGE_H * 0.5),
-                        pad: 0.0,
+                        padding: optics_ui::Insets::ZERO,
                         ..materials::surface_layout()
                     },
                 ),
@@ -291,7 +291,7 @@ impl Chrome for SystemOsd {
                             design.colors.slider_fill
                         },
                         corner_radii: optics_ui::CornerRadii::uniform(GAUGE_H * 0.5),
-                        pad: 0.0,
+                        padding: optics_ui::Insets::ZERO,
                         ..materials::surface_layout()
                     },
                 ),

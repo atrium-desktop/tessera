@@ -425,6 +425,8 @@ impl Handler for StreamHandler {
                 available_modes: Some(Vec::new()),
                 role: tessera_desktop::output::OutputRole::Extend,
                 role_source: tessera_desktop::output::OutputRoleSource::Auto,
+                vrr: tessera_protocol::schema::OutputVrrStatus::default(),
+                scanout_device: Default::default(),
             },
             tessera_protocol::schema::OutputInfo {
                 connector: "DP-1".into(),
@@ -435,6 +437,8 @@ impl Handler for StreamHandler {
                 available_modes: Some(Vec::new()),
                 role: tessera_desktop::output::OutputRole::Extend,
                 role_source: tessera_desktop::output::OutputRoleSource::Auto,
+                vrr: tessera_protocol::schema::OutputVrrStatus::default(),
+                scanout_device: Default::default(),
             },
         ]
     }
@@ -1076,6 +1080,10 @@ impl Handler for ScopeHandler {
                 ops: Some(Vec::new()),
                 ..Scope::default()
             }),
+            LOCAL_IDLE_SCOPE => Some(Scope {
+                ops: Some(vec![ActorCapability::IdleInhibit]),
+                ..Scope::default()
+            }),
             _ => None,
         }
     }
@@ -1101,6 +1109,9 @@ impl Handler for ScopeHandler {
             .push((conn_id, mutation, reason));
     }
     fn command(&self, _conn_id: u64, _subject: Option<&str>, _cmd: Command) {}
+    fn simulate_user_activity(&self, _conn_id: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 fn scope_hello(scope_name: Option<&str>) -> Request {
@@ -1426,6 +1437,90 @@ fn the_settings_scope_only_focuses_its_own_window() {
                 assert!(message.starts_with("out of scope"), "{message}")
             }
             other => panic!("Quit must be refused, got {other:?}"),
+        }
+        drop(client);
+    });
+}
+
+#[test]
+fn simulate_user_activity_requires_idle_inhibit_scope() {
+    let idle_bin = PathBuf::from("/usr/bin/tessera-idle");
+    let handler = ScopeHandler::new(true).with_peer(Some(idle_bin.clone()), vec![idle_bin]);
+    std::thread::scope(|scope| {
+        let (server_end, mut client) = UnixStream::pair().unwrap();
+        let (tx, rx) = mpsc::sync_channel(OUTBOUND_QUEUE_DEPTH);
+        let handler = &handler;
+        scope.spawn(move || {
+            let subs = Mutex::new(HashMap::new());
+            let journal_subs = Mutex::new(HashMap::new());
+            let streams = Mutex::new(HashMap::new());
+            let next_sub = AtomicU64::new(0);
+            let next_lease = AtomicU64::new(1);
+            let mut read = server_end.try_clone().unwrap();
+            let shutdown = Arc::new(server_end);
+            let wake = RequestWake::default();
+            drive_read_loop(
+                &mut read,
+                &tx,
+                handler,
+                &subs,
+                &journal_subs,
+                &streams,
+                &next_sub,
+                &next_lease,
+                &shutdown,
+                &wake,
+                4,
+                std::process::id(),
+            )
+        });
+        write_msg(&mut client, &scope_hello(Some(LOCAL_IDLE_SCOPE))).unwrap();
+        assert!(matches!(recv_response(&rx), Response::Hello { .. }));
+
+        write_msg(&mut client, &Request::SimulateUserActivity).unwrap();
+        assert!(matches!(
+            recv_response(&rx),
+            Response::UserActivitySimulated
+        ));
+        drop(client);
+    });
+
+    // A scope without ActorCapability::IdleInhibit (e.g. portal scope here) is refused.
+    std::thread::scope(|scope| {
+        let (server_end, mut client) = UnixStream::pair().unwrap();
+        let (tx, rx) = mpsc::sync_channel(OUTBOUND_QUEUE_DEPTH);
+        let handler = &handler;
+        scope.spawn(move || {
+            let subs = Mutex::new(HashMap::new());
+            let journal_subs = Mutex::new(HashMap::new());
+            let streams = Mutex::new(HashMap::new());
+            let next_sub = AtomicU64::new(0);
+            let next_lease = AtomicU64::new(1);
+            let mut read = server_end.try_clone().unwrap();
+            let shutdown = Arc::new(server_end);
+            let wake = RequestWake::default();
+            drive_read_loop(
+                &mut read,
+                &tx,
+                handler,
+                &subs,
+                &journal_subs,
+                &streams,
+                &next_sub,
+                &next_lease,
+                &shutdown,
+                &wake,
+                5,
+                std::process::id(),
+            )
+        });
+        write_msg(&mut client, &scope_hello(Some(LOCAL_PORTAL_SCOPE))).unwrap();
+        assert!(matches!(recv_response(&rx), Response::Hello { .. }));
+
+        write_msg(&mut client, &Request::SimulateUserActivity).unwrap();
+        match recv_response(&rx) {
+            Response::Error { message } => assert_eq!(message, "out of scope"),
+            other => panic!("expected out of scope, got {other:?}"),
         }
         drop(client);
     });

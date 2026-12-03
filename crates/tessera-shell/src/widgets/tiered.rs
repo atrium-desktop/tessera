@@ -23,9 +23,7 @@
 //!   shape is not novel surface for upstream.
 //! - The *animated* part is exactly what Optics' own ADRs exclude: ADR-0082
 //!   sends compound widgets to userland, and ADR-0061 classifies spring
-//!   physics and slides as "flavor" that "must not ship in the library". A
-//!   spring-driven indicator inside optics-ui would also force optics-ui to depend on
-//!   `optics-motion`, the arrow ADR-0077 forbids.
+//!   physics and slides as "flavor" that "must not ship in the library".
 //! - The motion math comes from the single authorized seam,
 //!   [`crate::widgets::motion`] (`[INV-ARCH-49]`): this module never integrates
 //!   a spring by hand.
@@ -231,7 +229,7 @@ pub fn tiered_control(
             .with_opts(&LayoutOpts {
                 width: size.0,
                 height: size.1,
-                pad: INSET,
+                padding: optics_ui::Insets::all(INSET),
                 cross: Align::Center,
                 ..Default::default()
             })

@@ -29,7 +29,7 @@ impl ControlCenter {
             .with_opts(&LayoutOpts {
                 width,
                 height: WORK_MODE_H,
-                pad: inset,
+                padding: optics_ui::Insets::all(inset),
                 corner_radii: optics_ui::CornerRadii::uniform(WORK_MODE_H * 0.5),
                 bg: hud.surface_recessed,
                 cross: Align::Center,

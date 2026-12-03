@@ -1148,3 +1148,143 @@ fn popup_mapped_under_a_stationary_cursor_receives_enter() {
     );
     probe.kill();
 }
+
+/// Build `tests/fixtures/content_type_probe.c` against xdg-shell and
+/// content-type-v1. `None` (and a skip) when the toolchain is missing.
+fn content_type_probe_binary() -> Option<std::path::PathBuf> {
+    let source = super::probe_source("content_type_probe.c");
+    let out =
+        std::env::temp_dir().join(format!("tessera-content-type-probe-{}", std::process::id()));
+    std::fs::create_dir_all(&out).ok()?;
+    let mut generated = Vec::new();
+    for (xml, name) in [
+        (
+            "/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml",
+            "xdg-shell",
+        ),
+        (
+            "/usr/share/wayland-protocols/staging/content-type/content-type-v1.xml",
+            "content-type-v1",
+        ),
+    ] {
+        let header = out.join(format!("{name}-client.h"));
+        let code = out.join(format!("{name}-protocol.c"));
+        let scanned = std::process::Command::new("wayland-scanner")
+            .args(["client-header", xml])
+            .arg(&header)
+            .status()
+            .ok()?
+            .success()
+            && std::process::Command::new("wayland-scanner")
+                .args(["private-code", xml])
+                .arg(&code)
+                .status()
+                .ok()?
+                .success();
+        if !scanned {
+            eprintln!("skipping: wayland-scanner failed for {name}");
+            return None;
+        }
+        generated.push(code);
+    }
+    let bin = out.join("content_type_probe");
+    let compiled = std::process::Command::new("gcc")
+        .arg("-o")
+        .arg(&bin)
+        .arg(&source)
+        .args(&generated)
+        .arg("-I")
+        .arg(&out)
+        .arg("-lwayland-client")
+        .status()
+        .ok()?
+        .success();
+    compiled.then_some(bin)
+}
+
+fn probe_window_content_type(server: &Server) -> tessera_primitives::ContentType {
+    server
+        .windows()
+        .into_iter()
+        .find(|window| window.title.as_deref() == Some("content-type-probe"))
+        .expect("probe window is published")
+        .content_type
+}
+
+/// `wp_content_type_v1` end to end: double-buffered state, resolution over
+/// the window's surface tree, destroy meaning none, inert objects after
+/// surface destruction, and `already_constructed`.
+#[test]
+#[ignore = "needs gcc + wayland-client headers to build the probe client"]
+fn content_type_is_double_buffered_tree_resolved_and_cleaned_up() {
+    use tessera_primitives::ContentType;
+    let Some(binary) = content_type_probe_binary() else {
+        return;
+    };
+    let Some(mut server) = new_test_server() else {
+        return;
+    };
+    let socket = server.socket().to_owned();
+    let mut probe = ProbeChild::spawn(&binary, &socket, &["lifecycle"]).expect("spawn probe");
+    let step = |server: &mut Server, probe: &ProbeChild, marker: &str| {
+        assert!(
+            pump_until(server, probe, marker, 800),
+            "probe never reached {marker}:\n{}",
+            probe.log().join("\n")
+        );
+    };
+
+    step(&mut server, &probe, "toplevel-mapped");
+    assert_eq!(probe_window_content_type(&server), ContentType::None);
+
+    // Set but not yet committed: the committed type must not change.
+    step(&mut server, &probe, "video-set-uncommitted");
+    assert_eq!(probe_window_content_type(&server), ContentType::None);
+
+    step(&mut server, &probe, "video-committed");
+    assert_eq!(probe_window_content_type(&server), ContentType::Video);
+
+    // A game subsurface makes the whole window a game.
+    step(&mut server, &probe, "game-subsurface-committed");
+    assert_eq!(probe_window_content_type(&server), ContentType::Game);
+
+    // destroy() reset the toplevel to none at its commit; the subsurface's
+    // surface is gone, and a request on its inert object was ignored.
+    step(&mut server, &probe, "types-cleared");
+    assert_eq!(probe_window_content_type(&server), ContentType::None);
+
+    step(&mut server, &probe, "second-object-allowed");
+    step(
+        &mut server,
+        &probe,
+        "protocol-error iface=wp_content_type_manager_v1 code=0",
+    );
+    assert!(!probe.saw("duplicate-not-rejected"));
+    probe.kill();
+}
+
+/// An out-of-range content type is a protocol error, not a silent "none".
+#[test]
+#[ignore = "needs gcc + wayland-client headers to build the probe client"]
+fn content_type_rejects_unknown_enum_values() {
+    let Some(binary) = content_type_probe_binary() else {
+        return;
+    };
+    let Some(mut server) = new_test_server() else {
+        return;
+    };
+    let socket = server.socket().to_owned();
+    let mut probe = ProbeChild::spawn(&binary, &socket, &["invalid"]).expect("spawn probe");
+    assert!(
+        pump_until(
+            &mut server,
+            &probe,
+            "protocol-error iface=wp_content_type_v1 code=1",
+            800
+        ),
+        "unknown content type was not rejected:\n{}",
+        probe.log().join("\n")
+    );
+    assert!(!probe.saw("invalid-not-rejected"));
+    probe.kill();
+}

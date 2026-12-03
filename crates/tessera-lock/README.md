@@ -12,14 +12,14 @@ coordination.
 
 ## Development Preview
 
-The feature-gated `tessera-lock-preview` target renders the same lock content in
-an ordinary Wayland window without acquiring a session lock or calling PAM.
-It is not a distribution artifact. Start an interactive fake-password session
-with:
+The `lock-preview` example renders the same lock content in an ordinary
+Wayland window without acquiring a session lock or calling PAM. It links only
+the library; PAM lives in the `tessera-lock` binary. As a Cargo example it is
+never built by `cargo build` or installed. Start an interactive fake-password
+session with:
 
 ```bash
-cargo run --locked -p tessera-lock --features dev-preview \
-  --bin tessera-lock-preview -- --password 0000
+cargo run --locked -p tessera-lock --example lock-preview -- --password 0000
 ```
 
 Use only a development fake value: command arguments are not a safe place for

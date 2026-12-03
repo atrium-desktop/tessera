@@ -17,6 +17,28 @@ pub struct EdidColorCapabilities {
     pub hdr_hlg: bool,
     /// BT.2020 RGB colorimetry support (CTA-861 colorimetry block).
     pub bt2020_rgb: bool,
+    /// Desired Content Max Luminance in cd/m² from CTA-861.3 HDR static
+    /// metadata (byte 4, `50 * 2^(CV/32)`), when advertised.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub max_luminance_nits: Option<u16>,
+    /// Desired Content Max Frame-average Luminance in cd/m² from CTA-861.3
+    /// HDR static metadata (byte 5, `50 * 2^(CV/32)`), when advertised.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub max_fall_nits: Option<u16>,
+    /// Desired Content Min Luminance in units of 0.0001 cd/m² from CTA-861.3
+    /// HDR static metadata (byte 6, `MaxLum * (CV/255)^2 / 100` cd/m²), when
+    /// advertised alongside max luminance.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub min_luminance_0001_nits: Option<u16>,
 }
 
 impl EdidColorCapabilities {
@@ -75,6 +97,26 @@ fn parse_cta_blocks(block: &[u8], caps: &mut EdidColorCapabilities) {
                     let eotfs = data[0];
                     caps.hdr_pq |= eotfs & 0x04 != 0; /* ST 2084 */
                     caps.hdr_hlg |= eotfs & 0x08 != 0; /* HLG */
+                    if let Some(&cv) = data.get(2)
+                        && cv > 0
+                    {
+                        caps.max_luminance_nits = Some(cta861_luminance_nits(cv));
+                    }
+                    if let Some(&cv) = data.get(3)
+                        && cv > 0
+                    {
+                        caps.max_fall_nits = Some(cta861_luminance_nits(cv));
+                    }
+                    if let (Some(&cv), Some(max_nits)) = (data.get(4), caps.max_luminance_nits)
+                        && cv > 0
+                    {
+                        // CTA-861.3: MinLum (cd/m²) = MaxLum * (CV / 255)^2 / 100.
+                        // InfoFrame units are 0.0001 cd/m², so multiply by 10_000 => * 100.
+                        let ratio = f64::from(cv) / 255.0;
+                        let scaled = (f64::from(max_nits) * ratio * ratio * 100.0).round();
+                        caps.min_luminance_0001_nits =
+                            Some(scaled.clamp(1.0, f64::from(u16::MAX)) as u16);
+                    }
                 }
                 CTA_EXT_COLORIMETRY if !data.is_empty() => {
                     caps.bt2020_rgb |= data[0] & 0x80 != 0; /* BT.2020 RGB */
@@ -84,6 +126,13 @@ fn parse_cta_blocks(block: &[u8], caps: &mut EdidColorCapabilities) {
         }
         at += 1 + len;
     }
+}
+
+/// Decode a CTA-861.3 Desired Content Max / Max Frame-Average Luminance code
+/// value (`50 * 2^(CV/32)` cd/m²).
+fn cta861_luminance_nits(cv: u8) -> u16 {
+    let nits = 50.0 * 2.0_f64.powf(f64::from(cv) / 32.0);
+    nits.round().clamp(1.0, f64::from(u16::MAX)) as u16
 }
 
 #[cfg(test)]
@@ -160,5 +209,17 @@ mod tests {
         cta[2] = 6; // DTD offset cuts inside the first data block
         let caps = edid_color_capabilities(&edid);
         assert!(!caps.hdr_pq);
+    }
+
+    #[test]
+    fn hdr_static_metadata_luminances_are_decoded() {
+        // CV 128 => 50 * 2^4 = 800 cd/m²; CV 96 => 50 * 2^3 = 400 cd/m².
+        // Min CV 51 => 800 * (51/255)^2 * 100 = 800 * 0.04 * 100 = 3200 (0.32 nits).
+        let edid = synthetic_edid(&[(CTA_EXT_HDR_STATIC_METADATA, &[0x04, 0x01, 128, 96, 51])]);
+        let caps = edid_color_capabilities(&edid);
+        assert!(caps.hdr_pq);
+        assert_eq!(caps.max_luminance_nits, Some(800));
+        assert_eq!(caps.max_fall_nits, Some(400));
+        assert_eq!(caps.min_luminance_0001_nits, Some(3200));
     }
 }

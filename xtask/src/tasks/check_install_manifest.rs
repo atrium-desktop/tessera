@@ -33,10 +33,10 @@ const PACKAGE: &str = "tessera";
 
 /// Binary targets that are not distribution artifacts.
 ///
-/// `xtask` is repository automation, and `tessera-lock-preview` and
-/// `tessera-settings-preview` are the feature-gated contributor harnesses
-/// the packaging guide explicitly excludes.
-const DEV_ONLY: [&str; 3] = ["xtask", "tessera-lock-preview", "tessera-settings-preview"];
+/// `xtask` is repository automation. Contributor-only executables such as the
+/// lock and Settings previews are Cargo examples (ADR-0278), not `bin`
+/// targets, so they never reach this list or `target/release/`.
+const DEV_ONLY: [&str; 1] = ["xtask"];
 
 /// Binary targets `scripts/install.sh` installs, from its quoted `BINARIES`
 /// list.
@@ -199,11 +199,8 @@ mod tests {
 
     #[test]
     fn development_only_targets_are_named_explicitly() {
-        // A new dev harness must be added here deliberately, not silently
-        // shipped or silently dropped.
-        assert!(DEV_ONLY.contains(&"xtask"));
-        assert!(DEV_ONLY.contains(&"tessera-lock-preview"));
-        assert!(DEV_ONLY.contains(&"tessera-settings-preview"));
-        assert!(!DEV_ONLY.contains(&"tessera-castd"));
+        // A new dev-only `bin` must be added here deliberately, not silently
+        // shipped or silently dropped; contributor tools belong in examples.
+        assert_eq!(DEV_ONLY, ["xtask"]);
     }
 }

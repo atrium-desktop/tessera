@@ -2614,3 +2614,99 @@ fn test_inv_arch_110_tearing_control_double_buffering_and_inert_lifecycle() {
     // Clearing null pointer gracefully
     unsafe { extensions::tearing_control_surface_destroyed(std::ptr::null_mut()) };
 }
+
+#[test]
+fn show_desktop_minimizes_all_visible_windows_and_restores_when_layout_unchanged() {
+    let mut server = Server::new().expect("Server::new");
+    let id1 = tessera_desktop::window::WindowId(10);
+    let id2 = tessera_desktop::window::WindowId(11);
+    let id_already_min = tessera_desktop::window::WindowId(12);
+
+    enroll_windows_on_current_workspace(&mut server.state, &[id1, id2, id_already_min]);
+
+    let mut s1 = mapped_toplevel_fixture(id1, 0x1010);
+    s1.position = tessera_primitives::Point { x: 40, y: 60 };
+    s1.window.size = tessera_primitives::Size { w: 640, h: 480 };
+    s1.state = &mut *server.state;
+
+    let mut s2 = mapped_toplevel_fixture(id2, 0x1020);
+    s2.position = tessera_primitives::Point { x: 200, y: 120 };
+    s2.window.size = tessera_primitives::Size { w: 800, h: 600 };
+    s2.window.state.maximized = true;
+    s2.state = &mut *server.state;
+
+    let mut s3 = mapped_toplevel_fixture(id_already_min, 0x1030);
+    s3.window.minimized = true;
+    s3.state = &mut *server.state;
+
+    server.state.surfaces.push(s1.as_mut());
+    server.state.surfaces.push(s2.as_mut());
+    server.state.surfaces.push(s3.as_mut());
+
+    // First click: minimizes all currently visible windows.
+    assert!(server.toggle_show_desktop());
+    assert!(s1.window.minimized);
+    assert!(s2.window.minimized);
+    assert!(s3.window.minimized);
+
+    // Second click with unchanged layout: restores exact previous geometry
+    // and leaves previously minimized windows minimized.
+    assert!(server.toggle_show_desktop());
+    assert!(!s1.window.minimized);
+    assert_eq!(s1.position, tessera_primitives::Point { x: 40, y: 60 });
+    assert_eq!(s1.window.size, tessera_primitives::Size { w: 640, h: 480 });
+
+    assert!(!s2.window.minimized);
+    assert_eq!(s2.position, tessera_primitives::Point { x: 200, y: 120 });
+    assert_eq!(s2.window.size, tessera_primitives::Size { w: 800, h: 600 });
+    assert!(s2.window.state.maximized);
+
+    assert!(s3.window.minimized);
+
+    server.state.surfaces.clear();
+}
+
+#[test]
+fn show_desktop_does_not_restore_stale_layout_after_intermediate_change() {
+    let mut server = Server::new().expect("Server::new");
+    let id1 = tessera_desktop::window::WindowId(20);
+    let id2 = tessera_desktop::window::WindowId(21);
+
+    enroll_windows_on_current_workspace(&mut server.state, &[id1, id2]);
+
+    let mut s1 = mapped_toplevel_fixture(id1, 0x2010);
+    s1.position = tessera_primitives::Point { x: 50, y: 50 };
+    s1.window.size = tessera_primitives::Size { w: 500, h: 400 };
+    s1.state = &mut *server.state;
+
+    let mut s2 = mapped_toplevel_fixture(id2, 0x2020);
+    s2.position = tessera_primitives::Point { x: 300, y: 200 };
+    s2.window.size = tessera_primitives::Size { w: 600, h: 500 };
+    s2.state = &mut *server.state;
+
+    server.state.surfaces.push(s1.as_mut());
+    server.state.surfaces.push(s2.as_mut());
+
+    // Minimize both windows via Show Desktop.
+    assert!(server.toggle_show_desktop());
+    assert!(s1.window.minimized);
+    assert!(s2.window.minimized);
+
+    // User restores one window manually in between -> layout changed!
+    s1.window.minimized = false;
+    s1.position = tessera_primitives::Point { x: 50, y: 50 };
+    s1.window.size = tessera_primitives::Size { w: 500, h: 400 };
+
+    // Clicking Show Desktop again must NOT restore s2; instead it minimizes s1.
+    assert!(server.toggle_show_desktop());
+    assert!(s1.window.minimized);
+    assert!(s2.window.minimized);
+
+    // Clicking Show Desktop once more (now with unchanged layout since the
+    // second minimize) restores only s1, not s2.
+    assert!(server.toggle_show_desktop());
+    assert!(!s1.window.minimized);
+    assert!(s2.window.minimized);
+
+    server.state.surfaces.clear();
+}

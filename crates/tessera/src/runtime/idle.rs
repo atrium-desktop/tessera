@@ -21,6 +21,10 @@ pub(super) enum IdleControl {
         inhibit: bool,
         reply: std::sync::mpsc::Sender<Result<bool, String>>,
     },
+    /// Reset compositor idle notification timers (`SimulateUserActivity`).
+    SimulateUserActivity {
+        reply: std::sync::mpsc::Sender<Result<(), String>>,
+    },
     /// The connection disconnected while holding an inhibitor.
     Disconnect,
 }
@@ -72,6 +76,10 @@ impl CompositorRuntime<'_> {
                     let effective = self.ipc_idle_inhibits.set(request.conn_id, inhibit);
                     self.server.set_ipc_idle_inhibit(effective);
                     let _ = reply.send(Ok(inhibit));
+                }
+                IdleControl::SimulateUserActivity { reply } => {
+                    self.server.note_user_activity();
+                    let _ = reply.send(Ok(()));
                 }
                 IdleControl::Disconnect => {
                     if let Some(effective) = self.ipc_idle_inhibits.disconnect(request.conn_id) {

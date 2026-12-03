@@ -1554,6 +1554,52 @@ fn set_idle_inhibit_round_trips() {
 }
 
 #[test]
+fn v36_vrr_output_projection_and_simulate_user_activity_round_trip() {
+    const { assert!(PROTOCOL_VERSION >= 36) };
+
+    let req = Request::SimulateUserActivity;
+    let json = serde_json::to_string(&req).unwrap();
+    assert_eq!(json, r#"{"type":"SimulateUserActivity"}"#);
+    assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
+
+    let resp = Response::UserActivitySimulated;
+    let json = serde_json::to_string(&resp).unwrap();
+    assert_eq!(json, r#"{"type":"UserActivitySimulated"}"#);
+    assert!(matches!(
+        serde_json::from_str::<Response>(&json).unwrap(),
+        Response::UserActivitySimulated
+    ));
+
+    let capable_output = tessera_desktop::output::OutputInfo {
+        connector: "DP-1".into(),
+        geometry: tessera_desktop::output::OutputGeometry::default(),
+        kind: OutputKind::External,
+        available_modes: Vec::new(),
+        color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
+        role: OutputRole::Extend,
+        role_source: tessera_desktop::output::OutputRoleSource::Auto,
+        vrr: tessera_desktop::output::OutputVrr { capable: true },
+        scanout_device: Default::default(),
+    };
+    let engaged = std::collections::BTreeMap::from([("DP-1".to_owned(), true)]);
+    let projected = OutputInfo::project_with_vrr(&[capable_output], &engaged);
+    assert_eq!(
+        projected[0].vrr,
+        OutputVrrStatus {
+            capable: true,
+            engaged: true,
+        }
+    );
+    let json = serde_json::to_string(&projected[0]).unwrap();
+    assert!(
+        json.contains(r#""vrr":{"capable":true,"engaged":true}"#),
+        "{json}"
+    );
+    let decoded: OutputInfo = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded.vrr, projected[0].vrr);
+}
+
+#[test]
 fn stream_output_started_response_round_trips() {
     let resp = Response::StreamOutputStarted {
         stream_id: 3,
@@ -1780,6 +1826,8 @@ fn enumerate_outputs_request_and_reply_match_the_wire_fixture() {
             available_modes: None,
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: OutputVrrStatus::default(),
+            scanout_device: Default::default(),
         }],
     };
     let json = serde_json::to_string(&lean).unwrap();
@@ -1801,6 +1849,8 @@ fn enumerate_outputs_request_and_reply_match_the_wire_fixture() {
             available_modes: None,
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: OutputVrrStatus::default(),
+            scanout_device: Default::default(),
         }]
     );
 
@@ -1820,6 +1870,8 @@ fn enumerate_outputs_request_and_reply_match_the_wire_fixture() {
             }]),
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: OutputVrrStatus::default(),
+            scanout_device: Default::default(),
         }],
     };
     let json = serde_json::to_string(&rich).unwrap();
@@ -1866,6 +1918,8 @@ fn output_info_project_marks_primary_and_scales_rectangles() {
             color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         },
         tessera_desktop::output::OutputInfo {
             connector: "DP-1".into(),
@@ -1885,6 +1939,8 @@ fn output_info_project_marks_primary_and_scales_rectangles() {
             color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         },
     ];
     let projected = OutputInfo::project(&infos);
@@ -1923,6 +1979,8 @@ fn output_info_projects_a_mirror_at_its_source_rectangle() {
             color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         },
         tessera_desktop::output::OutputInfo {
             connector: "HDMI-A-1".into(),
@@ -1937,6 +1995,8 @@ fn output_info_projects_a_mirror_at_its_source_rectangle() {
                 source: "eDP-1".into(),
             },
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         },
     ];
     let projected = OutputInfo::project(&infos);
@@ -2130,6 +2190,8 @@ fn virtual_output_and_renegotiate_requests_round_trip_and_project_kind() {
             color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         },
         tessera_desktop::output::OutputInfo {
             connector: "VIRTUAL-1".into(),
@@ -2149,6 +2211,8 @@ fn virtual_output_and_renegotiate_requests_round_trip_and_project_kind() {
             color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         },
     ];
     let projected = OutputInfo::project(&infos);

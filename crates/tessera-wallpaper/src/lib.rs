@@ -395,6 +395,9 @@ impl Wallpaper {
         if let Some(parallax) = self.parallax.as_mut() {
             parallax.set_reduced_motion(reduced);
         }
+        if let SourceKind::Video(video) = &mut self.source {
+            video.set_reduced_motion(reduced);
+        }
     }
 
     /// Delay after which the wallpaper's visible frame changes, if the

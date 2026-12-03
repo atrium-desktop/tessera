@@ -261,8 +261,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // which never reads the environment itself. A failure is fatal —
     // interaction-domain portals cannot work without a runtime directory.
     server.set_runtime_dir(tessera_env::runtime_dir()?);
+    // Only per-output DRM targets compose transformed outputs (ADR-0273);
+    // elsewhere `[[output]] transform` is diagnosed but not applied.
+    server.set_output_transforms_supported(host.name() == "drm");
     server.set_outputs(host.output_infos());
     server.set_color_pipeline(host.color_pipeline());
+    server.set_output_color_pipelines(
+        host.output_infos()
+            .into_iter()
+            .map(|output| {
+                let pipeline = host.output_color_pipeline(&output.connector);
+                (output.connector, pipeline)
+            })
+            .collect(),
+    );
+    server.set_output_dmabuf_scanout(host.output_dmabuf_scanout());
     log::info!("server: listening on WAYLAND_DISPLAY={}", server.socket());
     // Client commits and capture-worker completions share one pollable wakeup
     // fd. Capture post-processing can therefore leave the compositor fully
@@ -663,6 +676,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         configurable: host.name() == "drm",
         topology: configured_display_topology(config.as_ref()),
         outputs: server.output_infos(),
+        vrr_modes: configured_vrr_modes(config.as_ref()),
         error: None,
         pending_revert_seconds: None,
     };
@@ -1089,6 +1103,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         sched_plan.nice_for(sched::ThreadRole::Frame),
     );
 
+    let output_transforms_supported = host.name() == "drm";
     CompositorRuntime {
         notif_queue,
         config_path,
@@ -1129,6 +1144,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         agent_activity_sequence,
         start,
         wallpaper,
+        wallpaper_reload_pending: false,
         clear,
         frame_count,
         retained_output_fences: RetainedOutputFences::default(),
@@ -1141,6 +1157,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         overlay_telemetry: tessera_composite::presentation::OverlayTelemetry::new(),
         overlay_offload_enabled,
         overlay_state: tessera_composite::presentation::OverlayState::default(),
+        overlay_rejections: tessera_composite::presentation::OverlayRejectionMemo::default(),
+        underlay_activity: tessera_composite::presentation::UnderlayActivityTracker::default(),
+        underlay_telemetry: tessera_composite::presentation::UnderlayTelemetry::new(),
+        output_content_types: std::collections::BTreeMap::new(),
+        output_vrr: std::collections::BTreeMap::new(),
+        vrr_cursor_throttle: tessera_composite::presentation::VrrCursorThrottle::default(),
+        last_submission_was_cursor_only: false,
+        output_transforms_supported,
         keyboard_capture,
         double_super: tessera_desktop::keybind::DoubleSuperDetector::new(),
         keymap,

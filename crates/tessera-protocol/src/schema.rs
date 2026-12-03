@@ -137,7 +137,14 @@ use crate::journal::{JournalEntry, JournalSnapshot};
 /// in-memory observability event bus with `EventTopic`, `ts_wall_ms`,
 /// `correlation_id`, topic-filtered `GetJournal`/`SubscribeJournal`, and
 /// `PublishEvent`/`EventPublished` for `JournalMutation::External`.
-pub const PROTOCOL_VERSION: u32 = 35;
+/// Version 36 (ADR-0272, ADR-0271, ADR-0276) adds per-output VRR capability
+/// and runtime engaged state (`OutputInfo::vrr`, `DisplaySettings::vrr`,
+/// `DisplayStatus::vrr_modes`), `Request::SimulateUserActivity` /
+/// `Response::UserActivitySimulated` for forwarding ScreenSaver activity
+/// resets through the `tessera-idle` scope, and per-output scanout GPU
+/// ownership (`OutputInfo::scanout_device`, `dev_id`/`foreign`) for multi-GPU
+/// introspection.
+pub const PROTOCOL_VERSION: u32 = 36;
 /// Built-in owner-only scope used by native `tessera` commands for Interaction Domain
 /// recovery and administration. The Unix socket remains user-private; naming
 /// this scope opts the connection into the high-risk Interaction Domain operation allowlist
@@ -171,6 +178,12 @@ pub const LOCAL_PORTAL_SCOPE: &str = "atrium-portal";
 /// later invocation can raise the running window. Every other command is
 /// refused by name.
 pub const LOCAL_SETTINGS_SCOPE: &str = "tessera-settings";
+/// Built-in scope for the idle daemon (`tessera-idle`, ADR-0271). Its only
+/// operation is [`ActorCapability::IdleInhibit`]: the daemon forwards the
+/// session-bus `org.freedesktop.ScreenSaver` inhibitors it serves into one
+/// connection-scoped compositor inhibitor. The compositor process itself
+/// stays D-Bus-free (ADR-0207).
+pub const LOCAL_IDLE_SCOPE: &str = "tessera-idle";
 
 /// The capability classes a client may hold (ADR-0027).
 ///
@@ -1023,6 +1036,43 @@ pub struct JournalCursor {
     pub latest_seq: u64,
 }
 
+/// Per-output adaptive-sync (VRR) capability and runtime engagement reported
+/// over IPC (version 36, ADR-0272).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct OutputVrrStatus {
+    /// The connector advertises `vrr_capable` and its CRTC exposes `VRR_ENABLED`.
+    #[serde(default)]
+    pub capable: bool,
+    /// The kernel accepted `VRR_ENABLED = 1` for this output right now.
+    #[serde(default)]
+    pub engaged: bool,
+}
+
+impl OutputVrrStatus {
+    pub fn is_default(&self) -> bool {
+        !self.capable && !self.engaged
+    }
+}
+
+/// Scanout GPU ownership of one output as reported over IPC (version 36,
+/// ADR-0276, `[INV-ARCH-173]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct OutputScanoutStatus {
+    /// Linux DRM `dev_t` of the KMS card owning this output's CRTC.
+    #[serde(default)]
+    pub dev_id: u64,
+    /// True when that card differs from the compositor's single render device,
+    /// so cross-device copies or direct peer imports happen for this output.
+    #[serde(default)]
+    pub foreign: bool,
+}
+
+impl OutputScanoutStatus {
+    pub fn is_default(&self) -> bool {
+        self.dev_id == 0 && !self.foreign
+    }
+}
+
 /// One output as the IPC reports it — the payload of [`Response::Outputs`]
 /// for both [`Request::GetOutputs`] and [`Request::EnumerateOutputs`]
 /// (version 29, ADR-0126). `connector` is the stable identity, `primary`
@@ -1032,7 +1082,8 @@ pub struct JournalCursor {
 /// `GetOutputs`/[`Request::Observe`] replies; `EnumerateOutputs` omits
 /// them. `role` and `role_source` (version 34) separate an extended output
 /// from a mirror and say whether the role was explicit or automatic; a
-/// mirror's `rect` is exactly its source's.
+/// mirror's `rect` is exactly its source's. `vrr` (version 36, ADR-0272)
+/// carries hardware capability and live engagement.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OutputInfo {
     pub connector: String,
@@ -1065,6 +1116,15 @@ pub struct OutputInfo {
     /// topology policy. Settings uses this to offer and restore `Automatic`.
     #[serde(default)]
     pub role_source: tessera_desktop::output::OutputRoleSource,
+    /// Adaptive-sync capability and runtime engaged state (version 36, ADR-0272).
+    /// Skipped when neither capable nor engaged so pre-36 lean wire fixtures
+    /// stay identical.
+    #[serde(default, skip_serializing_if = "OutputVrrStatus::is_default")]
+    pub vrr: OutputVrrStatus,
+    /// Scanout GPU ownership (version 36, ADR-0276). Skipped when unknown so
+    /// single-GPU wire fixtures stay identical.
+    #[serde(default, skip_serializing_if = "OutputScanoutStatus::is_default")]
+    pub scanout_device: OutputScanoutStatus,
 }
 
 impl OutputInfo {
@@ -1081,6 +1141,15 @@ impl OutputInfo {
     /// selects outputs in. The rich `geometry` and `available_modes` fields
     /// are populated; `EnumerateOutputs` strips them before replying.
     pub fn project(infos: &[tessera_desktop::output::OutputInfo]) -> Vec<Self> {
+        Self::project_with_vrr(infos, &std::collections::BTreeMap::new())
+    }
+
+    /// Project outputs into the IPC shape with each connector's runtime VRR
+    /// engagement state (ADR-0272).
+    pub fn project_with_vrr(
+        infos: &[tessera_desktop::output::OutputInfo],
+        vrr_engaged: &std::collections::BTreeMap<String, bool>,
+    ) -> Vec<Self> {
         let render_scale = infos
             .first()
             .map(|output| output.geometry.scale.as_f32())
@@ -1124,6 +1193,15 @@ impl OutputInfo {
                     available_modes: Some(output.available_modes.clone()),
                     role: output.role.clone(),
                     role_source: output.role_source,
+                    vrr: OutputVrrStatus {
+                        capable: output.vrr.capable,
+                        engaged: output.vrr.capable
+                            && vrr_engaged.get(&output.connector).copied().unwrap_or(false),
+                    },
+                    scanout_device: OutputScanoutStatus {
+                        dev_id: output.scanout_device.dev_id,
+                        foreign: output.scanout_device.foreign,
+                    },
                 }
             })
             .collect();
@@ -1791,6 +1869,11 @@ pub enum Request {
     /// releases the inhibitor automatically when the owning connection
     /// disconnects.
     SetIdleInhibit { inhibit: bool },
+    /// Reset compositor idle notification timers as user activity (version 36,
+    /// ADR-0271). Uses the exact same fail-closed authorization as
+    /// [`Request::SetIdleInhibit`]: `control`, a live lease, and an explicit
+    /// [`ActorCapability::IdleInhibit`] entry in the connection's named scope.
+    SimulateUserActivity,
     /// Ask the user to interactively pick a screen target through
     /// compositor chrome (ADR-0054). The screen freezes, the matching
     /// selector opens, and the connection blocks until the user confirms or
@@ -2053,6 +2136,9 @@ pub enum Response {
     IdleInhibitSet {
         inhibited: bool,
     },
+    /// Reply to [`Request::SimulateUserActivity`] (version 36): the
+    /// compositor reset its idle timers.
+    UserActivitySimulated,
     /// Reply to [`Request::PickTarget`] (ADR-0054): what the user picked,
     /// or [`PickResult::Cancelled`].
     Picked {
@@ -2125,6 +2211,7 @@ impl std::fmt::Debug for Response {
             Self::VirtualOutputResized { .. } => "VirtualOutputResized",
             Self::VirtualOutputDestroyed { .. } => "VirtualOutputDestroyed",
             Self::IdleInhibitSet { .. } => "IdleInhibitSet",
+            Self::UserActivitySimulated => "UserActivitySimulated",
             Self::Picked { .. } => "Picked",
             Self::AppPicked { .. } => "AppPicked",
             Self::SecretPrompted { .. } => "SecretPrompted",

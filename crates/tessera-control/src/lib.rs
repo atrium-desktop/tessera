@@ -496,6 +496,7 @@ fn dispatch_display(
                             scale,
                             position,
                             primary,
+                            vrr: None,
                             tentative: true,
                         },
                     },

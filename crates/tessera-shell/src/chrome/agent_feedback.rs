@@ -975,7 +975,7 @@ fn render_background_activity(
                     width: rect.w,
                     height: rect.h,
                     gap: 8.0,
-                    pad: 8.0,
+                    padding: optics_ui::Insets::all(8.0),
                     cross: Align::Center,
                     ..Default::default()
                 })

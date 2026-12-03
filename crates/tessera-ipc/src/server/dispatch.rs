@@ -11,6 +11,7 @@ fn is_builtin_scope_name(name: &str) -> bool {
             | LOCAL_INTERACTION_DOMAIN_ADMIN_SCOPE
             | LOCAL_PORTAL_SCOPE
             | LOCAL_SETTINGS_SCOPE
+            | LOCAL_IDLE_SCOPE
     )
 }
 
@@ -2200,6 +2201,44 @@ pub(super) fn drive_read_loop<H: Handler>(
                     } else {
                         tessera_protocol::journal::CapabilityUseAction::Disable
                     },
+                    &response,
+                );
+                response
+            }
+            Request::SimulateUserActivity => {
+                // Fail-closed behind the exact same IdleInhibit scope gate as
+                // SetIdleInhibit so only authorized idle bridges may reset
+                // compositor inactivity timers (ADR-0271).
+                let current_scope = live_scope.resolve(handler);
+                let op_allowed = current_scope.as_ref().is_some_and(|scope| {
+                    scope
+                        .ops
+                        .as_ref()
+                        .is_some_and(|ops| ops.contains(&ActorCapability::IdleInhibit))
+                });
+                let response = if !granted.control {
+                    Response::Error {
+                        message: "SimulateUserActivity requires the control capability".into(),
+                    }
+                } else if !lease_alive {
+                    Response::Error {
+                        message: "privileged capability lease expired".into(),
+                    }
+                } else if !op_allowed {
+                    Response::Error {
+                        message: "out of scope".into(),
+                    }
+                } else {
+                    match handler.simulate_user_activity(conn_id) {
+                        Ok(()) => Response::UserActivitySimulated,
+                        Err(message) => Response::Error { message },
+                    }
+                };
+                audit_capability_response(
+                    handler,
+                    &live_scope,
+                    ActorCapability::IdleInhibit,
+                    tessera_protocol::journal::CapabilityUseAction::Apply,
                     &response,
                 );
                 response

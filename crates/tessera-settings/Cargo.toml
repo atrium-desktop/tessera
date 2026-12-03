@@ -9,18 +9,17 @@ license.workspace = true
 rust-version.workspace = true
 build = "build.rs"
 
-[features]
-default = []
-dev-preview = []
-
 [[bin]]
 name = "tessera-settings"
 path = "src/main.rs"
 
-[[bin]]
-name = "tessera-settings-preview"
-path = "src/preview_main.rs"
-required-features = ["dev-preview"]
+# Development-only inspection host (ADR-0278). An example, so `cargo build`
+# and `cargo install` never produce it; `test = true` keeps its unit tests in
+# the default `cargo test` / `cargo nextest run` selection.
+[[example]]
+name = "settings-preview"
+path = "examples/settings-preview/main.rs"
+test = true
 
 [dependencies]
 ash.workspace = true

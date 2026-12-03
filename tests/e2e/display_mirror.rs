@@ -70,6 +70,8 @@ fn make_output(
         color_caps: Default::default(),
         role: OutputRole::Extend,
         role_source: OutputRoleSource::Auto,
+        vrr: Default::default(),
+        scanout_device: Default::default(),
     }
 }
 

@@ -45,25 +45,21 @@ tessera-audit = { path = "crates/tessera-audit" }
 # ../optics/crates/* and sets `OPTICS_DYNAMIC=1` for fast shared-library
 # iteration; downstream packagers that prefer shared system libraries can set
 # `OPTICS_DYNAMIC=1` in the build environment.
-optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.89", features = ["static"] }
-optics-gfx-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.89", features = ["static"] }
+optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.96", features = ["static"] }
+optics-gfx-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.96", features = ["static"] }
 # optics-ui (immediate-mode UI engine) is the Chrome layer above the graphics
-# canvas: layout, widget store, damage tracking, and the accessibility tree.
-# Since Optics v0.0.88 (Optics ADR-0174) it carries no icon pack: Tessera
-# registers its own vector glyphs per UI context (`tessera-design::icons`).
-optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.89", features = ["static"] }
-optics-ui-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.89", features = ["static"] }
-# optics-motion (motion vocabulary; ADR-0172, Optics ADR-0170) provides analytic
-# springs and easing; v0.0.53 adds the explicit `reduced_motion` flag to every
-# advance entry point. Header-only on the C side and pure Safe Rust here
-# (Optics ADR-0158), so there is no optics-motion-sys FFI crate and no native
-# library to discover or rpath.
-optics-motion = { git = "https://github.com/ming2k/optics", tag = "v0.0.89" }
+# canvas: layout, widget store, damage tracking, motion primitives, and the
+# accessibility tree. Since Optics v0.0.88 (Optics ADR-0174) it carries no
+# icon pack: Tessera registers its own vector glyphs per UI context
+# (`tessera-design::icons`). Since Optics v0.0.91 (Optics ADR-0177) it also
+# provides the pure Safe Rust motion primitives at `optics_ui::motion`.
+optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.96", features = ["static"] }
+optics-ui-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.96", features = ["static"] }
 # optics-build is the shared Optics build-script plumbing (uninstalled-tree
 # discovery, pkg-config probing, link mode, bindgen defaults). Tessera's own
 # native crates (`tessera-material`, `tessera-scene`) use it to find the gfx
 # headers they compile against, exactly as Optics' -sys crates do.
-optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.89" }
+optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.96" }
 # Tessera-owned native graphics built on the Optics gfx public RHI (ADR-0262).
 # Optics v0.0.88 retired its material, scene and SVG libraries (Optics
 # ADR-0174); the frosted/liquid-glass backdrop materials and the glTF/VRM
@@ -199,19 +195,33 @@ tessera-image = { opt-level = 2 }
 [profile.dev.package."*"]
 opt-level = 1
 
-# Dedicated profiling & benchmark profile: avoids ThinLTO compile delays
-# while maintaining near-release runtime speed with full debug symbols.
+# Tight-loop profile: release codegen without the ThinLTO relink tax, plus
+# symbolication that survives the linker.
+#
+# The inherited `opt-level = 2` holds a 120 Hz 5 MP frame budget that `dev`
+# cannot, while `lto = false` and 16 codegen units keep relinks short enough to
+# iterate. `strip = "none"` is load-bearing, not decorative: a custom profile
+# inherits *every* key of its parent, so without this line `[profile.release]`'s
+# `strip = "symbols"` would silently discard the debuginfo requested below and
+# leave `perf` samples and panic backtraces unresolved. `line-tables-only`
+# keeps symbol names and line numbers at a fraction of `full`'s size;
+# single-stepping with local variables stays the `dev` profile's job (ADR-0279).
+#
+# `cargo xtask check-profile` fails closed on any profile that enables debuginfo
+# while its effective `strip` removes it.
 [profile.release-fast]
 inherits = "release"
-debug = "full"
+debug = "line-tables-only"
+strip = "none"
 lto = false
 codegen-units = 16
 
 # Release builds favor a smaller binary: thin LTO plus a single codegen unit
 # deduplicates generics across crate boundaries, and the symbol table is
 # stripped. Panic messages still carry file:line, but stripped binaries
-# resolve no function names in backtraces — keep that in mind when debugging
-# production crashes.
+# resolve no function names in backtraces — that evidence belongs to
+# `release-fast`, never to the artifact users install. The `check-profile`
+# gate keeps this profile stripped and debuginfo-free.
 [profile.release]
 opt-level = 2
 lto = "thin"

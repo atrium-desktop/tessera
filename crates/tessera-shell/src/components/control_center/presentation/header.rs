@@ -281,7 +281,7 @@ impl ControlCenter {
                                     height: rect.h,
                                     corner_radii: optics_ui::CornerRadii::uniform(10.0),
                                     gap: 6.0,
-                                    pad: 8.0,
+                                    padding: optics_ui::Insets::all(8.0),
                                     cross: Align::Center,
                                     bg: if destructive {
                                         hud.selection_surface

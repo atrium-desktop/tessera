@@ -86,7 +86,7 @@ pub(super) fn render_compact_quick_toggle_tile(
         .with_opts(&LayoutOpts {
             width: size.0,
             height: size.1,
-            pad: 8.0,
+            padding: optics_ui::Insets::all(8.0),
             corner_radii: optics_ui::CornerRadii::uniform(16.0),
             cross: Align::Center,
             gap: 8.0,
@@ -195,7 +195,7 @@ pub(super) fn render_expandable_quick_toggle_tile(
         .with_opts(&LayoutOpts {
             width: size.0,
             height: size.1,
-            pad: 10.0,
+            padding: optics_ui::Insets::all(10.0),
             corner_radii: optics_ui::CornerRadii::uniform(16.0),
             cross: Align::Center,
             gap: 8.0,
@@ -336,7 +336,7 @@ pub(super) fn render_horizontal_fader(
             // height must cover (see `fader_h` in the Quick Controls grid). The
             // old 6px gap left the trough crowding the card's bottom rim.
             gap: 8.0,
-            pad: 10.0,
+            padding: optics_ui::Insets::all(10.0),
             corner_radii: optics_ui::CornerRadii::uniform(16.0),
             bg: hud.surface_recessed,
             border: hud.border,
@@ -469,7 +469,7 @@ pub(super) fn render_kbd_backlight_tiers(
             width: size.0,
             height: size.1,
             gap: 8.0,
-            pad,
+            padding: optics_ui::Insets::all(pad),
             corner_radii: optics_ui::CornerRadii::uniform(16.0),
             bg: hud.surface_recessed,
             border: hud.border,

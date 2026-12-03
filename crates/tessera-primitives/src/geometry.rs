@@ -240,7 +240,11 @@ impl Transform {
 
     /// Point form of [`Self::map_buffer_rect_to_surface`]. Raw buffer pixels
     /// become post-transform buffer pixels (before `buffer_scale`).
-    fn map_buffer_point_to_surface(self, point: (f64, f64), buffer_dims: (i32, i32)) -> (f64, f64) {
+    pub fn map_buffer_point_to_surface(
+        self,
+        point: (f64, f64),
+        buffer_dims: (i32, i32),
+    ) -> (f64, f64) {
         let (px, py) = point;
         let bwi = buffer_dims.0.max(1) as f64;
         let bhi = buffer_dims.1.max(1) as f64;
@@ -257,8 +261,13 @@ impl Transform {
     }
 
     /// Inverse of [`Self::map_buffer_point_to_surface`]: post-transform buffer
-    /// pixels back to raw buffer pixels.
-    fn map_surface_point_to_buffer(self, point: (f64, f64), buffer_dims: (i32, i32)) -> (f64, f64) {
+    /// pixels back to raw buffer pixels. `buffer_dims` is the *raw* buffer's
+    /// `(width, height)`.
+    pub fn map_surface_point_to_buffer(
+        self,
+        point: (f64, f64),
+        buffer_dims: (i32, i32),
+    ) -> (f64, f64) {
         let (ux, uy) = point;
         let bwi = buffer_dims.0.max(1) as f64;
         let bhi = buffer_dims.1.max(1) as f64;
@@ -271,6 +280,57 @@ impl Transform {
             Transform::FlipRotate90 => (uy, ux),
             Transform::FlipRotate180 => (ux, bhi - uy),
             Transform::FlipRotate270 => (bwi - uy, bhi - ux),
+        }
+    }
+
+    /// Inverse of [`Self::map_buffer_rect_to_surface`]: a post-transform
+    /// rectangle back to raw buffer pixels, as the tight bounding box of its
+    /// transformed corners. `buffer_dims` is the *raw* buffer's
+    /// `(width, height)`.
+    pub fn map_surface_rect_to_buffer(self, rect: Rect, buffer_dims: (i32, i32)) -> Rect {
+        let corners = [
+            (rect.origin.x, rect.origin.y),
+            (rect.origin.x + rect.size.w, rect.origin.y),
+            (rect.origin.x, rect.origin.y + rect.size.h),
+            (rect.origin.x + rect.size.w, rect.origin.y + rect.size.h),
+        ];
+        let mut x0 = f64::MAX;
+        let mut y0 = f64::MAX;
+        let mut x1 = f64::MIN;
+        let mut y1 = f64::MIN;
+        for (x, y) in corners {
+            let (bx, by) =
+                self.map_surface_point_to_buffer((f64::from(x), f64::from(y)), buffer_dims);
+            x0 = x0.min(bx);
+            y0 = y0.min(by);
+            x1 = x1.max(bx);
+            y1 = y1.max(by);
+        }
+        Rect::new(
+            x0.round() as i32,
+            y0.round() as i32,
+            (x1 - x0).round() as i32,
+            (y1 - y0).round() as i32,
+        )
+    }
+
+    /// The affine map of [`Self::map_surface_point_to_buffer`] as a 2D matrix
+    /// `[m0, m1, m2, m3, m4, m5]` with `x' = m0·x + m2·y + m4` and
+    /// `y' = m1·x + m3·y + m5` (the optics `mat3x2` layout). Drawing an
+    /// upright image under this matrix writes framebuffer orientation
+    /// (ADR-0273). `buffer_dims` is the *raw* buffer's `(width, height)`.
+    pub fn surface_to_buffer_matrix(self, buffer_dims: (i32, i32)) -> [f64; 6] {
+        let w = f64::from(buffer_dims.0.max(1));
+        let h = f64::from(buffer_dims.1.max(1));
+        match self {
+            Transform::Normal => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            Transform::Rotate90 => [0.0, -1.0, 1.0, 0.0, 0.0, h],
+            Transform::Rotate180 => [-1.0, 0.0, 0.0, -1.0, w, h],
+            Transform::Rotate270 => [0.0, 1.0, -1.0, 0.0, w, 0.0],
+            Transform::FlipHorizontal => [-1.0, 0.0, 0.0, 1.0, w, 0.0],
+            Transform::FlipRotate90 => [0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+            Transform::FlipRotate180 => [1.0, 0.0, 0.0, -1.0, 0.0, h],
+            Transform::FlipRotate270 => [0.0, -1.0, -1.0, 0.0, w, h],
         }
     }
 
@@ -405,6 +465,34 @@ pub fn logical_surface_extent(
     )
 }
 
+/// Raw buffer-pixel rectangle a KMS plane samples, in the 16.16 fixed-point
+/// units of the `SRC_X/SRC_Y/SRC_W/SRC_H` plane properties.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ScanoutSource {
+    pub x: u64,
+    pub y: u64,
+    pub w: u64,
+    pub h: u64,
+}
+
+impl ScanoutSource {
+    /// The whole `width × height` buffer.
+    pub fn full(width: u32, height: u32) -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            w: u64::from(width) << 16,
+            h: u64::from(height) << 16,
+        }
+    }
+
+    /// Whether the plane samples the whole buffer unscaled into a
+    /// `width × height` destination.
+    pub fn is_identity(&self, buffer: (u32, u32), destination: (u32, u32)) -> bool {
+        *self == Self::full(buffer.0, buffer.1) && buffer == destination
+    }
+}
+
 impl SurfaceGeometry {
     /// Post-transform buffer extent before `buffer_scale` is applied. A 90° or
     /// 270° buffer transform swaps the raw buffer's axes.
@@ -421,6 +509,55 @@ impl SurfaceGeometry {
     pub fn local_extent(&self, buffer_width: i32, buffer_height: i32) -> (i32, i32) {
         let post_transform = self.post_transform_extent(buffer_width, buffer_height);
         logical_surface_extent(post_transform, self.buffer_scale, None, None)
+    }
+
+    /// The raw buffer rectangle a KMS plane must sample to reproduce what the
+    /// renderer samples, or `None` when plane `SRC_*` cannot express it.
+    ///
+    /// Only the normal buffer transform is expressible today (plane rotation
+    /// and reflection are not programmed). A `wp_viewport` source is in
+    /// surface-local logical units, so it maps to buffer pixels by
+    /// `buffer_scale`. A source that leaves the buffer, an empty source, and
+    /// any in-flight transition deformation are rejected. Destination scaling
+    /// is not decided here: the caller pairs this source with the
+    /// composited destination rect, and `TEST_ONLY` proves the plane can
+    /// scale between them.
+    pub fn scanout_source(&self, buffer_width: i32, buffer_height: i32) -> Option<ScanoutSource> {
+        if self.transform != Transform::Normal
+            || self.transition_size.is_some()
+            || self.transition_opacity.is_some()
+            || self.minimize_warp.is_some()
+            || buffer_width <= 0
+            || buffer_height <= 0
+        {
+            return None;
+        }
+        let Some(source) = self.viewport_src else {
+            return Some(ScanoutSource::full(
+                buffer_width as u32,
+                buffer_height as u32,
+            ));
+        };
+        let scale = i64::from(self.buffer_scale.max(1));
+        let x = i64::from(source.origin.x) * scale;
+        let y = i64::from(source.origin.y) * scale;
+        let w = i64::from(source.size.w) * scale;
+        let h = i64::from(source.size.h) * scale;
+        if x < 0
+            || y < 0
+            || w <= 0
+            || h <= 0
+            || x + w > i64::from(buffer_width)
+            || y + h > i64::from(buffer_height)
+        {
+            return None;
+        }
+        Some(ScanoutSource {
+            x: (x as u64) << 16,
+            y: (y as u64) << 16,
+            w: (w as u64) << 16,
+            h: (h as u64) << 16,
+        })
     }
 
     /// The source rectangle the renderer samples, in surface-local logical
@@ -700,6 +837,58 @@ pub struct SurfaceDmabuf {
     /// `Async` permits asynchronous page flips (tearing) if and only if
     /// the frame qualifies for direct scanout and hardware supports it.
     pub presentation_hint: PresentationHint,
+}
+
+/// Kind of content a client declares for a surface (`wp_content_type_v1`).
+/// A hint: the compositor may tune presentation (for example the HDMI/DP
+/// connector `content type` property) but never changes correctness for it.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ContentType {
+    /// No content type applies, or the client did not say.
+    #[default]
+    None,
+    /// Digital still pictures; present with minimal processing.
+    Photo,
+    /// Video or animation; present with accurate timing.
+    Video,
+    /// A running game; present with low latency.
+    Game,
+}
+
+impl ContentType {
+    /// Map a `wp_content_type_v1.type` wire value. `None` for a value the
+    /// protocol does not define.
+    pub const fn from_protocol(value: u32) -> Option<Self> {
+        Some(match value {
+            0 => Self::None,
+            1 => Self::Photo,
+            2 => Self::Video,
+            3 => Self::Game,
+            _ => return None,
+        })
+    }
+
+    /// Precedence when one window's surface tree mixes types: the most
+    /// timing-sensitive content wins (game > video > photo > none).
+    pub const fn precedence(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Photo => 1,
+            Self::Video => 2,
+            Self::Game => 3,
+        }
+    }
+
+    /// The more timing-sensitive of two types.
+    pub const fn max(self, other: Self) -> Self {
+        if other.precedence() > self.precedence() {
+            other
+        } else {
+            self
+        }
+    }
 }
 
 /// Presentation hint requested by a client surface (`wp_tearing_control_v1`).

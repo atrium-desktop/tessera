@@ -15,6 +15,7 @@ negative_knowledge: true
 - Deciders: Tessera Maintainers
 - Amends: [ADR-0159](0159-package-boundaries-follow-capabilities.md)
 - Related: [ADR-0026](0026-configuration-system.md), [ADR-0070](0070-svg-cursors-with-bundled-bibata-fallback.md)
+- Amended by: [ADR-0279](0279-build-profiles-keep-symbolication-and-ship-stripped.md) — the diagnostic profile keeps symbolication and the shipping profile stays stripped
 
 ---
 

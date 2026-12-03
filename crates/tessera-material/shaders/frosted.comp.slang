@@ -1,17 +1,11 @@
 // frosted.comp.slang
 // Classic non-distorting frosted glass material shader (ADR-0063, ADR-0156).
 
-#include "optics/gfx/shaders/optics_gfx_sdf.slang"
-
-[[vk::binding(0, 0)]] Texture2D u_sampled[];
-[[vk::binding(1, 0)]]
 #ifdef TESSERA_MATERIAL_STORAGE_RGBA16F
-[[vk::image_format("rgba16f")]]
-#else
-[[vk::image_format("rgba8")]]
+#define OPTICS_GFX_BINDLESS_STORAGE_RGBA16F
 #endif
-RWTexture2D<float4> u_storage[];
-[[vk::binding(2, 0)]] SamplerState u_samplers[];
+#include "optics/gfx/shaders/optics_gfx_bindless.slang"
+#include "optics/gfx/shaders/optics_gfx_sdf.slang"
 
 struct FrostedPush {
     uint input_handle;
@@ -58,8 +52,8 @@ float prng_dither(float2 uv)
 
 float4 sample_image(uint handle, float2 uv)
 {
-    return u_sampled[NonUniformResourceIndex(handle & 0x0FFFFFFFu)].SampleLevel(
-        u_samplers[NonUniformResourceIndex(pc.sampler_handle & 0x0FFFFFFFu)],
+    return optics_gfx_bindless_sampled[NonUniformResourceIndex(optics_gfx_bindless_slot(handle))].SampleLevel(
+        optics_gfx_bindless_samplers[NonUniformResourceIndex(optics_gfx_bindless_slot(pc.sampler_handle))],
         clamp(uv, float2(0.0), float2(1.0)),
         0.0
     );
@@ -67,16 +61,16 @@ float4 sample_image(uint handle, float2 uv)
 
 void store_source_over(uint2 pixel, float4 source)
 {
-    uint handle = NonUniformResourceIndex(pc.output_handle & 0x0FFFFFFFu);
-    float4 destination = u_storage[handle][pixel];
-    u_storage[handle][pixel] = source + destination * (1.0 - source.a);
+    uint handle = NonUniformResourceIndex(optics_gfx_bindless_slot(pc.output_handle));
+    float4 destination = optics_gfx_bindless_storage[handle][pixel];
+    optics_gfx_bindless_storage[handle][pixel] = source + destination * (1.0 - source.a);
 }
 
 float rounded_rect_sdf(float2 p, float4 bounds, float requested_radius)
 {
     float2 half_extent = max(bounds.zw * 0.5, float2(0.001));
     float2 centre = bounds.xy + half_extent;
-    return optics_gfx_sdf_round_rect(p - centre, half_extent, requested_radius);
+    return optics_gfx_sdf_rrect(p - centre, half_extent, float4(requested_radius), 0.0f);
 }
 
 [numthreads(16, 16, 1)]

@@ -144,9 +144,9 @@ impl Motion {
         let rate = 1.0 / tau;
         let dt_sec = dt.as_secs_f32().min(0.050);
         self.current.0 =
-            optics_motion::approach(self.current.0, self.target.0, rate, dt_sec, false);
+            optics_ui::motion::approach(self.current.0, self.target.0, rate, dt_sec, false);
         self.current.1 =
-            optics_motion::approach(self.current.1, self.target.1, rate, dt_sec, false);
+            optics_ui::motion::approach(self.current.1, self.target.1, rate, dt_sec, false);
         if !self.is_animating() {
             self.current = self.target;
         }

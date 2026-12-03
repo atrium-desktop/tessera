@@ -1224,6 +1224,12 @@ pub(crate) unsafe fn minimize_toplevel_record(rec: *mut SurfaceRec) {
                 origin: (*rec).position,
                 size: (*rec).window.size,
             };
+            if (*rec).saved_floating_rect.is_none()
+                && !(*rec).window.state.maximized
+                && !(*rec).window.state.fullscreen
+            {
+                (*rec).saved_floating_rect = Some(old);
+            }
             let window_id = (*rec).window.id;
             let target = minimize_flight_target(&*state, window_id, old);
             (*rec).window.transition = Some(minimize_transition(&*state, window_id, old));

@@ -41,6 +41,8 @@ pub(super) struct LiveState {
     all_windows: std::sync::RwLock<Vec<tessera_desktop::window::Window>>,
     workspaces: std::sync::RwLock<tessera_desktop::workspace::WorkspaceSnapshot>,
     outputs: std::sync::RwLock<Vec<tessera_desktop::output::OutputInfo>>,
+    /// Per-connector runtime VRR engagement state (ADR-0272).
+    output_vrr: std::sync::RwLock<std::collections::BTreeMap<String, bool>>,
     interaction_domains:
         std::sync::RwLock<tessera_authority::interaction_domain::InteractionDomainSnapshot>,
     settings: std::sync::RwLock<tessera_protocol::SettingsSnapshot>,
@@ -185,6 +187,7 @@ impl LiveState {
                 tessera_desktop::workspace::WorkspaceModel::new().snapshot(),
             ),
             outputs: std::sync::RwLock::new(Vec::new()),
+            output_vrr: std::sync::RwLock::new(std::collections::BTreeMap::new()),
             interaction_domains: std::sync::RwLock::new(
                 tessera_authority::interaction_domain::InteractionDomainModel::new().snapshot(),
             ),
@@ -473,6 +476,10 @@ impl LiveState {
         *self.outputs.write().unwrap_or_else(|e| e.into_inner()) = outputs;
     }
 
+    pub(super) fn set_output_vrr(&self, vrr: std::collections::BTreeMap<String, bool>) {
+        *self.output_vrr.write().unwrap_or_else(|e| e.into_inner()) = vrr;
+    }
+
     pub(super) fn set_interaction_domains(
         &self,
         snapshot: tessera_authority::interaction_domain::InteractionDomainSnapshot,
@@ -547,6 +554,16 @@ impl tessera_ipc::Handler for LiveState {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    fn enumerate_outputs(&self) -> Vec<tessera_protocol::schema::OutputInfo> {
+        let outputs = self.outputs();
+        let vrr = self
+            .output_vrr
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        tessera_protocol::schema::OutputInfo::project_with_vrr(&outputs, &vrr)
     }
 
     fn journal_since(&self, since: u64) -> tessera_protocol::JournalSnapshot {
@@ -1770,6 +1787,21 @@ impl tessera_ipc::Handler for LiveState {
         reply_rx
             .recv_timeout(std::time::Duration::from_secs(2))
             .map_err(|_| "idle inhibit timed out".to_owned())?
+    }
+
+    fn simulate_user_activity(&self, conn_id: u64) -> Result<(), String> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        self.idle_controls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(IdleControlRequest {
+                conn_id,
+                action: IdleControl::SimulateUserActivity { reply: reply_tx },
+            })
+            .map_err(|_| "compositor is shutting down".to_owned())?;
+        reply_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| "simulate user activity timed out".to_owned())?
     }
 
     fn idle_inhibit_disconnected(&self, conn_id: u64) {

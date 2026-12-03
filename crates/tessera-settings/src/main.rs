@@ -1,8 +1,8 @@
 //! `tessera-settings [PAGE]` — open Tessera Settings, optionally on one page.
 
-mod app;
-
 use std::path::PathBuf;
+
+use tessera_settings::app;
 
 const USAGE: &str = "\
 Usage: tessera-settings [OPTIONS] [PAGE]

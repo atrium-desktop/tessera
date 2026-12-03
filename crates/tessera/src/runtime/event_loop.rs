@@ -391,13 +391,26 @@ impl CompositorRuntime<'_> {
             }
             if !self.presentation.can_redraw() {
                 if is_cursor_fast_path && let Some(pending) = self.pending_frame.as_ref() {
-                    let (session_locked, cursor_hidden, cursor_shape) = (
-                        pending.session_locked,
-                        pending.cursor_hidden,
-                        pending.cursor_shape,
+                    let allow = self.vrr_cursor_throttle.allow_cursor_only_commit(
+                        std::time::Instant::now(),
+                        self.pointer_on_vrr_output(),
+                        true,
                     );
-                    let _ =
-                        self.present_pointer_cursor(session_locked, cursor_hidden, cursor_shape);
+                    if matches!(
+                        allow,
+                        tessera_composite::presentation::CursorCommitDecision::CommitNow
+                    ) {
+                        let (session_locked, cursor_hidden, cursor_shape) = (
+                            pending.session_locked,
+                            pending.cursor_hidden,
+                            pending.cursor_shape,
+                        );
+                        let _ = self.present_pointer_cursor(
+                            session_locked,
+                            cursor_hidden,
+                            cursor_shape,
+                        );
+                    }
                 }
                 continue;
             }
@@ -424,6 +437,7 @@ impl CompositorRuntime<'_> {
             let frame_interval = render_at.saturating_duration_since(self.previous_render_at);
             frame.set_dt(frame_dt);
 
+            self.last_submission_was_cursor_only = false;
             let outcome = match self.render_and_present(frame) {
                 Ok(outcome) => outcome,
                 Err(error) => {
@@ -467,6 +481,9 @@ impl CompositorRuntime<'_> {
 
             match outcome {
                 PresentationOutcome::Submitted => {
+                    if !self.last_submission_was_cursor_only {
+                        self.vrr_cursor_throttle.note_content_present(now);
+                    }
                     let presentation_pending = self.backend_presentation_pending();
                     let pacing_anchor =
                         submission_pacing_anchor(presentation_pending, render_at, now);
@@ -501,6 +518,9 @@ impl CompositorRuntime<'_> {
                         refresh_interval,
                     );
                     self.presentation.retry_at(at, wait)
+                }
+                PresentationOutcome::RetryAt { at } => {
+                    self.presentation.retry_at(at, RetryWait::Deadline);
                 }
             }
         }
@@ -581,6 +601,8 @@ mod tests {
             color_caps: Default::default(),
             role: tessera_desktop::output::OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         }
     }
 

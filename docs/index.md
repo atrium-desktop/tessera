@@ -19,6 +19,8 @@ tessera is a Wayland compositor for Linux, written in Rust on
 ## Orientation
 
 - First-time walkthrough: read [Getting Started Tutorial](tutorials/01-getting-started.md).
+- Building a source checkout and starting a session as a user: read
+  [How to Build and Run Tessera](how-to/build-and-run.md).
 - New to the project: read [Architecture](explanation/architecture.md), then
   [Vision and Scope](explanation/vision.md).
 - Looking for where tessera is headed: read [Roadmap](explanation/roadmap.md).
@@ -49,6 +51,8 @@ tessera is a Wayland compositor for Linux, written in Rust on
   backend: read
   [How to Install and Verify the Portal Backend](how-to/portals.md).
 - Setting up a build: read [Setup](dev/setup.md).
+- Running, debugging, hot-reloading, and testing a source checkout: read the
+  [Local Development Run Loop](dev/local-dev.md).
 - Iterating on compositor code inside an existing Wayland session: read
   [Nested Backend Development](dev/nested-backend.md).
 - Looking for why a choice was made: scan the [ADR index](adr/index.md).

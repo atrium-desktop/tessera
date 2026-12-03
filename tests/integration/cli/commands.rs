@@ -160,6 +160,8 @@ impl Handler for CtlHandler {
                 color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
                 role: tessera_desktop::output::OutputRole::Extend,
                 role_source: tessera_desktop::output::OutputRoleSource::Auto,
+                scanout_device: Default::default(),
+                vrr: Default::default(),
             },
             // A live virtual extend display (ADR-0188) so the list surface's
             // class marker is exercised.
@@ -185,6 +187,8 @@ impl Handler for CtlHandler {
                 color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
                 role: tessera_desktop::output::OutputRole::Extend,
                 role_source: tessera_desktop::output::OutputRoleSource::Auto,
+                scanout_device: Default::default(),
+                vrr: Default::default(),
             },
         ]
     }

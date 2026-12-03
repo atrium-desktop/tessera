@@ -34,7 +34,7 @@ record must follow this structure:
 2. **Timeline of Events**:
    - $T_0$: Introduction of the defect (commit, dependency bump, Optics tag).
    - $T_{\text{impact}}$: First manifestation in a session or test.
-   - $T_{\text{detect}}$: Detection by a test, a preview harness, or a user
+   - $T_{\text{detect}}$: Detection by a test, a preview, or a user
      report.
    - $T_{\text{mitigate}}$: Mitigation or revert applied.
    - $T_{\text{resolve}}$: Permanent fix verified.

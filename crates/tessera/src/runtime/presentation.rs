@@ -39,13 +39,37 @@ impl CompositorRuntime<'_> {
     /// cursor, session locked, sprite unavailable, or the plane hidden) —
     /// callers must not treat that as an error, the composite path repaints
     /// the software cursor as before.
+    /// Compute per-output CRTC-local physical cursor placements through
+    /// `OutputGeometry::logical_point_to_physical` (ADR-0273, `[INV-ARCH-169]`).
+    fn hardware_cursor_placements(
+        &self,
+        outputs: &[tessera_desktop::output::OutputInfo],
+    ) -> Vec<tessera_platform::host::HardwareCursorPlacement> {
+        let cursor = (
+            f64::from(self.input_acc.cursor.0),
+            f64::from(self.input_acc.cursor.1),
+        );
+        outputs
+            .iter()
+            .filter(|output| output.kind.is_physical() && !output.role.is_mirror())
+            .map(|output| {
+                let (px, py) = output.geometry.logical_point_to_physical(cursor);
+                tessera_platform::host::HardwareCursorPlacement {
+                    connector: output.connector.clone(),
+                    position: (px.round() as i32, py.round() as i32),
+                    transform: output.geometry.transform,
+                }
+            })
+            .collect()
+    }
+
     pub(super) fn present_pointer_cursor(
         &mut self,
         session_locked: bool,
         cursor_hidden: bool,
         cursor_shape: u32,
     ) -> bool {
-        if session_locked || !self.host.supports_hardware_cursor() || !self.host.is_active() {
+        if session_locked || !self.hardware_cursor_available() || !self.host.is_active() {
             return false;
         }
         // Re-arm a rejected cursor plane opportunistically; when the backoff
@@ -54,6 +78,7 @@ impl CompositorRuntime<'_> {
         // path repaints the software cursor.
         self.host.poll_hardware_cursor_retry();
         let outputs = self.server.output_infos();
+        let placements = self.hardware_cursor_placements(&outputs);
         let scale = outputs
             .first()
             .map(|o| o.geometry.scale.as_f32())
@@ -98,11 +123,14 @@ impl CompositorRuntime<'_> {
                 size: prepared.size,
                 hotspot: prepared.hotspot,
                 position: cursor_position,
+                placements: &placements,
             })) {
                 return false;
             }
             return match self.host.present_cursor() {
                 Ok(()) => {
+                    self.vrr_cursor_throttle
+                        .note_cursor_commit(std::time::Instant::now());
                     self.damage.last_present_minute = Some(wall_clock_minute());
                     self.damage.last_presented_cursor = Some((cursor_shape, cursor_hidden));
                     self.damage.last_presented_client_cursor = client_key;
@@ -144,6 +172,7 @@ impl CompositorRuntime<'_> {
             size,
             hotspot,
             position: cursor_position,
+            placements: &placements,
         })) {
             // The backend rejected the sprite or disabled the plane; the
             // render path repaints the software cursor.
@@ -156,6 +185,8 @@ impl CompositorRuntime<'_> {
         // riding the stream's frame rate.
         match self.host.present_cursor() {
             Ok(()) => {
+                self.vrr_cursor_throttle
+                    .note_cursor_commit(std::time::Instant::now());
                 self.damage.last_present_minute = Some(wall_clock_minute());
                 self.damage.last_presented_cursor = Some((cursor_shape, cursor_hidden));
                 self.damage.last_presented_client_cursor = None;
@@ -266,7 +297,9 @@ impl CompositorRuntime<'_> {
         let mut last_committed_sprite_size: (u32, u32) = (0, 0);
         let mut client_cursor_on_hw_plane = false;
         let mut client_cursor_key: Option<(usize, u64)> = None;
-        if self.host.supports_hardware_cursor() {
+        if self.hardware_cursor_available() {
+            let outputs = self.server.output_infos();
+            let placements = self.hardware_cursor_placements(&outputs);
             if cursor_hidden {
                 let allow_client_hw_cursor = !session_locked
                     && !mirror_present
@@ -326,6 +359,7 @@ impl CompositorRuntime<'_> {
                             size: prepared.size,
                             hotspot: prepared.hotspot,
                             position: cursor_position,
+                            placements: &placements,
                         }))
                     } else {
                         true
@@ -383,6 +417,7 @@ impl CompositorRuntime<'_> {
                             size,
                             hotspot,
                             position: cursor_position,
+                            placements: &placements,
                         }));
                     }
                     last_committed_hotspot = hotspot;
@@ -476,7 +511,7 @@ impl CompositorRuntime<'_> {
                 session_locked,
                 cursor_hidden,
                 cursor_shape,
-                software_cursor: self.host.uses_software_cursor(),
+                software_cursor: self.uses_software_cursor(),
                 cursor_position: self.input_acc.cursor,
                 cursor_extent,
                 scale,
@@ -492,7 +527,7 @@ impl CompositorRuntime<'_> {
             has_active_mirror_target(&self.server.output_infos(), |connector| {
                 self.output_targets.contains_key(connector)
             });
-        let cursor_plane_changed = self.host.supports_hardware_cursor()
+        let cursor_plane_changed = self.hardware_cursor_available()
             && (self.damage.last_presented_cursor != Some((cursor_shape, cursor_hidden))
                 || self.damage.last_presented_client_cursor != client_cursor_key
                 || (hw_cursor_visible
@@ -513,8 +548,23 @@ impl CompositorRuntime<'_> {
             && !self.server.lock_confirmation_pending()
             && !self.server.retired_buffers_pending();
         if cursor_only_eligible {
+            let now = std::time::Instant::now();
+            if let tessera_composite::presentation::CursorCommitDecision::Defer(deadline) = self
+                .vrr_cursor_throttle
+                .allow_cursor_only_commit(now, self.pointer_on_vrr_output(), false)
+            {
+                self.drain_shell_chrome_events();
+                return Ok(match deadline {
+                    Some(at) => PresentationOutcome::RetryAt { at },
+                    None => PresentationOutcome::Retry {
+                        wait: RetryWait::BackendEvent,
+                    },
+                });
+            }
             match self.host.present_cursor() {
                 Ok(()) => {
+                    self.vrr_cursor_throttle.note_cursor_commit(now);
+                    self.last_submission_was_cursor_only = true;
                     // A cursor-plane commit redraws no client content: it must
                     // pace clients via `wl_callback.done` without claiming any
                     // surface was presented.
@@ -634,15 +684,31 @@ impl CompositorRuntime<'_> {
             self.overlay_telemetry
                 .record(self.host.name(), &overlay.plan);
         }
+        if let Some(underlay) = &output_layer_plans.underlay {
+            self.underlay_telemetry
+                .record(self.host.name(), &underlay.plan);
+        }
         let wanted_overlay =
             if self.overlay_offload_enabled && !mirror_present && self.direct_outputs.is_empty() {
-                output_layer_plans.overlay.as_ref().and_then(|audit| {
-                    tessera_composite::presentation::OverlayPlacement::from_plan(
-                        &audit.plan,
-                        audit.output.clone()?,
-                        audit.target,
-                    )
-                })
+                output_layer_plans
+                    .overlay
+                    .as_ref()
+                    .and_then(|audit| {
+                        tessera_composite::presentation::OverlayPlacement::from_plan(
+                            &audit.plan,
+                            audit.output.clone()?,
+                            audit.target,
+                        )
+                    })
+                    .or_else(|| {
+                        output_layer_plans.underlay.as_ref().and_then(|audit| {
+                            let output = audit.output.clone()?;
+                            self.output_targets
+                                .contains_key(&output)
+                                .then(|| audit.plan.placement(output, audit.target))
+                                .flatten()
+                        })
+                    })
             } else {
                 None
             };
@@ -934,6 +1000,8 @@ impl CompositorRuntime<'_> {
                     output: &active.output,
                     target: active.target,
                     zpos: active.zpos,
+                    underlay: active.underlay,
+                    primary_zpos: active.primary_zpos,
                 }) {
                 Ok(completion_fence) => {
                     let overlay_outputs = [active.output.as_str()];
@@ -1093,6 +1161,8 @@ impl CompositorRuntime<'_> {
             damage = plan.widen(damage);
         }
         let current_damage = damage.to_gfx_damage();
+        // Read before the surface/canvas borrows below (ADR-0273).
+        let composited_cursor = self.uses_software_cursor();
         match self
             .surface
             .begin_frame_timeout_with_damage(acquire_timeout_ns, &current_damage)
@@ -1562,7 +1632,9 @@ impl CompositorRuntime<'_> {
                                             color_scheme,
                                             soft_shadow_layer.as_ref(),
                                             shadow_style,
-                                            self.overlay_state.active().map(|overlay| overlay.window),
+                                            self.overlay_state
+                                                .active()
+                                                .map(OffloadedSceneLayer::from_placement),
                                         )
                                     },
                                 ),
@@ -1619,7 +1691,9 @@ impl CompositorRuntime<'_> {
                             color_scheme,
                             soft_shadow_layer.as_ref(),
                             shadow_style,
-                            self.overlay_state.active().map(|overlay| overlay.window),
+                            self.overlay_state
+                                .active()
+                                .map(OffloadedSceneLayer::from_placement),
                         )?;
                     }
 
@@ -1905,6 +1979,7 @@ impl CompositorRuntime<'_> {
                     gesture_map: &mut self.gesture_map,
                     cursor_cache: &mut self.cursor_cache,
                     reload: &mut self.reload,
+                    wallpaper_reload_pending: &mut self.wallpaper_reload_pending,
                     settings_revision: &mut self.settings_revision,
                     damage: &mut self.damage,
                     scan_req_tx: &self.scan_req_tx,
@@ -1922,7 +1997,7 @@ impl CompositorRuntime<'_> {
                     interaction_domain_processes: &mut self.interaction_domain_processes,
                     last_interaction_domain_revision: &mut self.last_interaction_domain_revision,
                 });
-                if self.host.uses_software_cursor() && !capturing_frozen_screenshot {
+                if composited_cursor && !capturing_frozen_screenshot {
                     let saved_cursor = frame_capture
                         .as_ref()
                         .filter(|capture| {
@@ -1980,7 +2055,7 @@ impl CompositorRuntime<'_> {
                             // frozen image. Adding a readback overlay here
                             // would duplicate it in the saved PNG.
                             None
-                        } else if !self.host.uses_software_cursor() {
+                        } else if !composited_cursor {
                             trigger_cursor
                                 .filter(|cursor| !cursor.hidden && !cursor.client_surface)
                                 .and_then(|cursor| {
@@ -2126,6 +2201,8 @@ impl CompositorRuntime<'_> {
                             output: &active.output,
                             target: active.target,
                             zpos: active.zpos,
+                            underlay: active.underlay,
+                            primary_zpos: active.primary_zpos,
                         },
                     )
                 } else if let Some(targets) = present_targets.as_deref() {
@@ -2142,6 +2219,9 @@ impl CompositorRuntime<'_> {
                         if self.overlay_state.active().is_some()
                             && matches!(&error, HostError::Drm(DrmError::ScanoutUnsupported))
                         {
+                            if let Some(surface) = overlay_frame.as_ref() {
+                                self.remember_overlay_rejection(surface);
+                            }
                             self.overlay_state.deactivate();
                             self.damage.force_full_redraw = true;
                             self.invalidate_all_surface_damage();
@@ -2660,6 +2740,38 @@ pub(super) fn begin_desktop_output<'c, 'surface>(
     }
 }
 
+/// Open a desktop pass into a transformed output's upright composition image
+/// (ADR-0273) and paint the wallpaper background into it. The 3D model
+/// wallpaper draws straight into a frame's own target, so a transformed
+/// output shows the 2D background instead.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn begin_desktop_output_into_image<'c, 'borrow, 'surface>(
+    canvas: &'c mut optics_gfx::Canvas,
+    device: &optics_gfx::Device,
+    target: optics_gfx::ImageTarget<'borrow, 'surface>,
+    wallpaper: &mut Option<wallpaper::Wallpaper>,
+    logical_size: (u32, u32),
+    scale: f32,
+    clear: u32,
+    damage: Vec<optics_gfx::CanvasRenderArea>,
+    wallpaper_occluded: bool,
+) -> Result<
+    optics_gfx::CanvasSession<'c, optics_gfx::ImageTarget<'borrow, 'surface>>,
+    optics_gfx::Error,
+> {
+    let session = canvas.begin_session(
+        target,
+        optics_gfx::CanvasPassOptions {
+            clear: Some(clear),
+            damage,
+        },
+    )?;
+    if !wallpaper_occluded {
+        draw_wallpaper_background(&session, device, wallpaper, logical_size, scale);
+    }
+    Ok(session)
+}
+
 impl CompositorRuntime<'_> {
     /// Keep the backdrop executor and the shell's material in agreement
     /// (ADR-0253, [INV-MAT-05]).
@@ -2741,6 +2853,7 @@ impl CompositorRuntime<'_> {
             gesture_map: &mut self.gesture_map,
             cursor_cache: &mut self.cursor_cache,
             reload: &mut self.reload,
+            wallpaper_reload_pending: &mut self.wallpaper_reload_pending,
             settings_revision: &mut self.settings_revision,
             damage: &mut self.damage,
             scan_req_tx: &self.scan_req_tx,
@@ -2795,6 +2908,7 @@ struct ShellChromeDrainParts<'a> {
     gesture_map: &'a mut tessera_desktop::gesture::GestureMap,
     cursor_cache: &'a mut cursor::CursorCache,
     reload: &'a mut Option<tessera_config::ReloadWatcher>,
+    wallpaper_reload_pending: &'a mut bool,
     settings_revision: &'a mut u64,
     damage: &'a mut DamageTracking,
     scan_req_tx: &'a std::sync::mpsc::Sender<AppScanRequest>,
@@ -3236,6 +3350,10 @@ fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) {
             &action,
             tessera_protocol::SettingsAction::SetDesktopPreferences { .. }
         );
+        let wallpaper_changed = matches!(
+            &action,
+            tessera_protocol::SettingsAction::SetWallpaper { .. }
+        );
         let before_revision = *parts.settings_revision;
         let result = if parts.server.session_locked() {
             Err("session is locked".into())
@@ -3267,6 +3385,9 @@ fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) {
             // A committed settings action may redraw status chrome
             // outside the signed server-state paths.
             parts.damage.chrome_dirty = true;
+            if wallpaper_changed {
+                *parts.wallpaper_reload_pending = true;
+            }
             if appearance_changed {
                 queue_app_scan_parts(
                     parts.server,
@@ -3317,6 +3438,23 @@ fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) {
                 let _ = parts.status_refresh_tx.send(());
             }
             HotZoneTarget::Pivot => parts.shell.toggle_pivot(),
+            HotZoneTarget::ShowDesktop => {
+                let mut changed = false;
+                if parts.shell.overview_active() {
+                    parts.shell.toggle_overview();
+                    changed = true;
+                }
+                if parts.shell.control_center_active() {
+                    parts.shell.toggle_control_center();
+                    changed = true;
+                }
+                if parts.server.toggle_show_desktop() {
+                    changed = true;
+                }
+                if changed {
+                    parts.damage.chrome_dirty = true;
+                }
+            }
         }
     }
     // The dock's Pivot tile was clicked: toggle Pivot.

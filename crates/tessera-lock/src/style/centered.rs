@@ -9,8 +9,8 @@ use optics_ui::{Align, LayoutOpts, Rect};
 use tessera_config::LockScreenStyle;
 use tessera_design::AvatarRole;
 use tessera_design::materials::chrome_place;
-use tessera_lock::lock_layout_for;
 
+use crate::lock_layout_for;
 use crate::profile::Profile;
 use crate::render::{LockBackground, LockVisual};
 use crate::style::common::{
@@ -48,8 +48,7 @@ impl StylePainter for CenteredPainter {
             frame.logical.1 as f32,
         );
         let progress = frame.progress.clamp(0.0, 1.0);
-        if frame.state.presentation() == tessera_lock::PresentationMode::Ambient && progress <= 0.02
-        {
+        if frame.state.presentation() == crate::PresentationMode::Ambient && progress <= 0.02 {
             return;
         }
         let avatar_style = self.visual.design.avatars.for_role(AvatarRole::LockHero);
@@ -240,7 +239,7 @@ impl StylePainter for CenteredPainter {
                         .with_opts(&LayoutOpts {
                             width: layout.avatar_size,
                             height: layout.avatar_size,
-                            pad: 0.0,
+                            padding: optics_ui::Insets::ZERO,
                             cross: Align::Center,
                             ..Default::default()
                         })
@@ -327,7 +326,7 @@ impl StylePainter for CenteredPainter {
                     h: layout.field_height,
                 },
                 LayoutOpts {
-                    pad: 0.0,
+                    padding: optics_ui::Insets::ZERO,
                     cross: Align::Stretch,
                     ..tessera_design::materials::surface_layout()
                 },
@@ -337,7 +336,7 @@ impl StylePainter for CenteredPainter {
                     .with_opts(&LayoutOpts {
                         width: layout.field_width,
                         height: layout.field_height,
-                        pad: 15.0,
+                        padding: optics_ui::Insets::all(15.0),
                         cross: Align::Center,
                         ..Default::default()
                     })

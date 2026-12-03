@@ -1,9 +1,10 @@
-# How to Use tessera
+# How to Use Tessera
 
-Task-oriented instructions for operating an tessera session.
+Task-oriented instructions for operating a Tessera session.
 
 ## Guides
 
+- [How to Build and Run Tessera](build-and-run.md)
 - [How to Read Status and Use the Control Center](hud-and-control-center.md)
 - [How to Use the Dock, Launcher, and Prism](dock-and-launcher.md)
 - [How to Manage Borderless Windows](window-management.md)

@@ -752,15 +752,6 @@ impl Server {
         if let Some(position) = policy.position {
             output.geometry.logical_origin = position;
         }
-        if let Some(transform) = policy.transform
-            && transform != tessera_primitives::Transform::Normal
-        {
-            log::warn!(
-                "[server] output '{}': transform configured but not yet applied \
-                     (renderer output-transform support pending)",
-                output.connector
-            );
-        }
     }
 
     pub(crate) fn reconcile_outputs(&mut self) {
@@ -790,6 +781,38 @@ impl Server {
             output.role_source = tessera_desktop::output::OutputRoleSource::from_policy(
                 self.state.output_policies.get(&output.connector),
             );
+        }
+        // Apply `[[output]] transform` once roles are known (ADR-0273). The
+        // DRM backend lays the same outputs out upright under the same rule.
+        let mirror_sources: std::collections::HashSet<String> = physical
+            .iter()
+            .filter_map(|output| output.role.mirror_source().map(str::to_owned))
+            .collect();
+        for output in &mut physical {
+            let policy = self.state.output_policies.get(&output.connector);
+            let applied = tessera_desktop::output::applied_output_transform(
+                &output.role,
+                mirror_sources.contains(&output.connector),
+                policy,
+            );
+            let configured = policy.and_then(|policy| policy.transform);
+            if configured.is_some_and(|transform| transform != applied) {
+                log::warn!(
+                    "[server] output '{}': transform {:?} not applied ({})",
+                    output.connector,
+                    configured,
+                    if !self.state.output_transforms_supported {
+                        "this backend does not compose transformed outputs"
+                    } else {
+                        "mirrors and mirror sources stay untransformed"
+                    }
+                );
+            }
+            output.geometry.transform = if self.state.output_transforms_supported {
+                applied
+            } else {
+                tessera_primitives::Transform::Normal
+            };
         }
 
         // Logical layout is per output, not the backend's physical x offset
@@ -1095,6 +1118,8 @@ impl Server {
             color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
             role: OutputRole::Extend,
             role_source: tessera_desktop::output::OutputRoleSource::Auto,
+            vrr: Default::default(),
+            scanout_device: Default::default(),
         };
         self.state.virtual_outputs.push(VirtualOutputRecord {
             owner_conn_id,
@@ -1477,6 +1502,19 @@ impl Server {
     /// advertises it). On change, broadcast
     /// `wp_color_management_output_v1.image_description_changed` and
     /// `wp_color_management_surface_feedback_v1.preferred_changed`.
+    /// Set each physical output's own color pipeline (ADR-0274). On change,
+    /// clients re-query their output and preferred descriptions.
+    pub fn set_output_color_pipelines(
+        &mut self,
+        pipelines: std::collections::HashMap<String, tessera_desktop::output::ColorPipeline>,
+    ) {
+        if self.state.output_color_pipelines == pipelines {
+            return;
+        }
+        self.state.output_color_pipelines = pipelines;
+        unsafe { crate::extensions::resend_color_pipeline(self.state.as_mut()) };
+    }
+
     pub fn set_color_pipeline(&mut self, pipeline: tessera_desktop::output::ColorPipeline) {
         if self.state.color_pipeline == pipeline {
             return;
@@ -1620,9 +1658,28 @@ impl Server {
         }
     }
 
+    /// Declare whether the presentation backend composes transformed outputs
+    /// (ADR-0273). Until it does, `[[output]] transform` is diagnosed but not
+    /// applied, so logical geometry never disagrees with the pixels.
+    pub fn set_output_transforms_supported(&mut self, supported: bool) {
+        if self.state.output_transforms_supported != supported {
+            self.state.output_transforms_supported = supported;
+            self.reconcile_outputs();
+        }
+    }
+
     /// The live backend-reported outputs for IPC and chrome.
     pub fn output_infos(&self) -> Vec<tessera_desktop::output::OutputInfo> {
         self.state.output_infos.clone()
+    }
+
+    /// Whether any physical output applies a non-normal transform
+    /// (ADR-0273). Allocation-free: the pointer path asks per event.
+    pub fn any_output_transformed(&self) -> bool {
+        self.state.output_infos.iter().any(|output| {
+            output.kind.is_physical()
+                && output.geometry.transform != tessera_primitives::Transform::Normal
+        })
     }
 
     /// Apply the master-stack tiling policy to the current workspace's

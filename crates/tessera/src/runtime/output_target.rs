@@ -311,14 +311,20 @@ impl CompositorRuntime<'_> {
                     .role
                     .mirror_source()
                     .map_or_else(|| output.connector.clone(), str::to_owned);
-                (output.connector.clone(), (mode, source))
+                // A changed per-output pipeline (ADR-0274) needs a new target.
+                let pipeline = self.host.output_color_pipeline(&output.connector);
+                (output.connector.clone(), (mode, source, pipeline))
             })
             .collect::<std::collections::BTreeMap<_, _>>();
         let mut recreated_sources = std::collections::BTreeSet::new();
         self.output_targets.retain(|connector, target| {
             let keep = desired
                 .get(connector)
-                .is_some_and(|(mode, source)| target.mode == *mode && target.source == *source);
+                .is_some_and(|(mode, source, pipeline)| {
+                    target.mode == *mode
+                        && target.source == *source
+                        && target.color_pipeline == *pipeline
+                });
             if !keep {
                 recreated_sources.insert(connector.clone());
             }
@@ -340,17 +346,20 @@ impl CompositorRuntime<'_> {
         }
         self.output_target_failures
             .retain(|connector, _| desired.contains_key(connector));
-        for (connector, (mode, source)) in &desired {
+        for (connector, (mode, source, pipeline)) in &desired {
             if self.output_targets.contains_key(connector)
                 || self.output_target_failures.get(connector) == Some(mode)
             {
                 continue;
             }
-            match self.host.create_render_target(self.device, mode.0, mode.1) {
+            match self
+                .host
+                .create_render_target(self.device, mode.0, mode.1, connector)
+            {
                 Ok(surface) => match optics_gfx::Canvas::new(&surface) {
                     Ok(canvas) => {
                         let format = surface.info().format;
-                        let color_pipeline = self.host.color_pipeline();
+                        let color_pipeline = *pipeline;
                         self.output_target_failures.remove(connector);
                         self.output_targets.insert(
                             connector.clone(),
@@ -366,6 +375,7 @@ impl CompositorRuntime<'_> {
                                 source: source.clone(),
                                 needs_present: true,
                                 last_mirror_cursor_rect: None,
+                                upright: None,
                             },
                         );
                         log::info!(
@@ -392,6 +402,37 @@ impl CompositorRuntime<'_> {
                     );
                     self.output_target_failures.insert(connector.clone(), *mode);
                 }
+            }
+        }
+        // The union scanout fallback cannot rotate pixels (ADR-0273). When any
+        // physical output lacks a per-output target, refuse output transforms
+        // with a diagnostic so logical geometry, input, and pixels never diverge.
+        if !desired.is_empty() {
+            let targets_ready = desired
+                .keys()
+                .all(|connector| self.output_targets.contains_key(connector));
+            if self.output_transforms_supported != targets_ready {
+                self.output_transforms_supported = targets_ready;
+                if !targets_ready {
+                    log::warn!(
+                        "{}: per-output render target unavailable; refusing output transforms on the union-scanout fallback (ADR-0273)",
+                        self.host.name()
+                    );
+                } else {
+                    log::info!(
+                        "{}: per-output render targets active; re-enabling output transforms (ADR-0273)",
+                        self.host.name()
+                    );
+                }
+                self.server.set_output_transforms_supported(targets_ready);
+                let transforms: std::collections::HashMap<String, tessera_primitives::Transform> =
+                    self.server
+                        .output_infos()
+                        .into_iter()
+                        .filter(|output| output.kind.is_physical())
+                        .map(|output| (output.connector, output.geometry.transform))
+                        .collect();
+                self.host.set_output_transforms(&transforms);
             }
         }
     }
@@ -465,7 +506,7 @@ impl CompositorRuntime<'_> {
             // The union image does not contain the hardware cursor plane.
             // A mirror target must draw the same theme cursor after its blit,
             // scaled into the fitted content rectangle.
-            let cursor = if !self.host.uses_software_cursor() && !cursor_hidden {
+            let cursor = if !self.uses_software_cursor() && !cursor_hidden {
                 outputs
                     .iter()
                     .find(|output| output.connector == target.source)

@@ -451,6 +451,14 @@ impl DrmBackend {
                 &mut self.displays.outputs[old_index].mode_blob_id,
                 &mut selected.outputs[new_index].mode_blob_id,
             );
+            if self.displays.outputs[old_index].hdr_metadata_bytes
+                == selected.outputs[new_index].hdr_metadata_bytes
+            {
+                std::mem::swap(
+                    &mut self.displays.outputs[old_index].hdr_metadata_blob,
+                    &mut selected.outputs[new_index].hdr_metadata_blob,
+                );
+            }
         }
 
         self.pending_flips.clear();
@@ -718,65 +726,6 @@ pub(super) fn deadline_passed(deadline: Option<std::time::Instant>) -> bool {
     deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
 }
 
-pub(super) fn open_card_and_outputs(
-    seat: &Rc<RefCell<libseat::Seat>>,
-    configured_modes: &HashMap<String, ModeSpec>,
-    configured_color: &HashMap<String, ColorPolicy>,
-    configured_icc: &HashMap<String, String>,
-    configured_topology: tessera_desktop::output::DisplayTopology,
-    configured_policies: &HashMap<String, tessera_desktop::output::OutputPolicy>,
-) -> Result<(Card, DisplaySet), DrmError> {
-    let candidates = candidate_cards();
-    let tried = candidates
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    for path in candidates {
-        match seat.borrow_mut().open_device(&path) {
-            Ok(device) => {
-                let card = Card { device, path };
-                let result = card
-                    .set_client_capability(drm::ClientCapability::UniversalPlanes, true)
-                    .and_then(|()| card.set_client_capability(drm::ClientCapability::Atomic, true))
-                    .map_err(DrmError::from)
-                    .and_then(|()| {
-                        select_outputs(
-                            &card,
-                            configured_modes,
-                            configured_color,
-                            configured_icc,
-                            configured_topology,
-                            configured_policies,
-                            &HashMap::new(),
-                        )
-                    });
-                match result {
-                    Ok(output) => return Ok((card, output)),
-                    Err(error) => {
-                        log::warn!(
-                            "drm: skipping unusable card {}: {error}",
-                            card.path.display()
-                        );
-                        if let Err(close_error) = seat.borrow_mut().close_device(card.device) {
-                            log::warn!(
-                                "libseat: failed to close skipped card {}: {close_error:?}",
-                                card.path.display()
-                            );
-                        }
-                    }
-                }
-            }
-            Err(error) => log::warn!("libseat: cannot open {}: {error:?}", path.display()),
-        }
-    }
-    Err(DrmError::NoCard(if tried.is_empty() {
-        "/dev/dri/card[0-15] (none exist)".to_owned()
-    } else {
-        tried
-    }))
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct OutputCandidate {
     pub(super) connector: connector::Handle,
@@ -832,25 +781,20 @@ pub(super) fn select_outputs(
         .iter()
         .map(|info| connector_color_caps(card, info.handle()))
         .collect();
-    let requested_mode = {
-        let all_hdr = connectors.iter().zip(&color_caps).all(|(info, caps)| {
-            configured_color
-                .get(&info.to_string())
-                .is_some_and(|policy| policy.hdr)
-                && caps.hdr_pq
-        });
-        let all_deep = connectors.iter().all(|info| {
-            configured_color
-                .get(&info.to_string())
-                .is_some_and(|policy| policy.deep_color)
-        });
-        if all_hdr {
-            DisplayColorMode::Hdr
-        } else if all_deep {
-            DisplayColorMode::SdrDeepColor
-        } else {
-            DisplayColorMode::Sdr
-        }
+    // Each output resolves its own pipeline (ADR-0274); the shared
+    // framebuffer can only carry their common floor until surfaces and plane
+    // formats become per-output.
+    let requested_mode = match tessera_desktop::output::ColorPipeline::shared_floor(
+        connectors.iter().zip(&color_caps).map(|(info, caps)| {
+            tessera_desktop::output::ColorPipeline::for_output(
+                configured_color.get(&info.to_string()),
+                caps,
+            )
+        }),
+    ) {
+        tessera_desktop::output::ColorPipeline::Hdr => DisplayColorMode::Hdr,
+        tessera_desktop::output::ColorPipeline::SdrDeepColor => DisplayColorMode::SdrDeepColor,
+        tessera_desktop::output::ColorPipeline::Sdr => DisplayColorMode::Sdr,
     };
     if requested_mode == DisplayColorMode::Hdr {
         log::info!("drm: HDR mode requested (all outputs opt in and advertise ST 2084)");
@@ -1018,15 +962,41 @@ pub(super) fn select_outputs(
     // source rectangle, optionally scaled by its plane to the mirror's native
     // mode (ADR-0243). Only extended outputs consume desktop width, and the
     // height is bounded by them.
+    // A transformed output composes upright (ADR-0273): its slice of the
+    // shared framebuffer, and so every capture, stream, and damage rect in it,
+    // has the upright extent. Its CRTC still scans its own mode-sized target,
+    // which receives the rotated image.
+    let mirror_sources: std::collections::HashSet<&str> = candidates
+        .iter()
+        .filter_map(|candidate| candidate.role.mirror_source())
+        .collect();
+    let transforms: Vec<tessera_primitives::Transform> = candidates
+        .iter()
+        .map(|candidate| {
+            tessera_desktop::output::applied_output_transform(
+                &candidate.role,
+                mirror_sources.contains(candidate.name.as_str()),
+                configured_policies.get(&candidate.name),
+            )
+        })
+        .collect();
     let placement_inputs = candidates
         .iter()
-        .map(|candidate| PlacementInput {
-            name: candidate.name.as_str(),
-            size: (
+        .zip(&transforms)
+        .map(|(candidate, transform)| {
+            let (width, height) = (
                 u32::from(candidate.mode.size().0),
                 u32::from(candidate.mode.size().1),
-            ),
-            mirror: candidate.role.mirror_source(),
+            );
+            PlacementInput {
+                name: candidate.name.as_str(),
+                size: if transform.swap_axes() {
+                    (height, width)
+                } else {
+                    (width, height)
+                },
+                mirror: candidate.role.mirror_source(),
+            }
         })
         .collect::<Vec<_>>();
     let (layout, desktop_width, desktop_height) = layout_outputs(&placement_inputs)?;
@@ -1036,8 +1006,44 @@ pub(super) fn select_outputs(
         return Err(DrmError::DesktopTooLarge(desktop_width, desktop_height));
     }
 
+    let mirrored: std::collections::HashSet<String> = candidates
+        .iter()
+        .filter(|candidate| candidate.role.is_mirror())
+        .map(|candidate| candidate.name.clone())
+        .chain(
+            candidates
+                .iter()
+                .filter_map(|candidate| candidate.role.mirror_source().map(str::to_owned)),
+        )
+        .collect();
     let mut outputs: Vec<Output> = Vec::with_capacity(candidates.len());
-    for (candidate, choice) in candidates.into_iter().zip(choices) {
+    for ((candidate, choice), transform) in candidates.into_iter().zip(choices).zip(transforms) {
+        // Per-output pipeline (ADR-0274): above the session floor only when
+        // this output's own target can carry it.
+        let own =
+            DisplayColorMode::from_pipeline(tessera_desktop::output::ColorPipeline::for_output(
+                configured_color.get(&candidate.name),
+                &candidate.color_caps,
+            ));
+        let plane_formats = plane_inventory
+            .primary
+            .iter()
+            .find(|plane| plane.handle == choice.plane)
+            .map(|plane| plane.formats.clone())
+            .unwrap_or_default();
+        let upgrade = output_color_upgrade(
+            color_mode,
+            own,
+            mirrored.contains(&candidate.name),
+            &plane_formats,
+            |format| plane_modifiers(card, choice.plane, format).unwrap_or_default(),
+        );
+        if let Some((mode, _)) = upgrade.as_ref() {
+            log::info!(
+                "drm: {} runs {mode:?} on its own target above the session's {color_mode:?}",
+                candidate.name
+            );
+        }
         let Some(&(x, source_size)) = layout.get(&candidate.name) else {
             // The resolver cannot emit a dangling mirror, but the backend is
             // the last boundary: degrade to the candidate's own slice.
@@ -1047,11 +1053,43 @@ pub(super) fn select_outputs(
             return Err(DrmError::NoPlane);
         };
         let mode_size = candidate.mode.size();
-        let destination = fitted_destination(
-            (u32::from(mode_size.0), u32::from(mode_size.1)),
-            source_size,
-        );
-        let result = build_output(card, candidate, choice, x, source_size, destination);
+        let mode_size = (u32::from(mode_size.0), u32::from(mode_size.1));
+        // A transformed output's upright slice fills its panel once rotated.
+        let destination = if transform == tessera_primitives::Transform::Normal {
+            fitted_destination(mode_size, source_size)
+        } else {
+            (0, 0, mode_size.0, mode_size.1)
+        };
+        let result =
+            build_output(card, candidate, choice, x, source_size, destination).map(|mut output| {
+                output.transform = transform;
+                if let Some((mode, modifiers)) = upgrade {
+                    output.color_mode = mode;
+                    output.target_modifiers = modifiers;
+                } else {
+                    output.color_mode = color_mode;
+                }
+                if output.color_mode == DisplayColorMode::Hdr {
+                    let sdr_white = configured_color
+                        .get(&output.name)
+                        .and_then(|policy| policy.sdr_white_nits);
+                    let bytes =
+                        DrmBackend::hdr_output_metadata_bytes(&output.color_caps, sdr_white);
+                    match card.create_property_blob(&bytes[..]) {
+                        Ok(value @ property::Value::Blob(id)) => {
+                            output.hdr_metadata_blob = Some((value, id));
+                            output.hdr_metadata_bytes = Some(bytes);
+                        }
+                        other => {
+                            log::warn!(
+                                "drm: HDR_OUTPUT_METADATA blob allocation failed for {}: {other:?}",
+                                output.name
+                            );
+                        }
+                    }
+                }
+                output
+            });
         let output = match result {
             Ok(output) => output,
             Err(error) => {
@@ -1106,6 +1144,32 @@ pub(super) fn select_outputs(
         color_mode,
         icc_profile,
     })
+}
+
+/// Whether one output can run a higher pipeline than the session floor on
+/// its own render target (ADR-0274): its policy asks for more, it neither is
+/// nor feeds a mirror (mirror blits assume one encoding), and its assigned
+/// primary plane scans a 10-bit candidate format with at least one modifier.
+/// Returns the output's pipeline and the modifiers for its target, or `None`
+/// to stay at the floor.
+pub(super) fn output_color_upgrade(
+    session: DisplayColorMode,
+    own: DisplayColorMode,
+    mirrored: bool,
+    plane_formats: &[u32],
+    mut modifiers_for: impl FnMut(DrmFourcc) -> Vec<u64>,
+) -> Option<(DisplayColorMode, Vec<u64>)> {
+    if mirrored || own.rank() <= session.rank() {
+        return None;
+    }
+    own.fb_candidates()
+        .iter()
+        .filter(|format| !matches!(format, DrmFourcc::Xrgb8888 | DrmFourcc::Argb8888))
+        .filter(|format| plane_formats.contains(&(**format as u32)))
+        .find_map(|format| {
+            let modifiers = modifiers_for(*format);
+            (!modifiers.is_empty()).then_some((own, modifiers))
+        })
 }
 
 pub(super) fn intersect_modifier_sets(sets: &[Vec<u64>]) -> Vec<u64> {
@@ -1184,6 +1248,8 @@ fn apply_candidate_roles(
                 color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
                 role: tessera_desktop::output::OutputRole::Extend,
                 role_source: tessera_desktop::output::OutputRoleSource::Auto,
+                vrr: Default::default(),
+                scanout_device: Default::default(),
             }
         })
         .collect::<Vec<_>>();
@@ -1400,6 +1466,19 @@ pub(super) fn build_output(
             })
             .unwrap_or(false)
     });
+    // `vrr_capable` is an immutable connector range; VRR_ENABLED is only
+    // worth programming when it reads 1.
+    let vrr_capable = optional_prop(&connector_props, "vrr_capable").is_some_and(|prop| {
+        card.get_properties(candidate.connector)
+            .ok()
+            .and_then(|props| {
+                props
+                    .iter()
+                    .find(|&(&id, _)| id == prop)
+                    .map(|(_, &value)| value == 1)
+            })
+            .unwrap_or(false)
+    });
     let props = OutputAtomicProperties {
         connector_crtc_id: required_prop(&connector_props, "CRTC_ID")?,
         crtc_mode_id: required_prop(&crtc_props, "MODE_ID")?,
@@ -1408,9 +1487,14 @@ pub(super) fn build_output(
         connector_colorspace: colorspace_prop(&connector_props),
         connector_hdr_metadata: optional_prop(&connector_props, "HDR_OUTPUT_METADATA"),
         connector_max_bpc: optional_prop(&connector_props, "max bpc"),
+        connector_content_type: super::content_type::content_type_prop(&connector_props),
+        crtc_vrr_enabled: vrr_capable
+            .then(|| optional_prop(&crtc_props, "VRR_ENABLED"))
+            .flatten(),
         crtc_gamma_lut: gamma_lut_prop(card, choice.crtc, &crtc_props),
         connector_link_status,
     };
+    let primary_zpos = primary_zpos_info(card, choice.plane, &plane_props);
     let primary_props = PrimaryPlaneProperties {
         fb_id: required_prop(&plane_props, "FB_ID")?,
         crtc_id: required_prop(&plane_props, "CRTC_ID")?,
@@ -1424,7 +1508,27 @@ pub(super) fn build_output(
         crtc_h: required_prop(&plane_props, "CRTC_H")?,
         in_fence_fd: optional_prop(&plane_props, "IN_FENCE_FD"),
         fb_damage_clips: optional_prop(&plane_props, "FB_DAMAGE_CLIPS"),
+        zpos: primary_zpos
+            .as_ref()
+            .filter(|info| info.mutable)
+            .map(|info| info.handle),
+        pixel_blend_mode: pixel_blend_mode_prop(&plane_props),
     };
+    let primary_alpha_formats = [
+        DrmFourcc::Argb8888,
+        DrmFourcc::Abgr8888,
+        DrmFourcc::Abgr2101010,
+        DrmFourcc::Argb2101010,
+    ]
+    .into_iter()
+    .filter_map(|fourcc| {
+        let modifiers = plane_modifiers(card, choice.plane, fourcc).ok()?;
+        (!modifiers.is_empty()).then_some(super::planes::OverlayFormatCapabilities {
+            fourcc: fourcc as u32,
+            modifiers,
+        })
+    })
+    .collect::<Vec<_>>();
     let mode_blob = card.create_property_blob(&candidate.mode)?;
     let property::Value::Blob(mode_blob_id) = mode_blob else {
         unreachable!("create_property_blob always returns Blob")
@@ -1460,6 +1564,10 @@ pub(super) fn build_output(
                 handle: choice.plane,
                 props: primary_props,
                 full_damage_blob,
+                zpos_range: primary_zpos.map(|info| info.range),
+                default_zpos: primary_zpos.and_then(|info| info.current),
+                zpos_mutable: primary_zpos.is_some_and(|info| info.mutable),
+                alpha_formats: primary_alpha_formats,
             },
             cursor: None,
             disabled_cursor: None,
@@ -1478,6 +1586,15 @@ pub(super) fn build_output(
         ppi: candidate.ppi,
         kind: candidate.kind,
         scale: candidate.scale,
+        content_type: super::content_type::ContentTypeState::new(props.connector_content_type),
+        vrr: super::vrr::VrrState::default(),
+        transform: tessera_primitives::Transform::Normal,
+        color_mode: DisplayColorMode::Sdr,
+        target_modifiers: Vec::new(),
+        hdr_metadata_blob: None,
+        hdr_metadata_bytes: None,
+        scanout_dev_id: 0,
+        foreign: false,
         props,
         available_modes: candidate.available_modes,
         color_caps: candidate.color_caps,
@@ -1580,9 +1697,12 @@ pub(super) fn display_signature(displays: &DisplaySet) -> DisplaySignature {
     )
 }
 
-fn destroy_output_blobs(card: &Card, output: &Output) {
+pub(super) fn destroy_output_blobs(card: &Card, output: &Output) {
     let _ = card.destroy_property_blob(output.mode_blob_id);
     if let Some((_, blob_id)) = output.planes.primary.full_damage_blob.as_ref() {
+        let _ = card.destroy_property_blob(*blob_id);
+    }
+    if let Some((_, blob_id)) = output.hdr_metadata_blob.as_ref() {
         let _ = card.destroy_property_blob(*blob_id);
     }
 }
@@ -1629,6 +1749,59 @@ fn colorspace_prop(
             .map(property::EnumValue::value)
     };
     Some((info.handle(), find(c"Default")?, find(c"BT2020_RGB")?))
+}
+
+/// Harvest a plane's `pixel blend mode` property handle plus its
+/// `"Pre-multiplied"` and `"None"` enum values (ADR-0277).
+fn pixel_blend_mode_prop(
+    props: &HashMap<String, property::Info>,
+) -> Option<(property::Handle, u64, u64)> {
+    let info = props.get("pixel blend mode")?;
+    let property::ValueType::Enum(values) = info.value_type() else {
+        return None;
+    };
+    let (_, variants) = values.values();
+    let find = |name: &std::ffi::CStr| {
+        variants
+            .iter()
+            .find(|variant| variant.name() == name)
+            .map(property::EnumValue::value)
+    };
+    Some((info.handle(), find(c"Pre-multiplied")?, find(c"None")?))
+}
+
+/// Harvested `zpos` facts for a plane (ADR-0277).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ZposInfo {
+    pub(super) handle: property::Handle,
+    pub(super) range: (u64, u64),
+    pub(super) current: Option<u64>,
+    pub(super) mutable: bool,
+}
+
+/// Harvest a primary plane's `zpos` handle, `(min, max)` range, current value,
+/// and whether the property is mutable (ADR-0277).
+fn primary_zpos_info(
+    card: &Card,
+    plane: plane::Handle,
+    props: &HashMap<String, property::Info>,
+) -> Option<ZposInfo> {
+    let info = props.get("zpos")?;
+    let property::ValueType::UnsignedRange(min, max) = info.value_type() else {
+        return None;
+    };
+    let handle = info.handle();
+    let current = card.get_properties(plane).ok().and_then(|raw| {
+        raw.iter()
+            .find(|&(&id, _)| id == handle)
+            .map(|(_, &value)| value)
+    });
+    Some(ZposInfo {
+        handle,
+        range: (*min, *max),
+        current,
+        mutable: info.mutable() && *min < *max,
+    })
 }
 
 /// Harvest the CRTC's `GAMMA_LUT` handle and `GAMMA_LUT_SIZE` value (the

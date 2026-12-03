@@ -1,24 +1,26 @@
-//! Development-only inspection harness for Tessera Settings (ADR-0257).
+//! `settings-preview`: development-only inspection host for Tessera Settings
+//! (ADR-0257, ADR-0278).
 //!
+//! A Cargo example, so `cargo build` and `cargo install` never produce it.
 //! Starts an in-process wire-level [`tessera_ipc::Server`] serving deterministic
 //! snapshots and fault modes, then runs the production Settings window against
 //! it (or serves the socket alone under `--mock-server-only`).
 
-pub mod mock_server;
+mod mock_server;
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use mock_server::{FaultMode, MockSettingsHandler, Preset};
 
-use crate::app;
+use tessera_settings::app;
 
-pub const PREVIEW_APP_ID: &str = "dev.tessera.SettingsPreview";
+const PREVIEW_APP_ID: &str = "dev.tessera.SettingsPreview";
 
 const USAGE: &str = "\
-Usage: tessera-settings-preview [OPTIONS] [PAGE]
+Usage: settings-preview [OPTIONS] [PAGE]
 
-Development-only inspection harness for Tessera Settings (ADR-0257).
+Development-only inspection host for Tessera Settings (ADR-0278).
 Starts a wire-level mock compositor IPC server so Settings can be inspected,
 interacted with, and pixel-captured without launching a compositor.
 
@@ -85,7 +87,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
                 return Ok(None);
             }
             "-V" | "--version" => {
-                println!("tessera-settings-preview {}", env!("CARGO_PKG_VERSION"));
+                println!("settings-preview {}", env!("CARGO_PKG_VERSION"));
                 return Ok(None);
             }
             "--preset" => {
@@ -161,7 +163,7 @@ struct EphemeralSocketDir(PathBuf);
 impl EphemeralSocketDir {
     fn create() -> std::io::Result<Self> {
         let dir = std::env::temp_dir().join(format!(
-            "tessera-settings-preview-{}-{}",
+            "settings-preview-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -206,12 +208,12 @@ fn install_shutdown_flag() -> std::io::Result<&'static std::sync::atomic::Atomic
     Ok(&SHUTDOWN_FLAG)
 }
 
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(Some(args)) => args,
         Ok(None) => return Ok(()),
         Err(error) => {
-            eprintln!("tessera-settings-preview: {error}\n\n{USAGE}");
+            eprintln!("settings-preview: {error}\n\n{USAGE}");
             std::process::exit(2);
         }
     };
@@ -253,7 +255,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args.mock_server_only {
         let stop = install_shutdown_flag()?;
         eprintln!(
-            "tessera-settings-preview: mock IPC server listening on {}\n  \
+            "settings-preview: mock IPC server listening on {}\n  \
              Run: tessera-settings --socket {}",
             socket.display(),
             socket.display()
@@ -272,6 +274,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         initial_size: args.size,
         ready_fd: args.ready_fd,
     })
+}
+
+fn main() {
+    tessera_env::init("info");
+    if let Err(error) = run() {
+        log::error!("settings preview: {error}");
+        eprintln!("settings-preview: {error}");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]

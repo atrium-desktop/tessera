@@ -53,6 +53,13 @@ fn relative_motion_event(
 /// source occupies the whole logical source rect, with black bars outside it.
 /// A coordinate inside a bar clamps to the nearest content edge. Keeping this
 /// arithmetic pure makes the letterbox contract testable without a GPU.
+///
+/// The device fraction is in panel (framebuffer) orientation. `transform` is
+/// the output's applied transform (ADR-0273): the content fraction rotates
+/// into upright space through the same buffer-transform map as
+/// `OutputGeometry::physical_point_to_logical`. `source_size` is the
+/// output's slice of the shared framebuffer, which is already upright.
+#[allow(clippy::too_many_arguments)]
 fn map_absolute_to_content(
     x_fraction: f32,
     y_fraction: f32,
@@ -61,6 +68,7 @@ fn map_absolute_to_content(
     source_size: (u32, u32),
     source_origin: (u32, u32),
     source_scale: f32,
+    transform: tessera_primitives::Transform,
 ) -> Option<(f32, f32)> {
     let (mode_width, mode_height) = mode;
     if mode_width == 0 || mode_height == 0 {
@@ -76,6 +84,9 @@ fn map_absolute_to_content(
     }
     let u = ((x_fraction.clamp(0.0, 1.0) - content_x) / content_w).clamp(0.0, 1.0);
     let v = ((y_fraction.clamp(0.0, 1.0) - content_y) / content_h).clamp(0.0, 1.0);
+    // Panel-oriented unit square -> upright unit square.
+    let (u, v) = transform.map_buffer_point_to_surface((f64::from(u), f64::from(v)), (1, 1));
+    let (u, v) = (u as f32, v as f32);
     let scale = if source_scale.is_finite() && source_scale > 0.0 {
         source_scale
     } else {
@@ -126,7 +137,7 @@ impl DrmBackend {
         let input_fd = self.input.as_ref().map(AsRawFd::as_raw_fd).unwrap_or(-1);
         let hotplug_fd = self.hotplug.as_ref().map(AsRawFd::as_raw_fd).unwrap_or(-1);
         let server_fd = self.wakeup_fd.unwrap_or(-1);
-        let mut fds = [
+        let mut fds = vec![
             libc::pollfd {
                 fd: seat_fd,
                 events: libc::POLLIN,
@@ -156,6 +167,14 @@ impl DrmBackend {
                 revents: 0,
             },
         ];
+        let secondary_fd_base = fds.len();
+        for secondary in &self.secondary_cards {
+            fds.push(libc::pollfd {
+                fd: secondary.card.as_fd().as_raw_fd(),
+                events: if self.active { libc::POLLIN } else { 0 },
+                revents: 0,
+            });
+        }
         let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout_ms) };
         if ready < 0 {
             let error = std::io::Error::last_os_error();
@@ -176,11 +195,44 @@ impl DrmBackend {
             self.apply_seat_event();
         }
 
-        // GPU unplug/revoke: exiting cleanly beats spinning on a dead card fd.
+        // Render GPU unplug/revoke: exiting cleanly beats spinning on a dead card fd.
         if fds[1].revents & (libc::POLLHUP | libc::POLLNVAL) != 0 {
-            log::error!("drm: card disconnected or revoked; shutting down backend");
+            log::error!("drm: render card disconnected or revoked; shutting down backend");
             self.failed = true;
             return false;
+        }
+
+        // Secondary scanout card page flips & unplug isolation (ADR-0276):
+        // losing a secondary GPU / dock removes only that card's outputs
+        // without tearing down the render device or primary desktop.
+        let mut dead_secondaries = Vec::new();
+        for (offset, secondary) in self.secondary_cards.iter_mut().enumerate() {
+            let revents = fds
+                .get(secondary_fd_base + offset)
+                .map_or(0, |entry| entry.revents);
+            if revents & (libc::POLLHUP | libc::POLLNVAL) != 0 {
+                log::warn!(
+                    "drm: secondary scanout card {} disconnected; removing its outputs",
+                    secondary.card.path.display()
+                );
+                dead_secondaries.push(offset);
+            } else if self.active && revents & (libc::POLLIN | libc::POLLERR) != 0 {
+                secondary.drain_page_flips();
+            }
+        }
+        for idx in dead_secondaries.into_iter().rev() {
+            let mut removed = self.secondary_cards.remove(idx);
+            removed.cleanup_blobs();
+            if let Err(error) = self.seat.borrow_mut().close_device(removed.card.device) {
+                log::warn!(
+                    "libseat: failed to close removed secondary card {}: {error:?}",
+                    removed.card.path.display()
+                );
+            }
+            self.pending_resize = Some(Size {
+                w: self.displays.size.0 as i32,
+                h: self.displays.size.1 as i32,
+            });
         }
 
         if self.active && fds[1].revents & (libc::POLLIN | libc::POLLERR) != 0 {
@@ -302,6 +354,14 @@ impl DrmBackend {
                         card.path.display()
                     );
                 }
+                for secondary in self.secondary_cards.drain(..) {
+                    if let Err(error) = self.seat.borrow_mut().close_device(secondary.card.device) {
+                        log::warn!(
+                            "libseat: failed to close revoked secondary card {}: {error:?}",
+                            secondary.card.path.display()
+                        );
+                    }
+                }
                 self.clear_plane_slots(false);
                 self.current_overlay = None;
                 self.retiring_overlay = None;
@@ -315,10 +375,9 @@ impl DrmBackend {
                 self.cursor_state = None;
                 self.cursor_plane_active = false;
                 self.gamma_blob = None;
-                self.hdr_metadata_blob = None;
                 self.presented_composite = None;
                 self.hotplug_pending = false;
-                match open_card_and_outputs(
+                match multi_gpu::open_all_cards_and_outputs(
                     &self.seat,
                     &self.configured_modes,
                     &self.configured_color,
@@ -326,8 +385,10 @@ impl DrmBackend {
                     self.configured_topology,
                     &self.configured_policies,
                 ) {
-                    Ok((card, displays)) => {
+                    Ok((card, render_dev_id, displays, secondary_cards)) => {
                         self.card = Some(card);
+                        self.render_dev_id = render_dev_id;
+                        self.secondary_cards = secondary_cards;
                         self.surface_stale |= displays.modifiers != self.surface_modifiers;
                         self.pending_resize = Some(Size {
                             w: displays.size.0 as i32,
@@ -759,6 +820,7 @@ impl DrmBackend {
             output.source_size,
             (output.x, 0),
             source_scale,
+            output.transform,
         )
     }
 
@@ -1078,6 +1140,7 @@ mod tests {
                 (1920, 1080),
                 (0, 0),
                 1.0,
+                tessera_primitives::Transform::Normal,
             )
             .unwrap()
         };
@@ -1102,6 +1165,7 @@ mod tests {
             (2560, 1600),
             (640, 0),
             2.0,
+            tessera_primitives::Transform::Normal,
         )
         .unwrap();
         assert!((x - 960.0).abs() < 0.01);
@@ -1114,9 +1178,65 @@ mod tests {
             (2560, 1600),
             (640, 0),
             2.0,
+            tessera_primitives::Transform::Normal,
         )
         .unwrap();
         assert_eq!(left, 320.0);
+    }
+
+    #[test]
+    fn test_inv_arch_169_absolute_input_agrees_with_the_output_mapping() {
+        use tessera_primitives::Transform;
+        // An unletterboxed 2560x1440 panel at scale 2: every transform must
+        // land exactly where OutputGeometry::physical_point_to_logical puts
+        // the same framebuffer point.
+        for transform in [
+            Transform::Normal,
+            Transform::Rotate90,
+            Transform::Rotate180,
+            Transform::Rotate270,
+            Transform::FlipHorizontal,
+            Transform::FlipRotate90,
+            Transform::FlipRotate180,
+            Transform::FlipRotate270,
+        ] {
+            let geometry = tessera_desktop::output::OutputGeometry {
+                mode: tessera_desktop::output::OutputMode {
+                    width: 2560,
+                    height: 1440,
+                    refresh_mhz: 60_000,
+                },
+                scale: tessera_desktop::output::Scale(2.0),
+                transform,
+                logical_origin: tessera_primitives::Point::default(),
+                logical_size_override: None,
+            };
+            for (fx, fy) in [(0.0, 0.0), (1.0, 0.0), (0.25, 0.75), (0.5, 0.5), (1.0, 1.0)] {
+                // The backend lays a transformed output out upright.
+                let upright = if transform.swap_axes() {
+                    (1440, 2560)
+                } else {
+                    (2560, 1440)
+                };
+                let (x, y) = map_absolute_to_content(
+                    fx,
+                    fy,
+                    (2560, 1440),
+                    (0, 0, 2560, 1440),
+                    upright,
+                    (0, 0),
+                    2.0,
+                    transform,
+                )
+                .unwrap();
+                let (ex, ey) = geometry
+                    .physical_point_to_logical((f64::from(fx) * 2560.0, f64::from(fy) * 1440.0));
+                assert!(
+                    (f64::from(x) - ex).abs() < 0.01 && (f64::from(y) - ey).abs() < 0.01,
+                    "{transform:?} at ({fx},{fy}): input ({x},{y}) vs output mapping ({ex},{ey})"
+                );
+            }
+        }
     }
 
     #[test]

@@ -1149,6 +1149,8 @@ pub(crate) unsafe extern "C" fn surface_commit(
         }
         // wp_tearing_control_v1: presentation hint applies at commit (double-buffered).
         (*rec).presentation_hint = (*rec).pending_presentation_hint;
+        // wp_content_type_v1: double-buffered like every surface property.
+        (*rec).content_type = (*rec).pending_content_type;
         (*rec).buffer_transform = (*rec).pending_transform;
         (*rec).buffer_scale = (*rec).pending_scale;
         // wl_surface.frame: double-buffered surface state, applied on commit.
@@ -1702,6 +1704,7 @@ unsafe extern "C" fn surface_resource_destroy(resource: *mut ffi::wl_resource) {
         }
         extensions::fractional_scale_surface_destroyed(rec);
         extensions::tearing_control_surface_destroyed(rec);
+        extensions::content_type_surface_destroyed(rec);
         extensions::color_management_surface_destroyed(rec);
         extensions::session_lock_surface_destroyed(rec);
         extensions::idle_inhibit_surface_destroyed(rec);

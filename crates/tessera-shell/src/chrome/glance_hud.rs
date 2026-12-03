@@ -16,9 +16,10 @@ use tessera_desktop::hot_zone::{HotZoneCapability, HotZoneTarget};
 use tessera_desktop::system::{BluetoothLinkState, SystemStatus, WifiLinkState};
 use tessera_desktop::window::Window;
 use tessera_desktop::workspace::WorkspaceSnapshot;
+use tessera_i18n::{Localizer, Message};
 
 use crate::clock::clock_strings;
-use crate::component::{Chrome, ChromeCommand, ChromeEvents, ChromeUpdate, Localizer, Message};
+use crate::component::{Chrome, ChromeCommand, ChromeEvents, ChromeUpdate};
 
 /// Total on-screen lifetime of one Glance HUD raise (ms).
 const GLANCE_TTL_MS: u64 = 2_400;
@@ -276,7 +277,7 @@ impl Chrome for GlanceHud {
                     .with_opts(&LayoutOpts {
                         width: rect.w,
                         height: rect.h,
-                        pad: GLANCE_PAD_X,
+                        padding: optics_ui::Insets::all(GLANCE_PAD_X),
                         cross: Align::Center,
                         ..Default::default()
                     })

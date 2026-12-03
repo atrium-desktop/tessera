@@ -220,7 +220,7 @@ impl Chrome for BatteryAlert {
                     border: design.colors.application_text,
                     border_width: 2.0,
                     corner_radii: optics_ui::CornerRadii::uniform(6.0),
-                    pad: 0.0,
+                    padding: optics_ui::Insets::ZERO,
                     ..materials::surface_layout()
                 },
             ),
@@ -239,7 +239,7 @@ impl Chrome for BatteryAlert {
                 LayoutOpts {
                     bg: fill_color,
                     corner_radii: optics_ui::CornerRadii::uniform(3.0),
-                    pad: 0.0,
+                    padding: optics_ui::Insets::ZERO,
                     ..materials::surface_layout()
                 },
             ),
@@ -257,7 +257,7 @@ impl Chrome for BatteryAlert {
                 LayoutOpts {
                     bg: design.colors.application_text,
                     corner_radii: optics_ui::CornerRadii::uniform(2.0),
-                    pad: 0.0,
+                    padding: optics_ui::Insets::ZERO,
                     ..materials::surface_layout()
                 },
             ),

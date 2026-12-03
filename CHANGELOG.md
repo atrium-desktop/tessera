@@ -14,6 +14,82 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+### Changed
+
+- **Optics v0.0.96 adopted.** Every `ming2k/optics` workspace dependency
+  (`optics-gfx`, `optics-gfx-sys`, `optics-ui`, `optics-ui-sys`, and
+  `optics-build`) is re-pinned to `v0.0.96`, the release that replaces the
+  runtime inspector with in-process DevTools, makes split handles draggable,
+  and makes trees, datagrids, and composite widgets keyboard-complete. Tessera
+  consumes `optics-gfx` and `optics-ui` directly rather than through
+  `optics-app`, so the retired inspector API has no call sites here. The
+  install and CI static-link checks now recognize any `liboptics_*.so` instead
+  of enumerating the libraries Optics has retired, and the build, packaging,
+  tutorial, and setup guides name the new pin.
+- **Build-and-run documentation split by audience.** The contributor-only
+  `docs/dev/build-and-run.md` guide is retired. User-facing build and startup
+  instructions moved to
+  [How to Build and Run Tessera](docs/how-to/build-and-run.md), and the daily
+  source-tree loop — `cargo run` profiles, debugger attach, hot-reload
+  boundaries, and test lanes — moved to
+  [Local Development Run Loop](docs/dev/local-dev.md). Both pages document how
+  to build, run, debug, and test one companion binary without rebuilding the
+  whole package set. `docs/dev/setup.md` keeps prerequisites and the
+  canonical-versus-local worktree choice and points at both.
+- **The `release-fast` profile keeps symbolication (ADR-0279).** The profile now
+  declares `debug = "line-tables-only"` and, critically, `strip = "none"`:
+  Cargo inherits `strip = "symbols"` from `[profile.release]`, which silently
+  discarded the requested debuginfo and left `perf` samples and panic
+  backtraces unresolved. `cargo xtask check-profile` fails closed on that
+  contradiction, on a shipping profile that stops stripping, and on a
+  diagnostic profile that enables LTO or drops to one codegen unit. CI also
+  asserts that shipped binaries carry no symbol table.
+- **Development previews are Cargo examples (ADR-0278).** The `dev-preview`
+  feature and the `tessera-lock-preview` / `tessera-settings-preview` binary
+  targets are removed. Run the previews with
+  `cargo run -p tessera-lock --example lock-preview` and
+  `cargo run -p tessera-settings --example settings-preview`; built
+  executables are in `target/<profile>/examples/`. Release builds can no
+  longer produce them under any flag, CI now lints and tests them, and
+  `xtask check-install-manifest` no longer lists them. The Settings window
+  runtime (`tessera_settings::app`) and the lock renderer
+  (`tessera_lock::render`, `tessera_lock::profile`) are now library modules.
+  PAM stays in the `tessera-lock` binary. The preview guide moved to
+  `docs/dev/verification/previews.md`.
+
+### Removed
+
+- **Unused chrome compatibility aliases.** `tessera_shell::component::{Panel,
+  PanelEvents, Language}` are removed instead of kept as legacy spellings.
+  `Chrome`, `ChromeEvents`, and `tessera_i18n::{Localizer, Message}` remain the
+  canonical names.
+- **Dead motion helpers and the blanket motion re-export.**
+  `tessera_shell::widgets::motion` no longer re-exports every
+  `optics_ui::motion` name behind `#[allow(unused_imports)]`; it publishes only
+  the names chrome actually uses plus `blend`, so the compiler keeps the list
+  honest. `frame_dt` (a pass-through alias of `optics_ui::motion::dt_clamp`),
+  `stagger`, and `spring_advance_substep` had no call site and are gone;
+  `crates/tessera-shell/clippy.toml`'s INV-ARCH-49 guidance now names only
+  helpers that exist.
+
+### Fixed
+
+- **Show Desktop no longer owns a production panic site.** `toggle_show_desktop`
+  compared the saved layout through `as_ref()` and then re-read the field with
+  `.expect("checked Some")`. It now claims the snapshot once with `take()`,
+  which is the same behaviour with no panic path and no second lookup, so
+  `tessera-wayland` returns to its 28-site `check-panics` baseline. Separately,
+  `tessera-lock` had drifted to 3 sites against a baseline of 4; the baseline is
+  lowered to match rather than left as slack.
+
+- **Screenshots honor the XDG user-directories file.** The default
+  `[screenshot] save_dir` and `tessera display capture` now read
+  `XDG_PICTURES_DIR` from `$XDG_CONFIG_HOME/user-dirs.dirs` (what
+  `xdg-user-dir PICTURES` reports, including localized and user-moved
+  Pictures directories) instead of assuming `~/Pictures`. The
+  `XDG_PICTURES_DIR` environment variable remains as the fallback for setups
+  that never wrote the file, followed by `~/Pictures`.
+
 ## [0.0.106] - 2026-11-27
 
 ### Changed

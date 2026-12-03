@@ -7,7 +7,7 @@ How to build and run tessera for development.
 | Requirement | Notes |
 |-------------|-------|
 | Rust toolchain | `rustc` and `cargo`, edition 2024 (1.89+) |
-| Optics `v0.0.88` | Use a sibling checkout for cross-repository development or installed native libraries for the canonical build |
+| Optics `v0.0.96` | Use a sibling checkout for cross-repository development or installed native libraries for the canonical build |
 | meson and a C23 compiler | To build the optics libraries |
 | Slang compiler | `slangc` 2026.17+ (CI pins 2026.21; recent Vulkan SDKs bundle it) compiles Optics shaders |
 | Vulkan 1.3 runtime and loader | gfx is Vulkan-first |
@@ -23,7 +23,7 @@ everything below this table follows from it.
 
 | You are… | Workflow | Why |
 |----------|----------|-----|
-| **Contributing to Tessera only** | [Canonical workflow](#canonical-workflow-contributor) | You never touch Optics, so the locked `v0.0.88` bindings and the system-installed native libraries are all you need. No sibling checkout, no Cargo patch. |
+| **Contributing to Tessera only** | [Canonical workflow](#canonical-workflow-contributor) | You never touch Optics, so the locked `v0.0.96` bindings and the system-installed native libraries are all you need. No sibling checkout, no Cargo patch. |
 | **Maintaining Tessera and Optics together** | [Local workflow](#local-workflow-dual-maintainer) | You isolate the live sibling Optics patch, lockfile, and target directory in a linked Tessera worktree. |
 
 ### How the two roles differ
@@ -34,7 +34,7 @@ checkout without one forcing its setup on the other:
 
 | Concern | Canonical workflow | Local workflow |
 |---------|--------------------|----------------|
-| Rust bindings | Locked Optics `v0.0.88` Git source (`features = ["static"]`) | `[patch]` entries for `../optics/crates` |
+| Rust bindings | Locked Optics `v0.0.96` Git source (`features = ["static"]`) | `[patch]` entries for `../optics/crates` |
 | Native linkage | Static `liboptics_*.a` archives by default (override with `OPTICS_DYNAMIC=1`) | Shared `liboptics_*.so` from `../optics/build` via `[env] OPTICS_DYNAMIC = "1"` + `-rpath` |
 | `.cargo/config.toml` | Absent | A copy of `.cargo/optics-local.toml` |
 | `Cargo.lock` | Canonical and committed | Worktree-local and excluded from commits |
@@ -68,8 +68,7 @@ when committing on `dev`, and the hook refuses any commit that stages
 local `dev` branch and promote completed work via squash merges on `main`.
 
 The Rust bindings build against the unified optics Meson build tree, so build
-`liboptics_gfx`, `liboptics_text`, `liboptics_ui`, and `liboptics_window`
-first:
+`liboptics_gfx`, `liboptics_text`, and `liboptics_ui` first:
 
 ```bash
 meson compile -C ../optics/build
@@ -102,14 +101,14 @@ cargo nextest run --locked --workspace
 
 The local lockfile and target directory remain inside the linked worktree.
 Follow
-[Local Optics Development](optics-local-development.md)
+[Dev Worktree](dev-worktree.md)
 for daily commits, rebases, release promotion, and merging `dev` into
 `main`.
 
 ### Canonical workflow (contributor)
 
 For everyone contributing to Tessera only. You do **not** need a sibling
-`optics` checkout. Build the matching Optics `v0.0.88` once so its native
+`optics` checkout. Build the matching Optics `v0.0.96` once so its native
 libraries, headers, and `.pc` files land in the system paths, then drive Tessera
 with ordinary `cargo` commands against the locked bindings.
 
@@ -125,10 +124,9 @@ sudo ldconfig
 pkg-config --modversion optics-gfx optics-ui optics-text   # sanity check
 ```
 
-> If your distribution already ships an Optics `v0.0.88` package, install that
-> instead and skip the manual build. What matters is that the five
-> `pkg-config --modversion` checks above each report exactly `0.0.88` (for
-> `v0.0.88`):
+> If your distribution already ships an Optics `v0.0.96` package, install that
+> instead and skip the manual build. What matters is that the three versions
+> reported above are exactly `0.0.96` (for `v0.0.96`):
 > pre-1.0 the bindings and the full-version SONAME reject any other release.
 
 **Daily development** needs no further Optics work — just Cargo:
@@ -142,7 +140,7 @@ cargo clippy --locked --all-targets -- -D warnings
 
 See the [Manual Verification Playbook](verification/manual-verification.md) for scenario-based
 recipes (including zero-C-dependency native-free test execution) and
-[Surface Verification](verification/surface-verification.md) for preview harnesses.
+[Surface Verification](verification/surface-verification.md) for the lock and Settings previews.
 
 This is the exact boundary the full CI job exercises: it installs the tagged
 Optics C libraries, verifies their `pkg-config` metadata, and builds the
@@ -153,7 +151,7 @@ Building distribution packages is a separate concern with its own rules
 apply them to contributor development; see
 [Distribution Packaging](packaging.md) instead.
 
-## Build and run
+## Run and test
 
 Run the compositor from a terminal in an existing Wayland session:
 
@@ -164,14 +162,14 @@ cargo run --locked -p tessera
 The default `TESSERA_BACKEND=auto` selects nested presentation when
 `$WAYLAND_DISPLAY` is present and direct DRM/KMS otherwise. Set
 `TESSERA_BACKEND=nested` or `TESSERA_BACKEND=drm` only when a test must force one
-backend.
+backend. The `dev` profile is for stepping through code, so pass
+`--profile release-fast` for anything judged by eye or profiled: it keeps
+symbol names and line tables for backtraces and `perf`.
 
-The development commands have distinct responsibilities:
-
-| Command | Role |
-|---------|------|
-| `cargo run --locked -p tessera` | Build and run the compositor with automatic backend selection |
-| `TESSERA_BACKEND=drm cargo run --locked -p tessera` | Force direct-display testing |
+The [Local Development Run Loop](local-dev.md) owns the rest of the daily loop:
+companion-binary builds, the `run-nested-dev.sh` / `run-drm-dev.sh` wrappers,
+instance isolation, debugger and log recipes, hot-reload boundaries, and the
+test lanes.
 
 Persistent settings are edited in the Settings application:
 `cargo run -p tessera-settings -- display` against a running session. A debug
@@ -185,18 +183,6 @@ The compositor creates a `VkSurfaceKHR` on gfx's Vulkan instance and presents
 the shell. Local-workflow binaries and test harnesses re-emit the uninstalled
 build-tree rpaths published by the binding crates. Canonical builds use the
 system dynamic-loader configuration.
-
-Use the [Nested Backend Development](nested-backend.md) workflow for daily
-iteration, Cargo command selection, inner client launch, and the boundary
-between nested and DRM/KMS validation.
-
-The compositor logs through the `log` facade; `RUST_LOG` controls verbosity
-(default `info`):
-
-```bash
-RUST_LOG=debug cargo run --locked -p tessera
-RUST_LOG=warn cargo run --locked -p tessera
-```
 
 ## Screenshot PNG benchmark
 
@@ -252,25 +238,11 @@ corpus, not a performance guarantee for real desktops or other CPUs.
 cargo nextest run --locked --workspace
 ```
 
-`tessera-desktop` and `tessera-wayland` unit tests run without the gfx dependency;
-the rest need either the sibling Optics Meson tree in the local workflow or
-the installed libraries in the canonical workflow.
-
-The kernel-level Interaction Domain sandbox tests in `tessera-launch-services`
-automatically re-execute themselves inside a transient `systemd-run --user`
-unit with `Delegate=cpu memory pids` when the outer test process is not alone
-in a controller-delegated cgroup. Run them directly through the standard test
-runner:
-
-```bash
-cargo nextest run -p tessera-launch-services
-```
-
-On hosts with an active `systemd --user` session and `bwrap`, those tests
-verify mount-scoped multi-connection Wayland portals, mandatory resource
-limits, cgroup freeze/resume, and `cgroup.kill` against a worker that escapes
-its process group (and skip cleanly on CI containers without user cgroup
-delegation).
+Test lanes, single-test filters, and the kernel-level Interaction Domain sandbox
+suite are described in the [Local Development Run Loop](local-dev.md#6-tests).
+`tessera-desktop` and `tessera-wayland` unit tests run without the gfx
+dependency; the rest need either the sibling Optics Meson tree in the local
+workflow or the installed libraries in the canonical workflow.
 
 ## Troubleshooting
 
@@ -287,7 +259,8 @@ delegation).
 
 ## See Also
 
-- [Local Optics Development](optics-local-development.md)
+- [Local Development Run Loop](local-dev.md)
+- [Dev Worktree](dev-worktree.md)
 - [Project Layout](project-layout.md)
 - [First-Party Application Development](first-party-applications.md)
 - [VT/DRM Verification](verification/vt-drm-verification.md)

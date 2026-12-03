@@ -35,8 +35,16 @@ pub enum RetryWait {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresentationOutcome {
     Submitted,
-    NoDamage { callbacks_sent: bool },
-    Retry { wait: RetryWait },
+    NoDamage {
+        callbacks_sent: bool,
+    },
+    Retry {
+        wait: RetryWait,
+    },
+    /// Defer until a specific deadline (e.g. VRR cursor-commit throttling).
+    RetryAt {
+        at: Instant,
+    },
 }
 
 /// Redraw lifecycle for one presentation domain.
@@ -903,5 +911,42 @@ mod tests {
         assert!(presentation_groups_pending(&disjoint, |c| c == "DP-1" || c == "DP-2"));
         assert!(!presentation_groups_pending(&disjoint, |c| c == "DP-2"));
         assert!(!presentation_groups_pending(&disjoint, |c| c == "DP-1"));
+    }
+
+    /// Adaptive sync makes flip completion intervals vary with the client's
+    /// frame rate (ADR-0272). Sweep a 48–144 Hz swing, plus low-framerate
+    /// compensation down to 30 Hz, and prove the watchdog never fires, no
+    /// frame is lost, and every flip returns the domain to a renderable
+    /// state.
+    #[test]
+    fn test_inv_arch_168_variable_flip_latencies_never_trip_the_watchdog() {
+        let mode_interval = Duration::from_nanos(1_000_000_000 / 144);
+        let rates_hz = [144_u64, 120, 96, 72, 60, 48, 30, 48, 90, 144, 57, 133];
+        let mut scheduler = PresentationScheduler::new();
+        let mut now = Instant::now();
+        for (frame, rate) in rates_hz.into_iter().cycle().take(120).enumerate() {
+            assert!(scheduler.can_redraw(), "frame {frame} could not start");
+            scheduler.begin_redraw();
+            scheduler.submitted(true, false, now, mode_interval);
+            // Damage arriving mid-flight (the client's next frame) must queue
+            // the following redraw rather than be lost.
+            let damaged_in_flight = frame % 3 == 0;
+            if damaged_in_flight {
+                scheduler.queue_redraw();
+            }
+            let latency = Duration::from_nanos(1_000_000_000 / rate);
+            now += latency;
+            assert_eq!(
+                scheduler.take_stall_warning(now),
+                None,
+                "frame {frame} at {rate} Hz"
+            );
+            assert!(!scheduler.take_recovery_due(now));
+            scheduler.reconcile_backend(false);
+            if !damaged_in_flight {
+                assert!(!scheduler.can_redraw(), "no work was queued");
+                scheduler.queue_redraw();
+            }
+        }
     }
 }

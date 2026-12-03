@@ -459,6 +459,7 @@ impl SettingsModule for AppearanceModule {
                     .show(|frame| {
                         frame.size_next(90.0, 26.0);
                         if frame.button(i18n.text(Message::WallpaperBuiltin)) {
+                            self.draft_wallpaper_mode = 1;
                             self.draft_wallpaper_source.set("builtin");
                             self.dirty = true;
                         }
@@ -610,8 +611,10 @@ impl SettingsModule for AppearanceModule {
                 if frame.button(i18n.text(Message::ApplyAppearanceSettings)) && self.dirty {
                     match self.candidate() {
                         Ok(preferences) => {
-                            out.actions
-                                .push(SettingsAction::SetDesktopPreferences { preferences });
+                            if preferences != self.authoritative {
+                                out.actions
+                                    .push(SettingsAction::SetDesktopPreferences { preferences });
+                            }
                             let wallpaper_settings = tessera_desktop::settings::WallpaperSettings {
                                 mode: match self.draft_wallpaper_mode {
                                     1 => "3d".into(),
@@ -624,9 +627,11 @@ impl SettingsModule for AppearanceModule {
                                     val => Some(val.to_owned()),
                                 },
                             };
-                            out.actions.push(SettingsAction::SetWallpaper {
-                                settings: wallpaper_settings,
-                            });
+                            if wallpaper_settings != self.authoritative_wallpaper {
+                                out.actions.push(SettingsAction::SetWallpaper {
+                                    settings: wallpaper_settings,
+                                });
+                            }
                             self.dirty = false;
                             self.invalid = false;
                         }

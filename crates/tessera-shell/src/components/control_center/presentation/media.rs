@@ -48,7 +48,7 @@ impl ControlCenter {
                 width: size.0,
                 height: size.1,
                 gap: 4.0,
-                pad: card_pad,
+                padding: optics_ui::Insets::all(card_pad),
                 corner_radii: optics_ui::CornerRadii::uniform(16.0),
                 bg: hud.surface_recessed,
                 border: hud.border,

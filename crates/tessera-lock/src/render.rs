@@ -12,9 +12,9 @@ use tessera_config::{
     ColorScheme, LockScreenBackgroundConfig, LockScreenBackgroundMode, LockScreenStyle,
 };
 use tessera_design::{Design, themes};
-use tessera_lock::LockState;
 use wayland_client::{Connection, Proxy, protocol::wl_surface};
 
+use crate::LockState;
 use crate::profile::{Profile, clock_strings};
 use crate::style::{FramePresentation, painter_for};
 
@@ -521,7 +521,7 @@ impl LockRenderSurface {
         );
         input.set_cursor(-10_000.0, -10_000.0);
         let (clock, date) = clock_strings();
-        let engaged = tessera_lock::PresentationMode::Engaged == state.presentation()
+        let engaged = crate::PresentationMode::Engaged == state.presentation()
             || presentation.progress > 0.02;
         self.ui.frame(&input, |ui| {
             painter.paint_clock(ui, &presentation, &clock, &date);

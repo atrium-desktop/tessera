@@ -10,7 +10,6 @@
 
 use optics_gfx::CanvasCommands;
 use optics_ui::{Align, Color, Rect};
-use tessera_lock::{LockState, bsod_layout};
 
 use crate::profile::clock_strings;
 use crate::render::{LockBackground, LockVisual};
@@ -18,6 +17,7 @@ use crate::style::common::{
     FramePresentation, StylePainter, aligned_layer, keyboard_status, localized, lock_theme,
 };
 use crate::style::qr;
+use crate::{LockState, bsod_layout};
 
 /// Signature stop-screen blue (`#0078D7`). The composition always paints
 /// this color regardless of `[lock_screen.background]`.
@@ -309,7 +309,7 @@ fn counter_line(counter: usize, state: &LockState) -> String {
 /// Paint the easter-egg QR module grid beside the support block.
 fn paint_qr(
     canvas: &CanvasCommands<'_>,
-    layout: &tessera_lock::BsodLayout,
+    layout: &crate::BsodLayout,
     scale: f32,
     alpha_progress: f32,
 ) {
@@ -349,8 +349,8 @@ fn paint_qr(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{AuthResult, LockAction, LockState};
     use std::time::Instant;
-    use tessera_lock::{AuthResult, LockAction, LockState};
 
     #[test]
     fn counter_tracks_typed_character_count() {

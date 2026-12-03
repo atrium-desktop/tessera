@@ -49,8 +49,9 @@ targets. IPC and Wayland schemas retain the internal term `output`.
 | `tessera display virtual destroy <connector>` | Destroy a live virtual display, end its streams, and relocate its windows to the primary physical display. |
 
 Display capture does not modify the physical clipboard. The default screenshot
-directory is `$XDG_PICTURES_DIR/screenshots`, falling back to
-`~/Pictures/screenshots`.
+directory is `$XDG_PICTURES_DIR/screenshots`, resolved through
+`$XDG_CONFIG_HOME/user-dirs.dirs` (what `xdg-user-dir PICTURES` reports), then
+the `XDG_PICTURES_DIR` environment variable, then `~/Pictures/screenshots`.
 
 Virtual displays are created through the owner-admin IPC scope. A virtual
 display is never the primary display: whenever a physical display exists, shell

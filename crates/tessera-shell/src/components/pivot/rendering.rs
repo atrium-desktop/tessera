@@ -10,9 +10,10 @@ use tessera_design::materials::{chrome_place, surface_layout};
 use tessera_design::{Design, materials};
 use tessera_desktop::app::Entry;
 use tessera_desktop::window::Window;
+use tessera_i18n::{Localizer, Message};
 use tessera_launch_services::{IntentEngine, IntentKind, SystemCmd};
 
-use crate::component::{IconSet, Localizer, Message, ellipsize};
+use crate::component::{IconSet, ellipsize};
 use crate::widgets::geom::contains;
 
 use super::motion::PivotMotion;
@@ -224,7 +225,7 @@ pub fn render_pivot(
             search_rect,
             LayoutOpts {
                 bg: Color::TRANSPARENT,
-                pad: 0.0,
+                padding: optics_ui::Insets::ZERO,
                 cross: Align::Center,
                 ..surface_layout()
             },
@@ -236,7 +237,7 @@ pub fn render_pivot(
                     width: search_rect.w,
                     height: search_rect.h,
                     gap: 12.0,
-                    pad: 20.0,
+                    padding: optics_ui::Insets::all(20.0),
                     cross: Align::Center,
                     ..Default::default()
                 })
@@ -282,7 +283,7 @@ pub fn render_pivot(
                 LayoutOpts {
                     bg: design.colors.application_text,
                     corner_radii: optics_ui::CornerRadii::uniform(1.0),
-                    pad: 0.0,
+                    padding: optics_ui::Insets::ZERO,
                     ..surface_layout()
                 },
             ),
@@ -302,7 +303,7 @@ pub fn render_pivot(
             },
             LayoutOpts {
                 bg: design.colors.application_border,
-                pad: 0.0,
+                padding: optics_ui::Insets::ZERO,
                 ..surface_layout()
             },
         ),
@@ -327,7 +328,7 @@ pub fn render_pivot(
                     },
                     LayoutOpts {
                         bg: Color::TRANSPARENT,
-                        pad: 0.0,
+                        padding: optics_ui::Insets::ZERO,
                         cross: Align::Center,
                         ..surface_layout()
                     },
@@ -393,7 +394,7 @@ pub fn render_pivot(
                             } else {
                                 Color::TRANSPARENT
                             },
-                            pad: 0.0,
+                            padding: optics_ui::Insets::ZERO,
                             ..surface_layout()
                         },
                     ),
@@ -404,7 +405,7 @@ pub fn render_pivot(
                                 width: row.w,
                                 height: row.h,
                                 gap: 12.0,
-                                pad: 10.0,
+                                padding: optics_ui::Insets::all(10.0),
                                 cross: Align::Center,
                                 ..Default::default()
                             })
@@ -464,7 +465,7 @@ pub fn render_pivot(
                                     frame
                                         .row()
                                         .with_opts(&LayoutOpts {
-                                            pad: 4.0,
+                                            padding: optics_ui::Insets::all(4.0),
                                             corner_radii: optics_ui::CornerRadii::uniform(5.0),
                                             bg: design.colors.menu_border,
                                             cross: Align::Center,
@@ -514,7 +515,7 @@ pub fn render_pivot(
                             Color::TRANSPARENT
                         },
                         corner_radii: optics_ui::CornerRadii::uniform(14.0),
-                        pad: 0.0,
+                        padding: optics_ui::Insets::ZERO,
                         cross: Align::Center,
                         ..surface_layout()
                     },
@@ -566,7 +567,7 @@ pub fn render_pivot(
                             Color::TRANSPARENT
                         },
                         corner_radii: optics_ui::CornerRadii::uniform(8.0),
-                        pad: 0.0,
+                        padding: optics_ui::Insets::ZERO,
                         ..surface_layout()
                     },
                 ),
@@ -577,7 +578,7 @@ pub fn render_pivot(
                             width: tile.w,
                             height: tile.h,
                             gap: 6.0,
-                            pad: 6.0,
+                            padding: optics_ui::Insets::all(6.0),
                             cross: Align::Center,
                             ..Default::default()
                         })

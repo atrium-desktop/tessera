@@ -22,10 +22,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+mod content_type;
 mod device;
 mod events;
+mod multi_gpu;
 mod output;
 mod planes;
+mod vrr;
 
 use device::PresentedComposite;
 use output::*;
@@ -278,17 +281,106 @@ enum CursorPlaneCommit {
     },
 }
 
+/// Map one upright cursor pixel `(x, y)` inside `size` into the framebuffer
+/// orientation of `transform`, agreeing with
+/// [`tessera_primitives::Transform::map_surface_point_to_buffer`] (ADR-0273).
+pub(crate) fn transform_cursor_pixel(
+    (x, y): (u32, u32),
+    (w, h): (u32, u32),
+    transform: tessera_primitives::Transform,
+) -> (u32, u32) {
+    use tessera_primitives::Transform;
+    match transform {
+        Transform::Normal => (x, y),
+        Transform::Rotate90 => (y, w - 1 - x),
+        Transform::Rotate180 => (w - 1 - x, h - 1 - y),
+        Transform::Rotate270 => (h - 1 - y, x),
+        Transform::FlipHorizontal => (w - 1 - x, y),
+        Transform::FlipRotate90 => (y, x),
+        Transform::FlipRotate180 => (x, h - 1 - y),
+        Transform::FlipRotate270 => (h - 1 - y, w - 1 - x),
+    }
+}
+
+/// Oriented BGRA8 cursor sprite ready for KMS upload (ADR-0273).
+pub(crate) struct RotatedCursorSprite<'a> {
+    pub(crate) pixels: std::borrow::Cow<'a, [u8]>,
+    pub(crate) size: (u32, u32),
+    pub(crate) hotspot: (u32, u32),
+}
+
+/// Rotate/flip a tightly packed BGRA8 cursor sprite and its hotspot into an
+/// output's framebuffer orientation (ADR-0273). Zero-copy for `Normal`.
+pub(crate) fn rotate_cursor_sprite<'a>(
+    pixels: &'a [u8],
+    size: (u32, u32),
+    hotspot: (u32, u32),
+    transform: tessera_primitives::Transform,
+) -> RotatedCursorSprite<'a> {
+    if transform == tessera_primitives::Transform::Normal {
+        return RotatedCursorSprite {
+            pixels: std::borrow::Cow::Borrowed(pixels),
+            size,
+            hotspot,
+        };
+    }
+    let (w, h) = size;
+    let (rw, rh) = if transform.swap_axes() {
+        (h, w)
+    } else {
+        (w, h)
+    };
+    let mut rotated = vec![0u8; pixels.len()];
+    for sy in 0..h {
+        for sx in 0..w {
+            let (bx, by) = transform_cursor_pixel((sx, sy), size, transform);
+            let src = ((sy * w + sx) as usize) * 4;
+            let dst = ((by * rw + bx) as usize) * 4;
+            for offset in 0..4 {
+                if let (Some(value), Some(slot)) =
+                    (pixels.get(src + offset), rotated.get_mut(dst + offset))
+                {
+                    *slot = *value;
+                }
+            }
+        }
+    }
+    let rotated_hotspot = transform_cursor_pixel(hotspot, size, transform);
+    RotatedCursorSprite {
+        pixels: std::borrow::Cow::Owned(rotated),
+        size: (rw, rh),
+        hotspot: rotated_hotspot,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn plan_cursor_plane_commit(
+    output_name: &str,
     cursor: Option<CursorPlane>,
     disabled_cursor: Option<CursorPlane>,
     crtc: crtc::Handle,
     output_origin: (u32, u32),
     output_size: (u32, u32),
-    state: Option<CursorState>,
+    state: Option<&CursorState>,
     buffers: &[CursorBuffer],
 ) -> CursorPlaneCommit {
     if let Some(cursor) = cursor {
         let placement = state.and_then(|state| {
+            if !state.per_output.is_empty() {
+                let entry = state
+                    .per_output
+                    .iter()
+                    .find(|entry| entry.connector == output_name)?;
+                let buffer = buffers.get(entry.buffer)?;
+                let rect = cursor_plane_rect(
+                    entry.position,
+                    entry.hotspot,
+                    buffer.dumb.size(),
+                    (0, 0),
+                    output_size,
+                )?;
+                return Some((buffer.framebuffer, rect));
+            }
             let buffer = buffers.get(state.buffer)?;
             let rect = cursor_plane_rect(
                 state.position,
@@ -318,11 +410,12 @@ fn plan_cursor_plane_commit(
 fn add_cursor_plane_to_commit(
     request: &mut atomic::AtomicModeReq,
     output: &Output,
-    state: Option<CursorState>,
+    state: Option<&CursorState>,
     buffers: &[CursorBuffer],
 ) {
     let (width, height) = output.mode.size();
     let action = plan_cursor_plane_commit(
+        &output.name,
         output.planes.cursor,
         output.planes.disabled_cursor,
         output.crtc,
@@ -423,7 +516,10 @@ fn add_cursor_plane_to_commit(
 struct OverlayPlaneRequest {
     framebuffer: control::framebuffer::Handle,
     crtc: crtc::Handle,
+    /// `SRC_X/Y/W/H` in 16.16 fixed point: the raw buffer rectangle sampled.
     src: (u64, u64, u64, u64),
+    /// `CRTC_X/Y/W/H` in output pixels. It may differ in size from `src`; the
+    /// plane scales and `TEST_ONLY` proves it can (ADR-0270).
     dst: (i64, i64, u64, u64),
     alpha: Option<u64>,
     zpos: Option<u64>,
@@ -432,8 +528,7 @@ struct OverlayPlaneRequest {
 
 fn overlay_plane_request_supported(
     plane: &OverlayPlaneCapabilities,
-    width: i32,
-    height: i32,
+    source: tessera_primitives::ScanoutSource,
     target: tessera_primitives::Rect,
     zpos: Option<u32>,
     acquire_fence: Option<&OwnedFd>,
@@ -441,8 +536,8 @@ fn overlay_plane_request_supported(
     let props = &plane.props;
     !(zpos.is_some() && props.zpos.is_none())
         && !(acquire_fence.is_some() && props.in_fence_fd.is_none())
-        && width > 0
-        && height > 0
+        && source.w > 0
+        && source.h > 0
         && target.size.w > 0
         && target.size.h > 0
 }
@@ -451,21 +546,20 @@ fn overlay_plane_request(
     plane: &OverlayPlaneCapabilities,
     framebuffer: control::framebuffer::Handle,
     crtc: crtc::Handle,
-    width: i32,
-    height: i32,
+    source: tessera_primitives::ScanoutSource,
     target: tessera_primitives::Rect,
     zpos: Option<u32>,
     acquire_fence: Option<&OwnedFd>,
 ) -> OverlayPlaneRequest {
     let props = &plane.props;
     debug_assert!(
-        overlay_plane_request_supported(plane, width, height, target, zpos, acquire_fence),
+        overlay_plane_request_supported(plane, source, target, zpos, acquire_fence),
         "overlay plane request must be validated before commit construction"
     );
     OverlayPlaneRequest {
         framebuffer,
         crtc,
-        src: (0, 0, (width as u64) << 16, (height as u64) << 16),
+        src: (source.x, source.y, source.w, source.h),
         dst: (
             i64::from(target.origin.x),
             i64::from(target.origin.y),
@@ -491,8 +585,7 @@ fn add_overlay_plane_to_commit(
     plane: &OverlayPlaneCapabilities,
     framebuffer: control::framebuffer::Handle,
     acquire_fence: Option<&OwnedFd>,
-    width: i32,
-    height: i32,
+    source: tessera_primitives::ScanoutSource,
     target: tessera_primitives::Rect,
     zpos: Option<u32>,
 ) {
@@ -500,8 +593,7 @@ fn add_overlay_plane_to_commit(
         plane,
         framebuffer,
         output.crtc,
-        width,
-        height,
+        source,
         target,
         zpos,
         acquire_fence,
@@ -619,6 +711,12 @@ struct OutputAtomicProperties {
     /// Connector `max bpc` range property. Driven to 10 for deep-color/HDR
     /// modes, 8 for SDR — drivers otherwise clamp it on their own.
     connector_max_bpc: Option<property::Handle>,
+    /// Connector `content type` enum (HDMI/DP content-type signaling),
+    /// usually HDMI-only. Restated on every commit (ADR-0271).
+    connector_content_type: Option<content_type::ConnectorContentTypeProperty>,
+    /// CRTC `VRR_ENABLED`, present only when the connector's `vrr_capable`
+    /// reads 1 (ADR-0272). Restated on every commit.
+    crtc_vrr_enabled: Option<property::Handle>,
     /// CRTC `GAMMA_LUT` blob property and the driver's table size
     /// (`GAMMA_LUT_SIZE`, typically 256 or 1024 entries). Night light
     /// programs a per-channel gain ramp here; absent on legacy drivers.
@@ -674,6 +772,31 @@ struct Output {
     /// True when the kernel reported `link-status != Good` during probe and
     /// this connector requires a retraining modeset.
     link_bad: bool,
+    /// Wanted and last-written connector `content type` values.
+    content_type: content_type::ContentTypeState,
+    /// Wanted and last-accepted `VRR_ENABLED`.
+    vrr: vrr::VrrState,
+    /// The transform the compositor applies to this output (ADR-0273), as
+    /// pushed from the server's geometry. Absolute input rotates through it.
+    transform: tessera_primitives::Transform,
+    /// The color pipeline this output's own render target runs (ADR-0274).
+    /// Equal to the session floor unless the output's policy asks for more
+    /// and its assigned primary plane scans the needed 10-bit format.
+    color_mode: DisplayColorMode,
+    /// Modifiers for this output's own target surface when `color_mode`
+    /// differs from the session's. Empty means the session intersection.
+    target_modifiers: Vec<u64>,
+    /// Per-output CTA-861.3 `HDR_OUTPUT_METADATA` property blob (ADR-0274),
+    /// populated when `color_mode == DisplayColorMode::Hdr` and destroyed with
+    /// the output's other blobs.
+    hdr_metadata_blob: Option<(property::Value<'static>, u64)>,
+    /// Payload bytes baked into `hdr_metadata_blob`, used on hotplug to preserve
+    /// unchanged blobs without forcing a spurious property update.
+    hdr_metadata_bytes: Option<[u8; 32]>,
+    /// Linux DRM `dev_t` of the KMS card owning this output's CRTC (ADR-0276).
+    scanout_dev_id: u64,
+    /// True when this output's scanout card differs from the render device.
+    foreign: bool,
 }
 
 /// The session-wide color pipeline mode. The compositor renders one shared
@@ -690,6 +813,31 @@ pub(crate) enum DisplayColorMode {
 }
 
 impl DisplayColorMode {
+    /// Ordering by bit depth and range: SDR < deep color < HDR.
+    fn rank(self) -> u8 {
+        match self {
+            DisplayColorMode::Sdr => 0,
+            DisplayColorMode::SdrDeepColor => 1,
+            DisplayColorMode::Hdr => 2,
+        }
+    }
+
+    fn from_pipeline(pipeline: tessera_desktop::output::ColorPipeline) -> Self {
+        match pipeline {
+            tessera_desktop::output::ColorPipeline::Sdr => DisplayColorMode::Sdr,
+            tessera_desktop::output::ColorPipeline::SdrDeepColor => DisplayColorMode::SdrDeepColor,
+            tessera_desktop::output::ColorPipeline::Hdr => DisplayColorMode::Hdr,
+        }
+    }
+
+    fn pipeline(self) -> tessera_desktop::output::ColorPipeline {
+        match self {
+            DisplayColorMode::Sdr => tessera_desktop::output::ColorPipeline::Sdr,
+            DisplayColorMode::SdrDeepColor => tessera_desktop::output::ColorPipeline::SdrDeepColor,
+            DisplayColorMode::Hdr => tessera_desktop::output::ColorPipeline::Hdr,
+        }
+    }
+
     /// The framebuffer fourcc candidates in preference order.
     fn fb_candidates(self) -> &'static [DrmFourcc] {
         match self {
@@ -793,10 +941,15 @@ struct OverlayScanout {
     ownership: PrimaryScanoutOwnership,
     output: String,
     plane: plane::Handle,
-    width: i32,
-    height: i32,
+    /// Raw buffer rectangle the plane samples (16.16), derived from the
+    /// surface's viewport and buffer scale (ADR-0270).
+    source: tessera_primitives::ScanoutSource,
     target: tessera_primitives::Rect,
     zpos: Option<u32>,
+    /// True when this plane sits below an alpha-enabled hole-punched Primary
+    /// (ADR-0277).
+    underlay: bool,
+    primary_zpos: Option<u32>,
 }
 
 /// Semantic source selected for the primary plane in this atomic commit.
@@ -868,7 +1021,7 @@ struct DmabufIdentity {
 /// modifier reconfigure. `epoch` makes invalidation explicit even on drivers
 /// whose dma-buf inode identity is unexpectedly recycled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct CompositeFbKey {
+pub(super) struct CompositeFbKey {
     epoch: u64,
     slot: u32,
     identity: DmabufIdentity,
@@ -877,6 +1030,26 @@ struct CompositeFbKey {
     stride: u32,
     fourcc: u32,
     modifier: u64,
+}
+
+impl CompositeFbKey {
+    /// Non-owning cache key sentinel used when a foreign scanout card's
+    /// [`multi_gpu::CrossDeviceStagingRing`] owns the framebuffer lifetime.
+    pub(super) fn staging_sentinel() -> Self {
+        Self {
+            epoch: u64::MAX,
+            slot: u32::MAX,
+            identity: DmabufIdentity {
+                device: 0,
+                inode: 0,
+            },
+            width: 0,
+            height: 0,
+            stride: 0,
+            fourcc: 0,
+            modifier: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -940,11 +1113,23 @@ impl CursorBuffer {
 /// oldest-first so the cache cannot drift upward over a long session.
 const MAX_CURSOR_BUFFERS: usize = 64;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
+struct OutputCursorPlacement {
+    connector: String,
+    buffer: usize,
+    /// CRTC-local physical hotspot position (`OutputGeometry::logical_point_to_physical`).
+    position: (i32, i32),
+    hotspot: (u32, u32),
+}
+
+#[derive(Debug, Clone)]
 struct CursorState {
     buffer: usize,
     position: (i32, i32),
     hotspot: (u32, u32),
+    /// Per-output CRTC-local placements (ADR-0273). Empty falls back to the
+    /// global `position` against each output's union origin.
+    per_output: Vec<OutputCursorPlacement>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1061,6 +1246,11 @@ pub struct DrmBackend {
     input: Option<Libinput>,
     hotplug: Option<udev::MonitorSocket>,
     card: Option<Card>,
+    /// Linux DRM `dev_t` of the single render card (ADR-0276).
+    render_dev_id: u64,
+    /// Secondary KMS scanout cards driving foreign outputs (ADR-0276). Empty
+    /// on single-GPU systems.
+    secondary_cards: Vec<multi_gpu::SecondaryScanoutCard>,
     displays: DisplaySet,
     active: bool,
     failed: bool,
@@ -1133,10 +1323,6 @@ pub struct DrmBackend {
     /// Live `GAMMA_LUT` blob id (night light). Replaced on each new table;
     /// destroyed when neutral restores the driver default ramp.
     gamma_blob: Option<u64>,
-    /// Pre-created `HDR_OUTPUT_METADATA` blob (CTA-861.3 static metadata
-    /// type 1, BT.2020 primaries, PQ EOTF) shared by every connector in
-    /// HDR mode; created/destroyed with the HDR surface.
-    hdr_metadata_blob: Option<(property::Value<'static>, u64)>,
     /// Set when a hotplug changed that intersection; the surface must be
     /// recreated (resize alone cannot change a surface's modifier).
     surface_stale: bool,
@@ -1198,13 +1384,18 @@ impl DrmBackend {
         self.displays
             .outputs
             .iter()
+            .filter(|output| {
+                multi_gpu::ForeignOutputPolicy::allows_overlay_or_underlay(output.foreign)
+            })
             .flat_map(|output| {
-                output
-                    .planes
-                    .overlay
-                    .discovered
-                    .iter()
-                    .map(|plane| crate::host::OverlayPlaneInfo {
+                output.planes.overlay.discovered.iter().map(|plane| {
+                    let underlay = planes::resolve_underlay_zpos(
+                        output.planes.primary.zpos_range,
+                        output.planes.primary.default_zpos,
+                        output.planes.primary.zpos_mutable,
+                        plane.zpos,
+                    );
+                    crate::host::OverlayPlaneInfo {
                         output: output.name.clone(),
                         formats: plane
                             .formats
@@ -1218,9 +1409,47 @@ impl DrmBackend {
                         alpha: plane.alpha,
                         in_fence_fd: plane.in_fence_fd,
                         fb_damage_clips: plane.fb_damage_clips,
-                    })
+                        underlay_zpos: underlay.map(|(z, _)| z),
+                        primary_zpos_for_underlay: underlay.and_then(|(_, p)| p),
+                        primary_alpha_formats: output
+                            .planes
+                            .primary
+                            .alpha_formats
+                            .iter()
+                            .map(|format| crate::host::OverlayFormatInfo {
+                                fourcc: format.fourcc,
+                                modifiers: format.modifiers.clone(),
+                            })
+                            .collect(),
+                    }
+                })
             })
             .collect()
+    }
+
+    /// Per-output `(scanout_dev_id, primary_plane_formats)` across every
+    /// active KMS card (render card + secondary scanout cards), feeding
+    /// per-surface `linux-dmabuf` v4 feedback `target_device` tranches
+    /// (ADR-0276).
+    pub fn output_dmabuf_scanout(
+        &self,
+    ) -> HashMap<String, (u64, Vec<tessera_primitives::dmabuf::DmabufFormat>)> {
+        let mut map = HashMap::new();
+        let local_formats = self.dmabuf_scanout_formats();
+        for output in &self.displays.outputs {
+            map.insert(
+                output.name.clone(),
+                (self.render_dev_id, local_formats.clone()),
+            );
+        }
+        for secondary in &self.secondary_cards {
+            for output in &secondary.displays.outputs {
+                if let Some(entry) = secondary.output_scanout_formats(&output.name) {
+                    map.insert(output.name.clone(), entry);
+                }
+            }
+        }
+        map
     }
 
     /// Format/modifier pairs accepted by every active primary plane.
@@ -1433,7 +1662,54 @@ impl Backend for DrmBackend {
                     color_caps: output.color_caps,
                     role: output.role.clone(),
                     role_source: output.role_source,
+                    vrr: tessera_desktop::output::OutputVrr {
+                        capable: output.props.crtc_vrr_enabled.is_some(),
+                    },
+                    scanout_device: tessera_desktop::output::OutputScanoutDevice {
+                        dev_id: output.scanout_dev_id,
+                        foreign: output.foreign,
+                    },
                 }
+            })
+            .chain({
+                let mut cursor_x = self.displays.size.0 as i32;
+                let mut foreign_infos = Vec::new();
+                for secondary in &self.secondary_cards {
+                    for output in &secondary.displays.outputs {
+                        let (w, h) = output.mode.size();
+                        let width = i32::from(w);
+                        let height = i32::from(h);
+                        let origin_x = cursor_x;
+                        cursor_x = cursor_x.saturating_add(width);
+                        foreign_infos.push(tessera_desktop::output::OutputInfo {
+                            connector: output.name.clone(),
+                            geometry: tessera_desktop::output::OutputGeometry {
+                                mode: tessera_desktop::output::OutputMode {
+                                    width,
+                                    height,
+                                    refresh_mhz: output.mode.vrefresh().saturating_mul(1_000),
+                                },
+                                scale: output.scale,
+                                transform: output.transform,
+                                logical_origin: tessera_primitives::Point { x: origin_x, y: 0 },
+                                logical_size_override: None,
+                            },
+                            kind: output.kind,
+                            available_modes: output.available_modes.clone(),
+                            color_caps: output.color_caps,
+                            role: output.role.clone(),
+                            role_source: output.role_source,
+                            vrr: tessera_desktop::output::OutputVrr {
+                                capable: output.props.crtc_vrr_enabled.is_some(),
+                            },
+                            scanout_device: tessera_desktop::output::OutputScanoutDevice {
+                                dev_id: output.scanout_dev_id,
+                                foreign: true,
+                            },
+                        });
+                    }
+                }
+                foreign_infos
             })
             .collect()
     }
@@ -1628,25 +1904,27 @@ impl Backend for DrmBackend {
     }
 
     fn output_presentation_pending(&self, connector: &str) -> bool {
-        self.slot_index_for_connector(connector)
-            .is_some_and(|index| self.slots[index].pending)
+        if let Some(index) = self.slot_index_for_connector(connector) {
+            return self.slots[index].pending;
+        }
+        self.secondary_cards
+            .iter()
+            .any(|secondary| secondary.output_pending(connector))
     }
 
     fn presentation_pending(&self) -> bool {
-        // Only a composite flip blocks the next composite frame: the gfx
-        // ring image is shared by every composite output. A direct client
-        // flip owns an independent buffer and may remain in flight while the
-        // next composite targets other CRTCs (ADR-0185 §3).
-        // Pending is only a scheduler gate when *no* composite output can
-        // advance. If a fast output is idle, the runtime may present it while
-        // a slower output still retires its own flip; gfx leases protect the
-        // ring image that the slow CRTC is reading.
         let mut any_composite = false;
         let mut any_ready = false;
         for slot in &self.slots {
             if matches!(slot.source, Some(PrimaryPlaneSource::Composited)) {
                 any_composite = true;
                 any_ready |= !slot.pending;
+            }
+        }
+        for secondary in &self.secondary_cards {
+            if !secondary.slots.is_empty() {
+                any_composite = true;
+                any_ready |= !secondary.any_pending();
             }
         }
         any_composite && !any_ready

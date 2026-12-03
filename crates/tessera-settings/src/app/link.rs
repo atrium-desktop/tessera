@@ -271,7 +271,7 @@ fn focus_self(client: &mut Client) -> io::Result<()> {
     let Some(window) = client
         .windows()?
         .into_iter()
-        .find(|window| window.app_id.as_deref() == Some(tessera_settings::APP_ID))
+        .find(|window| window.app_id.as_deref() == Some(crate::APP_ID))
     else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,

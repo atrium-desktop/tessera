@@ -9,8 +9,7 @@
 #ifndef SCENE_COLOR_SLANG
 #define SCENE_COLOR_SLANG
 
-[[vk::binding(0, 0)]] Texture2D u_textures[];
-[[vk::binding(2, 0)]] SamplerState u_samplers[];
+#include "optics/gfx/shaders/optics_gfx_bindless.slang"
 
 struct UnlitParams {
     float4       base_color;
@@ -78,10 +77,7 @@ float4 scene_surface_color(float4 base_color, float4 uv_scale_offset, float4 uv_
 
     float4 base_col = base_color;
     if (texture_info.w != 0u) {
-        uint32_t ih = texture_info.x & 0x0FFFFFFFu;
-        uint32_t sh = texture_info.y & 0x0FFFFFFFu;
-        float4 texel = u_textures[NonUniformResourceIndex(ih)].Sample(
-            u_samplers[NonUniformResourceIndex(sh)], uv);
+        float4 texel = optics_gfx_bindless_sample(texture_info.x, texture_info.y, uv);
         if ((color_flags & SCENE_COLOR_DECODE) != 0u)
             texel.rgb = scene_srgb_decode3(texel.rgb);
         base_col *= texel;

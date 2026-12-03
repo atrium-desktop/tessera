@@ -202,6 +202,9 @@ pub enum HotZoneTarget {
     ControlCenter,
     /// Pivot application launcher / intent surface.
     Pivot,
+    /// Toggle Show Desktop (minimize all visible windows, or restore the
+    /// previous layout if unchanged).
+    ShowDesktop,
 }
 
 /// Declarative Hot Zone mounting contract advertised by a chrome component.
@@ -224,6 +227,7 @@ impl HotZoneTarget {
             HotZoneTarget::Overview => "overview",
             HotZoneTarget::ControlCenter => "control-center",
             HotZoneTarget::Pivot => "pivot",
+            HotZoneTarget::ShowDesktop => "show-desktop",
         }
     }
 
@@ -252,6 +256,10 @@ impl HotZoneTarget {
                 default_trigger: HotZoneTrigger::Click,
             },
             HotZoneTarget::Pivot => HotZoneCapability {
+                allowed_slots: HotZoneSlotMask::ALL,
+                default_trigger: HotZoneTrigger::Click,
+            },
+            HotZoneTarget::ShowDesktop => HotZoneCapability {
                 allowed_slots: HotZoneSlotMask::ALL,
                 default_trigger: HotZoneTrigger::Click,
             },
@@ -333,6 +341,11 @@ impl HotZonePolicy {
             target: HotZoneTarget::ControlCenter,
             trigger: HotZoneTarget::ControlCenter.capability().default_trigger,
         });
+        bindings.push(HotZoneBinding {
+            slot: HotZoneSlot::BottomRight,
+            target: HotZoneTarget::ShowDesktop,
+            trigger: HotZoneTarget::ShowDesktop.capability().default_trigger,
+        });
         Self {
             proximity_px: DEFAULT_HOT_ZONE_PROXIMITY_PX,
             hover_dwell_ms: DEFAULT_HOT_ZONE_HOVER_DWELL_MS,
@@ -406,6 +419,14 @@ mod tests {
             assert_eq!(
                 policy.dock_slot(),
                 Some(HotZoneSlot::from_dock_position(pos))
+            );
+            assert_eq!(
+                policy.binding_for(HotZoneSlot::BottomRight),
+                Some(HotZoneBinding {
+                    slot: HotZoneSlot::BottomRight,
+                    target: HotZoneTarget::ShowDesktop,
+                    trigger: HotZoneTrigger::Click,
+                })
             );
         }
     }

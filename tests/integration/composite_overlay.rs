@@ -30,7 +30,7 @@ fn surface() -> OverlaySurfaceFacts {
         window: WindowId(7),
         target: rect(100, 100, 640, 480),
         opaque: true,
-        identity_mapped: true,
+        source: Some(tessera_primitives::ScanoutSource::full(640, 480)),
         scene_feedback: false,
         color_managed: false,
     }
@@ -65,6 +65,7 @@ fn plane() -> OverlayPlaneFacts {
         format_supported: true,
         modifier_supported: true,
         zpos: Some(2),
+        kms_rejected: false,
     }
 }
 
@@ -89,6 +90,8 @@ fn accepted_plan_becomes_a_placement_and_buffer_updates_do_not_repaint_primary()
         output: placement.output.clone(),
         target: placement.target,
         zpos: placement.zpos,
+        underlay: false,
+        primary_zpos: None,
     };
     assert_eq!(state.reconcile(Some(next_buffer)), OverlayChange::Updated);
     assert!(!OverlayChange::Updated.requires_primary_repaint());
@@ -121,4 +124,33 @@ fn movement_repaints_primary_and_rejected_plan_never_activates() {
     );
     assert_eq!(state.reconcile(None), OverlayChange::Deactivated);
     assert!(state.active().is_none());
+}
+
+#[test]
+fn floating_shadowed_window_is_an_overlay_candidate_until_feedback_modulates_it() {
+    // ADR-0269: the compositor's outer shadow stays in Primary around the
+    // opaque overlay rect, so a plain floating window is eligible. Effects
+    // that modulate the window's own pixels still force composition.
+    let mut window = tessera_desktop::window::Window {
+        id: WindowId(7),
+        position: tessera_primitives::Point { x: 100, y: 100 },
+        size: tessera_primitives::Size { w: 640, h: 480 },
+        layout_role: tessera_desktop::layout::LayoutRole::Floating,
+        ..Default::default()
+    };
+    assert!(tessera_composite::window_casts_shadow(&window));
+    let facts = |window: &tessera_desktop::window::Window| OverlaySurfaceFacts {
+        scene_feedback: tessera_composite::window_modulates_own_pixels(window),
+        ..surface()
+    };
+
+    let plan = plan_overlay(scene(), Some(facts(&window)), Some(&candidate()), plane());
+    assert!(
+        OverlayPlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480)).is_some(),
+        "a shadowed floating window must reach TEST_ONLY"
+    );
+
+    window.suspended_by_modal = true;
+    let plan = plan_overlay(scene(), Some(facts(&window)), Some(&candidate()), plane());
+    assert!(OverlayPlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480)).is_none());
 }

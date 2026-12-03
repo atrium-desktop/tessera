@@ -53,7 +53,7 @@ Low cost / high speed                                         High cost / broad 
 | Layer | Environment | Covers | Does not cover |
 | :--- | :--- | :--- | :--- |
 | **1. Unit & logic** | In-crate and root suites; no GPU, display, or live source | State machines, layout math, protocol encoding, IPC schemas, config parsing | Rendering, live sources, interaction |
-| **2. Surface preview** | Development-only harness binary or presentation toggle in an ordinary Wayland window | Full rendering and interaction of one surface, isolated from the session | Session integration, exclusive input, PAM, physical outputs |
+| **2. Surface preview** | Development-only preview example or presentation toggle in an ordinary Wayland window | Full rendering and interaction of one surface, isolated from the session | Session integration, exclusive input, PAM, physical outputs |
 | **3. Nested integration** | Production binaries inside a nested Tessera compositor | Real chrome and lock surfaces, input routing, protocols, multi-window behavior, fail-closed behavior | Atomic modesetting, libinput, libseat, physical hotplug, VT ownership, suspend |
 | **4. Physical** | Direct DRM/KMS session from a bare TTY, or the packaged service | KMS scanout, planes, multi-GPU, physical outputs, installed PAM policy, capture refusal, suspend and resume, live radios | Safe unattended iteration |
 
@@ -77,7 +77,7 @@ Low cost / high speed                                         High cost / broad 
 | **Playbook** | `manual-verification.md` | The scenario decision matrix and the daily-use recipes for every layer. One per repository. |
 | **Procedure** | `<area>-verification.md` | A deep, area-specific procedure too large for the playbook. |
 | **Acceptance gate** | `<area>-acceptance.md` | A pass/fail checklist that gates a release of an area on real hardware. |
-| **Harness guide** | `preview-harnesses.md` | Use and authoring contract for Layer 2 inspection harnesses. |
+| **Preview guide** | `previews.md` | Use and authoring contract for Layer 2 previews. |
 | **Support matrix** | `support-matrix.md` | The recorded verification status of every area. One per repository. |
 
 Every page other than the index opens with a breadcrumb back to the index:
@@ -147,12 +147,12 @@ An acceptance gate contains, in order:
    what is open or seeded at startup. It never alters authentication,
    authorization, or capture behavior. See
    [Development Environment Variables](../environment-variables.md).
-5. **Inspection harnesses are separate binaries.** Parameterized inspection of
-   a standalone surface is a `*-preview` binary behind the non-default
-   `dev-preview` feature; the production binary carries no harness code. The
-   contract is in [Preview Harnesses](../verification/preview-harnesses.md#3-architecture--authoring-contract-how-to-write-one).
+5. **Previews are Cargo examples.** Parameterized inspection of a standalone
+   surface is a `<name>-preview` example of the app's package; no production
+   target carries preview code, and there is no preview feature. The contract
+   is in [Previews](../verification/previews.md#3-architecture--authoring-contract-how-to-write-one).
    Security-sensitive surfaces take this rule absolutely: simulated
-   authentication exists only in a harness.
+   authentication exists only in a preview.
 6. **Never real credentials.** Procedures use fake values for passwords and
    secrets; command-line arguments are visible in the process list and shell
    history.
