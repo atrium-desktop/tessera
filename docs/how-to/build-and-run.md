@@ -13,7 +13,7 @@ Run every command below from the Tessera repository root.
 |-------------|------------------|
 | Linux with a Vulkan 1.3 runtime and loader | The compositor renders through Optics `optics-gfx` |
 | Rust 1.89 or newer | The workspace uses edition 2024; `rust-toolchain.toml` pins the exact compiler, so `rustup` selects it for you |
-| Meson, Ninja, `pkg-config`, a C23 compiler, libclang, and `slangc` (Slang 2026.17+) | Only to build the Optics native libraries when your distribution does not provide them |
+| Meson, Ninja, `pkg-config`, a C23 compiler, libclang, `slangc` (Slang 2026.17+), and `spirv-val` (SPIRV-Tools) | Meson builds Optics when no package is available; the shader tools are also required by Tessera's native shader crates (`build.rs` compiles them) |
 | Wayland client libraries, xkbcommon, libinput, libseat | Nested-host and input integration |
 | `libpng16`, `libturbojpeg`, `libwebp`, `librsvg-2.0` (>= 2.48), `cairo` development files | Screenshot encoding, wallpaper, theme assets, and cursors |
 
@@ -25,18 +25,18 @@ Tessera links three native libraries from the
 release this workspace pins, or build that release once from source:
 
 ```bash
-git clone --branch "v0.0.96" --depth 1 \
+git clone --branch "v0.0.99" --depth 1 \
   https://github.com/ming2k/optics.git ../optics
 meson setup ../optics/build ../optics \
   -Dtests=false -Dbuildtype=debugoptimized
 meson compile -C ../optics/build
 sudo meson install -C ../optics/build
 sudo ldconfig
-pkg-config --modversion optics-gfx optics-ui optics-text
+pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders
 ```
 
 Each version printed by the last command must equal the release the workspace
-pins (`v0.0.96` here; the `tag` on the `optics-gfx` dependency in `Cargo.toml` is
+pins (`v0.0.99` here; the `tag` on the `optics-gfx` dependency in `Cargo.toml` is
 authoritative — move both together). Pre-1.0 the Rust bindings and the library
 `SONAME` reject any other release instead of silently reading a different
 descriptor layout.
@@ -209,6 +209,7 @@ lifecycle.
 | Missing an `optics-gfx`, `optics-ui`, or `optics-text` pkg-config file | Install the matching Optics release, or point `PKG_CONFIG_PATH` at its `.pc` files |
 | `error while loading shared libraries: liboptics_gfx*.so` | Run `sudo ldconfig` after installing Optics, or configure the loader cache for your prefix |
 | Building Optics fails because `slangc` is not found | Install Slang 2026.17+ (a recent Vulkan SDK bundles it) and put `slangc` on `PATH` |
+| Building Optics fails because `spirv-val` is not found | Install SPIRV-Tools (`spirv-tools` on Debian/Ubuntu and Arch); Optics v0.0.99 validates every shader artifact |
 | Control Center reports the network or casting service as unavailable | The sibling `tessera-networkd` / `tessera-castd` is not built beside the compositor; rebuild them with the command in [Build the source tree](#build-the-source-tree) |
 | `tessera.sock` is already in use, or startup logs `AuditError::Locked` | Another Tessera session of the same user already owns the session state; stop it first, or give this instance its own socket path as described in the [IPC reference](../reference/ipc.md#socket-path) |
 | Black screen from a hardware session | Check the modifier intersection in the log, and on a hybrid-GPU machine select the other card with `TESSERA_DRM_DEVICE` |

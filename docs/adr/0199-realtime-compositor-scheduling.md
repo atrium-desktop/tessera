@@ -15,6 +15,7 @@ negative_knowledge: true
 - Deciders: Tessera Maintainers
 - Related: [ADR-0077](0077-presentation-domain-redraw-state-machine.md), [ADR-0196](0196-compositor-side-presentation-time-feedback.md)
 - Amended by: [ADR-0204](0204-frame-scheduling-reserves-a-runqueue-the-desktop-does-not-use.md) — *Frame scheduling reserves a runqueue the desktop does not use*
+- Amended by: [ADR-0280](0280-scheduling-privilege-is-granted-by-the-user-manager.md) — *Scheduling Privilege Is Granted by the User Manager and Verified at Startup*
 
 ---
 

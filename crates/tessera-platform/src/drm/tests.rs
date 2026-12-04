@@ -304,6 +304,33 @@ fn busy_nonblocking_commit_is_a_transient_frame_skip() {
 }
 
 #[test]
+fn a_denied_commit_is_an_inactive_session_not_a_fatal_error() {
+    let error = std::io::Error::from_raw_os_error(libc::EACCES);
+    assert!(commit_error_is_transient(&error));
+    assert!(matches!(commit_error(error), DrmError::Inactive));
+}
+
+/// A VT switch revokes master before the seat says so (ADR-0281). The first
+/// rejected commit demotes the session, a retry while demoted must not report
+/// again (the retry site is per frame), and the seat's re-open is the only
+/// thing that restores it.
+#[test]
+fn a_rejected_commit_demotes_the_session_until_the_seat_regrants_it() {
+    let master = MasterOwnership::default();
+    assert!(!master.is_lost());
+    assert!(master.rejected(), "the first rejection is the losing edge");
+    assert!(master.is_lost());
+    assert!(
+        !master.rejected(),
+        "a retry while masterless is not a new edge and must stay quiet"
+    );
+    assert!(master.is_lost(), "a quiet retry never restores ownership");
+    assert!(master.granted(), "the re-open is the recovering edge");
+    assert!(!master.is_lost());
+    assert!(!master.granted(), "a second grant is not an edge");
+}
+
+#[test]
 fn card_candidates_honor_explicit_override() {
     assert_eq!(
         candidate_cards_with_override(Some("/dev/dri/card-test".into())),

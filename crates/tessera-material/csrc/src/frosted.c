@@ -10,6 +10,9 @@
 #include <optics/gfx/profile.h>
 #include <optics/gfx/vulkan.h>
 
+/* Generated push block and module descriptor (optics-sc, ADR-0197). */
+#include "frosted.comp.shader.h"
+
 #include <math.h>
 #include <stdalign.h>
 #include <stdatomic.h>
@@ -18,35 +21,6 @@
 #include <string.h>
 
 #define FROSTED_MAX_GROUPS 64u
-
-typedef struct frosted_push {
-    uint32_t input_handle;
-    uint32_t blurred_handle;
-    uint32_t sampler_handle;
-    uint32_t output_handle;
-    uint32_t width;
-    uint32_t height;
-    uint32_t origin_x;
-    uint32_t origin_y;
-    float bounds[4];
-    float corner_radius;
-    float opacity;
-    float saturation;
-    float tint_strength;
-    float noise_intensity;
-    float shadow_alpha;
-    float shadow_blur;
-    float shadow_offset_y;
-    uint32_t tint_color;
-    uint32_t group_width;
-    uint32_t group_height;
-    float slab_origin_x;
-    float slab_origin_y;
-    float capture_width;
-    float capture_height;
-} frosted_push;
-
-static_assert(sizeof(frosted_push) == 108, "frosted_push size mismatch");
 
 typedef struct frosted_filter_slot {
     tessera_material__slab slab; /* the output, on the slab ladder (material_frame.h) */
@@ -62,8 +36,8 @@ typedef struct frosted_filter_slot {
 struct tessera_material_frosted_filter {
     atomic_uint ref_count;
     optics_gfx_device *device;
-    optics_gfx_compute_pipeline *frosted_pipelines[2];
-    optics_gfx_compute_pipeline *clear_pipelines[2];
+    tessera_material__pipeline frosted_pipelines[2];
+    tessera_material__pipeline clear_pipelines[2];
     frosted_filter_slot slots[OPTICS_GFX_MAX_FRAMES_IN_FLIGHT];
 };
 
@@ -107,10 +81,8 @@ void tessera_material_frosted_filter_release(tessera_material_frosted_filter *fi
         tessera_material__slab_release(&filter->slots[i].slab);
     }
     for (int i = 0; i < 2; ++i) {
-        if (filter->frosted_pipelines[i])
-            optics_gfx_compute_pipeline_release(filter->frosted_pipelines[i]);
-        if (filter->clear_pipelines[i])
-            optics_gfx_compute_pipeline_release(filter->clear_pipelines[i]);
+        tessera_material__pipeline_release(&filter->frosted_pipelines[i]);
+        tessera_material__pipeline_release(&filter->clear_pipelines[i]);
     }
     optics_gfx_device_free(device, &(optics_gfx_device_free_opts){
                                        .type = OPTICS_GFX_TYPE_DEVICE_FREE_OPTS,
@@ -147,14 +119,12 @@ static optics_gfx_result frosted_ensure_pipelines(tessera_material_frosted_filte
             &(tessera_material__pipeline_opts){
                 .shader = TESSERA_MATERIAL__SHADER_STORAGE_CLEAR,
                 .is16f = is16f,
-                .push_constant_bytes = tessera_material__storage_clear_push_bytes(),
             });
     if (r == OPTICS_GFX_OK && need_frosted)
         r = tessera_material__pipeline_ensure(filter->device, &filter->frosted_pipelines[cls],
                                              &(tessera_material__pipeline_opts){
                                                  .shader = TESSERA_MATERIAL__SHADER_FROSTED,
                                                  .is16f = is16f,
-                                                 .push_constant_bytes = sizeof(frosted_push),
                                              });
     return r;
 }
@@ -241,13 +211,13 @@ static void frosted_plan_record(void *raw, VkCommandBuffer cmd) {
 
     /* Full clear on first use or when the slab origin moved; otherwise only
      * what the previous submission drew and what this one will draw. */
-    optics_gfx_compute_pipeline *clear = filter->clear_pipelines[cls];
+    const tessera_material__pipeline *clear = &filter->clear_pipelines[cls];
     if (p->clear_full) {
         tessera_material__clear_regions(
             &(tessera_material__clear_opts){.cmd = cmd, .pipeline = clear, .image = p->output});
-        if (clear)
+        if (clear->pipeline)
             tessera_material__barrier_compute_write_to_read_write(cmd, out_vk);
-    } else if (clear) {
+    } else if (clear->pipeline) {
         tessera_material__clear_regions(
             &(tessera_material__clear_opts){.cmd = cmd,
                                            .pipeline = clear,
@@ -266,13 +236,13 @@ static void frosted_plan_record(void *raw, VkCommandBuffer cmd) {
             tessera_material__barrier_compute_write_to_read_write(cmd, out_vk);
     }
 
-    if (p->group_count > 0 && filter->frosted_pipelines[cls]) {
+    if (p->group_count > 0 && filter->frosted_pipelines[cls].pipeline) {
         const uint32_t out_w = (uint32_t)optics_gfx_image_width(p->output);
         const uint32_t out_h = (uint32_t)optics_gfx_image_height(p->output);
         for (uint32_t i = 0; i < p->current_count; ++i) {
             const tessera_material_frosted_group *g = &p->groups[i];
             const tessera_material__rect *reg = &p->current[i];
-            frosted_push pc = {
+            frosted_comp_push pc = {
                 .input_handle = optics_gfx_image_bindless_handle(p->input),
                 .blurred_handle = optics_gfx_image_bindless_handle(p->blurred),
                 .sampler_handle = optics_gfx_device_default_sampler_handle(p->device),
@@ -304,7 +274,7 @@ static void frosted_plan_record(void *raw, VkCommandBuffer cmd) {
             uint32_t gy = tessera_material_groups(reg->height);
             optics_gfx_compute_dispatch(
                 &(optics_gfx_compute_dispatch_opts){.cmd = cmd,
-                                                    .pipeline = filter->frosted_pipelines[cls],
+                                                    .pipeline = filter->frosted_pipelines[cls].pipeline,
                                                     .push_constants = &pc,
                                                     .push_bytes = sizeof(pc),
                                                     .group_x = gx,
@@ -454,6 +424,8 @@ tessera_material_frosted_filter_apply(tessera_material_frosted_filter *filter,
     tessera_material_deferred_pass pass = TESSERA_MATERIAL_DEFERRED_PASS_INIT;
     pass.output = slot->slab.image;
     pass.label = "material.frosted";
+    pass.module = tessera_material__pipeline_module(&filter->frosted_pipelines[plan.is16f ? 1 : 0],
+                                                   &filter->clear_pipelines[plan.is16f ? 1 : 0]);
     pass.inputs[0] = desc->input;
     pass.inputs[1] = desc->blurred_input;
     pass.input_count = 2;

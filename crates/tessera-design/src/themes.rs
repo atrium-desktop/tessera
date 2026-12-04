@@ -173,4 +173,26 @@ mod tests {
             assert_eq!(hud_muted(theme, &colors).fg(), colors.text_muted);
         }
     }
+
+    /// Optics v0.0.98 treats `transparent` as a literal value: a widget with no
+    /// explicit `bg` atom rests on the theme's sunken well. A preset-derived
+    /// theme must therefore carry an opaque well, or every text field and
+    /// checkbox in the product would paint no surface at all.
+    #[test]
+    fn application_and_hud_themes_keep_an_opaque_field_well() {
+        for design in [Design::dark(), Design::light()] {
+            let theme = application(&design);
+            assert_ne!(theme.surface_sunken(), Color::TRANSPARENT);
+            assert_eq!(theme.surface_sunken().a(), 255);
+            assert_eq!(theme.bg().a(), 255);
+        }
+        for colors in [
+            crate::ControlCenterColors::dark(),
+            crate::ControlCenterColors::light(),
+        ] {
+            let theme = hud(&colors);
+            assert_ne!(theme.surface_sunken(), Color::TRANSPARENT);
+            assert_eq!(theme.surface_sunken().a(), 255);
+        }
+    }
 }

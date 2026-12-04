@@ -23,73 +23,22 @@
 #include "material_frame.h"
 #include "regions.h"
 
+/* Generated push block (optics-sc, ADR-0197): field order, offsets and extent
+ * are reflected from the shader, so the host initialiser below cannot drift. */
+#include "liquid_glass.comp.shader.h"
+
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
-/* Push-constant block — must match liquid_glass.comp exactly.
- *
- * Per-BODY state lives in the body table (material_frame.h), not here: the
- * block is a hard 160 bytes and this material previously consumed all of them
- * with one body's parameters, which is why cost used to scale linearly with
- * body count. What remains is genuinely per-DISPATCH: the sources, the output,
- * the region inside that output, the body list for this region, and the
- * dispatch-wide optical policy. That frees the room for region batches and
- * multi-region slabs without touching the budget. */
-typedef struct liquid_glass_push {
-    uint32_t input_handle;
-    uint32_t blurred_handle;
-    uint32_t sampler_handle;
-    uint32_t output_handle;
-    /* Output image extent and this dispatch's region inside it. */
-    uint32_t width;
-    uint32_t height;
-    uint32_t origin_x;
-    uint32_t origin_y;
-    uint32_t region_width;
-    uint32_t region_height;
-    /* This slab's origin in capture space. The slab is sized to the material's
-     * footprints, so output coordinate 0 is capture coordinate slab_origin:
-     * capture = output + slab_origin. */
-    float slab_origin_x;
-    float slab_origin_y;
-    float capture_width;
-    float capture_height;
-    /* Address of the body table (rows of tessera_material_glass_body_row) and of this
-     * region's body-id list. Split lo/hi: gfx devices do not guarantee
-     * shaderInt64. */
-    uint32_t bodies_address_lo;
-    uint32_t bodies_address_hi;
-    uint32_t ids_address_lo;
-    uint32_t ids_address_hi;
-    uint32_t id_count;
-    uint32_t reserved0;
-    /* Dispatch-wide optical policy (tessera_material_glass_policy). */
-    float refraction;
-    float chromatic_aberration;
-    float saturation;
-    float brightness;
-    float edge_width;
-    float rim_light;
-    float opacity;
-    float size_reference;
-    float size_scale_min;
-    float tint_strength;
-    float frost_strength;
-    float policy_curvature;
-    float contact_ao;
-    float ambient_fresnel;
-    float light_x;
-    float light_y;
-} liquid_glass_push;
-
-static_assert(sizeof(liquid_glass_push) == 144,
-              "liquid_glass_push exceeds the 160-byte push budget gfx guarantees");
-static_assert(offsetof(liquid_glass_push, slab_origin_x) == 40,
-              "liquid_glass_push capture offset no longer matches its shader block");
-static_assert(offsetof(liquid_glass_push, refraction) == 80,
-              "liquid_glass_push policy no longer matches its shader block");
+/* Per-BODY state lives in the body table (material_frame.h), not in the push
+ * block: the block is a hard 160 bytes and this material previously consumed
+ * all of them with one body's parameters, which is why cost used to scale
+ * linearly with body count. What remains is genuinely per-DISPATCH: the
+ * sources, the output, the region inside that output, the body list for this
+ * region, and the dispatch-wide optical policy. That frees the room for region
+ * batches and multi-region slabs without touching the budget. */
 
 /* One row of the body table — must match `GlassBody` in liquid_glass.comp.
  *
@@ -319,7 +268,7 @@ static inline void tessera_material_glass_record_batch(
     const tessera_material_glass_copy *copy, optics_gfx_image *output, uint32_t slab_width,
     uint32_t slab_height, const tessera_material_region_batch *batch,
     const tessera_material_glass_policy *policy, uint64_t bodies_address, uint64_t ids_address) {
-    liquid_glass_push push = {
+    liquid_glass_comp_push push = {
         .input_handle = optics_gfx_image_bindless_handle(copy->sharp),
         .blurred_handle = optics_gfx_image_bindless_handle(copy->blurred),
         .sampler_handle = optics_gfx_device_default_sampler_handle(device),
@@ -334,10 +283,8 @@ static inline void tessera_material_glass_record_batch(
         .slab_origin_y = copy->slab_origin_y,
         .capture_width = copy->capture_width,
         .capture_height = copy->capture_height,
-        .bodies_address_lo = tessera_material_address_lo(bodies_address),
-        .bodies_address_hi = tessera_material_address_hi(bodies_address),
-        .ids_address_lo = tessera_material_address_lo(ids_address),
-        .ids_address_hi = tessera_material_address_hi(ids_address),
+        .bodies = bodies_address,
+        .ids = ids_address,
         .id_count = batch->id_count,
         .refraction = fmaxf(policy->refraction, 0.0f),
         .chromatic_aberration = fmaxf(policy->chromatic_aberration, 0.0f),
@@ -353,8 +300,6 @@ static inline void tessera_material_glass_record_batch(
         .policy_curvature = policy->curvature,
         .contact_ao = policy->contact_ao,
         .ambient_fresnel = policy->ambient_fresnel,
-        .light_x = policy->light_x,
-        .light_y = policy->light_y,
     };
     uint32_t gx = (batch->width + TESSERA_MATERIAL_GLASS_WG - 1u) / TESSERA_MATERIAL_GLASS_WG;
     uint32_t gy = (batch->height + TESSERA_MATERIAL_GLASS_WG - 1u) / TESSERA_MATERIAL_GLASS_WG;

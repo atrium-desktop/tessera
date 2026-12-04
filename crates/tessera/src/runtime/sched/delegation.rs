@@ -1,0 +1,254 @@
+//! Whether the kernel actually grants the frame-loop privileges this session
+//! asks for (ADR-0280).
+//!
+//! `LimitRTPRIO`, `LimitNICE`, and `LimitMEMLOCK` on `tessera.service` only
+//! *request* privileges. A process can never raise a resource limit above its
+//! parent's hard limit, and the parent of every user unit is the systemd **user
+//! manager** (`user@UID.service`), which logind starts with the PAM defaults:
+//! `RLIMIT_RTPRIO=0`, `RLIMIT_NICE=0`, `RLIMIT_MEMLOCK=8 MiB`. Declaring the
+//! grant only on the compositor's own unit therefore clamps all three to
+//! nothing, and the elevation, negative-nice, and `mlockall` calls in
+//! `super::core` fail with `EPERM`/`ENOMEM` on the next start.
+//!
+//! Field measurement is why this module exists: a shipped session ran with
+//! `/proc/<pid>/limits` reporting `0 / 0 / 8388608` while the unit asked for
+//! `50 / -15 / infinity`, and the only trace was a per-syscall warning telling
+//! the operator to "run under tessera.service" — which it already was.
+//!
+//! The consequence is desktop-wide (multi-second frame stalls, input lag, a
+//! frozen or black screen under load) and invisible in every other signal, so
+//! the compositor verifies the **effective** limits once at startup and names
+//! the exact remediation. Per-syscall failures stay at debug: they are the
+//! consequence, not the diagnosis.
+
+use super::core::{SchedPlan, ThreadRole};
+
+/// The drop-in that grants the privileges, relative to the workspace root.
+const DROP_IN_SOURCE: &str =
+    "system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf";
+
+/// Where that drop-in installs, and the path the operator must create.
+const DROP_IN_TARGET: &str =
+    "/usr/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf";
+
+/// `getrlimit`'s "no limit" value. `rlim_t` is `u64` on Linux and
+/// `RLIM_INFINITY` is all-ones, asserted at compile time below so the two
+/// spellings can never drift.
+const UNLIMITED: u64 = u64::MAX;
+
+#[cfg(target_os = "linux")]
+const _: () = assert!(libc::RLIM_INFINITY == UNLIMITED);
+
+/// Read one soft limit, or `UNLIMITED` when the kernel refuses to report it.
+///
+/// A macro rather than a function because the resource parameter's type differs
+/// between libc targets (`__rlimit_resource_t` on glibc, `c_int` on musl) and
+/// naming it would pin this module to one of them.
+#[cfg(target_os = "linux")]
+macro_rules! soft_limit {
+    ($resource:expr) => {{
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is a fully initialised `rlimit`; `getrlimit` either
+        // fills it or fails without touching it.
+        if unsafe { libc::getrlimit($resource, &mut limit) } == 0 {
+            limit.rlim_cur as u64
+        } else {
+            UNLIMITED
+        }
+    }};
+}
+
+/// The three limits that gate the frame-loop schedule, as the kernel reports
+/// them for this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Privilege {
+    rtprio: u64,
+    nice: u64,
+    memlock: u64,
+}
+
+impl Privilege {
+    /// Read the *effective* (soft) limits of the calling process.
+    ///
+    /// A failing `getrlimit` is treated as "granted" rather than "missing":
+    /// this diagnostic must never invent a remediation the operator cannot
+    /// act on, and the syscalls it predicts are still attempted and logged.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn effective() -> Self {
+        Self {
+            rtprio: soft_limit!(libc::RLIMIT_RTPRIO),
+            nice: soft_limit!(libc::RLIMIT_NICE),
+            memlock: soft_limit!(libc::RLIMIT_MEMLOCK),
+        }
+    }
+
+    /// Non-Linux targets have no resource limits to read.
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn effective() -> Self {
+        Self {
+            rtprio: UNLIMITED,
+            nice: UNLIMITED,
+            memlock: UNLIMITED,
+        }
+    }
+
+    /// Whether `SCHED_FIFO`/`SCHED_RR` at `priority` is permitted.
+    fn allows_rtprio(self, priority: i32) -> bool {
+        self.rtprio == UNLIMITED || self.rtprio >= priority.max(0) as u64
+    }
+
+    /// Whether `nice` is permitted. `RLIMIT_NICE` stores the *offset* from 20,
+    /// so raising a thread to `nice` needs a limit of at least `20 - nice`.
+    fn allows_nice(self, nice: i32) -> bool {
+        if nice >= 0 {
+            return true;
+        }
+        self.nice == UNLIMITED || self.nice >= (20 - nice) as u64
+    }
+
+    /// Whether `mlockall(MCL_CURRENT | MCL_FUTURE)` is permitted.
+    fn allows_mlockall(self) -> bool {
+        self.memlock == UNLIMITED
+    }
+}
+
+/// The one-line diagnosis for a privilege shortfall, or `None` when the plan
+/// can be applied as configured.
+///
+/// Pure so the wording that operators depend on is unit-tested rather than
+/// discovered in the field.
+pub(crate) fn diagnosis(privilege: Privilege, rt_priority: i32, frame_nice: i32) -> Option<String> {
+    let mut missing: Vec<String> = Vec::new();
+    if !privilege.allows_rtprio(rt_priority) {
+        missing.push(format!(
+            "RLIMIT_RTPRIO={} (needs {rt_priority})",
+            privilege.rtprio
+        ));
+    }
+    if !privilege.allows_nice(frame_nice) {
+        missing.push(format!(
+            "RLIMIT_NICE={} (needs {})",
+            privilege.nice,
+            20 - frame_nice
+        ));
+    }
+    if !privilege.allows_mlockall() {
+        missing.push(format!("RLIMIT_MEMLOCK={}", privilege.memlock));
+    }
+    if missing.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "sched: the kernel denies the frame-loop privileges this session asks for ({}); \
+         the frame loop keeps its inherited priority and can stall the whole desktop under \
+         CPU or swap pressure. A per-unit limit cannot exceed the user manager's hard limits, \
+         so install {DROP_IN_SOURCE} as {DROP_IN_TARGET} \
+         (LimitRTPRIO=50, LimitNICE=-15, LimitMEMLOCK=infinity), run \
+         `systemctl daemon-reload`, and open a new session.",
+        missing.join(", "),
+    ))
+}
+
+/// Verify the delegation once, at startup, and report a shortfall exactly once.
+///
+/// Called before any worker thread exists, so the message is not interleaved
+/// with frame-loop traffic and the operator sees it at the top of the session.
+pub(crate) fn report(plan: &SchedPlan) {
+    if !plan.realtime_enabled() {
+        return;
+    }
+    let rt_priority = plan.rt_priority_for(ThreadRole::Frame);
+    let frame_nice = plan.nice_for(ThreadRole::Frame);
+    if let Some(message) = diagnosis(Privilege::effective(), rt_priority, frame_nice) {
+        log::warn!("{message}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GRANTED: Privilege = Privilege {
+        rtprio: UNLIMITED,
+        nice: UNLIMITED,
+        memlock: UNLIMITED,
+    };
+
+    /// The PAM defaults every `user@UID.service` starts with.
+    const PAM_DEFAULTS: Privilege = Privilege {
+        rtprio: 0,
+        nice: 0,
+        memlock: 8 * 1024 * 1024,
+    };
+
+    #[test]
+    fn an_unlimited_delegation_needs_no_diagnosis() {
+        assert_eq!(diagnosis(GRANTED, 10, -10), None);
+    }
+
+    #[test]
+    fn the_pam_defaults_report_all_three_limits_with_the_remediation() {
+        let message =
+            diagnosis(PAM_DEFAULTS, 10, -10).expect("default PAM limits leave the plan unmet");
+        assert!(message.contains("RLIMIT_RTPRIO=0 (needs 10)"), "{message}");
+        assert!(message.contains("RLIMIT_NICE=0 (needs 30)"), "{message}");
+        assert!(message.contains("RLIMIT_MEMLOCK=8388608"), "{message}");
+        // The remediation must name the file to install and the reload that
+        // makes it take effect; a message without either is not actionable.
+        assert!(
+            message.contains("50-tessera-compositor-limits.conf"),
+            "{message}"
+        );
+        assert!(message.contains("systemctl daemon-reload"), "{message}");
+    }
+
+    #[test]
+    fn a_granted_rt_limit_covers_the_configured_priority() {
+        let privilege = Privilege {
+            rtprio: 50,
+            ..GRANTED
+        };
+        assert_eq!(diagnosis(privilege, 10, -10), None);
+        // One below the configured priority is still a shortfall.
+        assert!(diagnosis(privilege, 51, -10).is_some());
+    }
+
+    #[test]
+    fn a_negative_nice_needs_the_offset_encoded_limit() {
+        let privilege = Privilege {
+            nice: 29,
+            ..GRANTED
+        };
+        assert!(
+            diagnosis(privilege, 10, -10).is_some(),
+            "nice -10 needs RLIMIT_NICE >= 30, not 29"
+        );
+        let privilege = Privilege {
+            nice: 30,
+            ..GRANTED
+        };
+        assert_eq!(diagnosis(privilege, 10, -10), None);
+    }
+
+    #[test]
+    fn a_zero_frame_nice_never_needs_a_privilege() {
+        // The default `RLIMIT_NICE` of 0 still permits keeping nice 0.
+        assert!(PAM_DEFAULTS.allows_nice(0));
+        assert!(!PAM_DEFAULTS.allows_nice(-1));
+    }
+
+    #[test]
+    fn a_bounded_memlock_limit_is_always_a_shortfall() {
+        let privilege = Privilege {
+            memlock: 1024 * 1024 * 1024,
+            ..GRANTED
+        };
+        assert!(
+            diagnosis(privilege, 10, -10).is_some(),
+            "mlockall locks the whole heap, so only an unlimited grant satisfies it"
+        );
+    }
+}

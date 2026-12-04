@@ -11,7 +11,7 @@ the other `docs/` sections; see the [documentation index](../index.md).
 | [Local Development Run Loop](local-dev.md) | Running from the source tree, attaching a debugger, what hot-reloads, and running tests |
 | [Verification](verification/index.md) | Running Tessera during development and checking changes by hand: the manual verification playbook, surface and VT/DRM procedures, and hardware acceptance gates |
 | [Support Matrix](verification/support-matrix.md) | What is verified right now, on which environment, and when |
-| [Dev Worktree](dev-worktree.md) | Why a linked `dev` worktree exists, what it isolates, and how to develop against a local Optics checkout, guard commits, and promote to `main` |
+| [Local Worktree](local-worktree.md) | Why a linked `local` worktree exists, what it isolates, and how to develop against a local Optics checkout, guard commits, and promote to `main` |
 | [Miracast Operational Runbook](runbooks/miracast.md) | Operational guide, real-world hardware verification, WFD protocol quirks, and diagnostic playbook |
 | [Nested Backend Development](nested-backend.md) | Successful-build process replacement, scene restoration, and backend validation inside a Wayland session |
 | [First-Party Application Development](first-party-applications.md) | Installation staging, application discovery, and focused test behavior for standalone system applications |

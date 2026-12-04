@@ -1,21 +1,38 @@
-//! Compile Tessera's vendored scene runtime and renderer (ADR-0262) against
-//! the Optics gfx public headers and generate their Rust bindings.
+//! Compile Tessera's vendored scene runtime and renderer (ADR-0262) against the
+//! Optics gfx public headers, generate their Rust bindings, and compile the
+//! Slang scene shaders through `optics-sc` in the build script (Optics
+//! ADR-0197 / ADR-0199).
 //!
-//! The scene shaders are precompiled SPIR-V under `spv/` (regenerate with
-//! `scripts/compile-shaders.sh`), embedded into the C translation units with
-//! C23 `#embed`, so building Tessera needs no shader compiler.
+//! The generated `.spv` and `.shader.h` are ordinary build artifacts under
+//! `OUT_DIR`; the header embeds its bytecode and states the reflected push
+//! block, vertex inputs and module descriptor. Nothing shader-related is
+//! committed, and the build fails loudly if `slangc` or `spirv-val` is
+//! unavailable.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use optics_build::{bindgen, write_bindings};
+use optics_build::{
+    ShaderCompile, ShaderStage, bindgen, compile_shader, shader_dir, write_bindings,
+};
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let include = manifest.join("csrc/include");
-    let spv = manifest.join("spv");
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     println!("cargo:rerun-if-changed=csrc");
-    println!("cargo:rerun-if-changed=spv");
     println!("cargo:rerun-if-changed=wrapper.h");
+    for var in [
+        "OPTICS_SOURCE_DIR",
+        "OPTICS_BUILD_DIR",
+        "OPTICS_SHADER_DIR",
+        "OPTICS_SC",
+        "OPTICS_SLANGC",
+        "OPTICS_SPIRV_VAL",
+    ] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
+
+    compile_shaders(&out_dir);
 
     let include_dirs = gfx_include_dirs();
 
@@ -25,9 +42,10 @@ fn main() {
         .warnings(true)
         .extra_warnings(true)
         .flag("-fvisibility=hidden")
-        .flag(format!("--embed-dir={}", spv.display()))
         .include(&include)
-        .include(manifest.join("csrc/src"));
+        .include(manifest.join("csrc/src"))
+        // Generated shader headers live beside the .spv they #embed.
+        .include(&out_dir);
     for dir in &include_dirs {
         build.include(dir);
     }
@@ -74,6 +92,61 @@ fn main() {
     write_bindings(&bindings);
 
     relay_gfx_rpaths();
+}
+
+/// Compile every scene shader through `optics-sc` into `OUT_DIR`.
+///
+/// Static and skinned vertices are separate artifacts; their fragments are
+/// shared. The reflected vertex-input lists and colour-output counts are what
+/// `optics_gfx_graphics_pipeline_create` checks the material's binding against.
+fn compile_shaders(out_dir: &Path) {
+    let gfx_shader_dir = shader_dir();
+    let gfx_include = gfx_shader_dir
+        .ancestors()
+        .nth(3)
+        .expect("optics-gfx-shaders shaderdir has an include root")
+        .to_path_buf();
+    let shaders_dir = PathBuf::from("shaders");
+    let includes = [shaders_dir, gfx_include];
+    let debug = std::env::var("PROFILE").as_deref() == Ok("debug");
+
+    let shaders = [
+        ("scene_unlit.vert", "scene_unlit.vert", ShaderStage::Vertex),
+        (
+            "scene_unlit.frag",
+            "scene_unlit.frag",
+            ShaderStage::Fragment,
+        ),
+        (
+            "scene_unlit_skin.vert",
+            "scene_unlit_skin.vert",
+            ShaderStage::Vertex,
+        ),
+        ("scene_phong.vert", "scene_phong.vert", ShaderStage::Vertex),
+        (
+            "scene_phong.frag",
+            "scene_phong.frag",
+            ShaderStage::Fragment,
+        ),
+        (
+            "scene_phong_skin.vert",
+            "scene_phong_skin.vert",
+            ShaderStage::Vertex,
+        ),
+    ];
+    for (source_stem, name, stage) in shaders {
+        let source = Path::new("shaders").join(format!("{source_stem}.slang"));
+        compile_shader(&ShaderCompile {
+            source: &source,
+            stage,
+            name,
+            out_dir,
+            includes: &includes,
+            debug,
+            ..ShaderCompile::default()
+        })
+        .unwrap_or_else(|error| panic!("compiling {name}: {error}"));
+    }
 }
 
 /// Let this crate's own test binaries load the gfx shared library in the

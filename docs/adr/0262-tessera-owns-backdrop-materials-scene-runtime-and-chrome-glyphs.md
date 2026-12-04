@@ -19,6 +19,9 @@ negative_knowledge: true
 - Amends: [ADR-0261](0261-in-process-librsvg-for-theme-vector-assets.md)
   (Decision 5 is void: optics-ui no longer links `liboptics_svg` or offers
   `register_svg_icon`; chrome glyphs are `tessera-design::icons`)
+- Amended by: [ADR-0282](0282-optics-shader-modules-own-pipelines-and-push-blocks.md)
+  (shader artifacts are compiled in `build.rs`; pipelines consume validated
+  shader modules)
 
 ---
 
@@ -51,8 +54,9 @@ Tessera ships all three features. Adopting v0.0.88 needs a new owner for each.
   silently.
 - **In-flight safety.** GPU objects a frame still references must never be
   destroyed early.
-- **No new build prerequisites for packagers.** A Tessera build must not need
-  a shader compiler.
+- **One shader toolchain.** Shaders compile through the same `optics-sc`, pinned
+  contract and `spirv-val` the linked Optics uses; there is no hand-kept artifact
+  and no second compiler dialect.
 
 ## Considered Options
 
@@ -93,10 +97,12 @@ Tessera ships all three features. Adopting v0.0.88 needs a new owner for each.
 3. **Symbols are Tessera's.** The C API is `tessera_material_*` and
    `tessera_scene_*` with Tessera-local descriptor tags, so nothing claims to
    be Optics and nothing can collide with a future Optics symbol.
-4. **Shaders are precompiled.** Each crate embeds committed `spv/*.spv` with
-   C23 `#embed`. `scripts/compile-shaders.sh` regenerates them from the Slang
-   sources (it needs `slangc`, `spirv-val` and the Optics gfx shader headers),
-   and `--check` fails on stale SPIR-V. Cargo builds never run `slangc`.
+4. **Shaders are compiled in the build script.** `optics_build::compile_shader`
+   runs `optics-sc` for each Slang source into `OUT_DIR` (ADR-0282). The
+   generated header embeds its bytecode, mirrors the reflected push block and
+   defines a ready-made shader-module descriptor; C includes it instead of
+   writing `#embed` or a push struct. Nothing shader-related is committed, and
+   a Cargo build needs `optics-sc`, `slangc` and `spirv-val`.
 5. **Linking is unchanged.** Both crates compile their C statically with `cc`
    and find the gfx and Vulkan headers through `OPTICS_SOURCE_DIR`
    (local worktree) or the `optics-gfx` pkg-config package. `optics-gfx-sys`
@@ -120,9 +126,9 @@ Tessera ships all three features. Adopting v0.0.88 needs a new owner for each.
   `optics_gfx_graphics_pipeline`, `optics_gfx_compute_pipeline`,
   `optics_gfx_image`) released through gfx, never a raw Vulkan object the
   crate destroys itself.
-- `[INV-GFX-EXT-03] Committed SPIR-V matches its source.`
-  `scripts/compile-shaders.sh --check` passes on every commit that touches a
-  `.slang` file.
+- `[INV-GFX-EXT-03] Shader artifacts are build outputs.` Every `.slang` source
+  is compiled by `build.rs` through `optics-sc` into `OUT_DIR`; no `.spv`,
+  `.shader.h` or generated module descriptor is committed.
 - `[INV-ICON-01] Glyphs install first.` `tessera_design::icons::install` runs on
   a context before anything else registers an icon there.
 
@@ -138,8 +144,13 @@ Tessera ships all three features. Adopting v0.0.88 needs a new owner for each.
 
 ### Compiling shaders in `build.rs`
 - **Why considered**: No binary artifacts in Git.
-- **Why rejected**: It makes `slangc` a build prerequisite for every packager
-  and CI lane that builds Tessera, for shaders that change rarely.
+- **Originally rejected**: It makes `slangc` a build prerequisite for every
+  packager and CI lane that builds Tessera, for shaders that change rarely.
+- **Now chosen** ([ADR-0282](0282-optics-shader-modules-own-pipelines-and-push-blocks.md)):
+  Optics ships `optics_build::compile_shader` with toolchain discovery and
+  `rerun-if-changed` tracking, so the prerequisite is explicit, the artifact
+  cannot go stale, and the committed-pair gate disappears. The three tools are
+  ordinary build-machine dependencies in the packaging manifest.
 
 ### Headless optics-ui contexts for glyph tests
 - **Why rejected**: In Optics v0.0.88 a device-less context allocates the icon

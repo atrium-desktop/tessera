@@ -2,7 +2,7 @@
 
 Status of the presentation roadmap: windowed overlay offload, content type,
 idle inhibition, VRR, output transforms, per-output color, multi-GPU, and
-video underlay. It covers what has landed on `dev`, what remains, and how to
+video underlay. It covers what has landed on `local`, what remains, and how to
 continue without breaking the invariants. Written for the next engineer or
 agent picking the work up.
 
@@ -30,10 +30,12 @@ Invariants added: `INV-ARCH-161`..`173` (see each ADR).
 
 ## Working environment
 
-- **Optics pin.** The workspace pins Optics `v0.0.96`. A linked worktree
+- **Optics pin.** The workspace pins Optics `v0.0.99`. A linked worktree
   whose `.cargo/config.toml` patches Optics to a sibling `../optics` checkout
   builds only while that checkout is at the pinned release (see
-  [Dev Worktree](dev-worktree.md)).
+  [Local Worktree](local-worktree.md)). The pinned release carries
+  `optics_build::compile_shader` and the vertex-input shader contract Tessera's
+  build scripts use.
 - **Toolchain.** `rust-toolchain.toml` pins 1.97.1. It is resolved from the
   working directory, so it is skipped when cargo runs elsewhere; pass
   `+1.97.1`. A newer clippy reports lints this tree does not enforce.
@@ -90,15 +92,12 @@ and per-output `HDR_OUTPUT_METADATA` blobs + `SurfaceHdr::sdr_white_nits` have
 landed. Remaining edges:
 
 - **Upstream `optics-gfx` UAF in `SurfaceColorOptions::offscreen_formats`.**
-  `crates/optics-gfx/src/surface.rs` in Optics `v0.0.96` builds
-  `offscreen_format_extension` with
+  The `v0.0.98` wrapper built `offscreen_format_extension` with
   `options.offscreen_formats.iter().map(...).collect::<Vec<_>>().as_ptr()`,
-  dropping the temporary `Vec` before `optics_gfx_surface_create`. Tessera's
-  `DisplayColorMode::Hdr` path avoids this by omitting `offscreen_formats`
-  (`optics-gfx` already chooses `RGB10A2` first for PQ), but
-  `DisplayColorMode::SdrDeepColor` still passes `offscreen_formats: &[Rgb10a2Unorm]`
-  and will hit `OPTICS_GFX_ERROR_INVALID_ARGUMENT` until Optics binds the
-  `Vec` to a local variable and releases a fix.
+  dropping the temporary `Vec` before `optics_gfx_surface_create`. Optics
+  `v0.0.99` collects those values into a local that outlives the C call, with a
+  Valgrind-verified regression test; `SdrDeepColor` is safe against the current
+  pin.
 - **Known edge.** Mirrors and mirror sources never upgrade, because mirror
   blits assume one encoding. Lifting that needs color-tagged mirror imports.
 

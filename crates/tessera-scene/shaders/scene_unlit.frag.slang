@@ -5,7 +5,10 @@
 #include "scene_color.slang"
 
 struct PushConstants {
-    float4x4     mvp;
+    float4 mvp0;
+    float4 mvp1;
+    float4 mvp2;
+    float4 mvp3;
     UnlitParams* params;
 };
 

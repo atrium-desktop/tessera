@@ -286,3 +286,6 @@ fit together, see [Architecture](../explanation/architecture.md).
 | [0277](0277-subsurface-video-underlay-with-primary-hole-punching.md) | Subsurface Video Underlay With Primary Hole-Punching | Accepted |
 | [0278](0278-development-previews-are-cargo-examples.md) | Development Previews Are Cargo Examples (amends [0257](0257-explicit-ipc-socket-override-and-settings-preview-harness.md)) | Accepted |
 | [0279](0279-build-profiles-keep-symbolication-and-ship-stripped.md) | Build Profiles Keep Symbolication and Pin the Shipping Strip (amends [0206](0206-pure-compositor-dependency-hygiene-and-build-parallelism.md)) | Accepted |
+| [0280](0280-scheduling-privilege-is-granted-by-the-user-manager.md) | Scheduling Privilege Is Granted by the User Manager and Verified at Startup (amends [0199](0199-realtime-compositor-scheduling.md)) | Accepted |
+| [0281](0281-session-loss-and-service-stop-are-bounded.md) | Session Loss and Service Stop Are Bounded: No Retry Without an Event, No Wait Without a Deadline | Accepted |
+| [0282](0282-optics-shader-modules-own-pipelines-and-push-blocks.md) | Optics v0.0.98 Shader Modules Own Every Tessera Pipeline and Push Block (amends [0262](0262-tessera-owns-backdrop-materials-scene-runtime-and-chrome-glyphs.md)) | Accepted |

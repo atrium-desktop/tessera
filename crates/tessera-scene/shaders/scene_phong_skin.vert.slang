@@ -5,7 +5,10 @@
 #include "scene_color.slang"
 
 struct PushConstants {
-    float4x4     mvp;
+    float4 mvp0;
+    float4 mvp1;
+    float4 mvp2;
+    float4 mvp3;
     PhongParams* params;
 };
 
@@ -35,7 +38,7 @@ VertexOutput main(VertexInput input, uint vid : SV_VulkanVertexID)
     float3x3 skin3 = float3x3(skin[0].xyz, skin[1].xyz, skin[2].xyz);
     float3 skinned_normal = mul(skin3, input.a_normal);
 
-    output.sv_position = mul(pc.mvp, skinned_position);
+    output.sv_position = scene_apply_mvp(pc.mvp0, pc.mvp1, pc.mvp2, pc.mvp3, skinned_position);
     output.v_world_pos = mul(pc.params.world, skinned_position).xyz;
     float3x3 nrm = float3x3(pc.params.nrm0.xyz, pc.params.nrm1.xyz, pc.params.nrm2.xyz);
     output.v_world_nrm = mul(nrm, skinned_normal);

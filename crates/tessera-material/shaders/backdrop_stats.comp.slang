@@ -14,8 +14,9 @@ struct BackdropStatsPush {
     uint rect_width;
     uint rect_height;
     uint group_index;
-    uint stats_address_lo;
-    uint stats_address_hi;
+    /* Device address of this group's statistics slot; optics-sc reflects a
+     * pointer as a uint64_t on the host. */
+    float2* stats;
 };
 [[vk::push_constant]] BackdropStatsPush pc;
 
@@ -80,8 +81,6 @@ void main(uint3 groupThreadID : SV_GroupThreadID)
         float2 result = partial_count[0] > 0u
                             ? float2(partial_luminance[0], partial_energy[0]) / float(partial_count[0])
                             : float2(0.0);
-        uint64_t addr = (uint64_t(pc.stats_address_hi) << 32) | uint64_t(pc.stats_address_lo);
-        float2* stats = (float2*)addr;
-        stats[pc.group_index] = result;
+        pc.stats[pc.group_index] = result;
     }
 }

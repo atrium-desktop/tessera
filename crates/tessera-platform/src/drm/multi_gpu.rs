@@ -778,6 +778,9 @@ impl SecondaryScanoutCard {
         }
         if let Err(error) = self.card.atomic_commit(test_flags, request.clone()) {
             Self::release_one_shot(&self.card, scanout);
+            // A secondary card owns no session state of its own: the backend
+            // that drives it records the master loss and suspends on its next
+            // commit, so classification stays pure here (ADR-0281).
             return Err(commit_error(error));
         }
 

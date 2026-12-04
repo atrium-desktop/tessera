@@ -181,8 +181,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Publish the process-wide plan so worker threads tagged `mark_*` in this
     // and helper crates read one coherent frame/feeder/background split.
     sched::arm_global_plan(sched_plan.clone());
+    // Verify the grant before touching memory or spawning threads: a session
+    // configured for realtime can still inherit `RLIMIT_RTPRIO=0` from the user
+    // manager, and a compositor that only discovers that per syscall tells the
+    // operator nothing actionable (ADR-0280).
+    if sched_plan.realtime_enabled() {
+        sched::verify_delegation(&sched_plan);
+    }
     // Lock the process's memory so background-IO swap latency can never push
-    // the frame path to disk. Best-effort (needs the unit's CAP_IPC_LOCK).
+    // the frame path to disk. Best-effort (needs an unlimited RLIMIT_MEMLOCK).
     if sched_plan.realtime_enabled() {
         lockdown_frame_memory();
     }

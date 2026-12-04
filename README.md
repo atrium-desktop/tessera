@@ -26,19 +26,22 @@ The safest first run is a nested session inside an existing Wayland desktop.
 Tessera requires Rust 1.89 or later and the native build dependencies listed in
 the [Getting Started tutorial](docs/tutorials/01-getting-started.md).
 
-Install the Optics `v0.0.96` native libraries from a distribution package or
-build the matching source release. Building Optics needs a C23 compiler,
-Meson, and `slangc` (Slang 2026.17+; recent Vulkan SDKs bundle it):
+Install the Optics `v0.0.99` native libraries from a distribution package or
+build the matching source release. Building Optics — and Tessera's own
+`tessera-material`/`tessera-scene` crates, which compile their Slang shaders in
+`build.rs` — needs a C23 compiler, Meson, `slangc` (Slang 2026.17+; recent
+Vulkan SDKs bundle it), and `spirv-val` from SPIRV-Tools (the shader toolchain
+validates every artifact):
 
 ```bash
-git clone --branch "v0.0.96" --depth 1 \
+git clone --branch "v0.0.99" --depth 1 \
   https://github.com/ming2k/optics.git ../optics
 meson setup ../optics/build ../optics \
   -Dtests=false -Dbuildtype=debugoptimized
 meson compile -C ../optics/build
 sudo meson install -C ../optics/build
 sudo ldconfig
-pkg-config --modversion optics-gfx optics-ui optics-text
+pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders
 ```
 
 From the Tessera repository root, start the compositor. Use the

@@ -16,6 +16,7 @@ mod env_conformance;
 mod ipc;
 mod launch_services;
 mod mcp_bridge;
+mod scheduling_delegation;
 
 #[cfg(feature = "native")]
 mod cast;

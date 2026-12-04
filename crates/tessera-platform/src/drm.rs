@@ -179,13 +179,14 @@ impl From<optics_gfx::Error> for DrmError {
 /// `cleanup_done`. EACCES/EPERM means the session lost DRM master to a VT
 /// switch whose seat Disable event has not been dispatched yet. All three are
 /// transient frame-skip conditions and must never kill the compositor.
+///
+/// The classification is pure: recording what a rejection means for session
+/// ownership belongs to [`MasterOwnership`], because only the backend can
+/// demote itself and only the seat can restore it.
 fn commit_error(error: std::io::Error) -> DrmError {
     match error.raw_os_error() {
         Some(libc::EBUSY) => DrmError::Busy,
-        Some(libc::EACCES) | Some(libc::EPERM) => {
-            log::warn!("drm: commit while masterless (VT switch in flight); skipping frame");
-            DrmError::Inactive
-        }
+        Some(libc::EACCES) | Some(libc::EPERM) => DrmError::Inactive,
         _ => DrmError::Io(error),
     }
 }
@@ -1198,6 +1199,44 @@ enum PendingSeatEvent {
     Disable,
 }
 
+/// Whether this session still owns DRM master, as *observed by the commit
+/// path* rather than announced by libseat (ADR-0281).
+///
+/// A VT switch revokes master before logind delivers the seat `Disable` event,
+/// so a commit fails with `EACCES`/`EPERM` while the backend still believes it
+/// is active. Nothing the compositor can do will succeed until the seat grants
+/// the session again, so retrying at frame cadence is a busy loop that burns
+/// exactly the CPU the wake path needs: one VT round-trip in the field produced
+/// ~1 900 rejected commits and 3 768 warning lines in a single minute.
+///
+/// The kernel's refusal is authoritative, so it demotes the backend at once —
+/// `is_active()` turns false, presentation suspends, and the loop goes back to
+/// sleeping on backend events until the seat re-enables the session, which is
+/// the only event that can restore master. Both edges are reported once, not
+/// once per frame.
+#[derive(Debug, Default)]
+pub(crate) struct MasterOwnership {
+    lost: Cell<bool>,
+}
+
+impl MasterOwnership {
+    /// Record a rejected commit. Returns `true` only on the losing edge.
+    pub(crate) fn rejected(&self) -> bool {
+        !self.lost.replace(true)
+    }
+
+    /// Record that the seat granted the session again (the re-open succeeded).
+    /// Returns `true` only on the recovering edge.
+    pub(crate) fn granted(&self) -> bool {
+        self.lost.replace(false)
+    }
+
+    /// Whether presentation must stay suspended until the seat answers.
+    pub(crate) fn is_lost(&self) -> bool {
+        self.lost.get()
+    }
+}
+
 #[derive(Clone)]
 struct SeatInputInterface {
     seat: Rc<RefCell<libseat::Seat>>,
@@ -1253,6 +1292,11 @@ pub struct DrmBackend {
     secondary_cards: Vec<multi_gpu::SecondaryScanoutCard>,
     displays: DisplaySet,
     active: bool,
+    /// What the commit path has learned about master ownership (ADR-0281).
+    /// Distinct from `active`: libseat announces a VT switch *after* master is
+    /// already gone, so a rejected commit is the earliest signal and the only
+    /// one that arrives while the seat stays silent.
+    master: MasterOwnership,
     failed: bool,
     pending_flips: HashSet<crtc::Handle>,
     /// One primary-plane slot per output. A slot owns the framebuffer it is

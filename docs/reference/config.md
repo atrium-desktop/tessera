@@ -536,11 +536,14 @@ the display-server best-practice schedule: raise the frame thread's priority,
 pin it to a dedicated CPU, and lock its memory so swap latency never reaches
 the frame path.
 
-Scheduling is **on by default** and degrades gracefully: if the kernel or the
-serviced environment forbids realtime (no `LimitRTPRIO`, `LimitNICE`, or
-`LimitMEMLOCK` in the shipped `tessera.service`), the compositor logs each
-rejected syscall and keeps running at the inherited scheduling class instead of
-failing to start.
+Scheduling is **on by default** and degrades gracefully: when the kernel or the
+serviced environment forbids realtime, the compositor keeps running at the
+inherited scheduling class instead of failing to start. It does not degrade
+silently — at startup it reads the *effective* `RLIMIT_RTPRIO`,
+`RLIMIT_NICE`, and `RLIMIT_MEMLOCK`, and if any of them is short of what the
+plan needs it logs one line naming the missing limit and the file that fixes it
+(ADR-0280). The per-syscall rejections that follow stay at debug level; they are
+the consequence, not the diagnosis.
 
 ```toml
 [compositor]
@@ -563,10 +566,30 @@ watchdog_ms = 100   # stall budget before a frame-stall warning is logged
 | `scheduling.frame_nice` | integer | `-10` | Fallback `nice` for the frame thread when realtime is not permitted. |
 | `scheduling.watchdog_ms` | integer | `100` | If the frame loop stalls longer than this, the compositor logs a warning. `0` disables the watchdog. |
 
-The systemd unit `system/lib/systemd/user/tessera.service` grants the capabilities
-this needs (`LimitRTPRIO=50`, `LimitNICE=-15`, `LimitMEMLOCK=infinity`). If you
-run the compositor outside the unit (bare TTY, nested development) the priority
-raise is skipped silently; pinning and nice still apply where permitted.
+The privileges this needs must be granted one level **above** the compositor's
+own unit. `LimitRTPRIO`, `LimitNICE`, and `LimitMEMLOCK` on
+`system/lib/systemd/user/tessera.service` only request a ceiling: a process can
+never raise a limit above its parent's hard limit, and the parent of every user
+unit is the systemd user manager (`user@UID.service`), which logind starts with
+the PAM defaults `0 / 0 / 8 MiB`. The shipped
+`system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf`
+raises the manager itself to `LimitRTPRIO=50`, `LimitNICE=-15`, and
+`LimitMEMLOCK=infinity`; without it, every session inherits the PAM defaults and
+the frame loop runs at normal priority no matter what the unit says.
+
+Verify a live session rather than the unit files:
+
+```bash
+grep -E 'Max realtime priority|Max nice priority|Max locked memory' \
+  "/proc/$(pgrep -x tessera)/limits"
+```
+
+`systemctl show` reports the unit's *request*, not the kernel's answer, so it
+cannot confirm the grant.
+
+Running the compositor outside the unit (bare TTY, nested development) inherits
+whatever the shell was given; a nested session additionally disables the plan so
+it never pins itself onto the outer compositor's dedicated core.
 
 
 ## Screenshots

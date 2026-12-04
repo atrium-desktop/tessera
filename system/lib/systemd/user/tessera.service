@@ -36,6 +36,15 @@ LimitNOFILE=1048576
 #                  `frame_nice`). Negative nice raises priority.
 #   LimitMEMLOCK — allow mlockall() to lock the whole heap (the frame path
 #                  must never fault out to swap).
+#
+# A per-unit limit can only *request* a ceiling: it is silently clamped to the
+# hard limit of the unit that starts this one, and that is the systemd user
+# manager (`user@UID.service`), which logind creates with the PAM defaults
+# RLIMIT_RTPRIO=0 / RLIMIT_NICE=0 / RLIMIT_MEMLOCK=8MiB. The grant therefore
+# lives in `/usr/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf`
+# and these three lines only keep the request visible next to the code that
+# needs it. The compositor verifies the effective limits at startup and names
+# the missing drop-in instead of failing silently (ADR-0280).
 LimitRTPRIO=50
 LimitNICE=-15
 LimitMEMLOCK=infinity

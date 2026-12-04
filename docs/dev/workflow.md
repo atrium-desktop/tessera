@@ -20,7 +20,7 @@ documentation that must move in the same change:
 | **Chrome, control surface, or user-visible workflow change** | The matching `docs/how-to/` guide and `docs/dev/design/` where visual language is affected |
 | **Build system, test runner, or CI pipeline change** | `docs/dev/setup.md`, `docs/dev/local-dev.md`, `docs/dev/standards/testing.md`, and this document |
 | **Change to the user-facing build or startup path** | `docs/how-to/build-and-run.md`, plus `docs/dev/local-dev.md` when the development loop moves with it |
-| **Contributor bootstrap or dev worktree workflow change** | `docs/dev/setup.md` or `docs/dev/dev-worktree.md` |
+| **Contributor bootstrap or local worktree workflow change** | `docs/dev/setup.md` or `docs/dev/local-worktree.md` |
 | **New end-to-end user journey or capability** | `CHANGELOG.md`, a `docs/how-to/` guide, and `docs/tutorials/` when it changes first-run flow |
 | **Production outage, security incident, or data loss** | A postmortem following [Postmortem Standards](standards/postmortems.md), and a triage page when the symptom class is recurring |
 | **New invariant tag** | The declaring ADR's `### Invariants & Behavioral Boundaries` section, following [Invariant Standards](invariants.md) |
@@ -56,6 +56,9 @@ user-visible.
 | Motion purity | `cargo clippy -p tessera-shell --all-targets` | ADR-0174: `f32::exp`/`f64::exp` are `disallowed-methods` in `crates/tessera-shell/clippy.toml`; only `widgets::motion` may opt out | Yes (full-workspace clippy) |
 
 The CI column reflects `.github/workflows/ci.yml`. Every mechanical gate runs in CI.
+Native crates compile their shaders in `build.rs` (ADR-0282), so the build
+machine needs `optics-sc`, `slangc` and `spirv-val`; the full-workspace CI
+installs the pinned Slang release and SPIRV-Tools.
 
 ### Gate B: Reasoning Gates (Reviewer-Verified)
 
@@ -80,7 +83,7 @@ The CI column reflects `.github/workflows/ci.yml`. Every mechanical gate runs in
    `Cargo.toml` must be created with local Optics mode disabled, staging the
    regenerated canonical `Cargo.lock` together with the version bump, and
    verified with `cargo check --locked --workspace`. See
-   [Dev Worktree](dev-worktree.md) for the
+   [Local Worktree](local-worktree.md) for the
    worktree mechanics.
 3. **Changelog Integrity**: Add user-visible features, breaking changes, and
    migrations to `CHANGELOG.md` under `## [Unreleased]`, following

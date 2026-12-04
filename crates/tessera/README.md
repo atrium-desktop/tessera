@@ -68,8 +68,8 @@ For cross-repository development, create a linked Tessera worktree next to the
 Optics checkout, enable the local Cargo patch there, then build and run:
 
 ```bash
-git worktree add -b dev ../tessera-dev main
-cd ../tessera-dev
+git worktree add -b local ../tessera-local main
+cd ../tessera-local
 cp .cargo/optics-local.toml .cargo/config.toml
 git config core.hooksPath .githooks
 meson compile -C ../optics/build
@@ -80,7 +80,7 @@ cargo run --locked -p tessera
 The repository [Quick Start](../../README.md#quick-start) contains the full
 dependency build sequence. Contributors editing both repositories should
 follow
-[Dev Worktree](../../docs/dev/dev-worktree.md).
+[Local Worktree](../../docs/dev/local-worktree.md).
 
 ## Related Documentation
 

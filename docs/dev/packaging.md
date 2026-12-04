@@ -29,11 +29,11 @@ A package build must not depend on an `../optics` checkout or enable
 verify the native development files before building Tessera:
 
 ```bash
-pkg-config --modversion optics-gfx optics-ui optics-text
+pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders
 ```
 
-The command must report exactly the pinned release (`0.0.96` for this tree; the
-tag is `v0.0.96`). Pre-1.0 the `-sys` crates
+The command must report exactly the pinned release (`0.0.99` for this tree; the
+tag is `v0.0.99`). Pre-1.0 the `-sys` crates
 probe `pkg-config` with an exact version, and the SONAME carries the full
 version, so a mismatched native release fails at build or load time rather than
 reading a different descriptor layout. Distribution package names vary, so
@@ -130,6 +130,7 @@ inside the package build root.
 | `system/bin/tessera-session` | `/usr/bin/tessera-session` | core |
 | `system/lib/systemd/user/tessera.service` | `/usr/lib/systemd/user/tessera.service` | core |
 | `system/lib/systemd/user/tessera-shutdown.target` | `/usr/lib/systemd/user/tessera-shutdown.target` | core |
+| `system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf` | `/usr/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf` | core |
 | `system/share/applications/com.hihusky.Tessera.Settings.desktop` | `/usr/share/applications/com.hihusky.Tessera.Settings.desktop` | core |
 | `system/share/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg` | `/usr/share/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg` | core |
 | `system/etc/pam.d/tessera-lock` | `/etc/pam.d/tessera-lock` | core |
@@ -236,6 +237,16 @@ Portal's Meson build generates its D-Bus activation file from the configured
 packages consistently; changing only a binary destination creates broken
 activation.
 
+The core package also owns one **system** drop-in,
+`user@.service.d/50-tessera-compositor-limits.conf`, which raises
+`RLIMIT_RTPRIO` / `RLIMIT_NICE` / `RLIMIT_MEMLOCK` for the systemd user manager
+(ADR-0280). It is not optional decoration: a per-unit limit on
+`tessera.service` cannot exceed the user manager's hard limits, so without this
+drop-in every user session inherits the PAM defaults and the compositor's frame
+loop runs at normal priority. Because it belongs to a system unit, installing
+it requires a `systemctl daemon-reload` and affects sessions started
+afterwards; a session already running keeps the limits it was created with.
+
 ## Package Integration
 
 Use package-manager hooks or distribution triggers, not the package build
@@ -262,7 +273,8 @@ Test the completed packages in a clean environment rather than running out of
 
 ```bash
 systemd-analyze --user verify tessera.service tessera-shutdown.target
-pkg-config --modversion optics-gfx optics-ui optics-text
+systemd-analyze verify /usr/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf
+pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders
 test -x /usr/bin/tessera-idle
 test -x /usr/bin/tessera-lock
 test -x /usr/bin/tessera-settings
@@ -271,9 +283,20 @@ test -x /usr/bin/tessera-castd
 test -x /usr/bin/tessera-cast
 desktop-file-validate /usr/share/applications/com.hihusky.Tessera.Settings.desktop
 test -r /etc/pam.d/tessera-lock
+systemctl daemon-reload
 systemctl --user daemon-reload
 systemctl --user start tessera.service
+# The frame loop must report the delegated limits, not the PAM defaults.
+grep -E 'Max realtime priority|Max nice priority|Max locked memory' \
+  "/proc/$(pgrep -x tessera)/limits"
 ```
+
+Confirm the last command reports `Max realtime priority 50`, `Max nice priority
+35` (the `RLIMIT_NICE` encoding of nice `-15`) and `Max locked memory
+unlimited` rather than `0`, `0` and `8388608`, and that the compositor log
+carries no `sched: the kernel denies the frame-loop privileges` line. A
+mismatch means the drop-in was not installed before this session started
+(ADR-0280).
 
 Confirm that Settings (`tessera-settings power`) opens writable — not
 read-only — and persists an idle policy, `Super+L` authenticates through the
@@ -300,11 +323,11 @@ Package Optics first, then package the explicitly compatible Tessera and Tessera
 Portal tags independently.
 
 Replace `<TESSERA_VERSION>` and `<PORTAL_VERSION>` below with the release
-versions being packaged. The Optics pin is fixed by this tree: `v0.0.96`.
+versions being packaged. The Optics pin is fixed by this tree: `v0.0.99`.
 
 | Package | Provides | Built by |
 |---------|----------|----------|
-| `optics` | `liboptics_gfx.so`, `liboptics_ui.so`, `liboptics_text.so`, headers, `optics-gfx.pc` … `optics-text.pc` | Meson/Ninja from the `ming2k/optics` `v0.0.96` tag |
+| `optics` | `liboptics_gfx.so`, `liboptics_ui.so`, `liboptics_text.so`, headers, `optics-gfx.pc` … `optics-text.pc`, the `optics-gfx-shaders` contract module, and the `optics-sc` shader tool | Meson/Ninja from the `ming2k/optics` `v0.0.99` tag |
 | `tessera` | Compositor, CLI and agent integration binaries, systemd user unit, and cursor license disclosure | Cargo from the `atrium-desktop/tessera` `v<TESSERA_VERSION>` tag |
 | `xdg-desktop-portal-atrium` | Private portal backend plus its D-Bus activation, `.portal`, backend-selection files, and PAM helper | Cargo from the `atrium-desktop/xdg-desktop-portal-atrium` `v<PORTAL_VERSION>` tag |
 
@@ -316,7 +339,7 @@ Each repository's CI validates its own dependency surface; the
 ```bash
 # Maintainer: <you>
 pkgname=optics
-pkgver='0.0.96'
+pkgver='0.0.99'
 pkgrel=1
 pkgdesc='Vulkan-first rendering stack: optics-gfx, optics-ui, optics-text'
 arch=(x86_64)
@@ -324,7 +347,9 @@ url='https://github.com/ming2k/optics'
 license=(MIT)
 depends=(glibc vulkan-icd-loader wayland libxkbcommon pipewire libinput
          seatd freetype2 harfbuzz fontconfig fribidi)
-makedepends=(meson ninja pkgconf gcc shader-slang clang
+optdepends=('shader-slang: compile shaders with optics-sc'
+            'spirv-tools: validate shader artifacts with optics-sc')
+makedepends=(meson ninja pkgconf gcc shader-slang spirv-tools clang
              vulkan-headers wayland-protocols systemd-libs glfw-x11)
 source=("$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')   # replace with the real release-tarball checksum
@@ -340,9 +365,10 @@ package() {
 }
 ```
 
-`meson install` lays the libraries, headers, and `.pc` files under `/usr`, so
-`pkg-config --modversion optics-gfx optics-ui optics-text` resolves after the
-package is installed.
+`meson install` lays the libraries, headers, `.pc` files, the shader contract
+module, and `optics-sc` under `/usr`, so
+`pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders`
+resolves after the package is installed.
 
 #### `tessera` PKGBUILD
 
@@ -355,14 +381,16 @@ _portalver='<PORTAL_VERSION>'
 pkgrel=1
 arch=(x86_64)
 url='https://github.com/atrium-desktop/tessera'
-makedepends=(rust pkgconf clang wayland wayland-protocols optics)
+makedepends=(rust pkgconf clang wayland wayland-protocols optics shader-slang spirv-tools)
 source=("$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')   # replace with the real release-tarball checksum
 
 build() {
   cd "$pkgbase-$pkgver"
-  # Hard contract from the dependency section: Optics native libs must be present.
-  pkg-config --modversion optics-gfx optics-ui optics-text
+  # Hard contract from the dependency section: Optics native libs and the
+  # shader contract/tool must be present; the native crates compile shaders in
+  # their build scripts.
+  pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders
   cargo build --locked --release --workspace
 }
 
@@ -393,6 +421,10 @@ package() {
   # system/ mirrors the installed tree; see the Install Manifest.
   install -Dm0755 system/bin/tessera-session "$dest/bin/tessera-session"
   install -Dm0644 -t "$dest/lib/systemd/user" system/lib/systemd/user/*
+  # The scheduled-execution delegation lives on the *user manager*, not on the
+  # compositor's own unit (ADR-0280).
+  install -Dm0644 system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf \
+    "$dest/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf"
   install -Dm0644 -t "$dest/share/applications" system/share/applications/*
   install -Dm0644 -t "$dest/share/icons/hicolor/scalable/apps" \
     system/share/icons/hicolor/scalable/apps/*

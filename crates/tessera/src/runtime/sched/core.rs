@@ -16,7 +16,9 @@
 //! 1. **Priority raise** — raise the frame thread to `SCHED_FIFO` at a bounded
 //!    realtime priority, falling back to `SCHED_RR`, then to negative `nice`
 //!    as privileges fade. Every failure is *logged, not fatal* (a compositor
-//!    must start even unprivileged).
+//!    must start even unprivileged); `super::delegation` reports the
+//!    shortfall once at startup with the exact remediation, so the per-syscall
+//!    path stays at debug level.
 //! 2. **CPU pinning** — pin the frame loop to a dedicated logical CPU (or a
 //!    pinned mask) and stage every background thread onto the remaining
 //!    cores, so a compile storm's worker threads cannot steal the render core.
@@ -507,14 +509,12 @@ fn set_other_nice(role: ThreadRole, nice: i32) {
             log::debug!("sched[{role}]: adjusted nice {nice}");
         }
     } else {
+        // The startup delegation report already named the missing grant and
+        // its remediation (ADR-0280); repeating the advice per thread would
+        // be noise, and "run under tessera.service" was wrong for the case
+        // that mattered — the unit cannot exceed the user manager's limits.
         let err = std::io::Error::last_os_error();
-        if nice < 0 {
-            log::warn!(
-                "sched[{role}]: setpriority({nice}) rejected ({err}); run under tessera.service for realtime/nice privilege"
-            );
-        } else {
-            log::debug!("sched[{role}]: setpriority({nice}) rejected: {err}");
-        }
+        log::debug!("sched[{role}]: setpriority({nice}) rejected: {err}");
     }
 }
 
@@ -544,8 +544,9 @@ fn apply_pin(pin: &Pin, role: ThreadRole) {
 }
 
 /// `mlockall` the compositor's future pages so background-IO card/balloon
-/// pressure can't push the frame path to swap. Best-effort: needs
-/// `CAP_IPC_LOCK` or `LimitMEMLOCK=infinity` in the systemd unit.
+/// pressure can't push the frame path to swap. Best-effort: needs an unlimited
+/// `RLIMIT_MEMLOCK` (or `CAP_IPC_LOCK`), which `super::delegation` reports
+/// once when the session did not inherit one (ADR-0280).
 pub fn lockdown_memory() {
     #[cfg(target_os = "linux")]
     {
@@ -554,9 +555,7 @@ pub fn lockdown_memory() {
             log::info!("sched: compositor memory locked (mlockall)");
         } else {
             let err = std::io::Error::last_os_error();
-            log::warn!(
-                "sched: mlockall rejected ({err}); run under tessera.service for memory locking"
-            );
+            log::debug!("sched: mlockall rejected: {err}");
         }
     }
     #[cfg(not(target_os = "linux"))]

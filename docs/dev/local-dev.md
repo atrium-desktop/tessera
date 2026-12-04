@@ -133,7 +133,7 @@ features, or crate boundaries.
 In a linked worktree that carries the local Optics `[patch]` (a copied
 `.cargo/optics-local.toml`), resolve the graph once **without** `--locked` and
 keep the lockfile unstaged; see
-[Dev Worktree](dev-worktree.md).
+[Local Worktree](local-worktree.md).
 
 ---
 
@@ -416,6 +416,15 @@ the [mechanical gate table](workflow.md#gate-a-mechanical-gates). Run
 `cargo run --locked -p xtask -- check-docs` after editing documentation. It
 fails on a dead relative link, a stale anchor, a public page that links into
 `docs/dev/`, and an unresolved version placeholder.
+
+Editing a `.slang` source under `tessera-material` or `tessera-scene` needs no
+separate generation step: `build.rs` calls `optics_build::compile_shader`, which
+runs `optics-sc` into `OUT_DIR` on every build that sees the source change. The
+build machine needs `optics-sc` (from the installed `optics` package or the
+sibling checkout), `slangc`, and `spirv-val`; the local worktree discovers the
+sibling contract through `OPTICS_BUILD_DIR`, and an installed tree through
+`pkg-config optics-gfx-shaders`. There is no committed `.spv`/`.shader.h` pair
+to forget ([ADR-0282](../adr/0282-optics-shader-modules-own-pipelines-and-push-blocks.md)).
 
 ---
 

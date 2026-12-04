@@ -203,8 +203,10 @@ impl ControlCenter {
                         f.row().with_opts(&sized(inner, inner)).show(|f| {
                             // SAFETY: the portrait owns the texture for the
                             // panel's lifetime and is replaced only between
-                            // frames (`reload_avatar_if_ready`).
-                            unsafe { f.image(texture, inner, inner) };
+                            // frames (`reload_avatar_if_ready`). The disc is
+                            // circular, so the image is clipped to it rather
+                            // than drawn as a square that shows its corners.
+                            unsafe { f.image_rounded(texture, inner, inner, inner * 0.5) };
                         });
                     },
                 );

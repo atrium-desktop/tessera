@@ -53,12 +53,11 @@ struct LiquidGlassPush {
     float slab_origin_y;
     float capture_width;
     float capture_height;
-    uint bodies_address_lo; /* body table, rows of GlassBody */
-    uint bodies_address_hi;
-    uint ids_address_lo;    /* this region's body ids, in source-over order */
-    uint ids_address_hi;
+    /* Device addresses, stated as pointers: optics-sc reflects each as a
+     * uint64_t in the generated C struct, so neither side retypes the split. */
+    GlassBody* bodies; /* body table, rows of GlassBody */
+    uint* ids;         /* this region's body ids, in source-over order */
     uint id_count;
-    uint reserved0;
     /* Dispatch-wide optical policy. */
     float refraction;
     float chromatic_aberration;
@@ -74,23 +73,17 @@ struct LiquidGlassPush {
     float policy_curvature;
     float contact_ao;
     float ambient_fresnel;
-    float light_x;
-    float light_y;
 };
 [[vk::push_constant]] LiquidGlassPush pc;
 
 GlassBody body_at(uint index)
 {
-    uint64_t addr = (uint64_t(pc.bodies_address_hi) << 32) | uint64_t(pc.bodies_address_lo);
-    GlassBody* bodies = (GlassBody*)addr;
-    return bodies[index];
+    return pc.bodies[index];
 }
 
 uint body_id(uint index)
 {
-    uint64_t addr = (uint64_t(pc.ids_address_hi) << 32) | uint64_t(pc.ids_address_lo);
-    uint* ids = (uint*)addr;
-    return ids[index];
+    return pc.ids[index];
 }
 
 float4 sample_image(uint handle, float2 uv)

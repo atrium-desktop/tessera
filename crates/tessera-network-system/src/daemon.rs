@@ -30,6 +30,11 @@ const BACKEND_RETRY: Duration = Duration::from_secs(10);
 /// A daemon restart (iwd) or a bus reconnect must not need a new session.
 const LIVENESS_RETRY: Duration = Duration::from_secs(5);
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
+/// How long the service waits for its worker to finish after the stop signal.
+/// The unit's `TimeoutStopSec` is 5 s; a worker parked in a blocking D-Bus call
+/// is uncancellable, so the wait is bounded well inside it (ADR-0281).
+const SHUTDOWN_JOIN: Duration = Duration::from_secs(2);
+const JOIN_POLL: Duration = Duration::from_millis(10);
 
 /// Service configuration.
 #[derive(Debug, Clone)]
@@ -57,6 +62,15 @@ pub fn run(options: DaemonOptions) -> Result<(), String> {
     let shutdown = Arc::new(AtomicBool::new(false));
     tessera_env::signals::install_shutdown_flag_into(&shutdown)
         .map_err(|error| format!("could not install signal handlers: {error}"))?;
+    run_until(options, shutdown)
+}
+
+/// [`run`] with the stop flag supplied by the caller.
+///
+/// The unit stops this service with `SIGTERM`, and the stop sequence must be
+/// exercisable without signalling the test process, so the flag is the seam
+/// (ADR-0281).
+fn run_until(options: DaemonOptions, shutdown: Arc<AtomicBool>) -> Result<(), String> {
     let listener = bind_socket(&options.socket)
         .map_err(|error| format!("could not bind {}: {error}", options.socket.display()))?;
     listener
@@ -102,10 +116,40 @@ pub fn run(options: DaemonOptions) -> Result<(), String> {
         }
     }
 
-    drop(commands);
-    let _ = worker.join();
+    // Stop accepting first: the socket path must be gone before anything is
+    // waited on, so a client can never reconnect into a half-stopped service.
     let _ = std::fs::remove_file(&options.socket);
+    // Ask the worker to stop instead of dropping the sender and hoping every
+    // client thread does the same. A client that never disconnects holds a
+    // `Sender` clone, which would keep the channel open and `join` blocked —
+    // that is precisely how this service reached the unit's stop timeout and
+    // was SIGKILLed on every logout (ADR-0281).
+    let _ = commands.send(Request::Shutdown);
+    if !join_within(worker, SHUTDOWN_JOIN) {
+        log::warn!(
+            "network service: worker did not stop within {SHUTDOWN_JOIN:?} \
+             (a backend call is still in flight); exiting without it"
+        );
+    }
     Ok(())
+}
+
+/// Wait for `worker` to finish, up to `budget`.
+///
+/// The worker can be inside a blocking backend call when the session ends, and
+/// nothing in this process can cancel that call. Waiting for it would trade a
+/// clean exit for the unit's `TimeoutStopSec` and a `SIGKILL`, so the wait is
+/// bounded and the process exits with the worker still parked (ADR-0281).
+fn join_within(worker: thread::JoinHandle<()>, budget: Duration) -> bool {
+    let deadline = Instant::now() + budget;
+    while !worker.is_finished() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(JOIN_POLL);
+    }
+    let _ = worker.join();
+    true
 }
 
 fn spawn_worker(
@@ -486,6 +530,62 @@ mod tests {
         let result = service.join().expect("service thread");
         assert!(result.is_ok(), "service returned {result:?}");
         assert!(!path.exists(), "the socket is removed on shutdown");
+    }
+
+    /// A logout stops the service with `SIGTERM`; no client sends `Shutdown`.
+    /// A client that stays connected must not delay the exit — its `Sender`
+    /// clone would otherwise keep the worker's channel open and `join` blocked,
+    /// which is how this service reached the unit's stop timeout and was
+    /// SIGKILLed on every logout (ADR-0281).
+    #[test]
+    fn a_connected_client_does_not_block_the_stop_path() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("tessera-networkd.sock");
+        let socket = path.clone();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&shutdown);
+        let service = thread::spawn(move || {
+            run_until(
+                DaemonOptions {
+                    socket,
+                    backend: DaemonBackend::Mock,
+                },
+                flag,
+            )
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            if let Ok(stream) = UnixStream::connect(&path) {
+                break stream;
+            }
+            assert!(Instant::now() < deadline, "service did not bind in time");
+            thread::sleep(Duration::from_millis(20));
+        };
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+        write_frame(&mut stream, &Request::Subscribe).expect("subscribe");
+        let status: Option<Event> = read_frame(&mut stream).expect("status");
+        assert!(status.is_some(), "the service answered the subscription");
+
+        // The stop signal, with the client still attached and silent.
+        shutdown.store(true, Ordering::Relaxed);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !service.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "the stop path waited on a connected client"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let result = service.join().expect("service thread");
+        assert!(result.is_ok(), "service returned {result:?}");
+        assert!(
+            !path.exists(),
+            "the socket is removed before the worker is waited for"
+        );
+        drop(stream);
     }
 
     /// A live backend whose daemon was restarted: `poll` sees no signal, so

@@ -14,6 +14,76 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+### Changed
+
+- **Optics v0.0.99 adopted, and Tessera's shaders now compile in `build.rs`
+  (ADR-0282).** The workspace's Optics pin moves from `v0.0.96` to `v0.0.99`,
+  the release that completes the shader-module contract (Optics ADR-0197 /
+  ADR-0199), adds `optics_build::compile_shader`, and fixes the
+  offscreen-format lifetime. `tessera-material` and `tessera-scene` no longer
+  `#embed` `.spv` files or hand-maintain push blocks: their build scripts call
+  `optics_build::compile_shader`, which runs `optics-sc` into `OUT_DIR` and
+  emits the reflected push struct, offsets, push extent, storage format,
+  content hash and a ready-made module descriptor. There is no committed
+  `.spv`/`.shader.h`, no `scripts/compile-shaders.sh`, and no CI freshness
+  gate; a Cargo build needs `optics-sc`, `slangc` and `spirv-val`, discovered
+  through the installed or sibling Optics. Material filters keep the module
+  beside the pipeline so their deferred passes name it and gfx rejects an
+  rgba8/rgba16f output mismatch at registration instead of producing a black
+  frame. The shader sources were simplified to fit reflection: device addresses
+  are pointers, the scene MVP is four reflected `vec4` columns, and the
+  liquid-glass block drops dead policy words.
+- **Scene pipelines prove their vertex and fragment contract.** The generated
+  module descriptors carry the vertex shader's reflected input list and the
+  fragment shader's colour-output count. `tessera-scene`'s three-attribute
+  binding (position/normal/uv) and its one-target fragment pair are now
+  validated by `optics_gfx_graphics_pipeline_create` (Optics ADR-0199) instead
+  of being trusted hand-written descriptors.
+- **UI affordances that were previously assembled by hand moved into widgets.**
+  The Settings search field carries its magnifier as the text field's own
+  leading adornment, so caret, selection, scroll and hit-testing start after
+  it. The Control Center portrait uses `image_rounded`, clipping the texture to
+  the circular disc it sits on. Optics' literal-theme change is adopted as-is:
+  `transparent` is now a real value, so the lock theme's explicit transparent
+  field no longer gets replaced by a palette colour.
+
+### Fixed
+
+- **The frame loop's realtime/nice/`mlockall` grants actually take effect.**
+  `LimitRTPRIO` / `LimitNICE` / `LimitMEMLOCK` on `tessera.service` are clamped
+  by the systemd **user manager**, which logind starts with the PAM defaults
+  (`0 / 0 / 8 MiB`), so every session ran the frame thread at `SCHED_OTHER`
+  nice `0` with `mlockall` failing — the exact starvation ADR-0199 exists to
+  prevent, and the cause of multi-second frame stalls, input lag, and
+  `Atomic update failure on pipe A` storms under a compile load. The
+  grant now ships as a `user@.service` drop-in
+  (`system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf`,
+  installed by the core package), and the compositor verifies the *effective*
+  limits at startup and logs one line naming the missing file and reload
+  instead of a per-thread warning that told operators to do what they had
+  already done ([ADR-0280](docs/adr/0280-scheduling-privilege-is-granted-by-the-user-manager.md)).
+- **A lost DRM master suspends presentation instead of retrying into a
+  rejection.** A VT switch revokes master before libseat delivers the seat
+  `Disable` event, so commits failed with `EACCES`/`EPERM` while the backend
+  still reported itself active: one field VT round-trip produced ~1 900
+  rejected commits and 3 768 warning lines in a minute while the screen showed
+  a stale frame. A rejected commit (or an unreadable DRM event) now records the
+  loss once, `is_active()` turns false, presentation suspends, and only the
+  seat's `Enable` restores it ([ADR-0281](docs/adr/0281-session-loss-and-service-stop-are-bounded.md)).
+- **Logging out no longer `SIGKILL`s `tessera-networkd`.** The service joined its
+  worker after `SIGTERM`, but a connected client holds a command-channel sender,
+  so the join had no bound and the unit's stop timeout killed it — every logout
+  ended in `Failed with result 'timeout'`. The stop path now unlinks the socket,
+  sends `Shutdown`, and joins within 2 s, abandoning a worker parked in a
+  backend call ([ADR-0281](docs/adr/0281-session-loss-and-service-stop-are-bounded.md)).
+
+### Added
+
+- **Packaging owns the scheduling delegation.** The install manifest gains the
+  `user@.service` drop-in, and the validation section shows how to confirm the
+  grant with `/proc/<pid>/limits` (the only source that reports it;
+  `systemctl show` reports the request).
+
 ## [0.0.107] - 2026-12-03
 
 ### Changed

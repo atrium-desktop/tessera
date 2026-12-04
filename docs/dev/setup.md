@@ -7,9 +7,10 @@ How to build and run tessera for development.
 | Requirement | Notes |
 |-------------|-------|
 | Rust toolchain | `rustc` and `cargo`, edition 2024 (1.89+) |
-| Optics `v0.0.96` | Use a sibling checkout for cross-repository development or installed native libraries for the canonical build |
+| Optics `v0.0.99` | Use a sibling checkout for cross-repository development or installed native libraries for the canonical build |
 | meson and a C23 compiler | To build the optics libraries |
-| Slang compiler | `slangc` 2026.17+ (CI pins 2026.21; recent Vulkan SDKs bundle it) compiles Optics shaders |
+| Slang compiler | `slangc` 2026.17+ (CI pins 2026.21; recent Vulkan SDKs bundle it) compiles Optics and Tessera's native shaders |
+| SPIR-V validator | `spirv-val` from SPIRV-Tools; the shader toolchain validates every artifact at build time |
 | Vulkan 1.3 runtime and loader | gfx is Vulkan-first |
 | Wayland client and protocols | `wayland-client`, `wayland-protocols`, and `wayland-scanner` for the nested backend |
 | libxkbcommon | Server compiles the default keymap at startup for `wl_keyboard` |
@@ -23,7 +24,7 @@ everything below this table follows from it.
 
 | You are… | Workflow | Why |
 |----------|----------|-----|
-| **Contributing to Tessera only** | [Canonical workflow](#canonical-workflow-contributor) | You never touch Optics, so the locked `v0.0.96` bindings and the system-installed native libraries are all you need. No sibling checkout, no Cargo patch. |
+| **Contributing to Tessera only** | [Canonical workflow](#canonical-workflow-contributor) | You never touch Optics, so the locked `v0.0.99` bindings and the system-installed native libraries are all you need. No sibling checkout, no Cargo patch. |
 | **Maintaining Tessera and Optics together** | [Local workflow](#local-workflow-dual-maintainer) | You isolate the live sibling Optics patch, lockfile, and target directory in a linked Tessera worktree. |
 
 ### How the two roles differ
@@ -34,7 +35,7 @@ checkout without one forcing its setup on the other:
 
 | Concern | Canonical workflow | Local workflow |
 |---------|--------------------|----------------|
-| Rust bindings | Locked Optics `v0.0.96` Git source (`features = ["static"]`) | `[patch]` entries for `../optics/crates` |
+| Rust bindings | Locked Optics `v0.0.99` Git source (`features = ["static"]`) | `[patch]` entries for `../optics/crates` |
 | Native linkage | Static `liboptics_*.a` archives by default (override with `OPTICS_DYNAMIC=1`) | Shared `liboptics_*.so` from `../optics/build` via `[env] OPTICS_DYNAMIC = "1"` + `-rpath` |
 | `.cargo/config.toml` | Absent | A copy of `.cargo/optics-local.toml` |
 | `Cargo.lock` | Canonical and committed | Worktree-local and excluded from commits |
@@ -54,8 +55,8 @@ worktree in canonical mode and create one long-lived linked development
 worktree:
 
 ```bash
-git worktree add -b dev ../tessera-dev main
-cd ../tessera-dev
+git worktree add -b local ../tessera-local main
+cd ../tessera-local
 cp .cargo/optics-local.toml .cargo/config.toml
 git config core.hooksPath .githooks
 ```
@@ -63,9 +64,9 @@ git config core.hooksPath .githooks
 Run these commands only in the linked worktree. They install the local
 `[patch]` and `[env]` configuration and enable the repository commit hook.
 The hook is strictly read-only: keep the locally patched `Cargo.lock` unstaged
-when committing on `dev`, and the hook refuses any commit that stages
+when committing on `local`, and the hook refuses any commit that stages
 `Cargo.lock` or `.cargo/config.toml`. Keep the worktree on its long-lived
-local `dev` branch and promote completed work via squash merges on `main`.
+local `local` branch and promote completed work via squash merges on `main`.
 
 The Rust bindings build against the unified optics Meson build tree, so build
 `liboptics_gfx`, `liboptics_text`, and `liboptics_ui` first:
@@ -101,14 +102,14 @@ cargo nextest run --locked --workspace
 
 The local lockfile and target directory remain inside the linked worktree.
 Follow
-[Dev Worktree](dev-worktree.md)
-for daily commits, rebases, release promotion, and merging `dev` into
+[Local Worktree](local-worktree.md)
+for daily commits, rebases, release promotion, and merging `local` into
 `main`.
 
 ### Canonical workflow (contributor)
 
 For everyone contributing to Tessera only. You do **not** need a sibling
-`optics` checkout. Build the matching Optics `v0.0.96` once so its native
+`optics` checkout. Build the matching Optics `v0.0.99` once so its native
 libraries, headers, and `.pc` files land in the system paths, then drive Tessera
 with ordinary `cargo` commands against the locked bindings.
 
@@ -121,12 +122,12 @@ meson setup ../optics/build-release ../optics \
 meson compile -C ../optics/build-release
 sudo meson install -C ../optics/build-release
 sudo ldconfig
-pkg-config --modversion optics-gfx optics-ui optics-text   # sanity check
+pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders   # sanity check
 ```
 
-> If your distribution already ships an Optics `v0.0.96` package, install that
-> instead and skip the manual build. What matters is that the three versions
-> reported above are exactly `0.0.96` (for `v0.0.96`):
+> If your distribution already ships an Optics `v0.0.99` package, install that
+> instead and skip the manual build. What matters is that the four module
+> versions reported above are exactly `0.0.99` (for `v0.0.99`):
 > pre-1.0 the bindings and the full-version SONAME reject any other release.
 
 **Daily development** needs no further Optics work — just Cargo:
@@ -253,6 +254,7 @@ workflow or the installed libraries in the canonical workflow.
 | DRM runner rejects root | Log in as the normal seat user; do not bypass logind or seatd with `sudo` |
 | Missing an `optics-gfx`, `optics-ui`, or `optics-text` pkg-config file | In the local workflow, build the sibling tree; in the canonical workflow, install the matching Optics release |
 | Building Optics fails because `slangc` is not found | Install Slang 2026.17+ (a recent Vulkan SDK bundles it) and put `slangc` on `PATH`; the shader stack no longer uses `glslangValidator` |
+| Building Optics fails because `spirv-val` is not found | Install SPIRV-Tools (`spirv-tools` on Debian/Ubuntu, `spirv-tools` on Arch); Optics v0.0.99 validates every shader artifact |
 | `vkCreateSwapchainKHR: function pointer was NULL` | `VK_KHR_swapchain` not enabled; the backend requests it, so check the gfx device extensions |
 | `error while loading shared libraries: liboptics_gfx*.so` / `liboptics_ui*.so` / `liboptics_text*.so` | In the local workflow, rebuild after moving the Meson tree; in the canonical workflow, refresh the loader cache or configure the installed prefix |
 | `Interaction Domain cgroup isolation is unavailable` | Run Tessera in the packaged systemd user service; a shared terminal scope cannot satisfy controller delegation |
@@ -260,7 +262,7 @@ workflow or the installed libraries in the canonical workflow.
 ## See Also
 
 - [Local Development Run Loop](local-dev.md)
-- [Dev Worktree](dev-worktree.md)
+- [Local Worktree](local-worktree.md)
 - [Project Layout](project-layout.md)
 - [First-Party Application Development](first-party-applications.md)
 - [VT/DRM Verification](verification/vt-drm-verification.md)

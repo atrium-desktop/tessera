@@ -18,8 +18,10 @@ Tessera owns it since ADR-0262.
 
 - `csrc/`: the C runtime (`json.c`, `glb.c`, `animation.c`, `scene_graph.c`)
   and renderer (`render.c`), built with `cc`.
-- `shaders/`: Slang sources. `spv/` holds the committed SPIR-V that the C
-  embeds. Regenerate it with `scripts/compile-shaders.sh`.
+- `shaders/`: Slang sources. `build.rs` compiles them through `optics-sc` into
+  `OUT_DIR`; the generated header embeds its own bytecode and states the
+  reflected push block, vertex inputs and module descriptor. Nothing
+  shader-related is committed.
 - `src/`: the safe Rust API (`Scene`, `Animation`, `Camera`, `Material`,
   `SceneLight`) and bindgen FFI (`sys`).
 

@@ -1,7 +1,7 @@
-# Dev Worktree
+# Local Worktree
 
 Tessera is developed in two Git worktrees of the same repository: a primary
-worktree on `main` that is always canonical, and a linked worktree on `dev`
+worktree on `main` that is always canonical, and a linked worktree on `local`
 that is free to build against unpublished sibling-repository state. This guide
 explains why that split exists, what it isolates, and how to work and promote
 across it.
@@ -11,10 +11,10 @@ a tagged Git source can be iterated on this way. Today the only such sibling is
 **Optics** (the native graphics/UI stack), so the concrete setup below is
 written for `../optics`.
 
-Contributors who change only Tessera do not need a dev worktree; they follow
+Contributors who change only Tessera do not need a local worktree; they follow
 the canonical workflow in [Setup](setup.md).
 
-## Why a Dev Worktree
+## Why a Local Worktree
 
 ### The problem
 
@@ -41,29 +41,29 @@ how `main` is built:
 |-------------|-----------------|
 | Commit the `[patch]` on a feature branch | `Cargo.toml` diverges between branches, and the patch rides along into squash merges and rebases |
 | Toggle `.cargo/config.toml` in one checkout | Every toggle rewrites `Cargo.lock` and invalidates `target/`; a polluted lockfile is one `git add -A` away; canonical and patched builds can never run side by side |
-| A second full clone | Works, but duplicates the object store, and `dev`/`main` stop sharing refs, so squash-promotion and reset have to go through a remote |
+| A second full clone | Works, but duplicates the object store, and `local`/`main` stop sharing refs, so squash-promotion and reset have to go through a remote |
 | Environment variables only | Cargo cannot express a dependency `[patch]` through the environment |
 
-### How the dev worktree resolves it
+### How the local worktree resolves it
 
 A linked worktree shares one repository (objects, refs, hooks) but has its own
 working directory, so each problem gets an isolated home:
 
 | Problem | Resolution |
 |---------|------------|
-| Local Optics state must not reach `main` | The `[patch]` lives only in `tessera-dev/.cargo/config.toml`, which is untracked; `Cargo.toml` is identical on both branches |
+| Local Optics state must not reach `main` | The `[patch]` lives only in `tessera-local/.cargo/config.toml`, which is untracked; `Cargo.toml` is identical on both branches |
 | Patched `Cargo.lock` must not be committed | Each worktree has its own working copy of `Cargo.lock`; the pre-commit hook refuses a staged lockfile in local mode |
-| Static production vs. fast dynamic iteration | `OPTICS_DYNAMIC = "1"` is set only in the dev worktree's Cargo config; `main` keeps the default `static` feature |
+| Static production vs. fast dynamic iteration | `OPTICS_DYNAMIC = "1"` is set only in the local worktree's Cargo config; `main` keeps the default `static` feature |
 | Cache thrash between graphs | Each worktree keeps its own `target/` |
-| Canonical tree always available | `../tessera` on `main` is never patched, so promotion and releases run there while `dev` keeps working |
-| Getting work from `dev` to `main` | Shared refs make `git merge --squash dev` and `git reset --hard main` local operations |
+| Canonical tree always available | `../tessera` on `main` is never patched, so promotion and releases run there while `local` keeps working |
+| Getting work from `local` to `main` | Shared refs make `git merge --squash dev` and `git reset --hard main` local operations |
 
 ## Architecture and Invariants
 
-| Concern | Primary worktree (`main`) | Development worktree (`dev`) |
+| Concern | Primary worktree (`main`) | Development worktree (`local`) |
 |---------|---------------------------|------------------------------|
-| Directory | `../tessera/` | `../tessera-dev/` |
-| Branch | `main` | `dev` |
+| Directory | `../tessera/` | `../tessera-local/` |
+| Branch | `main` | `local` |
 | `Cargo.toml` | Identical across both branches (`features = ["static"]` on native Optics deps) | Same |
 | Rust bindings | Tagged Optics Git source | Sibling `../optics/crates/*` via `[patch]` |
 | `Cargo.lock` | Canonical, tagged, committed | Worktree-local, never committed |
@@ -73,10 +73,10 @@ working directory, so each problem gets an isolated home:
 
 ### Core Invariants
 
-1. **Identical Manifests, Worktree-Local Overrides**: `main` and `dev` never
+1. **Identical Manifests, Worktree-Local Overrides**: `main` and `local` never
    diverge on `Cargo.toml` link settings. `Cargo.toml` enables
    `features = ["static"]` everywhere so canonical and production builds embed
-   Optics archives by default; only `tessera-dev`'s untracked
+   Optics archives by default; only `tessera-local`'s untracked
    `.cargo/config.toml` overrides the mode with `OPTICS_DYNAMIC = "1"`.
 2. **Optics Upstream First**: `main` must depend solely on an immutable,
    publicly tagged Optics release — never on local or uncommitted Optics state.
@@ -98,17 +98,17 @@ Place the repositories under a common parent directory:
 ```text
 projects/
 ├── tessera/       # Primary worktree on main (canonical, static Optics)
-├── tessera-dev/   # Linked worktree on dev (local patch, dynamic Optics)
+├── tessera-local/   # Linked worktree on dev (local patch, dynamic Optics)
 └── optics/        # Sibling Optics checkout
 ```
 
 1. **Create the linked worktree** from `projects/tessera/`:
    ```bash
-   git worktree add -b dev ../tessera-dev main
+   git worktree add -b local ../tessera-local main
    ```
-2. **Enable local Optics mode and hooks** inside `projects/tessera-dev/`:
+2. **Enable local Optics mode and hooks** inside `projects/tessera-local/`:
    ```bash
-   cd ../tessera-dev
+   cd ../tessera-local
    cp .cargo/optics-local.toml .cargo/config.toml
    git config core.hooksPath .githooks
    ```
@@ -125,9 +125,9 @@ projects/
    cargo tree -i optics-gfx   # confirm path points to ../optics/crates/optics-gfx
    ```
 
-## Daily Development (`tessera-dev`)
+## Daily Development (`tessera-local`)
 
-Run all day-to-day commands inside `projects/tessera-dev/`:
+Run all day-to-day commands inside `projects/tessera-local/`:
 
 ```bash
 # Recompile Optics after C or shader edits (zero Rust relink when headers are unchanged):
@@ -148,7 +148,7 @@ OPTICS_DYNAMIC=0 cargo build -p tessera
 Do not run concurrent Meson/Ninja builds against `../optics/build` from
 multiple terminals.
 
-Leave the locally patched `Cargo.lock` unstaged when committing on `dev`. Never
+Leave the locally patched `Cargo.lock` unstaged when committing on `local`. Never
 bypass the hook with `--no-verify` — [.githooks/pre-commit](../../.githooks/pre-commit)
 is strictly read-only and refuses commits that stage `Cargo.lock` or
 `.cargo/config.toml` so local overrides never pollute commits, rebases, or
@@ -156,9 +156,9 @@ squash merges.
 
 ## Feature-Level Atomic Promotion to `main`
 
-`dev` holds fine-grained WIP commits built against local Optics; `main` holds
+`local` holds fine-grained WIP commits built against local Optics; `main` holds
 curated, individually buildable atomic commits. Never fast-forward `main` onto
-`dev`.
+`local`.
 
 ### 1. Publish the Optics Tag First
 
@@ -209,18 +209,18 @@ archives in `../optics/build-static-release`, builds release binaries with
 `OPTICS_STATIC=1`, and runs `readelf` checks to reject any shared Optics
 dependency or non-system `RPATH` before installing.
 
-### 3. Reset `dev` onto `main`
+### 3. Reset `local` onto `main`
 
-Because `dev`'s changes now live inside the squash commit on `main`, reset
-rather than rebase (`tessera-dev/.cargo/config.toml` stays untouched):
+Because `local`'s changes now live inside the squash commit on `main`, reset
+rather than rebase (`tessera-local/.cargo/config.toml` stays untouched):
 
 ```bash
-cd ../tessera-dev
+cd ../tessera-local
 git reset --hard main
 cargo check -p tessera   # regenerates the local patched Cargo.lock
 ```
 
-If `dev` is tracked on a remote, update it with `git push --force-with-lease origin dev`.
+If `local` is tracked on a remote, update it with `git push --force-with-lease origin dev`.
 
 ## Workspace Release Tagging
 
@@ -236,7 +236,7 @@ git tag -a vX.Y.Z -m "vX.Y.Z"
 git push origin main --follow-tags
 ```
 
-Then resynchronize `tessera-dev` with `git reset --hard main && cargo check -p tessera`.
+Then resynchronize `tessera-local` with `git reset --hard main && cargo check -p tessera`.
 
 ## Git Hook Guard and Maintenance
 
@@ -245,16 +245,16 @@ never mutates the Git index — and switches behavior based on whether
 `.cargo/config.toml` contains `[patch."https://github.com/ming2k/optics"]`:
 
 - **Always**: refuses a staged `.cargo/config.toml`.
-- **Local Optics mode (`tessera-dev/`)**: refuses staged `Cargo.lock` changes
+- **Local Optics mode (`tessera-local/`)**: refuses staged `Cargo.lock` changes
   and release-shaped version bumps in `Cargo.toml`.
 - **Canonical mode (`tessera/`)**: validates `cargo metadata --locked` whenever
   `Cargo.toml` or `Cargo.lock` is staged.
 
-### Rebasing Unpromoted `dev` Work When `main` Advances
+### Rebasing Unpromoted `local` Work When `main` Advances
 
 ```bash
 cd ../tessera && git pull --ff-only
-cd ../tessera-dev
+cd ../tessera-local
 git restore Cargo.lock
 git rebase main
 cargo check -p tessera

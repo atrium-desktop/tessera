@@ -273,7 +273,9 @@ impl DrmBackend {
                     if matches!(error.raw_os_error(), Some(libc::EACCES) | Some(libc::EPERM)) {
                         // The seat Disable event is still in flight; reading
                         // events from a masterless fd is expected, not fatal.
-                        log::warn!("drm: event read while masterless (VT switch); ignoring");
+                        // Same observation as a rejected commit, so it reports
+                        // once and suspends presentation (ADR-0281).
+                        self.note_master_lost();
                     } else {
                         log::error!("DRM event read failed: {error}");
                         self.failed = true;
@@ -327,7 +329,12 @@ impl DrmBackend {
                     self.failed = true;
                 }
             }
-            Some(PendingSeatEvent::Enable) if !self.active => {
+            // A seat `Enable` also has to run when the session still looks
+            // `active`: a commit rejected during the switch demoted the backend
+            // without libseat ever announcing `Disable`, so this is the only
+            // message that can restore it — and it must re-open the card, since
+            // the fd in hand was revoked (ADR-0281).
+            Some(PendingSeatEvent::Enable) if !self.active || self.master.is_lost() => {
                 log::info!("libseat: session enabled; resuming input and scanout");
                 if self
                     .input
@@ -403,6 +410,12 @@ impl DrmBackend {
                         self.outputs_powered = true;
                         self.render_ready = true;
                         self.active = true;
+                        // The fresh master fd is the seat's answer: whatever a
+                        // rejected commit concluded while the switch was in
+                        // flight no longer holds (ADR-0281).
+                        if self.master.granted() {
+                            log::info!("drm: seat re-granted DRM master; presentation resumes");
+                        }
                     }
                     Err(error) => {
                         log::error!("drm: failed to re-open the GPU after VT resume: {error}");

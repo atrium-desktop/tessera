@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
   pull_request:
 
 permissions:
@@ -143,7 +143,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential meson ninja-build pkg-config \
             libwayland-dev wayland-protocols libvulkan-dev \
-            vulkan-validationlayers mesa-vulkan-drivers \
+            vulkan-validationlayers mesa-vulkan-drivers spirv-tools \
             libfreetype-dev libharfbuzz-dev libfontconfig1-dev libfribidi-dev \
             libpng-dev libturbojpeg0-dev libwebp-dev librsvg2-dev libcairo2-dev \
             libglfw3-dev libxkbcommon-dev libsystemd-dev libclang-dev \
@@ -166,7 +166,7 @@ jobs:
           meson compile -C optics/build
           sudo meson install -C optics/build
           sudo ldconfig
-          pkg-config --modversion optics-gfx optics-ui optics-text
+          pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest

@@ -5,7 +5,10 @@
 #include "scene_color.slang"
 
 struct PushConstants {
-    float4x4     mvp;
+    float4 mvp0;
+    float4 mvp1;
+    float4 mvp2;
+    float4 mvp3;
     PhongParams* params;
 };
 
@@ -29,7 +32,7 @@ struct VertexOutput {
 VertexOutput main(VertexInput input)
 {
     VertexOutput output;
-    output.sv_position = mul(pc.mvp, float4(input.a_position, 1.0f));
+    output.sv_position = scene_apply_mvp(pc.mvp0, pc.mvp1, pc.mvp2, pc.mvp3, float4(input.a_position, 1.0f));
     output.v_world_pos = mul(pc.params.world, float4(input.a_position, 1.0f)).xyz;
     float3x3 nrm = float3x3(pc.params.nrm0.xyz, pc.params.nrm1.xyz, pc.params.nrm2.xyz);
     output.v_world_nrm = mul(nrm, input.a_normal);

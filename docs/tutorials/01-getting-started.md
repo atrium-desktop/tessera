@@ -10,11 +10,12 @@ session.
 Install:
 
 - Rust 1.89 or later;
-- Meson, Ninja, `pkg-config`, a C23 compiler, libclang, and `slangc` (Slang
-  2026.17+; recent Vulkan SDKs bundle it);
+- Meson, Ninja, `pkg-config`, a C23 compiler, libclang, `slangc` (Slang
+  2026.17+; recent Vulkan SDKs bundle it), and `spirv-val` from SPIRV-Tools
+  (required by Optics and by Tessera's native shader crates);
 - Vulkan, Wayland, xkbcommon, libinput, libseat, `libpng16`, `libturbojpeg`,
   `libwebp`, `librsvg-2.0` (>= 2.48), and `cairo` development files; and
-- the Optics `v0.0.96` native libraries.
+- the Optics `v0.0.99` native libraries.
 
 The independently sourced
 [xdg-desktop-portal-atrium](https://github.com/atrium-desktop/xdg-desktop-portal-atrium)
@@ -25,18 +26,18 @@ Build and install the matching Optics release when the distribution does not
 provide it:
 
 ```bash
-git clone --branch "v0.0.96" --depth 1 \
+git clone --branch "v0.0.99" --depth 1 \
   https://github.com/ming2k/optics.git ../optics
 meson setup ../optics/build ../optics \
   -Dtests=false -Dbuildtype=debugoptimized
 meson compile -C ../optics/build
 sudo meson install -C ../optics/build
 sudo ldconfig
-pkg-config --modversion optics-gfx optics-ui optics-text
+pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders
 ```
 
-Every version printed by that command must be exactly `0.0.96` (the tag is
-`v0.0.96`; `pkg-config` reports the version without the prefix). The pre-1.0
+Every version printed by that command must be exactly `0.0.99` (the tag is
+`v0.0.99`; `pkg-config` reports the version without the prefix). The pre-1.0
 bindings and SONAME reject a different native release.
 
 ## Start the Nested Compositor

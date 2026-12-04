@@ -533,6 +533,7 @@ impl DrmBackend {
             secondary_cards,
             displays,
             active: true,
+            master: MasterOwnership::default(),
             failed: false,
             pending_flips: HashSet::new(),
             slots,
@@ -685,6 +686,9 @@ impl DrmBackend {
             }
             (DisplayColorMode::SdrDeepColor, icc) => {
                 // An ICC profile takes precedence over the sRGB default.
+                // Optics v0.0.99 keeps the translated offscreen-format list
+                // alive through the C call, so SdrDeepColor can request
+                // RGB10A2 directly.
                 let spaces = match icc {
                     Some(space) => vec![space],
                     None => vec![optics_gfx::ColorSpace::SRGB],
@@ -704,8 +708,7 @@ impl DrmBackend {
             (DisplayColorMode::Hdr, _) => {
                 let sdr_white = self.configured_sdr_white_nits(output);
                 // Omit `offscreen_formats` here: `optics-gfx` picks RGB10A2
-                // first by default for PQ, and passing a non-empty slice hits
-                // a dangling-pointer bug in the `optics-gfx` v0.0.96 wrapper.
+                // first by default for PQ, so the explicit list is unnecessary.
                 optics_gfx::Surface::offscreen_dmabuf_with_color_options(
                     device,
                     width,
@@ -2085,7 +2088,7 @@ impl DrmBackend {
             .atomic_commit(AtomicCommitFlags::TEST_ONLY, request.clone())
         {
             self.release_overlay_scanout(overlay_scanout);
-            let mapped = commit_error(error);
+            let mapped = self.commit_error(error);
             return Err(match mapped {
                 DrmError::Busy | DrmError::Inactive | DrmError::FlipTimeout => mapped,
                 _ => DrmError::ScanoutUnsupported,
@@ -2113,7 +2116,7 @@ impl DrmBackend {
                 self.disable_hardware_cursor();
                 return Err(DrmError::CursorFallback);
             }
-            return Err(commit_error(error));
+            return Err(self.commit_error(error));
         }
 
         self.cursor_plane_active = self.cursor_state.is_some();
@@ -2358,7 +2361,7 @@ impl DrmBackend {
                 self.disable_hardware_cursor();
                 return Err(DrmError::CursorFallback);
             }
-            return Err(commit_error(error));
+            return Err(self.commit_error(error));
         }
         self.cursor_plane_active = self.cursor_state.is_some();
         if self.cursor_plane_active {
@@ -2368,8 +2371,46 @@ impl DrmBackend {
         Ok(())
     }
 
+    /// Whether the backend currently owns an active, *committable* session.
+    ///
+    /// A session can be `active` in libseat's view while the kernel already
+    /// revoked master (VT switch in flight), so a rejected commit demotes the
+    /// backend until the seat re-enables it (ADR-0281). Presentation suspends
+    /// on this predicate, which is what stops the retry spin.
     pub fn is_active(&self) -> bool {
-        self.active && self.render_ready
+        self.active && self.render_ready && !self.master.is_lost()
+    }
+
+    /// Record that the kernel refused this session's device access.
+    ///
+    /// A rejected commit and an unreadable event fd are the same observation:
+    /// master is gone before libseat says so. Both paths are edge-triggered
+    /// here, because the DRM fd's `POLLERR` is level-triggered and would
+    /// otherwise log on every poll iteration (ADR-0281).
+    pub(super) fn note_master_lost(&self) {
+        if self.master.rejected() {
+            log::warn!(
+                "drm: the kernel no longer allows this session to drive the display \
+                 (DRM master was revoked); suspending presentation until the seat \
+                 re-enables the session"
+            );
+        }
+    }
+
+    /// Classify an atomic-commit failure and demote the backend when the kernel
+    /// reports that this session no longer owns master (ADR-0281).
+    ///
+    /// `EACCES`/`EPERM` cannot be fixed by retrying: the seat has not yet
+    /// announced the switch, and it is the only thing that can give master
+    /// back. Recording the loss here turns an unbounded retry loop into one
+    /// suspended frame plus a single warning, and `apply_seat_event` clears it
+    /// when the re-open succeeds.
+    pub(super) fn commit_error(&self, error: std::io::Error) -> DrmError {
+        let mapped = commit_error(error);
+        if matches!(mapped, DrmError::Inactive) {
+            self.note_master_lost();
+        }
+        mapped
     }
 
     /// Wait until the most recently queued atomic commit has generated a
@@ -2958,7 +2999,7 @@ impl DrmBackend {
                     return Err(DrmError::CursorFallback);
                 }
                 self.release_scanout_options(scanouts);
-                return Err(commit_error(error));
+                return Err(self.commit_error(error));
             }
         }
         // OUT_FENCE_PTR is an execution result, not part of mode validation.
@@ -3006,7 +3047,7 @@ impl DrmBackend {
                 return Err(DrmError::CursorFallback);
             }
             self.release_scanout_options(scanouts);
-            return Err(commit_error(error));
+            return Err(self.commit_error(error));
         }
         for blob in damage_blobs {
             let _ = self.card().destroy_property_blob(blob);

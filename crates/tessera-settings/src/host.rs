@@ -313,6 +313,8 @@ impl SettingsHost {
                             &mut self.search,
                             &optics_ui::TextEditOpts {
                                 placeholder: Some(i18n.text(Message::SearchSettings)),
+                                leading_icon: Some(Glyph::Search.id()),
+                                leading_icon_size: 15.0,
                                 ..Default::default()
                             },
                         )

@@ -5,6 +5,7 @@
 //! the blurred backdrop must mix the two colours; outside every body the
 //! slab is transparent, so the sharp capture shows through unchanged.
 
+use optics_gfx::Format;
 use tessera_material::{
     FrostedFilter, FrostedGroup, FrostedParams, FrostedShape, LiquidGlassFilter, LiquidGlassGroup,
     LiquidGlassParams, LiquidGlassShape,
@@ -19,13 +20,14 @@ enum Kind {
     Glass,
 }
 
-/// Render the split capture, run `kind` over it, draw capture + slab to an
-/// offscreen surface, and return its RGBA pixels. `None` without Vulkan.
-fn render(kind: Kind) -> Option<Vec<u8>> {
+/// Render the split capture in `capture_format`, run `kind` over it, draw
+/// capture + slab to an RGBA8 offscreen surface, and return its pixels. `None`
+/// without Vulkan.
+fn render(kind: Kind, capture_format: Format) -> Option<Vec<u8>> {
     let device = optics_gfx::Device::new(true, &[], &[], 0).ok()?;
     let surface = optics_gfx::Surface::offscreen(&device, W, H).unwrap();
     let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
-    let mut capture = optics_gfx::Image::render_target(&device, W, H, surface.format()).unwrap();
+    let mut capture = optics_gfx::Image::render_target(&device, W, H, capture_format).unwrap();
     let mut blur = optics_gfx::BlurFilter::new(&device).unwrap();
     let mut frosted = FrostedFilter::new(&device).unwrap();
     let mut glass = LiquidGlassFilter::new(&device).unwrap();
@@ -173,7 +175,7 @@ fn assert_body_mixes_the_split(pixels: &[u8], what: &str) {
 
 #[test]
 fn frosted_filter_blurs_the_backdrop_inside_its_body_only() {
-    let Some(pixels) = render(Kind::Frosted) else {
+    let Some(pixels) = render(Kind::Frosted, Format::Rgba8Unorm) else {
         eprintln!("skipping: no Vulkan device");
         return;
     };
@@ -182,9 +184,30 @@ fn frosted_filter_blurs_the_backdrop_inside_its_body_only() {
 
 #[test]
 fn liquid_glass_filter_composites_a_lens_inside_its_body_only() {
-    let Some(pixels) = render(Kind::Glass) else {
+    let Some(pixels) = render(Kind::Glass, Format::Rgba8Unorm) else {
         eprintln!("skipping: no Vulkan device");
         return;
     };
     assert_body_mixes_the_split(&pixels, "liquid glass");
+}
+
+/// Working-space content selects the rgba16f shader variant through the
+/// reflected module's storage format; the deferred pass must validate that
+/// format rather than reject it (ADR-0282).
+#[test]
+fn frosted_filter_runs_the_16f_variant() {
+    let Some(pixels) = render(Kind::Frosted, Format::Rgba16Sfloat) else {
+        eprintln!("skipping: no Vulkan device");
+        return;
+    };
+    assert_body_mixes_the_split(&pixels, "frosted 16f");
+}
+
+#[test]
+fn liquid_glass_filter_runs_the_16f_variant() {
+    let Some(pixels) = render(Kind::Glass, Format::Rgba16Sfloat) else {
+        eprintln!("skipping: no Vulkan device");
+        return;
+    };
+    assert_body_mixes_the_split(&pixels, "liquid glass 16f");
 }

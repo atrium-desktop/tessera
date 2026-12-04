@@ -11,6 +11,7 @@
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod core;
+mod delegation;
 
 pub(crate) use core::{
     DeadlineWatchdog, SchedPlan, ThreadRole, arm_global_plan, mark_background, mark_frame_feeder,
@@ -76,9 +77,22 @@ pub(super) fn arm_frame_thread(plan: &core::SchedPlan) {
     }
 }
 
+/// Verify that the kernel grants the privileges the plan needs, and log one
+/// actionable diagnosis when it does not (ADR-0280).
+///
+/// The grant is inherited, not declared: `LimitRTPRIO` / `LimitNICE` /
+/// `LimitMEMLOCK` on `tessera.service` are clamped by the user manager's hard
+/// limits, so a session can be configured for realtime and still run without
+/// it. Checking the effective limits once at startup turns that silent
+/// degradation into a named, fixable condition.
+pub(super) fn verify_delegation(plan: &core::SchedPlan) {
+    delegation::report(plan);
+}
+
 /// Lock the compositor's memory so background-IO pressure (and hence swap
-/// latency) cannot push the frame path out to disk. Best-effort; needs
-/// `CAP_IPC_LOCK` granted by the shipped systemd unit.
+/// latency) cannot push the frame path out to disk. Best-effort; needs an
+/// unlimited `RLIMIT_MEMLOCK`, which [`verify_delegation`] reports when the
+/// session did not inherit one.
 pub(super) fn lockdown_frame_memory() {
     core::lockdown_memory();
 }

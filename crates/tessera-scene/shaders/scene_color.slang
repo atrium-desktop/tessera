@@ -11,6 +11,18 @@
 
 #include "optics/gfx/shaders/optics_gfx_bindless.slang"
 
+/* Apply the reflected push-block MVP.
+ *
+ * optics_gfx_mat4 is column-major in memory, so the four reflected vec4 fields
+ * are its four columns. Slang lowers `mul(vector, matrix)` to matrix × vector,
+ * which is exactly the transform the previous single `float4x4` push field
+ * produced. Keeping the four reflected rows and this one helper is what lets
+ * optics-sc verify every field offset (Tessera ADR-0282). */
+float4 scene_apply_mvp(float4 col0, float4 col1, float4 col2, float4 col3, float4 v)
+{
+    return mul(v, float4x4(col0, col1, col2, col3));
+}
+
 struct UnlitParams {
     float4       base_color;
     float4       uv_scale_offset;
