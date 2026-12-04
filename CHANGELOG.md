@@ -14,6 +14,8 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.108] - 2026-12-04
+
 ### Changed
 
 - **Optics v0.0.99 adopted, and Tessera's shaders now compile in `build.rs`
