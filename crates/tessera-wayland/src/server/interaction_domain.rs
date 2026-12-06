@@ -1067,6 +1067,15 @@ impl Server {
         unsafe {
             let loop_ = ffi::wl_display_get_event_loop(self.state.display);
             ffi::wl_event_loop_dispatch(loop_, 0);
+        }
+        // One `xdg_toplevel.configure` per dispatch pass for an in-flight
+        // interactive resize. Pointer motion inside one pass can arrive many
+        // times; only the final size of the pass can be composited, so posting
+        // an intermediate configure buys the client extra buffer rebuilds for
+        // frames nobody sees. The model keeps every size; the wire message is
+        // the pass's last one.
+        self.flush_pending_size_configures();
+        unsafe {
             ffi::wl_display_flush_clients(self.state.display);
         }
         let pending_layouts = std::mem::take(&mut self.state.pending_interaction_domain_layouts);

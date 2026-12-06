@@ -95,15 +95,16 @@ not run.
   must stay consistent with this predicate
   (`!self.space_use.client_owns_output()` — the frame's single resolved
   ownership verdict, ADR-0183).
-- **Window shadows**: `Server::unoccluded_render_windows` feeds the shadow pass so
-  covered windows never record an offscreen mask or a Gaussian blur dispatch.
+- **Window shadows**: `Server::unoccluded` projects the frame's own window
+  observation ([ADR-0284](../../adr/0284-window-state-is-observed-once-and-diffed-into-facts.md))
+  to feed the shadow pass, so covered windows never record an offscreen mask or a
+  Gaussian blur dispatch — and the projection never re-derives the window set.
   Shadow outputs are reused per frame slot keyed by window-local
   `(size, scale, activated)`.
 - **Owners**: `crates/tessera/src/runtime/presentation.rs`
   (`begin_desktop_output`, `wallpaper_occluded`, shadow `prepare` call site),
   `crates/tessera/src/runtime/rendering.rs` (`WindowShadowRenderer::prepare`),
-  `crates/tessera-wayland/src/server/input/routing.rs`
-  (`unoccluded_render_windows`).
+  `crates/tessera-wayland/src/server/input/routing.rs` (`unoccluded`).
 - **Failure Mode**: A steady GPU tax (a full-screen clear + wallpaper blit, or
   N windows × (mask pass + 3 blur dispatches) per frame) on a frame whose
   result is entirely hidden.
@@ -112,9 +113,9 @@ not run.
 
 `draw_overview_scene` replaces the client scene with a thumbnail grid and does
 **not** consume the shadow layer; filtering occluded windows there would only
-suppress work nothing uses. The overview therefore keeps the full
-`render_windows()` set. Window-switcher cards route through `draw_client_scene`
-and keep the unoccluded set. This mirrors `[INV-ARCH-65]`'s rule that the elided
+suppress work nothing uses. The overview therefore keeps the frame's full
+window observation. Window-switcher cards route through `draw_client_scene` and
+keep the unoccluded set. This mirrors `[INV-ARCH-65]`'s rule that the elided
 base pass requires a *dead* scene.
 
 ---

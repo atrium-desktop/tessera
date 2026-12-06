@@ -105,11 +105,18 @@ fn compositor_realtime_defaults_and_validation() {
     // kernel/unit forbids it).
     assert!(defaults.compositor.realtime);
     let s = &defaults.compositor.scheduling;
-    assert!(s.pin_frame);
+    // Pinning is *off* by default: the frame loop's one serial burst of work
+    // needs the scheduler's freedom to use a second core, and its protection
+    // from a compile is priority, not affinity.
+    assert!(!s.pin_frame);
     assert_eq!(s.pin_cpu, None);
     assert_eq!(s.rt_priority, 10);
     assert_eq!(s.frame_nice, -10);
     assert_eq!(s.watchdog_ms, 100);
+    // Only the resident hot set is locked; `MCL_FUTURE` would make the
+    // compositor's own growth unreclaimable under the memory pressure a
+    // compile creates.
+    assert_eq!(s.memory_lock, MemoryLockConfig::Current);
 
     let configured = Config::parse(
         "schema_version = 2\n\
@@ -120,7 +127,8 @@ fn compositor_realtime_defaults_and_validation() {
          pin_cpu = 2\n\
          rt_priority = 20\n\
          frame_nice = -15\n\
-         watchdog_ms = 250\n",
+         watchdog_ms = 250\n\
+         memory_lock = \"all\"\n",
     )
     .unwrap();
     assert!(configured.compositor.realtime);
@@ -130,6 +138,20 @@ fn compositor_realtime_defaults_and_validation() {
     assert_eq!(s.rt_priority, 20);
     assert_eq!(s.frame_nice, -15);
     assert_eq!(s.watchdog_ms, 250);
+    assert_eq!(s.memory_lock, MemoryLockConfig::All);
+
+    // Every memory-lock spelling round-trips.
+    for (name, expected) in [
+        ("current", MemoryLockConfig::Current),
+        ("all", MemoryLockConfig::All),
+        ("off", MemoryLockConfig::Off),
+    ] {
+        let parsed = Config::parse(&format!(
+            "schema_version = 2\n[compositor.scheduling]\nmemory_lock = \"{name}\"\n"
+        ))
+        .unwrap();
+        assert_eq!(parsed.compositor.scheduling.memory_lock, expected);
+    }
 
     // Disabling realtime keeps a valid plan with default sub-values.
     let off = Config::parse(
@@ -147,6 +169,7 @@ fn compositor_realtime_defaults_and_validation() {
         "frame_nice = 20",
         "frame_nice = -21",
         "watchdog_ms = 0",
+        "memory_lock = \"sometimes\"",
     ] {
         assert!(
             Config::parse(&format!(

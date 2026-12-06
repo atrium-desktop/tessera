@@ -390,8 +390,16 @@ impl Shell {
         component.update(ChromeUpdate::Scale(self.scale));
         component.update(ChromeUpdate::Appearance(&self.design));
         component.update(ChromeUpdate::AppCatalog(&self.catalog));
-        component.update(ChromeUpdate::Windows(&self.windows));
-        component.update(ChromeUpdate::AllWindows(&self.all_windows));
+        component.update(ChromeUpdate::Windows {
+            windows: &self.windows,
+            identity_changed: true,
+            membership_changed: true,
+        });
+        component.update(ChromeUpdate::AllWindows {
+            windows: &self.all_windows,
+            identity_changed: true,
+            membership_changed: true,
+        });
         component.update(ChromeUpdate::SpaceUse(self.space_use));
         component.update(ChromeUpdate::HotZones(&self.hot_zones));
         if let Some(settings) = &self.settings {
@@ -573,13 +581,32 @@ impl Shell {
         std::mem::take(&mut self.events.lock)
     }
 
-    /// Replace the host's snapshot of live toplevels. Called once per frame
-    /// by the main loop with `server.windows()`.
-    pub fn set_windows(&mut self, windows: Vec<Window>) {
+    /// Replace the host's snapshot of live toplevels.
+    ///
+    /// `identity_changed` is the derivation's answer to "does any chrome
+    /// surface paint something different now" ([`tessera_desktop::window::Scope::chrome`]) — identity,
+    /// focus, modality, attention, content type, or the set itself. A snapshot
+    /// that only moved is stored for hit-testing but does **not** invalidate the
+    /// scene: chrome lays a window out from its own dock/tile/card geometry, so
+    /// a window drag repaints the desktop without re-laying-out the shell. That
+    /// distinction is the difference between a drag costing one composite and a
+    /// drag costing a full chrome rebuild per frame.
+    pub fn set_windows(
+        &mut self,
+        windows: Vec<Window>,
+        identity_changed: bool,
+        membership_changed: bool,
+    ) {
         self.windows = windows;
-        self.dirty = true;
+        if identity_changed {
+            self.dirty = true;
+        }
         for component in self.components.iter_mut() {
-            component.update(ChromeUpdate::Windows(&self.windows));
+            component.update(ChromeUpdate::Windows {
+                windows: &self.windows,
+                identity_changed,
+                membership_changed,
+            });
         }
     }
 
@@ -588,11 +615,26 @@ impl Shell {
     /// components with a workspace-global strip (the dock) consume it; the
     /// overview, window switcher, and other chrome keep the visible-set
     /// [`Self::set_windows`] snapshot.
-    pub fn set_all_windows(&mut self, windows: Vec<Window>) {
+    ///
+    /// Same contract as [`Self::set_windows`]. The dock's strip draws one icon
+    /// per window, so it must rebuild for membership and identity and must not
+    /// rebuild because a window moved.
+    pub fn set_all_windows(
+        &mut self,
+        windows: Vec<Window>,
+        identity_changed: bool,
+        membership_changed: bool,
+    ) {
         self.all_windows = windows;
-        self.dirty = true;
+        if identity_changed {
+            self.dirty = true;
+        }
         for component in self.components.iter_mut() {
-            component.update(ChromeUpdate::AllWindows(&self.all_windows));
+            component.update(ChromeUpdate::AllWindows {
+                windows: &self.all_windows,
+                identity_changed,
+                membership_changed,
+            });
         }
     }
 
@@ -1913,12 +1955,19 @@ impl Shell {
         // the next paint shows, not which widgets exist. It is read below, from
         // the frame that was just built, and reaches damage assessment as that
         // frame's own damage.
+        //
+        // `submit()` clears `pending_scene` after drawing while retaining
+        // `last_good_scene` for subsequent quiescent frames. Gate the initial
+        // build on *both* being absent (plus an elapsed failure-retry deadline)
+        // so static chrome is not rebuilt on every composited frame.
+        let retry_due = self.build_retry_at.is_some_and(|at| now >= at);
         let needs_build = self.dirty
             || input_active
             || self.anim_pending()
             || self.damage_pending()
             || caret_tick_due
-            || self.pending_scene.is_none();
+            || retry_due
+            || (self.pending_scene.is_none() && self.last_good_scene.is_none());
 
         // A failed build must not become a per-frame rebuild loop (ADR-0223).
         // `pending_scene == None` makes `needs_build` permanently true, so

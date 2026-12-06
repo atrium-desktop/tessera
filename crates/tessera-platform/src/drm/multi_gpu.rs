@@ -250,6 +250,7 @@ impl CrossDeviceStagingRing {
                 format,
                 offset: 0,
                 gem: dumb.handle(),
+                extra_planes: [None; 3],
             };
             let framebuffer = match card.add_planar_framebuffer(&imported, FbCmd2Flags::empty()) {
                 Ok(fb) => fb,
@@ -442,6 +443,9 @@ impl SecondaryScanoutCard {
         ) {
             let _ = card.destroy_framebuffer(scanout.framebuffer);
             let _ = card.close_buffer(scanout.gem);
+            for extra_gem in scanout.extra_gems.into_iter().flatten() {
+                let _ = card.close_buffer(extra_gem);
+            }
         }
     }
 
@@ -520,6 +524,7 @@ impl SecondaryScanoutCard {
                     format,
                     offset: 0,
                     gem,
+                    extra_planes: [None; 3],
                 };
                 let fb_flags = if target.dmabuf.modifier == u64::from(DrmModifier::Invalid) {
                     FbCmd2Flags::empty()
@@ -530,6 +535,7 @@ impl SecondaryScanoutCard {
                     let scanout = PrimaryScanout {
                         framebuffer,
                         gem,
+                        extra_gems: [None; 3],
                         slot: target.dmabuf.slot,
                         acquire_fence: target
                             .dmabuf
@@ -616,6 +622,7 @@ impl SecondaryScanoutCard {
         let scanout = PrimaryScanout {
             framebuffer,
             gem: dummy_gem,
+            extra_gems: [None; 3],
             slot: target.dmabuf.slot,
             acquire_fence: None,
             ownership: PrimaryScanoutOwnership::Cached(CompositeFbKey::staging_sentinel()),
@@ -646,6 +653,29 @@ impl SecondaryScanoutCard {
             .card
             .prime_fd_to_buffer(borrowed)
             .map_err(|_| DrmError::ScanoutUnsupported)?;
+        let mut extra_planes: [Option<(BufferHandle, u32, u32)>; 3] = [None; 3];
+        let mut extra_gems: [Option<BufferHandle>; 3] = [None; 3];
+        for (i, plane) in surface.extra_planes.iter().enumerate() {
+            if let Some(p) = plane {
+                let plane_fd = unsafe { BorrowedFd::borrow_raw(p.fd) };
+                let plane_gem = match self.card.prime_fd_to_buffer(plane_fd) {
+                    Ok(h) => h,
+                    Err(_) => {
+                        let _ = self.card.close_buffer(gem);
+                        for h in extra_gems.into_iter().flatten() {
+                            let _ = self.card.close_buffer(h);
+                        }
+                        return Err(DrmError::ScanoutUnsupported);
+                    }
+                };
+                extra_planes[i] = Some((plane_gem, p.stride, p.offset));
+                let already_tracked = plane_gem == gem
+                    || extra_gems.iter().take(i).flatten().any(|&h| h == plane_gem);
+                if !already_tracked {
+                    extra_gems[i] = Some(plane_gem);
+                }
+            }
+        }
         let imported = ImportedBuffer {
             size: (surface.width.max(1) as u32, surface.height.max(1) as u32),
             stride: surface.stride,
@@ -653,6 +683,7 @@ impl SecondaryScanoutCard {
             format,
             offset: surface.offset,
             gem,
+            extra_planes,
         };
         let fb_flags = if modifier == DrmModifier::Invalid {
             FbCmd2Flags::empty()
@@ -663,6 +694,9 @@ impl SecondaryScanoutCard {
             Ok(fb) => fb,
             Err(_) => {
                 let _ = self.card.close_buffer(gem);
+                for h in extra_gems.into_iter().flatten() {
+                    let _ = self.card.close_buffer(h);
+                }
                 return Err(DrmError::ScanoutUnsupported);
             }
         };
@@ -677,6 +711,7 @@ impl SecondaryScanoutCard {
         let scanout = PrimaryScanout {
             framebuffer,
             gem,
+            extra_gems,
             slot: 0,
             acquire_fence,
             ownership: PrimaryScanoutOwnership::TransientClient,

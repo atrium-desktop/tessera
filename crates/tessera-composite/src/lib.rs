@@ -27,12 +27,16 @@ const DRM_FORMAT_ABGR8888: u32 = drm_fmt::DRM_FORMAT_ABGR8888;
 const DRM_FORMAT_XBGR8888: u32 = drm_fmt::DRM_FORMAT_XBGR8888;
 const DRM_FORMAT_ABGR2101010: u32 = drm_fmt::DRM_FORMAT_ABGR2101010;
 const DRM_FORMAT_XBGR2101010: u32 = drm_fmt::DRM_FORMAT_XBGR2101010;
+const DRM_FORMAT_NV12: u32 = drm_fmt::DRM_FORMAT_NV12;
+const DRM_FORMAT_P010: u32 = drm_fmt::DRM_FORMAT_P010;
 
 fn drm_format_to_gfx(drm: u32) -> Option<optics_gfx::Format> {
     match drm {
         DRM_FORMAT_ARGB8888 | DRM_FORMAT_XRGB8888 => Some(optics_gfx::Format::Bgra8Unorm),
         DRM_FORMAT_ABGR8888 | DRM_FORMAT_XBGR8888 => Some(optics_gfx::Format::Rgba8Unorm),
         DRM_FORMAT_ABGR2101010 | DRM_FORMAT_XBGR2101010 => Some(optics_gfx::Format::Rgb10a2Unorm),
+        DRM_FORMAT_NV12 => Some(optics_gfx::Format::Nv12),
+        DRM_FORMAT_P010 => Some(optics_gfx::Format::P010),
         _ => None,
     }
 }
@@ -130,7 +134,7 @@ pub fn formats_with_modifiers(device: &optics_gfx::Device) -> Vec<drm_fmt::Dmabu
 
 /// The advertised fourccs in order, re-exported for callers that iterate the
 /// format table (e.g. to wire it into the compositor's modifier feedback).
-const ADVERTISED_FOURCCS: [u32; 6] = drm_fmt::ADVERTISED_FOURCCS;
+const ADVERTISED_FOURCCS: [u32; 8] = drm_fmt::ADVERTISED_FOURCCS;
 
 /// Apply a `wl_surface.set_buffer_transform` to tightly packed BGRA8/RGBA8
 /// pixels (4 bytes per pixel, no padding). Returns the transformed buffer
@@ -1585,30 +1589,49 @@ impl Renderer {
                     // exactly as the live path does. The duplicate is an
                     // `OwnedFd` from the start: a failed import closes it via
                     // its own drop, and success hands it to gfx.
-                    let import_fd =
-                        unsafe { BorrowedFd::borrow_raw(ghost.dmabuf_fd) }.try_clone_to_owned();
-                    let import_fd = match import_fd {
-                        Ok(fd) => fd,
-                        Err(_) => continue,
+                    let mut dup_planes = Vec::with_capacity(4);
+                    let mut dup_ok = true;
+                    let plane0 = tessera_primitives::dmabuf::DmabufPlane {
+                        fd: ghost.dmabuf_fd,
+                        offset: ghost.offset,
+                        stride: ghost.stride,
                     };
-                    // SAFETY: the duplicate descriptor and the ghost's layout
-                    // describe the snapshotted dma-buf exactly as the live
-                    // path did. The import takes the `OwnedFd` by value, so
-                    // failure closes the duplicate via its own drop — no
-                    // manual `libc::close` needed anymore.
+                    for plane in std::iter::once(plane0).chain(
+                        ghost
+                            .extra_planes
+                            .iter()
+                            .take_while(|p| p.is_some())
+                            .filter_map(|p| *p),
+                    ) {
+                        match unsafe { BorrowedFd::borrow_raw(plane.fd) }.try_clone_to_owned() {
+                            Ok(fd) => dup_planes.push(optics_gfx::DmabufPlane {
+                                fd,
+                                offset: plane.offset,
+                                stride: plane.stride,
+                            }),
+                            Err(_) => {
+                                dup_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !dup_ok {
+                        continue;
+                    }
                     let imported = unsafe {
                         let tag = self.image_color_tag(ghost.color.as_ref());
-                        optics_gfx::Image::import_dmabuf_with_color_space(
+                        optics_gfx::Image::import_dmabuf(
                             device,
-                            ghost.buffer_width as u32,
-                            ghost.buffer_height as u32,
-                            fmt,
-                            ghost.modifier,
-                            import_fd,
-                            ghost.offset,
-                            ghost.stride,
-                            None,
-                            tag,
+                            optics_gfx::DmabufImage {
+                                width: ghost.buffer_width as u32,
+                                height: ghost.buffer_height as u32,
+                                format: fmt,
+                                modifier: ghost.modifier,
+                                planes: dup_planes,
+                                acquire_sync_fd: None,
+                                ownership: optics_gfx::DmabufOwnership::Borrowed,
+                                color_space: tag,
+                            },
                         )
                     };
                     match imported {
@@ -2207,22 +2230,32 @@ impl Renderer {
                     // later commits, so hand gfx a fresh duplicate. Wrapping
                     // the duplicate in `OwnedFd` right away means every early
                     // `continue` below drops (and closes) it.
-                    let import_fd = match unsafe { BorrowedFd::borrow_raw(f.fd) }
-                        .try_clone_to_owned()
-                    {
-                        Ok(fd) => fd,
-                        Err(error) => {
-                            if self.failed_imports.insert(f.id, ()).is_none() {
-                                log::warn!(
-                                    "[render] failed to duplicate dma-buf fd {} for {}x{}: {error}",
-                                    f.fd,
-                                    f.width,
-                                    f.height,
-                                );
+                    let mut dup_planes = Vec::with_capacity(f.plane_count());
+                    let mut plane_dup_failed = false;
+                    for plane in f.all_planes() {
+                        match unsafe { BorrowedFd::borrow_raw(plane.fd) }.try_clone_to_owned() {
+                            Ok(dup) => dup_planes.push(optics_gfx::DmabufPlane {
+                                fd: dup,
+                                offset: plane.offset,
+                                stride: plane.stride,
+                            }),
+                            Err(error) => {
+                                if self.failed_imports.insert(f.id, ()).is_none() {
+                                    log::warn!(
+                                        "[render] failed to duplicate dma-buf fd {} for {}x{}: {error}",
+                                        plane.fd,
+                                        f.width,
+                                        f.height,
+                                    );
+                                }
+                                plane_dup_failed = true;
+                                break;
                             }
-                            continue;
                         }
-                    };
+                    }
+                    if plane_dup_failed {
+                        continue;
+                    }
                     let acquire_fence = if f.acquire_fence >= 0 {
                         match unsafe { BorrowedFd::borrow_raw(f.acquire_fence) }
                             .try_clone_to_owned()
@@ -2243,17 +2276,18 @@ impl Renderer {
                     };
                     let img = unsafe {
                         let tag = self.image_color_tag(f.color.as_ref());
-                        optics_gfx::Image::import_dmabuf_with_color_space(
+                        optics_gfx::Image::import_dmabuf(
                             device,
-                            f.width as u32,
-                            f.height as u32,
-                            fmt,
-                            f.modifier,
-                            import_fd,
-                            f.offset,
-                            f.stride,
-                            acquire_fence,
-                            tag,
+                            optics_gfx::DmabufImage {
+                                width: f.width as u32,
+                                height: f.height as u32,
+                                format: fmt,
+                                modifier: f.modifier,
+                                planes: dup_planes,
+                                acquire_sync_fd: acquire_fence,
+                                ownership: optics_gfx::DmabufOwnership::Borrowed,
+                                color_space: tag,
+                            },
                         )
                     };
                     match img {

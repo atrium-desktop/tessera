@@ -154,6 +154,7 @@ mod tests {
             modifier: 0,
             offset: 0,
             stride: width as u32 * 4,
+            extra_planes: [None; 3],
             acquire_fence: -1,
             geometry: tessera_primitives::SurfaceGeometry {
                 position,

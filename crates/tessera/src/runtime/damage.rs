@@ -26,27 +26,6 @@ fn as_damage_frame<F: SurfaceDamageFrame>(frame: &F) -> &dyn SurfaceDamageFrame 
     frame
 }
 
-/// How far a window's painted shadow reaches beyond its geometry, in logical
-/// pixels. The damage path must repaint the whole visual footprint, not just
-/// the window rect: moving a floating window otherwise leaves its old shadow
-/// stroke (or blurred skirt) behind as a detached edge.
-fn window_shadow_damage_margin(style: tessera_desktop::window::WindowShadowStyle) -> i32 {
-    use tessera_desktop::window::WindowShadowStyle;
-    match style {
-        WindowShadowStyle::None => 0,
-        WindowShadowStyle::Resize => 4,
-        WindowShadowStyle::Soft => {
-            // Must match `WindowShadowRenderer`: sigma * 3 + vertical offset
-            // + 2 px of safety, rounded up. Over-repainting an unused side is
-            // cheap; stranding a single shadow row is a visible tear.
-            (super::rendering::SHADOW_BLUR_SIGMA * 3.0
-                + super::rendering::SHADOW_OFFSET_Y.abs()
-                + 2.0)
-                .ceil() as i32
-        }
-    }
-}
-
 /// Logical reach repainted around a window whose activation changed. It
 /// must cover every shadow style's painted reach: activation changes the
 /// shadow's alpha, and the change must reach Primary even when the window's
@@ -129,7 +108,7 @@ fn transition_damage_with_shadow(
     rects: Vec<tessera_primitives::Rect>,
     style: tessera_desktop::window::WindowShadowStyle,
 ) -> Vec<tessera_primitives::Rect> {
-    let margin = window_shadow_damage_margin(style);
+    let margin = style.reach();
     rects
         .into_iter()
         .map(|rect| inflate_damage_rect(rect, margin))
@@ -218,8 +197,6 @@ impl CompositorRuntime<'_> {
             self.shell.modal_or_exclusive_active(),
             self.shell.control_center_active(),
         );
-        let windows_hash = self.server.windows_signature();
-        let all_windows_hash = self.server.all_windows_signature();
         let ws_sig = self.server.workspace_signature();
         let outputs_revision = self.server.outputs_revision();
         let interaction_domain_revision = self.server.interaction_domain_revision();
@@ -294,8 +271,8 @@ impl CompositorRuntime<'_> {
             let transforms = self
                 .server
                 .output_infos()
-                .into_iter()
-                .map(|output| (output.connector, output.geometry.transform))
+                .iter()
+                .map(|output| (output.connector.clone(), output.geometry.transform))
                 .collect();
             self.host.set_output_transforms(&transforms);
             // Each output's own color pipeline reaches its color-management
@@ -303,11 +280,11 @@ impl CompositorRuntime<'_> {
             let pipelines = self
                 .server
                 .output_infos()
-                .into_iter()
+                .iter()
                 .filter(|output| output.kind.is_physical())
                 .map(|output| {
                     let pipeline = self.host.output_color_pipeline(&output.connector);
-                    (output.connector, pipeline)
+                    (output.connector.clone(), pipeline)
                 })
                 .collect();
             self.server.set_output_color_pipelines(pipelines);
@@ -324,13 +301,23 @@ impl CompositorRuntime<'_> {
             // frame in case any output's transform, origin, or scale changed.
             self.damage.reset_cursor_baseline();
         }
-        // Window changes move fullscreen ownership; a config reload
-        // (`chrome_dirty`) can change `[[output]] vrr`.
+        // Window changes move fullscreen ownership and the scanout candidate's
+        // output assignment; a config reload (`chrome_dirty`) can change
+        // `[[output]] vrr`. Both are per-frame derivations, so ask the frame's
+        // own window scope instead of comparing hashes.
+        //
+        // `metadata` is included because a content-type change (`wp_content_type`)
+        // re-derives each output's presentation policy — a video window becoming
+        // fullscreen-owned switches the output to a video content type, and that
+        // is a metadata fact with no geometry behind it.
         if outputs_changed
             || self.damage.chrome_dirty
-            || self.last_windows_hash != Some(windows_hash)
+            || self.windows.scope.scene_topology()
+            || self.windows.scope.metadata
         {
-            self.update_output_presentation_policy();
+            let windows = std::mem::take(&mut self.windows);
+            self.update_output_presentation_policy(&windows.windows);
+            self.windows = windows;
             self.server.refresh_surface_dmabuf_feedback();
         }
         let interaction_domains_changed =
@@ -374,8 +361,11 @@ impl CompositorRuntime<'_> {
         let display = self.input_acc.display_size;
         let reserved = self.shell.reserved();
 
-        // 1. When the dock's global window strip changes (e.g. app mapped on another workspace):
-        if self.last_all_windows_hash != Some(all_windows_hash) {
+        // 1. When the dock's global window strip changes (e.g. app mapped on another workspace).
+        // A moved window is not a strip change: the strip draws one icon per
+        // window at fixed slots, so a drag must not repaint a full-width band
+        // on every frame. Only membership and identity reach it.
+        if self.all_windows.scope.chrome() {
             let dock_h = reserved.bottom.max(64);
             chrome_extra_rects.push(tessera_primitives::Rect::new(
                 0,
@@ -403,11 +393,12 @@ impl CompositorRuntime<'_> {
             ));
         }
 
-        // 4. When window focus changes without client buffer commits:
-        if self.last_windows_hash != Some(windows_hash) {
-            let windows = self.server.windows();
+        // 4. When window focus changes without client buffer commits. Focus is
+        // metadata, so the frame's own window scope already says whether it
+        // moved; no second walk of the surface table is needed.
+        if self.windows.scope.metadata {
             let (rects, focused_id) =
-                focus_change_damage_rects(&windows, self.damage.last_focused_window);
+                focus_change_damage_rects(&self.windows.windows, self.damage.last_focused_window);
             chrome_extra_rects.extend(rects);
             self.damage.last_focused_window = focused_id;
         }
@@ -540,8 +531,6 @@ impl CompositorRuntime<'_> {
         };
         let output_full = base_full || input_damage.is_none() && had_input;
 
-        self.last_windows_hash = Some(windows_hash);
-        self.last_all_windows_hash = Some(all_windows_hash);
         self.last_ws_sig = Some(ws_sig);
         self.last_outputs_revision = Some(outputs_revision);
         self.last_interaction_domain_revision = Some(interaction_domain_revision);
@@ -669,7 +658,7 @@ mod tests {
             WindowShadowStyle::Soft,
         ] {
             assert!(
-                window_shadow_damage_margin(style) <= FOCUS_CHANGE_DAMAGE_MARGIN,
+                style.reach() <= FOCUS_CHANGE_DAMAGE_MARGIN,
                 "{style:?} shadow reaches beyond the focus-change repaint"
             );
         }

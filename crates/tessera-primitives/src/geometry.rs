@@ -779,6 +779,7 @@ pub struct ClosingGhostView<'a> {
     pub modifier: u64,
     pub stride: u32,
     pub offset: u32,
+    pub extra_planes: [Option<crate::dmabuf::DmabufPlane>; 3],
     /// Fade-out opacity at this frame (`1.0 → 0.0`).
     pub opacity: f32,
     /// The surface's committed image description at close time
@@ -820,6 +821,11 @@ pub struct SurfaceDmabuf {
     pub modifier: u64,
     pub offset: u32,
     pub stride: u32,
+    /// Auxiliary dma-buf planes (plane indices 1..=3) for multi-plane formats
+    /// such as NV12 / P010 YCbCr or compressed RGB modifiers (e.g. Intel CCS).
+    /// `None` slots indicate unused planes; single-plane buffers leave all 3
+    /// entries `None`.
+    pub extra_planes: [Option<crate::dmabuf::DmabufPlane>; 3],
     /// Borrowed Linux sync_file fd for this generation, or -1 when implicit
     /// synchronization applies. The renderer duplicates it before import.
     pub acquire_fence: i32,
@@ -837,6 +843,28 @@ pub struct SurfaceDmabuf {
     /// `Async` permits asynchronous page flips (tearing) if and only if
     /// the frame qualifies for direct scanout and hardware supports it.
     pub presentation_hint: PresentationHint,
+}
+
+impl SurfaceDmabuf {
+    /// Total number of active planes in this dma-buf (`1..=4`).
+    pub fn plane_count(&self) -> usize {
+        1 + self.extra_planes.iter().take_while(|p| p.is_some()).count()
+    }
+
+    /// Iterate over all active planes (plane 0 followed by contiguous extra planes).
+    pub fn all_planes(&self) -> impl Iterator<Item = crate::dmabuf::DmabufPlane> + '_ {
+        std::iter::once(crate::dmabuf::DmabufPlane {
+            fd: self.fd,
+            offset: self.offset,
+            stride: self.stride,
+        })
+        .chain(
+            self.extra_planes
+                .iter()
+                .take_while(|p| p.is_some())
+                .filter_map(|p| *p),
+        )
+    }
 }
 
 /// Kind of content a client declares for a surface (`wp_content_type_v1`).

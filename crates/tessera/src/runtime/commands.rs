@@ -36,6 +36,8 @@ pub(super) fn draw_direct_desktop_scene(
     device: &optics_gfx::Device,
     renderer: &mut tessera_composite::Renderer,
     server: &tessera_wayland::Server,
+    windows: &[tessera_desktop::window::Window],
+    all_windows: &[tessera_desktop::window::Window],
     geometry: RenderGeometry,
     overview: bool,
     overview_progress: f32,
@@ -44,6 +46,7 @@ pub(super) fn draw_direct_desktop_scene(
     soft_shadows: Option<&tessera_composite::SoftShadowLayer<'_>>,
     shadow_style: tessera_desktop::window::WindowShadowStyle,
     offloaded_layer: Option<OffloadedSceneLayer>,
+    precomputed: Option<&PreparedDesktopFrames<'_>>,
 ) -> Result<(), optics_gfx::Error> {
     let RenderGeometry {
         logical_size,
@@ -55,6 +58,8 @@ pub(super) fn draw_direct_desktop_scene(
             device,
             renderer,
             server,
+            windows,
+            all_windows,
             logical_size,
             scale,
             scheme,
@@ -66,11 +71,13 @@ pub(super) fn draw_direct_desktop_scene(
             device,
             renderer,
             server,
+            windows,
             scale,
             window_switcher.is_some(),
             soft_shadows,
             shadow_style,
             offloaded_layer,
+            precomputed,
         );
         if let Some(presentation) = window_switcher {
             draw_window_switcher_scrim(canvas, logical_size, scale, presentation, scheme);

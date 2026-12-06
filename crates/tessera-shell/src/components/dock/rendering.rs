@@ -699,9 +699,31 @@ impl Chrome for Dock {
     fn update(&mut self, update: ChromeUpdate<'_>) {
         match update {
             ChromeUpdate::ReducedMotion(reduced) => self.reduced_motion = reduced,
-            ChromeUpdate::Windows(windows) => self.update_windows(windows),
+            ChromeUpdate::Windows {
+                windows,
+                identity_changed,
+                ..
+            } => {
+                // The dock's only per-window question is "does a window now
+                // cover my strip", and that depends on placement, which every
+                // push carries. `identity_changed` would be a stricter trigger
+                // than the answer needs.
+                let _ = identity_changed;
+                self.update_windows(windows);
+            }
             ChromeUpdate::SpaceUse(space_use) => self.apply_space_use(space_use),
-            ChromeUpdate::AllWindows(windows) => self.update_all_windows(windows),
+            ChromeUpdate::AllWindows {
+                windows,
+                identity_changed,
+                membership_changed,
+            } => {
+                // The running-window strip draws one icon per window and labels
+                // it from identity: it must rebuild when either changes, and
+                // must not rebuild because a window moved.
+                if identity_changed || membership_changed {
+                    self.update_all_windows(windows);
+                }
+            }
             ChromeUpdate::Scale(scale) => self.scale = scale,
             ChromeUpdate::Appearance(design) => {
                 self.design = *design;

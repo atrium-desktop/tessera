@@ -644,21 +644,37 @@ unsafe extern "C" fn params_add(
 ) {
     unsafe {
         let acc = ffi::wl_resource_get_user_data(params) as *mut DmabufBuffer;
-        if acc.is_null() || plane_idx != 0 {
-            // Multi-plane not supported; close the fd we will not use.
+        let idx = plane_idx as usize;
+        if acc.is_null() || idx >= tessera_primitives::dmabuf::MAX_DMABUF_PLANES {
             if fd >= 0 {
                 libc_close(fd);
             }
             return;
         }
-        if (*acc).have_plane && (*acc).fd >= 0 {
-            libc_close((*acc).fd);
+        let modifier = ((mod_hi as u64) << 32) | (mod_lo as u64);
+        if (*acc).have_modifier && (*acc).modifier != modifier {
+            (*acc).modifier_mismatch = true;
+        } else {
+            (*acc).modifier = modifier;
+            (*acc).have_modifier = true;
         }
-        (*acc).fd = fd;
-        (*acc).offset = offset;
-        (*acc).stride = stride;
-        (*acc).modifier = ((mod_hi as u64) << 32) | (mod_lo as u64);
-        (*acc).have_plane = true;
+        if idx == 0 {
+            if (*acc).have_plane && (*acc).fd >= 0 {
+                libc_close((*acc).fd);
+            }
+            (*acc).fd = fd;
+            (*acc).offset = offset;
+            (*acc).stride = stride;
+            (*acc).have_plane = true;
+        } else {
+            let slot = &mut (*acc).extra_planes[idx - 1];
+            if let Some(prev) = slot.take()
+                && prev.fd >= 0
+            {
+                libc_close(prev.fd);
+            }
+            *slot = Some(tessera_primitives::dmabuf::DmabufPlane { fd, offset, stride });
+        }
     }
 }
 
@@ -675,8 +691,22 @@ unsafe fn params_finalize(
 ) -> *mut ffi::wl_resource {
     unsafe {
         let acc = ffi::wl_resource_get_user_data(params) as *mut DmabufBuffer;
-        if acc.is_null() || !(*acc).have_plane || width <= 0 || height <= 0 {
+        if acc.is_null()
+            || !(*acc).have_plane
+            || (*acc).modifier_mismatch
+            || width <= 0
+            || height <= 0
+        {
             return std::ptr::null_mut();
+        }
+        // Reject non-contiguous plane indices (e.g. plane 0 + plane 2 without plane 1).
+        let mut saw_none = false;
+        for plane in &(*acc).extra_planes {
+            if plane.is_none() {
+                saw_none = true;
+            } else if saw_none {
+                return std::ptr::null_mut();
+            }
         }
         (*acc).width = width;
         (*acc).height = height;

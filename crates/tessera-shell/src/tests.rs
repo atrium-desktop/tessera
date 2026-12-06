@@ -720,6 +720,33 @@ fn quiescent_shell_preserves_scene_without_rebuilding() {
     assert!(!shell.dirty);
 }
 
+#[test]
+fn quiescent_shell_does_not_rebuild_after_submit_consumes_pending_scene() {
+    let mut shell = Shell::headless().unwrap();
+    shell.prepare_frame(&Input::default());
+    assert!(shell.has_pending_scene());
+    assert!(shell.last_good_scene.is_some());
+
+    // Simulate `Shell::submit` consuming `pending_scene` while retaining
+    // `last_good_scene` for quiescent redraws.
+    shell.pending_scene = None;
+
+    // A subsequent quiescent frame must reuse `last_good_scene` instead of
+    // rebuilding the entire optics-ui tree.
+    shell.prepare_frame(&Input::default());
+    assert!(
+        !shell.has_pending_scene(),
+        "quiescent prepare_frame must not rebuild after submit() clears pending_scene"
+    );
+    assert!(shell.last_good_scene.is_some());
+
+    // Marking dirty still triggers a fresh build.
+    shell.mark_dirty();
+    shell.prepare_frame(&Input::default());
+    assert!(shell.has_pending_scene());
+    assert!(!shell.dirty);
+}
+
 /// The scene is a *presentable artifact*, and presenting it clears it — but
 /// only on success. A failed draw must leave it available so the caller can
 /// degrade and still inspect the frame it built (ADR-0203).

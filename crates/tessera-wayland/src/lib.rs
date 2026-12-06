@@ -22,8 +22,8 @@ mod tests;
 
 pub(crate) use protocol::*;
 pub use server::{
-    ClientCursorSurface, ClipboardError, DesktopFrameSets, FilterOutcome,
-    KeyboardAccessibilityFilter, PresentedSurfaces, StickyState,
+    ClientCursorSurface, ClipboardError, Derived, DesktopFrameSets, FilterOutcome,
+    KeyboardAccessibilityFilter, PresentedSurfaces, Signature, StickyState,
 };
 
 use std::ffi::{CStr, CString, c_void};
@@ -169,8 +169,9 @@ impl SessionLockPhase {
     }
 }
 
-/// Single-plane dma-buf parameters backing a `wl_buffer`, or accumulating in a
-/// `zwp_linux_buffer_params_v1`. Owns the imported file descriptor.
+/// Multi-plane (1..=4) dma-buf parameters backing a `wl_buffer`, or
+/// accumulating in a `zwp_linux_buffer_params_v1`. Owns the imported file
+/// descriptors for all planes.
 struct DmabufBuffer {
     /// Monotonic identity independent of the `wl_resource` address. Wayland
     /// may recycle resource addresses after destruction, while renderer
@@ -183,8 +184,14 @@ struct DmabufBuffer {
     modifier: u64,
     offset: u32,
     stride: u32,
-    /// Set once the plane has been added (`add`), so `create` can validate.
+    /// Auxiliary planes (plane indices 1..=3) for NV12/P010 or multi-plane RGB modifiers.
+    extra_planes: [Option<tessera_primitives::dmabuf::DmabufPlane>; 3],
+    /// Set once plane 0 has been added (`add`), so `create` can validate.
     have_plane: bool,
+    /// Set if any two planes were added with disagreeing DRM modifiers.
+    modifier_mismatch: bool,
+    /// Set once any plane has recorded a modifier.
+    have_modifier: bool,
     acquire_fence: std::cell::Cell<i32>,
     /// Deferred `wp_linux_drm_syncobj_v1` acquire point when the client
     /// committed before its GPU command materialized a fence (ADR-0266).
@@ -217,7 +224,10 @@ impl DmabufBuffer {
             modifier: 0,
             offset: 0,
             stride: 0,
+            extra_planes: [None; 3],
             have_plane: false,
+            modifier_mismatch: false,
+            have_modifier: false,
             acquire_fence: std::cell::Cell::new(-1),
             pending_syncobj_acquire: std::cell::RefCell::new(None),
             resource: std::ptr::null_mut(),
@@ -257,6 +267,31 @@ impl DmabufBuffer {
             }
             return None;
         }
+        let mut extra_planes: [Option<tessera_primitives::dmabuf::DmabufPlane>; 3] = [None; 3];
+        for (i, plane) in self.extra_planes.iter().enumerate() {
+            if let Some(p) = plane {
+                let dup_fd = unsafe { dup(p.fd) };
+                if dup_fd < 0 {
+                    if fd >= 0 {
+                        unsafe { libc_close(fd) };
+                    }
+                    if acquire_fence >= 0 {
+                        unsafe { libc_close(acquire_fence) };
+                    }
+                    for prev in extra_planes.iter().take(i).flatten() {
+                        if prev.fd >= 0 {
+                            unsafe { libc_close(prev.fd) };
+                        }
+                    }
+                    return None;
+                }
+                extra_planes[i] = Some(tessera_primitives::dmabuf::DmabufPlane {
+                    fd: dup_fd,
+                    offset: p.offset,
+                    stride: p.stride,
+                });
+            }
+        }
         let pending = self.pending_syncobj_acquire.borrow().clone();
         Some(DmabufBuffer {
             buffer_id: self.buffer_id,
@@ -267,7 +302,10 @@ impl DmabufBuffer {
             modifier: self.modifier,
             offset: self.offset,
             stride: self.stride,
+            extra_planes,
             have_plane: self.have_plane,
+            modifier_mismatch: self.modifier_mismatch,
+            have_modifier: self.have_modifier,
             acquire_fence: std::cell::Cell::new(acquire_fence),
             pending_syncobj_acquire: std::cell::RefCell::new(pending),
             resource: self.resource,
@@ -280,6 +318,11 @@ impl Drop for DmabufBuffer {
     fn drop(&mut self) {
         if self.fd >= 0 {
             unsafe { libc_close(self.fd) };
+        }
+        for plane in self.extra_planes.into_iter().flatten() {
+            if plane.fd >= 0 {
+                unsafe { libc_close(plane.fd) };
+            }
         }
         let fence = self.acquire_fence.get();
         if fence >= 0 {
@@ -770,6 +813,15 @@ pub struct SurfaceRec {
     /// the client commits the restored size, when the window re-enters a
     /// state, or when an explicit size configure supersedes the restore.
     pub restore_pending_size: Option<tessera_primitives::Size>,
+    /// A size `xdg_toplevel.configure` an interactive resize still owes the
+    /// client, coalesced to at most one per `State::dispatch` pass.
+    ///
+    /// A pointer delivers several motion events per refresh interval; posting a
+    /// configure for each made the client rebuild its buffer several times for
+    /// one displayed frame, and the intermediate sizes were never composited.
+    /// The compositor's own model keeps every size (it is what the scene draws);
+    /// only the wire message is deduplicated. `None` means no configure is owed.
+    pub pending_configure_size: Option<tessera_primitives::Size>,
     /// Session-scoped placement nudge (ADR-0131): the window was placed with a
     /// compositor-invented diagonal offset because its resolved origin collided
     /// with a live window's origin, and `(base, nudged)` is the fold-back pair.
@@ -971,6 +1023,7 @@ impl SurfaceRec {
             layout_target: None,
             saved_floating_rect: None,
             restore_pending_size: None,
+            pending_configure_size: None,
             placement_nudge: None,
         }
     }
@@ -1997,15 +2050,6 @@ pub(crate) struct State {
     /// completed for one presented frame shares its sequence number, letting a
     /// client correlate the timestamp with a specific flip.
     pub(crate) presentation_seq: u64,
-    /// Memoized window signatures, keyed by the `now_ms` they were computed
-    /// at: `(now, visible_set_signature, all_windows_signature)`. The frame
-    /// loop evaluates both signatures from two call sites per frame (damage
-    /// assessment and the snapshot fan-out), and a signature is a pure
-    /// function of the surface table and `now` — within one millisecond the
-    /// values are identical, so the second and later lookups reuse the
-    /// first. Interior mutability keeps `windows_signature` on `&self`, as
-    /// the server API surface is otherwise immutable for readers.
-    pub(crate) window_signature_memo: std::cell::Cell<(u64, u64, u64)>,
     /// Last remembered floating window position and size per application ID.
     /// Bounded to [`MAX_APP_GEOMETRY_ENTRIES`] (mirroring the persisted
     /// store's own ceiling) because `app_id` is client-supplied.

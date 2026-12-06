@@ -691,7 +691,7 @@ pub(super) fn apply_display_settings(
     server.set_display_topology(configured_display_topology(config.as_ref()));
     server.set_color_pipeline(host.color_pipeline());
     server.set_outputs(host.output_infos());
-    let outputs = server.output_infos();
+    let outputs = server.output_infos_owned();
     live.set_outputs(outputs.clone());
     if let Some(logical) = outputs.first().map(|output| output.geometry.logical_size()) {
         input_acc.display_size = (logical.w.max(1) as f32, logical.h.max(1) as f32);
@@ -733,7 +733,7 @@ pub(super) fn apply_display_topology(
     host.set_configured_topology(topology, configured_output_policies(config.as_ref()));
     server.set_display_topology(topology);
     server.set_outputs(host.output_infos());
-    let outputs = server.output_infos();
+    let outputs = server.output_infos_owned();
     live.set_outputs(outputs.clone());
     *reload = Some(tessera_config::ReloadWatcher::at(&path));
     system_status.display = tessera_desktop::settings::DisplayStatus {

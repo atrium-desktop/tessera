@@ -27,9 +27,10 @@ use super::transport::{
 pub struct OffscreenStreamDrive<'a> {
     pub now: Instant,
     pub device: &'a optics_gfx::Device,
-    /// The window/output model signatures at this drive; geometry
-    /// re-resolution is gated on them.
-    pub signature: (u64, u64),
+    /// The window-set and output-revision signatures at this drive:
+    /// `(membership, placement, outputs_revision)`. Geometry re-resolution is
+    /// gated on them, so a title change never re-resolves an offscreen stream.
+    pub signature: (u64, u64, u64),
     /// Resolve an offscreen target's live geometry (window or virtual output).
     /// `Err` ends the stream with its reason.
     pub resolve_geometry: &'a mut dyn FnMut(&OffscreenTarget) -> Result<OffscreenGeometry, String>,

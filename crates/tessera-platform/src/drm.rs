@@ -902,6 +902,10 @@ type DisplaySignature = (
 struct PrimaryScanout {
     framebuffer: control::framebuffer::Handle,
     gem: BufferHandle,
+    /// Distinct auxiliary GEM handles imported for multi-plane client buffers
+    /// (planes 1..=3 whose BO differs from plane 0). Empty for single-plane
+    /// and shared-BO multi-plane buffers.
+    extra_gems: [Option<BufferHandle>; 3],
     slot: u32,
     acquire_fence: Option<OwnedFd>,
     ownership: PrimaryScanoutOwnership,
@@ -938,6 +942,7 @@ struct PlaneSlot {
 struct OverlayScanout {
     framebuffer: control::framebuffer::Handle,
     gem: BufferHandle,
+    extra_gems: [Option<BufferHandle>; 3],
     acquire_fence: Option<OwnedFd>,
     ownership: PrimaryScanoutOwnership,
     output: String,
@@ -1060,6 +1065,7 @@ struct ClientFbKey {
     height: u32,
     stride: u32,
     offset: u32,
+    extra_layout: [(u32, u32); 3],
     fourcc: u32,
     modifier: u64,
 }
@@ -1081,6 +1087,7 @@ struct CachedCompositeFb {
 struct CachedClientFb {
     framebuffer: control::framebuffer::Handle,
     gem: BufferHandle,
+    extra_gems: [Option<BufferHandle>; 3],
     users: u32,
     reusable: bool,
     last_used: u64,
@@ -1150,6 +1157,8 @@ struct ImportedBuffer {
     /// a non-zero plane offset.
     offset: u32,
     gem: BufferHandle,
+    /// Auxiliary planes (indices 1..=3): `(handle, stride, offset)`.
+    extra_planes: [Option<(BufferHandle, u32, u32)>; 3],
 }
 
 /// Layout descriptor for a directly-scanned-out client dma-buf. Groups the
@@ -1160,6 +1169,7 @@ struct ClientScanoutDesc {
     height: u32,
     stride: u32,
     offset: u32,
+    extra_planes: [Option<tessera_primitives::dmabuf::DmabufPlane>; 3],
     format: DrmFourcc,
     modifier: DrmModifier,
 }
@@ -1181,15 +1191,30 @@ impl PlanarBuffer for ImportedBuffer {
     }
 
     fn pitches(&self) -> [u32; 4] {
-        [self.stride, 0, 0, 0]
+        [
+            self.stride,
+            self.extra_planes[0].map_or(0, |(_, s, _)| s),
+            self.extra_planes[1].map_or(0, |(_, s, _)| s),
+            self.extra_planes[2].map_or(0, |(_, s, _)| s),
+        ]
     }
 
     fn handles(&self) -> [Option<BufferHandle>; 4] {
-        [Some(self.gem), None, None, None]
+        [
+            Some(self.gem),
+            self.extra_planes[0].map(|(h, _, _)| h),
+            self.extra_planes[1].map(|(h, _, _)| h),
+            self.extra_planes[2].map(|(h, _, _)| h),
+        ]
     }
 
     fn offsets(&self) -> [u32; 4] {
-        [self.offset, 0, 0, 0]
+        [
+            self.offset,
+            self.extra_planes[0].map_or(0, |(_, _, o)| o),
+            self.extra_planes[1].map_or(0, |(_, _, o)| o),
+            self.extra_planes[2].map_or(0, |(_, _, o)| o),
+        ]
     }
 }
 
@@ -1312,6 +1337,10 @@ pub struct DrmBackend {
     /// after every hotplug reprobe so a selected topology cannot silently
     /// enable or disable it.
     overlay_offload_enabled: bool,
+    /// Gate for subsurface video underlay (ADR-0277). Independent of the
+    /// overlay gate: an underlay leaves every composited pixel above it
+    /// intact, so it is not part of the overlay hardware-validation path.
+    underlay_offload_enabled: bool,
     /// KMS framebuffer imports for gfx compositor-output swapchain images.
     composite_fb_cache: HashMap<CompositeFbKey, CachedCompositeFb>,
     /// Generation of the live gfx surface/storage. Resize and recreation
@@ -1357,6 +1386,9 @@ pub struct DrmBackend {
     /// scanout owns the primary plane and on surface recreation.
     presented_composite: Option<PresentedComposite>,
     hotplug_pending: bool,
+    /// Reusable pollfd scratch vector for `poll_round()` so event-loop waits
+    /// perform zero heap allocations.
+    poll_fds: Vec<libc::pollfd>,
     pending_resize: Option<Size>,
     /// Modifier intersection the live gfx surface was created with.
     surface_modifiers: Vec<u64>,
@@ -1409,15 +1441,27 @@ impl DrmBackend {
     /// Enabling the policy allocates nothing by itself: the next overlay
     /// commit still proves the complete plane set with `TEST_ONLY` (ADR-0235).
     pub fn set_overlay_offload_enabled(&mut self, enabled: bool) {
-        self.overlay_offload_enabled = enabled;
-        apply_overlay_policy(&mut self.displays, enabled);
+        self.set_plane_policy(enabled, self.underlay_offload_enabled);
+    }
+
+    /// Enable or disable subsurface video underlay (ADR-0277).
+    ///
+    /// Independent of [`Self::set_overlay_offload_enabled`]: an underlay keeps
+    /// every composited pixel above it intact, so it is not part of the
+    /// overlay hardware-validation gate. Allocation is still proven by the
+    /// complete-set `TEST_ONLY` before any commit.
+    pub fn set_underlay_offload_enabled(&mut self, enabled: bool) {
+        self.set_plane_policy(self.overlay_offload_enabled, enabled);
+    }
+
+    fn set_plane_policy(&mut self, overlay: bool, underlay: bool) {
+        self.overlay_offload_enabled = overlay;
+        self.underlay_offload_enabled = underlay;
+        apply_plane_policy(&mut self.displays, overlay, underlay);
         log::info!(
-            "drm: overlay offload {} (complete-set TEST_ONLY still required)",
-            if enabled {
-                "enabled for hardware validation"
-            } else {
-                "disabled"
-            }
+            "drm: plane bypass policy overlay={} underlay={} (complete-set TEST_ONLY still required)",
+            if overlay { "enabled" } else { "disabled" },
+            if underlay { "enabled" } else { "disabled" },
         );
     }
 
@@ -1429,16 +1473,28 @@ impl DrmBackend {
             .outputs
             .iter()
             .filter(|output| {
+                // A plane is only advertised when at least one of the two
+                // bypass policies admits it. The audit planner still wants the
+                // facts under debug logging, so a disabled policy reports the
+                // plane with its capabilities but no way to use it: the
+                // planners refuse rather than the facts going missing.
                 multi_gpu::ForeignOutputPolicy::allows_overlay_or_underlay(output.foreign)
+                    && (output.planes.overlay.allows_allocation()
+                        || output.planes.overlay.allows_underlay())
             })
             .flat_map(|output| {
-                output.planes.overlay.discovered.iter().map(|plane| {
-                    let underlay = planes::resolve_underlay_zpos(
-                        output.planes.primary.zpos_range,
-                        output.planes.primary.default_zpos,
-                        output.planes.primary.zpos_mutable,
-                        plane.zpos,
-                    );
+                let underlay_enabled = output.planes.overlay.allows_underlay();
+                output.planes.overlay.discovered.iter().map(move |plane| {
+                    let underlay = underlay_enabled
+                        .then(|| {
+                            planes::resolve_underlay_zpos(
+                                output.planes.primary.zpos_range,
+                                output.planes.primary.default_zpos,
+                                output.planes.primary.zpos_mutable,
+                                plane.zpos,
+                            )
+                        })
+                        .flatten();
                     crate::host::OverlayPlaneInfo {
                         output: output.name.clone(),
                         formats: plane

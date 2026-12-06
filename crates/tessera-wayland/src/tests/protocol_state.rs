@@ -2710,3 +2710,43 @@ fn show_desktop_does_not_restore_stale_layout_after_intermediate_change() {
 
     server.state.surfaces.clear();
 }
+
+/// An interactive resize drags continuously, and a pointer delivers several
+/// motion events per refresh interval. The model must follow every position —
+/// that is what the scene renders — but the client must be configured at most
+/// once per dispatch pass, or it rebuilds its buffer several times for a frame
+/// nobody sees.
+#[test]
+fn interactive_resize_coalesces_configures_to_one_per_pass() {
+    let mut surface = SurfaceRec::new(std::ptr::null_mut());
+    surface.window.size = tessera_primitives::Size { w: 800, h: 600 };
+
+    // Two events in one pass: the model ends at the last size, and exactly one
+    // configure is owed.
+    assert!(coalesce_interactive_size(
+        &mut surface,
+        tessera_primitives::Size { w: 810, h: 600 }
+    ));
+    assert!(coalesce_interactive_size(
+        &mut surface,
+        tessera_primitives::Size { w: 824, h: 606 }
+    ));
+    assert_eq!(
+        surface.window.size,
+        tessera_primitives::Size { w: 824, h: 606 },
+        "the model follows the newest pointer position"
+    );
+    let owed = surface.pending_configure_size.take();
+    assert_eq!(
+        owed,
+        Some(tessera_primitives::Size { w: 824, h: 606 }),
+        "the pass posts the size the frame will actually show"
+    );
+
+    // A repeated size owes nothing new.
+    assert!(!coalesce_interactive_size(
+        &mut surface,
+        tessera_primitives::Size { w: 824, h: 606 }
+    ));
+    assert!(surface.pending_configure_size.is_none());
+}

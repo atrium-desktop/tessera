@@ -347,10 +347,15 @@ this runbook is the hardware gate for changing the default policy from
 
 ## Video Underlay
 
-Subsurface video underlay (ADR-0277) is part of the same
-`TESSERA_OVERLAY_OFFLOAD=1` gate. It puts one opaque dma-buf **subsurface**
+Subsurface video underlay (ADR-0277) puts one opaque dma-buf **subsurface**
 below Primary and punches a transparent hole in Primary at its z-order, so
 browser and player video keeps its controls and subtitles composited above.
+
+It is **enabled by default** and is a different policy from overlay offload
+(ADR-0286): `TESSERA_UNDERLAY_OFFLOAD=0` turns it off, while
+`TESSERA_OVERLAY_OFFLOAD=1` still opts into the overlay hardware-validation
+path. An underlay leaves every composited pixel above it exactly as composition
+drew it, so it is not part of that gate.
 
 Requirements:
 

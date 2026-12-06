@@ -4,7 +4,7 @@
 //! only the four chevrons stay built in, and every other glyph is vector
 //! geometry the host registers on each `optics_ui` context. Tessera owns the
 //! glyphs its chrome draws here, as precompiled 24×24 stroke commands
-//! ([`glyphs`]), so nothing parses SVG at runtime.
+//! (`glyphs`), so nothing parses SVG at runtime.
 //!
 //! Registration is per context and must happen before anything else
 //! registers icons on it: [`install`] registers every [`Glyph`] in

@@ -404,33 +404,27 @@ pub fn blit_presented_frame(
     // SAFETY: the backend's descriptor references a live dma-buf matching the
     // metadata it reported; the fence, when present, orders the capture pass
     // after the compositor's own rendering of that image. The import entry
-    // points take `OwnedFd`s by value: on success gfx consumes and closes
+    // point takes `OwnedFd`s by value: on success gfx consumes and closes
     // them, on error the `OwnedFd` drops close them — no leak, no
     // double-close.
     let import = unsafe {
-        match fence {
-            Some(fence) => optics_gfx::Image::import_dmabuf_with_acquire_fence(
-                device,
-                presented.width,
-                presented.height,
-                optics_gfx::Format::Bgra8Unorm,
-                presented.modifier,
-                fd,
-                0,
-                presented.stride,
-                fence,
-            ),
-            None => optics_gfx::Image::import_dmabuf(
-                device,
-                presented.width,
-                presented.height,
-                optics_gfx::Format::Bgra8Unorm,
-                presented.modifier,
-                fd,
-                0,
-                presented.stride,
-            ),
-        }
+        optics_gfx::Image::import_dmabuf(
+            device,
+            optics_gfx::DmabufImage {
+                width: presented.width,
+                height: presented.height,
+                format: optics_gfx::Format::Bgra8Unorm,
+                modifier: presented.modifier,
+                planes: vec![optics_gfx::DmabufPlane {
+                    fd,
+                    offset: 0,
+                    stride: presented.stride,
+                }],
+                acquire_sync_fd: fence,
+                ownership: optics_gfx::DmabufOwnership::Borrowed,
+                color_space: optics_gfx::ImageColorSpace::default(),
+            },
+        )
     };
     let source = import.map_err(|error| {
         BlitFailure::Retryable(format!(

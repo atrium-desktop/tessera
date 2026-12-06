@@ -1,4 +1,5 @@
 ---
+- Amended by: [ADR-0286](0286-video-underlay-is-its-own-policy.md) — *Video Underlay Is Its Own Policy*
 id: ADR-0268
 title: "Per-output KMS overlay offload and zero-GPU overlay-only fast-path commits"
 status: accepted

@@ -14,6 +14,7 @@ mod config;
 mod confirm_pick;
 mod damage;
 mod event_loop;
+mod icon_upload;
 mod idle;
 mod input;
 mod interaction_domain;
@@ -46,6 +47,7 @@ use commands::*;
 use config::*;
 use confirm_pick::*;
 use damage::*;
+use icon_upload::*;
 use idle::*;
 use input::*;
 use interaction_domain::*;
@@ -184,15 +186,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Verify the grant before touching memory or spawning threads: a session
     // configured for realtime can still inherit `RLIMIT_RTPRIO=0` from the user
     // manager, and a compositor that only discovers that per syscall tells the
-    // operator nothing actionable (ADR-0280).
-    if sched_plan.realtime_enabled() {
-        sched::verify_delegation(&sched_plan);
-    }
-    // Lock the process's memory so background-IO swap latency can never push
-    // the frame path to disk. Best-effort (needs an unlimited RLIMIT_MEMLOCK).
-    if sched_plan.realtime_enabled() {
-        lockdown_frame_memory();
-    }
+    // operator nothing actionable (ADR-0280). The check names only the limits
+    // this plan actually needs, so a nested session is never told to install a
+    // system-level drop-in for a privilege it never requested.
+    sched::verify_delegation(&sched_plan);
+    // Lock the process's resident memory so background-IO swap latency can
+    // never push the frame path to disk. Best-effort, and scoped by the plan:
+    // locking every future page (`MCL_FUTURE`) makes the compositor's own
+    // growth unreclaimable exactly when a compile has the system short of
+    // memory, which is the opposite of protecting the frame path.
+    sched::lockdown_frame_memory(&sched_plan);
 
     let mut engine = crate::engine::Engine::new(host_bootstrap)?;
     let crate::engine::EngineSession {
@@ -209,6 +212,20 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let overlay_offload_enabled = std::env::var("TESSERA_OVERLAY_OFFLOAD")
         .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "yes"));
     host.set_overlay_offload_enabled(overlay_offload_enabled);
+    // Subsurface video underlay is a different question and gets a different
+    // answer. It puts a video *below* Primary and punches a transparent hole,
+    // so every composited pixel above it — the page, the player controls,
+    // subtitles, any overlapping window — is drawn exactly as composition drew
+    // it. The video simply stops being re-sampled into the compositor's
+    // framebuffer every frame. Gating that behind the overlay-offload
+    // validation env var is what made a browser video impossible to accelerate:
+    // a browser puts `<video>` on a subsurface, which is never a legal overlay
+    // candidate, so the one bypass built for video was unreachable in every
+    // default session. On by default; the complete-set `TEST_ONLY` still proves
+    // each hole before anything scans out.
+    let underlay_offload_enabled = !std::env::var("TESSERA_UNDERLAY_OFFLOAD")
+        .is_ok_and(|value| matches!(value.as_str(), "0" | "false" | "no"));
+    host.set_underlay_offload_enabled(underlay_offload_enabled);
     let mut input_status =
         host.set_input_config(config.as_ref().map(|c| c.input.clone()).unwrap_or_default());
     // The backend has no keyboard device model; the runtime owns the
@@ -682,7 +699,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     system_status.display = tessera_desktop::settings::DisplayStatus {
         configurable: host.name() == "drm",
         topology: configured_display_topology(config.as_ref()),
-        outputs: server.output_infos(),
+        outputs: server.output_infos_owned(),
         vrr_modes: configured_vrr_modes(config.as_ref()),
         error: None,
         pending_revert_seconds: None,
@@ -1010,15 +1027,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         host.name() == "nested",
         ipc.is_some(),
     );
-    // Signature of the last broadcast window set, used to detect changes.
-    let last_win_sig: Option<WindowEventSignature> = None;
     let space_use = tessera_desktop::window::SpaceUse::default();
     let published_space_use = None;
-    // Content hashes/revisions of the last fanned-out snapshots. The frame
-    // loop rebuilds the owned snapshots only when these move; chrome and IPC
-    // keep the previously pushed copy otherwise.
-    let last_windows_hash: Option<u64> = None;
-    let last_all_windows_hash: Option<u64> = None;
+    let windows = tessera_wayland::Derived::default();
+    let all_windows = tessera_wayland::Derived::default();
     let last_ws_sig: Option<u64> = None;
     let last_interaction_domain_revision: Option<u64> = None;
     let last_outputs_revision: Option<u64> = None;
@@ -1026,8 +1038,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // on the first call (state starts at 0), forcing a first-frame compute.
     let cached_presentation_interval: (u64, std::time::Duration) =
         (u64::MAX, std::time::Duration::from_secs(1));
-    let cached_presentation_groups: (u64, u64, Vec<tessera_desktop::output::PresentationGroup>) =
-        (u64::MAX, u64::MAX, Vec::new());
+    let cached_presentation_groups: (
+        u64,
+        (u64, u64),
+        Vec<tessera_desktop::output::PresentationGroup>,
+    ) = (u64::MAX, (u64::MAX, u64::MAX), Vec::new());
     let vblank_wait_groups: Vec<Vec<String>> = Vec::new();
     let previous_agent_suspended = false;
     let automatically_paused_interaction_domains = std::collections::BTreeSet::new();
@@ -1137,6 +1152,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         icon_scale,
         launcher_apps,
         icon_cache,
+        icon_upload: None,
+        pending_catalog: None,
         icon_snapshot,
         shell,
         input_acc,
@@ -1163,6 +1180,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         scanout_telemetry: ScanoutTelemetry::new(),
         overlay_telemetry: tessera_composite::presentation::OverlayTelemetry::new(),
         overlay_offload_enabled,
+        underlay_offload_enabled,
         overlay_state: tessera_composite::presentation::OverlayState::default(),
         overlay_rejections: tessera_composite::presentation::OverlayRejectionMemo::default(),
         underlay_activity: tessera_composite::presentation::UnderlayActivityTracker::default(),
@@ -1221,11 +1239,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         journal,
         live,
         ipc,
-        last_win_sig,
+        windows,
+        all_windows,
         space_use,
         published_space_use,
-        last_windows_hash,
-        last_all_windows_hash,
         last_ws_sig,
         last_interaction_domain_revision,
         last_outputs_revision,
@@ -1250,6 +1267,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         night_light: tessera_desktop::night_light::NightLight::default(),
         night_light_last_eval: std::time::Instant::now() - std::time::Duration::from_secs(2),
         input_status_last_probe: std::time::Instant::now() - std::time::Duration::from_secs(3),
+        last_network_revision: 0,
+        last_bluetooth_revision: 0,
+        config_reload_last_probe: std::time::Instant::now(),
         host_system,
         _preview_sandbox: preview_sandbox,
     }

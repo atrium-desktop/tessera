@@ -70,8 +70,8 @@ have been eligible.
    kernel ioctls per frame for identical backing objects.
 
 6. **Occluded windows still recorded offscreen shadow masks and Gaussian blur
-   passes.** `WindowShadowRenderer::prepare` consumed
-   `Server::render_windows()`, which has no occlusion filter. Windows covered
+   passes.** `WindowShadowRenderer::prepare` consumed the unfiltered
+   presentation-visible set, which has no occlusion filter. Windows covered
    by a fullscreen surface each ran an offscreen rounded-rect pass plus a
    3-dispatch Gaussian blur *every frame*, and the results were never drawn
    (the covered windows are in `sets.occluded`). Combined with the per-frame
@@ -169,8 +169,11 @@ compositor) still references the same handle.
 
 ### 5. Occluded windows and the occluded wallpaper are elided
 
-`Server::unoccluded_render_windows` returns the presentation-visible set minus
-`occluded_window_ids_with`; `WindowShadowRenderer::prepare` consumes it. Shadow
+`Server::unoccluded` projects the frame's own window observation
+([ADR-0284](0284-window-state-is-observed-once-and-diffed-into-facts.md)) to the
+presentation-visible set minus `occluded_window_ids_with`;
+`WindowShadowRenderer::prepare` consumes it. Only the occlusion walk is paid here;
+the window set itself is derived once per frame. Shadow
 filter outputs are additionally reused per frame slot keyed by
 `(window_w, window_h, scale, activated)`, because a shadow's pixels are
 window-local and independent of translation. `begin_desktop_output` takes a
@@ -217,8 +220,8 @@ signature check ahead of it.
 - The occlusion-elision consumer list of `[INV-ARCH-65]` is extended to cover
   the wallpaper and the compositor shadow pass: any future surface that samples
   the desktop scene under a fullscreen occluder must be added to
-  `wallpaper_occluded`/`unoccluded_render_windows` or it will be elided with the
-  base pass.
+  `wallpaper_occluded`/`Server::unoccluded` or it will be elided with the base
+  pass.
 - `Server::acknowledge_presented_surface_damage` is the sole site that marks a
   latched dma-buf as presented outside of the close-ghost path; a new
   presentation success path that skips it would re-introduce `[INV-ARCH-70]`'s

@@ -1204,7 +1204,8 @@ fn content_type_probe_binary() -> Option<std::path::PathBuf> {
 
 fn probe_window_content_type(server: &Server) -> tessera_primitives::ContentType {
     server
-        .windows()
+        .derive_visible_windows(None)
+        .windows
         .into_iter()
         .find(|window| window.title.as_deref() == Some("content-type-probe"))
         .expect("probe window is published")

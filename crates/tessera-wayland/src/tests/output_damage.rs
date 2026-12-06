@@ -1554,7 +1554,7 @@ fn test_inv_arch_169_any_transformed_physical_output_is_detected() {
     );
     let rotated = server
         .output_infos()
-        .into_iter()
+        .iter()
         .find(|output| output.connector == "DP-2")
         .unwrap();
     assert_eq!(

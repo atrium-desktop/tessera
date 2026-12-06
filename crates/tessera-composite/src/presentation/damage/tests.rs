@@ -325,9 +325,17 @@ fn frame_damage_union_preserves_full_and_joins_areas() {
 
 #[test]
 fn damage_normalization_overflow_covers_every_input_rect() {
-    // Force the disjoint decomposition past its work budget. The fallback
-    // must be the bounding box of the whole input, not of the prefix that
-    // happened to fit before the budget was exhausted.
+    // Force the disjoint decomposition past its work budget. The fallback must
+    // cover the *whole* input, not the prefix that happened to fit before the
+    // budget was exhausted.
+    //
+    // What changed (ADR-0288): the old fallback was the single bounding box of
+    // the whole input. That is correct but loses every bit of localization, and
+    // for the realistic shape — a top chrome band and a bottom dock plus a few
+    // client rects — the bounding box *is* the entire output. The fallback is
+    // now a set of row bands, which still covers every input rect, still
+    // respects the engine's capacity, and keeps two vertically separated areas
+    // separate. So the assertion is on coverage and capacity, not on `len() == 1`.
     let rects: Vec<Rect> = (0..512)
         .map(|index| {
             let offset = index * 3;
@@ -342,11 +350,13 @@ fn damage_normalization_overflow_covers_every_input_rect() {
         bbox.expect("non-empty input")
     };
     let normalized = FrameDamage::from_rects(rects);
+    // Coverage: the union of the result is the union of the input.
     assert_eq!(normalized.area_union(), Some(expected));
-    assert_eq!(
-        normalized.area_rects().map(<[Rect]>::len),
-        Some(1),
-        "overflow must degrade to one full-coverage bounding box"
+    let out = normalized.area_rects().expect("a coverage set");
+    assert!(
+        out.len() <= MAX_FRAME_DAMAGE_RECTS,
+        "the fallback must respect the engine's damage capacity: {} rects",
+        out.len()
     );
 }
 

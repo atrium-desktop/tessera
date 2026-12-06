@@ -262,36 +262,69 @@ pub(super) fn draw_wallpaper_background(
     canvas.restore();
 }
 
+/// Pre-collected desktop frame lists and surface z-order for one composited
+/// frame, shared across backdrop capture and multi-output passes so the
+/// O(windows × surfaces) visibility/occlusion walk runs once per frame.
+pub(super) struct PreparedDesktopFrames<'a> {
+    pub(super) shm: Vec<tessera_primitives::SurfacePixels<'a>>,
+    pub(super) dmabuf: Vec<tessera_primitives::SurfaceDmabuf>,
+    pub(super) order: Vec<usize>,
+}
+
+impl<'a> PreparedDesktopFrames<'a> {
+    pub(super) fn collect(server: &'a tessera_wayland::Server) -> Self {
+        let sets = server.desktop_frame_sets();
+        let order = server.client_surface_frame_order_with(&sets.visible, &sets.occluded);
+        Self {
+            shm: sets.shm,
+            dmabuf: sets.dmabuf,
+            order,
+        }
+    }
+}
+
+/// Draw the client scene from the frame's own window observation.
+///
+/// `windows` is passed in rather than re-derived: the composition root already
+/// observed the window set once this frame, and every redraw path (union,
+/// per-output target, freeze capture) must see the same snapshot the damage pass
+/// assessed. Re-deriving here would re-walk the surface table once per output.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_client_scene(
     canvas: &optics_gfx::CanvasCommands<'_>,
     device: &optics_gfx::Device,
     renderer: &mut tessera_composite::Renderer,
     server: &tessera_wayland::Server,
+    windows: &[tessera_desktop::window::Window],
     scale: f32,
     retain_preview_sources: bool,
     soft_shadows: Option<&tessera_composite::SoftShadowLayer<'_>>,
     shadow_style: tessera_desktop::window::WindowShadowStyle,
     offloaded_layer: Option<OffloadedSceneLayer>,
+    precomputed: Option<&PreparedDesktopFrames<'_>>,
 ) {
     canvas.save();
     if scale != 1.0 {
         canvas.scale(scale, scale);
     }
-    let (shm, dmabuf, surface_order) = if retain_preview_sources {
-        (
-            server.client_preview_surface_frames(),
-            server.client_preview_surface_dmabuf_frames(),
-            server.client_preview_surface_frame_order(),
-        )
+    let owned_frames;
+    let (shm, dmabuf, surface_order): (
+        &[tessera_primitives::SurfacePixels<'_>],
+        &[tessera_primitives::SurfaceDmabuf],
+        &[usize],
+    ) = if retain_preview_sources {
+        owned_frames = PreparedDesktopFrames {
+            shm: server.client_preview_surface_frames(),
+            dmabuf: server.client_preview_surface_dmabuf_frames(),
+            order: server.client_preview_surface_frame_order(),
+        };
+        (&owned_frames.shm, &owned_frames.dmabuf, &owned_frames.order)
+    } else if let Some(prepared) = precomputed {
+        (&prepared.shm, &prepared.dmabuf, &prepared.order)
     } else {
-        // One shared visibility/occlusion pass for both frame lists; the
-        // damage assessment and scanout planner used to each recompute the
-        // same O(windows × surfaces) walk per presented frame.
-        let sets = server.desktop_frame_sets();
-        let order = server.client_surface_frame_order_with(&sets.visible, &sets.occluded);
-        (sets.shm, sets.dmabuf, order)
+        owned_frames = PreparedDesktopFrames::collect(server);
+        (&owned_frames.shm, &owned_frames.dmabuf, &owned_frames.order)
     };
-    let windows = server.render_windows();
     renderer.gc(server.live_surface_ids());
     if let Some(slide) = server.workspace_slide_presentation() {
         let output = slide.output;
@@ -310,10 +343,10 @@ pub(super) fn draw_client_scene(
             renderer.draw_workspace_surface_layer(
                 device,
                 canvas,
-                &surface_order,
-                &shm,
-                &dmabuf,
-                tessera_composite::WorkspaceSurfaceLayer::new(&windows, &static_windows),
+                surface_order,
+                shm,
+                dmabuf,
+                tessera_composite::WorkspaceSurfaceLayer::new(windows, &static_windows),
             );
         }
         for layer in slide.layers {
@@ -335,10 +368,10 @@ pub(super) fn draw_client_scene(
             renderer.draw_workspace_surface_layer(
                 device,
                 canvas,
-                &surface_order,
-                &shm,
-                &dmabuf,
-                tessera_composite::WorkspaceSurfaceLayer::new(&windows, &window_filter),
+                surface_order,
+                shm,
+                dmabuf,
+                tessera_composite::WorkspaceSurfaceLayer::new(windows, &window_filter),
             );
             canvas.restore();
         }
@@ -354,10 +387,10 @@ pub(super) fn draw_client_scene(
         renderer.draw_surfaces_ordered_with_window_shadows_and_underlay(
             device,
             canvas,
-            &surface_order,
-            &shm,
-            &dmabuf,
-            &windows,
+            surface_order,
+            shm,
+            dmabuf,
+            windows,
             soft_shadows,
             shadow_style,
             &excluded,
@@ -367,10 +400,10 @@ pub(super) fn draw_client_scene(
         renderer.draw_surfaces_ordered_with_window_shadows(
             device,
             canvas,
-            &surface_order,
-            &shm,
-            &dmabuf,
-            &windows,
+            surface_order,
+            shm,
+            dmabuf,
+            windows,
             soft_shadows,
             shadow_style,
         );
@@ -389,11 +422,16 @@ pub(super) fn draw_client_scene(
 /// Input-method popups, drag icons, and client cursor surfaces are protocol
 /// overlays, not ordinary client content. Draw them after compositor chrome
 /// so a Dock or status bar cannot cover the candidate panel or cursor.
+/// Draw protocol overlays (IME popups, drag icons, the client cursor surface).
+///
+/// `windows` is the frame's own observation; it is threaded through rather than
+/// re-derived so every pass in a frame describes the same desktop.
 pub(super) fn draw_client_overlays(
     canvas: &optics_gfx::CanvasCommands<'_>,
     device: &optics_gfx::Device,
     renderer: &mut tessera_composite::Renderer,
     server: &tessera_wayland::Server,
+    _windows: &[tessera_desktop::window::Window],
     scale: f32,
     include_cursor: bool,
     cursor_position: Option<(f32, f32)>,
@@ -418,6 +456,7 @@ pub(super) fn draw_lock_scene(
     device: &optics_gfx::Device,
     renderer: &mut tessera_composite::Renderer,
     server: &tessera_wayland::Server,
+    _windows: &[tessera_desktop::window::Window],
     physical_size: (u32, u32),
     scale: f32,
 ) {
@@ -451,11 +490,37 @@ pub(super) fn draw_lock_scene(
 /// thumbnails interpolate from each window's real geometry into its grid
 /// cell (and the scrim fades in) instead of popping onto the grid.
 #[allow(clippy::too_many_arguments)]
+impl CompositorRuntime<'_> {
+    /// The windows that can cast a shadow this frame: presentation-visible and
+    /// not fully covered, or — under the overview, which draws every window —
+    /// every rendered window.
+    ///
+    /// A projection of [`Self::windows`](field@Self::windows), never a second
+    /// observation: the occlusion walk is the only work done here, and the answer
+    /// necessarily describes the snapshot the damage pass assessed.
+    pub(super) fn unoccluded_windows(
+        &self,
+        overview: bool,
+    ) -> Vec<tessera_desktop::window::Window> {
+        let observed = &self.windows.windows;
+        if overview {
+            return observed.clone();
+        }
+        self.server
+            .unoccluded(observed)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+}
+
 pub(super) fn draw_overview_scene(
     canvas: &optics_gfx::CanvasCommands<'_>,
     device: &optics_gfx::Device,
     renderer: &mut tessera_composite::Renderer,
     server: &tessera_wayland::Server,
+    windows: &[tessera_desktop::window::Window],
+    all_windows: &[tessera_desktop::window::Window],
     logical_size: (u32, u32),
     scale: f32,
     scheme: tessera_desktop::settings::ColorScheme,
@@ -474,7 +539,6 @@ pub(super) fn draw_overview_scene(
     );
     canvas.restore();
 
-    let windows = server.windows();
     let snapshot = server.workspace_snapshot();
     let rail = snapshot
         .outputs
@@ -498,7 +562,15 @@ pub(super) fn draw_overview_scene(
     // empty current workspace must not starve the rail.
     if rail {
         draw_workspace_rail_tiles(
-            canvas, device, renderer, server, &snapshot, display, scale, t,
+            canvas,
+            device,
+            renderer,
+            server,
+            all_windows,
+            &snapshot,
+            display,
+            scale,
+            t,
         );
     }
 
@@ -591,6 +663,7 @@ fn draw_workspace_rail_tiles(
     device: &optics_gfx::Device,
     renderer: &mut tessera_composite::Renderer,
     server: &tessera_wayland::Server,
+    all: &[tessera_desktop::window::Window],
     snapshot: &tessera_desktop::workspace::WorkspaceSnapshot,
     display: tessera_primitives::Rect,
     scale: f32,
@@ -600,7 +673,6 @@ fn draw_workspace_rail_tiles(
         return;
     };
     let tiles = tessera_shell::layout::overview::rail(display, output.workspaces.len());
-    let all = server.all_windows();
     canvas.save();
     if scale != 1.0 {
         canvas.scale(scale, scale);
@@ -708,10 +780,10 @@ pub(super) fn draw_window_switcher_cards(
     device: &optics_gfx::Device,
     renderer: &mut tessera_composite::Renderer,
     server: &tessera_wayland::Server,
+    windows: &[tessera_desktop::window::Window],
     scale: f32,
     presentation: &tessera_shell::component::WindowSwitcherPresentation,
 ) {
-    let windows = server.windows();
     if windows.is_empty() || presentation.visibility <= 0.001 {
         return;
     }
@@ -763,13 +835,13 @@ pub(super) fn draw_live_preview_scenes(
     device: &optics_gfx::Device,
     renderer: &mut tessera_composite::Renderer,
     server: &tessera_wayland::Server,
+    windows: &[tessera_desktop::window::Window],
     scale: f32,
     presentations: &[tessera_shell::component::LivePreviewPresentation],
 ) {
     if presentations.is_empty() {
         return;
     }
-    let windows = server.windows();
 
     canvas.save();
     if scale != 1.0 {
@@ -1014,7 +1086,8 @@ impl WindowShadowRenderer {
         {
             // Physical extent: the window rect inflated by the blur
             // footprint so the Gaussian skirt fits inside the image.
-            let margin = (SHADOW_BLUR_SIGMA * 3.0 + SHADOW_OFFSET_Y.abs() + 2.0) * scale;
+            // One definition of shadow reach, shared with damage assessment.
+            let margin = style.reach() as f32 * scale;
             let px_w = (window.size.w as f32 * scale + margin * 2.0)
                 .ceil()
                 .max(1.0) as u32;
@@ -1184,6 +1257,9 @@ impl WindowShadowRenderer {
 }
 
 /// Shadow design constants (policy values, ADR-0139: data, not mechanism).
+///
+/// `WindowShadowStyle::reach` owns the derived footprint; these are the
+/// primitives it is derived from and the values the filter is configured with.
 pub(super) const SHADOW_BLUR_SIGMA: f32 = 10.0;
 pub(super) const SHADOW_OFFSET_Y: f32 = 12.0;
 pub(super) const SHADOW_CORNER_RADIUS: f32 = 12.0;

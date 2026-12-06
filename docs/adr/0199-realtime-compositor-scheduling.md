@@ -1,4 +1,5 @@
 ---
+- Amended by: [ADR-0285](0285-scheduling-protection-is-layered-not-switched.md) — *Scheduling Protection Is Layered, Not Switched*
 id: ADR-0199
 title: "Realtime compositor scheduling: protecting the frame loop from CPU starvation"
 status: accepted

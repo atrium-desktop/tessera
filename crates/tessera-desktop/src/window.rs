@@ -5,6 +5,15 @@
 //! shell and the future AI-adaptation layer read it for chrome and
 //! introspection. Keeping this in `tessera-desktop` (rather than in `tessera-server`)
 //! means the shell never needs a server dependency to display window state.
+//!
+//! The `diff` submodule owns the *change* vocabulary: [`Geometry`],
+//! [`Change`], [`Diff`], and [`Scope`]. Every consumer that reacts to window
+//! state asks one of those values instead of comparing snapshots itself, so
+//! "a window moved" and "the window set changed" stay distinguishable.
+
+mod diff;
+
+pub use diff::{Change, Diff, Entry, Geometry, GeometryField, Presence, Scope};
 
 /// Desktop-wide ownership policy for Wayland toplevel decorations.
 ///
@@ -41,6 +50,54 @@ pub enum WindowShadowStyle {
     /// operator: rounded-rect mask, Gaussian blur, directional offset,
     /// focus-modulated opacity.
     Soft,
+}
+
+impl WindowShadowStyle {
+    /// Whether the style records GPU effect passes at all.
+    ///
+    /// The renderer asks this instead of comparing against `Soft` inline, so a
+    /// fourth style cannot be added without answering the question in one place.
+    #[must_use]
+    pub fn uses_effect_passes(self) -> bool {
+        matches!(self, Self::Soft)
+    }
+
+    /// How far the painted shadow reaches beyond the window rect, in logical
+    /// pixels, on the bottom and right edges — the direction a soft shadow is
+    /// offset toward.
+    ///
+    /// This is the single definition of shadow reach. Damage assessment, the
+    /// shadow renderer's mask extent, and the focus-change repaint all consume
+    /// it; a second copy of the arithmetic is how a moving window's skirt ends
+    /// up outside the repaint scope and stays behind as a detached edge.
+    #[must_use]
+    pub fn reach(self) -> i32 {
+        match self {
+            Self::None => 0,
+            Self::Resize => 4,
+            // sigma * 3 + vertical offset + 2 px of safety, rounded up. Must
+            // match `WindowShadowRenderer`: the Gaussian skirt and its
+            // directional offset are what actually paint.
+            Self::Soft => {
+                const SIGMA: f32 = 10.0;
+                const OFFSET_Y: f32 = 12.0;
+                (SIGMA * 3.0 + OFFSET_Y.abs() + 2.0).ceil() as i32
+            }
+        }
+    }
+
+    /// The reach on the top and left edges, where a downward-offset shadow does
+    /// not extend.
+    #[must_use]
+    pub fn reach_before(self) -> i32 {
+        match self {
+            Self::Soft => {
+                const SIGMA: f32 = 10.0;
+                (SIGMA * 3.0 + 2.0).ceil() as i32
+            }
+            other => other.reach(),
+        }
+    }
 }
 
 /// State bits advertised to the client via `xdg_toplevel.configure`'s states

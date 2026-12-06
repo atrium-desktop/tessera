@@ -299,6 +299,13 @@ impl DrmBackend {
                 if let Err(error) = card.close_buffer(entry.gem) {
                     log::warn!("DRM: failed to close stale cached client GEM handle: {error}");
                 }
+                for extra_gem in entry.extra_gems.into_iter().flatten() {
+                    if let Err(error) = card.close_buffer(extra_gem) {
+                        log::warn!(
+                            "DRM: failed to close stale cached client auxiliary GEM handle: {error}"
+                        );
+                    }
+                }
             }
         }
         self.client_fb_reap = keys;
@@ -322,6 +329,7 @@ impl DrmBackend {
             format,
             offset: 0,
             gem,
+            extra_planes: [None; 3],
         };
         let flags = if modifier == DrmModifier::Invalid {
             FbCmd2Flags::empty()
@@ -540,6 +548,7 @@ impl DrmBackend {
             current_overlay: None,
             retiring_overlay: None,
             overlay_offload_enabled: false,
+            underlay_offload_enabled: false,
             composite_fb_cache: HashMap::new(),
             composite_fb_epoch: 0,
             composite_fb_reap: Vec::new(),
@@ -563,6 +572,7 @@ impl DrmBackend {
             outputs_powered: true,
             presented_composite: None,
             hotplug_pending: false,
+            poll_fds: Vec::with_capacity(8),
             pending_resize: None,
             surface_modifiers: Vec::new(),
             surface_color_mode: DisplayColorMode::Sdr,
@@ -937,6 +947,7 @@ impl DrmBackend {
             format: DrmFourcc::Argb8888,
             offset: 0,
             gem: dumb.handle(),
+            extra_planes: [None; 3],
         };
         let framebuffer = match card.add_planar_framebuffer(&imported, FbCmd2Flags::empty()) {
             Ok(framebuffer) => framebuffer,
@@ -1085,12 +1096,18 @@ impl DrmBackend {
     ) -> Result<PrimaryScanout, DrmError> {
         self.client_fb_clock = self.client_fb_clock.wrapping_add(1);
         let clock = self.client_fb_clock;
+        let extra_layout = [
+            desc.extra_planes[0].map_or((0, 0), |p| (p.stride, p.offset)),
+            desc.extra_planes[1].map_or((0, 0), |p| (p.stride, p.offset)),
+            desc.extra_planes[2].map_or((0, 0), |p| (p.stride, p.offset)),
+        ];
         let key = dmabuf_identity(fd).ok().map(|identity| ClientFbKey {
             identity,
             width: desc.width,
             height: desc.height,
             stride: desc.stride,
             offset: desc.offset,
+            extra_layout,
             fourcc: desc.format as u32,
             modifier: u64::from(desc.modifier),
         });
@@ -1107,6 +1124,7 @@ impl DrmBackend {
             return Ok(PrimaryScanout {
                 framebuffer: entry.framebuffer,
                 gem: entry.gem,
+                extra_gems: entry.extra_gems,
                 slot: 0,
                 acquire_fence,
                 ownership: PrimaryScanoutOwnership::CachedClient(key),
@@ -1116,6 +1134,31 @@ impl DrmBackend {
 
         let card = self.card();
         let gem = card.prime_fd_to_buffer(fd)?;
+        let mut extra_planes: [Option<(BufferHandle, u32, u32)>; 3] = [None; 3];
+        let mut extra_gems: [Option<BufferHandle>; 3] = [None; 3];
+        for (i, plane) in desc.extra_planes.iter().enumerate() {
+            if let Some(p) = plane {
+                let plane_fd = unsafe { BorrowedFd::borrow_raw(p.fd) };
+                let plane_gem = match card.prime_fd_to_buffer(plane_fd) {
+                    Ok(h) => h,
+                    Err(error) => {
+                        let _ = card.close_buffer(gem);
+                        for h in extra_gems.into_iter().flatten() {
+                            let _ = card.close_buffer(h);
+                        }
+                        return Err(error.into());
+                    }
+                };
+                extra_planes[i] = Some((plane_gem, p.stride, p.offset));
+                // Only track distinct GEM handles for closing: planes sharing
+                // one BO return the same GEM handle and must be closed once.
+                let already_tracked = plane_gem == gem
+                    || extra_gems.iter().take(i).flatten().any(|&h| h == plane_gem);
+                if !already_tracked {
+                    extra_gems[i] = Some(plane_gem);
+                }
+            }
+        }
         let buffer = ImportedBuffer {
             size: (desc.width, desc.height),
             stride: desc.stride,
@@ -1123,6 +1166,7 @@ impl DrmBackend {
             format: desc.format,
             offset: desc.offset,
             gem,
+            extra_planes,
         };
         let flags = if desc.modifier == DrmModifier::Invalid {
             FbCmd2Flags::empty()
@@ -1151,6 +1195,7 @@ impl DrmBackend {
                             CachedClientFb {
                                 framebuffer,
                                 gem,
+                                extra_gems,
                                 users: 1,
                                 reusable: true,
                                 last_used: clock,
@@ -1159,6 +1204,7 @@ impl DrmBackend {
                         return Ok(PrimaryScanout {
                             framebuffer,
                             gem,
+                            extra_gems,
                             slot: 0,
                             acquire_fence,
                             ownership: PrimaryScanoutOwnership::CachedClient(key),
@@ -1169,6 +1215,7 @@ impl DrmBackend {
                 Ok(PrimaryScanout {
                     framebuffer,
                     gem,
+                    extra_gems,
                     slot: 0,
                     acquire_fence,
                     ownership: PrimaryScanoutOwnership::TransientClient,
@@ -1177,6 +1224,9 @@ impl DrmBackend {
             }
             Err(error) => {
                 let _ = card.close_buffer(gem);
+                for h in extra_gems.into_iter().flatten() {
+                    let _ = card.close_buffer(h);
+                }
                 Err(error.into())
             }
         }
@@ -1367,6 +1417,7 @@ impl DrmBackend {
                 height: sh as u32,
                 stride: layer.surface.stride,
                 offset: layer.surface.offset,
+                extra_planes: layer.surface.extra_planes,
                 format,
                 modifier,
             },
@@ -1495,10 +1546,17 @@ impl DrmBackend {
             .iter()
             .position(|output| output.name == layer.output)
             .ok_or(DrmError::ScanoutUnsupported)?;
+        // The two bypasses are gated separately (ADR-0286): an overlay goes
+        // *above* Primary and changes what the desktop looks like, so it stays
+        // behind the hardware-validation policy; an underlay goes *below*
+        // Primary behind a hole and leaves every composited pixel intact, so it
+        // is admitted by its own policy. Checking only the overlay policy here
+        // made an enabled underlay policy unreachable — the planner would offer
+        // a hole-punched plane and every commit would be refused.
         if !self.displays.outputs[output_index]
             .planes
             .overlay
-            .allows_allocation()
+            .admits(layer.underlay)
         {
             return Err(DrmError::ScanoutUnsupported);
         }
@@ -1557,6 +1615,7 @@ impl DrmBackend {
                 height: sh as u32,
                 stride: layer.surface.stride,
                 offset: layer.surface.offset,
+                extra_planes: layer.surface.extra_planes,
                 format,
                 modifier,
             },
@@ -1565,6 +1624,7 @@ impl DrmBackend {
         Ok(OverlayScanout {
             framebuffer: scanout.framebuffer,
             gem: scanout.gem,
+            extra_gems: scanout.extra_gems,
             acquire_fence: scanout.acquire_fence,
             ownership: scanout.ownership,
             output: layer.output.to_owned(),
@@ -2260,6 +2320,7 @@ impl DrmBackend {
                 height: client.height as u32,
                 stride: client.stride,
                 offset: client.offset,
+                extra_planes: client.extra_planes,
                 format,
                 modifier,
             },
@@ -2517,6 +2578,7 @@ impl DrmBackend {
                 return Ok(PrimaryScanout {
                     framebuffer: entry.framebuffer,
                     gem: entry.gem,
+                    extra_gems: [None; 3],
                     slot: dmabuf.slot,
                     acquire_fence: dmabuf.acquire_fence,
                     ownership: PrimaryScanoutOwnership::Cached(key),
@@ -2544,6 +2606,7 @@ impl DrmBackend {
             Ok(PrimaryScanout {
                 framebuffer,
                 gem,
+                extra_gems: [None; 3],
                 slot: dmabuf.slot,
                 acquire_fence: dmabuf.acquire_fence,
                 ownership: PrimaryScanoutOwnership::Cached(key),
@@ -2561,6 +2624,7 @@ impl DrmBackend {
             Ok(PrimaryScanout {
                 framebuffer,
                 gem,
+                extra_gems: [None; 3],
                 slot: dmabuf.slot,
                 acquire_fence: dmabuf.acquire_fence,
                 ownership: PrimaryScanoutOwnership::TransientCompositor,
@@ -3215,6 +3279,7 @@ mod tests {
             height: 1080,
             stride: 7680,
             offset: 0,
+            extra_layout: [(0, 0); 3],
             fourcc: DrmFourcc::Argb8888 as u32,
             modifier: u64::from(DrmModifier::Linear),
         };

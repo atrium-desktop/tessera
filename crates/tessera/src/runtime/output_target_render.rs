@@ -827,7 +827,7 @@ impl CompositorRuntime<'_> {
         let physical = self
             .server
             .output_infos()
-            .into_iter()
+            .iter()
             .filter(|output| output.kind.is_physical())
             .collect::<Vec<_>>();
         !physical.is_empty()
@@ -925,6 +925,14 @@ impl CompositorRuntime<'_> {
             .iter()
             .filter_map(|output| output.role.mirror_source().map(str::to_owned))
             .collect();
+        // Resolved while the output slice is borrowed: the frame's late
+        // bookkeeping runs after several `&mut self` calls, and holding the
+        // borrow across them would be a compile error the kind that invites a
+        // gratuitous `.to_vec()`. This is the only fact it needs.
+        let primary_scale = outputs
+            .iter()
+            .find(|output| output.kind.is_physical() && !output.role.is_mirror())
+            .map_or(self.host.scale(), |output| output.geometry.scale.as_f32());
         let color_scheme = self.shell.design().scheme;
         let shadow_style = self
             .config
@@ -982,7 +990,7 @@ impl CompositorRuntime<'_> {
 
             let plan = plan_group_render(
                 &group.outputs,
-                &outputs,
+                outputs,
                 |output| {
                     let target = targets.get(&output.connector)?;
                     if special_full {
@@ -1211,11 +1219,7 @@ impl CompositorRuntime<'_> {
                                 .chrome_intersects_render_area(*area, scale, logical_size)
                         })
                     };
-                    let windows = if overview_active {
-                        self.server.render_windows()
-                    } else {
-                        self.server.unoccluded_render_windows()
-                    };
+                    let windows = self.unoccluded_windows(overview_active);
                     let rendered_shadows =
                         if shadow_style == tessera_desktop::window::WindowShadowStyle::Soft {
                             self.window_shadows.prepare(
@@ -1249,6 +1253,11 @@ impl CompositorRuntime<'_> {
                         },
                     );
                     let is_primary = primary.as_deref() == Some(connector.as_str());
+                    // Collect the desktop frame lists once for this output so
+                    // backdrop capture and main output draw share one
+                    // O(windows × surfaces) occlusion pass.
+                    let prepared_desktop = (!overview_active && window_switcher.is_none())
+                        .then(|| PreparedDesktopFrames::collect(self.server));
                     // The backdrop beneath frosted / glass chrome (ADR-0253),
                     // captured and filtered at this pass boundary.
                     let backdrop_plan = if is_primary && shell_composes && chrome_in_damage_scope {
@@ -1284,6 +1293,8 @@ impl CompositorRuntime<'_> {
                                             self.device,
                                             self.renderer,
                                             self.server,
+                                            &self.windows.windows,
+                                            &self.all_windows.windows,
                                             RenderGeometry {
                                                 logical_size,
                                                 scale,
@@ -1295,6 +1306,7 @@ impl CompositorRuntime<'_> {
                                             soft_shadow_layer.as_ref(),
                                             shadow_style,
                                             offloaded_scene_layer,
+                                            prepared_desktop.as_ref(),
                                         );
                                         canvas.restore();
                                         drawn
@@ -1326,6 +1338,8 @@ impl CompositorRuntime<'_> {
                                     self.device,
                                     self.renderer,
                                     self.server,
+                                    &self.windows.windows,
+                                    &self.all_windows.windows,
                                     RenderGeometry {
                                         logical_size,
                                         scale,
@@ -1337,6 +1351,7 @@ impl CompositorRuntime<'_> {
                                     soft_shadow_layer.as_ref(),
                                     shadow_style,
                                     offloaded_scene_layer,
+                                    prepared_desktop.as_ref(),
                                 )
                                 .map_err(|error| error.to_string())?;
                                 session.restore();
@@ -1360,6 +1375,7 @@ impl CompositorRuntime<'_> {
                                             self.device,
                                             self.renderer,
                                             self.server,
+                                            &self.windows.windows,
                                             scale,
                                             presentation,
                                         );
@@ -1369,6 +1385,7 @@ impl CompositorRuntime<'_> {
                                             self.device,
                                             self.renderer,
                                             self.server,
+                                            &self.windows.windows,
                                             scale,
                                             live_previews,
                                         );
@@ -1381,6 +1398,7 @@ impl CompositorRuntime<'_> {
                                     self.device,
                                     self.renderer,
                                     self.server,
+                                    &self.windows.windows,
                                     scale,
                                     !client_cursor_on_hw_plane,
                                     None,
@@ -2043,10 +2061,6 @@ impl CompositorRuntime<'_> {
         self.damage.last_present_minute = Some(wall_clock_minute());
         self.damage.last_presented_cursor = Some((cursor_shape, cursor_hidden));
         self.damage.last_presented_client_cursor = client_cursor_key;
-        let primary_scale = outputs
-            .iter()
-            .find(|output| output.kind.is_physical() && !output.role.is_mirror())
-            .map_or(self.host.scale(), |output| output.geometry.scale.as_f32());
         self.damage.last_presented_cursor_position = Some((
             (self.input_acc.cursor.0 * primary_scale).round() as i32,
             (self.input_acc.cursor.1 * primary_scale).round() as i32,

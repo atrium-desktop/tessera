@@ -1377,7 +1377,7 @@ impl CompositorRuntime<'_> {
             let topology_changed = resize_requires_redraw_and_cursor_reset(
                 size_changed,
                 needs_recreate,
-                &previous_outputs,
+                previous_outputs,
                 &next_outputs,
             );
             if needs_recreate || size_changed {

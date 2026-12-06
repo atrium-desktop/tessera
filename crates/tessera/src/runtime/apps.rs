@@ -8,9 +8,88 @@ pub(super) struct IconCache {
     pub(super) _images: Vec<optics_gfx::Image>,
     pub(super) map: std::collections::HashMap<String, *mut std::ffi::c_void>,
     pub(super) default_icon: Option<*mut std::ffi::c_void>,
+    /// Application textures in `_images` (as opposed to HUD symbols), for the
+    /// startup/refresh log line.
+    applications: usize,
+    /// Themed HUD symbol textures, likewise.
+    hud: usize,
 }
 
 impl IconCache {
+    /// A cache with no textures. The first batch of an
+    /// [`IconUpload`](super::icon_upload::IconUpload) starts here.
+    pub(super) fn empty() -> Self {
+        Self {
+            _images: Vec::new(),
+            map: std::collections::HashMap::new(),
+            default_icon: None,
+            applications: 0,
+            hud: 0,
+        }
+    }
+
+    /// Upload `decoded[range]` into this cache.
+    ///
+    /// One texture per entry, keyed by every id a window might report as
+    /// `app_id`. A failed upload is logged once and skipped: the entry then
+    /// resolves to [`Self::default_icon`], which is the same fallback chrome
+    /// already draws for an application with no icon at all.
+    pub(super) fn upload_range(
+        &mut self,
+        device: &optics_gfx::Device,
+        decoded: &[DecodedIcon],
+        range: std::ops::Range<usize>,
+    ) {
+        use std::ffi::c_void;
+        for icon in &decoded[range] {
+            let uploaded = optics_gfx::Image::from_bytes(
+                device,
+                icon.width,
+                icon.height,
+                optics_gfx::Format::Bgra8Unorm,
+                &icon.bgra,
+            );
+            let Ok(img) = uploaded else {
+                log::warn!(
+                    "icon: upload failed for {:?}: {:?}",
+                    icon.keys.first().map(String::as_str).unwrap_or("?"),
+                    uploaded.err()
+                );
+                continue;
+            };
+            let ptr = img.as_raw() as *mut c_void;
+            // The dock resolves both icons and running-window matches through
+            // these same keys. HUD symbols overwrite (they refine a generic
+            // symbol); application icons let the first key to claim a texture
+            // win, so a texture shared by several ids is not double-counted.
+            if icon.overwrite {
+                for key in &icon.keys {
+                    self.map.insert(key.clone(), ptr);
+                }
+                self.hud += 1;
+            } else {
+                for key in &icon.keys {
+                    self.map.entry(key.clone()).or_insert(ptr);
+                }
+                self.applications += 1;
+            }
+            self._images.push(img);
+        }
+        if self.default_icon.is_none() {
+            self.default_icon = self.map.get(DEFAULT_ICON_KEY).copied();
+        }
+    }
+
+    /// Application textures uploaded so far.
+    pub(super) fn application_count(&self) -> usize {
+        self.applications
+    }
+
+    /// Themed HUD symbol textures uploaded so far.
+    pub(super) fn hud_count(&self) -> usize {
+        self.hud
+    }
+
     pub(super) fn as_icon_set(&self) -> tessera_shell::component::IconSet {
         tessera_shell::component::IconSet::from_raw_with_default(
             self.map.clone(),
@@ -344,57 +423,21 @@ pub(super) fn decode_icons(
     decoded
 }
 
-/// Upload decoded icons as gfx textures, keyed by every id the window might
-/// report as `app_id`. Pure GPU work: all file I/O and decoding happened in
-/// [`decode_icons`] on the worker thread.
+/// Upload one batch of an icon set into a cache under construction.
+///
+/// GPU work only: every range passed here was already decoded on the worker
+/// thread. The result is private to the caller until the whole set exists —
+/// see [`IconUpload`](super::icon_upload::IconUpload), which owns that
+/// sequencing so the live cache is never left holding a freed handle.
 pub(super) fn build_icon_cache(device: &optics_gfx::Device, decoded: &[DecodedIcon]) -> IconCache {
-    use std::ffi::c_void;
-    let mut images: Vec<optics_gfx::Image> = Vec::new();
-    let mut map: std::collections::HashMap<String, *mut c_void> = std::collections::HashMap::new();
-    let mut hud_count = 0usize;
-
-    for icon in decoded {
-        match optics_gfx::Image::from_bytes(
-            device,
-            icon.width,
-            icon.height,
-            optics_gfx::Format::Bgra8Unorm,
-            &icon.bgra,
-        ) {
-            Ok(img) => {
-                let ptr = img.as_raw() as *mut c_void;
-                // The dock resolves both icons and running-window matches
-                // through these same keys.
-                if icon.overwrite {
-                    for key in &icon.keys {
-                        map.insert(key.clone(), ptr);
-                    }
-                    hud_count += 1;
-                } else {
-                    for key in &icon.keys {
-                        map.entry(key.clone()).or_insert(ptr);
-                    }
-                }
-                images.push(img);
-            }
-            Err(e) => log::warn!(
-                "icon: upload failed for {:?}: {e:?}",
-                icon.keys.first().map(String::as_str).unwrap_or("?")
-            ),
-        }
-    }
-
-    let default_icon = map.get(DEFAULT_ICON_KEY).copied();
-
+    let mut cache = IconCache::empty();
+    cache.upload_range(device, decoded, 0..decoded.len());
     log::info!(
-        "icons: {} application texture(s), {hud_count} themed HUD symbol(s)",
-        images.len().saturating_sub(hud_count)
+        "icons: {} application texture(s), {} themed HUD symbol(s)",
+        cache.application_count(),
+        cache.hud_count()
     );
-    IconCache {
-        _images: images,
-        map,
-        default_icon,
-    }
+    cache
 }
 
 #[cfg(test)]

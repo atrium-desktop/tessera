@@ -261,7 +261,7 @@ fn attach_stub_window(
         OffscreenStream {
             target: OffscreenTarget::Window(tessera_desktop::window::WindowId(1)),
             shm: None,
-            geometry_sig: (0, 0),
+            geometry_sig: (0, 0, 0),
             origin: tessera_primitives::Point { x: 0, y: 0 },
             logical_size: tessera_primitives::Size { w: 100, h: 50 },
             scale_milli: 1000,
@@ -628,7 +628,7 @@ fn test_inv_arch_81_take_all_ends_every_live_stream() {
         OffscreenStream {
             target: OffscreenTarget::Window(tessera_desktop::window::WindowId(1)),
             shm: None,
-            geometry_sig: (0, 0),
+            geometry_sig: (0, 0, 0),
             origin: tessera_primitives::Point { x: 0, y: 0 },
             logical_size: tessera_primitives::Size { w: 64, h: 64 },
             scale_milli: 1000,
@@ -655,7 +655,7 @@ fn test_inv_arch_81_take_all_ends_every_live_stream() {
         OffscreenStream {
             target: OffscreenTarget::VirtualOutput("VIRTUAL-1".into()),
             shm: None,
-            geometry_sig: (1, 1),
+            geometry_sig: (1, 1, 1),
             origin: tessera_primitives::Point { x: 1920, y: 0 },
             logical_size: tessera_primitives::Size { w: 1920, h: 1080 },
             scale_milli: 1000,
@@ -696,7 +696,7 @@ fn live_virtual_outputs_counts_only_live_virtual_streams() {
         OffscreenStream {
             target: OffscreenTarget::Window(tessera_desktop::window::WindowId(1)),
             shm: None,
-            geometry_sig: (0, 0),
+            geometry_sig: (0, 0, 0),
             origin: tessera_primitives::Point { x: 0, y: 0 },
             logical_size: tessera_primitives::Size { w: 64, h: 64 },
             scale_milli: 1000,
@@ -727,7 +727,7 @@ fn live_virtual_outputs_counts_only_live_virtual_streams() {
         OffscreenStream {
             target: OffscreenTarget::VirtualOutput("VIRTUAL-1".into()),
             shm: None,
-            geometry_sig: (1, 1),
+            geometry_sig: (1, 1, 1),
             origin: tessera_primitives::Point { x: 1920, y: 0 },
             logical_size: tessera_primitives::Size { w: 1920, h: 1080 },
             scale_milli: 1000,
@@ -769,7 +769,7 @@ fn test_inv_arch_79_offscreen_streams_exclude_physical_damage() {
         OffscreenStream {
             target: OffscreenTarget::Window(tessera_desktop::window::WindowId(3)),
             shm: None,
-            geometry_sig: (0, 0),
+            geometry_sig: (0, 0, 0),
             origin: tessera_primitives::Point { x: 2000, y: 40 },
             logical_size: tessera_primitives::Size { w: 64, h: 64 },
             scale_milli: 1000,
@@ -851,7 +851,7 @@ fn test_inv_arch_76_virtual_output_stream_preserves_physical_direct_scanout() {
         OffscreenStream {
             target: OffscreenTarget::VirtualOutput("VIRTUAL-1".into()),
             shm: None,
-            geometry_sig: (1, 1),
+            geometry_sig: (1, 1, 1),
             origin: tessera_primitives::Point { x: 1920, y: 0 },
             logical_size: tessera_primitives::Size { w: 1920, h: 1080 },
             scale_milli: 1000,

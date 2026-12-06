@@ -114,9 +114,11 @@ pub struct OffscreenStream {
     /// The SHM readback target; `None` when the stream runs the dmabuf
     /// transport (its surface and canvas live in [`DmabufStream`]).
     pub shm: Option<OffscreenShmTarget>,
-    /// Window/output model signatures at the last geometry re-resolution;
-    /// the live geometry is re-resolved only when one of them moves.
-    pub geometry_sig: (u64, u64),
+    /// Window/output model signatures at the last geometry re-resolution:
+    /// `(membership, placement, outputs_revision)`. The live geometry is
+    /// re-resolved only when one of them moves — a window's *title* cannot
+    /// change an offscreen geometry.
+    pub geometry_sig: (u64, u64, u64),
     /// Logical origin and extent at the last geometry re-resolution, for
     /// renders between re-resolutions and the cursor hit test.
     pub origin: tessera_primitives::Point,

@@ -70,7 +70,9 @@ build = []
 dev = ["serde_json"]
 
 [tessera-i18n]
-normal = ["serde", "toml"]
+# Deliberately dependency-free: the catalogs are generated `match` tables
+# (ADR-0283), so this crate cannot re-acquire a parser or a derived visitor.
+normal = []
 build = []
 dev = []
 

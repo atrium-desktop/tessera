@@ -133,6 +133,7 @@ impl BluetoothBackend for UnavailableBackend {
 pub struct BluetoothHandle {
     cmd_tx: mpsc::Sender<BluetoothCommand>,
     snapshot: Arc<Mutex<BluetoothSnapshot>>,
+    revision: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl BluetoothHandle {
@@ -144,8 +145,10 @@ impl BluetoothHandle {
             state: backend.state(),
             devices: backend.devices(),
         }));
+        let revision = Arc::new(std::sync::atomic::AtomicU64::new(1));
 
         let worker_snapshot = snapshot.clone();
+        let worker_revision = revision.clone();
         thread::Builder::new()
             .name("tessera-bluetooth".into())
             .spawn(move || {
@@ -182,16 +185,28 @@ impl BluetoothHandle {
                     // Asynchronous state also moves without a command (a peer
                     // arriving, a link dropping), so poll before publishing.
                     backend.poll();
-                    if let Ok(mut snap) = worker_snapshot.lock() {
-                        snap.enabled = backend.enabled();
-                        snap.state = backend.state();
-                        snap.devices = backend.devices();
+                    let next_enabled = backend.enabled();
+                    let next_state = backend.state();
+                    let next_devices = backend.devices();
+                    if let Ok(mut snap) = worker_snapshot.lock()
+                        && (snap.enabled != next_enabled
+                            || snap.state != next_state
+                            || snap.devices != next_devices)
+                    {
+                        snap.enabled = next_enabled;
+                        snap.state = next_state;
+                        snap.devices = next_devices;
+                        worker_revision.fetch_add(1, std::sync::atomic::Ordering::Release);
                     }
                 }
             })
             .expect("failed to spawn bluetooth worker thread");
 
-        Self { cmd_tx, snapshot }
+        Self {
+            cmd_tx,
+            snapshot,
+            revision,
+        }
     }
 
     /// Try spawning with the native BlueZ backend, falling back to an inert
@@ -237,6 +252,18 @@ impl BluetoothHandle {
     /// Dispatch an asynchronous forget request.
     pub fn forget(&self, address: String) {
         let _ = self.cmd_tx.send(BluetoothCommand::Forget { address });
+    }
+
+    /// Monotonic revision bumped whenever the background Bluetooth worker
+    /// observes a state or device-list change.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Try reading the latest snapshot without blocking the frame thread on
+    /// the `nice +10` background worker (avoids priority inversion).
+    pub fn try_snapshot(&self) -> Option<BluetoothSnapshot> {
+        self.snapshot.try_lock().ok().map(|s| s.clone())
     }
 
     /// Read the latest snapshot without blocking.

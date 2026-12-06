@@ -14,6 +14,114 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+### Changed
+- **Optics v0.0.100.** Every dma-buf import (client buffers, closing-window
+  ghosts, output-target imports, stream capture) goes through the single
+  `optics_gfx::Image::import_dmabuf(&Device, DmabufImage)` entry point that
+  replaces the per-variant imports. Ownership stays `Borrowed` and every
+  descriptor handed to gfx is still a duplicate, so fd lifetimes are unchanged.
+- **Scheduling protection is layered, not switched (ADR-0285).** The layer
+  modelled four independent questions as one `enabled` flag: may the frame loop
+  take a realtime slot, may it take a CPU, what nice should it run at, and how
+  much memory may be locked. Only the first two need privilege, so a nested or
+  unprivileged session got none of them — and `scripts/run-nested-dev.sh` is
+  nested by definition, so the documented development loop ran the frame thread
+  at `nice 0` in direct competition with every `cargo` worker. `SchedPlan` now
+  carries `FrameClass` (`Realtime` | `Unprivileged`), an independent pin mask,
+  `frame_nice`, and a `MemoryLock` policy. `frame_nice` is applied in **both**
+  classes; a nested session resolves through
+  `without_privileged_elevation()` and keeps the nice. `scheduling.pin_frame`
+  now defaults to **false** — the frame loop's one serial burst of work needs
+  the scheduler's freedom to use a second core, and its protection from a
+  compile is priority, which applies on whichever core it runs on.
+  `scheduling.memory_lock` (`current` | `all` | `off`) replaces an unconditional
+  `mlockall(MCL_CURRENT | MCL_FUTURE)`, which made the compositor's own growth
+  unreclaimable under exactly the memory pressure a compile creates.
+  `delegation::diagnosis` now reports only the limits the resolved plan needs, so
+  a nested session that requests nothing privileged is silent instead of being
+  told to install a system-level drop-in.
+- **Video underlay has its own policy (ADR-0286).** Overlay offload and
+  subsurface video underlay were gated by the same `TESSERA_OVERLAY_OFFLOAD`
+  environment variable, so a browser `<video>` — which lives on a subsurface and
+  is never a legal overlay candidate — could not leave the composite path in any
+  default session. They are now independent: `OverlayPlaneAllocation` carries a
+  `policy` and an `underlay` bit, `Host` exposes
+  `set_overlay_offload_enabled` and `set_underlay_offload_enabled` separately, and
+  **underlay is on by default** (`TESSERA_UNDERLAY_OFFLOAD=0` disables it). An
+  underlay decides only that the video is not re-sampled into the compositor
+  framebuffer; every composited pixel above it is drawn exactly as composition
+  drew it, which is why it does not belong behind the overlay hardware-validation
+  gate. Each hole is still proven by the complete-set `TEST_ONLY`.
+- **A rescan's GPU upload is paced across frames (ADR-0287).** Every application
+  icon texture was created in one iteration, so one frame per rescan interval
+  carried every `vkCreateImage` the desktop owns — a visible hitch on a
+  thirty-second cadence. `IconUpload` uploads `ICONS_PER_FRAME` textures per
+  frame and publishes the catalog in the step that also installs the cache, so no
+  frame carries more than `ICONS_PER_FRAME` uploads. A rescan that resolves an
+  identical catalog now uploads nothing instead of rebuilding identical textures.
+- **An over-capacity damage set no longer collapses to a full-output repaint
+  (ADR-0288).** `normalize_damage_rects` bounds a frame's damage at 64 rects.
+  Above that it returned the bounding box of the whole input — and the box of a
+  top chrome band plus a bottom dock band is the entire output, so exactly the
+  busiest frames lost all localization and became full-output repaints: the 16F
+  round trip and every full-target pass the damage pipeline exists to avoid.
+  The fallback now groups rects into row bands (a rect joins every band it
+  overlaps vertically; each band is the exact union of its members), so two
+  vertically separated areas stay two strips. Coverage remains exact, the result
+  always fits the engine's capacity, and the non-overflow path is unchanged.
+  Both fallbacks now read the whole input rather than the partial decomposition
+  — feeding them the prefix would have stranded every unprocessed rect, the
+  stale-pixel failure the function's own comment warns about.
+- **`Server::output_infos()` returns a borrow.** The frame path asked for the
+  output list six to eight times per presented frame and each call cloned every
+  `OutputInfo` (connector name and available modes included).
+  `output_infos_owned()` exists for the callers that really need to own it.
+
+- **Window state is observed once per frame and diffed into facts (ADR-0284).**
+  Every consumer of window state derived it independently — the snapshot
+  fan-out, damage assessment, the presentation-group plan, and each render pass
+  all called `Server::windows()`/`render_windows()` — and every consumer reacted
+  to *any* change, because the only signal was a `u64` content hash that
+  included `position`. Dragging a window therefore set the shell's `dirty` flag
+  on every frame (a full chrome layout plus display-list rebuild), re-cloned the
+  whole window list several times, re-planned presentation groups, repainted a
+  full-width dock damage band, and broadcast `WindowsChanged` to every IPC
+  subscriber — 120 times a second, to report a number no subscriber acts on.
+  `tessera-desktop::window::diff` now owns the vocabulary (`Geometry`,
+  `Change`, `Diff`, and `Scope` with `membership` / `placement` / `metadata`
+  facts), `tessera-wayland::Derived` is the single per-frame observation, and
+  each consumer asks its own question: a drag is `placement_only` — it repaints
+  and recomposes and does nothing else. `Shell::set_windows` and
+  `ChromeUpdate::{Windows, AllWindows}` carry `identity_changed` /
+  `membership_changed` instead of unconditionally invalidating the scene. The
+  per-millisecond signature memo is deleted; it existed to make repeated
+  derivations cheap, and there is now one derivation. `windows_filtered` indexes
+  the surface table once for parent and modality resolution instead of
+  rescanning it per window (O(windows × surfaces) on a browser's subsurface
+  tree), and `WindowShadowStyle::reach` is the single definition of shadow
+  footprint, consumed by damage assessment and the shadow renderer alike.
+- **An interactive resize configures the client once per dispatch pass.** Each
+  pointer motion event used to allocate a state array and post
+  `xdg_toplevel.configure` + `xdg_surface.configure`, so a high-resolution mouse
+  made the client rebuild its buffer several times per displayed frame for
+  intermediate sizes that were never composited. The model still follows every
+  event; the wire configure is coalesced per pass and `finish_interactive` posts
+  the authoritative final size.
+- **The translated message catalog is generated, and builds are 5 minutes
+  faster (ADR-0283).** `tessera-i18n` used to derive `serde::Deserialize` on a
+  292-field struct and parse embedded TOML at startup. Instantiating that
+  visitor is one ~300k-line IR function; LLVM spent 294 s of a 320 s compile in
+  `LLVM_thinlto`, on a single core, at the end of every build of the six
+  packages `scripts/run-drm-dev.sh` builds — which is what made a build appear
+  to hang "at 224 of 228" units. The locale TOML files are now the single
+  source of truth, `cargo run -p xtask -- i18n --write` renders
+  `crates/tessera-i18n/src/messages.rs` as flat `match` tables, and
+  `cargo run -p xtask -- i18n` fails closed on a stale table, a missing or
+  unknown key, catalogs out of order, differing placeholders, untranslated
+  copy, and an interpolation method that disagrees with its message. A clean
+  six-package `release-fast` build drops from 5 m 21 s to 45 s, and the crate
+  no longer depends on `serde` or `toml`.
+
 ## [0.0.108] - 2026-12-04
 
 ### Changed

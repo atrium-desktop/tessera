@@ -24,7 +24,7 @@ crates/
   tessera-design          product design tokens, themes, and glass materials
   tessera-desktop         pure desktop state, windows, workspaces, layouts, and deterministic rules
   tessera-env             shared process environment, tracing/log bridge, and runtime hygiene
-  tessera-i18n            locale negotiation and translated chrome message catalog
+  tessera-i18n            locale negotiation and generated translated message tables (ADR-0283)
   tessera-idle            out-of-process idle detection and inhibition sidecar
   tessera-ipc             Unix socket transport, framing, client, and server connection handling
   tessera-launch-services desktop application discovery, icon lookup, process launching, and intent search (ADR-0164)

@@ -313,7 +313,11 @@ impl DrmBackend {
             }
         };
 
-        apply_overlay_policy(&mut selected, self.overlay_offload_enabled);
+        apply_plane_policy(
+            &mut selected,
+            self.overlay_offload_enabled,
+            self.underlay_offload_enabled,
+        );
         let any_link_bad = selected.outputs.iter().any(|output| output.link_bad);
         if !any_link_bad && display_signature(&selected) == display_signature(&self.displays) {
             // Probe created fresh mode blobs. The existing display set remains
@@ -616,7 +620,12 @@ impl DrmBackend {
     }
 
     pub(super) fn release_scanout(&mut self, scanout: PrimaryScanout) {
-        self.release_scanout_parts(scanout.framebuffer, scanout.gem, scanout.ownership);
+        self.release_scanout_parts(
+            scanout.framebuffer,
+            scanout.gem,
+            scanout.extra_gems,
+            scanout.ownership,
+        );
     }
 
     pub(super) fn release_scanout_options(&mut self, scanouts: &mut [Option<PrimaryScanout>]) {
@@ -628,13 +637,19 @@ impl DrmBackend {
     }
 
     pub(super) fn release_overlay_scanout(&mut self, overlay: OverlayScanout) {
-        self.release_scanout_parts(overlay.framebuffer, overlay.gem, overlay.ownership);
+        self.release_scanout_parts(
+            overlay.framebuffer,
+            overlay.gem,
+            overlay.extra_gems,
+            overlay.ownership,
+        );
     }
 
     fn release_scanout_parts(
         &mut self,
         framebuffer: control::framebuffer::Handle,
         gem: BufferHandle,
+        extra_gems: [Option<BufferHandle>; 3],
         ownership: PrimaryScanoutOwnership,
     ) {
         match ownership {
@@ -646,6 +661,11 @@ impl DrmBackend {
                 }
                 if let Err(error) = card.close_buffer(gem) {
                     log::warn!("DRM: failed to close imported GEM handle: {error}");
+                }
+                for extra_gem in extra_gems.into_iter().flatten() {
+                    if let Err(error) = card.close_buffer(extra_gem) {
+                        log::warn!("DRM: failed to close imported auxiliary GEM handle: {error}");
+                    }
                 }
             }
             PrimaryScanoutOwnership::Cached(key) => {

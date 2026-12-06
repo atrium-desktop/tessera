@@ -10,9 +10,13 @@ fn main() {
     let debug_vrm = debug_assets.join("avatar.vrm");
     let debug_vrma = debug_assets.join("avatar.vrma");
     let debug_motions = debug_assets.join("motions");
-    println!("cargo:rerun-if-changed={}", debug_vrm.display());
-    println!("cargo:rerun-if-changed={}", debug_vrma.display());
-    println!("cargo:rerun-if-changed={}", debug_motions.display());
+    // Watch the parent directory, never a path that may not exist. Cargo treats
+    // an unreadable `rerun-if-changed` path as a permanently stale build-script
+    // fingerprint, which re-ran this script (and re-linked tessera-shell) on
+    // every single build. The parent exists, so the fingerprint stays stable
+    // and dropping in `avatar.vrm`/`motions/` later still triggers a rerun.
+    println!("cargo:rerun-if-changed={}", debug_assets.display());
+    println!("cargo:rerun-if-env-changed=TESSERA_AVATAR_DEBUG_DIR");
     if std::env::var_os("CARGO_FEATURE_PERSONA").is_some() && debug_vrm.is_file() {
         let motion = if debug_motions.is_dir() {
             " with motion library"

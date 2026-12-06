@@ -193,6 +193,7 @@ fn cached_client_ownership_is_direct_client_only() {
         height: 4,
         stride: 16,
         offset: 0,
+        extra_layout: [(0, 0); 3],
         fourcc: 0,
         modifier: 0,
     });
@@ -347,8 +348,24 @@ fn imported_buffer_exposes_single_xrgb_plane() {
         format: DrmFourcc::Xrgb8888,
         offset: 0,
         gem: BufferHandle::from(std::num::NonZeroU32::new(1).unwrap()),
+        extra_planes: [None; 3],
     };
     assert_eq!(buffer.size(), (1920, 1080));
+
+    let y_gem = BufferHandle::from(std::num::NonZeroU32::new(10).unwrap());
+    let uv_gem = BufferHandle::from(std::num::NonZeroU32::new(11).unwrap());
+    let nv12 = ImportedBuffer {
+        size: (1920, 1080),
+        stride: 1920,
+        modifier: DrmModifier::Linear,
+        format: DrmFourcc::Nv12,
+        offset: 0,
+        gem: y_gem,
+        extra_planes: [Some((uv_gem, 1920, 1920 * 1080)), None, None],
+    };
+    assert_eq!(nv12.pitches(), [1920, 1920, 0, 0]);
+    assert_eq!(nv12.offsets(), [0, 1920 * 1080, 0, 0]);
+    assert_eq!(nv12.handles(), [Some(y_gem), Some(uv_gem), None, None]);
     assert_eq!(buffer.format(), DrmFourcc::Xrgb8888);
     assert_eq!(buffer.pitches(), [7680, 0, 0, 0]);
     assert_eq!(buffer.offsets(), [0; 4]);

@@ -285,7 +285,10 @@ impl Chrome for ControlledWindowGuard {
             ChromeUpdate::InteractionDomains(snapshot) => {
                 self.interaction_domains = snapshot.clone();
             }
-            ChromeUpdate::Windows(windows) => {
+            ChromeUpdate::Windows { windows, .. } => {
+                // Recomputing this per snapshot is O(windows) and cheap; the
+                // answer only changes with membership or read-only authority,
+                // both of which ride the same push.
                 self.has_guarded_windows = windows.iter().any(is_guarded_window);
             }
             ChromeUpdate::Appearance(design) => self.design = *design,

@@ -499,6 +499,7 @@ mod tests {
             modifier: 0,
             offset: 0,
             stride: 1280 * 4,
+            extra_planes: [None; 3],
             acquire_fence: -1,
             geometry: SurfaceGeometry::default(),
             opaque_region: None,

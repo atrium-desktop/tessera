@@ -219,6 +219,24 @@ Always-on-top is the window-stacking band, not an overlay plane.
 | Cursor | At most one compatible ARGB8888 linear plane per active CRTC | Compositor-owned cursor sprite; allocation maximizes coverage across all CRTCs | Allows a visible cursor without reclaiming the primary plane |
 | Overlay | Discovered per CRTC; one validated candidate only when `TESSERA_OVERLAY_OFFLOAD=1` | One topmost, opaque, single-surface client window; no chrome, cursor, effects, or scene composition | Offloads that client from the composite; rejection falls back to composition |
 
+Overlay offload and subsurface video underlay are two different bypasses with
+two different default policies:
+
+| Bypass | Where the client's pixels go | Default | Gate |
+|--------|------------------------------|---------|------|
+| Overlay offload | On a plane **above** a composited Primary | off | `TESSERA_OVERLAY_OFFLOAD=1` |
+| Video underlay (ADR-0277) | On a plane **below** Primary, with a transparent hole punched in Primary | **on** | `TESSERA_UNDERLAY_OFFLOAD=0` disables |
+
+They are separate because they carry different risk. An overlay changes what
+the desktop looks like — it decides which pixels the compositor does not draw —
+so it stays behind an explicit hardware-validation gate. An underlay leaves
+every composited pixel above it exactly as composition drew it; the video simply
+stops being re-sampled into the compositor framebuffer every frame. Keeping the
+underlay behind the overlay gate meant a browser `<video>` — which lives on a
+subsurface and is never a legal overlay candidate — could not leave the
+composite path in any default session. Both paths still prove the complete plane
+set with one atomic `TEST_ONLY` before anything scans out.
+
 A missing cursor plane is not a startup failure. The cursor falls back to
 software composition, which blocks direct scanout while the cursor is
 visible. The cursor is a cursor output layer, never a generic overlay: it
@@ -349,7 +367,8 @@ A single opaque dma-buf *subsurface* can sit on a plane *below* Primary while
 Primary punches a transparent hole at that subsurface's z-order (ADR-0277), so
 browser and player video keeps its controls, subtitles, and overlapping windows
 composited above it. This is the complement of overlay offload, which needs one
-topmost single-surface window.
+topmost single-surface window. Unlike overlay offload it is **enabled by
+default**; `TESSERA_UNDERLAY_OFFLOAD=0` turns it off.
 
 Underlay engages through a dual signal: `wp_content_type_v1` "video" (or a YUV
 buffer) engages immediately, and an untagged RGB subsurface engages only after
@@ -393,11 +412,34 @@ Leaving direct scanout forces full compositor damage and invalidates cached
 backdrop inputs. The software state changes to composited only after the
 fallback framebuffer has been accepted.
 
-## Backdrop Effect Recomputation and Material Fade
+## Backdrop Capture and Material Dispatch
 
-Backdrop effects decouple scene capture from material composition (ADR-0163):
-- **Scene Refresh**: Triggered when client windows, desktop geometry, or blur sigma change. Re-captures the desktop scene and executes the Dual-Kawase pyramid blur passes.
-- **Material Recompute**: Triggered on material property updates (e.g. frost opacity, wash alpha, glass tint) while the underlying scene and sigma remain valid. Reuses the cached blurred scene output without re-recording blur compute passes, sustaining high-refresh frame pacing during chrome enter/exit transitions.
+A frosted or liquid-glass material captures the desktop beneath its bodies and
+filters it (ADR-0253, ADR-0277). The cost model is one capture pass plus one
+blur plus one material dispatch **per frame that repaints a body**, and there is
+no cross-frame reuse of the filtered result:
+
+- The capture pass re-draws the wallpaper and the client scene into an image
+  sized to the union of the bodies' padded reaches, scoped to those regions.
+- The blur runs over that capture at full physical resolution. Downsampling was
+  rejected (Optics ADR-0163): liquid-glass refraction samples the sharp capture
+  directly, and a downsampled source smears behind a sharp lens edge.
+- The material's compute dispatch filters the blurred capture into the slab the
+  output pass draws under chrome.
+
+What decides whether a frame pays for it is damage. `BackdropPlan::widen`
+(ADR-0253, `[INV-MAT-09]`) expands any damage rect that intersects a body's
+sampling reach — the body padded by three sigmas plus the lens reach — to that
+whole body, because the body *shows* a blur of what surrounds it. A video
+playing under or beside a glass dock therefore repaints the dock every frame,
+which is the intended semantics and the dominant steady-state cost of a
+backdrop-sampling material. `[appearance] material = "opaque"` (the default)
+pays none of it: `ChromeBackdrop::release` drops every filter and capture when
+the effective material stops sampling the backdrop.
+
+The only cross-frame reuse is of the *filter objects* and the capture image
+itself, keyed by `(output, frame slot)` and reallocated only when the capture
+size changes — not of their contents.
 
 ## Window-Switcher Transition
 

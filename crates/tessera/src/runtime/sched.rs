@@ -21,33 +21,41 @@ pub(crate) use core::{
 /// Resolve the scheduling knobs from the `[compositor]` config into a
 /// [`SchedPlan`].
 ///
-/// `compositor.realtime` is an opt-in master switch: when off (or when running
-/// a nested development session inside an outer Wayland compositor), the frame
-/// loop keeps the process's inherited scheduling class and multi-core CPU mask
-/// so it never pins itself onto the single dedicated CPU core owned at
-/// `SCHED_FIFO` by the outer host compositor. When on for a bare-metal DRM
-/// session, the plan pins and elevates the frame thread. The plan is computed
-/// **once at startup** so the frame/feeder/background split stays coherent
-/// across worker restarts.
+/// `compositor.realtime` is an opt-in master switch for the *privileged*
+/// half of the plan. When it is off — or when the session is a nested
+/// development run inside an outer Wayland compositor — the frame loop drops
+/// the realtime class and the dedicated CPU pin, because taking either from
+/// the host is not a nested session's to take. It keeps the configured nice
+/// level ([`SchedPlan::without_privileged_elevation`]): that needs no
+/// privilege, and it is what keeps the loop responsive while a compile runs,
+/// which is the whole point of the layer. The plan is computed **once at
+/// startup** so the frame/feeder/background split stays coherent across
+/// worker restarts.
 pub(super) fn plan_from_config(
     config: Option<&tessera_config::Config>,
     nested: bool,
 ) -> core::SchedPlan {
     let cfg = config.map(|c| c.compositor.clone()).unwrap_or_default();
-    if nested || !cfg.realtime {
-        // Realtime off or nested preview session: report a plan that does not
-        // pin/elevate, leaving scheduling and affinity untouched.
-        return core::SchedPlan::disabled();
-    }
     let s = &cfg.scheduling;
-    let pin_frame = s.pin_frame;
-    let rt_priority = s.rt_priority as i32;
-    let frame_nice = s.frame_nice;
-    let mut plan = core::SchedPlan::detect(pin_frame, rt_priority, frame_nice);
-    // A user-specified pin CPU takes precedence over the auto-detected lowest
-    // online CPU.
+    let memory_lock = match s.memory_lock {
+        tessera_config::MemoryLockConfig::Current => core::MemoryLock::Current,
+        tessera_config::MemoryLockConfig::All => core::MemoryLock::All,
+        tessera_config::MemoryLockConfig::Off => core::MemoryLock::Off,
+    };
+    let mut plan = core::SchedPlan::detect(
+        cfg.realtime,
+        s.pin_frame,
+        s.rt_priority as i32,
+        s.frame_nice,
+        memory_lock,
+    );
+    // A user-specified pin CPU takes precedence over the auto-detected
+    // preferred core.
     if let Some(cpu) = s.pin_cpu {
         plan = plan.with_frame_pin(cpu);
+    }
+    if nested {
+        return plan.without_privileged_elevation();
     }
     plan
 }
@@ -66,15 +74,14 @@ pub(super) fn watchdog_from_config(
     ))
 }
 
-/// Apply the frame-loop realtime/pin schedule to the **calling** thread. Must
-/// be called once at the top of `run_loop` so the frame thread is configured
-/// before the first frame.
+/// Apply the frame-loop schedule to the **calling** thread. Must be called
+/// once at the top of `run_loop` so the frame thread is configured before the
+/// first frame.
 ///
-/// When the config has realtime disabled this is a no-op.
+/// Always applies: even a session with no realtime privileges gets the
+/// configured nice level, which is the only protection such a session has.
 pub(super) fn arm_frame_thread(plan: &core::SchedPlan) {
-    if plan.realtime_enabled() {
-        core::make_current_frame_thread(plan);
-    }
+    core::make_current_frame_thread(plan);
 }
 
 /// Verify that the kernel grants the privileges the plan needs, and log one
@@ -84,15 +91,17 @@ pub(super) fn arm_frame_thread(plan: &core::SchedPlan) {
 /// `LimitMEMLOCK` on `tessera.service` are clamped by the user manager's hard
 /// limits, so a session can be configured for realtime and still run without
 /// it. Checking the effective limits once at startup turns that silent
-/// degradation into a named, fixable condition.
+/// degradation into a named, fixable condition. Only the limits the plan
+/// actually needs are checked, so a session that asked for nothing privileged
+/// is never told to install anything.
 pub(super) fn verify_delegation(plan: &core::SchedPlan) {
     delegation::report(plan);
 }
 
-/// Lock the compositor's memory so background-IO pressure (and hence swap
-/// latency) cannot push the frame path out to disk. Best-effort; needs an
+/// Lock the compositor's resident memory so background-IO pressure (and hence
+/// swap latency) cannot push the frame path out to disk. Best-effort; needs an
 /// unlimited `RLIMIT_MEMLOCK`, which [`verify_delegation`] reports when the
 /// session did not inherit one.
-pub(super) fn lockdown_frame_memory() {
-    core::lockdown_memory();
+pub(super) fn lockdown_frame_memory(plan: &core::SchedPlan) {
+    core::lockdown_memory(plan.memory_lock());
 }

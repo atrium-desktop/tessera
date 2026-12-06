@@ -547,24 +547,39 @@ the consequence, not the diagnosis.
 
 ```toml
 [compositor]
-realtime = true # master switch for the whole scheduling layer
+realtime = true # master switch for the privileged half of the plan
 
 [compositor.scheduling]
-pin_frame = true    # pin the frame loop to its own logical CPU
-pin_cpu = 0         # optional: specific CPU index (default: lowest online)
+pin_frame = false   # pin the frame loop to its own logical CPU (off: see below)
+pin_cpu = 3         # optional: specific CPU index (default: preferred P-core)
 rt_priority = 10    # SCHED_FIFO/SCHED_RR level, 1..=99
-frame_nice = -10    # fallback nice when realtime is not permitted
+frame_nice = -10    # frame thread nice; applies in both scheduling classes
 watchdog_ms = 100   # stall budget before a frame-stall warning is logged
+memory_lock = "current" # "current" | "all" | "off"
 ```
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `[compositor] realtime` | bool | `true` | Master switch. Off leaves the frame loop at the inherited scheduling class. |
-| `scheduling.pin_frame` | bool | `true` | Pin the frame loop to a dedicated logical CPU; background threads fan out across the rest. |
-| `scheduling.pin_cpu` | integer | `0` (lowest online) | Specific logical CPU for the frame loop when `pin_frame` is on. |
+| `[compositor] realtime` | bool | `true` | Master switch for the *privileged* half: `SCHED_FIFO`/`SCHED_RR` and the dedicated CPU. Off drops both and keeps `frame_nice`. |
+| `scheduling.pin_frame` | bool | `false` | Pin the frame loop to a dedicated logical CPU; background threads fan out across the rest. |
+| `scheduling.pin_cpu` | integer | auto | Specific logical CPU for the frame loop when `pin_frame` is on. |
 | `scheduling.rt_priority` | integer | `10` | `SCHED_FIFO`/`SCHED_RR` priority, `1..=99`. Keep below the kernel's critical tasks. |
-| `scheduling.frame_nice` | integer | `-10` | Fallback `nice` for the frame thread when realtime is not permitted. |
+| `scheduling.frame_nice` | integer | `-10` | Frame-thread `nice`. Applied in **both** classes, so an unprivileged or nested session still wins against a compile. |
 | `scheduling.watchdog_ms` | integer | `100` | If the frame loop stalls longer than this, the compositor logs a warning. `0` disables the watchdog. |
+| `scheduling.memory_lock` | string | `"current"` | How much memory to `mlockall`: `current` (resident set), `all` (also every future page), `off`. |
+
+`pin_frame` is off by default. The frame loop is one serial thread whose frame
+is a burst of CPU work — scene observation, layout, draw encoding — and a
+one-CPU affinity mask removes the scheduler's ability to give that burst a
+second core when it needs one. What protects the loop from a `cargo build` is
+its priority (`realtime`/`frame_nice`), which applies on whichever core it runs
+on. Enable pinning when the loop's worst case has been measured to fit one core
+and jitter matters more than throughput.
+
+`memory_lock = "all"` (`MCL_FUTURE`) is a process-wide commitment: it also
+removes the kernel's ability to reclaim this process's pages, so the
+compositor's own growth becomes unreclaimable during exactly the memory
+pressure a compile creates. The default locks only the resident hot set.
 
 The privileges this needs must be granted one level **above** the compositor's
 own unit. `LimitRTPRIO`, `LimitNICE`, and `LimitMEMLOCK` on
@@ -588,8 +603,10 @@ grep -E 'Max realtime priority|Max nice priority|Max locked memory' \
 cannot confirm the grant.
 
 Running the compositor outside the unit (bare TTY, nested development) inherits
-whatever the shell was given; a nested session additionally disables the plan so
-it never pins itself onto the outer compositor's dedicated core.
+whatever the shell was given. A nested session additionally drops the realtime
+class and the CPU pin — it must not take either from the outer compositor that
+is compositing it — but keeps `frame_nice`, which is the protection that
+survives without any privilege.
 
 
 ## Screenshots

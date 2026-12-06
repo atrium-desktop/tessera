@@ -1,6 +1,7 @@
 use super::*;
 
-type IconSnapshot = std::collections::BTreeMap<std::path::PathBuf, Option<IconFileStamp>>;
+pub(super) type IconSnapshot =
+    std::collections::BTreeMap<std::path::PathBuf, Option<IconFileStamp>>;
 pub(super) struct AppScanRequest {
     pub(super) icon_theme: String,
     pub(super) scale: u32,
@@ -12,15 +13,6 @@ pub(super) type AppScanResult = (
     IconSnapshot,
     Vec<DecodedIcon>,
 );
-pub(super) type WindowEventSignature = Vec<(
-    tessera_desktop::window::WindowId,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    Option<String>,
-)>;
 
 /// Per-gesture state of an in-flight compositor-owned touchpad swipe:
 /// finger count, per-axis pixel accumulators, the latched axis, and the
@@ -347,6 +339,16 @@ pub(super) struct CompositorRuntime<'engine> {
     pub(super) icon_scale: u32,
     pub(super) launcher_apps: Vec<tessera_desktop::app::Entry>,
     pub(super) icon_cache: IconCache,
+    /// A catalog whose icons are still uploading, if any.
+    ///
+    /// A rescan can hand over a few hundred decoded bitmaps at once.
+    /// Uploading them all in one iteration put every `vkCreateImage` the
+    /// desktop owns on one frame; this plan spreads the set across frames and
+    /// is the only thing allowed to replace `icon_cache`, so a published
+    /// texture is never freed while chrome still points at it.
+    pub(super) icon_upload: Option<IconUpload>,
+    /// The catalog waiting for [`CompositorRuntime::icon_upload`] to finish.
+    pub(super) pending_catalog: Option<PendingCatalog>,
     pub(super) icon_snapshot: IconSnapshot,
     pub(super) shell: tessera_shell::Shell,
     pub(super) input_acc: InputAccumulator,
@@ -404,6 +406,9 @@ pub(super) struct CompositorRuntime<'engine> {
     /// planner always exists; the commit path is enabled only by
     /// `TESSERA_OVERLAY_OFFLOAD=1` until a real KMS system test has passed.
     pub(super) overlay_offload_enabled: bool,
+    /// Whether a subsurface video underlay may bypass composition (ADR-0277).
+    /// Independent of `overlay_offload_enabled`.
+    pub(super) underlay_offload_enabled: bool,
     /// Overlay placement and transition policy. The pure state machine owns
     /// activation, buffer-only updates, replacement, and deactivation.
     pub(super) overlay_state: tessera_composite::presentation::OverlayState,
@@ -512,7 +517,13 @@ pub(super) struct CompositorRuntime<'engine> {
         std::sync::Arc<std::sync::Mutex<tessera_audit::AuditLog<tessera_audit::journal::Entry>>>,
     pub(super) live: std::sync::Arc<LiveState>,
     pub(super) ipc: Option<tessera_ipc::Server>,
-    pub(super) last_win_sig: Option<WindowEventSignature>,
+    /// This frame's observation of the visible workspace's window set, with the
+    /// change it represents versus the previous frame. Every consumer of window
+    /// state in this frame reads it instead of re-walking the surface table; see
+    /// `tessera_wayland::Derived`.
+    pub(super) windows: tessera_wayland::Derived,
+    /// The same, for the workspace-global set (dock strip, window capture).
+    pub(super) all_windows: tessera_wayland::Derived,
     /// Presentation ownership resolved for the current frame (ADR-0183).
     ///
     /// `Server::space_use()` is scanned exactly once per frame, at the top of
@@ -524,12 +535,6 @@ pub(super) struct CompositorRuntime<'engine> {
     /// The verdict last announced to chrome and IPC subscribers, kept only so
     /// a repeated verdict does not re-broadcast.
     pub(super) published_space_use: Option<tessera_desktop::window::SpaceUse>,
-    /// Content hash of the last fanned-out window snapshot; the full
-    /// `Server::windows()` clone only happens when this changes.
-    pub(super) last_windows_hash: Option<u64>,
-    /// Same gate for the workspace-global `Server::all_windows()` snapshot
-    /// pushed to the dock.
-    pub(super) last_all_windows_hash: Option<u64>,
     pub(super) last_ws_sig: Option<u64>,
     pub(super) last_interaction_domain_revision: Option<u64>,
     pub(super) last_outputs_revision: Option<u64>,
@@ -540,9 +545,13 @@ pub(super) struct CompositorRuntime<'engine> {
     /// outputs only change on hotplug/mode switches, so the interval is
     /// recomputed only when the revision moves.
     pub(super) cached_presentation_interval: (u64, std::time::Duration),
-    /// Cached presentation-group plan keyed by output revision.
-    pub(super) cached_presentation_groups:
-        (u64, u64, Vec<tessera_desktop::output::PresentationGroup>),
+    /// Cached presentation-group plan keyed by output revision and the frame's
+    /// own window placement/membership identity.
+    pub(super) cached_presentation_groups: (
+        u64,
+        (u64, u64),
+        Vec<tessera_desktop::output::PresentationGroup>,
+    ),
     /// Presentation groups whose in-flight page flips are currently gating the
     /// next redraw when multiple disjoint groups exist. Empty means wait on all
     /// groups (every group busy). For single-group sessions (1 output, mirror,
@@ -578,6 +587,12 @@ pub(super) struct CompositorRuntime<'engine> {
     /// device set only moves on hotplug, which the same event iteration
     /// observes anyway. Probed at `TOUCHPAD_PROBE_INTERVAL` instead.
     pub(super) input_status_last_probe: std::time::Instant,
+    /// Last `NetworkHandle::revision` reconciled on the frame thread.
+    pub(super) last_network_revision: u64,
+    /// Last `BluetoothHandle::revision` reconciled on the frame thread.
+    pub(super) last_bluetooth_revision: u64,
+    /// Last time `config.toml` mtime was `stat()`ed for hot-reload.
+    pub(super) config_reload_last_probe: std::time::Instant,
     pub(super) host_system: std::sync::Arc<dyn crate::host_system::HostSystem>,
     pub(super) _preview_sandbox: Option<PreviewSandbox>,
 }

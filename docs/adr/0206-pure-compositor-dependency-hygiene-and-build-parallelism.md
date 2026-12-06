@@ -16,6 +16,7 @@ negative_knowledge: true
 - Amends: [ADR-0159](0159-package-boundaries-follow-capabilities.md)
 - Related: [ADR-0026](0026-configuration-system.md), [ADR-0070](0070-svg-cursors-with-bundled-bibata-fallback.md)
 - Amended by: [ADR-0279](0279-build-profiles-keep-symbolication-and-ship-stripped.md) — the diagnostic profile keeps symbolication and the shipping profile stays stripped
+- Amended by: [ADR-0283](0283-translation-catalogs-are-generated-match-tables.md) — a leaf crate may not own the build's critical path; the i18n catalog is generated, not derived
 
 ---
 

@@ -759,6 +759,16 @@ impl Host {
         }
     }
 
+    /// Enable subsurface video underlay (ADR-0277). Nested presentation has no
+    /// planes. Independent of [`Self::set_overlay_offload_enabled`]: an
+    /// underlay leaves every composited pixel above it intact, so it does not
+    /// belong behind the overlay hardware-validation gate.
+    pub fn set_underlay_offload_enabled(&mut self, enabled: bool) {
+        if let Self::Drm(host) = self {
+            host.set_underlay_offload_enabled(enabled);
+        }
+    }
+
     /// Overlay planes discovered on the active DRM outputs, as value
     /// snapshots. Nested presentation owns no KMS planes and returns empty.
     pub fn overlay_planes(&self) -> Vec<OverlayPlaneInfo> {

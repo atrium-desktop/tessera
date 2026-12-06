@@ -678,11 +678,27 @@ pub enum ChromeUpdate<'a> {
     InteractionDomains(&'a InteractionDomainSnapshot),
     AgentActivity(&'a AgentActivity),
     AppCatalog(&'a AppCatalog),
-    Windows(&'a [Window]),
+    Windows {
+        windows: &'a [Window],
+        /// Whether the new snapshot can change anything a chrome surface
+        /// paints: the set itself, identity, focus, modality, attention, or
+        /// content type. `false` means the snapshot differs only in placement,
+        /// so a component that lays windows out from its own geometry keeps its
+        /// cached layout — this is what makes a window drag cheap.
+        identity_changed: bool,
+        /// Whether the *set* changed (a window mapped, unmapped, or changed
+        /// stacking role). Components that maintain a fixed slot per window
+        /// rebuild only then.
+        membership_changed: bool,
+    },
     /// Every mapped toplevel across all workspaces (the global counterpart of
     /// [`ChromeUpdate::Windows`], which carries only the visible set). Only
     /// components whose strip is workspace-global — the dock — consume this.
-    AllWindows(&'a [Window]),
+    AllWindows {
+        windows: &'a [Window],
+        identity_changed: bool,
+        membership_changed: bool,
+    },
     /// Device-pixel (HiDPI) scale of the output the chrome renders on, so a
     /// component can snap hairline geometry to the device pixel grid.
     Scale(f32),

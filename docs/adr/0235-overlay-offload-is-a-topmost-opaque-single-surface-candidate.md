@@ -1,4 +1,5 @@
 ---
+- Amended by: [ADR-0286](0286-video-underlay-is-its-own-policy.md) — *Video Underlay Is Its Own Policy*: the underlay bypass has its own gate and default
 id: ADR-0235
 title: "Overlay Offload Is a Topmost Opaque Single-Surface Candidate, Never a General Layer"
 status: accepted

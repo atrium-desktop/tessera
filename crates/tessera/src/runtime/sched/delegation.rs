@@ -21,7 +21,7 @@
 //! the exact remediation. Per-syscall failures stay at debug: they are the
 //! consequence, not the diagnosis.
 
-use super::core::{SchedPlan, ThreadRole};
+use super::core::{MemoryLock, SchedPlan, ThreadRole};
 
 /// The drop-in that grants the privileges, relative to the workspace root.
 const DROP_IN_SOURCE: &str =
@@ -120,14 +120,22 @@ impl Privilege {
 ///
 /// Pure so the wording that operators depend on is unit-tested rather than
 /// discovered in the field.
-pub(crate) fn diagnosis(privilege: Privilege, rt_priority: i32, frame_nice: i32) -> Option<String> {
+pub(crate) fn diagnosis(privilege: Privilege, plan: &SchedPlan) -> Option<String> {
     let mut missing: Vec<String> = Vec::new();
-    if !privilege.allows_rtprio(rt_priority) {
-        missing.push(format!(
-            "RLIMIT_RTPRIO={} (needs {rt_priority})",
-            privilege.rtprio
-        ));
+    if plan.realtime_enabled() {
+        let rt_priority = plan.rt_priority_for(ThreadRole::Frame);
+        if !privilege.allows_rtprio(rt_priority) {
+            missing.push(format!(
+                "RLIMIT_RTPRIO={} (needs {rt_priority})",
+                privilege.rtprio
+            ));
+        }
     }
+    // The frame thread's nice is applied in *every* class, so it is checked in
+    // every class. A session that cannot lower its nice still runs; it just
+    // says so, because that difference is "responsive while compiling" versus
+    // "not".
+    let frame_nice = plan.nice_for(ThreadRole::Frame);
     if !privilege.allows_nice(frame_nice) {
         missing.push(format!(
             "RLIMIT_NICE={} (needs {})",
@@ -135,7 +143,7 @@ pub(crate) fn diagnosis(privilege: Privilege, rt_priority: i32, frame_nice: i32)
             20 - frame_nice
         ));
     }
-    if !privilege.allows_mlockall() {
+    if plan.memory_lock() != MemoryLock::Off && !privilege.allows_mlockall() {
         missing.push(format!("RLIMIT_MEMLOCK={}", privilege.memlock));
     }
     if missing.is_empty() {
@@ -157,12 +165,7 @@ pub(crate) fn diagnosis(privilege: Privilege, rt_priority: i32, frame_nice: i32)
 /// Called before any worker thread exists, so the message is not interleaved
 /// with frame-loop traffic and the operator sees it at the top of the session.
 pub(crate) fn report(plan: &SchedPlan) {
-    if !plan.realtime_enabled() {
-        return;
-    }
-    let rt_priority = plan.rt_priority_for(ThreadRole::Frame);
-    let frame_nice = plan.nice_for(ThreadRole::Frame);
-    if let Some(message) = diagnosis(Privilege::effective(), rt_priority, frame_nice) {
+    if let Some(message) = diagnosis(Privilege::effective(), plan) {
         log::warn!("{message}");
     }
 }
@@ -170,6 +173,7 @@ pub(crate) fn report(plan: &SchedPlan) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::sched::core::MemoryLock;
 
     const GRANTED: Privilege = Privilege {
         rtprio: UNLIMITED,
@@ -184,15 +188,27 @@ mod tests {
         memlock: 8 * 1024 * 1024,
     };
 
+    /// A bare-metal session: realtime, no pin, nice -10, resident memory
+    /// locked.
+    fn full_plan() -> SchedPlan {
+        SchedPlan::detect(true, false, 10, -10, MemoryLock::Current)
+    }
+
+    /// What a nested development session resolves to: no realtime, no pin,
+    /// but the nice level and the memory lock kept.
+    fn nested_plan() -> SchedPlan {
+        full_plan().without_privileged_elevation()
+    }
+
     #[test]
     fn an_unlimited_delegation_needs_no_diagnosis() {
-        assert_eq!(diagnosis(GRANTED, 10, -10), None);
+        assert_eq!(diagnosis(GRANTED, &full_plan()), None);
     }
 
     #[test]
     fn the_pam_defaults_report_all_three_limits_with_the_remediation() {
         let message =
-            diagnosis(PAM_DEFAULTS, 10, -10).expect("default PAM limits leave the plan unmet");
+            diagnosis(PAM_DEFAULTS, &full_plan()).expect("default PAM limits leave the plan unmet");
         assert!(message.contains("RLIMIT_RTPRIO=0 (needs 10)"), "{message}");
         assert!(message.contains("RLIMIT_NICE=0 (needs 30)"), "{message}");
         assert!(message.contains("RLIMIT_MEMLOCK=8388608"), "{message}");
@@ -206,14 +222,39 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_session_only_reports_what_it_actually_asks_for() {
+        // The nested plan wants no realtime slot, so the PAM `RTPRIO=0` is not
+        // a shortfall and must not be reported: telling a development session
+        // to install a system-level drop-in for a privilege it never requested
+        // is exactly the noise that makes operators stop reading the warning.
+        let message = diagnosis(PAM_DEFAULTS, &nested_plan())
+            .expect("the nested plan still cannot lower its nice");
+        assert!(!message.contains("RLIMIT_RTPRIO"), "{message}");
+        assert!(message.contains("RLIMIT_NICE=0 (needs 30)"), "{message}");
+        assert!(message.contains("RLIMIT_MEMLOCK=8388608"), "{message}");
+    }
+
+    #[test]
+    fn a_nested_session_with_no_privileged_requests_is_silent() {
+        // Nothing privileged asked for: no warning at all.
+        let plan =
+            SchedPlan::detect(true, false, 10, 0, MemoryLock::Off).without_privileged_elevation();
+        assert_eq!(diagnosis(PAM_DEFAULTS, &plan), None);
+    }
+
+    #[test]
     fn a_granted_rt_limit_covers_the_configured_priority() {
         let privilege = Privilege {
             rtprio: 50,
             ..GRANTED
         };
-        assert_eq!(diagnosis(privilege, 10, -10), None);
+        assert_eq!(diagnosis(privilege, &full_plan()), None);
         // One below the configured priority is still a shortfall.
-        assert!(diagnosis(privilege, 51, -10).is_some());
+        let tight = Privilege {
+            rtprio: 9,
+            ..GRANTED
+        };
+        assert!(diagnosis(tight, &full_plan()).is_some());
     }
 
     #[test]
@@ -223,14 +264,14 @@ mod tests {
             ..GRANTED
         };
         assert!(
-            diagnosis(privilege, 10, -10).is_some(),
+            diagnosis(privilege, &full_plan()).is_some(),
             "nice -10 needs RLIMIT_NICE >= 30, not 29"
         );
         let privilege = Privilege {
             nice: 30,
             ..GRANTED
         };
-        assert_eq!(diagnosis(privilege, 10, -10), None);
+        assert_eq!(diagnosis(privilege, &full_plan()), None);
     }
 
     #[test]
@@ -247,8 +288,18 @@ mod tests {
             ..GRANTED
         };
         assert!(
-            diagnosis(privilege, 10, -10).is_some(),
-            "mlockall locks the whole heap, so only an unlimited grant satisfies it"
+            diagnosis(privilege, &full_plan()).is_some(),
+            "mlockall locks the resident set, so only an unlimited grant satisfies it"
         );
+    }
+
+    #[test]
+    fn an_off_memory_lock_never_needs_memlock() {
+        let plan = SchedPlan::detect(true, false, 10, -10, MemoryLock::Off);
+        let privilege = Privilege {
+            memlock: 0,
+            ..GRANTED
+        };
+        assert_eq!(diagnosis(privilege, &plan), None);
     }
 }

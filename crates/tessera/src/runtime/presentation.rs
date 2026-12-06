@@ -78,7 +78,7 @@ impl CompositorRuntime<'_> {
         // path repaints the software cursor.
         self.host.poll_hardware_cursor_retry();
         let outputs = self.server.output_infos();
-        let placements = self.hardware_cursor_placements(&outputs);
+        let placements = self.hardware_cursor_placements(outputs);
         let scale = outputs
             .first()
             .map(|o| o.geometry.scale.as_f32())
@@ -299,7 +299,7 @@ impl CompositorRuntime<'_> {
         let mut client_cursor_key: Option<(usize, u64)> = None;
         if self.hardware_cursor_available() {
             let outputs = self.server.output_infos();
-            let placements = self.hardware_cursor_placements(&outputs);
+            let placements = self.hardware_cursor_placements(outputs);
             if cursor_hidden {
                 let allow_client_hw_cursor = !session_locked
                     && !mirror_present
@@ -484,7 +484,7 @@ impl CompositorRuntime<'_> {
         // animation, which outlives the server-side session and still needs the
         // live set to keep its fading cards.
         let switcher_windows = if switcher_state.is_some() || self.shell.window_switcher_active() {
-            self.server.windows()
+            self.windows.windows.clone()
         } else {
             Vec::new()
         };
@@ -523,10 +523,9 @@ impl CompositorRuntime<'_> {
         let mut primary_damage = assessed_damage.primary_output;
         let overlay_buffer_changed = assessed_damage.overlay_buffer_changed;
         let mut sampled_surface_ids = assessed_damage.sampled_surface_ids;
-        let has_mirror_target =
-            has_active_mirror_target(&self.server.output_infos(), |connector| {
-                self.output_targets.contains_key(connector)
-            });
+        let has_mirror_target = has_active_mirror_target(self.server.output_infos(), |connector| {
+            self.output_targets.contains_key(connector)
+        });
         let cursor_plane_changed = self.hardware_cursor_available()
             && (self.damage.last_presented_cursor != Some((cursor_shape, cursor_hidden))
                 || self.damage.last_presented_client_cursor != client_cursor_key
@@ -672,7 +671,9 @@ impl CompositorRuntime<'_> {
         // composite, or the fallback frame could skip rendering and show a
         // frozen image.
         let was_scanout = self.primary_plane_state.is_direct();
+        let observed_windows = std::mem::take(&mut self.windows);
         let output_layer_plans = self.plan_output_layers(
+            &observed_windows.windows,
             physical_size,
             logical_size,
             scale,
@@ -680,6 +681,7 @@ impl CompositorRuntime<'_> {
             client_cursor_on_hw_plane,
             frame_capture.is_some() || self.streams.any_output_live(),
         );
+        self.windows = observed_windows;
         if let Some(overlay) = &output_layer_plans.overlay {
             self.overlay_telemetry
                 .record(self.host.name(), &overlay.plan);
@@ -688,30 +690,33 @@ impl CompositorRuntime<'_> {
             self.underlay_telemetry
                 .record(self.host.name(), &underlay.plan);
         }
-        let wanted_overlay =
-            if self.overlay_offload_enabled && !mirror_present && self.direct_outputs.is_empty() {
-                output_layer_plans
-                    .overlay
-                    .as_ref()
-                    .and_then(|audit| {
-                        tessera_composite::presentation::OverlayPlacement::from_plan(
-                            &audit.plan,
-                            audit.output.clone()?,
-                            audit.target,
-                        )
+        let wanted_overlay = if (self.overlay_offload_enabled || self.underlay_offload_enabled)
+            && !mirror_present
+            && self.direct_outputs.is_empty()
+        {
+            output_layer_plans
+                .overlay
+                .as_ref()
+                .filter(|_| self.overlay_offload_enabled)
+                .and_then(|audit| {
+                    tessera_composite::presentation::OverlayPlacement::from_plan(
+                        &audit.plan,
+                        audit.output.clone()?,
+                        audit.target,
+                    )
+                })
+                .or_else(|| {
+                    output_layer_plans.underlay.as_ref().and_then(|audit| {
+                        let output = audit.output.clone()?;
+                        self.output_targets
+                            .contains_key(&output)
+                            .then(|| audit.plan.placement(output, audit.target))
+                            .flatten()
                     })
-                    .or_else(|| {
-                        output_layer_plans.underlay.as_ref().and_then(|audit| {
-                            let output = audit.output.clone()?;
-                            self.output_targets
-                                .contains_key(&output)
-                                .then(|| audit.plan.placement(output, audit.target))
-                                .flatten()
-                        })
-                    })
-            } else {
-                None
-            };
+                })
+        } else {
+            None
+        };
         let overlay_change = self.overlay_state.reconcile(wanted_overlay);
         if overlay_change.requires_primary_repaint() {
             self.damage.force_full_redraw = true;
@@ -1244,11 +1249,11 @@ impl CompositorRuntime<'_> {
                     .unwrap_or_default();
                 let rendered_shadows =
                     if shadow_style == tessera_desktop::window::WindowShadowStyle::Soft {
-                        let windows = if overview_active {
-                            self.server.render_windows()
-                        } else {
-                            self.server.unoccluded_render_windows()
-                        };
+                        // The frame's own observation, narrowed to windows
+                        // that can reach a pixel. Re-deriving here would walk
+                        // the surface table once per output pass and could
+                        // disagree with the snapshot the damage pass assessed.
+                        let windows = self.unoccluded_windows(overview_active);
                         self.window_shadows.prepare(
                             self.device,
                             self.canvas,
@@ -1346,6 +1351,9 @@ impl CompositorRuntime<'_> {
                         } else {
                             None
                         };
+                        let freeze_prepared_desktop = (!overview_active
+                            && window_switcher.is_none())
+                        .then(|| PreparedDesktopFrames::collect(self.server));
                         let freeze_slab = match freeze_plan.as_ref() {
                             Some(plan) => {
                                 let captured = match self.freeze_backdrop.capture_target(
@@ -1370,6 +1378,8 @@ impl CompositorRuntime<'_> {
                                                 self.device,
                                                 self.renderer,
                                                 self.server,
+                                                &self.windows.windows,
+                                                &self.all_windows.windows,
                                                 render_geometry,
                                                 overview_active,
                                                 overview_progress,
@@ -1378,6 +1388,7 @@ impl CompositorRuntime<'_> {
                                                 soft_shadow_layer.as_ref(),
                                                 shadow_style,
                                                 None,
+                                                freeze_prepared_desktop.as_ref(),
                                             )
                                         },
                                     ),
@@ -1436,6 +1447,8 @@ impl CompositorRuntime<'_> {
                                 self.device,
                                 self.renderer,
                                 self.server,
+                                &self.windows.windows,
+                                &self.all_windows.windows,
                                 render_geometry,
                                 overview_active,
                                 overview_progress,
@@ -1444,6 +1457,7 @@ impl CompositorRuntime<'_> {
                                 soft_shadow_layer.as_ref(),
                                 shadow_style,
                                 None,
+                                freeze_prepared_desktop.as_ref(),
                             )?;
                             if let Some(slab) = freeze_slab.as_ref() {
                                 slab.draw(&s2);
@@ -1480,6 +1494,7 @@ impl CompositorRuntime<'_> {
                                         self.device,
                                         self.renderer,
                                         self.server,
+                                        &self.windows.windows,
                                         scale,
                                         presentation,
                                     );
@@ -1489,6 +1504,7 @@ impl CompositorRuntime<'_> {
                                         self.device,
                                         self.renderer,
                                         self.server,
+                                        &self.windows.windows,
                                         scale,
                                         &live_previews,
                                     );
@@ -1498,6 +1514,7 @@ impl CompositorRuntime<'_> {
                                     self.device,
                                     self.renderer,
                                     self.server,
+                                    &self.windows.windows,
                                     scale,
                                     include_live_cursor,
                                     cursor_position,
@@ -1603,6 +1620,10 @@ impl CompositorRuntime<'_> {
                     } else {
                         None
                     };
+                    let union_prepared_desktop = (!overview_active
+                        && window_switcher.is_none()
+                        && !self.screenshot_freeze.active())
+                    .then(|| PreparedDesktopFrames::collect(self.server));
                     let backdrop_slab = match backdrop_plan.as_ref() {
                         Some(plan) => {
                             let captured = match self
@@ -1625,6 +1646,8 @@ impl CompositorRuntime<'_> {
                                             self.device,
                                             self.renderer,
                                             self.server,
+                                            &self.windows.windows,
+                                            &self.all_windows.windows,
                                             render_geometry,
                                             overview_active,
                                             overview_progress,
@@ -1635,6 +1658,7 @@ impl CompositorRuntime<'_> {
                                             self.overlay_state
                                                 .active()
                                                 .map(OffloadedSceneLayer::from_placement),
+                                            union_prepared_desktop.as_ref(),
                                         )
                                     },
                                 ),
@@ -1684,6 +1708,8 @@ impl CompositorRuntime<'_> {
                             self.device,
                             self.renderer,
                             self.server,
+                            &self.windows.windows,
+                            &self.all_windows.windows,
                             render_geometry,
                             overview_active,
                             overview_progress,
@@ -1694,6 +1720,7 @@ impl CompositorRuntime<'_> {
                             self.overlay_state
                                 .active()
                                 .map(OffloadedSceneLayer::from_placement),
+                            union_prepared_desktop.as_ref(),
                         )?;
                     }
 
@@ -1724,6 +1751,7 @@ impl CompositorRuntime<'_> {
                                 self.device,
                                 self.renderer,
                                 self.server,
+                                &self.windows.windows,
                                 scale,
                                 presentation,
                             );
@@ -1733,6 +1761,7 @@ impl CompositorRuntime<'_> {
                                 self.device,
                                 self.renderer,
                                 self.server,
+                                &self.windows.windows,
                                 scale,
                                 &live_previews,
                             );
@@ -1778,6 +1807,7 @@ impl CompositorRuntime<'_> {
                         self.device,
                         self.renderer,
                         self.server,
+                        &self.windows.windows,
                         scale,
                         include_live_cursor,
                         cursor_position,
@@ -1877,7 +1907,7 @@ impl CompositorRuntime<'_> {
                 if let Some(id) = self.shell.take_picked_window()
                     && let Some(pick) = self.pending_pick.take()
                 {
-                    let result = if self.server.windows().iter().any(|w| w.id == id) {
+                    let result = if self.windows.windows.iter().any(|w| w.id == id) {
                         Ok(tessera_protocol::PickResult::Window { id })
                     } else {
                         Err("the picked window is gone".to_owned())
@@ -1942,6 +1972,7 @@ impl CompositorRuntime<'_> {
                         self.device,
                         self.renderer,
                         self.server,
+                        &self.windows.windows,
                         physical_size,
                         scale,
                     );
@@ -2585,38 +2616,51 @@ impl CompositorRuntime<'_> {
                 });
             }
         }
-        let windows_hash = self.server.windows_signature();
-        if self.last_windows_hash != Some(windows_hash) {
-            let win_snapshot = self.server.windows();
-            let sig: WindowEventSignature = win_snapshot
-                .iter()
-                .map(|w| {
-                    (
-                        w.id,
-                        w.state.activated,
-                        w.state.maximized,
-                        w.state.fullscreen,
-                        w.minimized,
-                        w.always_on_top,
-                        w.title.clone(),
-                    )
-                })
-                .collect();
-            if self.last_win_sig.as_ref() != Some(&sig) {
-                self.last_win_sig = Some(sig);
-                if let Some(s) = self.ipc.as_ref() {
-                    s.broadcast(tessera_protocol::Event::WindowsChanged);
-                }
-            }
-            self.live.set_windows(win_snapshot.clone());
-            self.shell.set_windows(win_snapshot);
+        // One derivation of each window set, shared by every consumer in this
+        // frame. `windows` is the visible set (chrome, IPC, damage, and the
+        // presentation-group plan all read it); `all_windows` is the
+        // workspace-global set the dock's running strip and window capture read.
+        //
+        // The derivation answers *what changed* as a `Scope`, and each consumer
+        // asks its own question of it: a window drag must repaint and recompose
+        // (`placement`), must not rebuild the chrome scene (`chrome()`), and must
+        // not wake IPC subscribers (`ipc_event()`).
+        //
+        // Nothing is cloned for a consumer that does not need it. An unchanged
+        // set publishes nothing; a placement-only change publishes nothing but
+        // still hands chrome the new coordinates it lays windows out from.
+        let next_windows = self.server.derive_visible_windows(Some(&self.windows));
+        let next_all_windows = self.server.derive_all_windows(Some(&self.all_windows));
+        let window_scope = next_windows.scope;
+        if window_scope.ipc_snapshot() {
+            self.live.set_windows(next_windows.windows.clone());
         }
-        let all_windows_hash = self.server.all_windows_signature();
-        if self.last_all_windows_hash != Some(all_windows_hash) {
-            let all_windows = self.server.all_windows();
-            self.live.set_all_windows(all_windows.clone());
-            self.shell.set_all_windows(all_windows);
+        if window_scope.chrome() {
+            self.shell
+                .set_windows(next_windows.windows.clone(), true, window_scope.membership);
+        } else if window_scope.placement {
+            // The coordinates changed and nothing chrome paints did: hand over
+            // the new placement for hit-testing and hit-region work without
+            // invalidating a scene that cannot depend on it.
+            self.shell
+                .set_windows(next_windows.windows.clone(), false, false);
         }
+        let all_scope = next_all_windows.scope;
+        if !all_scope.is_empty() {
+            self.live.set_all_windows(next_all_windows.windows.clone());
+            self.shell.set_all_windows(
+                next_all_windows.windows.clone(),
+                all_scope.chrome(),
+                all_scope.membership,
+            );
+        }
+        if window_scope.ipc_event()
+            && let Some(s) = self.ipc.as_ref()
+        {
+            s.broadcast(tessera_protocol::Event::WindowsChanged);
+        }
+        self.windows = next_windows;
+        self.all_windows = next_all_windows;
         let ws_sig = self.server.workspace_signature();
         if self.last_ws_sig != Some(ws_sig) {
             let ws_snap = self.server.workspace_snapshot();
@@ -2628,7 +2672,7 @@ impl CompositorRuntime<'_> {
         }
         let outputs_revision = self.server.outputs_revision();
         if self.last_outputs_revision != Some(outputs_revision) {
-            let output_snapshot = self.server.output_infos();
+            let output_snapshot = self.server.output_infos_owned();
             self.live.set_outputs(output_snapshot.clone());
             let display_changed = self.system_status.display.configurable
                 != (self.host.name() == "drm")

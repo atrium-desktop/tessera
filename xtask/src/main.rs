@@ -26,6 +26,7 @@ fn print_usage() {
            check-system-files\n  \
            check-panics [--update]\n  \
            check-profile\n  \
+           i18n [--write]\n  \
            optics [--tag-only | --set <TAG>]"
     );
 }
@@ -69,6 +70,16 @@ fn main() -> Result<()> {
             tasks::check_panics::run(parsed)
         }
         "check-profile" => tasks::check_profile::run(),
+        "i18n" => {
+            let mut parsed = tasks::i18n::Args::default();
+            for arg in args {
+                match arg.as_str() {
+                    "--write" => parsed.write = true,
+                    other => bail!("unknown argument for i18n: {other}"),
+                }
+            }
+            tasks::i18n::run(parsed)
+        }
         "optics" => {
             let mut parsed = tasks::optics::Args::default();
             while let Some(arg) = args.next() {

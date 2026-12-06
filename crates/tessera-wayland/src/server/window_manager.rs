@@ -611,6 +611,7 @@ impl Server {
                     modifier: dmabuf.map_or(0, |db| db.modifier),
                     stride: dmabuf.map_or(0, |db| db.stride),
                     offset: dmabuf.map_or(0, |db| db.offset),
+                    extra_planes: dmabuf.map_or([None; 3], |db| db.extra_planes),
                     opacity,
                     color: frame.color.clone(),
                 })
@@ -1669,7 +1670,18 @@ impl Server {
     }
 
     /// The live backend-reported outputs for IPC and chrome.
-    pub fn output_infos(&self) -> Vec<tessera_desktop::output::OutputInfo> {
+    ///
+    /// Borrowed, not cloned: `OutputInfo` owns the connector name and its
+    /// available modes, and the frame path asked for this list six to eight
+    /// times per presented frame. Callers that must own it (IPC serialization,
+    /// a snapshot handed to another thread) use [`Self::output_infos_owned`].
+    pub fn output_infos(&self) -> &[tessera_desktop::output::OutputInfo] {
+        &self.state.output_infos
+    }
+
+    /// An owned copy of [`Self::output_infos`], for a caller that outlives the
+    /// borrow or hands the list elsewhere.
+    pub fn output_infos_owned(&self) -> Vec<tessera_desktop::output::OutputInfo> {
         self.state.output_infos.clone()
     }
 

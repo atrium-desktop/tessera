@@ -31,6 +31,7 @@ negative_knowledge: true
 > placement. The placement/ownership/list decisions below remain; the formula
 > and the `source_origin` clipping rule are superseded.
 - Related: [ADR-0202](0202-single-pass-full-output-backdrop-capture-and-glass-interior-compute-elision.md), [ADR-0204](0204-frame-scheduling-reserves-a-runqueue-the-desktop-does-not-use.md)
+- Amended by: [ADR-0288](0288-over-capacity-damage-degrades-in-shape-not-coverage.md) — an over-capacity set degrades to covering row bands, never to the bounding box of everything
 
 ---
 

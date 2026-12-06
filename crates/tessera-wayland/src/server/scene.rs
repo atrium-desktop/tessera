@@ -615,6 +615,7 @@ impl Server {
                     modifier: db.modifier,
                     offset: db.offset,
                     stride: db.stride,
+                    extra_planes: db.extra_planes,
                     acquire_fence: db.resolved_acquire_fence(),
                     geometry: tessera_primitives::SurfaceGeometry {
                         position: origin,
@@ -1109,6 +1110,7 @@ impl Server {
                     modifier: dmabuf.modifier,
                     offset: dmabuf.offset,
                     stride: dmabuf.stride,
+                    extra_planes: dmabuf.extra_planes,
                     acquire_fence: dmabuf.resolved_acquire_fence(),
                     geometry: tessera_primitives::SurfaceGeometry {
                         position: surface_draw_origin(surface),
@@ -1320,6 +1322,7 @@ impl Server {
                     modifier: dmabuf.modifier,
                     offset: dmabuf.offset,
                     stride: dmabuf.stride,
+                    extra_planes: dmabuf.extra_planes,
                     acquire_fence: dmabuf.resolved_acquire_fence(),
                     geometry: self.interaction_domain_surface_geometry(
                         surface,
@@ -1481,6 +1484,7 @@ impl Server {
                     modifier: buffer.modifier,
                     offset: buffer.offset,
                     stride: buffer.stride,
+                    extra_planes: buffer.extra_planes,
                     acquire_fence: buffer.resolved_acquire_fence(),
                     geometry: tessera_primitives::SurfaceGeometry {
                         position: surface.position,
@@ -1526,6 +1530,7 @@ impl Server {
                         modifier: buffer.modifier,
                         offset: buffer.offset,
                         stride: buffer.stride,
+                        extra_planes: buffer.extra_planes,
                         acquire_fence: buffer.resolved_acquire_fence(),
                         geometry: tessera_primitives::SurfaceGeometry {
                             position: surface.position,
@@ -1715,6 +1720,7 @@ impl Server {
                     modifier: buffer.modifier,
                     offset: buffer.offset,
                     stride: buffer.stride,
+                    extra_planes: buffer.extra_planes,
                     acquire_fence: buffer.resolved_acquire_fence(),
                     geometry: tessera_primitives::SurfaceGeometry {
                         position,
@@ -2023,6 +2029,7 @@ impl Server {
                 modifier: dmabuf.modifier,
                 offset: dmabuf.offset,
                 stride: dmabuf.stride,
+                extra_planes: dmabuf.extra_planes,
                 acquire_fence: dmabuf.resolved_acquire_fence(),
                 geometry,
                 presentation_hint: surface.presentation_hint,
@@ -2253,6 +2260,7 @@ impl Server {
                 modifier: db.modifier,
                 offset: db.offset,
                 stride: db.stride,
+                extra_planes: db.extra_planes,
                 acquire_fence: db.resolved_acquire_fence(),
                 geometry: tessera_primitives::SurfaceGeometry {
                     position: tessera_primitives::Point {

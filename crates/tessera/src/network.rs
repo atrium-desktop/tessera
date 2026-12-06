@@ -60,6 +60,7 @@ pub struct NetworkServiceOptions {
 pub struct NetworkHandle {
     commands: mpsc::Sender<Request>,
     snapshot: Arc<Mutex<NetworkSnapshot>>,
+    revision: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl NetworkHandle {
@@ -70,19 +71,47 @@ impl NetworkHandle {
             BackendKind::Unavailable,
             "the network service is not reachable",
         )));
+        let revision = Arc::new(std::sync::atomic::AtomicU64::new(1));
         let (commands, command_rx) = mpsc::channel();
         let thread_snapshot = snapshot.clone();
+        let thread_revision = revision.clone();
         if let Err(error) = std::thread::Builder::new()
             .name("tessera-network".into())
             .spawn(move || {
                 // Background network client: de-prioritized off the frame CPU.
                 crate::runtime::sched::mark_background();
-                run_client(socket, options, thread_snapshot, command_rx);
+                run_client(
+                    socket,
+                    options,
+                    thread_snapshot,
+                    thread_revision,
+                    command_rx,
+                );
             })
         {
             log::error!("failed to spawn the network service client: {error}");
         }
-        Self { commands, snapshot }
+        Self {
+            commands,
+            snapshot,
+            revision,
+        }
+    }
+
+    /// Monotonic revision bumped whenever the background client publishes a
+    /// new snapshot. Lock-free so the frame thread avoids mutex contention and
+    /// cloning when nothing changed.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Try reading the latest service snapshot without blocking the frame
+    /// thread on the `nice +10` background worker (avoids priority inversion).
+    pub fn try_snapshot(&self) -> Option<NetworkSnapshot> {
+        self.snapshot
+            .try_lock()
+            .ok()
+            .map(|snapshot| snapshot.clone())
     }
 
     /// The latest service snapshot, without blocking.
@@ -130,6 +159,7 @@ fn run_client(
     socket: PathBuf,
     options: NetworkServiceOptions,
     snapshot: Arc<Mutex<NetworkSnapshot>>,
+    revision: Arc<std::sync::atomic::AtomicU64>,
     commands: Receiver<Request>,
 ) {
     let mut child: Option<Child> = None;
@@ -152,6 +182,7 @@ fn run_client(
             discard_commands(&commands);
             set_unavailable(
                 &snapshot,
+                &revision,
                 "the network service socket directory is not private",
             );
             std::thread::sleep(RECONNECT_DELAY);
@@ -174,7 +205,11 @@ fn run_client(
                     Ok(stream) => stream,
                     Err(_) => {
                         discard_commands(&commands);
-                        set_unavailable(&snapshot, "the network service is not reachable");
+                        set_unavailable(
+                            &snapshot,
+                            &revision,
+                            "the network service is not reachable",
+                        );
                         std::thread::sleep(RECONNECT_DELAY);
                         continue;
                     }
@@ -232,7 +267,7 @@ fn run_client(
                     );
                     break;
                 }
-                Ok(event) => apply_event(&snapshot, event),
+                Ok(event) => apply_event(&snapshot, &revision, event),
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => break,
             }
@@ -263,7 +298,7 @@ fn run_client(
         // later: reconnecting with a stale passphrase would connect to a
         // network the user has since moved away from.
         discard_commands(&commands);
-        set_unavailable(&snapshot, &connection_error);
+        set_unavailable(&snapshot, &revision, &connection_error);
         std::thread::sleep(RECONNECT_DELAY);
     }
 }
@@ -295,9 +330,17 @@ fn socket_parent_is_private(path: &Path) -> bool {
         && metadata.permissions().mode() & 0o022 == 0
 }
 
-fn set_unavailable(snapshot: &Arc<Mutex<NetworkSnapshot>>, reason: &str) {
+fn set_unavailable(
+    snapshot: &Arc<Mutex<NetworkSnapshot>>,
+    revision: &std::sync::atomic::AtomicU64,
+    reason: &str,
+) {
     let mut snapshot = snapshot.lock().unwrap_or_else(|error| error.into_inner());
-    *snapshot = NetworkSnapshot::unavailable(BackendKind::Unavailable, reason);
+    let next = NetworkSnapshot::unavailable(BackendKind::Unavailable, reason);
+    if *snapshot != next {
+        *snapshot = next;
+        revision.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
 }
 
 fn spawn_daemon(socket: &Path, options: &NetworkServiceOptions) -> Option<Child> {
@@ -317,15 +360,29 @@ fn spawn_daemon(socket: &Path, options: &NetworkServiceOptions) -> Option<Child>
         .ok()
 }
 
-fn apply_event(snapshot: &Arc<Mutex<NetworkSnapshot>>, event: Event) {
+fn apply_event(
+    snapshot: &Arc<Mutex<NetworkSnapshot>>,
+    revision: &std::sync::atomic::AtomicU64,
+    event: Event,
+) {
     let mut snapshot = snapshot.lock().unwrap_or_else(|error| error.into_inner());
+    let mut changed = false;
     match event {
-        Event::Status { status } => *snapshot = status,
+        Event::Status { status } => {
+            if *snapshot != status {
+                *snapshot = status;
+                changed = true;
+            }
+        }
         Event::HelloAck { .. } => {}
         Event::Error { message } => {
             log::warn!("network service: {message}");
             snapshot.last_error = Some(message);
+            changed = true;
         }
+    }
+    if changed {
+        revision.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -340,8 +397,10 @@ mod tests {
             BackendKind::Unavailable,
             "not reachable",
         )));
+        let revision = std::sync::atomic::AtomicU64::new(1);
         apply_event(
             &snapshot,
+            &revision,
             Event::Status {
                 status: NetworkSnapshot {
                     available: true,
@@ -355,6 +414,7 @@ mod tests {
                 },
             },
         );
+        assert_eq!(revision.load(std::sync::atomic::Ordering::Acquire), 2);
         let snapshot = snapshot.lock().expect("snapshot").clone();
         assert!(snapshot.available);
         assert_eq!(snapshot.backend, BackendKind::NetworkManager);
@@ -368,12 +428,15 @@ mod tests {
             BackendKind::Unavailable,
             "not reachable",
         )));
+        let revision = std::sync::atomic::AtomicU64::new(1);
         apply_event(
             &snapshot,
+            &revision,
             Event::Error {
                 message: "access denied".to_owned(),
             },
         );
+        assert_eq!(revision.load(std::sync::atomic::Ordering::Acquire), 2);
         let snapshot = snapshot.lock().expect("snapshot").clone();
         assert!(!snapshot.available);
         assert_eq!(snapshot.last_error.as_deref(), Some("access denied"));

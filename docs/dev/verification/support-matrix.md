@@ -42,7 +42,7 @@ Verified only when its procedure has passed on a recorded environment.
 | Client GPU acceleration | Unrecorded | — | — | [VT/DRM Verification](vt-drm-verification.md#verify-client-gpu-acceleration) | |
 | Multi-output, mirror, absolute input | Unrecorded | — | — | [Multi-Output Acceptance](multi-output-acceptance.md) | Requires two outputs on one DRM card. |
 | KMS overlay offload | Unrecorded | — | — | [How to Validate KMS Overlay Offload](../../how-to/kms-overlay-validation.md) | |
-| Video underlay hole-punching | Unrecorded | — | — | [How to Validate KMS Overlay Offload § Video Underlay](../../how-to/kms-overlay-validation.md#video-underlay) | Gated by `TESSERA_OVERLAY_OFFLOAD=1`; needs a KMS driver with a Primary alpha format and a `zpos` range below Primary. |
+| Video underlay hole-punching | Unrecorded | — | — | [How to Validate KMS Overlay Offload § Video Underlay](../../how-to/kms-overlay-validation.md#video-underlay) | Enabled by default (ADR-0286); `TESSERA_UNDERLAY_OFFLOAD=0` disables it. Needs a KMS driver with a Primary alpha format and a `zpos` range below Primary. |
 | Multi-GPU cross-device scanout | Unrecorded | — | — | [How to Validate KMS Overlay Offload § Multi-GPU](../../how-to/kms-overlay-validation.md#multi-gpu) | Requires two KMS cards, one driving an external output. |
 | Physical lock, PAM, suspend and resume | Unrecorded | — | — | [Surface: physical session](surface-verification.md#verify-a-physical-session) | |
 | Network live checks | Partial | 2026-11-17 | Reference host, NetworkManager with wpa_supplicant | [Network gate §1](network-hardware-acceptance.md#1-automated-live-checks) | See [network record](#network-live-checks-2026-11-17). Profile CRUD live test not run. |

@@ -60,6 +60,7 @@ impl CompositorRuntime<'_> {
     /// compositor output; xdg fullscreen state is intentionally irrelevant.
     pub(super) fn plan_output_layers(
         &mut self,
+        windows: &[tessera_desktop::window::Window],
         physical_size: (u32, u32),
         logical_size: (u32, u32),
         scale: f32,
@@ -272,6 +273,7 @@ impl CompositorRuntime<'_> {
         .then(|| {
             self.plan_overlay_layer(
                 &sets,
+                windows,
                 physical_size,
                 logical_size,
                 scale,
@@ -322,7 +324,7 @@ impl CompositorRuntime<'_> {
             }
         }
         let underlay = if tessera_composite::presentation::overlay_plan_permitted(&primary)
-            && self.overlay_offload_enabled
+            && self.underlay_offload_enabled
             && !mirror_present
             && overlay
                 .as_ref()
@@ -332,6 +334,7 @@ impl CompositorRuntime<'_> {
             let result = self.plan_underlay_layer(
                 &mut tracker,
                 &sets,
+                windows,
                 physical_size,
                 scale,
                 frame_capture_pending,
@@ -358,6 +361,7 @@ impl CompositorRuntime<'_> {
         &self,
         underlay_activity: &mut tessera_composite::presentation::UnderlayActivityTracker,
         sets: &tessera_wayland::DesktopFrameSets<'_>,
+        windows: &[tessera_desktop::window::Window],
         physical_size: (u32, u32),
         scale: f32,
         frame_capture_pending: bool,
@@ -368,7 +372,6 @@ impl CompositorRuntime<'_> {
         if sets.dmabuf.is_empty() {
             return None;
         }
-        let windows = self.server.render_windows();
         let outputs = self.server.output_infos();
         let planes = self.host.overlay_planes();
         let backdrop_plan = backdrop::plan(
@@ -399,10 +402,13 @@ impl CompositorRuntime<'_> {
                     .iter()
                     .filter(|frame| frame.window == Some(window.id))
                     .count();
-            // Single-surface topmost windows already go through normal overlay
-            // above Primary; underlay targets subsurfaces or covered windows.
+            // Single-surface topmost windows are evaluated by overlay offload
+            // above Primary only when overlay offload is enabled; when overlay
+            // offload is off (the default per ADR-0286), let them fall through
+            // to video underlay below Primary instead of dropping into GPU
+            // composition.
             let is_topmost = windows.last().map(|w| w.id) == Some(window.id);
-            if is_topmost && window_surface_count <= 1 {
+            if self.overlay_offload_enabled && is_topmost && window_surface_count <= 1 {
                 continue;
             }
             for frame in sets.dmabuf.iter().filter(|f| f.window == Some(window.id)) {
@@ -543,6 +549,7 @@ impl CompositorRuntime<'_> {
     fn plan_overlay_layer(
         &self,
         sets: &tessera_wayland::DesktopFrameSets<'_>,
+        windows: &[tessera_desktop::window::Window],
         physical_size: (u32, u32),
         logical_size: (u32, u32),
         scale: f32,
@@ -550,7 +557,6 @@ impl CompositorRuntime<'_> {
         client_cursor_on_hw_plane: bool,
         frame_capture_pending: bool,
     ) -> OverlayAudit {
-        let windows = self.server.render_windows();
         let Some(window) = windows.last() else {
             return OverlayAudit {
                 plan: tessera_composite::presentation::plan_overlay(
@@ -744,8 +750,10 @@ impl CompositorRuntime<'_> {
     /// fullscreen window owning it: the connector content type (ADR-0271)
     /// and adaptive sync (ADR-0272). Only changes reach the backend, which
     /// applies each without forcing a modeset.
-    pub(super) fn update_output_presentation_policy(&mut self) {
-        let windows = self.server.render_windows();
+    pub(super) fn update_output_presentation_policy(
+        &mut self,
+        windows: &[tessera_desktop::window::Window],
+    ) {
         let outputs = self.server.output_infos();
         let policies = self
             .config
@@ -757,7 +765,7 @@ impl CompositorRuntime<'_> {
         for output in outputs.iter().filter(|output| output.kind.is_physical()) {
             let owner = tessera_composite::presentation::output_fullscreen_owner(
                 output.geometry.logical_rect(),
-                &windows,
+                windows,
             );
             let content_type = owner.map_or(tessera_primitives::ContentType::None, |window| {
                 window.content_type

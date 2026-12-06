@@ -1032,6 +1032,25 @@ pub(crate) unsafe fn reconfigure_with_state(rec: *mut SurfaceRec) {
     }
 }
 
+/// Record an interactive-resize size: update the model and, if the size moved,
+/// owe the client one coalesced `xdg_toplevel.configure`.
+///
+/// Returns whether a configure is now owed. Pure bookkeeping over the record so
+/// the coalescing rule is testable without a display: the model size always
+/// follows the newest pointer position, while the wire message is deduplicated
+/// and flushed at most once per dispatch pass.
+pub(crate) fn coalesce_interactive_size(
+    rec: &mut SurfaceRec,
+    size: tessera_primitives::Size,
+) -> bool {
+    if rec.window.size == size {
+        return rec.pending_configure_size.is_some();
+    }
+    rec.window.size = size;
+    rec.pending_configure_size = Some(size);
+    true
+}
+
 /// Post an `xdg_toplevel.configure` with an explicit width/height (the
 /// tiling path forces a size, unlike the state-bit path). `w`/`h` of 0 mean
 /// "client decides" per xdg-shell. The current window-state bits are sent
@@ -1543,6 +1562,32 @@ unsafe extern "C" fn toplevel_resize(
 /// `xdg_toplevel.configure` with the new width/height so the client can
 /// reallocate its buffer.
 impl Server {
+    /// Post a size `xdg_toplevel.configure` for every surface whose interactive
+    /// resize accumulated a new target during the last dispatch pass.
+    ///
+    /// Called once per `Server::dispatch`, after the event loop drained: the
+    /// coalescing window is exactly one pass of client events, which is the
+    /// smallest unit that can produce more than one size for a single
+    /// composited frame. Posting here rather than inside `pointer_motion` keeps
+    /// the per-event path allocation-free and leaves the protocol shape
+    /// unchanged — one `xdg_toplevel.configure` plus one `xdg_surface.configure`
+    /// per surface per pass.
+    pub(crate) fn flush_pending_size_configures(&mut self) {
+        let pending: Vec<*mut SurfaceRec> = self
+            .state
+            .live_surfaces()
+            .filter(|pointer| unsafe { !(**pointer).pending_configure_size.is_none() })
+            .collect();
+        for pointer in pending {
+            unsafe {
+                let Some(size) = (*pointer).pending_configure_size.take() else {
+                    continue;
+                };
+                reconfigure_with_size(pointer, size.w, size.h);
+            }
+        }
+    }
+
     pub(crate) fn apply_interactive_motion(&mut self, x: f32, y: f32) -> bool {
         let interactive = match self.state.interactive {
             Some(i) => i,
@@ -1649,36 +1694,24 @@ impl Server {
                     // A user-driven resize supersedes any pending state
                     // restore; commits during the drag carry stale buffers.
                     (*rec_ptr).restore_pending_size = None;
-                    (*rec_ptr).window.size = tessera_primitives::Size { w: new_w, h: new_h };
-                    if !(*rec_ptr).xdg_toplevel.is_null() {
-                        let mut arr = ffi::wl_array::empty();
-                        let states = (*rec_ptr).window.state.to_state_array();
-                        if !states.is_empty() {
-                            let bytes_needed = states.len() * std::mem::size_of::<u32>();
-                            let buf = malloc(bytes_needed) as *mut u32;
-                            if !buf.is_null() {
-                                for (i, s) in states.iter().enumerate() {
-                                    std::ptr::write(buf.add(i), *s);
-                                }
-                                arr.size = bytes_needed;
-                                arr.alloc = bytes_needed;
-                                arr.data = buf as *mut c_void;
-                            }
-                        }
-                        ffi::wl_resource_post_event(
-                            (*rec_ptr).xdg_toplevel,
-                            ffi::XDG_TOPLEVEL_CONFIGURE,
-                            new_w,
-                            new_h,
-                            &mut arr as *mut ffi::wl_array,
-                        );
-                        if !arr.data.is_null() {
-                            free(arr.data);
-                        }
-                        if !(*rec_ptr).xdg_surface.is_null() {
-                            send_xdg_surface_configure(rec_ptr);
-                        }
-                    }
+
+                    // One `xdg_toplevel.configure` per *frame*, not per input
+                    // event. A high-resolution mouse delivers several motion
+                    // events per refresh interval; each used to allocate a
+                    // state array and post a configure, so the client rebuilt
+                    // its buffer several times for one displayed frame. The
+                    // intermediary sizes were never composited.
+                    //
+                    // The model's `size` is updated on every event — that is
+                    // what the compositor renders and what the hit test uses —
+                    // but the wire configure is coalesced: the last size of a
+                    // frame is the one posted, and `finish_interactive` posts
+                    // the final size after the grab ends. A single event whose
+                    // size equals what the client already knows sends nothing.
+                    coalesce_interactive_size(
+                        &mut *rec_ptr,
+                        tessera_primitives::Size { w: new_w, h: new_h },
+                    );
                 }
                 self.state.damaged_windows.insert(interactive.window_id());
                 true

@@ -508,13 +508,23 @@ impl Default for CompositorConfig {
 #[serde(deny_unknown_fields)]
 pub struct SchedulingConfig {
     /// Pin the frame loop to its own logical CPU (`pin_cpu` selects which;
-    /// default: the lowest online CPU). Background threads fan out across the
-    /// rest. On by default.
+    /// default: the auto-detected preferred performance core). Background
+    /// threads fan out across the rest. **Off by default.**
+    ///
+    /// The frame loop is one serial thread whose single frame is a burst of
+    /// CPU work — scene observation, layout, draw encoding — and a one-CPU
+    /// affinity mask removes the scheduler's ability to give that burst a
+    /// second core when it needs one. The protection the loop actually needs
+    /// from a `cargo build` is its priority (`realtime`/`frame_nice`), which
+    /// applies to whichever core it runs on. Pin when the loop's own worst
+    /// case has been measured to fit one core and jitter matters more than
+    /// throughput; leave it off otherwise.
     #[serde(default = "default_pin_frame")]
     pub pin_frame: bool,
 
     /// The logical CPU index to dedicate to the frame loop when `pin_frame`
-    /// is on. `None` (the default) auto-selects the lowest online CPU.
+    /// is on. `None` (the default) auto-selects the preferred performance
+    /// core.
     #[serde(default)]
     pub pin_cpu: Option<usize>,
 
@@ -525,9 +535,10 @@ pub struct SchedulingConfig {
     #[serde(default = "default_rt_priority")]
     pub rt_priority: u8,
 
-    /// Fallback `nice` for the frame thread when realtime is not permitted
-    /// (no `CAP_SYS_NICE` / `RLIMIT_RTPRIO`). Negative numbers raise
-    /// priority. Default `-10`.
+    /// `nice` for the frame thread (`-20..=19`). Applied in **both**
+    /// scheduling classes: it is the only protection a session that never
+    /// gets a realtime slot has, so a nested or unprivileged session still
+    /// wins against a compile. Default `-10`.
     #[serde(default = "default_frame_nice")]
     pub frame_nice: i32,
 
@@ -535,10 +546,33 @@ pub struct SchedulingConfig {
     /// the compositor logs a scheduling-stall warning. Default `100`.
     #[serde(default = "default_watchdog_ms")]
     pub watchdog_ms: u64,
+
+    /// How much of the process's memory to lock against swapping (ADR-0280).
+    ///
+    /// `"current"` (the default) locks what is resident at startup, which is
+    /// the frame path's hot set. `"all"` also locks every future allocation —
+    /// a process-wide commitment that removes the kernel's ability to reclaim
+    /// this process's pages, which is the wrong trade while a compile is
+    /// ballooning the page cache. `"off"` locks nothing.
+    #[serde(default)]
+    pub memory_lock: MemoryLockConfig,
+}
+
+/// The `[compositor.scheduling] memory_lock` value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MemoryLockConfig {
+    /// `mlockall(MCL_CURRENT)` — the resident hot set only.
+    #[default]
+    Current,
+    /// `mlockall(MCL_CURRENT | MCL_FUTURE)` — every future page too.
+    All,
+    /// No memory locking.
+    Off,
 }
 
 fn default_pin_frame() -> bool {
-    true
+    false
 }
 fn default_rt_priority() -> u8 {
     10
@@ -558,6 +592,7 @@ impl Default for SchedulingConfig {
             rt_priority: default_rt_priority(),
             frame_nice: default_frame_nice(),
             watchdog_ms: default_watchdog_ms(),
+            memory_lock: MemoryLockConfig::default(),
         }
     }
 }

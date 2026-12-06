@@ -1,4 +1,5 @@
 ---
+- Amended by: [ADR-0285](0285-scheduling-protection-is-layered-not-switched.md) — *Scheduling Protection Is Layered, Not Switched*: the diagnosis reports only the limits the resolved plan needs
 id: ADR-0280
 title: "Scheduling privilege is granted by the user manager and verified at startup"
 status: accepted

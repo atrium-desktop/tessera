@@ -173,13 +173,13 @@ stand-down still lands on the same frame as the transition (ADR-0182 §5).
   keeps only the geometric obscuration policy.
 - `CommandPanel` closes when a client takes the output.
 
-The verdict is resolved every frame rather than only when
-`windows_signature` moves: a client can begin declaring an opaque region, or
-swap the buffer backing it, without changing geometry, and the chrome must
-respond on the frame it happens.
+The verdict is resolved every frame rather than only when the window set
+changes: a client can begin declaring an opaque region, or swap the buffer
+backing it, without changing geometry, and the chrome must respond on the frame
+it happens.
 
-A verdict change is itself **unsigned damage**. Nothing in `windows_signature`
-moves when ownership flips through declared opacity, and no client commit owns
+A verdict change is itself **unsigned damage**. No window-snapshot fact moves
+when ownership flips through declared opacity, and no client commit owns
 the pixels the HUD leaves behind (or returns to), so the publish path sets
 `damage.chrome_dirty` — the existing term for "shell mutation applied outside
 the signed paths" — and the frame repaints. Without it, chrome standing down
@@ -329,7 +329,7 @@ layout role
 - **Why considered**: One resolution per signature change, no runtime field.
 - **Why rejected**: Coverage also depends on the committed *surface* — a client
   can start declaring an opaque region, or swap the dma-buf behind a same-sized
-  buffer, without moving `windows_signature`. A signature-keyed cache would
+  buffer, without changing any window-set fact. A signature-keyed cache would
   serve a stale verdict exactly on the transition this ADR is about. The frame
   loop already owns "once per frame"; that is the correct cache boundary.
 

@@ -115,7 +115,7 @@ impl TargetImportCache {
     /// Return a cached `optics_gfx::Image` for `desc`, importing it on cache miss.
     ///
     /// On a **cache miss**, `desc.acquire_fence` is handed to
-    /// `optics_gfx::Image::import_dmabuf_with_color_space` so the initial Vulkan
+    /// `optics_gfx::Image::import_dmabuf` so the initial Vulkan
     /// layout transition waits on the producer, and `None` is returned as the
     /// pending acquire fence.
     ///
@@ -177,19 +177,24 @@ impl TargetImportCache {
         // dimensions, stride, format, and modifier recorded in `desc`; the
         // optional `import_fence` orders producer rendering before sampling.
         let image = unsafe {
-            optics_gfx::Image::import_dmabuf_with_color_space(
+            optics_gfx::Image::import_dmabuf(
                 device,
-                desc.width,
-                desc.height,
-                desc.format,
-                desc.modifier,
-                fd,
-                0,
-                desc.stride,
-                import_fence,
-                optics_gfx::ImageColorSpace {
-                    space: color_space,
-                    icc: None,
+                optics_gfx::DmabufImage {
+                    width: desc.width,
+                    height: desc.height,
+                    format: desc.format,
+                    modifier: desc.modifier,
+                    planes: vec![optics_gfx::DmabufPlane {
+                        fd,
+                        offset: 0,
+                        stride: desc.stride,
+                    }],
+                    acquire_sync_fd: import_fence,
+                    ownership: optics_gfx::DmabufOwnership::Borrowed,
+                    color_space: optics_gfx::ImageColorSpace {
+                        space: color_space,
+                        icc: None,
+                    },
                 },
             )
         }
@@ -428,9 +433,9 @@ impl CompositorRuntime<'_> {
                 let transforms: std::collections::HashMap<String, tessera_primitives::Transform> =
                     self.server
                         .output_infos()
-                        .into_iter()
+                        .iter()
                         .filter(|output| output.kind.is_physical())
-                        .map(|output| (output.connector, output.geometry.transform))
+                        .map(|output| (output.connector.clone(), output.geometry.transform))
                         .collect();
                 self.host.set_output_transforms(&transforms);
             }

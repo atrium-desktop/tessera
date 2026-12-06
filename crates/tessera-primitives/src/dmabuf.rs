@@ -28,6 +28,25 @@ pub const DRM_FORMAT_XBGR8888: u32 = 0x3432_4258;
 pub const DRM_FORMAT_ABGR2101010: u32 = 0x3033_4241;
 pub const DRM_FORMAT_XBGR2101010: u32 = 0x3033_4258;
 
+/// Semi-planar 4:2:0 YCbCr formats for zero-copy hardware video decode
+/// (VA-API / V4L2 → Wayland → KMS underlay/overlay or Vulkan 2-plane fallback).
+/// Plane 0: Y (8-bit for NV12, 16-bit MS-aligned 10-bit for P010).
+/// Plane 1: interleaved CbCr at half width × half height.
+pub const DRM_FORMAT_NV12: u32 = 0x3231_564E;
+pub const DRM_FORMAT_P010: u32 = 0x3031_3050;
+
+/// Maximum number of planes carried by a single Linux dma-buf (DRM ADDFB2 /
+/// `zwp_linux_dmabuf_v1` / Vulkan `VK_EXT_image_drm_format_modifier` ceiling).
+pub const MAX_DMABUF_PLANES: usize = 4;
+
+/// One auxiliary dma-buf plane (plane index 1..=3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DmabufPlane {
+    pub fd: i32,
+    pub offset: u32,
+    pub stride: u32,
+}
+
 /// `WL_SHM_FORMAT_XRGB8888`. Wayland SHM formats overlap numerically with DRM
 /// fourccs for the `A`-variants but use the legacy `1` enum value for the
 /// `X`-variant, so SHM and DRM opaqueness must be tested separately. Kept here
@@ -43,7 +62,11 @@ pub const WL_SHM_FORMAT_XRGB8888: u32 = 1;
 pub fn is_format_opaque(fourcc: u32) -> bool {
     matches!(
         fourcc,
-        DRM_FORMAT_XRGB8888 | DRM_FORMAT_XBGR8888 | DRM_FORMAT_XBGR2101010
+        DRM_FORMAT_XRGB8888
+            | DRM_FORMAT_XBGR8888
+            | DRM_FORMAT_XBGR2101010
+            | DRM_FORMAT_NV12
+            | DRM_FORMAT_P010
     )
 }
 
@@ -66,13 +89,15 @@ pub const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 /// 10-bit entries serve HDR and deep-color client content (decoded into
 /// the working space at sample time; see the renderer's
 /// `drm_format_to_gfx`).
-pub const ADVERTISED_FOURCCS: [u32; 6] = [
+pub const ADVERTISED_FOURCCS: [u32; 8] = [
     DRM_FORMAT_ARGB8888,
     DRM_FORMAT_XRGB8888,
     DRM_FORMAT_ABGR8888,
     DRM_FORMAT_XBGR8888,
     DRM_FORMAT_ABGR2101010,
     DRM_FORMAT_XBGR2101010,
+    DRM_FORMAT_NV12,
+    DRM_FORMAT_P010,
 ];
 
 /// A fourcc paired with the device-supported modifiers a client may use for

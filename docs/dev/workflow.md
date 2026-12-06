@@ -48,6 +48,7 @@ user-visible.
 | Install manifest | `cargo run -p xtask -- check-install-manifest` | Every binary the workspace builds is installed by `scripts/install.sh` and listed in the packaging manifest, and vice versa | Yes |
 | Documentation | `cargo run -p xtask -- check-docs` | Relative links and anchors resolve, no public page links into `docs/dev/`, no retired repository owner, no unresolved version placeholder | Yes |
 | Build profiles | `cargo run -p xtask -- check-profile` | ADR-0279: debuginfo survives the effective strip, `release` ships stripped, diagnostic profiles keep symbolication and skip LTO | Yes |
+| Translation catalogs | `cargo run -p xtask -- i18n` | ADR-0283: the generated message table matches the locale catalogs; no key is missing, unknown, reordered, untranslated, or paired with the wrong placeholders | Yes |
 | Desktop entries | `desktop-file-validate system/share/applications/*.desktop` | freedesktop Desktop Entry specification | Yes |
 | Shell scripts | `shellcheck -x system/bin/* scripts/*.sh` | The session entry point, installer, and developer run scripts | Yes |
 | Supply chain | `cargo deny check` | Advisories, license allowlist, wildcard requirements, and dependency sources (`deny.toml`) | Yes |

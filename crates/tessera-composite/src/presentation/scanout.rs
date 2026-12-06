@@ -472,7 +472,7 @@ pub struct ScanoutTotals {
 ///   for [`SCANOUT_SUSTAINED_BLOCK_WARNING`]. This line catches chrome that
 ///   never stands down.
 /// - `debug`: rejection counts and [`ScanoutTotals`] every
-///   [`SCANOUT_SUMMARY_INTERVAL`], for `RUST_LOG=tessera_composite=debug`.
+///   `SCANOUT_SUMMARY_INTERVAL`, for `RUST_LOG=tessera_composite=debug`.
 pub struct ScanoutTelemetry {
     interval_counts: std::collections::BTreeMap<ScanoutRejectReason, u64>,
     last_summary: Option<std::time::Instant>,
@@ -644,6 +644,7 @@ mod tests {
             modifier: 0,
             offset: 0,
             stride: 3072 * 4,
+            extra_planes: [None; 3],
             acquire_fence: -1,
             geometry: tessera_primitives::SurfaceGeometry {
                 buffer_scale: 2,

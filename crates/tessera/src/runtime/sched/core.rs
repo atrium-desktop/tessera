@@ -60,7 +60,7 @@ pub fn arm_global_plan(plan: SchedPlan) {
 /// The installed global plan, falling back to a disabled default when
 /// nothing was armed (unit tests, non-compositor entry points).
 fn global_plan() -> &'static SchedPlan {
-    GLOBAL_PLAN.get_or_init(SchedPlan::disabled)
+    GLOBAL_PLAN.get_or_init(SchedPlan::inert)
 }
 
 /// Which part of the compositor a thread serves. Priority is staged so the
@@ -108,15 +108,58 @@ impl Pin {
     }
 }
 
+/// How much of the process's memory the compositor locks against swapping.
+///
+/// `MCL_FUTURE` — locking every allocation the process ever makes — is a
+/// **process-wide** commitment that also removes the kernel's ability to
+/// reclaim this process's pages. Enabling it while a compile or link is
+/// ballooning the page cache is counterproductive: the compositor's own
+/// growth becomes unreclaimable at exactly the moment the system is short of
+/// memory, and the swap pressure that remains is pushed onto everything else.
+/// The frame path's hot set is resident at startup, so `Current` is the
+/// default; `All` stays available for a session that has measured the need.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MemoryLock {
+    /// Lock only what is already resident at startup (`MCL_CURRENT`).
+    #[default]
+    Current,
+    /// Lock current and every future page (`MCL_CURRENT | MCL_FUTURE`).
+    All,
+    /// Do not lock memory at all.
+    Off,
+}
+
+/// The frame loop's scheduling class, as one value.
+///
+/// This is the *decision*; [`SchedPlan`] carries it plus the topology it was
+/// resolved against. Keeping them separate is what lets a nested session state
+/// "no realtime, no pin" without pretending the whole layer is disabled — the
+/// frame thread still gets the nice level it asked for, because that needs no
+/// privilege and still matters under load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameClass {
+    /// `SCHED_FIFO` (falling back to `SCHED_RR`) at the configured priority,
+    /// pinned to a dedicated CPU. Requires the delegated limits.
+    Realtime,
+    /// Ordinary scheduling, optionally at a lowered nice. Always applicable.
+    Unprivileged,
+}
+
 /// A parsed, validated scheduling plan for the process.
 ///
 /// The plan is computed once at startup and then applied to each thread as it
 /// is (re)configured, keeping the frame/feeder/background split coherent even
 /// across worker restarts.
+///
+/// `frame_class` and `frame_mask` are independent: a session can ask for the
+/// nice level without realtime, or for realtime without a pin. They were once
+/// a single `enabled` flag, which made any nested session — including the
+/// documented development loop — silently drop the nice level too, so the
+/// frame loop lost its only protection exactly where a compile was most
+/// likely.
 #[derive(Debug, Clone)]
 pub struct SchedPlan {
-    /// Whether realtime scheduling and pinning are enabled.
-    enabled: bool,
+    frame_class: FrameClass,
     /// Dedicated logical CPU for the frame loop, when pinning is enabled.
     /// `None` means "leave the frame thread on whatever runqueue".
     frame_cpu: Option<usize>,
@@ -126,40 +169,55 @@ pub struct SchedPlan {
     available: Option<Vec<usize>>,
     /// Realtime priority requested for the frame thread (SCHED_FIFO/RR level).
     rt_priority: i32,
-    /// Fallback nice for the frame thread when realtime is not permitted.
+    /// Nice for the frame thread's ordinary-scheduling path.
     frame_nice: i32,
     /// Fan-out of the remaining CPUs for feeder/background threads.
     rest: Vec<usize>,
+    /// How much of the heap to lock.
+    memory_lock: MemoryLock,
 }
 
 impl SchedPlan {
-    /// An inert plan where scheduling and pinning are explicitly disabled.
-    pub fn disabled() -> Self {
+    /// A plan that changes nothing: inherited scheduling class, no pin, no
+    /// nice adjustment, no memory lock. Reserved for callers that explicitly
+    /// want scheduling left alone (tests, non-compositor entry points).
+    pub fn inert() -> Self {
         Self {
-            enabled: false,
+            frame_class: FrameClass::Unprivileged,
             frame_cpu: None,
             frame_mask: None,
             available: None,
             rt_priority: 0,
             frame_nice: 0,
             rest: Vec::new(),
+            memory_lock: MemoryLock::Off,
         }
     }
 
-    /// Build an active plan from the host's online CPU topology.
+    /// Build a plan from the host's online CPU topology.
     ///
-    /// - `pin_frame` pins the frame thread to a single dedicated logical CPU.
+    /// - `realtime` selects [`FrameClass::Realtime`] (with the privilege
+    ///   fallbacks in [`apply_role`]) instead of [`FrameClass::Unprivileged`].
+    /// - `pin` pins the frame thread to one dedicated logical CPU. It is
+    ///   deliberately **off by default**: the frame loop is serial and needs
+    ///   the whole machine's capacity for its one burst of work, and a
+    ///   single-CPU mask turns every scheduling hiccup into a dropped frame
+    ///   (see [`SchedPlan::detect`]'s note).
     /// - `rt_priority` is the SCHED_FIFO/RR level (1..=99; kept modest so the
     ///   compositor never stacks above kernel critical tasks).
-    /// - `frame_nice` is the fallback nice (-20..=19) when realtime is denied.
-    pub fn detect(pin_frame: bool, rt_priority: i32, frame_nice: i32) -> Self {
+    /// - `frame_nice` is the frame thread's nice (-20..=19) on the
+    ///   ordinary-scheduling path. It applies in *both* classes.
+    pub fn detect(
+        realtime: bool,
+        pin: bool,
+        rt_priority: i32,
+        frame_nice: i32,
+        memory_lock: MemoryLock,
+    ) -> Self {
         let rt_priority = rt_priority.clamp(1, 99);
         let frame_nice = frame_nice.clamp(-20, 19);
-        let available = detect_online_cpus();
-        let available = available.filter(|cpus| !cpus.is_empty());
-        // Pin to the plan's preferred dedicated CPU; feeders/background fan out
-        // across everything after it.
-        let (frame_mask, rest) = match (&available, pin_frame) {
+        let available = detect_online_cpus().filter(|cpus| !cpus.is_empty());
+        let (frame_mask, rest) = match (&available, pin) {
             (Some(cpus), true) => {
                 let dedicated = preferred_frame_cpu(cpus);
                 let rest = cpus
@@ -173,14 +231,35 @@ impl SchedPlan {
             (None, _) => (None, Vec::new()),
         };
         Self {
-            enabled: true,
+            frame_class: if realtime {
+                FrameClass::Realtime
+            } else {
+                FrameClass::Unprivileged
+            },
             frame_cpu: frame_mask.as_ref().and_then(|m| m.first().copied()),
             frame_mask,
             available,
             rt_priority,
             frame_nice,
             rest,
+            memory_lock,
         }
+    }
+
+    /// Drop realtime and the pin while keeping the frame thread's nice.
+    ///
+    /// Nested sessions cannot take a realtime slot or a dedicated core from
+    /// the outer compositor that is compositing them; they can still ask the
+    /// kernel for a lower nice, which is what keeps a nested session usable
+    /// during a compile.
+    pub fn without_privileged_elevation(mut self) -> Self {
+        self.frame_class = FrameClass::Unprivileged;
+        self.frame_cpu = None;
+        self.frame_mask = None;
+        if let Some(available) = self.available.clone() {
+            self.rest = available;
+        }
+        self
     }
 
     /// The logical CPU reserved for the frame loop, if any.
@@ -193,18 +272,29 @@ impl SchedPlan {
         self.rt_priority
     }
 
-    /// Whether this plan actually elevates/pins the frame loop.
+    /// The frame loop's scheduling class.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn frame_class(&self) -> FrameClass {
+        self.frame_class
+    }
+
+    /// Whether this plan asks for realtime scheduling.
+    ///
+    /// The kernel may still refuse; [`delegation`](super::delegation) reports
+    /// that once. This answers the *request*.
     pub fn realtime_enabled(&self) -> bool {
-        self.enabled
+        self.frame_class == FrameClass::Realtime
+    }
+
+    /// How much memory this plan locks.
+    pub fn memory_lock(&self) -> MemoryLock {
+        self.memory_lock
     }
 
     /// Override the dedicated frame CPU to a specific logical index. The
     /// frame mask becomes exactly `[cpu]` (if `cpu` is online) and the
     /// remaining CPUs are re-derived as the "rest" set.
     pub fn with_frame_pin(mut self, cpu: usize) -> Self {
-        if !self.enabled {
-            return self;
-        }
         let available = self.available.clone().unwrap_or_default();
         if !available.contains(&cpu) {
             // The requested CPU is not in the affinity set (offline or
@@ -220,9 +310,6 @@ impl SchedPlan {
 
     /// The pin for a given role.
     pub fn pin_for(&self, role: ThreadRole) -> Option<Pin> {
-        if !self.enabled {
-            return None;
-        }
         match role {
             ThreadRole::Frame => Pin::new(self.frame_mask.clone()?),
             ThreadRole::FrameFeeder | ThreadRole::Background => Pin::new(if self.rest.is_empty() {
@@ -235,22 +322,23 @@ impl SchedPlan {
 
     /// The concrete scheduling policy for a role, in precedence order.
     pub fn policy_for(&self, role: ThreadRole) -> SchedPolicy {
-        if !self.enabled {
-            return SchedPolicy::Other;
-        }
-        match role {
-            ThreadRole::Frame => SchedPolicy::Fifo,
-            ThreadRole::FrameFeeder => SchedPolicy::RoundRobin,
-            ThreadRole::Background => SchedPolicy::Other,
+        match (self.frame_class, role) {
+            (FrameClass::Realtime, ThreadRole::Frame) => SchedPolicy::Fifo,
+            (FrameClass::Realtime, ThreadRole::FrameFeeder) => SchedPolicy::RoundRobin,
+            // Nothing else is ever elevated. A background thread inherits the
+            // process's class and takes `nice_for`'s demotion.
+            (_, ThreadRole::Background) => SchedPolicy::Other,
+            (FrameClass::Unprivileged, _) => SchedPolicy::Other,
         }
     }
 
-    /// Target nice for a role's `SCHED_OTHER` fallback path.
+    /// Target nice for a role.
     pub fn nice_for(&self, role: ThreadRole) -> i32 {
-        if !self.enabled {
-            return 0;
-        }
         match role {
+            // The frame loop keeps its configured nice in *both* classes: this
+            // is the protection a session without realtime privileges still
+            // gets, and dropping it is how a nested session used to run at
+            // parity with a `cargo build`.
             ThreadRole::Frame => self.frame_nice,
             ThreadRole::FrameFeeder => 0,
             ThreadRole::Background => 10,
@@ -259,22 +347,19 @@ impl SchedPlan {
 
     /// RT priority level for a role's realtime policy.
     pub fn rt_priority_for(&self, role: ThreadRole) -> i32 {
-        if !self.enabled {
-            return 0;
-        }
-        match role {
+        match (self.frame_class, role) {
             // The frame thread owns the realtime level from the plan.
-            ThreadRole::Frame => self.rt_priority,
+            (FrameClass::Realtime, ThreadRole::Frame) => self.rt_priority,
             // Feeders sit one level below the frame thread.
-            ThreadRole::FrameFeeder => (self.rt_priority - 1).max(1),
-            ThreadRole::Background => 1,
+            (FrameClass::Realtime, ThreadRole::FrameFeeder) => (self.rt_priority - 1).max(1),
+            _ => 0,
         }
     }
 }
 
 impl Default for SchedPlan {
     fn default() -> Self {
-        Self::detect(true, 10, -10)
+        Self::detect(true, false, 10, -10, MemoryLock::Current)
     }
 }
 
@@ -397,9 +482,6 @@ fn preferred_frame_cpu(available: &[usize]) -> usize {
 /// function can be passed directly to `CommandExt::pre_exec`.
 #[cfg(target_os = "linux")]
 pub fn release_inherited_affinity(plan: &SchedPlan) -> std::io::Result<()> {
-    if !plan.enabled {
-        return Ok(());
-    }
     let Some(available) = plan.available.as_ref().filter(|cpus| !cpus.is_empty()) else {
         return Ok(());
     };
@@ -439,13 +521,18 @@ pub fn release_inherited_affinity_to_global_plan() -> std::io::Result<()> {
 /// Order: try the house realtime policy for the role first; if the kernel
 /// refuses (no `CAP_SYS_NICE` / `RLIMIT_RTPRIO`), fall back through `SCHED_OTHER`
 /// with a role-appropriate nice. Then apply the role's CPU pin.
+///
+/// The nice level is applied **whether or not** realtime was requested: a
+/// session that cannot take a realtime slot still must not run at parity with
+/// a compile, and that is the protection every session can have.
 pub fn apply_role(plan: &SchedPlan, role: ThreadRole) {
-    if !plan.enabled {
-        return;
-    }
     #[cfg(target_os = "linux")]
     {
-        apply_sched_policy(plan, role);
+        if plan.frame_class == FrameClass::Realtime {
+            apply_sched_policy(plan, role);
+        } else {
+            set_other_nice(role, plan.nice_for(role));
+        }
         if let Some(pin) = plan.pin_for(role) {
             apply_pin(&pin, role);
         }
@@ -543,33 +630,39 @@ fn apply_pin(pin: &Pin, role: ThreadRole) {
     }
 }
 
-/// `mlockall` the compositor's future pages so background-IO card/balloon
-/// pressure can't push the frame path to swap. Best-effort: needs an unlimited
-/// `RLIMIT_MEMLOCK` (or `CAP_IPC_LOCK`), which `super::delegation` reports
-/// once when the session did not inherit one (ADR-0280).
-pub fn lockdown_memory() {
+/// Lock the compositor's resident memory so background-IO pressure cannot push
+/// the frame path out to disk.
+///
+/// Best-effort, and scoped by [`SchedPlan::memory_lock`]: `MCL_FUTURE` turns
+/// every later allocation into an unreclaimable commitment, which is the wrong
+/// trade during the memory pressure a compile creates. Needs an unlimited
+/// `RLIMIT_MEMLOCK` (or `CAP_IPC_LOCK`); [`super::delegation`] reports a
+/// shortfall once (ADR-0280).
+pub fn lockdown_memory(memory_lock: MemoryLock) {
     #[cfg(target_os = "linux")]
     {
-        let rc = unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) };
+        let flags = match memory_lock {
+            MemoryLock::Off => return,
+            MemoryLock::Current => libc::MCL_CURRENT,
+            MemoryLock::All => libc::MCL_CURRENT | libc::MCL_FUTURE,
+        };
+        let rc = unsafe { libc::mlockall(flags) };
         if rc == 0 {
-            log::info!("sched: compositor memory locked (mlockall)");
+            log::info!("sched: compositor memory locked ({memory_lock:?})");
         } else {
             let err = std::io::Error::last_os_error();
-            log::debug!("sched: mlockall rejected: {err}");
+            log::debug!("sched: mlockall({memory_lock:?}) rejected: {err}");
         }
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = ();
+        let _ = memory_lock;
     }
 }
 
 /// Convenience wrapper: apply the `Frame` role to the calling thread and
 /// ensure the process-wide plan is armed.
 pub fn make_current_frame_thread(plan: &SchedPlan) {
-    if !plan.enabled {
-        return;
-    }
     arm_global_plan(plan.clone());
     apply_role(plan, ThreadRole::Frame);
 }
@@ -643,10 +736,16 @@ impl DeadlineWatchdog {
 mod tests {
     use super::*;
 
+    /// A configured bare-metal plan: realtime, pinned, nice -10.
+    fn configured() -> SchedPlan {
+        SchedPlan::detect(true, true, 10, -10, MemoryLock::Current)
+    }
+
     #[test]
     fn default_plan_is_coherent() {
         let plan = SchedPlan::default();
         assert!(plan.realtime_enabled());
+        assert_eq!(plan.frame_class(), FrameClass::Realtime);
         if let Some(cpu) = plan.frame_cpu() {
             assert!(plan.frame_mask.is_some());
             assert!(
@@ -662,9 +761,40 @@ mod tests {
         assert_eq!(plan.policy_for(ThreadRole::Background), SchedPolicy::Other);
     }
 
+    /// The documented development loop is a nested session. It cannot take a
+    /// realtime slot or a dedicated core from the host compositor, but it must
+    /// keep the nice level — that is the only protection it has, and dropping
+    /// it was exactly how a compile made a nested session unusable.
     #[test]
-    fn disabled_plan_is_completely_inert() {
-        let plan = SchedPlan::disabled();
+    fn a_nested_session_keeps_its_nice_but_drops_realtime_and_the_pin() {
+        let plan = configured().without_privileged_elevation();
+        assert!(!plan.realtime_enabled());
+        assert_eq!(plan.frame_class(), FrameClass::Unprivileged);
+        assert_eq!(plan.frame_cpu(), None, "a nested session owns no core");
+        assert!(plan.pin_for(ThreadRole::Frame).is_none());
+        // The protection that survives.
+        assert_eq!(plan.nice_for(ThreadRole::Frame), -10);
+        assert_eq!(plan.memory_lock(), MemoryLock::Current);
+        // Nothing is elevated on the ordinary path either.
+        assert_eq!(plan.policy_for(ThreadRole::Frame), SchedPolicy::Other);
+        assert_eq!(plan.rt_priority_for(ThreadRole::Frame), 0);
+    }
+
+    /// A session with realtime turned off in configuration is a different
+    /// statement from a nested one: it asked for no privileged elevation and
+    /// the plan must not invent any — but the nice still applies.
+    #[test]
+    fn an_unprivileged_plan_still_applies_its_nice() {
+        let plan = SchedPlan::detect(false, false, 10, -5, MemoryLock::Off);
+        assert!(!plan.realtime_enabled());
+        assert_eq!(plan.nice_for(ThreadRole::Frame), -5);
+        assert_eq!(plan.policy_for(ThreadRole::Frame), SchedPolicy::Other);
+        assert_eq!(plan.policy_for(ThreadRole::FrameFeeder), SchedPolicy::Other);
+    }
+
+    #[test]
+    fn an_inert_plan_changes_nothing() {
+        let plan = SchedPlan::inert();
         assert!(!plan.realtime_enabled());
         assert_eq!(plan.frame_cpu(), None);
         assert!(plan.pin_for(ThreadRole::Frame).is_none());
@@ -672,19 +802,35 @@ mod tests {
         assert_eq!(plan.policy_for(ThreadRole::Frame), SchedPolicy::Other);
         assert_eq!(plan.nice_for(ThreadRole::Frame), 0);
         assert_eq!(plan.rt_priority_for(ThreadRole::Frame), 0);
+        assert_eq!(plan.memory_lock(), MemoryLock::Off);
+    }
+
+    /// Background work is demoted in *both* classes. Under realtime the frame
+    /// and feeder threads hold RT slots; under the ordinary class the demotion
+    /// is the only thing keeping a scan or a status probe off the frame
+    /// thread's runqueue during a compile.
+    #[test]
+    fn background_work_is_demoted_in_both_classes() {
+        for plan in [
+            configured(),
+            SchedPlan::detect(false, false, 10, -10, MemoryLock::Off),
+        ] {
+            assert_eq!(plan.nice_for(ThreadRole::Background), 10);
+            assert_eq!(plan.policy_for(ThreadRole::Background), SchedPolicy::Other);
+        }
     }
 
     #[test]
     fn rt_priority_is_bounded() {
-        let plan = SchedPlan::detect(true, 500, -10); // clamp 1..=99
-        assert!((1..=99).contains(&plan.rt_priority));
-        let plan2 = SchedPlan::detect(true, 0, -10);
-        assert!((1..=99).contains(&plan2.rt_priority));
+        let plan = SchedPlan::detect(true, false, 500, -10, MemoryLock::Current);
+        assert!((1..=99).contains(&plan.rt_priority())); // clamp 1..=99
+        let plan2 = SchedPlan::detect(true, false, 0, -10, MemoryLock::Current);
+        assert!((1..=99).contains(&plan2.rt_priority()));
     }
 
     #[test]
     fn feeder_is_one_below_frame() {
-        let plan = SchedPlan::detect(true, 10, -10);
+        let plan = configured();
         assert!(
             plan.rt_priority_for(ThreadRole::FrameFeeder) < plan.rt_priority_for(ThreadRole::Frame)
         );
@@ -719,7 +865,7 @@ mod tests {
 
     #[test]
     fn no_pin_leaves_frame_unpinned() {
-        let plan = SchedPlan::detect(false, 10, -10);
+        let plan = SchedPlan::detect(true, false, 10, -10, MemoryLock::Current);
         assert!(plan.frame_cpu().is_none());
         assert!(plan.pin_for(ThreadRole::Frame).is_none());
     }
@@ -736,7 +882,7 @@ mod tests {
             0,
             "single-CPU host still needs a pin"
         );
-        let plan = SchedPlan::detect(true, 10, -10);
+        let plan = configured();
         if let Some(cpu) = plan.frame_cpu()
             && plan.available.as_ref().is_some_and(|cpus| cpus.len() > 1)
         {
@@ -760,7 +906,7 @@ mod tests {
 
     #[test]
     fn test_inv_arch_97_frame_mask_and_rest_partition_the_available_set() {
-        let plan = SchedPlan::detect(true, 10, -10);
+        let plan = configured();
         let (Some(available), Some(mask)) = (plan.available.as_ref(), plan.frame_mask.as_ref())
         else {
             // Non-Linux or a host with no discoverable affinity set.
@@ -796,7 +942,7 @@ mod tests {
 
         // A plan whose available set is every CPU, independent of the ambient
         // affinity the test runner inherited.
-        let plan = SchedPlan::detect(true, 10, -10);
+        let plan = configured();
         let Some(available) = plan.available.clone().filter(|cpus| cpus.len() > 1) else {
             // A genuinely single-CPU environment cannot express the property.
             return;

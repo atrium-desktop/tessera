@@ -125,6 +125,8 @@ Choose the narrowest command that answers the current question:
 | Build a production artifact | `cargo build --locked --release -p tessera` |
 | Find the build critical path | `cargo build --locked --release -p tessera --timings` |
 | Check the build-profile contract | `cargo run --locked -p xtask -- check-profile` |
+| Regenerate the translated message tables after editing `crates/tessera-i18n/locales/` | `cargo run --locked -p xtask -- i18n --write` |
+| Verify the committed message tables match the catalogs | `cargo run --locked -p xtask -- i18n` |
 
 Test commands are in [§6](#6-tests). `--timings` writes
 `target/cargo-timings/cargo-timing.html`; read it before changing linker flags,

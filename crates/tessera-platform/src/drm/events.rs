@@ -137,7 +137,9 @@ impl DrmBackend {
         let input_fd = self.input.as_ref().map(AsRawFd::as_raw_fd).unwrap_or(-1);
         let hotplug_fd = self.hotplug.as_ref().map(AsRawFd::as_raw_fd).unwrap_or(-1);
         let server_fd = self.wakeup_fd.unwrap_or(-1);
-        let mut fds = vec![
+        let active = self.active;
+        self.poll_fds.clear();
+        self.poll_fds.extend_from_slice(&[
             libc::pollfd {
                 fd: seat_fd,
                 events: libc::POLLIN,
@@ -145,12 +147,12 @@ impl DrmBackend {
             },
             libc::pollfd {
                 fd: card_fd,
-                events: if self.active { libc::POLLIN } else { 0 },
+                events: if active { libc::POLLIN } else { 0 },
                 revents: 0,
             },
             libc::pollfd {
                 fd: input_fd,
-                events: if self.active { libc::POLLIN } else { 0 },
+                events: if active { libc::POLLIN } else { 0 },
                 revents: 0,
             },
             libc::pollfd {
@@ -163,19 +165,25 @@ impl DrmBackend {
             // dispatches the server event loop itself after poll returns.
             libc::pollfd {
                 fd: server_fd,
-                events: if self.active { libc::POLLIN } else { 0 },
+                events: if active { libc::POLLIN } else { 0 },
                 revents: 0,
             },
-        ];
-        let secondary_fd_base = fds.len();
+        ]);
+        let secondary_fd_base = self.poll_fds.len();
         for secondary in &self.secondary_cards {
-            fds.push(libc::pollfd {
+            self.poll_fds.push(libc::pollfd {
                 fd: secondary.card.as_fd().as_raw_fd(),
-                events: if self.active { libc::POLLIN } else { 0 },
+                events: if active { libc::POLLIN } else { 0 },
                 revents: 0,
             });
         }
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout_ms) };
+        let ready = unsafe {
+            libc::poll(
+                self.poll_fds.as_mut_ptr(),
+                self.poll_fds.len() as _,
+                timeout_ms,
+            )
+        };
         if ready < 0 {
             let error = std::io::Error::last_os_error();
             if error.kind() == std::io::ErrorKind::Interrupted {
@@ -186,7 +194,12 @@ impl DrmBackend {
             return false;
         }
 
-        if fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+        let seat_revents = self.poll_fds[0].revents;
+        let card_revents = self.poll_fds[1].revents;
+        let input_revents = self.poll_fds[2].revents;
+        let hotplug_revents = self.poll_fds[3].revents;
+
+        if seat_revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
             if let Err(error) = self.seat.borrow_mut().dispatch(0) {
                 log::error!("libseat dispatch failed: {error:?}");
                 self.failed = true;
@@ -196,7 +209,7 @@ impl DrmBackend {
         }
 
         // Render GPU unplug/revoke: exiting cleanly beats spinning on a dead card fd.
-        if fds[1].revents & (libc::POLLHUP | libc::POLLNVAL) != 0 {
+        if card_revents & (libc::POLLHUP | libc::POLLNVAL) != 0 {
             log::error!("drm: render card disconnected or revoked; shutting down backend");
             self.failed = true;
             return false;
@@ -207,7 +220,8 @@ impl DrmBackend {
         // without tearing down the render device or primary desktop.
         let mut dead_secondaries = Vec::new();
         for (offset, secondary) in self.secondary_cards.iter_mut().enumerate() {
-            let revents = fds
+            let revents = self
+                .poll_fds
                 .get(secondary_fd_base + offset)
                 .map_or(0, |entry| entry.revents);
             if revents & (libc::POLLHUP | libc::POLLNVAL) != 0 {
@@ -235,7 +249,7 @@ impl DrmBackend {
             });
         }
 
-        if self.active && fds[1].revents & (libc::POLLIN | libc::POLLERR) != 0 {
+        if self.active && card_revents & (libc::POLLIN | libc::POLLERR) != 0 {
             match self.card().receive_events() {
                 Ok(events) => {
                     for event in events {
@@ -286,7 +300,7 @@ impl DrmBackend {
         }
 
         if self.active
-            && fds[2].revents & (libc::POLLIN | libc::POLLERR) != 0
+            && input_revents & (libc::POLLIN | libc::POLLERR) != 0
             && let Some(mut input) = self.input.take()
         {
             if let Err(error) = input.dispatch() {
@@ -300,7 +314,7 @@ impl DrmBackend {
             self.input = Some(input);
         }
 
-        if fds[3].revents & (libc::POLLIN | libc::POLLERR) != 0
+        if hotplug_revents & (libc::POLLIN | libc::POLLERR) != 0
             && let Some(monitor) = self.hotplug.as_ref()
         {
             let mut saw_event = false;

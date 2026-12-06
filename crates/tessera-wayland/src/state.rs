@@ -352,7 +352,6 @@ impl State {
             last_work_area: tessera_primitives::Rect::default(),
             epoch: std::time::Instant::now(),
             presentation_seq: 0,
-            window_signature_memo: std::cell::Cell::new((0, 0, 0)),
             last_app_geometries,
             window_state_store,
             window_state_path,

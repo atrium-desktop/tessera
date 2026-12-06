@@ -77,20 +77,21 @@ impl FrameDamage {
 }
 
 fn normalize_damage_rects(rects: Vec<Rect>) -> Vec<Rect> {
-    // Overflow degrades to the bounding box of the *whole input*, not of the
-    // processed prefix. The decomposition below can stop early; rectangles it
-    // has not visited yet must still be covered, or a modular overflow would
-    // silently strand changed pixels.
-    let all_bbox =
-        rects
-            .iter()
-            .copied()
-            .filter(|rect| !rect.is_empty())
-            .fold(None, |bbox, rect| {
-                let mut bbox = bbox;
-                union_bbox(&mut bbox, rect);
-                bbox
-            });
+    // Both fallbacks below cover the *whole input*, not the processed prefix.
+    // The decomposition can stop early, and the rectangles it has not visited
+    // yet must still be covered, or a modular overflow would silently strand
+    // changed pixels. `original` is what the fallbacks read; `disjoint` only
+    // ever holds a partial decomposition.
+    let original: Vec<Rect> = rects
+        .iter()
+        .copied()
+        .filter(|rect| !rect.is_empty())
+        .collect();
+    let all_bbox = original.iter().copied().fold(None, |bbox, rect| {
+        let mut bbox = bbox;
+        union_bbox(&mut bbox, rect);
+        bbox
+    });
     let mut disjoint: Vec<Rect> = Vec::with_capacity(rects.len());
     let mut pending: Vec<Rect> = Vec::new();
     let mut next: Vec<Rect> = Vec::new();
@@ -149,18 +150,119 @@ fn normalize_damage_rects(rects: Vec<Rect>) -> Vec<Rect> {
         }
 
         if overflow {
-            return all_bbox.into_iter().collect();
+            return coalesce_rows(&original, all_bbox);
         }
         disjoint.append(&mut pending);
     }
 
     if disjoint.len() > MAX_FRAME_DAMAGE_RECTS {
-        all_bbox.into_iter().collect()
+        // Over the engine's capacity. Reporting the bounding box of everything
+        // would be correct but loses every bit of localization: two chrome
+        // bands at the top and bottom of the output plus a handful of client
+        // rects is the realistic shape, and its bounding box is the entire
+        // output. Coalesce into row bands instead — every input pixel stays
+        // covered, the set fits the capacity, and a scattered set costs a few
+        // strips rather than a full repaint.
+        coalesce_rows(&original, all_bbox)
     } else {
         disjoint
             .sort_unstable_by_key(|rect| (rect.origin.y, rect.origin.x, rect.size.h, rect.size.w));
         disjoint
     }
+}
+
+/// Reduce an over-capacity damage set to row bands that still cover it.
+///
+/// The set must respect the engine's capacity, and it must never lose a pixel —
+/// so the only freedom is *how* the covered area is grouped. A single bounding
+/// box is the degenerate grouping: correct, and worthless, because the union of
+/// a top chrome band and a bottom dock is the whole output. Grouping by row
+/// band keeps the vertical separation that makes two unrelated regions
+/// unrelated, and bounds the result by the number of distinct rows touched.
+///
+/// Rows are bucketed only when the natural count exceeds the capacity: two
+/// damage rects on the same row join one band, and a band is exactly the union
+/// of the rects assigned to it, so coverage is exact by construction.
+fn coalesce_rows(input: &[Rect], all_bbox: Option<Rect>) -> Vec<Rect> {
+    let mut rects: Vec<Rect> = input
+        .iter()
+        .copied()
+        .filter(|rect| !rect.is_empty())
+        .collect();
+    if rects.is_empty() {
+        return all_bbox.into_iter().collect();
+    }
+    // One band per distinct row span. Bucketing merges rows that merely
+    // overlap, which is what confines the result to the capacity without
+    // collapsing distinct *areas* together.
+    rects.sort_unstable_by_key(|rect| (rect.origin.y, rect.origin.x));
+
+    // The natural count is the number of rows already merged pairwise; if that
+    // fits, it is the exact answer and no bucketing is needed.
+    let mut bands: Vec<Rect> = Vec::new();
+    for rect in rects {
+        // A rect joins *every* band it overlaps vertically, and the merged band
+        // spans both. Testing only the most recent band drops a rect that
+        // reaches one opened earlier (rows 0..4 is still open when rows 2..6
+        // arrives), which silently loses coverage.
+        let mut merged = rect;
+        let mut index = 0;
+        while index < bands.len() {
+            let band = bands[index];
+            let current = merged;
+            let overlaps = band.origin.y < current.origin.y.saturating_add(current.size.h)
+                && current.origin.y < band.origin.y.saturating_add(band.size.h);
+            if overlaps {
+                let x0 = band.origin.x.min(current.origin.x);
+                let y0 = band.origin.y.min(current.origin.y);
+                let x1 = band
+                    .origin
+                    .x
+                    .saturating_add(band.size.w)
+                    .max(current.origin.x.saturating_add(current.size.w));
+                let y1 = band
+                    .origin
+                    .y
+                    .saturating_add(band.size.h)
+                    .max(current.origin.y.saturating_add(current.size.h));
+                merged = Rect::new(x0, y0, x1 - x0, y1 - y0);
+                bands.remove(index);
+            } else {
+                index += 1;
+            }
+        }
+        bands.push(merged);
+    }
+    bands.sort_unstable_by_key(|rect| (rect.origin.y, rect.origin.x));
+    if bands.len() <= MAX_FRAME_DAMAGE_RECTS {
+        return bands;
+    }
+
+    // Still over capacity: bucket the rows into equal-count groups. Each group
+    // is the union of its members, so coverage remains exact.
+    let per_band = bands.len().div_ceil(MAX_FRAME_DAMAGE_RECTS);
+    let mut out: Vec<Rect> = Vec::with_capacity(MAX_FRAME_DAMAGE_RECTS);
+    for chunk in bands.chunks(per_band) {
+        let Some(first) = chunk.first() else { continue };
+        let mut union = *first;
+        for rect in &chunk[1..] {
+            let x0 = union.origin.x.min(rect.origin.x);
+            let y0 = union.origin.y.min(rect.origin.y);
+            let x1 = union
+                .origin
+                .x
+                .saturating_add(union.size.w)
+                .max(rect.origin.x.saturating_add(rect.size.w));
+            let y1 = union
+                .origin
+                .y
+                .saturating_add(union.size.h)
+                .max(rect.origin.y.saturating_add(rect.size.h));
+            union = Rect::new(x0, y0, x1 - x0, y1 - y0);
+        }
+        out.push(union);
+    }
+    out
 }
 
 /// What one frame's damage assessment concluded.
@@ -915,5 +1017,7 @@ impl ClientDamageTracker {
     }
 }
 
+#[cfg(test)]
+mod normalize_tests;
 #[cfg(test)]
 mod tests;

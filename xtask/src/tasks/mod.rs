@@ -7,5 +7,6 @@ pub mod check_panics;
 pub mod check_profile;
 pub mod check_system_files;
 pub mod check_vtables;
+pub mod i18n;
 pub mod optics;
 pub mod package_conformity;

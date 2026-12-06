@@ -242,15 +242,23 @@ impl CompositorRuntime<'_> {
     }
 
     /// Cached presentation-group plan for the current output generation.
+    ///
+    /// The plan merges outputs that a single window spans, so it can only move
+    /// when a window's placement or the output set does. Both are frame
+    /// derivations, so this reuses the frame's own window snapshot instead of
+    /// re-walking the surface table for a hash.
     pub(super) fn presentation_groups(&mut self) -> &[tessera_desktop::output::PresentationGroup] {
         let revision = self.server.outputs_revision();
-        let windows = self.server.windows_signature();
+        let windows = (
+            self.windows.signature.placement,
+            self.windows.signature.membership,
+        );
         if self.cached_presentation_groups.0 != revision
             || self.cached_presentation_groups.1 != windows
         {
             let groups = tessera_desktop::output::presentation_groups_for_windows(
-                &self.server.output_infos(),
-                &self.server.windows(),
+                self.server.output_infos(),
+                &self.windows.windows,
             );
             self.cached_presentation_groups = (revision, windows, groups);
             if let Some(fastest) = self

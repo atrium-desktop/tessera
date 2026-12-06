@@ -1,3 +1,4 @@
+use crate::server::Derived;
 use crate::*;
 
 impl Server {
@@ -505,33 +506,30 @@ impl Server {
         Some(events)
     }
 
-    /// Enumerate live toplevel windows. The shell uses this for the overview
-    /// and any chrome that needs a list of windows. Reads current metadata;
-    /// mutation happens through xdg_toplevel requests from the owning client.
-    pub fn windows(&self) -> Vec<tessera_desktop::window::Window> {
-        let visible = self.visible();
-        self.windows_in_set(&visible)
-    }
-
-    /// Enumerate the presentation-visible windows. During a workspace slide
-    /// this includes retained source pages so their compositor-owned shadows
-    /// remain stable until the page leaves the output.
-    pub fn render_windows(&self) -> Vec<tessera_desktop::window::Window> {
-        let visible = self.render_visible();
-        self.windows_in_set(&visible)
-    }
-
-    /// Enumerate presentation-visible windows that are not completely covered
-    /// by opaque windows above them. Compositor-owned window shadows consume
-    /// this set so background windows occluded by a fullscreen or maximized
-    /// surface never record offscreen shadow masks or Gaussian blur compute
-    /// passes.
-    pub fn unoccluded_render_windows(&self) -> Vec<tessera_desktop::window::Window> {
+    /// Which of the frame's observed windows are presentation-visible but not
+    /// completely covered by opaque windows above them.
+    ///
+    /// A **projection**, not a second observation: the caller passes the set it
+    /// already derived this frame, so the occlusion walk is the only work done
+    /// and the answer is guaranteed to describe the same snapshot the damage
+    /// pass assessed. Compositor-owned window shadows consume it so a background
+    /// window under a fullscreen surface never records an offscreen mask or a
+    /// Gaussian blur dispatch.
+    ///
+    /// Only for consumers whose input *is* the frame's snapshot. A caller that
+    /// has not observed the set yet — an IPC reader, a test fixture — must use
+    /// [`Self::derive_visible_windows`] instead.
+    #[must_use]
+    pub fn unoccluded<'a>(
+        &self,
+        windows: &'a [tessera_desktop::window::Window],
+    ) -> Vec<&'a tessera_desktop::window::Window> {
         let visible = self.render_visible();
         let occluded = self.occluded_window_ids_with(&visible);
-        self.windows_filtered(|s| {
-            visible.contains(&s.window.id) && !occluded.contains(&s.window.id)
-        })
+        windows
+            .iter()
+            .filter(|window| visible.contains(&window.id) && !occluded.contains(&window.id))
+            .collect()
     }
 
     /// Resolve who presents the outputs for this frame (ADR-0183, ADR-0259).
@@ -544,7 +542,7 @@ impl Server {
     /// Control Center, and wallpaper suspension all consume this one verdict;
     /// none of them re-derive it.
     ///
-    /// Cheaper than [`Self::render_windows`]: no `Window` clones, single pass
+    /// Cheaper than a full window snapshot: no `Window` clones, single pass
     /// over live surfaces in Z-order.
     pub fn space_use(&self) -> tessera_desktop::window::SpaceUse {
         let visible = self.visible();
@@ -582,17 +580,10 @@ impl Server {
     /// Enumerate every mapped toplevel across all workspaces, not just the
     /// visible set. The dock consumes this so its running-window strip is
     /// global; ordering follows the same stable live-surface walk as
-    /// [`Self::windows`], and the same interaction-domain observation filter
+    /// the window snapshot, and the same interaction-domain observation filter
     /// applies.
     pub fn all_windows(&self) -> Vec<tessera_desktop::window::Window> {
         self.windows_filtered(|_| true)
-    }
-
-    fn windows_in_set(
-        &self,
-        visible: &std::collections::HashSet<tessera_desktop::window::WindowId>,
-    ) -> Vec<tessera_desktop::window::Window> {
-        self.windows_filtered(|s| visible.contains(&s.window.id))
     }
 
     fn windows_filtered(
@@ -600,6 +591,41 @@ impl Server {
         in_set: impl Fn(&SurfaceRec) -> bool,
     ) -> Vec<tessera_desktop::window::Window> {
         let content_types = self.window_content_types();
+        // One index per derivation, not one walk per window. The previous shape
+        // answered "is this parent live?" and "does this root have a modal
+        // child?" by rescanning the whole surface table for every window, which
+        // is O(windows × surfaces) — quadratic on a browser's subsurface tree
+        // and paid on every frame a window moved.
+        let live: std::collections::HashSet<*const SurfaceRec> = self
+            .state
+            .live_surfaces()
+            .map(|p| p as *const SurfaceRec)
+            .collect();
+        // Roots that have a live mapped non-minimized transient descendant.
+        // Marking each qualifying toplevel's ancestor chain is exactly the
+        // relation `is_transient_descendant_of` defines, evaluated once per
+        // descendant instead of once per (root, candidate) pair.
+        let mut modal_roots: std::collections::HashSet<tessera_desktop::window::WindowId> =
+            std::collections::HashSet::new();
+        for pointer in self.state.live_surfaces() {
+            let surface = unsafe { &*pointer };
+            if !surface.mapped || surface.xdg_toplevel.is_null() || surface.window.minimized {
+                continue;
+            }
+            let mut current = pointer;
+            for _ in 0..32 {
+                let Some(parent) = (unsafe { (*current).window.parent }) else {
+                    break;
+                };
+                let parent = parent as *mut SurfaceRec;
+                if parent.is_null() || !live.contains(&(parent as *const SurfaceRec)) {
+                    break;
+                }
+                modal_roots.insert(unsafe { (*parent).window.id });
+                current = parent;
+            }
+        }
+        let now = self.now_ms();
         self.state
             .live_surfaces()
             .map(|p| unsafe { &*p })
@@ -619,17 +645,11 @@ impl Server {
                 // Resolve durable parent WindowId
                 w.parent_id = s.window.parent.and_then(|ptr| {
                     let parent_rec = ptr as *mut SurfaceRec;
-                    if self.state.live_surfaces().any(|c| c == parent_rec) {
-                        Some(unsafe { (*parent_rec).window.id })
-                    } else {
-                        None
-                    }
+                    live.contains(&(parent_rec as *const SurfaceRec))
+                        .then(|| unsafe { (*parent_rec).window.id })
                 });
-                // Check if this window is suspended by an active modal child
-                w.suspended_by_modal = unsafe {
-                    topmost_modal_descendant(s as *const SurfaceRec as *mut SurfaceRec, &self.state)
-                        .is_some()
-                };
+                // Published from the index built above.
+                w.suspended_by_modal = modal_roots.contains(&w.id);
                 // Check if attention pulse is active
                 w.attention_pulse = self.attention_pulse_active(w.id);
                 w.content_type = content_types
@@ -642,10 +662,7 @@ impl Server {
                     origin: w.position,
                     size: w.size,
                 };
-                if w.transition
-                    .and_then(|t| t.rect_at(target, self.now_ms()))
-                    .is_none()
-                {
+                if w.transition.and_then(|t| t.rect_at(target, now)).is_none() {
                     w.transition = None;
                 }
                 w
@@ -653,64 +670,28 @@ impl Server {
             .collect()
     }
 
-    /// Content hash of exactly what [`Self::windows`] would publish, computed
-    /// without cloning any `Window`. The frame loop compares this per frame
-    /// and rebuilds the owned snapshot only when it moves; a collision would
-    /// only stall a refresh until the next change. Memoized per millisecond
-    /// (see `State::window_signature_memo`): the signature is a pure function
-    /// of the surface table and `now`, so callers within one frame reuse the
-    /// first evaluation instead of re-walking every surface.
-    pub fn windows_signature(&self) -> u64 {
-        let now = self.now_ms();
-        let (memo_now, memo_visible, memo_all) = self.state.window_signature_memo.get();
-        if memo_now == now && memo_now != 0 {
-            if memo_visible != 0 {
-                return memo_visible;
-            }
-            let visible = self.visible();
-            let signature = self.windows_signature_filtered(|s| visible.contains(&s.window.id));
-            self.state
-                .window_signature_memo
-                .set((now, signature, memo_all));
-            return signature;
-        }
+    /// One derivation of the visible window set.
+    ///
+    /// This is the *only* place the frame loop observes window state on the
+    /// visible workspace. It walks the live surface table once, resolves the
+    /// transient/Interaction-Domain questions that used to be re-answered per
+    /// consumer, and returns the set together with its identity and its
+    /// difference from the previous derivation.
+    #[must_use]
+    pub fn derive_visible_windows(&self, previous: Option<&Derived>) -> Derived {
         let visible = self.visible();
-        let signature = self.windows_signature_filtered(|s| visible.contains(&s.window.id));
-        self.state.window_signature_memo.set((now, signature, 0));
-        signature
+        Derived::observe(
+            self.windows_filtered(|s| visible.contains(&s.window.id)),
+            previous,
+        )
     }
 
-    /// Drop the per-millisecond window-signature memo. Call after any batch
-    /// of surface-table mutations that bypasses the protocol dispatch path
-    /// (direct state edits in tests, or any future host-side reconfigure):
-    /// the memo keys on `now_ms` alone, so a mutation inside the same
-    /// millisecond would otherwise be served the pre-mutation signature.
-    /// The frame loop needs no explicit call — its signature consumers run
-    /// after dispatch returns, and the table only moves inside dispatch.
-    pub fn invalidate_window_signature_memo(&self) {
-        self.state.window_signature_memo.set((0, 0, 0));
-    }
-
-    /// Content hash of exactly what [`Self::all_windows`] would publish, the
-    /// global counterpart of [`Self::windows_signature`]. The frame loop gates
-    /// the dock's snapshot push on it just like the visible-set hash.
-    /// Memoized per millisecond alongside `windows_signature`.
-    pub fn all_windows_signature(&self) -> u64 {
-        let now = self.now_ms();
-        let (memo_now, memo_visible, memo_all) = self.state.window_signature_memo.get();
-        if memo_now == now && memo_now != 0 {
-            if memo_all != 0 {
-                return memo_all;
-            }
-            let signature = self.windows_signature_filtered(|_| true);
-            self.state
-                .window_signature_memo
-                .set((now, memo_visible, signature));
-            return signature;
-        }
-        let signature = self.windows_signature_filtered(|_| true);
-        self.state.window_signature_memo.set((now, 0, signature));
-        signature
+    /// One derivation of the workspace-global window set. Same contract as
+    /// [`Self::derive_visible_windows`]; the dock's running strip and window
+    /// capture consume it.
+    #[must_use]
+    pub fn derive_all_windows(&self, previous: Option<&Derived>) -> Derived {
+        Derived::observe(self.windows_filtered(|_| true), previous)
     }
 
     /// Committed `wp_content_type_v1` type per toplevel, folded over every
@@ -735,73 +716,6 @@ impl Server {
             *entry = entry.max(surface.content_type);
         }
         types
-    }
-
-    fn windows_signature_filtered(&self, in_set: impl Fn(&SurfaceRec) -> bool) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let content_types = self.window_content_types();
-        let now = self.now_ms();
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for s in self
-            .state
-            .live_surfaces()
-            .map(|p| unsafe { &*p })
-            .filter(|s| {
-                s.mapped
-                    && !s.xdg_toplevel.is_null()
-                    && in_set(s)
-                    && self
-                        .state
-                        .authority
-                        .interaction_domain_observes_window(HUMAN_INTERACTION_DOMAIN, s.window.id)
-            })
-        {
-            let w = &s.window;
-            w.id.hash(&mut hasher);
-            w.title.as_deref().hash(&mut hasher);
-            w.app_id.as_deref().hash(&mut hasher);
-            w.parent.hash(&mut hasher);
-            w.size_hints.min_w.hash(&mut hasher);
-            w.size_hints.min_h.hash(&mut hasher);
-            w.size_hints.max_w.hash(&mut hasher);
-            w.size_hints.max_h.hash(&mut hasher);
-            w.state.maximized.hash(&mut hasher);
-            w.state.fullscreen.hash(&mut hasher);
-            w.state.resizing.hash(&mut hasher);
-            // `windows()` overrides these two from live seat state.
-            self.seat_focuses_window(HUMAN_SEAT, w.id).hash(&mut hasher);
-            (!self.state.authority.seat_controls_window(HUMAN_SEAT, w.id)).hash(&mut hasher);
-            w.minimized.hash(&mut hasher);
-            w.always_on_top.hash(&mut hasher);
-            (w.layout_role as u8).hash(&mut hasher);
-            w.position.x.hash(&mut hasher);
-            w.position.y.hash(&mut hasher);
-            w.size.w.hash(&mut hasher);
-            w.size.h.hash(&mut hasher);
-            self.attention_pulse_active(w.id).hash(&mut hasher);
-            content_types
-                .get(&(s as *const SurfaceRec))
-                .copied()
-                .unwrap_or_default()
-                .hash(&mut hasher);
-            // Only in-flight transitions are published; settled ones read as
-            // `None` in the snapshot (ADR-0029).
-            let target = tessera_primitives::Rect {
-                origin: w.position,
-                size: w.size,
-            };
-            let published = w.transition.filter(|t| t.rect_at(target, now).is_some());
-            published.is_some().hash(&mut hasher);
-            if let Some(t) = published {
-                t.from.origin.x.hash(&mut hasher);
-                t.from.origin.y.hash(&mut hasher);
-                t.from.size.w.hash(&mut hasher);
-                t.from.size.h.hash(&mut hasher);
-                t.started_ms.hash(&mut hasher);
-                t.duration_ms.hash(&mut hasher);
-            }
-        }
-        hasher.finish()
     }
 
     pub const ATTENTION_PULSE_DURATION_MS: u64 = 300;

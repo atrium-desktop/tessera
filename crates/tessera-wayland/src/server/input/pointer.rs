@@ -995,6 +995,12 @@ impl Server {
             let rec = self.find_surface_by_window_id(window_id);
             if !rec.is_null() {
                 unsafe {
+                    // The grab's end supersedes any coalesced interactive
+                    // configure: `finish_interactive` posts the authoritative
+                    // final size and state, so a queued intermediate one would
+                    // only make the client rebuild once more for a size it never
+                    // displays.
+                    (*rec).pending_configure_size = None;
                     if matches!(
                         interactive_grab,
                         tessera_desktop::window::Interactive::Resize { .. }

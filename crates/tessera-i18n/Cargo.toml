@@ -1,6 +1,6 @@
 [package]
 name = "tessera-i18n"
-description = "Locale negotiation and strongly typed translated shell messages for tessera chrome"
+description = "Locale negotiation and generated translated shell message tables for tessera chrome"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true
@@ -8,9 +8,10 @@ publish = false
 license.workspace = true
 rust-version.workspace = true
 
-[dependencies]
-serde = { workspace = true }
-toml.workspace = true
+# No dependencies on purpose. The catalogs are embedded as generated `match`
+# tables (`src/messages.rs`, rendered by `xtask i18n`), so this crate compiles
+# in well under a second and cannot stall the workspace on a derived
+# `Deserialize` visitor for a 292-field struct (ADR-0283).
 
 [lints]
 workspace = true

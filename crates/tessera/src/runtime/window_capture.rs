@@ -48,15 +48,19 @@ pub(super) fn window_tree_geometry(
     server: &tessera_wayland::Server,
     window: tessera_desktop::window::WindowId,
 ) -> Result<OffscreenGeometry, String> {
-    let model = server
-        .all_windows()
+    // The global set: occluded, minimized, and foreign-workspace windows stay
+    // capturable. The visible set only decides which output supplies the scale.
+    let global = server.derive_all_windows(None);
+    let model = global
+        .windows
         .into_iter()
         .find(|candidate| candidate.id == window)
         .ok_or_else(|| format!("unknown window {}", window.0))?;
     if model.size.w <= 0 || model.size.h <= 0 {
         return Err(format!("window {} has no measurable extent", window.0));
     }
-    let scale_milli = window_capture_scale_milli(server, &model);
+    let visible = server.derive_visible_windows(None);
+    let scale_milli = window_capture_scale_milli(server, &visible.windows, &model);
     let physical = |value: i32| {
         u32::try_from(
             u64::from(value as u32)
@@ -80,18 +84,16 @@ pub(super) fn window_tree_geometry(
 /// and 1000 when no output exists at all.
 fn window_capture_scale_milli(
     server: &tessera_wayland::Server,
+    visible: &[tessera_desktop::window::Window],
     window: &tessera_desktop::window::Window,
 ) -> u32 {
     let outputs = server.output_infos();
-    let visible = server
-        .windows()
-        .iter()
-        .any(|candidate| candidate.id == window.id);
+    let is_visible = visible.iter().any(|candidate| candidate.id == window.id);
     let center = tessera_primitives::Point {
         x: window.position.x + window.size.w / 2,
         y: window.position.y + window.size.h / 2,
     };
-    let output = if visible {
+    let output = if is_visible {
         outputs
             .iter()
             .find(|output| {

@@ -458,26 +458,77 @@ fn window_snapshot_drops_an_unmapped_toplevel() {
         epoch: std::time::Instant::now(),
     });
 
-    assert_eq!(server.windows().len(), 1);
-    let mapped_signature = server.windows_signature();
+    let mapped = server.derive_visible_windows(None);
+    assert_eq!(mapped.windows.len(), 1);
 
     // Closing the last window may only unmap the xdg_toplevel while the
     // application's process and role resource stay alive. It must disappear
     // from the shell snapshot so Dock/Launcher choose Spawn, not stale Focus.
     surface.mapped = false;
-    assert!(server.windows().is_empty());
-    assert_ne!(server.windows_signature(), mapped_signature);
+    let unmapped = server.derive_visible_windows(Some(&mapped));
+    assert!(unmapped.windows.is_empty());
+
+    // Chrome is told about the unmapped set, and ownership reflects that the
+    // window no longer appears in the visible set. The unmapped window keeps
+    // holding focus (it is still mapped from the client's point of view until
+    // it destroys the role), so the derived *metadata* does not change — but
+    // membership does, and that is what a rebuilding consumer keys on.
+    assert_eq!(unmapped.diff.mapped().count(), 0);
 }
 
 #[test]
-fn window_signature_memo_reuses_within_a_millisecond_and_invalidates_on_change() {
-    // The frame loop evaluates both signatures from two call sites per frame
-    // (damage assessment and the snapshot fan-out). The memo must make those
-    // redundant calls return identical values while the surface table is
-    // unchanged — including the all-windows variant interleaved with the
-    // visible-set one — and must never serve a stale value after the table
-    // mutates outside dispatch: the memo caches the per-millisecond walk,
-    // never the semantics.
+fn derive_visible_windows_reports_a_drag_as_placement_only() {
+    let mut state = State::new(std::ptr::null_mut());
+    let window = tessera_desktop::window::WindowId(79);
+    let client = state.authority.register_client(None);
+    state
+        .authority
+        .create_interaction_group(client, &[window], HUMAN_INTERACTION_DOMAIN)
+        .expect("register physical window authority");
+    let workspace = state
+        .workspaces
+        .current_workspace(state.output)
+        .expect("bootstrap workspace");
+    state.workspaces.place_toplevel(workspace, window);
+
+    let mut surface = Box::new(SurfaceRec::new(0x500usize as *mut ffi::wl_resource));
+    surface.mapped = true;
+    surface.xdg_toplevel = 0x600usize as *mut ffi::wl_resource;
+    surface.window.id = window;
+    surface.window.app_id = Some("drag.test.app".into());
+    surface.window.size = tessera_primitives::Size { w: 640, h: 480 };
+    state.surfaces = vec![surface.as_mut()];
+
+    let server = std::mem::ManuallyDrop::new(Server {
+        state: Box::new(state),
+        socket: String::new(),
+        runtime_dir: None,
+        interaction_domain_portals: Vec::new(),
+        epoch: std::time::Instant::now(),
+    });
+
+    let resting = server.derive_visible_windows(None);
+    surface.window.position.x += 17;
+    let dragged = server.derive_visible_windows(Some(&resting));
+
+    assert!(dragged.scope.placement_only());
+    assert!(!dragged.scope.chrome(), "a drag must not rebuild chrome");
+    assert!(!dragged.scope.ipc_event(), "a drag is not an IPC event");
+    assert!(
+        dragged.scope.ipc_snapshot(),
+        "but the snapshot stays current"
+    );
+    assert_eq!(resting.signature.membership, dragged.signature.membership);
+    assert_eq!(resting.signature.metadata, dragged.signature.metadata);
+    assert_ne!(resting.signature.placement, dragged.signature.placement);
+}
+
+#[test]
+fn a_repeated_derivation_from_the_same_state_is_idle() {
+    // The frame loop derives the set once per frame and compares it with the
+    // previous derivation. With no change in between, the second derivation
+    // must report nothing to rebuild, alert, or repaint — that idle answer is
+    // what lets a settled desktop skip work entirely.
     let mut state = State::new(std::ptr::null_mut());
     let window = tessera_desktop::window::WindowId(78);
     let client = state.authority.register_client(None);
@@ -506,20 +557,22 @@ fn window_signature_memo_reuses_within_a_millisecond_and_invalidates_on_change()
         epoch: std::time::Instant::now(),
     });
 
-    let first = server.windows_signature();
-    let first_all = server.all_windows_signature();
-    // Same millisecond: the interleaved lookups return the memoized values.
-    assert_eq!(server.windows_signature(), first);
-    assert_eq!(server.all_windows_signature(), first_all);
-    assert_ne!(first, 0, "a real single-window signature must be non-zero");
+    let first = server.derive_visible_windows(None);
+    assert!(
+        first.scope.is_empty(),
+        "the first observation is not a change"
+    );
+    let again = server.derive_visible_windows(Some(&first));
+    assert!(again.scope.is_empty());
+    assert_eq!(again.signature, first.signature);
 
-    // A direct state edit bypasses dispatch, so the memo must be dropped
-    // before the new title is observable (the frame loop's consumers all run
-    // after dispatch, so no explicit drop is needed there).
+    // Identity changes are visible without re-walking: the same derivation
+    // that produced the snapshot answers "must a chrome surface rebuild".
     surface.window.title = Some("changed".into());
-    server.invalidate_window_signature_memo();
-    assert_ne!(server.windows_signature(), first);
-    assert_ne!(server.all_windows_signature(), first_all);
+    let retitled = server.derive_visible_windows(Some(&again));
+    assert!(retitled.scope.metadata);
+    assert!(retitled.scope.chrome());
+    assert!(!retitled.scope.placement);
 }
 
 #[test]
@@ -556,7 +609,7 @@ fn physical_window_snapshot_contains_only_controlled_or_observed_windows() {
     });
 
     assert!(
-        server.windows().is_empty(),
+        server.derive_visible_windows(None).windows.is_empty(),
         "an Agent-only window must not leak into physical chrome"
     );
     server
@@ -564,7 +617,7 @@ fn physical_window_snapshot_contains_only_controlled_or_observed_windows() {
         .authority
         .set_observer(group, HUMAN_INTERACTION_DOMAIN, true)
         .expect("present physical mirror");
-    let windows = server.windows();
+    let windows = server.derive_visible_windows(None).windows;
     assert_eq!(windows.len(), 1);
     assert!(windows[0].read_only);
 }

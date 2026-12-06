@@ -28,6 +28,17 @@ pub(super) struct IterationWork {
     pub(super) pending_screenshots: Vec<PendingScreenshot>,
 }
 
+/// A catalog whose icons are still uploading.
+///
+/// Held until the last texture exists, then pushed to the shell together with
+/// the cache that names them. See [`IconUpload`].
+pub(super) struct PendingCatalog {
+    pub(super) apps: Vec<tessera_desktop::app::Entry>,
+    pub(super) snapshot: IconSnapshot,
+    pub(super) theme: String,
+    pub(super) scale: u32,
+}
+
 /// Disjoint-field form used while a gfx frame borrows `surface` (the same
 /// split as `commit_settings`/`commit_settings_parts`).
 pub(super) fn queue_app_scan_parts(
@@ -50,6 +61,64 @@ pub(super) fn queue_app_scan_parts(
 }
 
 impl CompositorRuntime<'_> {
+    /// Upload another slice of a pending icon set, and publish it when the last
+    /// texture is resident.
+    ///
+    /// Called once per iteration, on the frame thread, so the cost lands where
+    /// the loop can bound it. Returns `true` when this call published a new
+    /// catalog (the caller marks chrome dirty).
+    ///
+    /// Nothing here frees a texture chrome may still name: the plan owns its
+    /// own cache until the whole set exists, and the live cache is replaced
+    /// only as part of the same publish that moves the catalog.
+    pub(super) fn advance_icon_upload(&mut self) -> bool {
+        let Some(upload) = self.icon_upload.as_mut() else {
+            return false;
+        };
+        if !upload.advance(self.device, ICONS_PER_FRAME) {
+            return false;
+        }
+        // The plan just reported completion, so it exists; taking it by value
+        // avoids holding a `&mut self` field borrow across the publish below.
+        let Some(upload) = self.icon_upload.take() else {
+            return false;
+        };
+        let Some(pending) = self.pending_catalog.take() else {
+            // Defensive: a plan without its catalog would publish textures
+            // nothing names. Drop it rather than install a cache that chrome
+            // will never be told about.
+            log::warn!("launcher: icon upload completed without a pending catalog");
+            return false;
+        };
+        let icons = upload.into_cache();
+        let pinned = resolve_chrome_pins(
+            &pending.apps,
+            &icons.map,
+            &self.dock_state.pinned,
+            self.dock_state.autopopulate,
+        );
+        self.shell
+            .set_app_catalog(tessera_shell::component::AppCatalog {
+                apps: pending.apps.clone(),
+                pinned,
+                icons: icons.as_icon_set(),
+                position: self.dock_state.position,
+            });
+        // Components now point only at `icons`; replacing the live cache in the
+        // same step is what keeps the old textures alive for exactly as long as
+        // anything can still refer to them.
+        self.icon_cache = icons;
+        self.launcher_apps = pending.apps;
+        self.icon_snapshot = pending.snapshot;
+        self.icon_theme = pending.theme;
+        self.icon_scale = pending.scale;
+        log::info!(
+            "launcher: published catalog with {} application icon(s) after a paced upload",
+            self.icon_cache.application_count()
+        );
+        true
+    }
+
     fn queue_app_scan(&mut self) {
         queue_app_scan_parts(
             self.server,
@@ -663,81 +732,91 @@ impl CompositorRuntime<'_> {
         }
 
         // Reconcile real-time asynchronous network state changes (ADR-0242).
-        // The service is authoritative while it answers; when it does not, the
-        // Wi-Fi view is cleared and the host's sysfs link probe remains the
-        // coarse fallback for `network`/`network_interface`.
-        let network_snapshot = self.network.snapshot();
-        let mut network_changed = false;
-        if network_snapshot.available {
-            if self.system_status.wifi_enabled != network_snapshot.wifi_enabled {
-                self.system_status.wifi_enabled = network_snapshot.wifi_enabled;
-                network_changed = true;
-            }
-            if self.system_status.wifi_state != network_snapshot.wifi_state {
-                self.system_status.wifi_state = network_snapshot.wifi_state;
-                network_changed = true;
-            }
-            if self.system_status.wifi_ssid != network_snapshot.wifi_ssid {
-                self.system_status.wifi_ssid = network_snapshot.wifi_ssid.clone();
-                network_changed = true;
-            }
-            if self.system_status.wifi_networks != network_snapshot.wifi_networks {
-                self.system_status.wifi_networks = network_snapshot.wifi_networks.clone();
-                network_changed = true;
-            }
-            if network_snapshot.network_authoritative {
-                if self.system_status.network != network_snapshot.network {
-                    self.system_status.network = network_snapshot.network;
-                    network_changed = true;
-                }
-                if self.system_status.network_interface != network_snapshot.network_interface {
-                    self.system_status.network_interface = network_snapshot.network_interface;
-                    network_changed = true;
-                }
-            }
-        } else if self.system_status.wifi_enabled.is_some()
-            || self.system_status.wifi_ssid.is_some()
-            || !self.system_status.wifi_networks.is_empty()
+        // Gate on the lock-free atomic revision and use `try_snapshot()` so the
+        // frame thread never blocks on the `nice +10` background worker
+        // (no priority inversion) and performs zero allocations when unchanged.
+        let net_rev = self.network.revision();
+        if net_rev != self.last_network_revision
+            && let Some(network_snapshot) = self.network.try_snapshot()
         {
-            self.system_status.wifi_enabled = None;
-            self.system_status.wifi_ssid = None;
-            self.system_status.wifi_state = tessera_desktop::system::WifiLinkState::Disconnected;
-            self.system_status.wifi_networks.clear();
-            network_changed = true;
-        }
-        if network_changed {
-            publish_system_status_parts(
-                &self.system_status,
-                &mut self.shell,
-                &self.live,
-                &self.ipc,
-            );
-            self.damage.chrome_dirty = true;
+            self.last_network_revision = net_rev;
+            let mut network_changed = false;
+            if network_snapshot.available {
+                if self.system_status.wifi_enabled != network_snapshot.wifi_enabled {
+                    self.system_status.wifi_enabled = network_snapshot.wifi_enabled;
+                    network_changed = true;
+                }
+                if self.system_status.wifi_state != network_snapshot.wifi_state {
+                    self.system_status.wifi_state = network_snapshot.wifi_state;
+                    network_changed = true;
+                }
+                if self.system_status.wifi_ssid != network_snapshot.wifi_ssid {
+                    self.system_status.wifi_ssid = network_snapshot.wifi_ssid.clone();
+                    network_changed = true;
+                }
+                if self.system_status.wifi_networks != network_snapshot.wifi_networks {
+                    self.system_status.wifi_networks = network_snapshot.wifi_networks.clone();
+                    network_changed = true;
+                }
+                if network_snapshot.network_authoritative {
+                    if self.system_status.network != network_snapshot.network {
+                        self.system_status.network = network_snapshot.network;
+                        network_changed = true;
+                    }
+                    if self.system_status.network_interface != network_snapshot.network_interface {
+                        self.system_status.network_interface = network_snapshot.network_interface;
+                        network_changed = true;
+                    }
+                }
+            } else if self.system_status.wifi_enabled.is_some()
+                || self.system_status.wifi_ssid.is_some()
+                || !self.system_status.wifi_networks.is_empty()
+            {
+                self.system_status.wifi_enabled = None;
+                self.system_status.wifi_ssid = None;
+                self.system_status.wifi_state =
+                    tessera_desktop::system::WifiLinkState::Disconnected;
+                self.system_status.wifi_networks.clear();
+                network_changed = true;
+            }
+            if network_changed {
+                publish_system_status_parts(
+                    &self.system_status,
+                    &mut self.shell,
+                    &self.live,
+                    &self.ipc,
+                );
+                self.damage.chrome_dirty = true;
+            }
         }
 
-        // Reconcile real-time asynchronous Bluetooth state changes (ADR-0175):
-        // discovery results, pairing, and link state move without a command,
-        // so the HUD and the panel follow the subsystem each tick.
-        let bluetooth_snap = self.bluetooth.snapshot();
-        let mut bluetooth_changed = false;
-        // Only the subsystem-owned fields reconcile here; `bluetooth_enabled`
-        // comes from the host probe, matching how `wifi_enabled` is owned.
-        if self.system_status.bluetooth_state != bluetooth_snap.state {
-            self.system_status.bluetooth_state = bluetooth_snap.state;
-            bluetooth_changed = true;
-        }
-        if self.system_status.bluetooth_devices != bluetooth_snap.devices {
-            self.system_status.bluetooth_devices = bluetooth_snap.devices;
-            bluetooth_changed = true;
-        }
-        if bluetooth_changed {
-            publish_system_status_parts(
-                &self.system_status,
-                &mut self.shell,
-                &self.live,
-                &self.ipc,
-            );
-            self.damage.chrome_dirty = true;
+        // Reconcile real-time asynchronous Bluetooth state changes (ADR-0175)
+        // using the same lock-free revision gate + non-blocking `try_snapshot()`.
+        let bt_rev = self.bluetooth.revision();
+        if bt_rev != self.last_bluetooth_revision
+            && let Some(bluetooth_snap) = self.bluetooth.try_snapshot()
+        {
+            self.last_bluetooth_revision = bt_rev;
+            let mut bluetooth_changed = false;
+            // Only the subsystem-owned fields reconcile here; `bluetooth_enabled`
+            // comes from the host probe, matching how `wifi_enabled` is owned.
+            if self.system_status.bluetooth_state != bluetooth_snap.state {
+                self.system_status.bluetooth_state = bluetooth_snap.state;
+                bluetooth_changed = true;
+            }
+            if self.system_status.bluetooth_devices != bluetooth_snap.devices {
+                self.system_status.bluetooth_devices = bluetooth_snap.devices;
+                bluetooth_changed = true;
+            }
+            if bluetooth_changed {
+                publish_system_status_parts(
+                    &self.system_status,
+                    &mut self.shell,
+                    &self.live,
+                    &self.ipc,
+                );
+                self.damage.chrome_dirty = true;
+            }
         }
         // Input device presence/config only moves on hotplug or a settings
         // write, and the probe interrogates libinput per device — throttle
@@ -756,16 +835,24 @@ impl CompositorRuntime<'_> {
                 self.publish_settings();
             }
         }
-        // Hot-reload the configuration when its mtime moves (ADR-0026). One
-        // `stat` per frame is cheap and keeps the reload on this loop, where
-        // the keymap rebuild must happen anyway. A failed reload keeps the
-        // previous configuration rather than reverting silently.
-        let wallpaper_before_reload = self
-            .config
-            .as_ref()
-            .map(|config| config.wallpaper.clone())
-            .unwrap_or_default();
-        if let Some(path) = self.config_path.as_deref()
+        // Hot-reload the configuration when its mtime moves (ADR-0026). Pace
+        // the `stat` check at 500 ms so high-rate input wakeups do not hit the
+        // VFS on every event under heavy I/O or compile load.
+        let config_probe_due =
+            self.config_reload_last_probe.elapsed() >= std::time::Duration::from_millis(500);
+        if config_probe_due {
+            self.config_reload_last_probe = std::time::Instant::now();
+        }
+        let wallpaper_before_reload = if config_probe_due {
+            self.config
+                .as_ref()
+                .map(|config| config.wallpaper.clone())
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        };
+        if config_probe_due
+            && let Some(path) = self.config_path.as_deref()
             && self.reload.as_mut().is_some_and(|w| w.changed(path))
             && reload_config(
                 path,
@@ -853,7 +940,7 @@ impl CompositorRuntime<'_> {
             self.system_status.display = tessera_desktop::settings::DisplayStatus {
                 configurable: self.host.name() == "drm",
                 topology: configured_display_topology(self.config.as_ref()),
-                outputs: self.server.output_infos(),
+                outputs: self.server.output_infos_owned(),
                 vrr_modes: configured_vrr_modes(self.config.as_ref()),
                 error: None,
                 pending_revert_seconds: None,
@@ -919,6 +1006,12 @@ impl CompositorRuntime<'_> {
         ) {
             self.queue_app_scan();
         }
+        // A catalog rescan delivers its icons as decoded bitmaps on a worker
+        // thread; the GPU upload for all of them is spread across frames here
+        // rather than landing on one. Publishing it is a chrome change.
+        if self.advance_icon_upload() {
+            self.damage.chrome_dirty = true;
+        }
         while let Ok((
             refreshed_theme,
             refreshed_scale,
@@ -931,8 +1024,12 @@ impl CompositorRuntime<'_> {
             let icons_changed = refreshed_snapshot != self.icon_snapshot;
             let theme_changed = refreshed_theme != self.icon_theme;
             let scale_changed = refreshed_scale != self.icon_scale;
+            // The catalog is published with its textures, never before them:
+            // chrome draws from the most recently pushed `AppCatalog`, so
+            // pushing one naming a cache that is still uploading would leave
+            // components pointing at a cache the next publish frees.
+            self.pending_catalog = None;
             if catalog_changed || icons_changed || theme_changed || scale_changed {
-                self.damage.chrome_dirty = true;
                 log::info!(
                     "launcher: application catalog/icons changed ({} -> {}, theme {} -> {})",
                     self.launcher_apps.len(),
@@ -941,36 +1038,28 @@ impl CompositorRuntime<'_> {
                     refreshed_theme
                 );
                 // The worker already decoded every icon off the frame loop;
-                // only the GPU texture upload happens here.
-                let refreshed_icons = build_icon_cache(self.device, &refreshed_decoded);
-                let pinned = resolve_chrome_pins(
-                    &refreshed,
-                    &refreshed_icons.map,
-                    &self.dock_state.pinned,
-                    self.dock_state.autopopulate,
-                );
-                self.shell
-                    .set_app_catalog(tessera_shell::component::AppCatalog {
-                        apps: refreshed.clone(),
-                        pinned,
-                        icons: refreshed_icons.as_icon_set(),
-                        position: self.dock_state.position,
-                    });
-                // Components now point only at refreshed_icons; dropping the
-                // old cache after the update cannot leave dangling textures.
-                self.icon_cache = refreshed_icons;
+                // only the GPU texture upload happens here, and it is spread
+                // across frames by `advance_icon_upload`.
+                self.icon_upload = Some(IconUpload::new(refreshed_decoded));
+                self.pending_catalog = Some(PendingCatalog {
+                    apps: refreshed.clone(),
+                    snapshot: refreshed_snapshot.clone(),
+                    theme: refreshed_theme.clone(),
+                    scale: refreshed_scale,
+                });
+                // The dock keeps the icons it has until the new set is
+                // resident. Nothing about the old catalog is stale: it still
+                // describes the same applications.
+                self.damage.chrome_dirty = true;
+            } else {
+                // Nothing changed: a rescan that resolved identical icons must
+                // not rebuild every texture. The decoded set is dropped here.
+                log::trace!("launcher: application scan found no change");
+                self.launcher_apps = refreshed;
+                self.icon_snapshot = refreshed_snapshot;
+                self.icon_theme = refreshed_theme;
+                self.icon_scale = refreshed_scale;
             }
-            if theme_changed && !catalog_changed && !icons_changed && !scale_changed {
-                log::info!(
-                    "launcher: icon theme changed ({} -> {}), resolved icons unchanged",
-                    self.icon_theme,
-                    refreshed_theme
-                );
-            }
-            self.launcher_apps = refreshed;
-            self.icon_snapshot = refreshed_snapshot;
-            self.icon_theme = refreshed_theme;
-            self.icon_scale = refreshed_scale;
         }
 
         // Expiry is timer-driven, not request-driven. Cascade it before
@@ -1029,7 +1118,7 @@ impl CompositorRuntime<'_> {
                                             height as i32,
                                         )),
                                         Some(connector) => resolve_output_rect(
-                                            &self.server.output_infos(),
+                                            self.server.output_infos(),
                                             connector,
                                             output_render_scale(self.server, self.host),
                                             width,
@@ -1140,7 +1229,7 @@ impl CompositorRuntime<'_> {
                                         .map(|geo| (geo.physical_width, geo.physical_height))
                                 } else {
                                     resolve_output_rect(
-                                        &self.server.output_infos(),
+                                        self.server.output_infos(),
                                         connector,
                                         output_render_scale(self.server, self.host),
                                         width,
@@ -1207,7 +1296,7 @@ impl CompositorRuntime<'_> {
                             .create_virtual_output(Some(request.conn_id), spec)
                         {
                             Ok(created) => {
-                                let infos = self.server.output_infos();
+                                let infos = self.server.output_infos_owned();
                                 self.live.set_outputs(infos.clone());
                                 tessera_protocol::OutputInfo::project(&infos)
                                     .into_iter()
@@ -1243,7 +1332,7 @@ impl CompositorRuntime<'_> {
                             logical_origin,
                         ) {
                             Ok(resized) => {
-                                let infos = self.server.output_infos();
+                                let infos = self.server.output_infos_owned();
                                 self.live.set_outputs(infos.clone());
                                 tessera_protocol::OutputInfo::project(&infos)
                                     .into_iter()
@@ -1266,7 +1355,7 @@ impl CompositorRuntime<'_> {
                         .server
                         .destroy_virtual_output(Some(request.conn_id), &connector)
                         .map(|()| {
-                            let infos = self.server.output_infos();
+                            let infos = self.server.output_infos_owned();
                             self.live.set_outputs(infos);
                             connector
                         });
@@ -1287,7 +1376,7 @@ impl CompositorRuntime<'_> {
                         .retain(|stream_id, _| self.streams.streams.contains_key(stream_id));
                     let reclaimed = self.server.disconnect_virtual_outputs(request.conn_id);
                     if !reclaimed.is_empty() {
-                        self.live.set_outputs(self.server.output_infos());
+                        self.live.set_outputs(self.server.output_infos_owned());
                     }
                 }
             }
@@ -1922,11 +2011,11 @@ impl CompositorRuntime<'_> {
             );
             let _ = request.reply.send(result);
         }
-        // Age out expired notifications once per frame.
-        self.notif_queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .expire(self.start.elapsed().as_millis() as u64);
+        // Age out expired notifications without blocking the frame thread on
+        // background IPC/notification writers (avoids priority inversion).
+        if let Ok(mut queue) = self.notif_queue.try_lock() {
+            queue.expire(self.start.elapsed().as_millis() as u64);
+        }
 
         Ok(Some(IterationWork {
             pending_synthetic_input,

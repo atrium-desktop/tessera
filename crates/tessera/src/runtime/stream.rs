@@ -196,7 +196,7 @@ pub(super) fn virtual_output_geometry(
 ) -> Result<OffscreenGeometry, String> {
     let info = server
         .output_infos()
-        .into_iter()
+        .iter()
         .find(|output| output.connector == connector && output.kind.is_virtual())
         .ok_or_else(|| format!("virtual output '{connector}' disconnected"))?;
     let (physical_width, physical_height) = if info.geometry.transform.swap_axes() {
@@ -540,7 +540,8 @@ impl CompositorRuntime<'_> {
             target: offscreen_target,
             shm,
             geometry_sig: (
-                self.server.all_windows_signature(),
+                self.all_windows.signature.membership,
+                self.all_windows.signature.placement,
                 self.server.outputs_revision(),
             ),
             origin: geometry.origin,
@@ -819,7 +820,7 @@ impl CompositorRuntime<'_> {
         let frame_size = self.surface.size();
         let scale = output_render_scale(self.server, self.host);
         let outputs = self.server.output_infos();
-        let actions = self.streams.reconcile_geometry(frame_size, scale, &outputs);
+        let actions = self.streams.reconcile_geometry(frame_size, scale, outputs);
         if actions.is_empty() {
             return;
         }
@@ -856,7 +857,8 @@ impl CompositorRuntime<'_> {
             return;
         }
         let sig = (
-            self.server.all_windows_signature(),
+            self.all_windows.signature.membership,
+            self.all_windows.signature.placement,
             self.server.outputs_revision(),
         );
         if !self
