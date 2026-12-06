@@ -14,6 +14,8 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.109] - 2026-12-06
+
 ### Changed
 - **Optics v0.0.100.** Every dma-buf import (client buffers, closing-window
   ghosts, output-target imports, stream capture) goes through the single
