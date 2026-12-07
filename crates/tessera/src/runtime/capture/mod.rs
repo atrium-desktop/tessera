@@ -16,7 +16,7 @@ pub use tessera_composite::capture::{
 pub(crate) use tessera_composite::capture::{encode_rgba_capture, stream_pixels};
 pub(super) use worker::{
     CaptureCompletion, CaptureTarget, CaptureWorker, PendingCapture, queue_captured_pixels,
-    refuse_capture_target,
+    refuse_capture_target, signal_completion,
 };
 
 mod output;

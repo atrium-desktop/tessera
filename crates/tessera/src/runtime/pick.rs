@@ -24,6 +24,7 @@ pub(super) enum PickControl {
     /// Open the picker for `kind`; the reply completes when the user
     /// confirms or cancels.
     Start {
+        deadline: std::time::Instant,
         kind: tessera_protocol::PickKind,
         reply: std::sync::mpsc::Sender<Result<tessera_protocol::PickResult, String>>,
     },
@@ -56,9 +57,20 @@ impl CompositorRuntime<'_> {
     /// the screen; the picker itself opens once the freeze holds (the same
     /// trigger-frame pipeline as the Print key, routed in presentation).
     pub(super) fn drain_pick_controls(&mut self) {
-        while let Ok(request) = self.pick_rx.try_recv() {
+        for index in 0.. {
+            let Some(request) = self.pick_rx.take(index) else {
+                break;
+            };
             match request.action {
-                PickControl::Start { kind, reply } => {
+                PickControl::Start {
+                    deadline,
+                    kind,
+                    reply,
+                } => {
+                    if std::time::Instant::now() >= deadline {
+                        let _ = reply.send(Err("prompt expired before it opened".to_owned()));
+                        continue;
+                    }
                     if self.pending_pick.is_some() || self.pending_app_pick.is_some() {
                         let _ =
                             reply.send(Err("another interactive pick is in progress".to_owned()));

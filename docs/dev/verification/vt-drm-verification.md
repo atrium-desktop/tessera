@@ -47,7 +47,7 @@ Replace `/dev/dri/card1` with the card that owns the display connectors being
 tested.
 
 Stage the development prefix from the
-[Local Development Run Loop](../local-dev.md#1-start-a-session) before
+[Local Verification](../local-verification.md#1-start-a-session) before
 switching VTs when this test must include discovery of the Settings
 executable and its XDG metadata.
 
@@ -104,8 +104,8 @@ For presentation-plan or KMS plane changes, complete this additional pass:
 
 1. Start with a normal multi-window desktop. Confirm the startup
    `plane allocation` message reports one primary plane per active output,
-   the maximum compatible cursor-plane assignment, and the overlay policy
-   (disabled unless `TESSERA_OVERLAY_OFFLOAD=1`).
+   the maximum compatible cursor-plane assignment, and the presentation policy
+   (`Auto` by default; `CompositeOnly` when `TESSERA_PRESENTATION_MODE=composite`).
 2. Open one opaque dma-buf client that covers the complete physical domain,
    then hide all shell chrome. Confirm `direct scanout active` appears once
    and does not repeat every frame.

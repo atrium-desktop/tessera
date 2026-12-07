@@ -62,11 +62,15 @@ pub(super) fn plan_from_config(
 
 /// Arm and return a deadline watchdog for the frame loop. `watchdog_ms == 0`
 /// disables the watchdog (returns `None`).
+///
+/// The watchdog is an observability primitive independent of whether realtime
+/// scheduling is enabled: non-realtime and nested sessions need stall
+/// attribution just as much as realtime DRM sessions.
 pub(super) fn watchdog_from_config(
     config: Option<&tessera_config::Config>,
 ) -> Option<core::DeadlineWatchdog> {
     let cfg = config.map(|c| c.compositor.clone()).unwrap_or_default();
-    if !cfg.realtime || cfg.scheduling.watchdog_ms == 0 {
+    if cfg.scheduling.watchdog_ms == 0 {
         return None;
     }
     Some(core::DeadlineWatchdog::new(
@@ -104,4 +108,24 @@ pub(super) fn verify_delegation(plan: &core::SchedPlan) {
 /// session did not inherit one.
 pub(super) fn lockdown_frame_memory(plan: &core::SchedPlan) {
     core::lockdown_memory(plan.memory_lock());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watchdog_stays_armed_when_realtime_disabled_and_disables_at_zero() {
+        let cfg = tessera_config::Config::parse(
+            "schema_version = 2\n[compositor]\nrealtime = false\n[compositor.scheduling]\nwatchdog_ms = 50\n",
+        )
+        .expect("valid config");
+        let armed = watchdog_from_config(Some(&cfg)).expect("watchdog should arm when > 0");
+        assert_eq!(armed.budget(), std::time::Duration::from_millis(50));
+
+        let mut disabled = cfg;
+        disabled.compositor.realtime = true;
+        disabled.compositor.scheduling.watchdog_ms = 0;
+        assert!(watchdog_from_config(Some(&disabled)).is_none());
+    }
 }

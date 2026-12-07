@@ -53,6 +53,34 @@ cargo nextest run --locked --workspace
    only a Rust toolchain. The command is in
    [Manual Verification, Scenario 0](../verification/manual-verification.md#2-scenario-0-native-free-rapid-logic-verification-zero-c-dependencies).
 
+### Local test commands
+
+| Lane | Command |
+| :--- | :--- |
+| One package | `cargo nextest run --locked -p tessera-settings` |
+| Library targets only | `cargo nextest run --locked -p tessera-shell --lib` |
+| One test, by name | `cargo nextest run --locked -p tessera-config -E 'test(reload)'` |
+| Show test output | `cargo nextest run --locked -p tessera-shell -E 'test(dock)' --no-capture` |
+
+Use [Live Tests](#5-live-tests) for hardware, live-session, and network cases.
+The native-free lane above covers changes to protocol, schema, config, and IPC.
+
+### Kernel-level sandbox tests
+
+The Interaction Domain sandbox tests in `tessera-launch-services` verify
+mount-scoped multi-connection Wayland portals, mandatory resource limits,
+cgroup freeze/resume, and `cgroup.kill` against a worker that escapes its
+process group:
+
+```bash
+cargo nextest run --locked -p tessera-launch-services
+```
+
+When the test process is not alone in a controller-delegated cgroup, they
+re-execute themselves inside a transient `systemd-run --user` unit with
+`Delegate=cpu memory pids`. On hosts or containers without user cgroup
+delegation, they skip cleanly.
+
 ---
 
 ## 3. Test Layout

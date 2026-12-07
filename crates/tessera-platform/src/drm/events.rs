@@ -255,11 +255,13 @@ impl DrmBackend {
                     for event in events {
                         if let control::Event::PageFlip(event) = event {
                             let mut retired = None;
+                            let mut retired_overlay = None;
                             if let Some(slot) =
                                 self.slots.iter_mut().find(|slot| slot.crtc == event.crtc)
                             {
                                 slot.pending = false;
                                 retired = slot.retiring.take();
+                                retired_overlay = slot.retiring_overlay.take();
                                 self.pending_flips.remove(&event.crtc);
                             } else {
                                 log::trace!(
@@ -271,12 +273,7 @@ impl DrmBackend {
                                 log::trace!("drm: releasing gfx scanout slot {}", retired.slot);
                                 self.release_scanout(retired);
                             }
-                            if self.retiring_overlay.as_ref().is_some_and(|overlay| {
-                                self.displays.outputs.iter().any(|output| {
-                                    output.name == overlay.output && output.crtc == event.crtc
-                                })
-                            }) && let Some(retired) = self.retiring_overlay.take()
-                            {
+                            if let Some(retired) = retired_overlay {
                                 log::trace!("drm: releasing retired overlay scanout");
                                 self.release_overlay_scanout(retired);
                             }
@@ -384,8 +381,6 @@ impl DrmBackend {
                     }
                 }
                 self.clear_plane_slots(false);
-                self.current_overlay = None;
-                self.retiring_overlay = None;
                 self.pending_flips.clear();
                 self.forget_composite_fb_cache();
                 // The revoked fd also destroyed every cached cursor dumb buffer,

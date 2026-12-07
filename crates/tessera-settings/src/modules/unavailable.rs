@@ -1,11 +1,9 @@
-use optics_ui::{Align, Frame, LayoutOpts};
-use tessera_design::Design;
+use optics_ui::Frame;
 use tessera_design::icons::Glyph;
 use tessera_desktop::settings::SettingsSnapshot;
-use tessera_i18n::{Localizer, Message};
+use tessera_i18n::Message;
 
-use crate::module::{ModuleEvents, ModuleMetadata, SettingsModule};
-use crate::widgets::settings_card_layout;
+use crate::module::{Kit, ModuleEvents, ModuleMetadata, SettingsModule};
 
 /// A discoverable module whose ownership boundary is settled while its
 /// authoritative backend is still absent. Keeping these pages honest makes
@@ -13,15 +11,11 @@ use crate::widgets::settings_card_layout;
 /// persisted or applied.
 pub(crate) struct UnavailableModule {
     metadata: ModuleMetadata,
-    description: Message,
 }
 
 impl UnavailableModule {
-    pub(crate) const fn new(metadata: ModuleMetadata, description: Message) -> Self {
-        Self {
-            metadata,
-            description,
-        }
+    pub(crate) const fn new(metadata: ModuleMetadata) -> Self {
+        Self { metadata }
     }
 }
 
@@ -30,48 +24,14 @@ impl SettingsModule for UnavailableModule {
         self.metadata
     }
 
-    fn render(
-        &mut self,
-        frame: &mut Frame,
-        i18n: &Localizer,
-        design: &Design,
-        _out: &mut ModuleEvents,
-    ) {
-        frame.heading(i18n.text(self.metadata.title), 2);
-        frame.label_with(
-            i18n.text(self.description),
-            &optics_ui::LabelOpts {
-                size: design.typography.label,
-                wrap: true,
-                max_width: 560.0,
-                ..Default::default()
-            },
+    fn render(&mut self, frame: &mut Frame, kit: &Kit, _out: &mut ModuleEvents) {
+        let i18n = kit.i18n();
+        kit.empty_state(
+            frame,
+            Glyph::Shield.id(),
+            i18n.text(Message::SettingsBackendUnavailable),
+            i18n.text(Message::SettingsBackendUnavailableDescription),
         );
-        frame
-            .column()
-            .with_opts(&settings_card_layout(design))
-            .show(|frame| {
-                frame
-                    .row()
-                    .with_opts(&LayoutOpts {
-                        gap: 10.0,
-                        cross: Align::Center,
-                        ..Default::default()
-                    })
-                    .show(|frame| {
-                        frame.icon(Glyph::Shield.id(), 22.0);
-                        frame.heading(i18n.text(Message::SettingsBackendUnavailable), 3);
-                    });
-                frame.label_with(
-                    i18n.text(Message::SettingsBackendUnavailableDescription),
-                    &optics_ui::LabelOpts {
-                        size: design.typography.footnote,
-                        wrap: true,
-                        max_width: 560.0,
-                        ..Default::default()
-                    },
-                );
-            });
     }
 
     fn update_settings(&mut self, _snapshot: &SettingsSnapshot) {}

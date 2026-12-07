@@ -119,7 +119,7 @@ It fails closed on:
 The public pages (`README.md`, the how-to, the tutorial) state the profile
 shape independently because the documentation scope firewall forbids them to
 link into `docs/dev/`. The maintainer page
-([Local Development Run Loop](../dev/local-dev.md#profiles)) owns the full
+([Local Verification](../dev/local-verification.md#profiles)) owns the full
 table and the rationale. No page promises symbols that the linker removes.
 
 ### Invariants & Behavioral Boundaries

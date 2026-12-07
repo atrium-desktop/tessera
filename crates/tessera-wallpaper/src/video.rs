@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{Error, Source};
+use crate::{Error, Source, VideoOptions};
 
 /// Target frames-per-second fed to `ffmpeg`'s `-vf fps=`. Lowering this
 /// saves CPU and memory bandwidth at the cost of smoothness; 24 fps
@@ -78,10 +78,16 @@ impl VideoSource {
         path: &Path,
         target_w: u32,
         target_h: u32,
-        on_worker_start: Option<fn()>,
+        options: VideoOptions<'_>,
     ) -> Result<Self, Error> {
         if target_w == 0 || target_h == 0 {
             return Err(Error::UnsupportedFormat(path.to_path_buf(), None));
+        }
+        if options
+            .cancelled
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            return Err(Error::Cancelled);
         }
         let slot = Arc::new(Mutex::new(Slot {
             pixels: None,
@@ -91,6 +97,7 @@ impl VideoSource {
         let shutdown = Arc::new(AtomicBool::new(false));
         let active_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
 
+        let on_worker_start = options.on_worker_start;
         let reader = thread::Builder::new()
             .name("tessera-wallpaper-video".into())
             .spawn({
@@ -109,24 +116,31 @@ impl VideoSource {
 
         // Wait for the first frame so callers have valid pixels on return.
         let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
-        loop {
+        let (current, last_seen_seq) = loop {
             {
-                let s = slot.lock().unwrap_or_else(|e| e.into_inner());
-                if s.pixels.is_some() {
-                    break;
+                let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(pixels) = s.pixels.take() {
+                    break (pixels, s.seq);
                 }
             }
-            if Instant::now() >= deadline {
+            let cancelled = options
+                .cancelled
+                .is_some_and(|flag| flag.load(Ordering::Relaxed));
+            if cancelled || Instant::now() >= deadline {
                 shutdown.store(true, Ordering::Release);
                 if let Some(ref mut child) = *active_child.lock().unwrap_or_else(|e| e.into_inner())
                 {
                     let _ = child.kill();
                 }
                 let _ = reader.join();
-                return Err(Error::FfmpegEmpty(path.to_path_buf()));
+                return Err(if cancelled {
+                    Error::Cancelled
+                } else {
+                    Error::FfmpegEmpty(path.to_path_buf())
+                });
             }
             thread::sleep(FIRST_FRAME_POLL);
-        }
+        };
 
         Ok(VideoSource {
             width: target_w,
@@ -135,9 +149,9 @@ impl VideoSource {
             shutdown,
             active_child,
             reader: Some(reader),
-            current: Vec::new(),
-            last_seen_seq: 0,
-            r#gen: 0,
+            current,
+            last_seen_seq,
+            r#gen: 1,
             next_poll_at: Instant::now(),
             reduced_motion: false,
         })
@@ -242,9 +256,9 @@ fn reader_loop(
             .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(mut child) = child {
-            if shutdown.load(Ordering::Acquire) {
-                let _ = child.kill();
-            }
+            // A closed or failed stdout cannot yield any more frames.
+            // Terminate before waiting, even if shutdown races with retirement.
+            let _ = child.kill();
             let _ = child.wait();
         }
     }
@@ -310,8 +324,7 @@ impl Source for VideoSource {
         }
 
         let expected_len = (self.width as usize) * (self.height as usize) * 4;
-        let newer: Option<Vec<u8>> = {
-            let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        let newer = self.slot.try_lock().ok().and_then(|mut s| {
             if s.seq != self.last_seen_seq {
                 self.last_seen_seq = s.seq;
                 let taken = s.pixels.take();
@@ -323,7 +336,7 @@ impl Source for VideoSource {
             } else {
                 None
             }
-        };
+        });
         let refreshed = newer.is_some();
         if let Some(p) = newer {
             self.current = p;
@@ -346,8 +359,10 @@ impl Source for VideoSource {
         if self.reduced_motion && !self.current.is_empty() {
             return None;
         }
-        let frame_ready =
-            self.slot.lock().unwrap_or_else(|e| e.into_inner()).seq != self.last_seen_seq;
+        let frame_ready = self
+            .slot
+            .try_lock()
+            .is_ok_and(|slot| slot.seq != self.last_seen_seq);
         Some(next_video_poll_in(
             frame_ready,
             self.next_poll_at,
@@ -410,8 +425,11 @@ mod tests {
         {
             return;
         }
-        let mut source = VideoSource::open(&sample, 320, 180, None)
-            .expect("sample wallpaper.mp4 should open via ffmpeg");
+        let prepared = crate::PreparedWallpaper::from_path(&sample, 320, 180)
+            .expect("automatic source selection should load the sample through ffmpeg");
+        let crate::SourceKind::Video(mut source) = prepared.source else {
+            panic!("MP4 wallpaper should use the video source");
+        };
         assert_eq!(source.dimensions(), (320, 180));
 
         let (pixels, first_gen) = source.poll(Instant::now());
@@ -421,6 +439,14 @@ mod tests {
             "first decoded video frame should contain non-zero pixel data"
         );
         assert!(first_gen > 0);
+
+        // The frame consumer can keep drawing even while the producer
+        // owns the slot. Holding the lock here would deadlock a blocking poll.
+        let slot = Arc::clone(&source.slot);
+        let guard = slot.lock().unwrap();
+        assert_eq!(source.poll(Instant::now()).1, first_gen);
+        assert!(source.next_frame_in().is_some());
+        drop(guard);
 
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut advanced_gen = first_gen;

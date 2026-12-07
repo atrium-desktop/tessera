@@ -367,7 +367,8 @@ impl CompositorRuntime<'_> {
                                 ts,
                                 tessera_protocol::Origin::Gesture,
                             );
-                            self.shell.show_glance_hud();
+                            self.server
+                                .send_shell_command(&tessera_wayland::ShellCommand::ShowGlance);
                         }
                     }
                     GestureAction::WindowCycle => {
@@ -406,12 +407,20 @@ impl CompositorRuntime<'_> {
                         // Down opens the sheet, up closes it; fires at most
                         // once per gesture so a long swipe cannot oscillate
                         // the sheet (ADR-0080).
-                        if !swipe.control_center_fired {
-                            let open = self.shell.control_center_active();
-                            if (!open && swipe.dy > STEP_PX) || (open && swipe.dy < -STEP_PX) {
-                                self.shell.toggle_control_center();
-                                swipe.control_center_fired = true;
-                            }
+                        if !swipe.control_center_fired && swipe.dy.abs() > STEP_PX {
+                            let mode = if swipe.dy > 0.0 {
+                                tessera_wayland::ShellPresentMode::Open
+                            } else {
+                                tessera_wayland::ShellPresentMode::Close
+                            };
+                            shell_client::present_shell_surface(
+                                &mut self.shell,
+                                self.server,
+                                tessera_wayland::ShellSurface::ControlCenter,
+                                mode,
+                            );
+                            swipe.control_center_fired = true;
+                            let _ = self.status_refresh_tx.try_send(());
                         }
                     }
                     GestureAction::Overview => {
@@ -421,7 +430,7 @@ impl CompositorRuntime<'_> {
                         if !swipe.overview_fired {
                             let open = self.shell.overview_active();
                             if (!open && swipe.dy < -STEP_PX) || (open && swipe.dy > STEP_PX) {
-                                self.shell.toggle_overview();
+                                shell_client::toggle_overview(&mut self.shell, self.server);
                                 swipe.overview_fired = true;
                             }
                         }
@@ -454,20 +463,29 @@ impl CompositorRuntime<'_> {
         let ts = self.start.elapsed().as_millis() as u64;
         let origin = tessera_protocol::Origin::Keybinding;
         match action {
-            Action::TogglePivot => self.shell.toggle_pivot(),
-            Action::ToggleOverview => self.shell.toggle_overview(),
+            Action::TogglePivot => shell_client::present_shell_surface(
+                &mut self.shell,
+                self.server,
+                tessera_wayland::ShellSurface::Pivot,
+                tessera_wayland::ShellPresentMode::Toggle,
+            ),
+            Action::ToggleOverview => shell_client::toggle_overview(&mut self.shell, self.server),
             Action::ToggleControlCenter => {
-                self.shell.toggle_control_center();
+                shell_client::present_shell_surface(
+                    &mut self.shell,
+                    self.server,
+                    tessera_wayland::ShellSurface::ControlCenter,
+                    tessera_wayland::ShellPresentMode::Toggle,
+                );
                 // The picker's fidelity is bounded by the probe cadence: the
                 // output inventory comes from the forked pass, which otherwise
                 // runs every 30 s. Wireless state is reconciled every tick, so
                 // without this a headset connected a second before the panel
                 // opened would be missing from the list while its Wi-Fi
-                // counterpart was already current. The panel is the one moment
-                // the user is looking at that list (ADR-0215).
-                if self.shell.control_center_active() {
-                    let _ = self.status_refresh_tx.send(());
-                }
+                // counterpart was already current. The panel may be opening,
+                // and that is the one moment the user is looking at that list
+                // (ADR-0215).
+                let _ = self.status_refresh_tx.try_send(());
             }
             Action::CloseFocused => {
                 if let Some(id) = self.server.focused_toplevel_id() {
@@ -532,7 +550,8 @@ impl CompositorRuntime<'_> {
                     ts,
                     origin,
                 );
-                self.shell.show_glance_hud();
+                self.server
+                    .send_shell_command(&tessera_wayland::ShellCommand::ShowGlance);
             }
             Action::WorkspacePrev => {
                 let cmd = tessera_protocol::Command::SwitchWorkspace {
@@ -548,7 +567,8 @@ impl CompositorRuntime<'_> {
                     ts,
                     origin,
                 );
-                self.shell.show_glance_hud();
+                self.server
+                    .send_shell_command(&tessera_wayland::ShellCommand::ShowGlance);
             }
             Action::ToggleFullscreen => {
                 if let Some(id) = self.server.focused_toplevel_id() {
@@ -587,8 +607,9 @@ impl CompositorRuntime<'_> {
                 }
             }
             Action::ShowGlanceHud => {
-                self.shell.show_glance_hud();
-                let _ = self.status_refresh_tx.send(());
+                self.server
+                    .send_shell_command(&tessera_wayland::ShellCommand::ShowGlance);
+                let _ = self.status_refresh_tx.try_send(());
             }
             Action::Lock => self.idle_process.lock_now(),
             Action::Quit => {
@@ -905,8 +926,10 @@ impl CompositorRuntime<'_> {
                                 } else {
                                     let now_ms = self.start.elapsed().as_millis() as u64;
                                     if self.double_super.on_super_release(now_ms) {
-                                        self.shell.show_glance_hud();
-                                        let _ = self.status_refresh_tx.send(());
+                                        self.server.send_shell_command(
+                                            &tessera_wayland::ShellCommand::ShowGlance,
+                                        );
+                                        let _ = self.status_refresh_tx.try_send(());
                                     }
                                 }
                             } else if state.is_pressed() {
@@ -1031,6 +1054,9 @@ impl CompositorRuntime<'_> {
                         if modal_escape_chord_events[event_index] {
                             if state.is_pressed() {
                                 self.shell.dismiss_modal_overlays();
+                                self.server.send_shell_command(
+                                    &tessera_wayland::ShellCommand::DismissModal,
+                                );
                             }
                         } else if let Some(invocation) = chrome_actions[event_index] {
                             self.dispatch_keybinding(invocation, session_locked);
@@ -1563,17 +1589,29 @@ impl CompositorRuntime<'_> {
         // target moved. The work-area is the focused output's logical rect
         // (ADR-0028) inset by the chrome's reserved edges, so tiles avoid
         // the dock (ADR-0024 chrome-aware work-area).
-        self.server.apply_tiling(
-            self.shell
-                .reserved()
-                .inset(self.server.output_logical_rect()),
-        );
+        let work_area = self
+            .work_area_reserved()
+            .inset(self.server.output_logical_rect());
+        self.server.apply_tiling(work_area);
 
-        for request in self.interaction_domain_capture_rx.try_iter() {
+        for index in 0.. {
+            let Some(request) = self.interaction_domain_capture_rx.take(index) else {
+                break;
+            };
+            if std::time::Instant::now() >= request.deadline {
+                let _ = request
+                    .reply
+                    .send(Err("capture expired before scheduling".into()));
+                continue;
+            }
             if self.server.session_locked() || !self.host.is_active() {
                 let _ = request
                     .reply
                     .send(Err("session is locked or inactive".into()));
+                continue;
+            }
+            if let Err(error) = self.live.revalidate_actor_session(&request.actor) {
+                let _ = request.reply.send(Err(error));
                 continue;
             }
             if !self.capture_worker.reserve() {
@@ -1621,7 +1659,16 @@ impl CompositorRuntime<'_> {
             }
         }
 
-        for request in self.window_capture_rx.try_iter() {
+        for index in 0.. {
+            let Some(request) = self.window_capture_rx.take(index) else {
+                break;
+            };
+            if std::time::Instant::now() >= request.deadline {
+                let _ = request
+                    .reply
+                    .send(Err("capture expired before scheduling".into()));
+                continue;
+            }
             if self.server.session_locked() || !self.host.is_active() {
                 let _ = request
                     .reply

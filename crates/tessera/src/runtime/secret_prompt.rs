@@ -20,6 +20,7 @@ pub(super) enum SecretPromptControl {
     /// Open the prompt; the reply completes when the user confirms or
     /// cancels.
     Start {
+        deadline: std::time::Instant,
         title: String,
         reason: Option<String>,
         reply: std::sync::mpsc::Sender<Result<tessera_protocol::SecretPromptResult, String>>,
@@ -40,13 +41,21 @@ impl CompositorRuntime<'_> {
     /// other picks there is no freeze to arm: the prompt chrome opens over
     /// the live scene as soon as the request is accepted.
     pub(super) fn drain_secret_prompt_controls(&mut self) {
-        while let Ok(request) = self.secret_prompt_rx.try_recv() {
+        for index in 0.. {
+            let Some(request) = self.secret_prompt_rx.take(index) else {
+                break;
+            };
             match request.action {
                 SecretPromptControl::Start {
+                    deadline,
                     title,
                     reason,
                     reply,
                 } => {
+                    if std::time::Instant::now() >= deadline {
+                        let _ = reply.send(Err("prompt expired before it opened".to_owned()));
+                        continue;
+                    }
                     if self.pending_secret_prompt.is_some()
                         || self.pending_app_pick.is_some()
                         || self.pending_pick.is_some()

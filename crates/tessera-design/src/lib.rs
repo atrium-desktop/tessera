@@ -10,10 +10,12 @@
 pub mod colors;
 pub mod icons;
 pub mod materials;
+pub mod settings;
 pub mod themes;
 pub mod tokens;
 
 pub use colors::{ControlCenterColors, DockColors, ProductColors, SceneColors};
+pub use settings::{PageTint, SettingsColors, SettingsMetrics};
 pub use tokens::{
     AvatarRole, Design, PreviewSelectionStyle, SelectionStyles, SurfaceRole, SurfaceStyle,
     SurfaceStyles,

@@ -576,7 +576,10 @@ impl ScanoutTelemetry {
     fn emit(&mut self, host: &str, event: ScanoutLogEvent) {
         match event {
             ScanoutLogEvent::Blocked(rejection) => {
-                log::info!("{host}: direct scanout blocked: {rejection}");
+                // Keep per-transition logging at debug so the realtime frame
+                // thread avoids synchronous stderr I/O on rapid chrome/overlay
+                // transitions; sustained blocks still warn below.
+                log::debug!("{host}: direct scanout blocked: {rejection}");
             }
             ScanoutLogEvent::Sustained(rejection) => {
                 let frames = self.episode.map_or(0, |episode| episode.frames);

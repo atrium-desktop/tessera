@@ -212,6 +212,30 @@ fn wrong_protocol_version_is_refused_at_handshake() {
 }
 
 #[test]
+fn rejected_command_admission_does_not_acknowledge_queueing() {
+    let path = scratch();
+    let handler = Arc::new(TestHandler::permissive(sample_windows()));
+    handler
+        .reject_command_admission
+        .store(true, Ordering::Relaxed);
+    let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
+    let mut client = Client::connect_with(
+        &path,
+        ConnectionCapabilities {
+            control: true,
+            ..ConnectionCapabilities::QUERY
+        },
+    )
+    .expect("connect");
+    let result = client.command(Command::Close { id: WindowId(2) });
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "compositor request queue is full"
+    );
+    assert!(handler.commands.lock().unwrap().is_empty());
+}
+
+#[test]
 fn control_command_is_queued_and_acked() {
     let path = scratch();
     let handler = Arc::new(TestHandler::permissive(sample_windows()));

@@ -22,6 +22,7 @@ pub(super) enum CapabilityPickControl {
     /// Open the checklist; the reply completes when the user allows the
     /// checked groups or denies.
     Start {
+        deadline: std::time::Instant,
         params: tessera_shell::component::CapabilityPickParams,
         reply:
             std::sync::mpsc::Sender<Result<tessera_shell::component::CapabilityPickResult, String>>,
@@ -43,9 +44,20 @@ impl CompositorRuntime<'_> {
     /// other picks there is no freeze to arm: the checklist opens over the
     /// live scene as soon as the request is accepted.
     pub(super) fn drain_capability_pick_controls(&mut self) {
-        while let Ok(request) = self.capability_pick_rx.try_recv() {
+        for index in 0.. {
+            let Some(request) = self.capability_pick_rx.take(index) else {
+                break;
+            };
             match request.action {
-                CapabilityPickControl::Start { params, reply } => {
+                CapabilityPickControl::Start {
+                    deadline,
+                    params,
+                    reply,
+                } => {
+                    if std::time::Instant::now() >= deadline {
+                        let _ = reply.send(Err("prompt expired before it opened".to_owned()));
+                        continue;
+                    }
                     if self.pending_capability_pick.is_some()
                         || self.pending_confirm_pick.is_some()
                         || self.pending_secret_prompt.is_some()

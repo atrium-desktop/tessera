@@ -90,12 +90,9 @@ impl CastHandle {
         Self { commands, snapshot }
     }
 
-    /// The latest service snapshot, without blocking.
-    pub fn snapshot(&self) -> CastStatus {
-        self.snapshot
-            .lock()
-            .map(|status| status.clone())
-            .unwrap_or_default()
+    /// Read without waiting on the service worker.
+    pub fn try_snapshot(&self) -> Option<CastStatus> {
+        self.snapshot.try_lock().ok().map(|status| status.clone())
     }
 
     pub fn start_discovery(&self) {

@@ -4,6 +4,12 @@ Tessera is a Linux Wayland compositor with a compositor-owned desktop shell.
 gfx provides GPU rendering and optics-ui provides immediate-mode UI primitives;
 Tessera owns protocol, policy, lifecycle, and platform integration.
 
+The current shell is embedded. The target runtime separates ordinary
+desktop UI into one restartable Wayland shell client. The compositor
+retains authority and scene-coupled interactions, and background workers
+prepare data and perform service I/O. The ownership table and cutover rules
+are recorded in [ADR-0294](../adr/0294-compositor-authority-and-restartable-desktop-shell.md).
+
 The current architecture is recorded by [ADR-0158](../adr/0158-clean-break-workspace-boundaries.md), [ADR-0159](../adr/0159-package-boundaries-follow-capabilities.md), [ADR-0160](../adr/0160-consolidate-application-subsystem.md), [ADR-0161](../adr/0161-rename-backend-to-platform.md), [ADR-0163](../adr/0163-decoupled-backdrop-blur-cache-and-continuous-fade.md), and [ADR-0164](../adr/0164-universal-domain-pruning-and-primitives-canonization.md).
 
 ## Domain Topology & Dependency Flow
@@ -75,6 +81,12 @@ Durable integrity-checked event storage lives in `tessera-audit`.
 `tessera-platform` owns DRM/KMS, nested display, seat, and input adapters.
 `tessera-composite` owns buffer import, composition, damage, scanout, stream
 production, and GPU readback capture encoding.
+
+Wallpaper startup, configuration reload, and portal requests share one
+background loader for file access, media decoding, model parsing, and decoder
+retirement. The compositor activates prepared content on its device and
+replaces the scene only after its initial resources are ready. See
+[ADR-0293](../adr/0293-wallpaper-preparation-outside-the-frame-loop.md).
 
 Presentation code receives delivery and security decisions through session
 callbacks. It cannot open sockets, resolve credentials, or choose which

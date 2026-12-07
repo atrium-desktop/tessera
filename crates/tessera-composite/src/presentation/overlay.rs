@@ -489,27 +489,33 @@ impl OverlayProofKey {
     }
 }
 
-/// The most recent overlay configuration the kernel rejected. One entry is
-/// enough: a candidate repeats the same key every frame until something
-/// about it changes, and a changed key deserves a fresh proof.
+/// Per-output memo of the most recent overlay/underlay configuration the kernel
+/// rejected (ADR-0270, ADR-0291). Keyed by output connector so multi-output
+/// rejections never evict one another and thrash `TEST_ONLY`.
 #[derive(Debug, Default)]
 pub struct OverlayRejectionMemo {
-    rejected: Option<OverlayProofKey>,
+    rejected: std::collections::BTreeMap<String, OverlayProofKey>,
 }
 
 impl OverlayRejectionMemo {
     pub fn record(&mut self, key: OverlayProofKey) {
-        self.rejected = Some(key);
+        self.rejected.insert(key.output.clone(), key);
     }
 
     pub fn is_rejected(&self, key: &OverlayProofKey) -> bool {
-        self.rejected.as_ref() == Some(key)
+        self.rejected.get(&key.output) == Some(key)
     }
 
-    /// Forget the rejection, e.g. after an output reconfiguration that can
+    /// Forget the rejection for one output, or all outputs when `clear` is called
+    /// after an output reconfiguration.
+    pub fn clear_output(&mut self, output: &str) {
+        self.rejected.remove(output);
+    }
+
+    /// Forget all rejections, e.g. after an output reconfiguration that can
     /// change the driver's answer for the same key.
     pub fn clear(&mut self) {
-        self.rejected = None;
+        self.rejected.clear();
     }
 }
 

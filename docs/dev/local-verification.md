@@ -1,18 +1,29 @@
-# Local Development Run Loop
+# Local Verification
 
-The day-to-day loop for a source-tree build: start a session, choose a profile,
-work on one process, debug it, know what reloads without a restart, and run the
-tests.
+Start a Tessera session from a source checkout, reproduce a change, and check
+its behavior by hand. See [Setup](setup.md) for build prerequisites.
 
-Toolchain, Optics installation, and the canonical-versus-local worktree choice
-belong to [Setup](setup.md). The nested runtime model, inner-client injection,
-and the nested-versus-DRM validation split belong to
-[Nested Backend Development](nested-backend.md). This page is the loop between
-them.
+| What to check | Where to start |
+| :--- | :--- |
+| An individual UI surface or visual state | [Surface previews](verification/previews.md) |
+| Shell behavior, configuration, or Wayland client interaction | [Start an isolated nested session](#1-start-a-session) |
+| Physical output, KMS, or input devices | [VT/DRM verification](verification/vt-drm-verification.md) |
+| Behavior that depends on the installed session, portals, or service limits | [Use a live systemd session](#against-the-live-systemd-session-user-drop-in) |
+
+After starting the session, follow [Verify a Change](#2-verify-a-change).
+See [Automated Testing Standards](standards/testing.md) for test commands.
 
 ---
 
 ## 1. Start a Session
+
+Pick the launch mode that matches what you are testing:
+
+| Mode | Isolation | Real DRM + `SCHED_FIFO` | Best for |
+| :--- | :--- | :--- | :--- |
+| `./scripts/run-nested-dev.sh` | Isolated config, data, IPC | No (windowed) | Fast UI, layout, and shell iteration |
+| `./scripts/run-drm-dev.sh` | Isolated config, data, IPC, D-Bus | DRM on spare VT | Bare-metal KMS/rendering checks without touching your main desktop |
+| [User systemd drop-in](#against-the-live-systemd-session-user-drop-in) | None (live host session) | Yes (full `tessera.service` grants) | Real-world pacing, scheduling, compile-load, and portal/D-Bus testing without modifying `/usr` |
 
 ### With the development wrappers
 
@@ -63,7 +74,7 @@ set and drives DRM/KMS directly on a bare TTY. Force one path with
 back.
 
 `cargo run -p tessera` builds only the compositor. Companion services it cannot
-find report unavailable (see [§3](#3-work-on-one-process)).
+find report unavailable (see [Work on One Process](#4-work-on-one-process)).
 
 When the host session is itself Tessera, a second compositor contends for two
 pieces of global state: the session IPC socket and the persistent
@@ -90,9 +101,103 @@ TESSERA_IPC_SOCKET=/tmp/tessera-dev/tessera.sock \
 The full variable reference is
 [Development Environment Variables](environment-variables.md).
 
+### Against the live systemd session (user drop-in)
+
+When you need to test a workspace build inside your **real** daily session —
+preserving your actual `~/.config/tessera/config.toml`, D-Bus/portal services,
+and the system-granted `LimitRTPRIO` / `LimitNICE` / `LimitMEMLOCK` limits of
+`tessera.service` without installing to `/usr` — override `ExecStart` with a
+user-level systemd drop-in.
+
+#### Enable the override
+
+1. Build the release compositor and confirm the binary runs cleanly before
+   logging out:
+
+   ```bash
+   cargo build --release --locked -p tessera
+   ./target/release/tessera --help
+   ```
+
+   Use the absolute path to your checkout in `ExecStart` below (systemd
+   requires absolute paths).
+
+2. Create a user-level drop-in for `tessera.service` (no `sudo` required). The
+   leading empty `ExecStart=` clears the vendor unit's command before setting
+   the workspace binary:
+
+   ```bash
+   mkdir -p ~/.config/systemd/user/tessera.service.d
+   cat <<'EOF' > ~/.config/systemd/user/tessera.service.d/dev-override.conf
+   [Service]
+   ExecStart=
+   ExecStart=/path/to/tessera/target/release/tessera
+   EOF
+   ```
+
+3. Reload the user manager and verify that the override took effect:
+
+   ```bash
+   systemctl --user daemon-reload
+   systemctl --user show -p ExecStart -p NeedDaemonReload tessera.service
+   ```
+
+   Confirm `NeedDaemonReload=no` and that `ExecStart` points to your workspace
+   binary.
+
+4. Log out of the current graphical session and sign back in through your
+   greeter (`greetd` / TTY login). Do **not** run `systemctl --user restart
+   tessera.service` from inside the active desktop — restarting the compositor
+   closes every open window. After login, verify the running executable:
+
+   ```bash
+   readlink -f "/proc/$(pgrep -x tessera)/exe"
+   ```
+
+   Subsequent rebuilds (`cargo build --release --locked -p tessera`) take effect
+   on the next login without editing the drop-in again.
+
+#### Disable and roll back
+
+Remove the drop-in and reload the user manager to return to `/usr/bin/tessera`:
+
+```bash
+rm -f ~/.config/systemd/user/tessera.service.d/dev-override.conf
+systemctl --user daemon-reload
+```
+
+If an experimental build fails to start from a greeter (`tty1`), switch to a
+spare VT (`Ctrl+Alt+F2`), log in, run the two rollback commands above, and
+switch back (`Ctrl+Alt+F1`) to sign in with the system binary.
+
 ---
 
-## 2. Choose a Profile and a Command
+## 2. Verify a Change
+
+1. Pick a session from the table above. For a quick check of desktop and client
+   behavior, run `./scripts/run-nested-dev.sh` from the repository root and
+   confirm that the compositor window appears. The wrapper opens Control Center
+   by default. Set `TESSERA_PREVIEW=` for a plain desktop.
+2. Identify the starting state, the action to take, and the expected result.
+   For example, resize the outer nested window and check that the nested
+   desktop adapts to the new size. If the change affects a client, use the
+   [inner-client instructions](verification/manual-verification.md#5-scenario-3-inner-client-injection--protocol-checks)
+   to open an application inside that session and repeat the check there.
+3. Perform the check and compare the observed result with the expected one.
+   When it differs, use the [logs and debugger](#5-debug) to investigate.
+   After an edit, check [what reloads](#6-hot-reload) and repeat the same steps.
+4. Record the build profile, session type, steps, and observed result when
+   sharing the check. Include relevant hardware or configuration when it
+   affects the outcome. Update the [Support Matrix](verification/support-matrix.md)
+   when the run changes the recorded verification status.
+
+Use the [nested smoke checklist](verification/manual-verification.md#8-30-second-smoke-checklist)
+to check startup, shell interaction, resize, and shutdown. Stop a nested
+session launched from a terminal with `Ctrl+C`.
+
+---
+
+## 3. Choose a Profile and a Command
 
 ### Profiles
 
@@ -128,7 +233,8 @@ Choose the narrowest command that answers the current question:
 | Regenerate the translated message tables after editing `crates/tessera-i18n/locales/` | `cargo run --locked -p xtask -- i18n --write` |
 | Verify the committed message tables match the catalogs | `cargo run --locked -p xtask -- i18n` |
 
-Test commands are in [§6](#6-tests). `--timings` writes
+See [local test commands](standards/testing.md#local-test-commands) for
+automated checks. `--timings` writes
 `target/cargo-timings/cargo-timing.html`; read it before changing linker flags,
 features, or crate boundaries.
 
@@ -139,7 +245,7 @@ keep the lockfile unstaged; see
 
 ---
 
-## 3. Work on One Process
+## 4. Work on One Process
 
 The compositor supervises its first-party siblings as trusted binaries in its
 own target directory. Every companion is a separate package. To work on one
@@ -247,7 +353,7 @@ installed. [Previews](verification/previews.md) lists every option.
 
 ---
 
-## 4. Debug
+## 5. Debug
 
 ### Logs
 
@@ -270,6 +376,32 @@ dmabuf: v4 main device is Vulkan render node 226:128
 ```
 
 See [Observability](observability.md) for the log seam and level policy.
+
+### Frame timing and stall attribution
+
+Query the compositor's rolling 256-frame timing ring, KMS bypass breakdown, and
+recent watchdog stalls over IPC — aligned with client-sampled host CPU, Linux
+PSI, memory, and GPU frequency/render-engine metrics (ADR-0292):
+
+```bash
+# Single snapshot (in-memory blackbox)
+target/release/tessera system frame-stats
+
+# Live watch (SSH or secondary monitor; optional interval in ms, default 1000)
+target/release/tessera system frame-stats --watch 500
+
+# Headless zero-window JSONL recording (preserves single-window direct scanout)
+target/release/tessera system frame-stats --watch 500 --json > /tmp/tessera-trace.jsonl &
+```
+
+When a frame exceeds `compositor.scheduling.watchdog_ms`, the compositor also
+logs the per-stage breakdown (`cursor`, `shell`, `acquire`, `render`, `submit`,
+`commit`, `sync_wait`, `other`) along with the presentation path and flags:
+
+```bash
+journalctl --user -u tessera.service -b --no-pager \
+  | grep -iE 'watchdog|lagging|too slow'
+```
 
 ### A debugger
 
@@ -327,7 +459,7 @@ TESSERA_AVATAR_DEBUG_TIME=1.0 \
 
 ---
 
-## 5. Hot Reload
+## 6. Hot Reload
 
 | Artifact | Behavior |
 | :--- | :--- |
@@ -353,71 +485,7 @@ script the launch line rather than retyping it.
 
 ---
 
-## 6. Tests
-
-### Runner
-
-The workspace standardizes on [`cargo-nextest`](https://nexte.st/); there is no
-`cargo test` fallback ([Testing Standards](standards/testing.md)):
-
-```bash
-cargo install cargo-nextest --locked
-```
-
-### Lanes
-
-| Lane | Command |
-| :--- | :--- |
-| Full workspace | `cargo nextest run --locked --workspace` |
-| One package | `cargo nextest run --locked -p tessera-settings` |
-| Library targets only | `cargo nextest run --locked -p tessera-shell --lib` |
-| One test, by name | `cargo nextest run --locked -p tessera-config -E 'test(reload)'` |
-| Show test output | `cargo nextest run --locked -p tessera-shell -E 'test(dock)' --no-capture` |
-| Hardware, live-session, or network tests | `cargo nextest run --locked -p tessera-cast --run-ignored only -E 'test(live_)'` |
-| Native-free (no C or GPU dependency, sub-second) | `cargo nextest run --locked -p tessera-desktop -p tessera-primitives -p tessera-authority -p tessera-audit -p tessera-config -p tessera-ipc -p tessera-protocol -p tessera-launch-services -p tessera-env -p tessera-control -p tessera-mcp -p tessera-idle -p tessera-wayland` |
-
-- **One package** is the default while working on one process. A package's
-  tests include its preview's tests.
-- **Hardware, live-session, or network tests** are `#[ignore]`d; unfiltered runs
-  never execute them.
-- **Native-free** runs with only a Rust toolchain, which makes it the right
-  first command after a protocol, schema, config, or IPC edit. Everything else
-  needs the Optics native libraries: the sibling Meson tree in the local
-  workflow, or the installed release in the canonical workflow.
-
-### Root suites
-
-The root suites spawn production binaries (`tessera`, `tessera-mcp`,
-`tessera-cast`, …) as child processes. `.config/nextest.toml` declares a setup
-script that builds `--workspace --bins` once before those suites start, so a
-test never runs `cargo build` against the target directory the runner already
-holds. The suites look the binaries up in the profile directory that holds the
-test executable; set `TESSERA_TARGET_DIR` only to point at binaries built
-elsewhere.
-
-### Kernel-level sandbox tests
-
-The Interaction Domain sandbox tests in `tessera-launch-services` verify
-mount-scoped multi-connection Wayland portals, mandatory resource limits,
-cgroup freeze/resume, and `cgroup.kill` against a worker that escapes its
-process group:
-
-```bash
-cargo nextest run --locked -p tessera-launch-services
-```
-
-When the test process is not alone in a controller-delegated cgroup, they
-re-execute themselves inside a transient `systemd-run --user` unit with
-`Delegate=cpu memory pids`. On hosts or containers without user cgroup
-delegation, they skip cleanly.
-
-### Gates before a pull request
-
-Formatting, clippy, shellcheck, `cargo deny`, and the xtask checks are listed in
-the [mechanical gate table](workflow.md#gate-a-mechanical-gates). Run
-`cargo run --locked -p xtask -- check-docs` after editing documentation. It
-fails on a dead relative link, a stale anchor, a public page that links into
-`docs/dev/`, and an unresolved version placeholder.
+## 7. Shader Rebuilds
 
 Editing a `.slang` source under `tessera-material` or `tessera-scene` needs no
 separate generation step: `build.rs` calls `optics_build::compile_shader`, which
@@ -430,7 +498,7 @@ to forget ([ADR-0282](../adr/0282-optics-shader-modules-own-pipelines-and-push-b
 
 ---
 
-## 7. See Also
+## 8. See Also
 
 - [Setup](setup.md) — toolchain, Optics installation, worktree choice
 - [Nested Backend Development](nested-backend.md) — runtime model and validation targets

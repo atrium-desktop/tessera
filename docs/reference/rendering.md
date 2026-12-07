@@ -157,7 +157,7 @@ Telemetry is driven by state changes, so a steady game or video writes nothing:
 | Level | When | Example |
 |-------|------|---------|
 | `info` | A plausible full-output candidate becomes blocked, or its blocker changes | `direct scanout blocked: visible-shell-pixels (Pivot)` |
-| `info` | The candidate acquires the primary plane | `direct scanout active for 0x34325258 (mod 0x0); composite bypassed` |
+| `debug` | The candidate acquires the primary plane | `direct scanout active for 0x34325258 (mod 0x0); composite bypassed` |
 | `warn` | One blocker holds a plausible candidate for 30 s (once per episode) | `direct scanout blocked for over 30s by visible-shell-pixels (Pivot) …` |
 | `warn` | At startup, a transient chrome component already claims visible pixels | `chrome claims visible pixels while idle and will block direct scanout: Pivot` |
 | `debug` | Every 5 s: current block, recent rejection counts, and session totals | `scanout summary: current block: none; …; totals: direct=… blocked-candidate=… desktop=…` |
@@ -217,25 +217,21 @@ Always-on-top is the window-stacking band, not an overlay plane.
 |--------------|------------|------------------|-----------------------|
 | Primary | Exactly one per active CRTC | Either the compositor framebuffer or the direct client framebuffer in one atomic commit | Owns the selected presentation plan |
 | Cursor | At most one compatible ARGB8888 linear plane per active CRTC | Compositor-owned cursor sprite; allocation maximizes coverage across all CRTCs | Allows a visible cursor without reclaiming the primary plane |
-| Overlay | Discovered per CRTC; one validated candidate only when `TESSERA_OVERLAY_OFFLOAD=1` | One topmost, opaque, single-surface client window; no chrome, cursor, effects, or scene composition | Offloads that client from the composite; rejection falls back to composition |
+| Overlay | Discovered per CRTC; enabled by default under `TESSERA_PRESENTATION_MODE=auto` (ADR-0291) | One topmost, opaque, single-surface client window; no chrome, cursor, effects, or scene composition | Offloads that client from the composite; rejection falls back to Underlay / composition |
 
-Overlay offload and subsurface video underlay are two different bypasses with
-two different default policies:
+Direct scanout, overlay offload (above Primary), and video underlay (below
+Primary) are governed by a single unified `PresentationPolicy` (ADR-0291):
 
-| Bypass | Where the client's pixels go | Default | Gate |
-|--------|------------------------------|---------|------|
-| Overlay offload | On a plane **above** a composited Primary | off | `TESSERA_OVERLAY_OFFLOAD=1` |
-| Video underlay (ADR-0277) | On a plane **below** Primary, with a transparent hole punched in Primary | **on** | `TESSERA_UNDERLAY_OFFLOAD=0` disables |
+| Bypass | Where the client's pixels go | Default | Override |
+|--------|------------------------------|---------|----------|
+| Direct scanout | Full-output Primary plane | **on** | `TESSERA_PRESENTATION_MODE=composite` |
+| Overlay offload | On a plane **above** a composited Primary | **on** | `TESSERA_PRESENTATION_MODE=composite` |
+| Video underlay (ADR-0277) | On a plane **below** Primary, with a transparent hole punched in Primary | **on** | `TESSERA_PRESENTATION_MODE=composite` |
 
-They are separate because they carry different risk. An overlay changes what
-the desktop looks like — it decides which pixels the compositor does not draw —
-so it stays behind an explicit hardware-validation gate. An underlay leaves
-every composited pixel above it exactly as composition drew it; the video simply
-stops being re-sampled into the compositor framebuffer every frame. Keeping the
-underlay behind the overlay gate meant a browser `<video>` — which lives on a
-subsurface and is never a legal overlay candidate — could not leave the
-composite path in any default session. Both paths still prove the complete plane
-set with one atomic `TEST_ONLY` before anything scans out.
+Every bypass tier is evaluated per output in priority order (`DirectScanout` →
+`Overlay` → `Underlay` → `Composite`) and must pass one complete-set atomic
+`TEST_ONLY` before scanning out. Refusals are memoized once and fail closed to
+the next tier without tearing or blanking.
 
 A missing cursor plane is not a startup failure. The cursor falls back to
 software composition, which blocks direct scanout while the cursor is
@@ -292,16 +288,15 @@ a policy-accepted candidate runs a complete-set Primary + Cursor + Overlay
 `TEST_ONLY` probe. The probe imports the client buffer, validates the atomic
 request, and releases the import without committing or arming a page flip.
 
-Setting `TESSERA_OVERLAY_OFFLOAD=1` enables the explicit hardware-validation
-path: the candidate window's client surfaces are excluded from the Primary
-scene (its shadow stays), the overlay
-plane is committed with Primary and Cursor in one atomic set, and the client
-buffer retires with the page flip. Rejection falls back to composition. The
-overlay-only commit (ADR-0268) updates just the overlay plane when an in-place
-buffer swap leaves Primary undamaged. Any Primary damage, including a focus
-change that alters the offloaded window's shadow, takes the full path. Hardware
-bring-up and the full scenario matrix live in
-[How to Validate KMS Overlay Offload](../how-to/kms-overlay-validation.md).
+Under the default `TESSERA_PRESENTATION_MODE=auto` policy (ADR-0291), an
+accepted topmost single-surface candidate excludes its client surface from the
+Primary scene (its shadow stays), commits the overlay plane with Primary and
+Cursor in one atomic set, and retires the client buffer with the page flip.
+Rejection falls back to Underlay / composition. The overlay-only commit
+(ADR-0268) updates just the overlay plane when an in-place buffer swap leaves
+Primary undamaged. Any Primary damage, including a focus change that alters the
+offloaded window's shadow, takes the full path. Hardware validation scenarios
+live in [How to Validate KMS Overlay Offload](../how-to/kms-overlay-validation.md).
 
 ## Content Type
 
@@ -332,10 +327,13 @@ state machine already follows the client's rate. `wp_presentation` reports
 the mode period, the fastest rate, which the protocol allows for
 variable-rate outputs.
 
-While adaptive sync is engaged, cursor-only atomic commits are paced to the
-client's recent frame cadence (bounded to 16–42 ms) and skipped entirely while
-a content flip is in flight, so high-rate pointer motion cannot drag a panel
-out of its low-rate operating point. Fixed-refresh outputs are untouched.
+Cursor-only atomic commits are always deferred while a content flip is in
+flight (so concurrent cursor updates never contend for the CRTC's kernel
+modeset lock). When idle, fixed-refresh outputs pace cursor-only commits to
+the display's refresh interval (coalescing high-polling-rate mice to at most
+one atomic commit per physical refresh), while adaptive-sync outputs pace to
+the client's recent frame cadence (bounded to 16–42 ms) so pointer motion
+cannot drag a VRR panel out of its low-rate operating point.
 
 IPC protocol 36 reports both axes per output: `OutputInfo::vrr.capable`
 (hardware) and `OutputInfo::vrr.engaged` (the runtime's live decision), and
@@ -367,8 +365,9 @@ A single opaque dma-buf *subsurface* can sit on a plane *below* Primary while
 Primary punches a transparent hole at that subsurface's z-order (ADR-0277), so
 browser and player video keeps its controls, subtitles, and overlapping windows
 composited above it. This is the complement of overlay offload, which needs one
-topmost single-surface window. Unlike overlay offload it is **enabled by
-default**; `TESSERA_UNDERLAY_OFFLOAD=0` turns it off.
+topmost single-surface window. Both are **enabled by default** under
+`TESSERA_PRESENTATION_MODE=auto` (ADR-0291); `TESSERA_PRESENTATION_MODE=composite`
+disables all hardware plane bypasses.
 
 Underlay engages through a dual signal: `wp_content_type_v1` "video" (or a YUV
 buffer) engages immediately, and an untagged RGB subsurface engages only after

@@ -21,7 +21,7 @@
 //!    draws from the most recently pushed `AppCatalog`, so the catalog and its
 //!    `IconSet` must reach the shell in the same call.
 
-use crate::runtime::apps::{DecodedIcon, IconCache};
+use tessera_shell::catalog::{DecodedIcon, IconCache};
 
 /// How many icon textures one frame may create.
 ///

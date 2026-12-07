@@ -790,7 +790,7 @@ fn parse_journal(args: &[String]) -> Result<Option<JournalCmd>, ParseError> {
 fn parse_system(args: &[String]) -> Result<Option<SystemCmd>, ParseError> {
     check_help(
         args,
-        "Usage: tessera system [status|mute|step-volume|volume|audio-output|mic-mute|mic-volume|audio-input|brightness|wifi|bluetooth|do-not-disturb|power-mode|suspend|reboot|power-off]",
+        "Usage: tessera system [status|frame-stats|mute|step-volume|volume|audio-output|mic-mute|mic-volume|audio-input|brightness|wifi|bluetooth|do-not-disturb|power-mode|suspend|reboot|power-off]",
     )?;
     let Some((sub, rest)) = args.split_first() else {
         return Ok(None);
@@ -799,6 +799,27 @@ fn parse_system(args: &[String]) -> Result<Option<SystemCmd>, ParseError> {
         "status" => {
             ensure_no_extra(rest, "system status")?;
             Ok(Some(SystemCmd::Status))
+        }
+        "frame-stats" => {
+            let watch_ms = match rest {
+                [] => None,
+                [flag] if flag == "--watch" => Some(1000),
+                [flag, ms] if flag == "--watch" => {
+                    let parsed = ms.parse::<u64>().map_err(|_| {
+                        usage_err("Usage: tessera system frame-stats [--watch [100..=60000]]")
+                    })?;
+                    if !(100..=60_000).contains(&parsed) {
+                        return Err(usage_err("watch interval must be between 100 and 60000 ms"));
+                    }
+                    Some(parsed)
+                }
+                _ => {
+                    return Err(usage_err(
+                        "Usage: tessera system frame-stats [--watch [100..=60000]]",
+                    ));
+                }
+            };
+            Ok(Some(SystemCmd::FrameStats { watch_ms }))
         }
         "mute" => {
             ensure_no_extra(rest, "system mute")?;
@@ -1356,6 +1377,7 @@ pub enum JournalCmd {
 #[derive(Debug)]
 pub enum SystemCmd {
     Status,
+    FrameStats { watch_ms: Option<u64> },
     Mute,
     StepVolume { delta: i8 },
     Volume { level: u8 },

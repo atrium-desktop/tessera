@@ -26,7 +26,8 @@ button and select **Power Management**.
 3. Choose an exact time for each enabled stage. The power settings keep later
    enabled stages after earlier stages.
 4. Choose the dimmed brightness.
-5. Select **Apply Power Settings**.
+5. Select **Apply** in the bar that appears at the bottom of the page, or
+   **Revert** to discard the changes.
 
 Turning automatic actions off preserves their configured times. Manual
 locking and lock-before-sleep remain available.

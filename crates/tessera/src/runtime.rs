@@ -9,11 +9,14 @@ mod backdrop;
 mod battery;
 mod capability_pick;
 mod capture;
+mod child_spawner;
 mod commands;
 mod config;
+mod config_worker;
 mod confirm_pick;
 mod damage;
 mod event_loop;
+mod frame_mailbox;
 mod icon_upload;
 mod idle;
 mod input;
@@ -31,9 +34,11 @@ mod scheme;
 mod secret_prompt;
 mod session;
 mod settings;
+mod shell_client;
 mod state;
 mod stream;
 mod system;
+mod wallpaper_loader;
 mod window_capture;
 
 pub(crate) use session::trusted_sibling_program;
@@ -45,8 +50,10 @@ use capability_pick::*;
 use capture::*;
 use commands::*;
 use config::*;
+use config_worker::*;
 use confirm_pick::*;
 use damage::*;
+use frame_mailbox::*;
 use icon_upload::*;
 use idle::*;
 use input::*;
@@ -60,12 +67,14 @@ use scanout::*;
 use sched::*;
 use scheme::*;
 use secret_prompt::*;
+use settings::PendingSettings;
 use state::*;
 use stream::*;
 use system::*;
 use tessera_composite::presentation::{
     ActivationChange, PresentationAvailability, PresentationScheduler,
 };
+use wallpaper_loader::*;
 use window_capture::*;
 
 const DEFAULT_WALLPAPER: &[u8] =
@@ -73,49 +82,6 @@ const DEFAULT_WALLPAPER: &[u8] =
 
 #[cfg(test)]
 mod tests;
-
-/// One serialized queue for every write to the user TOML config file
-/// (ADR-0026). `tessera-config` persists edits as read-modify-write cycles, so
-/// concurrent writers (dock pin clicks, System Settings commits)
-/// could lose each other's updates; funnelling all writes through a single
-/// worker thread makes them execute strictly in send order. Fire-and-forget
-/// jobs (dock pins) log failures on the worker; synchronous jobs (settings
-/// commits) carry a oneshot receipt so the IPC reply stays accurate while
-/// the write itself still happens off the main loop.
-#[derive(Clone)]
-pub(super) struct ConfigWriter {
-    store: Option<tessera_config::ConfigStore>,
-    tx: std::sync::mpsc::Sender<ConfigWriteJob>,
-}
-
-struct ConfigWriteJob {
-    store: tessera_config::ConfigStore,
-    edit: tessera_config::ConfigEdit,
-    receipt: std::sync::mpsc::Sender<Result<(), String>>,
-}
-
-impl ConfigWriter {
-    /// Queue a write and block until the worker reports the result. Used by
-    /// settings commits, which must surface persistence failures in their
-    /// IPC reply; the block is bounded by one TOML rewrite per queued job.
-    pub(super) fn apply_and_wait(&self, edit: tessera_config::ConfigEdit) -> Result<(), String> {
-        let store = self
-            .store
-            .clone()
-            .ok_or_else(|| "no writable configuration path is available".to_owned())?;
-        let (receipt_tx, receipt_rx) = std::sync::mpsc::channel();
-        self.tx
-            .send(ConfigWriteJob {
-                store,
-                edit,
-                receipt: receipt_tx,
-            })
-            .map_err(|_| "config write worker stopped".to_owned())?;
-        receipt_rx
-            .recv()
-            .map_err(|_| "config write worker stopped".to_owned())?
-    }
-}
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     log::info!(
@@ -206,26 +172,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         host,
         device,
     } = engine.session();
-    // Overlay presentation is an explicit hardware-validation path: the audit
-    // planner runs under debug logging, but the commit path is enabled only by
-    // the operator environment until a real KMS system test passes.
-    let overlay_offload_enabled = std::env::var("TESSERA_OVERLAY_OFFLOAD")
-        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "yes"));
-    host.set_overlay_offload_enabled(overlay_offload_enabled);
-    // Subsurface video underlay is a different question and gets a different
-    // answer. It puts a video *below* Primary and punches a transparent hole,
-    // so every composited pixel above it — the page, the player controls,
-    // subtitles, any overlapping window — is drawn exactly as composition drew
-    // it. The video simply stops being re-sampled into the compositor's
-    // framebuffer every frame. Gating that behind the overlay-offload
-    // validation env var is what made a browser video impossible to accelerate:
-    // a browser puts `<video>` on a subsurface, which is never a legal overlay
-    // candidate, so the one bypass built for video was unreachable in every
-    // default session. On by default; the complete-set `TEST_ONLY` still proves
-    // each hole before anything scans out.
-    let underlay_offload_enabled = !std::env::var("TESSERA_UNDERLAY_OFFLOAD")
-        .is_ok_and(|value| matches!(value.as_str(), "0" | "false" | "no"));
-    host.set_underlay_offload_enabled(underlay_offload_enabled);
+    // Unified hardware presentation bypass policy (ADR-0291): Direct Scanout,
+    // Overlay (above Primary), and Video Underlay (below Primary) are all
+    // enabled by default and proven per commit by atomic `TEST_ONLY`. Set
+    // `TESSERA_PRESENTATION_MODE=composite` to force GPU composition.
+    let presentation_policy = tessera_primitives::PresentationPolicy::parse_env_value(
+        std::env::var("TESSERA_PRESENTATION_MODE").ok().as_deref(),
+    );
+    host.set_presentation_policy(presentation_policy);
     let mut input_status =
         host.set_input_config(config.as_ref().map(|c| c.input.clone()).unwrap_or_default());
     // The backend has no keyboard device model; the runtime owns the
@@ -362,45 +316,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // notifications and modal trusted chrome. Directed Interaction Domain capture
     // renders client surfaces directly and therefore never includes this layer.
     shell.add(Box::new(tessera_shell::AgentFeedback::new(device)));
-    // The optional SNI tray service is spawned once when at least one compiled
-    // consumer is active. The cloneable handle keeps the snapshot and command
-    // side together; the dock reads the snapshot for its status shelf, and the
-    // control center reads it with command access.
-    #[cfg(feature = "chrome-control-center")]
-    let tray = tessera_shell::tray::spawn();
-    // Transient system readings (battery, volume, network). A reading is not a
-    // notification: it acknowledges a change the user just made or should
-    // notice, lives for a couple of seconds, and takes no input. Notifications
-    // stay in the toast strip; anything worth keeping belongs to the command
-    // panel's history.
-    shell.add(Box::new(tessera_shell::SystemOsd::new()));
-    // Transient read-only Glance HUD (ADR-0255): wall clock, workspace position,
-    // and ambient machine state raised by Double Super, workspace switch, or
-    // its mounted Hot Zone.
-    shell.add(Box::new(tessera_shell::GlanceHud::new()));
-    shell.add(Box::new(tessera_shell::Toast::new(std::sync::Arc::clone(
-        &notif_queue,
-    ))));
-    // Pivot is the unified system intent and action surface (ADR-0151).
-    // It consolidates application discovery, directed search, window switching,
-    // and system dispatch into a single progressive-disclosure interaction surface.
-    #[cfg(feature = "chrome-pivot")]
-    shell.add(Box::new(tessera_shell::components::pivot::Pivot::new()));
+    // Notification toasts, transient system readings and the Glance HUD are
+    // presented by the supervised shell client (ADR-0297); the compositor
+    // raises readings through `ShellCommand`.
+    // Pivot (ADR-0151) runs in the shell client (ADR-0297); key bindings and
+    // hot zones address it with `ShellCommand::Present`.
     // The overview (M9): a modal window/workspace picker over the same live
     // scene; registered with the modal chrome so it covers ordinary overlays.
     shell.add(Box::new(tessera_shell::Overview::new()));
-    // The Control Center sheet: daily controls, the tray, and notifications
-    // in one right-anchored surface, toggled by Super+S or a four-finger
-    // swipe. Persistent settings live in the separate `tessera-settings`
-    // application.
-    #[cfg(feature = "chrome-control-center")]
-    shell.add(Box::new(
-        tessera_shell::components::control_center::ControlCenter::new(
-            device,
-            tray,
-            std::sync::Arc::clone(&notif_queue),
-        ),
-    ));
+    // The Control Center and its SNI tray host run in the shell client
+    // (ADR-0297); the compositor addresses it with `ShellCommand::Present`.
     // Interactive screenshot region selector, triggered by the Print key.
     shell.add(Box::new(tessera_shell::ScreenshotSelector::new()));
     // User-consent application picker (the AppChooser portal's compositor
@@ -415,9 +340,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Capability-borrowing checklist (ADR-0088 agent pairing), opened by
     // PairAgent IPC requests.
     shell.add(Box::new(tessera_shell::CapabilityPrompt::new()));
-    // Low-battery alert, opened by the compositor itself when the battery
-    // crosses a configured `[battery] warn_at` threshold.
-    shell.add(Box::new(tessera_shell::BatteryAlert::new()));
+    // The low-battery barrier is presented by the shell client; the
+    // compositor raises it with `ShellCommand::BatteryAlert` (ADR-0297).
     // The dock is registered after the config is loaded below, so the pushed
     // catalog already carries the resolved `[dock]` pinned list.
     let mut input_acc = InputAccumulator::default();
@@ -449,33 +373,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let interaction_domain_damage_sequence = 0u64;
     let start = std::time::Instant::now();
 
-    // Wallpaper modes are persistent configuration: image, video, 3D, or a
-    // back-to-front parallax image stack. The historical environment source
-    // and model remain explicit startup overrides. With no source configured,
-    // embedded bytes keep installed builds independent of build-tree paths.
-    //
-    // The decode resolution is seeded from the initial *physical* host size so
-    // the wallpaper is decoded at the framebuffer's true resolution; later
-    // resizes GPU-scale the wallpaper on draw without re-decoding.
-    let (init_w, init_h) = host.physical_size();
-    let wallpaper = match load_wallpaper(
+    let mut wallpaper_loader = WallpaperLoader::spawn(capture_worker.wake_handle())?;
+    wallpaper_loader.configure(
         config.as_ref(),
         config_path.as_deref(),
-        device,
-        surface,
-        (init_w, init_h),
-        DEFAULT_WALLPAPER,
-    ) {
-        Ok((mut wallpaper, label)) => {
-            wallpaper.set_reduced_motion(desktop_preferences.reduced_motion);
-            log::info!("wallpaper: enabled ({label})");
-            Some(wallpaper)
-        }
-        Err(error) => {
-            log::warn!("wallpaper: load failed: {error}");
-            None
-        }
-    };
+        host.physical_size(),
+    );
+    wallpaper_loader.start(false);
 
     let clear = clear_color(desktop_preferences.color_scheme);
     let frame_count: u64 = 0;
@@ -531,59 +435,23 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
-    let dock_state_path = if let Some(sandbox) = &preview_sandbox {
-        sandbox.0.join("dock-state.json")
-    } else {
-        tessera_wayland::DockStateStore::default_path()
-    };
-    let (seed_pinned, seed_autopopulate, seed_position) = config
-        .as_ref()
-        .map(|c| (c.dock.pinned.clone(), c.dock.autopopulate, c.dock.position))
-        .unwrap_or_default();
-    let dock_state = tessera_wayland::DockStateStore::load_or_init(
-        &dock_state_path,
-        &seed_pinned,
-        seed_autopopulate,
-        seed_position,
-    );
-
-    let pinned = resolve_chrome_pins(
-        &launcher_apps,
-        &icon_cache.map,
-        &dock_state.pinned,
-        dock_state.autopopulate,
-    );
-    #[cfg(feature = "chrome-dock")]
-    log::info!("dock: {} app(s) pinned", pinned.len());
+    // Compositor chrome reads the catalog for application icons (the app
+    // picker, the window switcher); the Dock and its pins live in the shell
+    // process (ADR-0297).
     shell.set_app_catalog(tessera_shell::component::AppCatalog {
         apps: launcher_apps.clone(),
-        pinned,
+        pinned: Vec::new(),
         icons: icon_cache.as_icon_set(),
-        position: dock_state.position,
+        position: tessera_desktop::dock::DockPosition::default(),
     });
-    #[cfg(feature = "chrome-dock")]
-    {
-        let autohide = config.as_ref().map(|c| c.dock.autohide).unwrap_or(false);
-        let autohide_timeout = config
-            .as_ref()
-            .map(|c| c.dock.autohide_timeout)
-            .unwrap_or(0.50);
-        let mut dock = tessera_shell::components::dock::Dock::new();
-        dock.set_autohide(autohide);
-        dock.set_autohide_timeout(autohide_timeout);
-        shell.add(Box::new(dock));
-    }
     if let Some(config) = config.as_ref() {
         config::warn_deprecated_keys(config);
     }
     // Unified eight-zone perimeter Hot Zones (ADR-0254): owns edge/corner
     // proximity reveal and Hover/Click summoning for mounted chrome surfaces.
-    let hot_zone_policy = config
-        .as_ref()
-        .map(|c| c.hot_zones.resolve(dock_state.position))
-        .unwrap_or_else(|| {
-            tessera_desktop::hot_zone::HotZonePolicy::with_dock_position(dock_state.position)
-        });
+    // Until the shell reports its dock edge, the configured edge places the
+    // dock's hot zone.
+    let hot_zone_policy = shell_client::hot_zone_policy(config.as_ref(), None);
     shell.set_hot_zones(hot_zone_policy.clone());
     shell.add(Box::new(tessera_shell::HotZones::new(hot_zone_policy)));
     // Register the held-Super switcher last so its selection chrome stacks
@@ -604,8 +472,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(preview) = std::env::var("TESSERA_PREVIEW") {
         match preview.trim().to_ascii_lowercase().as_str() {
             "overview" => shell.toggle_overview(),
-            "control-center" | "control_center" => shell.toggle_control_center(),
-            "pivot" => shell.toggle_pivot(),
             "switcher" => shell.start_window_switcher(),
             _ => {}
         }
@@ -711,17 +577,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     shell.set_system_status(system_status.clone());
     // The material's power rules read the status just published (ADR-0252).
     apply_appearance(&mut shell, &desktop_preferences);
-    // Resource sampling was retired with the Control Center's machine
-    // monitor: no surface displays utilization anymore, and an always-on
-    // CPU/GPU/RAM/network probe contradicted the panel's event-driven
-    // scope. `ResourceProbe` stays available for any future consumer that
-    // wants to poll on its own cadence.
-    let (status_tx, status_rx) =
-        std::sync::mpsc::channel::<tessera_shell::component::SystemStatus>();
-    // System actions wake the poller for an out-of-cycle refresh so the HUD
-    // reconciles its optimistic values right away; the main loop itself never
-    // waits on a probe subprocess.
-    let (status_refresh_tx, status_refresh_rx) = std::sync::mpsc::channel::<()>();
+    // A held or inactive frame owner only needs the latest host sample.
+    let pending_status = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let publish_status = std::sync::Arc::clone(&pending_status);
+    let status_wake = capture_worker.wake_handle();
+    // A single outstanding request coalesces a burst of system actions.
+    let (status_refresh_tx, status_refresh_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let poller_host = host_system.clone();
     std::thread::Builder::new()
         .name("tessera-status".into())
@@ -752,85 +613,30 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let mut probe = StatusProbe {
                 last: crate::host_system::ForkedStatus::default(),
             };
-            // Drain any refresh requests queued during the previous probe so a
-            // burst of volume key presses collapses into one full probe.
-            let drain_refresh = || {
-                while status_refresh_rx.try_recv().is_ok() {}
+            let publish = |sample| {
+                *publish_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(sample);
+                capture::signal_completion(&status_wake);
             };
-            // The inner loop only exits by returning, so the initial probe
-            // send is a one-shot guard, not a loop (clippy: never loops).
-            if status_tx.send(probe.full(&*poller_host)).is_ok() {
-                let mut next_forked_deadline = std::time::Instant::now() + FORKED_STATUS_INTERVAL;
-                loop {
-                    // A queued refresh request re-probes out of cycle instead
-                    // of waiting out the interval; disconnection means the main
-                    // loop is gone.
-                    match status_refresh_rx.recv_timeout(SYSTEM_STATUS_INTERVAL) {
-                        Ok(()) => {
-                            // Refresh requested: run a full probe immediately
-                            // so optimistic HUD values reconcile at once, then
-                            // reset the forked cadence.
-                            if status_tx.send(probe.full(&*poller_host)).is_err() {
-                                return;
-                            }
-                            next_forked_deadline =
-                                std::time::Instant::now() + FORKED_STATUS_INTERVAL;
-                        }
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            let now = std::time::Instant::now();
-                            if now >= next_forked_deadline {
-                                if status_tx.send(probe.full(&*poller_host)).is_err() {
-                                    return;
-                                }
-                                next_forked_deadline = now + FORKED_STATUS_INTERVAL;
-                            } else {
-                                // Cheap poll: stay off the fork path and reuse
-                                // the last volume/wifi values.
-                                if status_tx.send(probe.cheap(&*poller_host)).is_err() {
-                                    return;
-                                }
-                            }
-                        }
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                            drain_refresh();
-                            return;
-                        }
-                    }
+            publish(probe.full(&*poller_host));
+            let mut next_forked_deadline = std::time::Instant::now() + FORKED_STATUS_INTERVAL;
+            loop {
+                let refresh = match status_refresh_rx.recv_timeout(SYSTEM_STATUS_INTERVAL) {
+                    Ok(()) => true,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                };
+                let now = std::time::Instant::now();
+                if refresh || now >= next_forked_deadline {
+                    publish(probe.full(&*poller_host));
+                    next_forked_deadline = now + FORKED_STATUS_INTERVAL;
+                } else {
+                    publish(probe.cheap(&*poller_host));
                 }
             }
         })
         .expect("spawn status poller");
-    // Resource utilisation (CPU/GPU/memory/net/disk) polls on its own channel:
-    // the probe reads only /proc and /sys plus one statvfs, so it never
-    // mtime-based reload watcher, polled each frame. `None` when there is no
-    // default config path on this host.
-    let reload = config_path
-        .as_deref()
-        .map(tessera_config::ReloadWatcher::at);
     let quit_requested = false;
-
-    // Config-file persistence: every TOML rewrite (dock pins, touchpad
-    // profile, output settings) runs on this single worker in send order, so
-    // the read-modify-write cycles in `tessera-config` can never interleave
-    // and lose each other's updates, and the frame loop never blocks on the
-    // file write itself (settings commits block only on the receipt).
-    let (config_write_tx, config_write_rx) = std::sync::mpsc::channel::<ConfigWriteJob>();
-    std::thread::Builder::new()
-        .name("tessera-config-write".into())
-        .spawn(move || {
-            // Background serialized TOML writer: de-prioritized so a config
-            // write never competes with the frame loop.
-            sched::mark_background();
-            while let Ok(job) = config_write_rx.recv() {
-                let result = job.store.apply(job.edit).map_err(|error| error.to_string());
-                let _ = job.receipt.send(result);
-            }
-        })
-        .expect("spawn config write worker");
-    let config_writer = ConfigWriter {
-        store: config_path.clone().map(tessera_config::ConfigStore::new),
-        tx: config_write_tx,
-    };
+    let config_worker = ConfigWorker::spawn(config_path.clone(), capture_worker.wake_handle());
 
     // IPC and introspection surface (ADR-0027). A unix socket at
     // `$XDG_RUNTIME_DIR/tessera.sock` serves the `query` capability over a
@@ -840,40 +646,45 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // this thread. Bind failure is non-fatal so the compositor runs without
     // IPC rather than crashing. `ipc` is held to the end of `run()` so its
     // `Drop` removes the socket.
-    let (ipc_cmd_tx, ipc_cmd_rx) = std::sync::mpsc::channel::<IpcCommandRequest>();
-    let (transact_tx, transact_rx) = std::sync::mpsc::channel::<TransactRequest>();
-    let (system_control_tx, system_control_rx) = std::sync::mpsc::channel::<SystemControlRequest>();
-    let (capture_tx, capture_rx) = std::sync::mpsc::channel::<CaptureRequest>();
+    let (ipc_cmd_tx, ipc_cmd_rx) = frame_mailbox::<IpcCommandRequest>(capture_worker.wake_handle());
+    let (transact_tx, transact_rx) = frame_mailbox::<TransactRequest>(capture_worker.wake_handle());
+    let (system_control_tx, system_control_rx) =
+        frame_mailbox::<SystemControlRequest>(capture_worker.wake_handle());
+    let (capture_tx, capture_rx) = frame_mailbox::<CaptureRequest>(capture_worker.wake_handle());
     let (interaction_domain_control_tx, interaction_domain_control_rx) =
-        std::sync::mpsc::channel::<InteractionDomainControlRequest>();
+        frame_mailbox::<InteractionDomainControlRequest>(capture_worker.wake_handle());
     let (settings_control_tx, settings_control_rx) =
-        std::sync::mpsc::channel::<SettingsControlRequest>();
+        frame_mailbox::<SettingsControlRequest>(capture_worker.wake_handle());
     let (wallpaper_control_tx, wallpaper_control_rx) =
-        std::sync::mpsc::channel::<WallpaperControlRequest>();
+        frame_mailbox::<WallpaperControlRequest>(capture_worker.wake_handle());
     let (interaction_domain_capture_tx, interaction_domain_capture_rx) =
-        std::sync::mpsc::channel::<InteractionDomainCaptureRequest>();
-    let (window_capture_tx, window_capture_rx) = std::sync::mpsc::channel::<WindowCaptureRequest>();
+        frame_mailbox::<InteractionDomainCaptureRequest>(capture_worker.wake_handle());
+    let (window_capture_tx, window_capture_rx) =
+        frame_mailbox::<WindowCaptureRequest>(capture_worker.wake_handle());
     let (interaction_domain_observe_tx, interaction_domain_observe_rx) =
-        std::sync::mpsc::sync_channel::<InteractionDomainObserveRequest>(1_024);
+        frame_mailbox::<InteractionDomainObserveRequest>(capture_worker.wake_handle());
     let (actor_action_tx, actor_action_rx) =
-        std::sync::mpsc::sync_channel::<InteractionDomainActorActionRequest>(1_024);
+        frame_mailbox::<InteractionDomainActorActionRequest>(capture_worker.wake_handle());
     // Predispatch refusals can be generated without waiting for the main
     // loop. Bound this lane so a hostile connection receives backpressure
     // instead of accumulating unbounded token-revocation work.
     let (observation_discard_tx, observation_discard_rx) =
         std::sync::mpsc::sync_channel::<ObservationDiscardRequest>(1_024);
     let (actor_disconnect_tx, actor_disconnect_rx) = std::sync::mpsc::channel::<u64>();
-    let (stream_control_tx, stream_control_rx) = std::sync::mpsc::channel::<StreamControlRequest>();
-    let (idle_control_tx, idle_control_rx) = std::sync::mpsc::channel::<IdleControlRequest>();
-    let (pick_control_tx, pick_control_rx) = std::sync::mpsc::channel::<PickControlRequest>();
+    let (stream_control_tx, stream_control_rx) =
+        frame_mailbox::<StreamControlRequest>(capture_worker.wake_handle());
+    let (idle_control_tx, idle_control_rx) =
+        frame_mailbox::<IdleControlRequest>(capture_worker.wake_handle());
+    let (pick_control_tx, pick_control_rx) =
+        frame_mailbox::<PickControlRequest>(capture_worker.wake_handle());
     let (app_pick_control_tx, app_pick_control_rx) =
-        std::sync::mpsc::channel::<AppPickControlRequest>();
+        frame_mailbox::<AppPickControlRequest>(capture_worker.wake_handle());
     let (secret_prompt_control_tx, secret_prompt_control_rx) =
-        std::sync::mpsc::channel::<SecretPromptControlRequest>();
+        frame_mailbox::<SecretPromptControlRequest>(capture_worker.wake_handle());
     let (confirm_pick_control_tx, confirm_pick_control_rx) =
-        std::sync::mpsc::channel::<ConfirmPickControlRequest>();
+        frame_mailbox::<ConfirmPickControlRequest>(capture_worker.wake_handle());
     let (capability_pick_control_tx, capability_pick_control_rx) =
-        std::sync::mpsc::channel::<CapabilityPickControlRequest>();
+        frame_mailbox::<CapabilityPickControlRequest>(capture_worker.wake_handle());
     let data_home = if let Some(sandbox) = &preview_sandbox {
         sandbox.0.join("share")
     } else {
@@ -1026,7 +837,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_default(),
         host.name() == "nested",
         ipc.is_some(),
+        child_spawner::ChildSpawner::new(capture_worker.wake_handle())?,
     );
+    // The desktop shell process (ADR-0297) is supervised for the lifetime of
+    // this runtime; its first generation starts on the first iteration.
+    let shell_process = shell_client::ShellProcess::new(child_spawner::ChildSpawner::new(
+        capture_worker.wake_handle(),
+    )?);
     let space_use = tessera_desktop::window::SpaceUse::default();
     let published_space_use = None;
     let windows = tessera_wayland::Derived::default();
@@ -1070,44 +887,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // applies results (GPU texture upload + catalog swap) when they arrive.
     const APP_RESCAN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
     let next_app_scan = std::time::Instant::now() + APP_RESCAN_INTERVAL;
-    let (scan_req_tx, scan_req_rx) = std::sync::mpsc::channel::<AppScanRequest>();
-    let (scan_result_tx, scan_result_rx) = std::sync::mpsc::channel::<AppScanResult>();
-    std::thread::Builder::new()
-        .name("tessera-app-scan".into())
-        .spawn(move || {
-            // Background icon/catalog scan and decode: de-prioritized and
-            // pinned off the frame CPU so a large app catalog never steals
-            // the render core.
-            sched::mark_background();
-            let mut last_theme = String::new();
-            let mut last_scale = 0u32;
-            let mut last_catalog = Vec::new();
-            let mut last_snapshot = std::collections::BTreeMap::new();
-            while let Ok(request) = scan_req_rx.recv() {
-                let theme = request.icon_theme;
-                let catalog = application_catalog(&theme, request.scale);
-                let snapshot = snapshot_icons(&catalog);
-                if theme == last_theme
-                    && request.scale == last_scale
-                    && catalog == last_catalog
-                    && snapshot == last_snapshot
-                {
-                    continue;
-                }
-                let decoded = decode_icons(&catalog, &theme, request.scale);
-                last_theme = theme.clone();
-                last_scale = request.scale;
-                last_catalog = catalog.clone();
-                last_snapshot = snapshot.clone();
-                if scan_result_tx
-                    .send((theme, request.scale, catalog, snapshot, decoded))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .expect("spawn app scanner");
+    // Background icon/catalog scan and decode: de-prioritized and pinned off
+    // the frame CPU so a large app catalog never steals the render core. The
+    // loop polls results every iteration, so no wake is needed.
+    let app_scanner = tessera_shell::catalog::Scanner::spawn(sched::mark_background, || {})?;
     let previous_render_at = std::time::Instant::now();
     let agent_activity_sequence = 0;
 
@@ -1132,6 +915,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         config,
         sched_plan,
         sched_watchdog,
+        frame_telemetry: tessera_composite::presentation::FrameTelemetry::new(),
+        active_frame_profile: tessera_composite::presentation::FrameProfile::default(),
         device,
         host,
         surface,
@@ -1167,7 +952,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         interaction_domain_damage_sequence,
         agent_activity_sequence,
         start,
-        wallpaper,
+        wallpaper: None,
+        wallpaper_loader,
         wallpaper_reload_pending: false,
         clear,
         frame_count,
@@ -1179,9 +965,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         pending_display_revert: None,
         scanout_telemetry: ScanoutTelemetry::new(),
         overlay_telemetry: tessera_composite::presentation::OverlayTelemetry::new(),
-        overlay_offload_enabled,
-        underlay_offload_enabled,
-        overlay_state: tessera_composite::presentation::OverlayState::default(),
+        presentation_policy,
+        plane_state: tessera_composite::presentation::PerOutputPlaneState::default(),
         overlay_rejections: tessera_composite::presentation::OverlayRejectionMemo::default(),
         underlay_activity: tessera_composite::presentation::UnderlayActivityTracker::default(),
         underlay_telemetry: tessera_composite::presentation::UnderlayTelemetry::new(),
@@ -1197,13 +982,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         network,
         bluetooth,
         casting,
-        status_rx,
+        pending_status,
         status_refresh_tx,
-        config_writer,
-        dock_state,
-        dock_state_path,
-        reload,
+        config_worker,
+        pending_settings: None,
+        last_shell_dock: None,
         idle_process,
+        shell_process,
+        published_notifications_revision: None,
         quit_requested,
         ipc_cmd_rx,
         transact_rx,
@@ -1261,15 +1047,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         last_cursor_shape,
         last_cursor_hidden,
         next_app_scan,
-        scan_req_tx,
-        scan_result_rx,
+        app_scanner,
         previous_render_at,
         night_light: tessera_desktop::night_light::NightLight::default(),
         night_light_last_eval: std::time::Instant::now() - std::time::Duration::from_secs(2),
         input_status_last_probe: std::time::Instant::now() - std::time::Duration::from_secs(3),
         last_network_revision: 0,
         last_bluetooth_revision: 0,
-        config_reload_last_probe: std::time::Instant::now(),
         host_system,
         _preview_sandbox: preview_sandbox,
     }

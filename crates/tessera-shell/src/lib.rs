@@ -224,6 +224,12 @@ pub struct Shell {
     hot_zones: tessera_desktop::hot_zone::HotZonePolicy,
     /// Last sampled input cursor coordinates to detect pointer motion.
     last_input_cursor: (f32, f32),
+    /// Whether a dock hosted by another process is shown (ADR-0297), so the
+    /// dock's hot zone stands down exactly as for a hosted dock.
+    dock_expanded_elsewhere: bool,
+    /// Whether an immersive surface hosted by another process (Pivot, the
+    /// Control Center) owns the output (ADR-0297).
+    immersive_elsewhere: bool,
 }
 
 /// What the last chrome build said about the caret (Optics ADR-0151).
@@ -300,6 +306,8 @@ impl Shell {
                 dirty: true,
                 hot_zones: tessera_desktop::hot_zone::HotZonePolicy::default(),
                 last_input_cursor: (-1.0, -1.0),
+                dock_expanded_elsewhere: false,
+                immersive_elsewhere: false,
             })
         }
     }
@@ -338,6 +346,8 @@ impl Shell {
             dirty: true,
             hot_zones: tessera_desktop::hot_zone::HotZonePolicy::default(),
             last_input_cursor: (-1.0, -1.0),
+            dock_expanded_elsewhere: false,
+            immersive_elsewhere: false,
         })
     }
 
@@ -707,6 +717,15 @@ impl Shell {
         }
     }
 
+    /// Publish one just-posted notification to transient presenters
+    /// (ADR-0297).
+    pub fn post_notification(&mut self, notification: &tessera_desktop::notify::Notification) {
+        self.dirty = true;
+        for component in self.components.iter_mut() {
+            component.update(ChromeUpdate::Notification(notification));
+        }
+    }
+
     /// Replace the persistent-settings snapshot and notify chrome hosting
     /// settings UI.
     ///
@@ -770,6 +789,10 @@ impl Shell {
         std::mem::take(&mut self.events.system_actions)
     }
 
+    pub fn has_settings_actions(&self) -> bool {
+        !self.events.settings_actions.is_empty()
+    }
+
     /// Drain persistent-settings mutations requested by compositor-owned UI.
     pub fn take_settings_actions(
         &mut self,
@@ -783,13 +806,13 @@ impl Shell {
     }
 
     /// Drain the pinned order committed by a dock tile drag this frame, if
-    /// any. The main loop persists it to `DockStateStore`.
+    /// any. The shell process persists it in its dock state.
     pub fn take_dock_reorder(&mut self) -> Option<Vec<String>> {
         self.events.dock_reorder.take()
     }
 
     /// Drain the screen edge the dock was dragged to this frame, if any. The
-    /// main loop persists it to `DockStateStore`.
+    /// shell process persists it in its dock state.
     pub fn take_dock_position(&mut self) -> Option<tessera_desktop::dock::DockPosition> {
         self.events.dock_position.take()
     }
@@ -881,6 +904,40 @@ impl Shell {
         self.dirty = true;
     }
 
+    /// Whether a hosted dock is shown on its edge.
+    #[must_use]
+    pub fn dock_expanded(&self) -> bool {
+        self.components
+            .iter()
+            .any(|component| component.dock_expanded())
+    }
+
+    /// Whether a hosted immersive surface (Pivot, the Control Center) is open
+    /// or animating.
+    #[must_use]
+    pub fn immersive_active(&self) -> bool {
+        self.components
+            .iter()
+            .any(|c| c.pivot_active() || c.control_center_active())
+    }
+
+    /// Report whether an immersive surface hosted by another process owns
+    /// the output (ADR-0297), so edge chrome stands down as for a hosted one.
+    pub fn set_immersive_elsewhere(&mut self, immersive: bool) {
+        if self.immersive_elsewhere != immersive {
+            self.immersive_elsewhere = immersive;
+            self.dirty = true;
+        }
+    }
+
+    /// Report whether a dock hosted by another process is shown (ADR-0297).
+    pub fn set_dock_expanded_elsewhere(&mut self, expanded: bool) {
+        if self.dock_expanded_elsewhere != expanded {
+            self.dock_expanded_elsewhere = expanded;
+            self.dirty = true;
+        }
+    }
+
     /// Summon the Dock on the given edge slot via its Hot Zone (ADR-0254).
     pub fn summon_dock(&mut self, slot: tessera_desktop::hot_zone::HotZoneSlot) {
         self.broadcast_command(ChromeCommand::SummonDock(slot));
@@ -906,6 +963,31 @@ impl Shell {
     /// Toggle the control center on the component that owns it
     /// (ADR-0080). Mirrors [`Shell::toggle_overview`]: fanned out to every
     /// component; static components ignore it.
+    /// Close the Control Center if it is open.
+    pub fn close_control_center(&mut self) {
+        self.broadcast_command(ChromeCommand::CloseControlCenter);
+    }
+
+    /// Whether Pivot is open or animating.
+    #[must_use]
+    pub fn pivot_active(&self) -> bool {
+        self.components
+            .iter()
+            .any(|component| component.pivot_active())
+    }
+
+    /// Open Pivot if it is closed.
+    pub fn open_pivot(&mut self) {
+        if !self.pivot_active() {
+            self.toggle_pivot();
+        }
+    }
+
+    /// Close Pivot if it is open.
+    pub fn close_pivot(&mut self) {
+        self.broadcast_command(ChromeCommand::ClosePivot);
+    }
+
     pub fn toggle_control_center(&mut self) {
         let opening = !self.control_center_active();
         if opening {
@@ -1268,6 +1350,31 @@ impl Shell {
             .any(|c| c.captures_pointer(x, y, display, &self.windows, &self.workspaces))
     }
 
+    /// The output-logical rectangles where participating components take the
+    /// pointer this frame: the shell panel's input region (ADR-0297).
+    #[must_use]
+    pub fn input_region(&self, display: (f32, f32)) -> Vec<optics_ui::Rect> {
+        let modal_active = self
+            .components
+            .iter()
+            .any(|component| component.modal_active());
+        let window_switcher_active = self.window_switcher_active();
+        let exclusive_presentation_active = self.exclusive_presentation_active();
+        self.components
+            .iter()
+            .filter(|component| {
+                participates_in_shell_pass(
+                    component.as_ref(),
+                    self.screenshot_freeze,
+                    modal_active,
+                    window_switcher_active,
+                    exclusive_presentation_active,
+                )
+            })
+            .flat_map(|component| component.input_region(display, &self.windows, &self.workspaces))
+            .collect()
+    }
+
     /// The output-logical rectangles a pointer move to `(x, y)` can repaint, or
     /// `None` when that cannot be bounded.
     ///
@@ -1393,15 +1500,17 @@ impl Shell {
         let exclusive_presentation_active = self.exclusive_presentation_active();
         let immersive_active = modal_active
             || window_switcher_active
+            || self.immersive_elsewhere
             || self.components.iter().any(|component| {
                 component.pivot_active()
                     || component.control_center_active()
                     || component.overview_active()
             });
-        let dock_expanded = self
-            .components
-            .iter()
-            .any(|component| component.dock_expanded());
+        let dock_expanded = self.dock_expanded_elsewhere
+            || self
+                .components
+                .iter()
+                .any(|component| component.dock_expanded());
         for component in &mut self.components {
             component.update(ChromeUpdate::LauncherActive(immersive_active));
             component.update(ChromeUpdate::DockExpanded(dock_expanded));
@@ -1587,30 +1696,20 @@ impl Shell {
                 }
             }
         }
-        // optics-ui's own damage list is the answer for both a settling eased value
-        // and the caret's blink *edge* (Optics ADR-0151). `anim_pending` covers
-        // only the eased values, so the query is also asked on a flip — that is
-        // the one frame on which the caret's rect is the whole answer.
-        if scene_changed || self.ui.anim_pending() || self.caret.flip_pending {
-            // optics-ui answers with the frame's regional damage list, already
-            // localized per drawn leaf and per placed body. Taking it as-is is
-            // the whole point of the list contract: a direction that must be
-            // second-guessed here (band substitution, "looks too big" clamping)
-            // would reintroduce exactly the guessed footprint the list replaces.
-            let mut buffer = [optics_ui::Rect::default(); UI_DAMAGE_CAPACITY];
-            let count = self.ui.damage_rects(&mut buffer[..]);
-            for damage in buffer.iter().take(count) {
-                /* optics-ui already rounds its damage outward to whole logical pixels,
-                 * so a truncating conversion is exact here. */
-                let rect = tessera_primitives::Rect::new(
-                    damage.x as i32,
-                    damage.y as i32,
-                    damage.w as i32,
-                    damage.h as i32,
-                );
-                if !rect.is_empty() {
-                    regions.push(rect);
-                }
+        // Optics reports changed, added and removed paint from the last
+        // build. Read it for static updates as well as animation and caret ticks.
+        let mut buffer = [optics_ui::Rect::default(); UI_DAMAGE_CAPACITY];
+        let count = self.ui.damage_rects(&mut buffer);
+        for damage in buffer.iter().take(count) {
+            // Optics already rounds outward to whole logical pixels.
+            let rect = tessera_primitives::Rect::new(
+                damage.x as i32,
+                damage.y as i32,
+                damage.w as i32,
+                damage.h as i32,
+            );
+            if !rect.is_empty() {
+                regions.push(rect);
             }
         }
         Some(regions)
@@ -1692,10 +1791,11 @@ impl Shell {
             .any(|component| component.modal_active());
         let window_switcher_active = self.window_switcher_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
-        let immersive_active = self
-            .components
-            .iter()
-            .any(|c| c.pivot_active() || c.control_center_active() || c.overview_active());
+        let immersive_active = self.immersive_elsewhere
+            || self
+                .components
+                .iter()
+                .any(|c| c.pivot_active() || c.control_center_active() || c.overview_active());
         if modal_active
             || window_switcher_active
             || exclusive_presentation_active
@@ -1885,15 +1985,17 @@ impl Shell {
         let exclusive_presentation_active = self.exclusive_presentation_active();
         let immersive_active = modal_active
             || window_switcher_active
+            || self.immersive_elsewhere
             || self.components.iter().any(|component| {
                 component.pivot_active()
                     || component.control_center_active()
                     || component.overview_active()
             });
-        let dock_expanded = self
-            .components
-            .iter()
-            .any(|component| component.dock_expanded());
+        let dock_expanded = self.dock_expanded_elsewhere
+            || self
+                .components
+                .iter()
+                .any(|component| component.dock_expanded());
         for component in &mut self.components {
             component.update(ChromeUpdate::LauncherActive(immersive_active));
             component.update(ChromeUpdate::DockExpanded(dock_expanded));
@@ -2212,12 +2314,14 @@ impl Shell {
             // hide or shed their transient popovers.
             let immersive_active = modal_active
                 || window_switcher_active
+                || self.immersive_elsewhere
                 || components.iter().any(|component| {
                     component.pivot_active()
                         || component.control_center_active()
                         || component.overview_active()
                 });
-            let dock_expanded = components.iter().any(|component| component.dock_expanded());
+            let dock_expanded = self.dock_expanded_elsewhere
+                || components.iter().any(|component| component.dock_expanded());
             for component in components.iter_mut() {
                 component.update(ChromeUpdate::ModalReserved(modal_reserved));
                 component.update(ChromeUpdate::LauncherActive(immersive_active));
@@ -2267,6 +2371,9 @@ impl Shell {
 #[cfg(test)]
 mod tests;
 
+/// Application discovery and the icon cache (ADR-0297).
+#[cfg(feature = "app-catalog")]
+pub mod catalog;
 pub mod component;
 pub mod components;
 

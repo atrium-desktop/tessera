@@ -5,6 +5,7 @@ use tessera_i18n::Message;
 
 use crate::module::{
     ApplyPolicy, ModuleAvailability, ModuleCategory, ModuleId, ModuleMetadata, ModuleRegistry,
+    PageTint,
 };
 use crate::modules::{
     AccessibilityModule, AppearanceModule, DisplayModule, DockModule, InputModule, PowerModule,
@@ -20,30 +21,28 @@ pub fn builtin_modules() -> ModuleRegistry {
     modules.register(AppearanceModule::new());
     modules.register(DockModule::new());
     modules.register(AccessibilityModule::new());
-    modules.register(UnavailableModule::new(
-        ModuleMetadata {
-            id: ModuleId::new("users"),
-            title: Message::UserAccounts,
-            icon: Glyph::Users.id(),
-            category: ModuleCategory::System,
-            keywords: &["users", "accounts", "password", "avatar", "administrator"],
-            apply_policy: ApplyPolicy::Explicit,
-            availability: ModuleAvailability::BackendUnavailable,
-        },
-        Message::UserAccountsDescription,
-    ));
-    modules.register(UnavailableModule::new(
-        ModuleMetadata {
-            id: ModuleId::new("window-rules"),
-            title: Message::WindowRules,
-            icon: Glyph::Grid.id(),
-            category: ModuleCategory::System,
-            keywords: &["window", "rules", "application", "workspace", "floating"],
-            apply_policy: ApplyPolicy::Explicit,
-            availability: ModuleAvailability::BackendUnavailable,
-        },
-        Message::WindowRulesDescription,
-    ));
+    modules.register(UnavailableModule::new(ModuleMetadata {
+        id: ModuleId::new("users"),
+        title: Message::UserAccounts,
+        summary: Message::UserAccountsDescription,
+        icon: Glyph::Users.id(),
+        tint: PageTint::Orange,
+        category: ModuleCategory::System,
+        keywords: &["users", "accounts", "password", "avatar", "administrator"],
+        apply_policy: ApplyPolicy::Explicit,
+        availability: ModuleAvailability::BackendUnavailable,
+    }));
+    modules.register(UnavailableModule::new(ModuleMetadata {
+        id: ModuleId::new("window-rules"),
+        title: Message::WindowRules,
+        summary: Message::WindowRulesDescription,
+        icon: Glyph::Grid.id(),
+        tint: PageTint::Pink,
+        category: ModuleCategory::System,
+        keywords: &["window", "rules", "application", "workspace", "floating"],
+        apply_policy: ApplyPolicy::Explicit,
+        availability: ModuleAvailability::BackendUnavailable,
+    }));
     modules
 }
 
@@ -88,18 +87,17 @@ mod tests {
     fn a_duplicate_registration_is_refused_not_shadowing() {
         let mut modules = builtin_modules();
         let before = modules.len();
-        let accepted = modules.register(UnavailableModule::new(
-            ModuleMetadata {
-                id: ModuleId::new("display"),
-                title: Message::Display,
-                icon: Glyph::Monitor.id(),
-                category: ModuleCategory::Hardware,
-                keywords: &[],
-                apply_policy: ApplyPolicy::Explicit,
-                availability: ModuleAvailability::BackendUnavailable,
-            },
-            Message::DisplayDescription,
-        ));
+        let accepted = modules.register(UnavailableModule::new(ModuleMetadata {
+            id: ModuleId::new("display"),
+            title: Message::Display,
+            summary: Message::DisplayDescription,
+            icon: Glyph::Monitor.id(),
+            tint: PageTint::Blue,
+            category: ModuleCategory::Hardware,
+            keywords: &[],
+            apply_policy: ApplyPolicy::Explicit,
+            availability: ModuleAvailability::BackendUnavailable,
+        }));
         assert!(!accepted);
         assert_eq!(modules.len(), before);
         assert_eq!(

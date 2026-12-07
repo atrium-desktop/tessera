@@ -61,7 +61,7 @@ pub(super) enum StreamControl {
         /// The negotiated cursor mode (IPC protocol 29), already defaulted
         /// to `Hidden` by the IPC dispatcher.
         cursor: tessera_protocol::StreamCursorMode,
-        reply: std::sync::mpsc::Sender<Result<tessera_primitives::stream::StreamInfo, String>>,
+        reply: MutationReply<tessera_primitives::stream::StreamInfo>,
     },
     /// Renegotiate a frozen or live stream in place at its target's current
     /// physical geometry (`[INV-ARCH-77]`, ADR-0186).
@@ -69,12 +69,12 @@ pub(super) enum StreamControl {
         stream_id: u64,
         max_fps: Option<u32>,
         allow_dmabuf: bool,
-        reply: std::sync::mpsc::Sender<Result<tessera_primitives::stream::StreamInfo, String>>,
+        reply: MutationReply<tessera_primitives::stream::StreamInfo>,
     },
     /// Create a dynamic virtual extend output (`VIRTUAL-*`, ADR-0186).
     CreateVirtualOutput {
         spec: tessera_desktop::output::VirtualOutputSpec,
-        reply: std::sync::mpsc::Sender<Result<tessera_protocol::OutputInfo, String>>,
+        reply: MutationReply<tessera_protocol::OutputInfo>,
     },
     /// Resize, rescale, or reposition a live virtual extend output
     /// (`VIRTUAL-*`, ADR-0186).
@@ -83,12 +83,12 @@ pub(super) enum StreamControl {
         mode: tessera_desktop::output::OutputMode,
         scale: Option<tessera_desktop::output::Scale>,
         logical_origin: Option<tessera_primitives::Point>,
-        reply: std::sync::mpsc::Sender<Result<tessera_protocol::OutputInfo, String>>,
+        reply: MutationReply<tessera_protocol::OutputInfo>,
     },
     /// Destroy a live virtual extend output (`VIRTUAL-*`, ADR-0186).
     DestroyVirtualOutput {
         connector: String,
-        reply: std::sync::mpsc::Sender<Result<String, String>>,
+        reply: MutationReply<String>,
     },
     /// The server already unregistered the delivery lane (`StreamOutputStop`
     /// request, per-frame authorization failure, or server-side end); the
@@ -273,6 +273,341 @@ pub(super) fn output_render_scale(server: &tessera_wayland::Server, host: &Host)
 }
 
 impl CompositorRuntime<'_> {
+    pub(super) fn drain_stream_controls(&mut self) {
+        for index in 0.. {
+            let Some(request) = self.stream_control_rx.take(index) else {
+                break;
+            };
+            match request.action {
+                StreamControl::Start {
+                    max_fps,
+                    target,
+                    allow_dmabuf,
+                    cursor,
+                    reply,
+                } => {
+                    if !reply.admit() {
+                        reply.send(Err("stream request admission expired".into()));
+                        continue;
+                    }
+                    let result = if self.server.session_locked() || !self.host.is_active() {
+                        Err("session is locked or inactive".to_owned())
+                    } else {
+                        let (width, height) = self.surface.size();
+                        match &target {
+                            tessera_protocol::StreamTarget::Output { output } => {
+                                if let Some(connector) = output.as_deref()
+                                    && self.server.is_virtual_output(connector)
+                                {
+                                    // Per-virtual-output independent offscreen
+                                    // rendering (`[INV-ARCH-76]`, ADR-0186).
+                                    match virtual_output_geometry(self.server, connector) {
+                                        Err(reason) => Err(reason),
+                                        Ok(geometry) => self.start_offscreen_stream(
+                                            request.conn_id,
+                                            max_fps,
+                                            target.clone(),
+                                            cursor,
+                                            allow_dmabuf,
+                                            OffscreenTarget::VirtualOutput(connector.to_string()),
+                                            geometry,
+                                        ),
+                                    }
+                                } else {
+                                    // A physical connector selector (IPC
+                                    // protocol 29) resolves to that output's
+                                    // sub-region of the desktop frame; an
+                                    // unknown connector is an error, not a
+                                    // fallback.
+                                    let region = match output {
+                                        None => Some(tessera_primitives::Rect::new(
+                                            0,
+                                            0,
+                                            width as i32,
+                                            height as i32,
+                                        )),
+                                        Some(connector) => resolve_output_rect(
+                                            self.server.output_infos(),
+                                            connector,
+                                            output_render_scale(self.server, self.host),
+                                            width,
+                                            height,
+                                        )
+                                        .filter(|rect| rect.size.w > 0 && rect.size.h > 0),
+                                    };
+                                    match (output, region) {
+                                        (Some(connector), None) => {
+                                            Err(format!("unknown output connector '{connector}'"))
+                                        }
+                                        (_, Some(region)) => {
+                                            let size = (region.size.w as u32, region.size.h as u32);
+                                            let mut capture = None;
+                                            if allow_dmabuf {
+                                                match self.create_dmabuf_capture(size.0, size.1) {
+                                                    Ok(created) => capture = Some(created),
+                                                    Err(reason) => log::warn!(
+                                                        "stream: dmabuf capture unavailable ({reason}); \
+                                                         falling back to shm"
+                                                    ),
+                                                }
+                                            }
+                                            match capture {
+                                                Some(capture) => Ok(self.streams.start_dmabuf(
+                                                    request.conn_id,
+                                                    max_fps,
+                                                    size,
+                                                    target.clone(),
+                                                    cursor,
+                                                    capture,
+                                                )),
+                                                None => Ok(self.streams.start(
+                                                    request.conn_id,
+                                                    max_fps,
+                                                    size,
+                                                    target.clone(),
+                                                    cursor,
+                                                )),
+                                            }
+                                        }
+                                        (None, None) => {
+                                            unreachable!("whole-desktop region is sized")
+                                        }
+                                    }
+                                }
+                            }
+                            tessera_protocol::StreamTarget::Window { window } => {
+                                // Per-window independent rendering
+                                // (ADR-0127): the negotiated extent is the
+                                // window's physical size at the capture
+                                // scale of the output it sits on; the
+                                // per-stream target is created now and
+                                // cached until the stream stops.
+                                match window_tree_geometry(self.server, *window) {
+                                    Err(reason) => Err(reason),
+                                    Ok(geometry) => self.start_offscreen_stream(
+                                        request.conn_id,
+                                        max_fps,
+                                        target.clone(),
+                                        cursor,
+                                        allow_dmabuf,
+                                        OffscreenTarget::Window(*window),
+                                        geometry,
+                                    ),
+                                }
+                            }
+                        }
+                    };
+                    if let Ok(info) = &result {
+                        log::info!(
+                            "stream {}: started for IPC connection {} ({}x{}, {:?})",
+                            info.stream_id,
+                            request.conn_id,
+                            info.width,
+                            info.height,
+                            target
+                        );
+                    }
+                    reply.send(result);
+                }
+                StreamControl::Renegotiate {
+                    stream_id,
+                    max_fps,
+                    allow_dmabuf,
+                    reply,
+                } => {
+                    if !reply.admit() {
+                        reply.send(Err("stream request admission expired".into()));
+                        continue;
+                    }
+                    let result = if self.server.session_locked() || !self.host.is_active() {
+                        Err("session is locked or inactive".to_owned())
+                    } else {
+                        let target = self.streams.target_of(stream_id).map(|(target, _)| target);
+                        let is_offscreen = self
+                            .streams
+                            .streams
+                            .get(&stream_id)
+                            .is_some_and(|stream| stream.is_offscreen());
+                        let (width, height) = self.surface.size();
+                        let resolved_size = match &target {
+                            None => Err(format!("unknown stream {stream_id}")),
+                            Some(tessera_protocol::StreamTarget::Output { output: None }) => {
+                                Ok((width, height))
+                            }
+                            Some(tessera_protocol::StreamTarget::Output {
+                                output: Some(connector),
+                            }) => {
+                                if self.server.is_virtual_output(connector) {
+                                    virtual_output_geometry(self.server, connector)
+                                        .map(|geo| (geo.physical_width, geo.physical_height))
+                                } else {
+                                    resolve_output_rect(
+                                        self.server.output_infos(),
+                                        connector,
+                                        output_render_scale(self.server, self.host),
+                                        width,
+                                        height,
+                                    )
+                                    .filter(|rect| rect.size.w > 0 && rect.size.h > 0)
+                                    .map(|rect| (rect.size.w as u32, rect.size.h as u32))
+                                    .ok_or_else(|| format!("output '{connector}' disconnected"))
+                                }
+                            }
+                            Some(tessera_protocol::StreamTarget::Window { window }) => {
+                                window_tree_geometry(self.server, *window)
+                                    .map(|geo| (geo.physical_width, geo.physical_height))
+                            }
+                        };
+                        match resolved_size {
+                            Err(reason) => Err(reason),
+                            Ok(size) => {
+                                let mut capture = None;
+                                if allow_dmabuf {
+                                    match self.create_dmabuf_capture(size.0, size.1) {
+                                        Ok(created) => capture = Some(created),
+                                        Err(reason) => log::warn!(
+                                            "stream {stream_id}: dmabuf renegotiate unavailable ({reason}); \
+                                             falling back to shm"
+                                        ),
+                                    }
+                                }
+                                let offscreen_shm = if capture.is_none() && is_offscreen {
+                                    match OffscreenShmTarget::new(self.device, size.0, size.1) {
+                                        Ok(shm) => Some(shm),
+                                        Err(reason) => {
+                                            reply.send(Err(reason));
+                                            continue;
+                                        }
+                                    }
+                                } else {
+                                    None
+                                };
+                                self.streams.renegotiate(
+                                    request.conn_id,
+                                    stream_id,
+                                    max_fps,
+                                    size,
+                                    capture,
+                                    offscreen_shm,
+                                )
+                            }
+                        }
+                    };
+                    if result.is_ok() {
+                        // The rebuilt target reports full damage on its first
+                        // frame (ADR-0187).
+                        self.offscreen_damage.remove(&stream_id);
+                    }
+                    reply.send(result);
+                }
+                StreamControl::CreateVirtualOutput { spec, reply } => {
+                    if !reply.admit() {
+                        reply.send(Err("stream request admission expired".into()));
+                        continue;
+                    }
+                    let result = if self.server.session_locked() || !self.host.is_active() {
+                        Err("session is locked or inactive".to_owned())
+                    } else {
+                        match self
+                            .server
+                            .create_virtual_output(Some(request.conn_id), spec)
+                        {
+                            Ok(created) => {
+                                let infos = self.server.output_infos_owned();
+                                self.live.set_outputs(infos.clone());
+                                tessera_protocol::OutputInfo::project(&infos)
+                                    .into_iter()
+                                    .find(|output| output.connector == created.connector)
+                                    .ok_or_else(|| {
+                                        format!(
+                                            "virtual output '{}' missing from projection",
+                                            created.connector
+                                        )
+                                    })
+                            }
+                            Err(reason) => Err(reason),
+                        }
+                    };
+                    self.publish_stream_status();
+                    reply.send(result);
+                }
+                StreamControl::ResizeVirtualOutput {
+                    connector,
+                    mode,
+                    scale,
+                    logical_origin,
+                    reply,
+                } => {
+                    if !reply.admit() {
+                        reply.send(Err("stream request admission expired".into()));
+                        continue;
+                    }
+                    let result = if self.server.session_locked() || !self.host.is_active() {
+                        Err("session is locked or inactive".to_owned())
+                    } else {
+                        match self.server.resize_virtual_output(
+                            Some(request.conn_id),
+                            &connector,
+                            mode,
+                            scale,
+                            logical_origin,
+                        ) {
+                            Ok(resized) => {
+                                let infos = self.server.output_infos_owned();
+                                self.live.set_outputs(infos.clone());
+                                tessera_protocol::OutputInfo::project(&infos)
+                                    .into_iter()
+                                    .find(|output| output.connector == resized.connector)
+                                    .ok_or_else(|| {
+                                        format!(
+                                            "virtual output '{}' missing from projection",
+                                            resized.connector
+                                        )
+                                    })
+                            }
+                            Err(reason) => Err(reason),
+                        }
+                    };
+                    self.publish_stream_status();
+                    reply.send(result);
+                }
+                StreamControl::DestroyVirtualOutput { connector, reply } => {
+                    if !reply.admit() {
+                        reply.send(Err("stream request admission expired".into()));
+                        continue;
+                    }
+                    let result = self
+                        .server
+                        .destroy_virtual_output(Some(request.conn_id), &connector)
+                        .map(|()| {
+                            let infos = self.server.output_infos_owned();
+                            self.live.set_outputs(infos);
+                            connector
+                        });
+                    self.publish_stream_status();
+                    reply.send(result);
+                }
+                StreamControl::Stop { stream_id } => {
+                    log::info!("stream {stream_id}: stopped");
+                    self.streams.stop(stream_id);
+                    self.offscreen_damage.remove(&stream_id);
+                }
+                StreamControl::ReleaseSlot { stream_id, slot } => {
+                    self.streams.release_slot(stream_id, slot);
+                }
+                StreamControl::Disconnect => {
+                    self.streams.disconnect(request.conn_id);
+                    self.offscreen_damage
+                        .retain(|stream_id, _| self.streams.streams.contains_key(stream_id));
+                    let reclaimed = self.server.disconnect_virtual_outputs(request.conn_id);
+                    if !reclaimed.is_empty() {
+                        self.live.set_outputs(self.server.output_infos_owned());
+                    }
+                }
+            }
+        }
+    }
+
     /// Publish the live capture/virtual-display/cast stream counts to the
     /// shell's recording+cast indicators and IPC status subscribers when any
     /// changed (ADR-0128, ADR-0188). Called after every mutation of the stream

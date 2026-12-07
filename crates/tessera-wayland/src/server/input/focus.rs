@@ -260,6 +260,13 @@ impl Server {
             return false;
         }
         let rec = unsafe { ffi::wl_resource_get_user_data(resource) as *mut SurfaceRec };
+        // The presented shell panel belongs to the physical user's seat alone
+        // (ADR-0297); no Agent or Interaction Domain seat can focus it.
+        if self.state.active_seat == HUMAN_SEAT
+            && extensions::is_presented_shell_panel(&self.state, rec)
+        {
+            return true;
+        }
         let root = unsafe { surface_root_toplevel(rec) };
         !root.is_null()
             && self

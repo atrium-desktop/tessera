@@ -1,5 +1,38 @@
 use crate::*;
 
+/// Combine compositor transition opacity with client-declared
+/// `wp_alpha_modifier_v1` multiplier. Returns `None` when the effective
+/// opacity is 1.0 (fast unmodulated path).
+pub(crate) fn effective_surface_opacity(
+    transition_opacity: Option<f32>,
+    alpha_multiplier: f32,
+) -> Option<f32> {
+    let alpha = if alpha_multiplier.is_finite() {
+        alpha_multiplier.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    match transition_opacity {
+        Some(t) => Some((t * alpha).clamp(0.0, 1.0)),
+        None if (alpha - 1.0).abs() > f32::EPSILON => Some(alpha),
+        None => None,
+    }
+}
+
+/// A surface modulated by `wp_alpha_modifier_v1` (`alpha_multiplier < 1.0`)
+/// is no longer opaque; suppress `opaque_region` so occlusion culling and
+/// SRC-replace blits never treat it as opaque.
+pub(crate) fn effective_opaque_region(
+    region: Option<&[tessera_primitives::Rect]>,
+    alpha_multiplier: f32,
+) -> Option<&[tessera_primitives::Rect]> {
+    if (alpha_multiplier.clamp(0.0, 1.0) - 1.0).abs() > f32::EPSILON {
+        None
+    } else {
+        region
+    }
+}
+
 /// Project a `SurfaceRec` + seat hotspot into a `ClientCursorSurface` snapshot
 /// when the surface holds a mapped, non-empty SHM buffer.
 pub(crate) fn client_cursor_surface_from_rec<'a>(
@@ -476,6 +509,10 @@ impl Server {
                         .transition
                         .and_then(|t| t.opacity_at(self.state.now_ms()))
                 };
+                let transition_opacity =
+                    effective_surface_opacity(transition_opacity, s.alpha_multiplier);
+                let opaque_region =
+                    effective_opaque_region(s.opaque_region.as_deref(), s.alpha_multiplier);
                 SurfacePixels {
                     id: s.resource as usize,
                     window: if s.xdg_toplevel.is_null() {
@@ -506,7 +543,7 @@ impl Server {
                     },
                     damage: &s.committed_damage,
                     damage_full: s.committed_damage_full,
-                    opaque_region: s.opaque_region.as_deref(),
+                    opaque_region,
                     color: s.image_description.clone(),
                 }
             })
@@ -591,6 +628,11 @@ impl Server {
                         .transition
                         .and_then(|t| t.opacity_at(self.state.now_ms()))
                 };
+                let transition_opacity =
+                    effective_surface_opacity(transition_opacity, s.alpha_multiplier);
+                let opaque_region =
+                    effective_opaque_region(s.opaque_region.as_deref(), s.alpha_multiplier)
+                        .map(|r| r.to_vec());
                 Some(SurfaceDmabuf {
                     id: s.resource as usize,
                     window: if s.xdg_toplevel.is_null() {
@@ -628,7 +670,7 @@ impl Server {
                         minimize_warp,
                         ..Default::default()
                     },
-                    opaque_region: s.opaque_region.clone(),
+                    opaque_region,
                     color: s.image_description.clone(),
                     presentation_hint: s.presentation_hint,
                 })
@@ -2149,11 +2191,15 @@ impl Server {
                     buffer_scale: s.buffer_scale,
                     viewport_src: s.viewport_src,
                     viewport_dst: s.viewport_dst,
+                    transition_opacity: effective_surface_opacity(None, s.alpha_multiplier),
                     ..Default::default()
                 },
                 damage: &s.committed_damage,
                 damage_full: s.committed_damage_full,
-                opaque_region: s.opaque_region.as_deref(),
+                opaque_region: effective_opaque_region(
+                    s.opaque_region.as_deref(),
+                    s.alpha_multiplier,
+                ),
                 color: s.image_description.clone(),
             });
         }
@@ -2252,7 +2298,11 @@ impl Server {
                 generation: s.generation,
                 damage: s.committed_damage.clone(),
                 damage_full: s.committed_damage_full,
-                opaque_region: s.opaque_region.clone(),
+                opaque_region: effective_opaque_region(
+                    s.opaque_region.as_deref(),
+                    s.alpha_multiplier,
+                )
+                .map(|r| r.to_vec()),
                 color: s.image_description.clone(),
                 buffer_id: db.buffer_id,
                 fd: db.fd,
@@ -2271,6 +2321,7 @@ impl Server {
                     buffer_scale: s.buffer_scale,
                     viewport_src: s.viewport_src,
                     viewport_dst: s.viewport_dst,
+                    transition_opacity: effective_surface_opacity(None, s.alpha_multiplier),
                     ..Default::default()
                 },
                 presentation_hint: s.presentation_hint,
@@ -2641,8 +2692,11 @@ impl Server {
     fn acknowledge_surface_presented_on(rec: &mut SurfaceRec, connectors: &[&str]) {
         rec.committed_damage.clear();
         rec.committed_damage_full = false;
+        rec.fifo_barrier_pending = false;
+        rec.fifo_wait_blocked = false;
+        rec.commit_timestamp_ns = None;
         let has_latched_buffer = !rec.current_buffer.is_null()
-            || !rec.current_explicit_release.is_null()
+            || !rec.current_release_callbacks.is_empty()
             || rec.current_syncobj_release.is_some();
         if !has_latched_buffer {
             return;
@@ -2655,6 +2709,44 @@ impl Server {
                     .insert((*connector).to_owned());
             }
         }
+    }
+
+    /// Query a live surface's committed `wp_color_representation_v1` metadata.
+    pub fn surface_color_representation(
+        &self,
+        surface_id: usize,
+    ) -> Option<tessera_primitives::color::ColorRepresentation> {
+        self.state.live_surfaces().find_map(|p| unsafe {
+            let s = &*p;
+            (s.resource as usize == surface_id).then_some(s.color_representation)
+        })
+    }
+
+    /// Query the earliest pending `wp_commit_timing_v1` target timestamp (in
+    /// nanoseconds on `CLOCK_MONOTONIC`) across live surfaces, if any.
+    pub fn earliest_commit_timestamp_ns(&self) -> Option<u64> {
+        self.state
+            .live_surfaces()
+            .filter_map(|p| unsafe { (*p).commit_timestamp_ns })
+            .min()
+    }
+
+    /// Whether any live surface is currently holding a `wp_fifo_v1` barrier or
+    /// waiting on one, signaling the presentation loop to complete the next
+    /// refresh cycle promptly.
+    pub fn any_surface_fifo_pending(&self) -> bool {
+        self.state
+            .live_surfaces()
+            .any(|p| unsafe { (*p).fifo_barrier_pending || (*p).fifo_wait_blocked })
+    }
+
+    /// Query verified `wp_security_context_v1` sandbox metadata for a client,
+    /// if it connected through a security-context listener.
+    pub fn client_security_context(
+        &self,
+        client_id: tessera_authority::interaction_domain::ClientId,
+    ) -> Option<&extensions::SecurityContextMetadata> {
+        self.state.security_contexts.get(&client_id)
     }
 
     pub fn retired_buffers_pending(&self) -> bool {
@@ -2899,7 +2991,7 @@ fn dispatch_retired_buffer_release(mut entry: RetiredBufferRelease, final_live_f
         }
     };
 
-    let has_explicit = !entry.explicit_release.is_null() || entry.syncobj_release.is_some();
+    let has_explicit = entry.syncobj_release.is_some();
 
     unsafe {
         if !entry.buffer.is_null() {
@@ -2934,33 +3026,11 @@ fn dispatch_retired_buffer_release(mut entry: RetiredBufferRelease, final_live_f
             }
             ffi::wl_resource_post_event(entry.buffer, ffi::WL_BUFFER_RELEASE);
         }
-        if !entry.explicit_release.is_null() {
-            if let Some(fence) = effective_fence {
-                let fd = dup(fence);
-                if fd >= 0 {
-                    ffi::wl_resource_post_event(
-                        entry.explicit_release,
-                        ffi::ZWP_LINUX_BUFFER_RELEASE_V1_FENCED_RELEASE,
-                        fd,
-                    );
-                } else {
-                    log::warn!(
-                        "wayland: dup() failed for explicit fenced_release; waiting synchronously: {}",
-                        std::io::Error::last_os_error()
-                    );
-                    let _ = wait_sync_file_fd(fence, 1_000);
-                    ffi::wl_resource_post_event(
-                        entry.explicit_release,
-                        ffi::ZWP_LINUX_BUFFER_RELEASE_V1_IMMEDIATE_RELEASE,
-                    );
-                }
-            } else {
-                ffi::wl_resource_post_event(
-                    entry.explicit_release,
-                    ffi::ZWP_LINUX_BUFFER_RELEASE_V1_IMMEDIATE_RELEASE,
-                );
+        for cb in entry.release_callbacks.drain(..) {
+            if !cb.is_null() {
+                ffi::wl_resource_post_event(cb, ffi::WL_CALLBACK_DONE, 0u32);
+                ffi::wl_resource_destroy(cb);
             }
-            ffi::wl_resource_destroy(entry.explicit_release);
         }
     }
     if let Some(ref mut syncobj_release) = entry.syncobj_release {
@@ -3048,6 +3118,11 @@ unsafe fn surface_receives_output_frame_callback(
     if !rec.session_lock_surface.is_null() {
         return session_locked;
     }
+    if !rec.shell_panel.is_null() {
+        // SAFETY: a role record lives until it clears this back-pointer.
+        let state = unsafe { &*rec.state };
+        return extensions::is_presented_shell_panel(state, rec);
+    }
     if session_locked {
         return false;
     }
@@ -3107,6 +3182,71 @@ fn cursor_surface_position(
         x: pointer.0.round() as i32 - hotspot.x + attach_offset.x,
         y: pointer.1.round() as i32 - hotspot.y + attach_offset.y,
     }
+}
+
+/// One role surface's committed shm content as a renderer frame placed at
+/// `position`.
+pub(crate) fn surface_pixels_at(
+    surface: &SurfaceRec,
+    position: tessera_primitives::Point,
+) -> SurfacePixels<'_> {
+    SurfacePixels {
+        window: None,
+        id: surface.resource as usize,
+        width: surface.width,
+        height: surface.height,
+        generation: surface.generation,
+        pixels: &surface.pixels,
+        geometry: tessera_primitives::SurfaceGeometry {
+            position,
+            transform: surface.buffer_transform,
+            buffer_scale: surface.buffer_scale,
+            viewport_src: surface.viewport_src,
+            viewport_dst: surface.viewport_dst,
+            ..Default::default()
+        },
+        damage: &surface.committed_damage,
+        damage_full: surface.committed_damage_full,
+        opaque_region: surface.opaque_region.as_deref(),
+        color: surface.image_description.clone(),
+    }
+}
+
+/// One role surface's committed dma-buf as a renderer frame placed at
+/// `position`, or `None` when it holds no dma-buf.
+pub(crate) fn surface_dmabuf_at(
+    surface: &SurfaceRec,
+    position: tessera_primitives::Point,
+) -> Option<SurfaceDmabuf> {
+    let buffer = surface.dmabuf.as_ref()?;
+    Some(SurfaceDmabuf {
+        window: None,
+        id: surface.resource as usize,
+        width: surface.width,
+        height: surface.height,
+        generation: surface.generation,
+        damage: surface.committed_damage.clone(),
+        damage_full: surface.committed_damage_full,
+        opaque_region: surface.opaque_region.clone(),
+        color: surface.image_description.clone(),
+        buffer_id: buffer.buffer_id,
+        fd: buffer.fd,
+        drm_format: buffer.drm_format,
+        modifier: buffer.modifier,
+        offset: buffer.offset,
+        stride: buffer.stride,
+        extra_planes: buffer.extra_planes,
+        acquire_fence: buffer.resolved_acquire_fence(),
+        geometry: tessera_primitives::SurfaceGeometry {
+            position,
+            transform: surface.buffer_transform,
+            buffer_scale: surface.buffer_scale,
+            viewport_src: surface.viewport_src,
+            viewport_dst: surface.viewport_dst,
+            ..Default::default()
+        },
+        presentation_hint: tessera_primitives::PresentationHint::Vsync,
+    })
 }
 
 #[cfg(test)]

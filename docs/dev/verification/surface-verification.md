@@ -132,7 +132,7 @@ Preview options:
 |--------|--------|---------|
 | `--preset` | `desktop`, `multi-display`, `laptop`, `minimal` | Selects a deterministic hardware/config snapshot (including multi-output, touchpad, and `OnBattery` material-ceiling states unavailable in nested mode). |
 | `--mode` | `live`, `read-only`, `reject-stale`, `reject-locked`, `disconnected` | Injects scope refusal, stale-revision conflict, lock-screen refusal, or transport disconnect. |
-| `--size` | `WIDTHxHEIGHT` | Fixed initial logical window size (e.g. `540x720` for compact `<640px` icon rail, `960x680` standard, `1440x900` wide). |
+| `--size` | `WIDTHxHEIGHT` | Fixed initial logical window size (e.g. `540x720` for compact `<640px` top-bar layout, `960x680` standard, `1440x900` wide). |
 | `--ready-fd` | Descriptor | Writes one byte after the first presented frame for log-free agent pixel capture. |
 | `--mock-server-only` | Flag (requires `--socket PATH`) | Runs only the wire-level mock IPC server so an unmodified production `tessera-settings --socket PATH` or `tessera --socket PATH` can be driven against it. |
 | `--socket` | Path | Explicit mock IPC socket path (defaults to an ephemeral temp directory). |

@@ -298,12 +298,6 @@ impl DrmBackend {
                 self.reset_modeset_done();
                 self.pending_flips.clear();
                 self.clear_plane_slots(true);
-                if let Some(overlay) = self.current_overlay.take() {
-                    self.release_overlay_scanout(overlay);
-                }
-                if let Some(overlay) = self.retiring_overlay.take() {
-                    self.release_overlay_scanout(overlay);
-                }
                 self.render_ready = false;
                 return;
             }
@@ -313,11 +307,7 @@ impl DrmBackend {
             }
         };
 
-        apply_plane_policy(
-            &mut selected,
-            self.overlay_offload_enabled,
-            self.underlay_offload_enabled,
-        );
+        apply_plane_policy(&mut selected, self.presentation_policy);
         let any_link_bad = selected.outputs.iter().any(|output| output.link_bad);
         if !any_link_bad && display_signature(&selected) == display_signature(&self.displays) {
             // Probe created fresh mode blobs. The existing display set remains
@@ -383,35 +373,33 @@ impl DrmBackend {
             }
         }
 
-        let clear_overlay = self.current_overlay.as_ref().is_some_and(|overlay| {
-            selected
-                .outputs
+        let has_mirror = selected
+            .outputs
+            .iter()
+            .any(|output| output.role.is_mirror());
+        for (old_index, owner) in self.displays.outputs.iter().enumerate() {
+            let preserved = transition
+                .preserved
                 .iter()
-                .any(|output| output.role.is_mirror())
-                || !transition
-                    .preserved
+                .any(|&(idx, _)| idx == old_index);
+            if (!preserved || has_mirror)
+                && let Some(overlay) = self
+                    .slots
+                    .get(old_index)
+                    .and_then(|slot| slot.current_overlay.as_ref())
+                && let Some(caps) = owner
+                    .planes
+                    .overlay
+                    .discovered
                     .iter()
-                    .any(|&(old_index, _)| self.displays.outputs[old_index].name == overlay.output)
-        });
-        if clear_overlay
-            && let Some(overlay) = self.current_overlay.as_ref()
-            && let Some(owner) = self
-                .displays
-                .outputs
-                .iter()
-                .find(|output| output.name == overlay.output)
-            && let Some(caps) = owner
-                .planes
-                .overlay
-                .discovered
-                .iter()
-                .find(|plane| plane.handle == overlay.plane)
-        {
-            extra_planes.push(DisablePlaneOp {
-                plane: caps.handle,
-                fb_id: caps.props.fb_id,
-                crtc_id: caps.props.crtc_id,
-            });
+                    .find(|plane| plane.handle == overlay.plane)
+            {
+                extra_planes.push(DisablePlaneOp {
+                    plane: caps.handle,
+                    fb_id: caps.props.fb_id,
+                    crtc_id: caps.props.crtc_id,
+                });
+            }
         }
 
         let disable_specs = transition
@@ -420,7 +408,9 @@ impl DrmBackend {
             .map(|&index| {
                 disable_spec_for_output(
                     &self.displays.outputs[index],
-                    self.current_overlay.as_ref(),
+                    self.slots
+                        .get(index)
+                        .and_then(|slot| slot.current_overlay.as_ref()),
                 )
             })
             .collect::<Vec<_>>();
@@ -492,6 +482,8 @@ impl DrmBackend {
                     crtc: output.crtc,
                     current: None,
                     retiring: None,
+                    current_overlay: None,
+                    retiring_overlay: None,
                     source: None,
                     geometry: device::PrimaryScanoutGeometry::UnionLayout,
                     pending: false,
@@ -507,12 +499,26 @@ impl DrmBackend {
             for scanout in scanouts {
                 self.release_scanout(scanout);
             }
-        }
-        if clear_overlay {
-            if let Some(overlay) = self.current_overlay.take() {
+            for overlay in slot
+                .retiring_overlay
+                .take()
+                .into_iter()
+                .chain(slot.current_overlay.take())
+            {
                 self.release_overlay_scanout(overlay);
             }
-            if let Some(overlay) = self.retiring_overlay.take() {
+        }
+        if has_mirror {
+            let mut mirror_overlays = Vec::new();
+            for slot in &mut self.slots {
+                if let Some(overlay) = slot.current_overlay.take() {
+                    mirror_overlays.push(overlay);
+                }
+                if let Some(overlay) = slot.retiring_overlay.take() {
+                    mirror_overlays.push(overlay);
+                }
+            }
+            for overlay in mirror_overlays {
                 self.release_overlay_scanout(overlay);
             }
         }
@@ -580,6 +586,21 @@ impl DrmBackend {
                     );
                 }
             }
+            for overlay in slot
+                .retiring_overlay
+                .take()
+                .into_iter()
+                .chain(slot.current_overlay.take())
+            {
+                if release {
+                    self.release_overlay_scanout(overlay);
+                } else {
+                    log::debug!(
+                        "drm: forgetting overlay scanout on {} after device loss",
+                        overlay.output
+                    );
+                }
+            }
         }
     }
 
@@ -594,6 +615,8 @@ impl DrmBackend {
                 crtc: output.crtc,
                 current: None,
                 retiring: None,
+                current_overlay: None,
+                retiring_overlay: None,
                 source: None,
                 geometry: device::PrimaryScanoutGeometry::UnionLayout,
                 pending: false,
@@ -696,7 +719,15 @@ impl DrmBackend {
             .displays
             .outputs
             .iter()
-            .map(|output| disable_spec_for_output(output, self.current_overlay.as_ref()))
+            .enumerate()
+            .map(|(index, output)| {
+                disable_spec_for_output(
+                    output,
+                    self.slots
+                        .get(index)
+                        .and_then(|slot| slot.current_overlay.as_ref()),
+                )
+            })
             .collect::<Vec<_>>();
         let empty_connectors = HashSet::new();
         let empty_crtcs = HashSet::new();

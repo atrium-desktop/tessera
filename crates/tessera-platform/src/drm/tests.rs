@@ -624,6 +624,8 @@ fn per_crtc_modeset_tracks_each_slot_independently() {
             crtc: crtc::Handle::from(raw(1)),
             current: None,
             retiring: None,
+            current_overlay: None,
+            retiring_overlay: None,
             source: None,
             geometry: device::PrimaryScanoutGeometry::UnionLayout,
             pending: false,
@@ -633,6 +635,8 @@ fn per_crtc_modeset_tracks_each_slot_independently() {
             crtc: crtc::Handle::from(raw(2)),
             current: None,
             retiring: None,
+            current_overlay: None,
+            retiring_overlay: None,
             source: None,
             geometry: device::PrimaryScanoutGeometry::UnionLayout,
             pending: false,
@@ -1121,55 +1125,40 @@ fn test_inv_arch_159_subset_commit_out_fences_match_target_count() {
 }
 
 #[test]
-fn overlay_commit_allows_subset_target_only_for_owned_output() {
-    // Composited subset commit on CRTC 0 with new overlay on CRTC 0.
-    assert!(device::overlay_commit_allowed(
+fn overlays_commit_allows_independent_per_crtc_planes_and_rejects_invalid_sets() {
+    // Composited subset commit on CRTC 0 with overlay on CRTC 0.
+    assert!(device::overlays_commit_allowed(
         PrimaryPlaneSource::Composited,
-        Some(0),
-        None,
+        &[0],
         &[0],
     ));
-    // Updating existing overlay on CRTC 0 inside subset commit for CRTC 0.
-    assert!(device::overlay_commit_allowed(
+    // Simultaneous independent overlays on CRTC 0 and CRTC 1 in one atomic commit.
+    assert!(device::overlays_commit_allowed(
         PrimaryPlaneSource::Composited,
-        Some(0),
-        Some(0),
-        &[0],
+        &[0, 1],
+        &[0, 1],
     ));
-    // Reject attaching an overlay on CRTC 0 while CRTC 1 still owns an overlay
-    // outside this subset commit.
-    assert!(!device::overlay_commit_allowed(
+    // Reject duplicate overlay targeting the same CRTC in one commit.
+    assert!(!device::overlays_commit_allowed(
         PrimaryPlaneSource::Composited,
-        Some(0),
-        Some(1),
-        &[0],
-    ));
-    // Moving an overlay from CRTC 1 to CRTC 0 is allowed when both CRTCs are in
-    // the same atomic commit so CRTC 1 disables cleanly.
-    assert!(device::overlay_commit_allowed(
-        PrimaryPlaneSource::Composited,
-        Some(0),
-        Some(1),
+        &[0, 0],
         &[0, 1],
     ));
     // Reject overlay targeting an output not in `targets`, or on DirectClient.
-    assert!(!device::overlay_commit_allowed(
+    assert!(!device::overlays_commit_allowed(
         PrimaryPlaneSource::Composited,
-        Some(1),
-        None,
+        &[1],
         &[0],
     ));
-    assert!(!device::overlay_commit_allowed(
+    assert!(!device::overlays_commit_allowed(
         PrimaryPlaneSource::DirectClient,
-        Some(0),
-        None,
+        &[0],
         &[0],
     ));
-    // No new overlay is always allowed (clearing/preserving is scoped per CRTC).
-    assert!(device::overlay_commit_allowed(
+    // No overlays is always allowed.
+    assert!(device::overlays_commit_allowed(
         PrimaryPlaneSource::Composited,
-        None,
-        Some(1),
+        &[],
         &[0],
     ));
 }

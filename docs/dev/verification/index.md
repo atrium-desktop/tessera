@@ -6,9 +6,9 @@ see what has been verified so far. Procedures here follow
 [Testing Standards](../standards/testing.md).
 
 To build Tessera and start it for the first time, begin with the
-[Build and Run guide](../../how-to/build-and-run.md); the local loop (wrappers,
-debugger, hot reload, test lanes) is in the
-[Local Development Run Loop](../local-dev.md).
+[Build and Run guide](../../how-to/build-and-run.md); see
+[Local Verification](../local-verification.md) for daily startup, manual checks,
+debugging, and hot reload.
 
 ---
 

@@ -7,6 +7,7 @@
 
 mod cli;
 mod error;
+mod sys_metrics;
 
 pub use cli::{
     Cli, Command, ConfigCmd, DisplayCmd, InteractionDomainCmd, JournalCmd, NotificationCmd, OnOff,
@@ -689,9 +690,24 @@ fn dispatch_system(socket: &Path, command: SystemCmd, json: bool) -> Result<Stri
         let status = client.system_status().map_err(io_err)?;
         return Ok(render(&status, json, format_system_status));
     }
+    if let SystemCmd::FrameStats { watch_ms } = command {
+        let mut client = Client::connect_with(socket, query_caps()).map_err(connect_err)?;
+        let mut sampler = sys_metrics::HostMetricsSampler::new();
+        if let Some(interval_ms) = watch_ms {
+            return run_frame_stats_watch(&mut client, &mut sampler, interval_ms, json);
+        }
+        let frame = client.frame_stats().map_err(io_err)?;
+        let host = sampler.sample(frame.compositor_pid);
+        let report = FrameStatsReport {
+            ts_ms: unix_now_ms(),
+            frame,
+            host,
+        };
+        return Ok(render(&report, json, format_frame_stats_report));
+    }
 
     let (action, acknowledgement) = match command {
-        SystemCmd::Status => unreachable!("handled above"),
+        SystemCmd::Status | SystemCmd::FrameStats { .. } => unreachable!("handled above"),
         SystemCmd::Mute => (tessera_protocol::SystemAction::ToggleMute, "mute toggled"),
         SystemCmd::StepVolume { delta } => (
             tessera_protocol::SystemAction::StepVolume { delta },
@@ -1470,6 +1486,190 @@ fn format_notifications(notifications: &[tessera_desktop::notify::Notification])
     out
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct FrameStatsReport {
+    ts_ms: u64,
+    frame: tessera_protocol::FrameStatsSnapshot,
+    host: sys_metrics::HostMetricsSnapshot,
+}
+
+fn unix_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn run_frame_stats_watch(
+    client: &mut Client,
+    sampler: &mut sys_metrics::HostMetricsSampler,
+    interval_ms: u64,
+    json: bool,
+) -> Result<String, CliError> {
+    use std::io::{IsTerminal as _, Write as _};
+
+    let interval = std::time::Duration::from_millis(interval_ms);
+    let is_tty = std::io::stdout().is_terminal();
+    let mut stdout = std::io::stdout().lock();
+
+    loop {
+        let frame = client.frame_stats().map_err(io_err)?;
+        let host = sampler.sample(frame.compositor_pid);
+        let report = FrameStatsReport {
+            ts_ms: unix_now_ms(),
+            frame,
+            host,
+        };
+        if json {
+            let line = serde_json::to_string(&report).map_err(|e| CliError::Io(e.to_string()))?;
+            if writeln!(stdout, "{line}").is_err() || stdout.flush().is_err() {
+                return Ok(String::new());
+            }
+        } else {
+            let body = format_frame_stats_report(&report);
+            let res = if is_tty {
+                writeln!(stdout, "\x1b[2J\x1b[H{body}")
+            } else {
+                writeln!(stdout, "{body}\n---")
+            };
+            if res.is_err() || stdout.flush().is_err() {
+                return Ok(String::new());
+            }
+        }
+        std::thread::sleep(interval);
+    }
+}
+
+fn format_frame_stats_report(report: &FrameStatsReport) -> String {
+    let stats = &report.frame;
+    let host = &report.host;
+    let miss_pct = if stats.total_frames > 0 {
+        (stats.budget_miss_frames as f64 * 100.0) / stats.total_frames as f64
+    } else {
+        0.0
+    };
+    let w = &stats.path_counts_window;
+    let w_total = stats.window_frames.max(1) as f64;
+    let mut out = format!(
+        "frames: {} (window: {}) | last_path: {}\n\
+         budget: {:.2}ms (missed: {}, {:.2}%) | watchdog: {:.1}ms (stalls: {})\n\
+         frame time: avg {:.2}ms | p50 {:.2}ms | p95 {:.2}ms | p99 {:.2}ms | max {:.2}ms\n\
+         bypass (window): direct {:.0}% ({}) | overlay {:.0}% ({}) | underlay {:.0}% ({}) | composited {:.0}% ({}) | cursor {:.0}% ({})\n\
+         stage avg: cursor {:.2}ms | shell {:.2}ms | acquire {:.2}ms | render {:.2}ms | submit {:.2}ms | commit {:.2}ms | sync_wait {:.2}ms\n\
+         stage max: cursor {:.2}ms | shell {:.2}ms | acquire {:.2}ms | render {:.2}ms | submit {:.2}ms | commit {:.2}ms | sync_wait {:.2}ms",
+        stats.total_frames,
+        stats.window_frames,
+        if stats.last_path.is_empty() {
+            "unknown"
+        } else {
+            stats.last_path.as_str()
+        },
+        stats.refresh_budget_us as f64 / 1000.0,
+        stats.budget_miss_frames,
+        miss_pct,
+        stats.watchdog_budget_us as f64 / 1000.0,
+        stats.stall_frames,
+        stats.avg_us as f64 / 1000.0,
+        stats.p50_us as f64 / 1000.0,
+        stats.p95_us as f64 / 1000.0,
+        stats.p99_us as f64 / 1000.0,
+        stats.max_us as f64 / 1000.0,
+        (w.direct_scanout as f64 * 100.0) / w_total,
+        w.direct_scanout,
+        (w.overlay as f64 * 100.0) / w_total,
+        w.overlay,
+        (w.underlay as f64 * 100.0) / w_total,
+        w.underlay,
+        (w.composited as f64 * 100.0) / w_total,
+        w.composited,
+        (w.cursor_only as f64 * 100.0) / w_total,
+        w.cursor_only,
+        stats.stage_avg.cursor_us as f64 / 1000.0,
+        stats.stage_avg.shell_us as f64 / 1000.0,
+        stats.stage_avg.acquire_us as f64 / 1000.0,
+        stats.stage_avg.render_us as f64 / 1000.0,
+        stats.stage_avg.submit_us as f64 / 1000.0,
+        stats.stage_avg.commit_us as f64 / 1000.0,
+        stats.stage_avg.sync_wait_us as f64 / 1000.0,
+        stats.stage_max.cursor_us as f64 / 1000.0,
+        stats.stage_max.shell_us as f64 / 1000.0,
+        stats.stage_max.acquire_us as f64 / 1000.0,
+        stats.stage_max.render_us as f64 / 1000.0,
+        stats.stage_max.submit_us as f64 / 1000.0,
+        stats.stage_max.commit_us as f64 / 1000.0,
+        stats.stage_max.sync_wait_us as f64 / 1000.0,
+    );
+
+    let cpu_str = match (host.cpu_busy_pct, host.cpu_iowait_pct) {
+        (Some(busy), Some(io)) => format!("{busy:.1}% (iowait {io:.1}%)"),
+        (Some(busy), None) => format!("{busy:.1}%"),
+        _ => "n/a".into(),
+    };
+    let psi_str = format!(
+        "cpu={}/mem={}/io={}",
+        host.psi_cpu_some_avg10
+            .map_or_else(|| "n/a".into(), |v| format!("{v:.1}%")),
+        host.psi_mem_some_avg10
+            .map_or_else(|| "n/a".into(), |v| format!("{v:.1}%")),
+        host.psi_io_some_avg10
+            .map_or_else(|| "n/a".into(), |v| format!("{v:.1}%")),
+    );
+    let gpu_str = match (
+        host.gpu_freq_cur_mhz,
+        host.gpu_freq_max_mhz,
+        host.gpu_busy_pct,
+        host.compositor_gpu_render_pct,
+    ) {
+        (Some(cur), Some(max), _, Some(ren)) => {
+            format!("{cur}/{max} MHz (compositor render {ren:.1}%)")
+        }
+        (Some(cur), Some(max), Some(busy), None) => format!("{cur}/{max} MHz (busy {busy:.1}%)"),
+        (Some(cur), Some(max), None, None) => format!("{cur}/{max} MHz"),
+        (Some(cur), None, _, _) => format!("{cur} MHz"),
+        (None, _, Some(busy), _) => format!("busy {busy:.1}%"),
+        (None, _, None, Some(ren)) => format!("compositor render {ren:.1}%"),
+        _ => "n/a".into(),
+    };
+    let mem_str = match (host.mem_used_mib, host.mem_total_mib, host.swap_used_mib) {
+        (Some(used), Some(total), Some(swap)) => format!("{used}/{total} MiB (swap {swap} MiB)"),
+        (Some(used), Some(total), None) => format!("{used}/{total} MiB"),
+        _ => "n/a".into(),
+    };
+    let rss_str = match (host.compositor_rss_kib, host.compositor_vmlck_kib) {
+        (Some(rss), Some(lck)) => {
+            format!("{} MiB (locked {} MiB)", rss / 1024, lck / 1024)
+        }
+        (Some(rss), None) => format!("{} MiB", rss / 1024),
+        _ => "n/a".into(),
+    };
+    out.push_str(&format!(
+        "\nhost: cpu {cpu_str} | psi(10s) {psi_str} | gpu {gpu_str}\n\
+         memory: {mem_str} | compositor rss {rss_str}"
+    ));
+
+    if !stats.recent_slow_frames.is_empty() {
+        out.push_str("\nrecent slow frames:");
+        for entry in &stats.recent_slow_frames {
+            let s = &entry.stages;
+            out.push_str(&format!(
+                "\n  +{}ms total={:.1}ms [cursor={:.1} shell={:.1} acquire={:.1} render={:.1} submit={:.1} commit={:.1} sync_wait={:.1}] path={} flags={}",
+                entry.since_start_ms,
+                entry.total_us as f64 / 1000.0,
+                s.cursor_us as f64 / 1000.0,
+                s.shell_us as f64 / 1000.0,
+                s.acquire_us as f64 / 1000.0,
+                s.render_us as f64 / 1000.0,
+                s.submit_us as f64 / 1000.0,
+                s.commit_us as f64 / 1000.0,
+                s.sync_wait_us as f64 / 1000.0,
+                entry.path,
+                entry.flags,
+            ));
+        }
+    }
+    out
+}
+
 fn format_system_status(status: &tessera_protocol::SystemStatus) -> String {
     let volume = status
         .volume
@@ -1657,6 +1857,9 @@ pub fn format_event(ev: &Event) -> String {
         Event::InteractionDomainsChanged { revision } => {
             format!("interaction_domains changed r{revision}")
         }
+        Event::NotificationsChanged { revision } => {
+            format!("notifications changed r{revision}")
+        }
         Event::SettingsChanged { revision } => format!("settings changed r{revision}"),
         Event::SystemStatusChanged => "system status changed".into(),
         Event::InteractionDomainDamaged {
@@ -1803,5 +2006,115 @@ mod tests {
         );
         assert!(dir.is_dir());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn system_frame_stats_cli_and_formatter() {
+        let parsed = crate::cli::Cli::try_parse_from(["tessera", "system", "frame-stats"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Some(crate::cli::Command::System {
+                command: Some(crate::cli::SystemCmd::FrameStats { watch_ms: None })
+            })
+        ));
+
+        let watch_default =
+            crate::cli::Cli::try_parse_from(["tessera", "system", "frame-stats", "--watch"])
+                .unwrap();
+        assert!(matches!(
+            watch_default.command,
+            Some(crate::cli::Command::System {
+                command: Some(crate::cli::SystemCmd::FrameStats {
+                    watch_ms: Some(1000)
+                })
+            })
+        ));
+
+        let watch_custom =
+            crate::cli::Cli::try_parse_from(["tessera", "system", "frame-stats", "--watch", "250"])
+                .unwrap();
+        assert!(matches!(
+            watch_custom.command,
+            Some(crate::cli::Command::System {
+                command: Some(crate::cli::SystemCmd::FrameStats {
+                    watch_ms: Some(250)
+                })
+            })
+        ));
+
+        assert!(
+            crate::cli::Cli::try_parse_from(["tessera", "system", "frame-stats", "--watch", "10",])
+                .is_err()
+        );
+
+        let stats = tessera_protocol::FrameStatsSnapshot {
+            compositor_pid: 1234,
+            total_frames: 100,
+            window_frames: 100,
+            refresh_budget_us: 8_333,
+            watchdog_budget_us: 100_000,
+            budget_miss_frames: 5,
+            stall_frames: 1,
+            last_path: "direct_scanout".into(),
+            path_counts_total: tessera_protocol::FramePathCounts {
+                direct_scanout: 80,
+                overlay: 10,
+                composited: 10,
+                ..Default::default()
+            },
+            path_counts_window: tessera_protocol::FramePathCounts {
+                direct_scanout: 80,
+                overlay: 10,
+                composited: 10,
+                ..Default::default()
+            },
+            avg_us: 3_000,
+            p50_us: 2_500,
+            p95_us: 9_000,
+            p99_us: 15_000,
+            max_us: 140_000,
+            stage_avg: tessera_protocol::FrameStageStats::default(),
+            stage_max: tessera_protocol::FrameStageStats {
+                commit_us: 130_000,
+                ..Default::default()
+            },
+            recent_slow_frames: vec![tessera_protocol::SlowFrameEntry {
+                since_start_ms: 12_345,
+                budget_us: 100_000,
+                total_us: 140_000,
+                interval_us: 8_333,
+                path: "composited".into(),
+                flags: "damage_full".into(),
+                stages: tessera_protocol::FrameStageStats {
+                    commit_us: 130_000,
+                    ..Default::default()
+                },
+            }],
+        };
+        let report = FrameStatsReport {
+            ts_ms: 1_700_000_000_000,
+            frame: stats,
+            host: sys_metrics::HostMetricsSnapshot {
+                cpu_busy_pct: Some(85.5),
+                cpu_iowait_pct: Some(1.2),
+                psi_cpu_some_avg10: Some(14.3),
+                gpu_freq_cur_mhz: Some(800),
+                gpu_freq_max_mhz: Some(2350),
+                compositor_gpu_render_pct: Some(12.5),
+                mem_used_mib: Some(8000),
+                mem_total_mib: Some(32000),
+                swap_used_mib: Some(0),
+                compositor_rss_kib: Some(409_600),
+                compositor_vmlck_kib: Some(112_640),
+                ..Default::default()
+            },
+        };
+        let rendered = format_frame_stats_report(&report);
+        assert!(rendered.contains("frames: 100 (window: 100) | last_path: direct_scanout"));
+        assert!(rendered.contains("missed: 5, 5.00%"));
+        assert!(rendered.contains("direct 80% (80)"));
+        assert!(rendered.contains("gpu 800/2350 MHz (compositor render 12.5%)"));
+        assert!(rendered.contains("recent slow frames:"));
+        assert!(rendered.contains("commit=130.0"));
     }
 }

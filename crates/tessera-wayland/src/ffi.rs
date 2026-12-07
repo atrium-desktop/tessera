@@ -69,10 +69,17 @@ pub use tessera_wayland_protocols::{
     zxdg_toplevel_decoration_v1_interface,
 };
 pub use tessera_wayland_protocols::{
-    wp_linux_drm_syncobj_manager_v1_interface, wp_linux_drm_syncobj_surface_v1_interface,
-    wp_linux_drm_syncobj_timeline_v1_interface, zwp_linux_buffer_release_v1_interface,
-    zwp_linux_explicit_synchronization_v1_interface,
-    zwp_linux_surface_synchronization_v1_interface,
+    tessera_shell_panel_v1_interface, tessera_shell_v1_interface,
+    wp_alpha_modifier_surface_v1_interface, wp_alpha_modifier_v1_interface,
+    wp_color_representation_manager_v1_interface, wp_color_representation_surface_v1_interface,
+    wp_commit_timer_v1_interface, wp_commit_timing_manager_v1_interface,
+    wp_fifo_manager_v1_interface, wp_fifo_v1_interface, wp_linux_drm_syncobj_manager_v1_interface,
+    wp_linux_drm_syncobj_surface_v1_interface, wp_linux_drm_syncobj_timeline_v1_interface,
+    wp_pointer_warp_v1_interface, wp_security_context_manager_v1_interface,
+    wp_security_context_v1_interface, wp_single_pixel_buffer_manager_v1_interface,
+    xdg_dialog_v1_interface, xdg_toplevel_icon_manager_v1_interface,
+    xdg_toplevel_icon_v1_interface, xdg_toplevel_tag_manager_v1_interface,
+    xdg_wm_dialog_v1_interface,
 };
 
 pub type wl_display = c_void;
@@ -120,6 +127,10 @@ pub const WL_OUTPUT_DESCRIPTION: u32 = 5;
 pub const WL_OUTPUT_MODE_CURRENT: u32 = 0x1;
 pub const WL_SURFACE_ENTER: u32 = 0;
 pub const WL_SURFACE_LEAVE: u32 = 1;
+pub const WL_SURFACE_PREFERRED_BUFFER_SCALE: u32 = 2;
+pub const WL_SURFACE_PREFERRED_BUFFER_TRANSFORM: u32 = 3;
+pub const WL_SURFACE_ERROR_INVALID_OFFSET: u32 = 3;
+pub const WL_SURFACE_ERROR_NO_BUFFER: u32 = 5;
 pub const WL_CALLBACK_DONE: u32 = 0;
 pub const WL_BUFFER_RELEASE: u32 = 0;
 
@@ -155,10 +166,22 @@ pub const WL_DATA_OFFER_ERROR_INVALID_OFFER: u32 = 3;
 pub const XDG_SURFACE_CONFIGURE: u32 = 0;
 pub const XDG_TOPLEVEL_CONFIGURE: u32 = 0;
 pub const XDG_TOPLEVEL_CLOSE: u32 = 1;
+pub const XDG_TOPLEVEL_CONFIGURE_BOUNDS: u32 = 2;
+pub const XDG_TOPLEVEL_WM_CAPABILITIES: u32 = 3;
+pub const XDG_TOPLEVEL_STATE_TILED_LEFT: u32 = 5;
+pub const XDG_TOPLEVEL_STATE_TILED_RIGHT: u32 = 6;
+pub const XDG_TOPLEVEL_STATE_TILED_TOP: u32 = 7;
+pub const XDG_TOPLEVEL_STATE_TILED_BOTTOM: u32 = 8;
+pub const XDG_TOPLEVEL_STATE_SUSPENDED: u32 = 9;
+pub const XDG_TOPLEVEL_WM_CAPABILITIES_WINDOW_MENU: u32 = 1;
+pub const XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE: u32 = 2;
+pub const XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN: u32 = 3;
+pub const XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE: u32 = 4;
 pub const XDG_WM_BASE_PING: u32 = 0;
 /// `xdg_popup` event opcodes.
 pub const XDG_POPUP_CONFIGURE: u32 = 0;
 pub const XDG_POPUP_POPUP_DONE: u32 = 1;
+pub const XDG_POPUP_REPOSITIONED: u32 = 2;
 
 /// `zxdg_output_v1` event opcodes.
 /// `logical_position`/`logical_size`/`name`/`description` are sent on first
@@ -290,6 +313,30 @@ pub const EXT_SESSION_LOCK_V1_FINISHED: u32 = 1;
 // ext_session_lock_surface_v1
 pub const EXT_SESSION_LOCK_SURFACE_V1_CONFIGURE: u32 = 0;
 
+// tessera_shell_v1 (private, ADR-0297)
+pub const TESSERA_SHELL_V1_ERROR_ROLE: u32 = 0;
+pub const TESSERA_SHELL_V1_ERROR_ALREADY_CONSTRUCTED: u32 = 1;
+pub const TESSERA_SHELL_PANEL_V1_ERROR_INVALID_RESERVATION: u32 = 0;
+pub const TESSERA_SHELL_PANEL_V1_ERROR_UNCONFIGURED_BUFFER: u32 = 1;
+pub const TESSERA_SHELL_PANEL_V1_ERROR_INVALID_SERIAL: u32 = 2;
+pub const TESSERA_SHELL_PANEL_V1_ERROR_INVALID_KEYBOARD_INTERACTIVITY: u32 = 3;
+pub const TESSERA_SHELL_PANEL_V1_ERROR_INVALID_SESSION_ACTION: u32 = 4;
+pub const TESSERA_SHELL_PANEL_V1_ERROR_INVALID_BUILTIN: u32 = 5;
+pub const TESSERA_SHELL_PANEL_V1_ERROR_INVALID_ARRAY: u32 = 6;
+pub const TESSERA_SHELL_PANEL_V1_ERROR_INVALID_EDGE: u32 = 7;
+pub const TESSERA_SHELL_PANEL_V1_KEYBOARD_INTERACTIVITY_NONE: u32 = 0;
+pub const TESSERA_SHELL_PANEL_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE: u32 = 1;
+pub const TESSERA_SHELL_PANEL_V1_CONFIGURE: u32 = 0;
+pub const TESSERA_SHELL_PANEL_V1_CLOSED: u32 = 1;
+pub const TESSERA_SHELL_PANEL_V1_SHOW_OSD: u32 = 2;
+pub const TESSERA_SHELL_PANEL_V1_SHOW_GLANCE: u32 = 3;
+pub const TESSERA_SHELL_PANEL_V1_BATTERY_ALERT: u32 = 4;
+pub const TESSERA_SHELL_PANEL_V1_BATTERY_ALERT_CANCEL: u32 = 5;
+pub const TESSERA_SHELL_PANEL_V1_PRESENT: u32 = 6;
+pub const TESSERA_SHELL_PANEL_V1_SUMMON_DOCK: u32 = 7;
+pub const TESSERA_SHELL_PANEL_V1_DISMISS_MODAL: u32 = 8;
+pub const TESSERA_SHELL_PANEL_V1_PING: u32 = 9;
+
 // ext_idle_notification_v1
 pub const EXT_IDLE_NOTIFICATION_V1_IDLED: u32 = 0;
 pub const EXT_IDLE_NOTIFICATION_V1_RESUMED: u32 = 1;
@@ -376,6 +423,10 @@ pub const WP_IMAGE_DESCRIPTION_V1_FAILED: u32 = 0;
 pub const WP_IMAGE_DESCRIPTION_V1_READY: u32 = 1;
 pub const WP_IMAGE_DESCRIPTION_V1_READY2: u32 = 2;
 
+pub const WP_COLOR_REPRESENTATION_MANAGER_V1_SUPPORTED_ALPHA_MODE: u32 = 0;
+pub const WP_COLOR_REPRESENTATION_MANAGER_V1_SUPPORTED_COEFFICIENTS_AND_RANGES: u32 = 1;
+pub const WP_COLOR_REPRESENTATION_MANAGER_V1_DONE: u32 = 2;
+
 // wp_image_description_info_v1 event opcodes. `done` destroys the object.
 pub const WP_IMAGE_DESCRIPTION_INFO_V1_DONE: u32 = 0;
 pub const WP_IMAGE_DESCRIPTION_INFO_V1_ICC_FILE: u32 = 1;
@@ -407,8 +458,6 @@ pub const ZWP_LINUX_BUFFER_PARAMS_V1_FAILED: u32 = 1;
 /// `zwp_linux_buffer_params_v1.error.invalid_wl_buffer` (protocol enum value 7):
 /// fatal for `create_immed` when the params object cannot yield a valid buffer.
 pub const ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_WL_BUFFER: u32 = 7;
-pub const ZWP_LINUX_BUFFER_RELEASE_V1_FENCED_RELEASE: u32 = 0;
-pub const ZWP_LINUX_BUFFER_RELEASE_V1_IMMEDIATE_RELEASE: u32 = 1;
 
 pub const ZWP_TABLET_SEAT_V2_TABLET_ADDED: u32 = 0;
 pub const ZWP_TABLET_SEAT_V2_TOOL_ADDED: u32 = 1;
@@ -456,6 +505,7 @@ unsafe extern "C" {
     // Display + event loop.
     pub fn wl_display_create() -> *mut wl_display;
     pub fn wl_display_destroy(display: *mut wl_display);
+    pub fn wl_display_destroy_clients(display: *mut wl_display);
     pub fn wl_display_add_socket_auto(display: *mut wl_display) -> *const c_char;
     pub fn wl_display_init_shm(display: *mut wl_display) -> c_int;
     pub fn wl_display_next_serial(display: *mut wl_display) -> u32;
@@ -537,9 +587,10 @@ unsafe extern "C" {
 pub struct wl_compositor_interface_impl {
     pub create_surface: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
     pub create_region: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
+    pub release: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
 }
 
-/// `wl_surface` requests through version 4 (opcodes 0..=9).
+/// `wl_surface` requests through version 7 (opcodes 0..=11).
 #[repr(C)]
 pub struct wl_surface_interface_impl {
     pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
@@ -552,6 +603,8 @@ pub struct wl_surface_interface_impl {
     pub set_buffer_transform: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, i32),
     pub set_buffer_scale: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, i32),
     pub damage_buffer: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, i32, i32, i32, i32),
+    pub offset: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, i32, i32),
+    pub get_release: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
 }
 
 /// `wl_region` requests: destroy, add, subtract.
@@ -572,8 +625,9 @@ pub struct xdg_wm_base_interface_impl {
     pub pong: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
 }
 
-/// `xdg_positioner` requests (v1): destroy, set_size, set_anchor_rect, set_anchor,
-/// set_gravity, set_constraint_adjustment, set_offset.
+/// `xdg_positioner` requests (v1..v7): destroy, set_size, set_anchor_rect,
+/// set_anchor, set_gravity, set_constraint_adjustment, set_offset,
+/// set_reactive, set_parent_size, set_parent_configure.
 #[repr(C)]
 pub struct xdg_positioner_interface_impl {
     pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
@@ -583,13 +637,17 @@ pub struct xdg_positioner_interface_impl {
     pub set_gravity: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
     pub set_constraint_adjustment: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
     pub set_offset: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, i32, i32),
+    pub set_reactive: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub set_parent_size: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, i32, i32),
+    pub set_parent_configure: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
 }
 
-/// `xdg_popup` requests: destroy, grab. (configure and popup_done are events.)
+/// `xdg_popup` requests (v1..v7): destroy, grab, reposition.
 #[repr(C)]
 pub struct xdg_popup_interface_impl {
     pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
     pub grab: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *mut wl_resource, u32),
+    pub reposition: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *mut wl_resource, u32),
 }
 
 /// `xdg_surface` requests: destroy, get_toplevel, get_popup, set_window_geometry,
@@ -647,6 +705,7 @@ pub struct wl_data_device_manager_interface_impl {
     pub create_data_source: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
     pub get_data_device:
         unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32, *mut wl_resource),
+    pub release: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
 }
 
 /// `wl_data_device` v1 requests: start_drag, set_selection.
@@ -797,6 +856,7 @@ pub struct zwp_linux_buffer_params_v1_interface_impl {
     pub create: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, i32, i32, u32, u32),
     pub create_immed:
         unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32, i32, i32, u32, u32),
+    pub set_sampling_device: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *mut wl_array),
 }
 
 /// `wl_buffer` requests: destroy.
@@ -1063,6 +1123,32 @@ pub struct zwp_locked_pointer_v1_interface_impl {
     pub set_region: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *mut wl_resource),
 }
 
+/// `tessera_shell_v1`: destroy, get_panel.
+#[repr(C)]
+pub struct tessera_shell_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub get_panel: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32, *mut wl_resource),
+}
+
+/// `tessera_shell_panel_v1`: destroy, ack_configure, set_reservation,
+/// set_keyboard_interactivity, session_action, open_builtin, set_dock,
+/// set_immersive, set_minimize_targets, set_live_previews, pong.
+#[repr(C)]
+pub struct tessera_shell_panel_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub ack_configure: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
+    pub set_reservation: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, i32, i32, i32, i32),
+    pub set_keyboard_interactivity: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
+    pub session_action: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
+    pub open_builtin: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
+    pub set_dock: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32, u32),
+    pub set_immersive: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
+    pub set_minimize_targets: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *mut wl_array),
+    pub set_live_previews: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *mut wl_array),
+    pub pong: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
+    pub set_backdrop_bodies: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *mut wl_array),
+}
+
 /// `ext_session_lock_manager_v1`: destroy, lock.
 #[repr(C)]
 pub struct ext_session_lock_manager_v1_interface_impl {
@@ -1091,20 +1177,6 @@ pub struct ext_session_lock_surface_v1_interface_impl {
     pub ack_configure: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
 }
 
-#[repr(C)]
-pub struct zwp_linux_explicit_synchronization_v1_interface_impl {
-    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
-    pub get_synchronization:
-        unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32, *mut wl_resource),
-}
-
-#[repr(C)]
-pub struct zwp_linux_surface_synchronization_v1_interface_impl {
-    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
-    pub set_acquire_fence: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, c_int),
-    pub get_release: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
-}
-
 /// `wp_linux_drm_syncobj_manager_v1`: destroy, get_surface, import_timeline.
 #[repr(C)]
 pub struct wp_linux_drm_syncobj_manager_v1_interface_impl {
@@ -1117,6 +1189,151 @@ pub struct wp_linux_drm_syncobj_manager_v1_interface_impl {
 #[repr(C)]
 pub struct wp_linux_drm_syncobj_timeline_v1_interface_impl {
     pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+}
+
+/// `wp_single_pixel_buffer_manager_v1`: destroy, create_u32_rgba_buffer.
+#[repr(C)]
+pub struct wp_single_pixel_buffer_manager_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub create_u32_rgba_buffer:
+        unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32, u32, u32, u32, u32),
+}
+
+/// `wp_alpha_modifier_v1`: destroy, get_surface.
+#[repr(C)]
+pub struct wp_alpha_modifier_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub get_surface: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32, *mut wl_resource),
+}
+
+/// `wp_alpha_modifier_surface_v1`: destroy, set_multiplier.
+#[repr(C)]
+pub struct wp_alpha_modifier_surface_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub set_multiplier: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
+}
+
+/// `wp_color_representation_manager_v1`: destroy, get_surface.
+#[repr(C)]
+pub struct wp_color_representation_manager_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub get_surface: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32, *mut wl_resource),
+}
+
+/// `wp_color_representation_surface_v1`: destroy, set_alpha_mode,
+/// set_coefficients_and_range, set_chroma_location.
+#[repr(C)]
+pub struct wp_color_representation_surface_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub set_alpha_mode: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
+    pub set_coefficients_and_range:
+        unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32, u32),
+    pub set_chroma_location: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
+}
+
+/// `wp_fifo_manager_v1`: destroy, get_fifo.
+#[repr(C)]
+pub struct wp_fifo_manager_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub get_fifo: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32, *mut wl_resource),
+}
+
+/// `wp_fifo_v1`: set_barrier, wait_barrier, destroy.
+#[repr(C)]
+pub struct wp_fifo_v1_interface_impl {
+    pub set_barrier: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub wait_barrier: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+}
+
+/// `wp_commit_timing_manager_v1`: destroy, get_timer.
+#[repr(C)]
+pub struct wp_commit_timing_manager_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub get_timer: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32, *mut wl_resource),
+}
+
+/// `wp_commit_timer_v1`: set_timestamp, destroy.
+#[repr(C)]
+pub struct wp_commit_timer_v1_interface_impl {
+    pub set_timestamp: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32, u32, u32),
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+}
+
+/// `xdg_wm_dialog_v1`: destroy, get_xdg_dialog.
+#[repr(C)]
+pub struct xdg_wm_dialog_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub get_xdg_dialog:
+        unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32, *mut wl_resource),
+}
+
+/// `xdg_dialog_v1`: destroy, set_modal, unset_modal.
+#[repr(C)]
+pub struct xdg_dialog_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub set_modal: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub unset_modal: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+}
+
+/// `xdg_toplevel_icon_manager_v1`: destroy, create_icon, set_icon.
+#[repr(C)]
+pub struct xdg_toplevel_icon_manager_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub create_icon: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
+    pub set_icon:
+        unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *mut wl_resource, *mut wl_resource),
+}
+
+/// `xdg_toplevel_icon_v1`: destroy, set_name, add_buffer.
+#[repr(C)]
+pub struct xdg_toplevel_icon_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub set_name: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *const c_char),
+    pub add_buffer: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *mut wl_resource, i32),
+}
+
+/// `xdg_toplevel_tag_manager_v1`: destroy, set_toplevel_tag, set_toplevel_description.
+#[repr(C)]
+pub struct xdg_toplevel_tag_manager_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub set_toplevel_tag:
+        unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *mut wl_resource, *const c_char),
+    pub set_toplevel_description:
+        unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *mut wl_resource, *const c_char),
+}
+
+/// `wp_pointer_warp_v1`: destroy, warp_pointer.
+#[repr(C)]
+pub struct wp_pointer_warp_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub warp_pointer: unsafe extern "C" fn(
+        *mut wl_client,
+        *mut wl_resource,
+        *mut wl_resource,
+        *mut wl_resource,
+        i32,
+        i32,
+        u32,
+    ),
+}
+
+/// `wp_security_context_manager_v1`: destroy, create_listener.
+#[repr(C)]
+pub struct wp_security_context_manager_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub create_listener: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32, c_int, c_int),
+}
+
+/// `wp_security_context_v1`: destroy, set_sandbox_engine, set_app_id,
+/// set_instance_id, commit.
+#[repr(C)]
+pub struct wp_security_context_v1_interface_impl {
+    pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub set_sandbox_engine: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *const c_char),
+    pub set_app_id: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *const c_char),
+    pub set_instance_id: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *const c_char),
+    pub commit: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
 }
 
 /// `wp_linux_drm_syncobj_surface_v1`: destroy, set_acquire_point, set_release_point.
@@ -1235,6 +1452,10 @@ pub struct zwp_text_input_v3_interface_impl {
     pub set_cursor_rectangle:
         unsafe extern "C" fn(*mut wl_client, *mut wl_resource, i32, i32, i32, i32),
     pub commit: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub set_available_actions:
+        unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *mut wl_array),
+    pub show_input_panel: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
+    pub hide_input_panel: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
 }
 
 /// `zwp_input_method_manager_v2`: get_input_method, destroy.
@@ -1538,9 +1759,26 @@ declare_vtables! {
     ext_session_lock_manager_v1_interface => ext_session_lock_manager_v1_interface_impl,
     ext_session_lock_v1_interface => ext_session_lock_v1_interface_impl,
     ext_session_lock_surface_v1_interface => ext_session_lock_surface_v1_interface_impl,
-    zwp_linux_explicit_synchronization_v1_interface => zwp_linux_explicit_synchronization_v1_interface_impl,
-    zwp_linux_surface_synchronization_v1_interface => zwp_linux_surface_synchronization_v1_interface_impl,
+    tessera_shell_v1_interface => tessera_shell_v1_interface_impl,
+    tessera_shell_panel_v1_interface => tessera_shell_panel_v1_interface_impl,
     wp_linux_drm_syncobj_manager_v1_interface => wp_linux_drm_syncobj_manager_v1_interface_impl,
+    wp_single_pixel_buffer_manager_v1_interface => wp_single_pixel_buffer_manager_v1_interface_impl,
+    wp_alpha_modifier_v1_interface => wp_alpha_modifier_v1_interface_impl,
+    wp_alpha_modifier_surface_v1_interface => wp_alpha_modifier_surface_v1_interface_impl,
+    wp_color_representation_manager_v1_interface => wp_color_representation_manager_v1_interface_impl,
+    wp_color_representation_surface_v1_interface => wp_color_representation_surface_v1_interface_impl,
+    wp_fifo_manager_v1_interface => wp_fifo_manager_v1_interface_impl,
+    wp_fifo_v1_interface => wp_fifo_v1_interface_impl,
+    wp_commit_timing_manager_v1_interface => wp_commit_timing_manager_v1_interface_impl,
+    wp_commit_timer_v1_interface => wp_commit_timer_v1_interface_impl,
+    xdg_wm_dialog_v1_interface => xdg_wm_dialog_v1_interface_impl,
+    xdg_dialog_v1_interface => xdg_dialog_v1_interface_impl,
+    xdg_toplevel_icon_manager_v1_interface => xdg_toplevel_icon_manager_v1_interface_impl,
+    xdg_toplevel_icon_v1_interface => xdg_toplevel_icon_v1_interface_impl,
+    xdg_toplevel_tag_manager_v1_interface => xdg_toplevel_tag_manager_v1_interface_impl,
+    wp_pointer_warp_v1_interface => wp_pointer_warp_v1_interface_impl,
+    wp_security_context_manager_v1_interface => wp_security_context_manager_v1_interface_impl,
+    wp_security_context_v1_interface => wp_security_context_v1_interface_impl,
     wp_linux_drm_syncobj_timeline_v1_interface => wp_linux_drm_syncobj_timeline_v1_interface_impl,
     wp_linux_drm_syncobj_surface_v1_interface => wp_linux_drm_syncobj_surface_v1_interface_impl,
     zwp_tablet_manager_v2_interface => zwp_tablet_manager_v2_interface_impl,
@@ -1616,13 +1854,13 @@ unsafe fn message_since(signature: *const c_char) -> i32 {
 // global's version is passed verbatim to `wl_global_create`; sub-objects
 // inherit their parent's. Interfaces we advertise below their protocol maximum
 // are pinned here so the audit and the bind sites cannot drift.
-pub(crate) const V_WL_COMPOSITOR: i32 = 4;
+pub(crate) const V_WL_COMPOSITOR: i32 = 7;
 pub(crate) const V_WL_SURFACE: i32 = V_WL_COMPOSITOR;
-pub(crate) const V_XDG_WM_BASE: i32 = 1;
+pub(crate) const V_XDG_WM_BASE: i32 = 7;
 pub(crate) const V_XDG_POSITIONER: i32 = V_XDG_WM_BASE;
 pub(crate) const V_XDG_POPUP: i32 = V_XDG_WM_BASE;
-pub(crate) const V_WL_DATA_DEVICE_MANAGER: i32 = 3;
-pub(crate) const V_ZWP_TEXT_INPUT_MANAGER_V3: i32 = 1;
+pub(crate) const V_WL_DATA_DEVICE_MANAGER: i32 = 4;
+pub(crate) const V_ZWP_TEXT_INPUT_MANAGER_V3: i32 = 2;
 pub(crate) const V_ZWP_TEXT_INPUT_V3: i32 = V_ZWP_TEXT_INPUT_MANAGER_V3;
 
 fn interface_name(interface: *const wl_interface) -> String {

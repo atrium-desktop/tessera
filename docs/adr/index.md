@@ -297,3 +297,10 @@ fit together, see [Architecture](../explanation/architecture.md).
 | [0288](0288-over-capacity-damage-degrades-in-shape-not-coverage.md) | An Over-Capacity Damage Set Degrades to Covering Row Bands, Not to the Bounding Box of Everything (amends [0203](0203-damage-is-a-placement-mapped-rectangle.md)) | Accepted |
 | [0289](0289-frame-loop-lock-freedom-quiescent-chrome-and-underlay-fallthrough.md) | Frame-Loop Lock Freedom, Quiescent Chrome Retention, and Single-Surface Underlay Fallthrough (amends [0285](0285-scheduling-protection-is-layered-not-switched.md), [0286](0286-video-underlay-is-its-own-policy.md)) | Accepted |
 | [0290](0290-multi-plane-and-yuv-dmabuf-pipeline.md) | End-to-End Multi-Plane and YUV (NV12/P010) dma-buf Pipeline | Accepted |
+| [0291](0291-unified-per-output-plane-assignment-and-default-bypass.md) | Unified Per-Output KMS Plane Assignment With Default Hardware Bypass | Accepted |
+| [0292](0292-zero-interference-frame-telemetry-and-external-host-observation.md) | Zero-Interference Frame Telemetry and External Host Observation | Accepted |
+| [0293](0293-wallpaper-preparation-outside-the-frame-loop.md) | Wallpaper Preparation Outside the Frame Loop | Accepted |
+| [0294](0294-compositor-authority-and-restartable-desktop-shell.md) | Compositor Authority and a Restartable Desktop Shell (amends [0021](0021-chrome-component-trait.md), [0158](0158-clean-break-workspace-boundaries.md)) | Accepted |
+| [0295](0295-settings-design-kit-and-host-owned-apply-bar.md) | Settings Design Kit and Host-Owned Apply Bar | Accepted |
+| [0296](0296-config-commits-and-stream-control-off-the-frame-path.md) | Asynchronous Configuration and Bounded Stream Control (amends [0294](0294-compositor-authority-and-restartable-desktop-shell.md)) | Accepted |
+| [0297](0297-shell-client-panel-role-and-supervision.md) | The Desktop Shell Client: One Panel Role, Supervised Generations, and IPC-Carried State (extends [0294](0294-compositor-authority-and-restartable-desktop-shell.md)) | Accepted |

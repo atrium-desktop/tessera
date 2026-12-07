@@ -72,7 +72,9 @@ the compositor process.
 Run `tessera-settings display` (or open Settings from the Control Center's ⚙
 button) to:
 
-1. Select a connected monitor.
+1. Select a connected monitor from the tiles at the top of the page. While a
+   monitor has unapplied changes, the other tiles stay locked until you apply
+   or revert them.
 2. Choose **Extend desktop** or **Mirror another display** (ADR-0243). A mirror
    follows the source's mode, scale, position, and workspaces; choose its
    source from the other extended displays.
@@ -80,10 +82,11 @@ button) to:
    refresh-rate modes.
 4. Keep the automatically detected logical scale, or override it when the
    physical-size metadata is wrong or a different UI size is preferred.
-5. Select the primary display when needed.
+5. To make a different display primary, turn on **Make Primary**.
 6. Place an extended display relative to the primary display, or enter custom
    logical X and Y coordinates.
-7. Select **Apply Display Settings**.
+7. Select **Apply** in the bar that appears at the bottom of the page, or
+   **Revert** to discard the changes.
 
 With the default `[display] topology = "mirror"`, every external display
 mirrors the primary panel. `topology = "auto"` mirrors a smaller external
@@ -97,15 +100,16 @@ card is read-only because the outer compositor owns the physical monitors.
 Run `tessera display` to inspect exact connector names, advertised modes,
 and the effective scale. The DRM startup log includes the validated physical
 size, calculated PPI, output kind, automatic scale, and the assigned primary,
-cursor, and available overlay plane counts. Overlay offload is disabled by
-default; `TESSERA_OVERLAY_OFFLOAD=1` enables the explicit hardware-validation
-path for one eligible candidate. Follow the
+cursor, and available overlay plane counts. Direct scanout, overlay offload,
+and video underlay are all enabled by default under `TESSERA_PRESENTATION_MODE=auto`
+([ADR-0291](../adr/0291-unified-per-output-plane-assignment-and-default-bypass.md));
+set `TESSERA_PRESENTATION_MODE=composite` to force GPU composition for
+diagnostics. Follow
 [How to Validate KMS Overlay Offload](kms-overlay-validation.md) for the
-full scenario matrix, persistent log paths, and rejection-label triage. The
-enabled run is:
+full scenario matrix, persistent log paths, and rejection-label triage:
 
 ```bash
-TESSERA_OVERLAY_OFFLOAD=1 TESSERA_BACKEND=drm \
+TESSERA_BACKEND=drm RUST_LOG=debug \
   target/release-fast/tessera
 ```
 

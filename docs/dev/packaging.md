@@ -32,8 +32,8 @@ verify the native development files before building Tessera:
 pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders
 ```
 
-The command must report exactly the pinned release (`0.0.99` for this tree; the
-tag is `v0.0.99`). Pre-1.0 the `-sys` crates
+The command must report exactly the pinned release (`0.0.102` for this tree; the
+tag is `v0.0.102`). Pre-1.0 the `-sys` crates
 probe `pkg-config` with an exact version, and the SONAME carries the full
 version, so a mismatched native release fails at build or load time rather than
 reading a different descriptor layout. Distribution package names vary, so
@@ -123,6 +123,7 @@ inside the package build root.
 | `target/release/tessera-idle` | `/usr/bin/tessera-idle` | core |
 | `target/release/tessera-lock` | `/usr/bin/tessera-lock` | core |
 | `target/release/tessera-settings` | `/usr/bin/tessera-settings` | core |
+| `target/release/tessera-shell` | `/usr/bin/tessera-shell` | core |
 | `target/release/tessera-mcp` | `/usr/bin/tessera-mcp` | agent integration |
 | `target/release/tessera-networkd` | `/usr/bin/tessera-networkd` | core |
 | `target/release/tessera-cast` | `/usr/bin/tessera-cast` | casting |
@@ -141,6 +142,11 @@ inside the package build root.
 under `system/bin/` are executable (`0755`); every other file is `0644`.
 `cargo run -p xtask -- check-system-files` keeps this table, the tree, and every
 `system/` path quoted in the documentation in agreement.
+
+`tessera-shell` is the desktop shell process (ADR-0297). The compositor
+starts it as a trusted sibling with a private Wayland endpoint and restarts it
+when it exits; it must be installed beside `tessera`. Without it the session
+runs, but ordinary shell surfaces such as notification toasts are absent.
 
 `tessera-networkd` is the out-of-process station-network service (ADR-0242)
 and `tessera-castd` is the out-of-process casting service (ADR-0188,
@@ -197,6 +203,8 @@ install -Dm0755 target/release/tessera-mcp \
   "$package_root/usr/bin/tessera-mcp"
 install -Dm0755 target/release/tessera-settings \
   "$package_root/usr/bin/tessera-settings"
+install -Dm0755 target/release/tessera-shell \
+  "$package_root/usr/bin/tessera-shell"
 install -Dm0755 target/release/tessera-networkd \
   "$package_root/usr/bin/tessera-networkd"
 install -Dm0755 target/release/tessera-cast \
@@ -278,6 +286,7 @@ pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders
 test -x /usr/bin/tessera-idle
 test -x /usr/bin/tessera-lock
 test -x /usr/bin/tessera-settings
+test -x /usr/bin/tessera-shell
 test -x /usr/bin/tessera-networkd
 test -x /usr/bin/tessera-castd
 test -x /usr/bin/tessera-cast
@@ -304,7 +313,7 @@ installed PAM stack, `xdg-desktop-portal-atrium` activates through D-Bus, the
 preferred portal configuration is selected for a Tessera session, and
 `tessera window` reaches the compositor. Run the Interaction Domain sandbox test through the packaged service
 topology as described in the
-[Local Development Run Loop](local-dev.md#6-tests).
+[testing standards](standards/testing.md#kernel-level-sandbox-tests).
 
 ## Distribution recipes
 
@@ -323,11 +332,11 @@ Package Optics first, then package the explicitly compatible Tessera and Tessera
 Portal tags independently.
 
 Replace `<TESSERA_VERSION>` and `<PORTAL_VERSION>` below with the release
-versions being packaged. The Optics pin is fixed by this tree: `v0.0.99`.
+versions being packaged. The Optics pin is fixed by this tree: `v0.0.102`.
 
 | Package | Provides | Built by |
 |---------|----------|----------|
-| `optics` | `liboptics_gfx.so`, `liboptics_ui.so`, `liboptics_text.so`, headers, `optics-gfx.pc` … `optics-text.pc`, the `optics-gfx-shaders` contract module, and the `optics-sc` shader tool | Meson/Ninja from the `ming2k/optics` `v0.0.99` tag |
+| `optics` | `liboptics_gfx.so`, `liboptics_ui.so`, `liboptics_text.so`, headers, `optics-gfx.pc` … `optics-text.pc`, the `optics-gfx-shaders` contract module, and the `optics-sc` shader tool | Meson/Ninja from the `ming2k/optics` `v0.0.102` tag |
 | `tessera` | Compositor, CLI and agent integration binaries, systemd user unit, and cursor license disclosure | Cargo from the `atrium-desktop/tessera` `v<TESSERA_VERSION>` tag |
 | `xdg-desktop-portal-atrium` | Private portal backend plus its D-Bus activation, `.portal`, backend-selection files, and PAM helper | Cargo from the `atrium-desktop/xdg-desktop-portal-atrium` `v<PORTAL_VERSION>` tag |
 
@@ -339,7 +348,7 @@ Each repository's CI validates its own dependency surface; the
 ```bash
 # Maintainer: <you>
 pkgname=optics
-pkgver='0.0.99'
+pkgver='0.0.102'
 pkgrel=1
 pkgdesc='Vulkan-first rendering stack: optics-gfx, optics-ui, optics-text'
 arch=(x86_64)
@@ -413,6 +422,7 @@ package() {
   install -Dm0755 target/release/tessera-idle     "$dest/bin/tessera-idle"
   install -Dm0755 target/release/tessera-lock     "$dest/bin/tessera-lock"
   install -Dm0755 target/release/tessera-settings "$dest/bin/tessera-settings"
+  install -Dm0755 target/release/tessera-shell    "$dest/bin/tessera-shell"
   install -Dm0755 target/release/tessera-mcp "$dest/bin/tessera-mcp"
   install -Dm0755 target/release/tessera-networkd "$dest/bin/tessera-networkd"
   install -Dm0755 target/release/tessera-cast "$dest/bin/tessera-cast"

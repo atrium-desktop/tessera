@@ -199,20 +199,11 @@ pub(super) fn apply_system_action(
             }
         }
         SystemAction::StepKeyboardBrightness => {
-            host_system.step_keyboard_brightness()?;
-            // Advance to the next rung of the hardware's own ladder when it is
-            // stepped; otherwise fall back to the documented default ladder.
-            let ladder = status
-                .kbd_brightness_tiers()
-                .unwrap_or_else(|| tessera_desktop::system::KBD_BRIGHTNESS_FALLBACK_TIERS.to_vec());
-            let cur = status.kbd_brightness.unwrap_or(0);
-            let index = ladder
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, rung)| rung.abs_diff(cur))
-                .map(|(index, _)| index)
-                .unwrap_or(0);
-            let next = ladder[(index + 1) % ladder.len()];
+            let next = crate::host_system::next_keyboard_brightness(
+                status.kbd_brightness,
+                status.kbd_brightness_levels,
+            );
+            host_system.set_keyboard_brightness(next)?;
             status.kbd_brightness = Some(next);
         }
         SystemAction::SetWifi { enabled } => {
@@ -400,9 +391,9 @@ pub(super) fn osd_for_action(
     action: &tessera_protocol::SystemAction,
     status: &tessera_desktop::system::SystemStatus,
     localizer: tessera_shell::Localizer,
-) -> Option<tessera_shell::component::OsdParams> {
+) -> Option<tessera_wayland::ShellOsd> {
     use tessera_protocol::SystemAction;
-    use tessera_shell::component::{OsdKind, OsdParams};
+    use tessera_wayland::{ShellOsd as OsdParams, ShellOsdKind as OsdKind};
 
     // A mute is a change the user cannot see, so it reports too — as a zero
     // level rather than a separate kind.

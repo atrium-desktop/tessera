@@ -11,7 +11,7 @@ Every block is copy-paste ready from the repository root.
 
 For first-time build and startup, see the
 [Build and Run guide](../../how-to/build-and-run.md) and the
-[Local Development Run Loop](../local-dev.md).
+[Local Verification](../local-verification.md).
 For area-specific depth, see [Surface Verification](surface-verification.md)
 and [VT/DRM Verification](vt-drm-verification.md). Record results in the
 [Support Matrix](support-matrix.md).
@@ -120,7 +120,7 @@ cargo run --locked -p tessera-settings --example settings-preview -- \
 
 - Presets: `--preset desktop|multi-display|laptop|minimal`
 - Fault/authority modes: `--mode live|read-only|reject-stale|reject-locked|disconnected`
-- Fixed sizes: `--size 540x720` (compact icon rail), `--size 960x680` (standard), `--size 1440x900` (wide)
+- Fixed sizes: `--size 540x720` (compact top-bar layout), `--size 960x680` (standard), `--size 1440x900` (wide)
 - Run `--mock-server-only --socket /tmp/mock-settings.sock` to test an unmodified production `tessera-settings --socket /tmp/mock-settings.sock` or `tessera --socket /tmp/mock-settings.sock`.
 - For full preview options and agent capture recipes, see [Surface Verification](surface-verification.md#verify-settings).
 

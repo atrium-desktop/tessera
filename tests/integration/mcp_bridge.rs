@@ -108,7 +108,12 @@ impl Handler for TestHandler {
             .into()
     }
 
-    fn command(&self, conn_id: u64, subject: Option<&str>, cmd: tessera_protocol::Command) {
+    fn command(
+        &self,
+        conn_id: u64,
+        subject: Option<&str>,
+        cmd: tessera_protocol::Command,
+    ) -> Result<(), String> {
         if let tessera_protocol::Command::Notify {
             summary,
             body,
@@ -135,6 +140,7 @@ impl Handler for TestHandler {
             },
             Effect::Applied,
         );
+        Ok(())
     }
 
     fn transact(

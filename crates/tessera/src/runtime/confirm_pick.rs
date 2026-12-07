@@ -21,6 +21,7 @@ pub(super) enum ConfirmPickControl {
     /// Open the dialog; the reply completes when the user confirms or
     /// cancels.
     Start {
+        deadline: std::time::Instant,
         title: String,
         body: String,
         accept_label: Option<String>,
@@ -44,15 +45,23 @@ impl CompositorRuntime<'_> {
     /// other picks there is no freeze to arm: the dialog opens over the
     /// live scene as soon as the request is accepted.
     pub(super) fn drain_confirm_pick_controls(&mut self) {
-        while let Ok(request) = self.confirm_pick_rx.try_recv() {
+        for index in 0.. {
+            let Some(request) = self.confirm_pick_rx.take(index) else {
+                break;
+            };
             match request.action {
                 ConfirmPickControl::Start {
+                    deadline,
                     title,
                     body,
                     accept_label,
                     style,
                     reply,
                 } => {
+                    if std::time::Instant::now() >= deadline {
+                        let _ = reply.send(Err("prompt expired before it opened".to_owned()));
+                        continue;
+                    }
                     if self.pending_confirm_pick.is_some()
                         || self.pending_secret_prompt.is_some()
                         || self.pending_app_pick.is_some()
@@ -145,9 +154,11 @@ impl CompositorRuntime<'_> {
         if requests.is_empty() {
             return;
         }
-        if self.shell.control_center_active() {
-            self.shell.toggle_control_center();
-        }
+        self.server
+            .send_shell_command(&tessera_wayland::ShellCommand::Present {
+                surface: tessera_wayland::ShellSurface::ControlCenter,
+                mode: tessera_wayland::ShellPresentMode::Close,
+            });
         for action in requests {
             if self.pending_system_action.is_none() {
                 self.request_system_action_confirmation(action);

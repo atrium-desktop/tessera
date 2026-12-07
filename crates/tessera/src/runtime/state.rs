@@ -1,19 +1,5 @@
 use super::*;
 
-pub(super) type IconSnapshot =
-    std::collections::BTreeMap<std::path::PathBuf, Option<IconFileStamp>>;
-pub(super) struct AppScanRequest {
-    pub(super) icon_theme: String,
-    pub(super) scale: u32,
-}
-pub(super) type AppScanResult = (
-    String,
-    u32,
-    Vec<tessera_desktop::app::Entry>,
-    IconSnapshot,
-    Vec<DecodedIcon>,
-);
-
 /// Per-gesture state of an in-flight compositor-owned touchpad swipe:
 /// finger count, per-axis pixel accumulators, the latched axis, and the
 /// bookkeeping of bindings that hold state across one gesture.
@@ -44,11 +30,10 @@ pub(super) struct DamageTracking {
     /// `SurfaceDamageFrame` seam. The maps swap in place per frame so the
     /// generation diff never freshly heap-allocates.
     pub(super) client_damage: ClientDamageTracker,
-    pub(super) last_notif_revision: Option<u64>,
     /// (overview, window switcher, keyboard capture, screenshot selector,
-    /// modal/exclusive active, control center active) at the last assessment —
-    /// modal chrome changes outside signed paths.
-    pub(super) last_chrome_mode: Option<(bool, bool, bool, bool, bool, bool)>,
+    /// modal/exclusive active) at the last assessment — modal chrome changes
+    /// outside signed paths. Shell-owned surfaces report their own damage.
+    pub(super) last_chrome_mode: Option<(bool, bool, bool, bool, bool)>,
     pub(super) last_session_locked: bool,
     /// (shape, hidden) as of the last presented frame.
     pub(super) last_presented_cursor: Option<(u32, bool)>,
@@ -156,6 +141,7 @@ pub(super) struct UprightComposition {
 /// A display edit applied as a preview with an automatic revert deadline.
 pub(super) struct PendingDisplayRevert {
     pub(super) settings: tessera_desktop::settings::DisplaySettings,
+    pub(super) previous: Option<tessera_config::Config>,
     pub(super) deadline: std::time::Instant,
 }
 
@@ -294,10 +280,13 @@ pub(super) struct CompositorRuntime<'engine> {
     /// threads. Resolved once at startup from `[compositor]`; coherent across
     /// the frame/feeder/background split.
     pub(super) sched_plan: crate::runtime::sched::SchedPlan,
-    /// Deadline watchdog for the frame loop, armed if `[compositor]` realtime
-    /// scheduling is enabled. Observes frame stalls so a starved loop is
-    /// never silent.
+    /// Deadline watchdog for the frame loop, armed when `watchdog_ms > 0`.
+    /// Observes frame stalls so a starved loop is never silent.
     pub(super) sched_watchdog: Option<crate::runtime::sched::DeadlineWatchdog>,
+    /// Rolling ring-buffered frame timing and slow-frame attribution telemetry.
+    pub(super) frame_telemetry: tessera_composite::presentation::FrameTelemetry,
+    /// In-flight per-stage profile populated during `render_and_present`.
+    pub(super) active_frame_profile: tessera_composite::presentation::FrameProfile,
     // Rust drops fields in declaration order. The canvas and its Vulkan
     // surface must disappear before a nested host tears down the Wayland
     // display that owns the swapchain's wl_buffers. gfx resources retain the
@@ -371,6 +360,7 @@ pub(super) struct CompositorRuntime<'engine> {
     pub(super) agent_activity_sequence: u64,
     pub(super) start: std::time::Instant,
     pub(super) wallpaper: Option<wallpaper::Wallpaper>,
+    pub(super) wallpaper_loader: WallpaperLoader,
     pub(super) wallpaper_reload_pending: bool,
     pub(super) clear: u32,
     pub(super) frame_count: u64,
@@ -402,16 +392,13 @@ pub(super) struct CompositorRuntime<'engine> {
     /// Overlay-candidate audit counters. This records why candidates are
     /// rejected so the opt-in policy remains evidence-based (ADR-0235).
     pub(super) overlay_telemetry: tessera_composite::presentation::OverlayTelemetry,
-    /// Explicit hardware-validation gate for overlay presentation. The audit
-    /// planner always exists; the commit path is enabled only by
-    /// `TESSERA_OVERLAY_OFFLOAD=1` until a real KMS system test has passed.
-    pub(super) overlay_offload_enabled: bool,
-    /// Whether a subsurface video underlay may bypass composition (ADR-0277).
-    /// Independent of `overlay_offload_enabled`.
-    pub(super) underlay_offload_enabled: bool,
-    /// Overlay placement and transition policy. The pure state machine owns
-    /// activation, buffer-only updates, replacement, and deactivation.
-    pub(super) overlay_state: tessera_composite::presentation::OverlayState,
+    /// Unified hardware presentation bypass policy (ADR-0291, `[INV-ARCH-174]`).
+    /// Defaults to `Auto` (Direct Scanout -> Overlay -> Underlay -> Composite);
+    /// set `TESSERA_PRESENTATION_MODE=composite` to force GPU composition.
+    pub(super) presentation_policy: tessera_primitives::PresentationPolicy,
+    /// Per-output active bypass plane state machine (`[INV-ARCH-174]`). Owns
+    /// activation, buffer-only updates, replacement, and deactivation per CRTC.
+    pub(super) plane_state: tessera_composite::presentation::PerOutputPlaneState,
     /// The last overlay configuration the kernel rejected (ADR-0270). The
     /// planner refuses that exact key, so an unscalable candidate costs one
     /// failed proof instead of a failed commit and full repaint per frame.
@@ -447,52 +434,54 @@ pub(super) struct CompositorRuntime<'engine> {
     pub(super) network: crate::network::NetworkHandle,
     pub(super) bluetooth: crate::bluetooth::BluetoothHandle,
     pub(super) casting: crate::casting::CastHandle,
-    pub(super) status_rx: std::sync::mpsc::Receiver<tessera_shell::component::SystemStatus>,
+    pub(super) pending_status:
+        std::sync::Arc<std::sync::Mutex<Option<tessera_shell::component::SystemStatus>>>,
     /// Wakes the status poller for an out-of-cycle refresh after a system
     /// action, so the HUD reconciles optimistic values without the main loop
     /// ever blocking on a probe subprocess.
-    pub(super) status_refresh_tx: std::sync::mpsc::Sender<()>,
+    pub(super) status_refresh_tx: std::sync::mpsc::SyncSender<()>,
     /// Handle to the serialized config-write worker. Typed edits share one
     /// path-bound store and reach the TOML file in submission order. Dock
     /// edits are fire-and-forget; settings edits wait for an accurate IPC
     /// receipt.
-    pub(super) config_writer: ConfigWriter,
-    pub(super) dock_state: tessera_wayland::DockStateStore,
-    pub(super) dock_state_path: std::path::PathBuf,
-    pub(super) reload: Option<tessera_config::ReloadWatcher>,
+    pub(super) config_worker: ConfigWorker,
+    pub(super) pending_settings: Option<PendingSettings>,
+    /// The dock facts last applied to compositor input policy (ADR-0297).
+    pub(super) last_shell_dock: Option<tessera_wayland::ShellDock>,
     /// Supervised ext-idle-notify policy client for this session.
     pub(super) idle_process: session::IdleProcess,
+    /// The supervised desktop shell process (ADR-0297).
+    pub(super) shell_process: shell_client::ShellProcess,
+    /// The notification-history revision last announced over IPC.
+    pub(super) published_notifications_revision: Option<u64>,
     pub(super) quit_requested: bool,
-    pub(super) ipc_cmd_rx: std::sync::mpsc::Receiver<IpcCommandRequest>,
-    pub(super) transact_rx: std::sync::mpsc::Receiver<TransactRequest>,
-    pub(super) system_control_rx: std::sync::mpsc::Receiver<SystemControlRequest>,
-    pub(super) capture_rx: std::sync::mpsc::Receiver<CaptureRequest>,
-    pub(super) interaction_domain_control_rx:
-        std::sync::mpsc::Receiver<InteractionDomainControlRequest>,
-    pub(super) settings_control_rx: std::sync::mpsc::Receiver<SettingsControlRequest>,
-    pub(super) wallpaper_control_rx: std::sync::mpsc::Receiver<WallpaperControlRequest>,
-    pub(super) interaction_domain_capture_rx:
-        std::sync::mpsc::Receiver<InteractionDomainCaptureRequest>,
-    pub(super) window_capture_rx: std::sync::mpsc::Receiver<WindowCaptureRequest>,
-    pub(super) interaction_domain_observe_rx:
-        std::sync::mpsc::Receiver<InteractionDomainObserveRequest>,
-    pub(super) actor_action_rx: std::sync::mpsc::Receiver<InteractionDomainActorActionRequest>,
+    pub(super) ipc_cmd_rx: FrameInbox<IpcCommandRequest>,
+    pub(super) transact_rx: FrameInbox<TransactRequest>,
+    pub(super) system_control_rx: FrameInbox<SystemControlRequest>,
+    pub(super) capture_rx: FrameInbox<CaptureRequest>,
+    pub(super) interaction_domain_control_rx: FrameInbox<InteractionDomainControlRequest>,
+    pub(super) settings_control_rx: FrameInbox<SettingsControlRequest>,
+    pub(super) wallpaper_control_rx: FrameInbox<WallpaperControlRequest>,
+    pub(super) interaction_domain_capture_rx: FrameInbox<InteractionDomainCaptureRequest>,
+    pub(super) window_capture_rx: FrameInbox<WindowCaptureRequest>,
+    pub(super) interaction_domain_observe_rx: FrameInbox<InteractionDomainObserveRequest>,
+    pub(super) actor_action_rx: FrameInbox<InteractionDomainActorActionRequest>,
     pub(super) observation_discard_rx: std::sync::mpsc::Receiver<ObservationDiscardRequest>,
     pub(super) actor_disconnect_rx: std::sync::mpsc::Receiver<u64>,
     pub(super) observations: ObservationRegistry,
-    pub(super) stream_control_rx: std::sync::mpsc::Receiver<StreamControlRequest>,
-    pub(super) idle_control_rx: std::sync::mpsc::Receiver<IdleControlRequest>,
+    pub(super) stream_control_rx: FrameInbox<StreamControlRequest>,
+    pub(super) idle_control_rx: FrameInbox<IdleControlRequest>,
     /// Interactive-pick controls from IPC connection threads (ADR-0054), the
     /// pick waiting for user interaction, and the pick kind whose chrome
     /// opens once the freeze holds.
-    pub(super) pick_rx: std::sync::mpsc::Receiver<PickControlRequest>,
+    pub(super) pick_rx: FrameInbox<PickControlRequest>,
     pub(super) pending_pick: Option<PendingPick>,
     pub(super) pending_pick_open: Option<tessera_protocol::PickKind>,
-    pub(super) app_pick_rx: std::sync::mpsc::Receiver<AppPickControlRequest>,
+    pub(super) app_pick_rx: FrameInbox<AppPickControlRequest>,
     pub(super) pending_app_pick: Option<PendingAppPick>,
-    pub(super) secret_prompt_rx: std::sync::mpsc::Receiver<SecretPromptControlRequest>,
+    pub(super) secret_prompt_rx: FrameInbox<SecretPromptControlRequest>,
     pub(super) pending_secret_prompt: Option<PendingSecretPrompt>,
-    pub(super) confirm_pick_rx: std::sync::mpsc::Receiver<ConfirmPickControlRequest>,
+    pub(super) confirm_pick_rx: FrameInbox<ConfirmPickControlRequest>,
     pub(super) pending_confirm_pick: Option<PendingConfirmPick>,
     /// Destructive session actions (power off / reboot / suspend) requested
     /// by chrome during a frame, waiting to open the system-level
@@ -506,7 +495,7 @@ pub(super) struct CompositorRuntime<'engine> {
     /// architecture, so the action stays parked here until the user
     /// confirms or cancels.
     pub(super) pending_system_action: Option<tessera_desktop::system::SystemAction>,
-    pub(super) capability_pick_rx: std::sync::mpsc::Receiver<CapabilityPickControlRequest>,
+    pub(super) capability_pick_rx: FrameInbox<CapabilityPickControlRequest>,
     pub(super) pending_capability_pick: Option<PendingCapabilityPick>,
     /// Once-per-discharge-cycle memory of the low-battery warnings already
     /// shown (`battery.rs`).
@@ -574,8 +563,7 @@ pub(super) struct CompositorRuntime<'engine> {
     pub(super) last_cursor_shape: u32,
     pub(super) last_cursor_hidden: bool,
     pub(super) next_app_scan: std::time::Instant,
-    pub(super) scan_req_tx: std::sync::mpsc::Sender<AppScanRequest>,
-    pub(super) scan_result_rx: std::sync::mpsc::Receiver<AppScanResult>,
+    pub(super) app_scanner: tessera_shell::catalog::Scanner,
     pub(super) previous_render_at: std::time::Instant,
     /// Night-light live state and its 1 Hz evaluation cadence
     /// (tessera_desktop::night_light; applied through the backend's GAMMA_LUT).
@@ -591,8 +579,6 @@ pub(super) struct CompositorRuntime<'engine> {
     pub(super) last_network_revision: u64,
     /// Last `BluetoothHandle::revision` reconciled on the frame thread.
     pub(super) last_bluetooth_revision: u64,
-    /// Last time `config.toml` mtime was `stat()`ed for hot-reload.
-    pub(super) config_reload_last_probe: std::time::Instant,
     pub(super) host_system: std::sync::Arc<dyn crate::host_system::HostSystem>,
     pub(super) _preview_sandbox: Option<PreviewSandbox>,
 }

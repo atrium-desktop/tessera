@@ -38,8 +38,13 @@ pub enum CursorCommitDecision {
     Defer(Option<Instant>),
 }
 
-/// Pure cadence tracker for throttling cursor-only commits under VRR
-/// (ADR-0272). Behavior-neutral when VRR is not engaged.
+/// Pure cadence tracker for pacing cursor-only commits on both fixed-refresh
+/// and VRR outputs (ADR-0272).
+///
+/// Defers concurrent cursor-only commits while a primary content flip is in
+/// flight, paces fixed-refresh outputs to the display's refresh interval so
+/// high-polling-rate mice never flood the kernel with superfluous atomic
+/// commits, and tracks client cadence under VRR.
 #[derive(Debug, Default, Clone)]
 pub struct VrrCursorThrottle {
     last_content_present_at: Option<Instant>,
@@ -76,27 +81,44 @@ impl VrrCursorThrottle {
     }
 
     /// Decide whether a cursor-only commit may proceed at `now`.
+    ///
+    /// - When a content flip is already in flight (`content_flip_in_flight`),
+    ///   always defer to its completion wake (`Defer(None)`) rather than
+    ///   issuing a concurrent cursor-only atomic commit that contends for the
+    ///   CRTC's kernel modeset lock (a primary source of 100–500 ms DRM stalls
+    ///   when CPU load starves kernel commit workers).
+    /// - On fixed-refresh outputs (`!vrr_engaged`), pace cursor-only commits
+    ///   to `refresh_interval` so high-polling-rate mice (1000–4000 Hz)
+    ///   coalesce to at most one DRM atomic commit per physical panel refresh
+    ///   instead of flooding the kernel with superfluous commits.
+    /// - On VRR-engaged outputs (`vrr_engaged`), pace to the smoothed client
+    ///   cadence clamped to `MIN_VRR_CURSOR_INTERVAL..=MAX_VRR_CURSOR_INTERVAL`.
     pub fn allow_cursor_only_commit(
         &self,
         now: Instant,
         vrr_engaged: bool,
         content_flip_in_flight: bool,
+        refresh_interval: Duration,
     ) -> CursorCommitDecision {
-        if !vrr_engaged {
-            return CursorCommitDecision::CommitNow;
-        }
         if content_flip_in_flight {
             return CursorCommitDecision::Defer(None);
         }
-        let client_active = self
-            .last_content_present_at
-            .is_some_and(|at| now.saturating_duration_since(at) <= ACTIVE_CLIENT_WINDOW);
-        let min_interval = if client_active {
-            self.smoothed_content_interval
-                .unwrap_or(MIN_VRR_CURSOR_INTERVAL)
-                .clamp(MIN_VRR_CURSOR_INTERVAL, MAX_VRR_CURSOR_INTERVAL)
+        let min_interval = if vrr_engaged {
+            let client_active = self
+                .last_content_present_at
+                .is_some_and(|at| now.saturating_duration_since(at) <= ACTIVE_CLIENT_WINDOW);
+            if client_active {
+                self.smoothed_content_interval
+                    .unwrap_or(MIN_VRR_CURSOR_INTERVAL)
+                    .clamp(MIN_VRR_CURSOR_INTERVAL, MAX_VRR_CURSOR_INTERVAL)
+            } else {
+                MIN_VRR_CURSOR_INTERVAL
+            }
         } else {
-            MIN_VRR_CURSOR_INTERVAL
+            if refresh_interval.is_zero() {
+                return CursorCommitDecision::CommitNow;
+            }
+            refresh_interval
         };
         let Some(last) = self.last_cursor_commit_at else {
             return CursorCommitDecision::CommitNow;
@@ -174,28 +196,47 @@ mod tests {
     }
 
     #[test]
-    fn vrr_cursor_throttle_is_neutral_without_vrr_and_paces_under_vrr() {
+    fn cursor_throttle_paces_fixed_refresh_and_vrr_and_defers_mid_flip() {
         let mut throttle = VrrCursorThrottle::default();
         let t0 = Instant::now();
+        let refresh_120hz = Duration::from_micros(8_333);
 
-        // Without VRR, cursor-only commits are never deferred, even mid-flip.
+        // Mid-flip cursor-only commits always defer to the flip completion wake
+        // (both fixed-refresh and VRR) to avoid contending on the CRTC atomic lock.
         assert_eq!(
-            throttle.allow_cursor_only_commit(t0, false, true),
-            CursorCommitDecision::CommitNow
+            throttle.allow_cursor_only_commit(t0, false, true, refresh_120hz),
+            CursorCommitDecision::Defer(None)
         );
-        throttle.note_cursor_commit(t0);
         assert_eq!(
-            throttle.allow_cursor_only_commit(t0 + Duration::from_millis(1), false, false),
-            CursorCommitDecision::CommitNow
-        );
-
-        // Under VRR with an in-flight content flip, skip out-of-band cursor commits.
-        assert_eq!(
-            throttle.allow_cursor_only_commit(t0 + Duration::from_millis(2), true, true),
+            throttle.allow_cursor_only_commit(t0, true, true, refresh_120hz),
             CursorCommitDecision::Defer(None)
         );
 
-        // Track a 30 fps client (~33 ms interval).
+        // First fixed-refresh cursor commit proceeds immediately.
+        assert_eq!(
+            throttle.allow_cursor_only_commit(t0, false, false, refresh_120hz),
+            CursorCommitDecision::CommitNow
+        );
+        throttle.note_cursor_commit(t0);
+
+        // 1 ms later (1000 Hz mouse poll) on a 120 Hz fixed-refresh panel:
+        // deferred until t0 + 8.333 ms instead of flooding DRM atomic_commit.
+        assert_eq!(
+            throttle.allow_cursor_only_commit(
+                t0 + Duration::from_millis(1),
+                false,
+                false,
+                refresh_120hz,
+            ),
+            CursorCommitDecision::Defer(Some(t0 + refresh_120hz))
+        );
+        // Once one refresh interval elapses, the next cursor commit proceeds.
+        assert_eq!(
+            throttle.allow_cursor_only_commit(t0 + refresh_120hz, false, false, refresh_120hz),
+            CursorCommitDecision::CommitNow
+        );
+
+        // Track a 30 fps client (~33 ms interval) under VRR.
         let t1 = t0 + Duration::from_millis(33);
         let t2 = t1 + Duration::from_millis(33);
         throttle.note_content_present(t0);
@@ -204,13 +245,18 @@ mod tests {
 
         // 10 ms after content present: deferred until t2 + 33 ms.
         assert_eq!(
-            throttle.allow_cursor_only_commit(t2 + Duration::from_millis(10), true, false),
+            throttle.allow_cursor_only_commit(
+                t2 + Duration::from_millis(10),
+                true,
+                false,
+                refresh_120hz,
+            ),
             CursorCommitDecision::Defer(Some(t2 + Duration::from_millis(33)))
         );
         // Once the client's cadence elapses, the cursor commits and updates its anchor.
         let t3 = t2 + Duration::from_millis(33);
         assert_eq!(
-            throttle.allow_cursor_only_commit(t3, true, false),
+            throttle.allow_cursor_only_commit(t3, true, false, refresh_120hz),
             CursorCommitDecision::CommitNow
         );
         throttle.note_cursor_commit(t3);
@@ -220,19 +266,29 @@ mod tests {
         slow.note_content_present(t0);
         slow.note_content_present(t0 + Duration::from_millis(100));
         assert_eq!(
-            slow.allow_cursor_only_commit(t0 + Duration::from_millis(110), true, false),
+            slow.allow_cursor_only_commit(
+                t0 + Duration::from_millis(110),
+                true,
+                false,
+                refresh_120hz,
+            ),
             CursorCommitDecision::Defer(Some(t0 + Duration::from_millis(142)))
         );
 
         // Once the client pauses (>250 ms idle), cursor pacing relaxes to 16 ms (~60 Hz cap).
         let idle = t0 + Duration::from_millis(500);
         assert_eq!(
-            slow.allow_cursor_only_commit(idle, true, false),
+            slow.allow_cursor_only_commit(idle, true, false, refresh_120hz),
             CursorCommitDecision::CommitNow
         );
         slow.note_cursor_commit(idle);
         assert_eq!(
-            slow.allow_cursor_only_commit(idle + Duration::from_millis(5), true, false),
+            slow.allow_cursor_only_commit(
+                idle + Duration::from_millis(5),
+                true,
+                false,
+                refresh_120hz,
+            ),
             CursorCommitDecision::Defer(Some(idle + Duration::from_millis(16)))
         );
     }

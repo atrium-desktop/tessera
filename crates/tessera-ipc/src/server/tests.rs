@@ -105,6 +105,7 @@ fn slow_event_and_journal_subscribers_are_evicted_without_blocking() {
             shutdown: None,
             filter: None,
             topics: None,
+            version: tessera_protocol::PROTOCOL_VERSION,
         },
     );
     server.broadcast(Event::WorkspaceChanged);
@@ -128,6 +129,7 @@ fn slow_event_and_journal_subscribers_are_evicted_without_blocking() {
                 shutdown: None,
                 filter: None,
                 topics: None,
+                version: tessera_protocol::PROTOCOL_VERSION,
             },
         );
     server
@@ -182,6 +184,7 @@ fn full_subscription_lane_shuts_down_its_connection() {
         shutdown: Some(Arc::new(server)),
         filter: None,
         topics: None,
+        version: tessera_protocol::PROTOCOL_VERSION,
     };
     assert!(!lane.try_send(Outbound::Event(Event::WorkspaceChanged)));
     let mut byte = [0u8; 1];
@@ -202,6 +205,7 @@ fn journal_broadcaster_filters_by_topic_with_zero_copy_arc() {
                 shutdown: None,
                 filter: None,
                 topics: Some(vec![tessera_protocol::EventTopic::Mcp]),
+                version: tessera_protocol::PROTOCOL_VERSION,
             },
         );
         subs.insert(
@@ -211,6 +215,7 @@ fn journal_broadcaster_filters_by_topic_with_zero_copy_arc() {
                 shutdown: None,
                 filter: None,
                 topics: None,
+                version: tessera_protocol::PROTOCOL_VERSION,
             },
         );
     }
@@ -492,7 +497,9 @@ impl Handler for StreamHandler {
     fn stream_buffer_release(&self, stream_id: u64, slot: u32) {
         self.releases.lock().unwrap().push((stream_id, slot));
     }
-    fn command(&self, _conn_id: u64, _subject: Option<&str>, _cmd: Command) {}
+    fn command(&self, _conn_id: u64, _subject: Option<&str>, _cmd: Command) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 fn stream_hello(version: u32) -> Request {
@@ -1084,6 +1091,10 @@ impl Handler for ScopeHandler {
                 ops: Some(vec![ActorCapability::IdleInhibit]),
                 ..Scope::default()
             }),
+            LOCAL_SHELL_SCOPE => Some(Scope {
+                ops: Some(vec![ActorCapability::Focus]),
+                ..Scope::default()
+            }),
             _ => None,
         }
     }
@@ -1108,7 +1119,9 @@ impl Handler for ScopeHandler {
             .unwrap()
             .push((conn_id, mutation, reason));
     }
-    fn command(&self, _conn_id: u64, _subject: Option<&str>, _cmd: Command) {}
+    fn command(&self, _conn_id: u64, _subject: Option<&str>, _cmd: Command) -> Result<(), String> {
+        Ok(())
+    }
     fn simulate_user_activity(&self, _conn_id: u64) -> Result<(), String> {
         Ok(())
     }
@@ -1326,7 +1339,14 @@ fn the_default_identity_hooks_keep_scope_resolution_name_only() {
                 ..Scope::default()
             })
         }
-        fn command(&self, _conn_id: u64, _subject: Option<&str>, _cmd: Command) {}
+        fn command(
+            &self,
+            _conn_id: u64,
+            _subject: Option<&str>,
+            _cmd: Command,
+        ) -> Result<(), String> {
+            Ok(())
+        }
     }
     let handler = NameOnlyHandler;
     std::thread::scope(|scope| {
@@ -1521,6 +1541,342 @@ fn simulate_user_activity_requires_idle_inhibit_scope() {
         match recv_response(&rx) {
             Response::Error { message } => assert_eq!(message, "out of scope"),
             other => panic!("expected out of scope, got {other:?}"),
+        }
+        drop(client);
+    });
+}
+
+#[test]
+fn get_frame_stats_requires_query_capability_and_returns_snapshot() {
+    struct FrameStatsHandler {
+        allow_query: bool,
+    }
+    impl Handler for FrameStatsHandler {
+        fn policy_caps(&self) -> ConnectionCapabilities {
+            ConnectionCapabilities {
+                query: self.allow_query,
+                control: false,
+                input: false,
+                session: false,
+                interaction_domain: false,
+            }
+        }
+        fn windows(&self) -> Vec<tessera_desktop::window::Window> {
+            Vec::new()
+        }
+        fn workspaces(&self) -> tessera_desktop::workspace::WorkspaceSnapshot {
+            tessera_desktop::workspace::WorkspaceSnapshot {
+                outputs: Vec::new(),
+            }
+        }
+        fn notifications(&self) -> Vec<tessera_desktop::notify::Notification> {
+            Vec::new()
+        }
+        fn outputs(&self) -> Vec<tessera_desktop::output::OutputInfo> {
+            Vec::new()
+        }
+        fn journal_since(&self, _since: u64) -> tessera_protocol::journal::JournalSnapshot {
+            tessera_protocol::journal::JournalSnapshot {
+                entries: Vec::new(),
+                oldest_seq: 0,
+                latest_seq: 0,
+            }
+        }
+        fn command(
+            &self,
+            _conn_id: u64,
+            _subject: Option<&str>,
+            _cmd: Command,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        fn agent_lookup(&self, credential: &str) -> Option<AgentIdentity> {
+            (credential == "no-observe-cred").then(|| AgentIdentity {
+                principal: tessera_authority::authority::ActorPrincipal::new("test-agent")
+                    .expect("valid principal"),
+                pregranted: Vec::new(),
+                gated: Vec::new(),
+            })
+        }
+        fn frame_stats(&self) -> tessera_protocol::FrameStatsSnapshot {
+            tessera_protocol::FrameStatsSnapshot {
+                compositor_pid: 9999,
+                total_frames: 42,
+                window_frames: 42,
+                last_path: "direct_scanout".into(),
+                ..Default::default()
+            }
+        }
+    }
+
+    let handler = FrameStatsHandler { allow_query: true };
+
+    // With query capability: returns the handler's FrameStatsSnapshot.
+    std::thread::scope(|scope| {
+        let (server_end, mut client) = UnixStream::pair().unwrap();
+        let (tx, rx) = mpsc::sync_channel(OUTBOUND_QUEUE_DEPTH);
+        let handler = &handler;
+        scope.spawn(move || {
+            let subs = Mutex::new(HashMap::new());
+            let journal_subs = Mutex::new(HashMap::new());
+            let streams = Mutex::new(HashMap::new());
+            let next_sub = AtomicU64::new(0);
+            let next_lease = AtomicU64::new(1);
+            let mut read = server_end.try_clone().unwrap();
+            let shutdown = Arc::new(server_end);
+            let wake = RequestWake::default();
+            drive_read_loop(
+                &mut read,
+                &tx,
+                handler,
+                &subs,
+                &journal_subs,
+                &streams,
+                &next_sub,
+                &next_lease,
+                &shutdown,
+                &wake,
+                10,
+                std::process::id(),
+            )
+        });
+        write_msg(
+            &mut client,
+            &Request::Hello {
+                version: PROTOCOL_VERSION,
+                caps: ConnectionCapabilities {
+                    query: true,
+                    ..Default::default()
+                },
+                scope: None,
+                lease: None,
+                agent: None,
+            },
+        )
+        .unwrap();
+        assert!(matches!(recv_response(&rx), Response::Hello { .. }));
+
+        write_msg(&mut client, &Request::GetFrameStats).unwrap();
+        match recv_response(&rx) {
+            Response::FrameStats { snapshot } => {
+                assert_eq!(snapshot.compositor_pid, 9999);
+                assert_eq!(snapshot.total_frames, 42);
+                assert_eq!(snapshot.last_path, "direct_scanout");
+            }
+            other => panic!("expected FrameStats, got {other:?}"),
+        }
+        drop(client);
+    });
+
+    // With a scope lacking ActorCapability::ObserveSystem: rejected.
+    std::thread::scope(|scope| {
+        let (server_end, mut client) = UnixStream::pair().unwrap();
+        let (tx, rx) = mpsc::sync_channel(OUTBOUND_QUEUE_DEPTH);
+        let handler = &handler;
+        scope.spawn(move || {
+            let subs = Mutex::new(HashMap::new());
+            let journal_subs = Mutex::new(HashMap::new());
+            let streams = Mutex::new(HashMap::new());
+            let next_sub = AtomicU64::new(0);
+            let next_lease = AtomicU64::new(1);
+            let mut read = server_end.try_clone().unwrap();
+            let shutdown = Arc::new(server_end);
+            let wake = RequestWake::default();
+            drive_read_loop(
+                &mut read,
+                &tx,
+                handler,
+                &subs,
+                &journal_subs,
+                &streams,
+                &next_sub,
+                &next_lease,
+                &shutdown,
+                &wake,
+                11,
+                std::process::id(),
+            )
+        });
+        write_msg(
+            &mut client,
+            &Request::Hello {
+                version: PROTOCOL_VERSION,
+                caps: ConnectionCapabilities {
+                    query: true,
+                    control: false,
+                    input: false,
+                    session: false,
+                    interaction_domain: false,
+                },
+                scope: None,
+                lease: None,
+                agent: Some(tessera_protocol::AgentHello {
+                    credential: Some("no-observe-cred".into()),
+                    label: None,
+                    requested: Vec::new(),
+                }),
+            },
+        )
+        .unwrap();
+        assert!(matches!(recv_response(&rx), Response::Hello { .. }));
+
+        write_msg(&mut client, &Request::GetFrameStats).unwrap();
+        match recv_response(&rx) {
+            Response::Error { message } => {
+                assert!(message.contains("query capability"), "got: {message}");
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+        drop(client);
+    });
+}
+
+#[test]
+fn coarse_events_newer_than_a_subscription_are_withheld() {
+    let server = bare_server();
+    let (old_tx, old_rx) = mpsc::sync_channel(OUTBOUND_QUEUE_DEPTH);
+    let (new_tx, new_rx) = mpsc::sync_channel(OUTBOUND_QUEUE_DEPTH);
+    {
+        let mut subs = server.subs.lock().unwrap();
+        subs.insert(
+            1,
+            SubscriptionLane {
+                tx: old_tx,
+                shutdown: None,
+                filter: None,
+                topics: None,
+                version: 36,
+            },
+        );
+        subs.insert(
+            2,
+            SubscriptionLane {
+                tx: new_tx,
+                shutdown: None,
+                filter: None,
+                topics: None,
+                version: 37,
+            },
+        );
+    }
+    server.broadcast(Event::NotificationsChanged { revision: 4 });
+    server.broadcast(Event::WorkspaceChanged);
+    // The version-36 lane is kept, skips the event it cannot decode, and
+    // still receives the next one.
+    assert!(matches!(
+        old_rx.try_recv(),
+        Ok(Outbound::Event(Event::WorkspaceChanged))
+    ));
+    assert!(matches!(
+        new_rx.try_recv(),
+        Ok(Outbound::Event(Event::NotificationsChanged { revision: 4 }))
+    ));
+    assert_eq!(server.subs.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn the_shell_scope_permits_its_operations_and_no_session_command() {
+    let shell = PathBuf::from("/usr/bin/tessera-shell");
+    let handler = ScopeHandler::new(true).with_peer(Some(shell.clone()), vec![shell]);
+    std::thread::scope(|scope| {
+        let (server_end, mut client) = UnixStream::pair().unwrap();
+        let (tx, rx) = mpsc::sync_channel(OUTBOUND_QUEUE_DEPTH);
+        let handler = &handler;
+        scope.spawn(move || {
+            let subs = Mutex::new(HashMap::new());
+            let journal_subs = Mutex::new(HashMap::new());
+            let streams = Mutex::new(HashMap::new());
+            let next_sub = AtomicU64::new(0);
+            let next_lease = AtomicU64::new(1);
+            let mut read = server_end.try_clone().unwrap();
+            let shutdown = Arc::new(server_end);
+            let wake = RequestWake::default();
+            drive_read_loop(
+                &mut read,
+                &tx,
+                handler,
+                &subs,
+                &journal_subs,
+                &streams,
+                &next_sub,
+                &next_lease,
+                &shutdown,
+                &wake,
+                3,
+                std::process::id(),
+            )
+        });
+        write_msg(&mut client, &scope_hello(Some(LOCAL_SHELL_SCOPE))).unwrap();
+        match recv_response(&rx) {
+            Response::Hello { caps, .. } => {
+                assert!(caps.control && caps.session, "{caps:?}");
+            }
+            other => panic!("expected Hello, got {other:?}"),
+        }
+        write_msg(
+            &mut client,
+            &Request::Do {
+                cmd: Command::Focus {
+                    id: tessera_desktop::window::WindowId(3),
+                    reveal: true,
+                },
+            },
+        )
+        .unwrap();
+        assert!(matches!(recv_response(&rx), Response::Ok));
+        write_msg(&mut client, &Request::Do { cmd: Command::Quit }).unwrap();
+        match recv_response(&rx) {
+            Response::Error { message } => {
+                assert!(message.starts_with("out of scope"), "{message}")
+            }
+            other => panic!("Quit must be refused, got {other:?}"),
+        }
+        drop(client);
+    });
+}
+
+#[test]
+fn the_shell_scope_requires_the_shell_executable() {
+    let impostor = PathBuf::from("/home/user/bin/tessera-shell");
+    let installed = PathBuf::from("/usr/bin/tessera-shell");
+    let handler = ScopeHandler::new(true).with_peer(Some(impostor), vec![installed]);
+    std::thread::scope(|scope| {
+        let (server_end, mut client) = UnixStream::pair().unwrap();
+        let (tx, rx) = mpsc::sync_channel(OUTBOUND_QUEUE_DEPTH);
+        let handler = &handler;
+        scope.spawn(move || {
+            let subs = Mutex::new(HashMap::new());
+            let journal_subs = Mutex::new(HashMap::new());
+            let streams = Mutex::new(HashMap::new());
+            let next_sub = AtomicU64::new(0);
+            let next_lease = AtomicU64::new(1);
+            let mut read = server_end.try_clone().unwrap();
+            let shutdown = Arc::new(server_end);
+            let wake = RequestWake::default();
+            drive_read_loop(
+                &mut read,
+                &tx,
+                handler,
+                &subs,
+                &journal_subs,
+                &streams,
+                &next_sub,
+                &next_lease,
+                &shutdown,
+                &wake,
+                3,
+                std::process::id(),
+            )
+        });
+        write_msg(&mut client, &scope_hello(Some(LOCAL_SHELL_SCOPE))).unwrap();
+        match recv_response(&rx) {
+            Response::Error { message } => {
+                assert!(
+                    message.contains("not available to this process"),
+                    "{message}"
+                )
+            }
+            other => panic!("an unlisted executable must not claim the shell scope, got {other:?}"),
         }
         drop(client);
     });

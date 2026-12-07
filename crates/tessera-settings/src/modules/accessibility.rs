@@ -1,14 +1,12 @@
 use optics_ui::Frame;
-use tessera_design::Design;
 use tessera_design::icons::Glyph;
 use tessera_desktop::settings::{DesktopPreferences, SettingsAction, SettingsSnapshot};
-use tessera_i18n::{Localizer, Message};
+use tessera_i18n::Message;
 
 use crate::module::{
-    ApplyPolicy, ModuleAvailability, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata,
-    SettingsModule,
+    ApplyPolicy, Kit, ModuleAvailability, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata,
+    PageTint, SettingsModule,
 };
-use crate::widgets::{section_heading_layout, settings_card_layout};
 
 pub(crate) const ACCESSIBILITY_MODULE_ID: ModuleId = ModuleId::new("accessibility");
 
@@ -36,7 +34,9 @@ impl SettingsModule for AccessibilityModule {
         ModuleMetadata {
             id: ACCESSIBILITY_MODULE_ID,
             title: Message::Accessibility,
+            summary: Message::AccessibilityDescription,
             icon: Glyph::Eye.id(),
+            tint: PageTint::Teal,
             category: ModuleCategory::Personalization,
             keywords: &[
                 "accessibility",
@@ -55,106 +55,65 @@ impl SettingsModule for AccessibilityModule {
         }
     }
 
-    fn render(
-        &mut self,
-        frame: &mut Frame,
-        i18n: &Localizer,
-        design: &Design,
-        out: &mut ModuleEvents,
-    ) {
+    fn render(&mut self, frame: &mut Frame, kit: &Kit, out: &mut ModuleEvents) {
+        let i18n = kit.i18n();
         let mut preferences = self.preferences.clone();
         let mut changed = false;
 
-        frame
-            .column()
-            .with_opts(&settings_card_layout(design))
-            .show(|frame| {
-                frame
-                    .row()
-                    .with_opts(&section_heading_layout())
-                    .show(|frame| {
-                        frame.label_with(
-                            i18n.text(Message::Accessibility),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.title,
-                                ..Default::default()
-                            },
-                        );
-                    });
-
-                // 1. Visual Accessibility
-                frame
-                    .row()
-                    .with_opts(&section_heading_layout())
-                    .show(|frame| {
-                        frame.label_with(
-                            "Visual Assistance",
-                            &optics_ui::LabelOpts {
-                                size: design.typography.label,
-                                ..Default::default()
-                            },
-                        );
-                        frame.flex(1.0);
-                    });
-
-                if frame.checkbox(
-                    "Invert colors",
+        kit.group(
+            frame,
+            "a11y-vision",
+            Some(i18n.text(Message::AccessibilityVision)),
+            None,
+            |group| {
+                changed |= group.switch(
+                    "a11y-invert-colors",
+                    i18n.text(Message::InvertColors),
+                    Some(i18n.text(Message::InvertColorsDescription)),
                     &mut preferences.accessibility.visual.invert_colors,
-                ) {
-                    changed = true;
-                }
-
-                if frame.checkbox(
-                    "High contrast mode",
+                    true,
+                );
+                changed |= group.switch(
+                    "a11y-high-contrast",
+                    i18n.text(Message::IncreaseContrast),
+                    Some(i18n.text(Message::IncreaseContrastDescription)),
                     &mut preferences.accessibility.visual.high_contrast,
-                ) {
-                    changed = true;
-                }
+                    true,
+                );
+            },
+        );
 
-                // 2. Typing & Physical Assistance
-                frame
-                    .row()
-                    .with_opts(&section_heading_layout())
-                    .show(|frame| {
-                        frame.label_with(
-                            "Typing & Keyboard",
-                            &optics_ui::LabelOpts {
-                                size: design.typography.label,
-                                ..Default::default()
-                            },
-                        );
-                        frame.flex(1.0);
-                    });
-
-                if frame.checkbox(
-                    "Sticky keys (latch modifiers sequentially)",
+        kit.group(
+            frame,
+            "a11y-typing",
+            Some(i18n.text(Message::AccessibilityTyping)),
+            None,
+            |group| {
+                changed |= group.switch(
+                    "a11y-sticky-keys",
+                    i18n.text(Message::StickyKeys),
+                    Some(i18n.text(Message::StickyKeysDescription)),
                     &mut preferences.accessibility.keyboard.sticky_keys,
-                ) {
-                    changed = true;
-                }
+                    true,
+                );
+            },
+        );
 
-                // 3. Screen Reader
-                frame
-                    .row()
-                    .with_opts(&section_heading_layout())
-                    .show(|frame| {
-                        frame.label_with(
-                            "Screen Reader (AT-SPI)",
-                            &optics_ui::LabelOpts {
-                                size: design.typography.label,
-                                ..Default::default()
-                            },
-                        );
-                        frame.flex(1.0);
-                    });
-
-                if frame.checkbox(
-                    "Enable desktop accessibility bus for Orca",
+        kit.group(
+            frame,
+            "a11y-screen-reader",
+            Some(i18n.text(Message::AccessibilityScreenReader)),
+            None,
+            |group| {
+                changed |= group.switch(
+                    "a11y-screen-reader",
+                    i18n.text(Message::ScreenReaderBus),
+                    Some(i18n.text(Message::ScreenReaderBusDescription)),
                     &mut preferences.accessibility.screen_reader.enabled,
-                ) {
-                    changed = true;
-                }
-            });
+                    true,
+                );
+            },
+        );
 
         if changed {
             self.preferences = preferences.clone();

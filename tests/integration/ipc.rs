@@ -34,6 +34,7 @@ struct TestHandler {
     policy: ConnectionCapabilities,
     commands: Mutex<Vec<Command>>,
     command_connections: Mutex<Vec<u64>>,
+    reject_command_admission: std::sync::atomic::AtomicBool,
     interaction_domain_actions: Mutex<Vec<InteractionDomainAction>>,
     interaction_domain_connections: Mutex<Vec<u64>>,
     settings: Mutex<SettingsSnapshot>,
@@ -94,6 +95,7 @@ impl TestHandler {
             policy: ConnectionCapabilities::QUERY,
             commands: Mutex::new(Vec::new()),
             command_connections: Mutex::new(Vec::new()),
+            reject_command_admission: std::sync::atomic::AtomicBool::new(false),
             interaction_domain_actions: Mutex::new(Vec::new()),
             interaction_domain_connections: Mutex::new(Vec::new()),
             settings: Mutex::new(SettingsSnapshot {
@@ -159,6 +161,7 @@ impl TestHandler {
             },
             commands: Mutex::new(Vec::new()),
             command_connections: Mutex::new(Vec::new()),
+            reject_command_admission: std::sync::atomic::AtomicBool::new(false),
             interaction_domain_actions: Mutex::new(Vec::new()),
             interaction_domain_connections: Mutex::new(Vec::new()),
             settings: Mutex::new(SettingsSnapshot {
@@ -294,9 +297,13 @@ impl Handler for TestHandler {
             latest_seq: 0,
         }
     }
-    fn command(&self, conn_id: u64, _subject: Option<&str>, cmd: Command) {
+    fn command(&self, conn_id: u64, _subject: Option<&str>, cmd: Command) -> Result<(), String> {
+        if self.reject_command_admission.load(Ordering::Relaxed) {
+            return Err("compositor request queue is full".into());
+        }
         self.command_connections.lock().unwrap().push(conn_id);
         self.commands.lock().unwrap().push(cmd);
+        Ok(())
     }
     fn transact(
         &self,
@@ -329,7 +336,7 @@ impl Handler for TestHandler {
         let mut after_seq = before_seq;
         let mut results = Vec::with_capacity(ops.len());
         for cmd in ops {
-            self.command(conn_id, subject, cmd);
+            self.command(conn_id, subject, cmd)?;
             after_seq += 1;
             results.push(tessera_protocol::TransactOpResult {
                 seq: after_seq,

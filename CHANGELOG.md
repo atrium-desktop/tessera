@@ -14,6 +14,52 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.110] - 2026-12-07
+
+### Added
+- **The desktop shell runs in its own supervised process (ADR-0297).** The
+  compositor starts `tessera-shell` beside itself with a private Wayland
+  endpoint, restarts it with a capped backoff after exit or heartbeat
+  failure, and retires
+  everything a generation held — its panel, work-area reservation and
+  keyboard focus — before the next one binds. The shell draws ordinary chrome
+  on the private `tessera_shell_v1` panel role, which no other client can see
+  or bind, and reads state through the IPC socket. A stopped or crashed shell
+  no longer affects input, clients or presentation. Packagers must install
+  the new `tessera-shell` binary beside `tessera`.
+
+- **IPC protocol 37.** `Event::NotificationsChanged { revision }` tells
+  subscribers that the notification history changed (a post, a dismissal, an
+  expiry or do-not-disturb). A subscription never receives an event newer than
+  the version it negotiated. The built-in `tessera-shell` scope serves the
+  shell process.
+
+### Changed
+- **Ordinary chrome is presented by the shell process.** The Dock, Pivot, the
+  Control Center with its tray, notification toasts, system readings, the
+  Glance HUD and the low-battery barrier run in `tessera-shell`; the compositor
+  keeps the overview, the window switcher, the screenshot selector and
+  pickers, consent prompts, hot zones and Agent feedback. A toast is timed
+  from when the shell receives its notification. Notifications posted while
+  no shell is connected remain in the Control Center history. Power and lock
+  actions go through the compositor's consent prompt and lock path.
+- **Shell panel effects.** Frosted and liquid-glass panels report their
+  backdrop shapes with their buffer. The compositor filters the desktop
+  beneath them. Tessera pins Optics v0.0.102, which forwards shell component
+  damage on drivers that support incremental Vulkan presentation.
+- **Dock state belongs to the shell.** `$XDG_STATE_HOME/tessera/dock_state.json`
+  keeps its format and location and is now written by `tessera-shell`, still
+  seeded from `[dock]` on first run.
+- **Chrome features moved to `tessera-shell-client`.** `chrome-dock`,
+  `chrome-pivot`, `chrome-control-center` and `full-chrome` are features of the
+  shell package; the `tessera` package no longer has them, and its key
+  bindings and gestures for shell surfaces are always active.
+
+### Fixed
+- The source installer now installs the systemd user-manager drop-in that
+  grants the compositor its scheduling limits.
+- Updated `serde_json` to address RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
 ## [0.0.109] - 2026-12-06
 
 ### Changed
@@ -215,9 +261,9 @@ project cuts a tagged release.
   instructions moved to
   [How to Build and Run Tessera](docs/how-to/build-and-run.md), and the daily
   source-tree loop — `cargo run` profiles, debugger attach, hot-reload
-  boundaries, and test lanes — moved to
-  [Local Development Run Loop](docs/dev/local-dev.md). Both pages document how
-  to build, run, debug, and test one companion binary without rebuilding the
+  boundaries, and manual checks — moved to
+  [Local Verification](docs/dev/local-verification.md). Both pages document how
+  to build, run, and debug one companion binary without rebuilding the
   whole package set. `docs/dev/setup.md` keeps prerequisites and the
   canonical-versus-local worktree choice and points at both.
 - **The `release-fast` profile keeps symbolication (ADR-0279).** The profile now

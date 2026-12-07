@@ -13,6 +13,9 @@ build = "build.rs"
 default = ["full-chrome"]
 full-chrome = ["chrome-dock", "chrome-pivot", "chrome-control-center", "chrome-accessibility"]
 chrome-dock = []
+# Application discovery, icon decoding and the GPU icon cache shared by the
+# compositor and the shell process (ADR-0297).
+app-catalog = ["dep:tessera-launch-services", "dep:tessera-assets"]
 chrome-accessibility = ["dep:tessera-dbus"]
 chrome-pivot = ["dep:tessera-launch-services"]
 # Theme-asset decoding for Agent feedback sprites and tray icons. Its own

@@ -4,6 +4,7 @@ use super::*;
 /// answered by the main loop after it renders the window's surface tree into
 /// a fresh offscreen target.
 pub(super) struct WindowCaptureRequest {
+    pub(super) deadline: std::time::Instant,
     pub(super) window: tessera_desktop::window::WindowId,
     pub(super) reply: std::sync::mpsc::Sender<Result<tessera_ipc::CaptureWindowPayload, String>>,
 }

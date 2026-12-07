@@ -10,8 +10,10 @@ from
 It validates real DRM/KMS behavior that unit, integration, and nested tests
 cannot prove.
 
-The test is gated by `TESSERA_OVERLAY_OFFLOAD=1`. Default runs keep overlay
-allocation and presentation disabled and only produce audit telemetry.
+As of [ADR-0291](../adr/0291-unified-per-output-plane-assignment-and-default-bypass.md),
+direct scanout, overlay offload, and video underlay are all enabled by default
+under `TESSERA_PRESENTATION_MODE=auto`. Set `TESSERA_PRESENTATION_MODE=composite`
+to disable hardware plane bypasses for A/B comparison.
 
 Automated coverage before this hardware layer:
 
@@ -351,11 +353,9 @@ Subsurface video underlay (ADR-0277) puts one opaque dma-buf **subsurface**
 below Primary and punches a transparent hole in Primary at its z-order, so
 browser and player video keeps its controls and subtitles composited above.
 
-It is **enabled by default** and is a different policy from overlay offload
-(ADR-0286): `TESSERA_UNDERLAY_OFFLOAD=0` turns it off, while
-`TESSERA_OVERLAY_OFFLOAD=1` still opts into the overlay hardware-validation
-path. An underlay leaves every composited pixel above it exactly as composition
-drew it, so it is not part of that gate.
+It is **enabled by default** alongside direct scanout and overlay offload under
+`TESSERA_PRESENTATION_MODE=auto` ([ADR-0291](../adr/0291-unified-per-output-plane-assignment-and-default-bypass.md));
+`TESSERA_PRESENTATION_MODE=composite` disables all hardware plane bypasses.
 
 Requirements:
 

@@ -1522,3 +1522,25 @@ fn the_sheet_is_drawn_in_the_shell_material() {
         }
     }
 }
+
+#[test]
+fn the_input_region_covers_every_captured_point() {
+    let mut panel = ControlCenter::without_sources();
+    let display = (1280.0, 800.0);
+    crate::tests::assert_input_region_covers_capture(&panel, display);
+    let mut events = ChromeEvents::default();
+    panel.command(&ChromeCommand::ToggleControlCenter, &mut events);
+    assert!(panel.presented());
+    crate::tests::assert_input_region_covers_capture(&panel, display);
+    assert!(
+        !panel
+            .input_region(
+                display,
+                &[],
+                &WorkspaceSnapshot {
+                    outputs: Vec::new()
+                }
+            )
+            .is_empty()
+    );
+}

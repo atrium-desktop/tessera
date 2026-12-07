@@ -35,7 +35,8 @@ crates/
   tessera-platform        DRM/KMS, nested display, seat, and input adapters
   tessera-primitives      foundational physical geometry, color, buffer descriptor, identity, and input primitives (ADR-0164)
   tessera-protocol        versioned wire DTOs and audit vocabulary (zero socket/GPU dependencies)
-  tessera-shell           Optics UI host and built-in chrome components (dock, hud, pivot, control-center, settings, tray)
+  tessera-shell           Optics UI host, chrome components and the shared application catalog
+  tessera-shell-client    The supervised shell process (`tessera-shell`) hosting ordinary chrome (ADR-0297)
   tessera-wallpaper       desktop wallpaper and continuous parallax runtime
   tessera-wayland         Wayland protocol handlers and client state machines
   tessera-wayland-protocols generated Wayland C ABI interface tables

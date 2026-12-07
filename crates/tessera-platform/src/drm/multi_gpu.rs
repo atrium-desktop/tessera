@@ -383,6 +383,8 @@ impl SecondaryScanoutCard {
                 crtc: output.crtc,
                 current: None,
                 retiring: None,
+                current_overlay: None,
+                retiring_overlay: None,
                 source: None,
                 geometry: PrimaryScanoutGeometry::ModeSizedTarget,
                 pending: false,

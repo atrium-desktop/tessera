@@ -936,5 +936,47 @@ impl PresentationHint {
     }
 }
 
+/// Compositor-wide hardware presentation bypass policy (ADR-0291).
+///
+/// Replaces the legacy split between `TESSERA_OVERLAY_OFFLOAD` and
+/// `TESSERA_UNDERLAY_OFFLOAD`. In [`Self::Auto`] (the default), every
+/// hardware-proven bypass tier (`DirectScanout` -> `Overlay` -> `Underlay`)
+/// is eligible and fails closed to GPU composition per output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PresentationPolicy {
+    /// Enable all hardware plane bypasses (direct scanout, overlay, underlay).
+    #[default]
+    Auto,
+    /// Force GPU composition on Primary for every frame (diagnostic override).
+    CompositeOnly,
+}
+
+impl PresentationPolicy {
+    /// Parse `TESSERA_PRESENTATION_MODE` (`"auto"` or `"composite"`).
+    /// Unknown or empty values default to [`Self::Auto`].
+    #[inline]
+    pub fn parse_env_value(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some(v) if v.eq_ignore_ascii_case("composite") => Self::CompositeOnly,
+            _ => Self::Auto,
+        }
+    }
+
+    #[inline]
+    pub const fn allows_direct_scanout(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    #[inline]
+    pub const fn allows_overlay(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    #[inline]
+    pub const fn allows_underlay(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+}
+
 #[cfg(test)]
 mod surface_tests;

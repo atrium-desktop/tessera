@@ -155,3 +155,111 @@ fn floating_shadowed_window_is_an_overlay_candidate_until_feedback_modulates_it(
     let plan = plan_overlay(scene(), Some(facts(&window)), Some(&candidate()), plane());
     assert!(OverlayPlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480)).is_none());
 }
+
+#[test]
+fn unified_presentation_policy_and_per_output_plane_state_contract() {
+    use tessera_composite::presentation::{OutputPlaneAssignment, PerOutputPlaneState};
+    use tessera_primitives::PresentationPolicy;
+
+    assert_eq!(
+        PresentationPolicy::parse_env_value(None),
+        PresentationPolicy::Auto
+    );
+    assert_eq!(
+        PresentationPolicy::parse_env_value(Some("composite")),
+        PresentationPolicy::CompositeOnly
+    );
+
+    let plan = plan_overlay(scene(), Some(surface()), Some(&candidate()), plane());
+    let primary = tessera_composite::presentation::plan_scanout(
+        tessera_composite::presentation::ScanoutSceneFacts::default(),
+        (1920, 1080),
+        (1920, 1080),
+        None,
+        false,
+    );
+    let target = rect(100, 100, 640, 480);
+
+    // Auto policy promotes accepted Overlay above Primary.
+    let assignment = OutputPlaneAssignment::resolve(
+        PresentationPolicy::Auto,
+        "DP-1",
+        &primary,
+        Some((&plan, target)),
+        None,
+        true,
+    );
+    let placement = assignment
+        .into_bypass_placement()
+        .expect("Auto policy must admit accepted overlay");
+
+    // PerOutputPlaneState reconciles independently per output.
+    let mut state = PerOutputPlaneState::default();
+    assert_eq!(
+        state.reconcile_output("DP-1", Some(placement.clone())),
+        OverlayChange::Activated
+    );
+    assert!(state.active_for("DP-1").is_some());
+    assert!(state.active_for("DP-2").is_none());
+
+    // CompositeOnly policy disables all bypasses.
+    let forced = OutputPlaneAssignment::resolve(
+        PresentationPolicy::CompositeOnly,
+        "DP-1",
+        &primary,
+        Some((&plan, target)),
+        None,
+        true,
+    );
+    assert_eq!(forced, OutputPlaneAssignment::Composite);
+
+    // Multi-output simultaneous reconciliation: DP-1 runs Overlay while DP-2
+    // runs Underlay independently, and both surface IDs are reported together
+    // for damage splitting.
+    let dp2_underlay = OverlayPlacement {
+        window: WindowId(9),
+        surface_id: 42,
+        output: "DP-2".into(),
+        target: rect(1920, 0, 1280, 720),
+        zpos: Some(0),
+        underlay: true,
+        primary_zpos: Some(1),
+    };
+    let mut wanted = std::collections::BTreeMap::new();
+    wanted.insert("DP-1".into(), placement);
+    wanted.insert("DP-2".into(), dp2_underlay);
+    let changes = state.reconcile_outputs(wanted);
+    assert_eq!(changes.get("DP-1"), Some(&OverlayChange::Updated));
+    assert_eq!(changes.get("DP-2"), Some(&OverlayChange::Activated));
+    let mut ids = state.active_surface_ids();
+    ids.sort_unstable();
+    assert_eq!(ids, vec![11, 42]);
+
+    // Per-output rejection memoization: rejecting DP-2 never evicts DP-1's memo.
+    let mut memo = tessera_composite::presentation::OverlayRejectionMemo::default();
+    let surf_dp1 = candidate();
+    let mut surf_dp2 = candidate();
+    surf_dp2.id = 42;
+    surf_dp2.window = Some(WindowId(9));
+    let key_dp1 = tessera_composite::presentation::OverlayProofKey::new(
+        WindowId(7),
+        &surf_dp1,
+        "DP-1",
+        target,
+        Some(2),
+    );
+    let key_dp2 = tessera_composite::presentation::OverlayProofKey::new(
+        WindowId(9),
+        &surf_dp2,
+        "DP-2",
+        rect(1920, 0, 1280, 720),
+        Some(0),
+    );
+    memo.record(key_dp1.clone());
+    memo.record(key_dp2.clone());
+    assert!(memo.is_rejected(&key_dp1));
+    assert!(memo.is_rejected(&key_dp2));
+    memo.clear_output("DP-1");
+    assert!(!memo.is_rejected(&key_dp1));
+    assert!(memo.is_rejected(&key_dp2));
+}

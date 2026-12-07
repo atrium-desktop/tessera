@@ -8,28 +8,26 @@ use super::*;
 /// to the main loop via the channel the binary owns — the Wayland server
 /// state is not `Send`, so connection threads must not touch it directly.
 pub(super) struct LiveChannels {
-    pub(super) commands: std::sync::mpsc::Sender<IpcCommandRequest>,
-    pub(super) transacts: std::sync::mpsc::Sender<TransactRequest>,
-    pub(super) system_controls: std::sync::mpsc::Sender<SystemControlRequest>,
-    pub(super) capture: std::sync::mpsc::Sender<CaptureRequest>,
-    pub(super) interaction_domain_controls:
-        std::sync::mpsc::Sender<InteractionDomainControlRequest>,
-    pub(super) settings_controls: std::sync::mpsc::Sender<SettingsControlRequest>,
-    pub(super) wallpaper_controls: std::sync::mpsc::Sender<WallpaperControlRequest>,
-    pub(super) interaction_domain_capture: std::sync::mpsc::Sender<InteractionDomainCaptureRequest>,
-    pub(super) window_capture: std::sync::mpsc::Sender<WindowCaptureRequest>,
-    pub(super) interaction_domain_observe:
-        std::sync::mpsc::SyncSender<InteractionDomainObserveRequest>,
-    pub(super) actor_actions: std::sync::mpsc::SyncSender<InteractionDomainActorActionRequest>,
+    pub(super) commands: FrameSender<IpcCommandRequest>,
+    pub(super) transacts: FrameSender<TransactRequest>,
+    pub(super) system_controls: FrameSender<SystemControlRequest>,
+    pub(super) capture: FrameSender<CaptureRequest>,
+    pub(super) interaction_domain_controls: FrameSender<InteractionDomainControlRequest>,
+    pub(super) settings_controls: FrameSender<SettingsControlRequest>,
+    pub(super) wallpaper_controls: FrameSender<WallpaperControlRequest>,
+    pub(super) interaction_domain_capture: FrameSender<InteractionDomainCaptureRequest>,
+    pub(super) window_capture: FrameSender<WindowCaptureRequest>,
+    pub(super) interaction_domain_observe: FrameSender<InteractionDomainObserveRequest>,
+    pub(super) actor_actions: FrameSender<InteractionDomainActorActionRequest>,
     pub(super) observation_discards: std::sync::mpsc::SyncSender<ObservationDiscardRequest>,
     pub(super) actor_disconnects: std::sync::mpsc::Sender<u64>,
-    pub(super) stream_controls: std::sync::mpsc::Sender<StreamControlRequest>,
-    pub(super) idle_controls: std::sync::mpsc::Sender<IdleControlRequest>,
-    pub(super) pick_controls: std::sync::mpsc::Sender<PickControlRequest>,
-    pub(super) app_pick_controls: std::sync::mpsc::Sender<AppPickControlRequest>,
-    pub(super) secret_prompt_controls: std::sync::mpsc::Sender<SecretPromptControlRequest>,
-    pub(super) confirm_pick_controls: std::sync::mpsc::Sender<ConfirmPickControlRequest>,
-    pub(super) capability_pick_controls: std::sync::mpsc::Sender<CapabilityPickControlRequest>,
+    pub(super) stream_controls: FrameSender<StreamControlRequest>,
+    pub(super) idle_controls: FrameSender<IdleControlRequest>,
+    pub(super) pick_controls: FrameSender<PickControlRequest>,
+    pub(super) app_pick_controls: FrameSender<AppPickControlRequest>,
+    pub(super) secret_prompt_controls: FrameSender<SecretPromptControlRequest>,
+    pub(super) confirm_pick_controls: FrameSender<ConfirmPickControlRequest>,
+    pub(super) capability_pick_controls: FrameSender<CapabilityPickControlRequest>,
 }
 
 pub(super) struct LiveState {
@@ -47,34 +45,30 @@ pub(super) struct LiveState {
         std::sync::RwLock<tessera_authority::interaction_domain::InteractionDomainSnapshot>,
     settings: std::sync::RwLock<tessera_protocol::SettingsSnapshot>,
     system_status: std::sync::RwLock<tessera_protocol::SystemStatus>,
+    frame_stats: std::sync::RwLock<tessera_protocol::FrameStatsSnapshot>,
     notifications: std::sync::Arc<std::sync::Mutex<tessera_desktop::notify::NotificationQueue>>,
     journal:
         std::sync::Arc<std::sync::Mutex<tessera_audit::AuditLog<tessera_audit::journal::Entry>>>,
-    commands: std::sync::Mutex<std::sync::mpsc::Sender<IpcCommandRequest>>,
-    transacts: std::sync::Mutex<std::sync::mpsc::Sender<TransactRequest>>,
-    system_controls: std::sync::Mutex<std::sync::mpsc::Sender<SystemControlRequest>>,
-    capture: std::sync::Mutex<std::sync::mpsc::Sender<CaptureRequest>>,
-    interaction_domain_controls:
-        std::sync::Mutex<std::sync::mpsc::Sender<InteractionDomainControlRequest>>,
-    settings_controls: std::sync::Mutex<std::sync::mpsc::Sender<SettingsControlRequest>>,
-    wallpaper_controls: std::sync::Mutex<std::sync::mpsc::Sender<WallpaperControlRequest>>,
-    interaction_domain_capture:
-        std::sync::Mutex<std::sync::mpsc::Sender<InteractionDomainCaptureRequest>>,
-    window_capture: std::sync::Mutex<std::sync::mpsc::Sender<WindowCaptureRequest>>,
-    interaction_domain_observe:
-        std::sync::Mutex<std::sync::mpsc::SyncSender<InteractionDomainObserveRequest>>,
-    actor_actions:
-        std::sync::Mutex<std::sync::mpsc::SyncSender<InteractionDomainActorActionRequest>>,
+    commands: FrameSender<IpcCommandRequest>,
+    transacts: FrameSender<TransactRequest>,
+    system_controls: FrameSender<SystemControlRequest>,
+    capture: FrameSender<CaptureRequest>,
+    interaction_domain_controls: FrameSender<InteractionDomainControlRequest>,
+    settings_controls: FrameSender<SettingsControlRequest>,
+    wallpaper_controls: FrameSender<WallpaperControlRequest>,
+    interaction_domain_capture: FrameSender<InteractionDomainCaptureRequest>,
+    window_capture: FrameSender<WindowCaptureRequest>,
+    interaction_domain_observe: FrameSender<InteractionDomainObserveRequest>,
+    actor_actions: FrameSender<InteractionDomainActorActionRequest>,
     observation_discards: std::sync::mpsc::SyncSender<ObservationDiscardRequest>,
     actor_disconnects: std::sync::mpsc::Sender<u64>,
-    stream_controls: std::sync::Mutex<std::sync::mpsc::Sender<StreamControlRequest>>,
-    idle_controls: std::sync::Mutex<std::sync::mpsc::Sender<IdleControlRequest>>,
-    pick_controls: std::sync::Mutex<std::sync::mpsc::Sender<PickControlRequest>>,
-    app_pick_controls: std::sync::Mutex<std::sync::mpsc::Sender<AppPickControlRequest>>,
-    secret_prompt_controls: std::sync::Mutex<std::sync::mpsc::Sender<SecretPromptControlRequest>>,
-    confirm_pick_controls: std::sync::Mutex<std::sync::mpsc::Sender<ConfirmPickControlRequest>>,
-    capability_pick_controls:
-        std::sync::Mutex<std::sync::mpsc::Sender<CapabilityPickControlRequest>>,
+    stream_controls: FrameSender<StreamControlRequest>,
+    idle_controls: FrameSender<IdleControlRequest>,
+    pick_controls: FrameSender<PickControlRequest>,
+    app_pick_controls: FrameSender<AppPickControlRequest>,
+    secret_prompt_controls: FrameSender<SecretPromptControlRequest>,
+    confirm_pick_controls: FrameSender<ConfirmPickControlRequest>,
+    capability_pick_controls: FrameSender<CapabilityPickControlRequest>,
     journal_broadcaster: tessera_ipc::JournalBroadcaster,
     capture_delivery_gate: std::sync::Arc<std::sync::atomic::AtomicBool>,
     scopes: std::sync::RwLock<std::collections::HashMap<String, tessera_protocol::Scope>>,
@@ -193,30 +187,29 @@ impl LiveState {
             ),
             settings: std::sync::RwLock::new(tessera_protocol::SettingsSnapshot::default()),
             system_status: std::sync::RwLock::new(tessera_protocol::SystemStatus::default()),
+            frame_stats: std::sync::RwLock::new(tessera_protocol::FrameStatsSnapshot::default()),
             notifications,
             journal,
-            commands: std::sync::Mutex::new(channels.commands),
-            transacts: std::sync::Mutex::new(channels.transacts),
-            system_controls: std::sync::Mutex::new(channels.system_controls),
-            capture: std::sync::Mutex::new(channels.capture),
-            interaction_domain_controls: std::sync::Mutex::new(
-                channels.interaction_domain_controls,
-            ),
-            settings_controls: std::sync::Mutex::new(channels.settings_controls),
-            wallpaper_controls: std::sync::Mutex::new(channels.wallpaper_controls),
-            interaction_domain_capture: std::sync::Mutex::new(channels.interaction_domain_capture),
-            window_capture: std::sync::Mutex::new(channels.window_capture),
-            interaction_domain_observe: std::sync::Mutex::new(channels.interaction_domain_observe),
-            actor_actions: std::sync::Mutex::new(channels.actor_actions),
+            commands: channels.commands,
+            transacts: channels.transacts,
+            system_controls: channels.system_controls,
+            capture: channels.capture,
+            interaction_domain_controls: channels.interaction_domain_controls,
+            settings_controls: channels.settings_controls,
+            wallpaper_controls: channels.wallpaper_controls,
+            interaction_domain_capture: channels.interaction_domain_capture,
+            window_capture: channels.window_capture,
+            interaction_domain_observe: channels.interaction_domain_observe,
+            actor_actions: channels.actor_actions,
             observation_discards: channels.observation_discards,
             actor_disconnects: channels.actor_disconnects,
-            stream_controls: std::sync::Mutex::new(channels.stream_controls),
-            idle_controls: std::sync::Mutex::new(channels.idle_controls),
-            pick_controls: std::sync::Mutex::new(channels.pick_controls),
-            app_pick_controls: std::sync::Mutex::new(channels.app_pick_controls),
-            secret_prompt_controls: std::sync::Mutex::new(channels.secret_prompt_controls),
-            confirm_pick_controls: std::sync::Mutex::new(channels.confirm_pick_controls),
-            capability_pick_controls: std::sync::Mutex::new(channels.capability_pick_controls),
+            stream_controls: channels.stream_controls,
+            idle_controls: channels.idle_controls,
+            pick_controls: channels.pick_controls,
+            app_pick_controls: channels.app_pick_controls,
+            secret_prompt_controls: channels.secret_prompt_controls,
+            confirm_pick_controls: channels.confirm_pick_controls,
+            capability_pick_controls: channels.capability_pick_controls,
             journal_broadcaster,
             capture_delivery_gate,
             scopes: std::sync::RwLock::new(scopes),
@@ -271,6 +264,19 @@ impl LiveState {
     /// boundary. The IPC thread already obtained any one-shot interactive
     /// grant; this check detects principal removal, explicit denial, named
     /// scope changes, and resource narrowing without prompting a second time.
+    pub(super) fn revalidate_actor_session(&self, actor: &ActorBinding) -> Result<(), String> {
+        let mut sessions = self
+            .actor_sessions
+            .try_lock()
+            .map_err(|_| "could not verify the live Actor session".to_owned())?;
+        let snapshot = sessions.authorize(actor.session)?;
+        if snapshot.connection_id == actor.connection_id && snapshot.principal == actor.principal {
+            Ok(())
+        } else {
+            Err("Actor session no longer matches the queued request".into())
+        }
+    }
+
     pub(super) fn revalidate_actor_action_scope(
         &self,
         scope_name: Option<&str>,
@@ -278,6 +284,7 @@ impl LiveState {
         authorized_scope: &tessera_protocol::Scope,
         interaction_domain: tessera_authority::interaction_domain::InteractionDomainId,
     ) -> Result<tessera_protocol::Scope, String> {
+        self.revalidate_actor_session(actor)?;
         let current = if let Some(name) = scope_name {
             self.scopes
                 .read()
@@ -512,6 +519,14 @@ impl LiveState {
             .write()
             .unwrap_or_else(|e| e.into_inner()) = snapshot;
     }
+
+    /// Best-effort non-blocking publication of rolling frame telemetry so the
+    /// realtime frame thread never contends with an IPC reader.
+    pub(super) fn try_set_frame_stats(&self, snapshot: tessera_protocol::FrameStatsSnapshot) {
+        if let Ok(mut guard) = self.frame_stats.try_write() {
+            *guard = snapshot;
+        }
+    }
 }
 
 impl tessera_ipc::Handler for LiveState {
@@ -622,6 +637,13 @@ impl tessera_ipc::Handler for LiveState {
             .clone()
     }
 
+    fn frame_stats(&self) -> tessera_protocol::FrameStatsSnapshot {
+        self.frame_stats
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     fn authorize_interaction_domain_action(
         &self,
         scope: &tessera_protocol::Scope,
@@ -676,18 +698,16 @@ impl tessera_ipc::Handler for LiveState {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    fn command(&self, conn_id: u64, subject: Option<&str>, cmd: tessera_protocol::Command) {
-        // Best-effort: a send fails only if the main loop has dropped the
-        // receiver (compositor shutting down); the command is then lost,
-        // which is the right outcome.
-        let _ = self
-            .commands
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(IpcCommandRequest {
-                origin: tessera_protocol::Origin::ipc(conn_id, subject),
-                command: cmd,
-            });
+    fn command(
+        &self,
+        conn_id: u64,
+        subject: Option<&str>,
+        cmd: tessera_protocol::Command,
+    ) -> Result<(), String> {
+        self.commands.submit(IpcCommandRequest {
+            origin: tessera_protocol::Origin::ipc(conn_id, subject),
+            command: cmd,
+        })
     }
 
     fn transact(
@@ -698,21 +718,16 @@ impl tessera_ipc::Handler for LiveState {
         expected_interaction_domain_revision: Option<u64>,
         ops: Vec<tessera_protocol::Command>,
     ) -> Result<tessera_protocol::TransactResult, String> {
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        self.transacts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(TransactRequest {
-                origin: tessera_protocol::Origin::ipc(conn_id, subject),
-                expected_journal_seq,
-                expected_interaction_domain_revision,
-                ops,
-                reply: reply_tx,
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
-        reply_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| "transaction timed out".to_owned())?
+        let deadline = std::time::Instant::now() + FRAME_REQUEST_TIMEOUT;
+        let (reply, receipt) = mutation_receipt(deadline);
+        self.transacts.submit(TransactRequest {
+            origin: tessera_protocol::Origin::ipc(conn_id, subject),
+            expected_journal_seq,
+            expected_interaction_domain_revision,
+            ops,
+            reply,
+        })?;
+        receipt.wait("transaction")
     }
 
     fn system_action(
@@ -721,19 +736,14 @@ impl tessera_ipc::Handler for LiveState {
         subject: Option<&str>,
         action: tessera_protocol::SystemAction,
     ) -> Result<(), String> {
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        self.system_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(SystemControlRequest {
-                origin: tessera_protocol::Origin::ipc(conn_id, subject),
-                action,
-                reply: reply_tx,
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
-        reply_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| "system control timed out".to_owned())?
+        let deadline = std::time::Instant::now() + FRAME_REQUEST_TIMEOUT;
+        let (reply, receipt) = mutation_receipt(deadline);
+        self.system_controls.submit(SystemControlRequest {
+            origin: tessera_protocol::Origin::ipc(conn_id, subject),
+            action,
+            reply,
+        })?;
+        receipt.wait("system control")
     }
 
     fn resolve_scope(&self, name: &str) -> Option<tessera_protocol::Scope> {
@@ -1029,13 +1039,13 @@ impl tessera_ipc::Handler for LiveState {
                     .collect(),
             })
             .collect();
+        let deadline = std::time::Instant::now() + PICK_TIMEOUT;
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         self.capability_pick_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(CapabilityPickControlRequest {
+            .submit(CapabilityPickControlRequest {
                 conn_id,
                 action: CapabilityPickControl::Start {
+                    deadline,
                     params: tessera_shell::component::CapabilityPickParams {
                         title,
                         warning,
@@ -1043,11 +1053,10 @@ impl tessera_ipc::Handler for LiveState {
                     },
                     reply: reply_tx,
                 },
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
+            })?;
         // The pairing prompt parks like the picks; the timeout closes the
         // chrome so it never lingers for a dead requester.
-        match reply_rx.recv_timeout(PICK_TIMEOUT) {
+        match reply_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
             Ok(Ok(tessera_shell::component::CapabilityPickResult {
                 approved: Some(keys),
             })) => {
@@ -1076,11 +1085,8 @@ impl tessera_ipc::Handler for LiveState {
             }
             Ok(Err(message)) => Err(message),
             Err(_) => {
-                let _ = self
-                    .capability_pick_controls
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .send(CapabilityPickControlRequest {
+                self.capability_pick_controls
+                    .deliver_cleanup(CapabilityPickControlRequest {
                         conn_id,
                         action: CapabilityPickControl::Cancel,
                     });
@@ -1119,24 +1125,23 @@ impl tessera_ipc::Handler for LiveState {
              remembered across sessions.\nDeny: refused for this session.",
             op.label()
         );
+        let deadline = std::time::Instant::now() + PICK_TIMEOUT;
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         self.confirm_pick_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(ConfirmPickControlRequest {
+            .submit(ConfirmPickControlRequest {
                 conn_id,
                 action: ConfirmPickControl::Start {
+                    deadline,
                     title,
                     body,
                     accept_label: None,
                     style: tessera_shell::component::ConfirmPickStyle::Grant,
                     reply: reply_tx,
                 },
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
+            })?;
         // The grant prompt parks like the picks; the timeout closes the
         // chrome so it never lingers for a dead requester.
-        match reply_rx.recv_timeout(PICK_TIMEOUT) {
+        match reply_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
             Ok(Ok(tessera_shell::component::ConfirmAnswer::AllowOnce)) => {
                 self.auth_event(
                     Some(conn_id),
@@ -1195,11 +1200,8 @@ impl tessera_ipc::Handler for LiveState {
             }
             Ok(Err(message)) => Err(message),
             Err(_) => {
-                let _ = self
-                    .confirm_pick_controls
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .send(ConfirmPickControlRequest {
+                self.confirm_pick_controls
+                    .deliver_cleanup(ConfirmPickControlRequest {
                         conn_id,
                         action: ConfirmPickControl::Cancel,
                     });
@@ -1352,19 +1354,17 @@ impl tessera_ipc::Handler for LiveState {
         &self,
         region: Option<tessera_primitives::Rect>,
     ) -> Result<tessera_ipc::CaptureOutputPayload, String> {
+        let deadline = std::time::Instant::now() + FRAME_REQUEST_TIMEOUT;
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        self.capture
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(CaptureRequest {
-                reply: reply_tx,
-                region,
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
+        self.capture.submit(CaptureRequest {
+            deadline,
+            reply: reply_tx,
+            region,
+        })?;
         // The main loop answers after the next frame; two seconds is far
         // beyond any frame budget and bounds a wedged-GPU stall.
         reply_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
             .map_err(|_| "capture timed out".to_owned())?
     }
 
@@ -1374,20 +1374,16 @@ impl tessera_ipc::Handler for LiveState {
         subject: Option<&str>,
         action: tessera_protocol::InteractionDomainAction,
     ) -> Result<tessera_protocol::InteractionDomainActionResult, String> {
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        let deadline = std::time::Instant::now() + FRAME_REQUEST_TIMEOUT;
+        let (reply, receipt) = mutation_receipt(deadline);
         self.interaction_domain_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(InteractionDomainControlRequest {
+            .submit(InteractionDomainControlRequest {
                 origin: tessera_protocol::Origin::ipc(conn_id, subject),
                 subject: subject.map(str::to_owned),
                 action,
-                reply: reply_tx,
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
-        reply_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| "interaction_domain operation timed out".to_owned())?
+                reply,
+            })?;
+        receipt.wait("Interaction Domain operation")
     }
 
     fn settings_action(
@@ -1397,36 +1393,26 @@ impl tessera_ipc::Handler for LiveState {
         expected_revision: Option<u64>,
         action: tessera_protocol::SettingsAction,
     ) -> Result<tessera_protocol::SettingsReceipt, String> {
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        self.settings_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(SettingsControlRequest {
-                origin: tessera_protocol::Origin::ipc(conn_id, subject),
-                expected_revision,
-                action,
-                reply: reply_tx,
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
-        reply_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| "settings operation timed out".to_owned())?
+        let deadline = std::time::Instant::now() + FRAME_REQUEST_TIMEOUT;
+        let (reply, receipt) = mutation_receipt(deadline);
+        self.settings_controls.submit(SettingsControlRequest {
+            origin: tessera_protocol::Origin::ipc(conn_id, subject),
+            expected_revision,
+            action,
+            reply,
+        })?;
+        receipt.wait("settings operation")
     }
 
     fn set_wallpaper(&self, _conn_id: u64, path: std::path::PathBuf) -> Result<(), String> {
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        if wallpaper_loader::is_glb(&path) {
+            return Err("glTF wallpapers require configured 3D mode".into());
+        }
+        let deadline = std::time::Instant::now() + WALLPAPER_REQUEST_TIMEOUT;
+        let (reply, receipt) = mutation_receipt(deadline);
         self.wallpaper_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(WallpaperControlRequest {
-                path,
-                reply: reply_tx,
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
-        // A video wallpaper's first decode can take a moment.
-        reply_rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .map_err(|_| "wallpaper operation timed out".to_owned())?
+            .submit(WallpaperControlRequest { path, reply })?;
+        receipt.wait("wallpaper operation")
     }
 
     fn capture_interaction_domain(
@@ -1436,21 +1422,20 @@ impl tessera_ipc::Handler for LiveState {
         interaction_domain: tessera_authority::interaction_domain::InteractionDomainId,
         region: Option<tessera_primitives::Rect>,
     ) -> Result<tessera_ipc::CaptureInteractionDomainPayload, String> {
+        let deadline = std::time::Instant::now() + FRAME_REQUEST_TIMEOUT;
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         let (actor, session) = self.actor_binding(conn_id, subject)?;
         self.interaction_domain_capture
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(InteractionDomainCaptureRequest {
+            .submit(InteractionDomainCaptureRequest {
+                deadline,
                 actor,
                 max_observations: session.max_observations as usize,
                 interaction_domain,
                 reply: reply_tx,
                 region,
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
+            })?;
         reply_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
             .map_err(|_| "interaction_domain capture timed out".to_owned())?
     }
 
@@ -1460,17 +1445,15 @@ impl tessera_ipc::Handler for LiveState {
         _subject: Option<&str>,
         window: tessera_desktop::window::WindowId,
     ) -> Result<tessera_ipc::CaptureWindowPayload, String> {
+        let deadline = std::time::Instant::now() + FRAME_REQUEST_TIMEOUT;
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        self.window_capture
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(WindowCaptureRequest {
-                window,
-                reply: reply_tx,
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
+        self.window_capture.submit(WindowCaptureRequest {
+            deadline,
+            window,
+            reply: reply_tx,
+        })?;
         reply_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
             .map_err(|_| "window capture timed out".to_owned())?
     }
 
@@ -1488,20 +1471,19 @@ impl tessera_ipc::Handler for LiveState {
         subject: Option<&str>,
         interaction_domain: tessera_authority::interaction_domain::InteractionDomainId,
     ) -> Result<tessera_protocol::InteractionDomainObservation, String> {
+        let deadline = std::time::Instant::now() + FRAME_REQUEST_TIMEOUT;
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         let (actor, session) = self.actor_binding(conn_id, subject)?;
         self.interaction_domain_observe
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(InteractionDomainObserveRequest {
+            .submit(InteractionDomainObserveRequest {
+                deadline,
                 actor,
                 max_observations: session.max_observations as usize,
                 interaction_domain,
                 reply: reply_tx,
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
+            })?;
         reply_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
             .map_err(|_| "InteractionDomain observation timed out".to_owned())?
     }
 
@@ -1513,63 +1495,43 @@ impl tessera_ipc::Handler for LiveState {
         scope: tessera_protocol::Scope,
         intent: tessera_protocol::ActorActionIntent,
     ) -> Result<tessera_protocol::ActorActionReceipt, String> {
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         let (actor, _) = self.actor_binding(conn_id, subject)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(7);
+        let (reply, receipt) = mutation_receipt(deadline);
         self.actor_actions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(InteractionDomainActorActionRequest {
+            .submit(InteractionDomainActorActionRequest {
                 actor,
                 scope_name: scope_name.map(str::to_owned),
                 scope,
                 origin: tessera_protocol::Origin::ipc(conn_id, subject),
                 intent,
-                reply: reply_tx,
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
-        reply_rx
-            .recv_timeout(std::time::Duration::from_secs(7))
-            .map_err(|_| "Actor action timed out".to_owned())?
+                reply,
+            })?;
+        receipt.wait("Actor action")
     }
 
     fn connection_disconnected(&self, conn_id: u64) {
-        let _ = self
-            .confirm_pick_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(ConfirmPickControlRequest {
+        self.confirm_pick_controls
+            .deliver_cleanup(ConfirmPickControlRequest {
                 conn_id,
                 action: ConfirmPickControl::Cancel,
             });
-        let _ = self
-            .pick_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(PickControlRequest {
-                conn_id,
-                action: PickControl::Cancel,
-            });
-        let _ = self
-            .app_pick_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(AppPickControlRequest {
+        self.pick_controls.deliver_cleanup(PickControlRequest {
+            conn_id,
+            action: PickControl::Cancel,
+        });
+        self.app_pick_controls
+            .deliver_cleanup(AppPickControlRequest {
                 conn_id,
                 action: AppPickControl::Cancel,
             });
-        let _ = self
-            .secret_prompt_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(SecretPromptControlRequest {
+        self.secret_prompt_controls
+            .deliver_cleanup(SecretPromptControlRequest {
                 conn_id,
                 action: SecretPromptControl::Cancel,
             });
-        let _ = self
-            .capability_pick_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(CapabilityPickControlRequest {
+        self.capability_pick_controls
+            .deliver_cleanup(CapabilityPickControlRequest {
                 conn_id,
                 action: CapabilityPickControl::Cancel,
             });
@@ -1592,14 +1554,10 @@ impl tessera_ipc::Handler for LiveState {
                 origin,
             );
         }
-        let _ = self
-            .stream_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(StreamControlRequest {
-                conn_id,
-                action: StreamControl::Disconnect,
-            });
+        self.stream_controls.deliver_cleanup(StreamControlRequest {
+            conn_id,
+            action: StreamControl::Disconnect,
+        });
     }
 
     fn discard_observation(
@@ -1624,24 +1582,19 @@ impl tessera_ipc::Handler for LiveState {
         allow_dmabuf: bool,
         cursor: tessera_protocol::StreamCursorMode,
     ) -> Result<tessera_primitives::stream::StreamInfo, String> {
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        self.stream_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(StreamControlRequest {
-                conn_id,
-                action: StreamControl::Start {
-                    max_fps,
-                    target,
-                    allow_dmabuf,
-                    cursor,
-                    reply: reply_tx,
-                },
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
-        reply_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| "stream start timed out".to_owned())?
+        let deadline = std::time::Instant::now() + FRAME_REQUEST_TIMEOUT;
+        let (reply, receipt) = mutation_receipt(deadline);
+        self.stream_controls.submit(StreamControlRequest {
+            conn_id,
+            action: StreamControl::Start {
+                max_fps,
+                target,
+                allow_dmabuf,
+                cursor,
+                reply,
+            },
+        })?;
+        receipt.wait("stream start")
     }
 
     fn stream_output_renegotiate(
@@ -1651,23 +1604,18 @@ impl tessera_ipc::Handler for LiveState {
         max_fps: Option<u32>,
         allow_dmabuf: bool,
     ) -> Result<tessera_primitives::stream::StreamInfo, String> {
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        self.stream_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(StreamControlRequest {
-                conn_id,
-                action: StreamControl::Renegotiate {
-                    stream_id,
-                    max_fps,
-                    allow_dmabuf,
-                    reply: reply_tx,
-                },
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
-        reply_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| "stream renegotiate timed out".to_owned())?
+        let deadline = std::time::Instant::now() + FRAME_REQUEST_TIMEOUT;
+        let (reply, receipt) = mutation_receipt(deadline);
+        self.stream_controls.submit(StreamControlRequest {
+            conn_id,
+            action: StreamControl::Renegotiate {
+                stream_id,
+                max_fps,
+                allow_dmabuf,
+                reply,
+            },
+        })?;
+        receipt.wait("stream renegotiation")
     }
 
     fn create_virtual_output(
@@ -1675,21 +1623,13 @@ impl tessera_ipc::Handler for LiveState {
         conn_id: u64,
         spec: tessera_desktop::output::VirtualOutputSpec,
     ) -> Result<tessera_protocol::OutputInfo, String> {
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        self.stream_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(StreamControlRequest {
-                conn_id,
-                action: StreamControl::CreateVirtualOutput {
-                    spec,
-                    reply: reply_tx,
-                },
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
-        reply_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| "create virtual output timed out".to_owned())?
+        let deadline = std::time::Instant::now() + FRAME_REQUEST_TIMEOUT;
+        let (reply, receipt) = mutation_receipt(deadline);
+        self.stream_controls.submit(StreamControlRequest {
+            conn_id,
+            action: StreamControl::CreateVirtualOutput { spec, reply },
+        })?;
+        receipt.wait("create virtual output")
     }
 
     fn resize_virtual_output(
@@ -1700,119 +1640,75 @@ impl tessera_ipc::Handler for LiveState {
         scale: Option<tessera_desktop::output::Scale>,
         logical_origin: Option<tessera_primitives::Point>,
     ) -> Result<tessera_protocol::OutputInfo, String> {
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        self.stream_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(StreamControlRequest {
-                conn_id,
-                action: StreamControl::ResizeVirtualOutput {
-                    connector,
-                    mode,
-                    scale,
-                    logical_origin,
-                    reply: reply_tx,
-                },
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
-        reply_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| "resize virtual output timed out".to_owned())?
+        let deadline = std::time::Instant::now() + FRAME_REQUEST_TIMEOUT;
+        let (reply, receipt) = mutation_receipt(deadline);
+        self.stream_controls.submit(StreamControlRequest {
+            conn_id,
+            action: StreamControl::ResizeVirtualOutput {
+                connector,
+                mode,
+                scale,
+                logical_origin,
+                reply,
+            },
+        })?;
+        receipt.wait("resize virtual output")
     }
 
     fn destroy_virtual_output(&self, conn_id: u64, connector: String) -> Result<String, String> {
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        self.stream_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(StreamControlRequest {
-                conn_id,
-                action: StreamControl::DestroyVirtualOutput {
-                    connector,
-                    reply: reply_tx,
-                },
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
-        reply_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| "destroy virtual output timed out".to_owned())?
+        let deadline = std::time::Instant::now() + FRAME_REQUEST_TIMEOUT;
+        let (reply, receipt) = mutation_receipt(deadline);
+        self.stream_controls.submit(StreamControlRequest {
+            conn_id,
+            action: StreamControl::DestroyVirtualOutput { connector, reply },
+        })?;
+        receipt.wait("destroy virtual output")
     }
 
     fn stream_output_stop(&self, stream_id: u64) {
-        let _ = self
-            .stream_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(StreamControlRequest {
-                conn_id: 0,
-                action: StreamControl::Stop { stream_id },
-            });
+        self.stream_controls.deliver_cleanup(StreamControlRequest {
+            conn_id: 0,
+            action: StreamControl::Stop { stream_id },
+        });
     }
 
     fn stream_buffer_release(&self, stream_id: u64, slot: u32) {
-        let _ = self
-            .stream_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(StreamControlRequest {
-                conn_id: 0,
-                action: StreamControl::ReleaseSlot { stream_id, slot },
-            });
+        self.stream_controls.deliver_cleanup(StreamControlRequest {
+            conn_id: 0,
+            action: StreamControl::ReleaseSlot { stream_id, slot },
+        });
     }
 
     fn streams_disconnected(&self, conn_id: u64) {
-        let _ = self
-            .stream_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(StreamControlRequest {
-                conn_id,
-                action: StreamControl::Disconnect,
-            });
+        self.stream_controls.deliver_cleanup(StreamControlRequest {
+            conn_id,
+            action: StreamControl::Disconnect,
+        });
     }
 
     fn set_idle_inhibit(&self, conn_id: u64, inhibit: bool) -> Result<bool, String> {
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        self.idle_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(IdleControlRequest {
-                conn_id,
-                action: IdleControl::Set {
-                    inhibit,
-                    reply: reply_tx,
-                },
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
-        reply_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| "idle inhibit timed out".to_owned())?
+        let (reply, receipt) = mutation_receipt(std::time::Instant::now() + FRAME_REQUEST_TIMEOUT);
+        self.idle_controls.submit(IdleControlRequest {
+            conn_id,
+            action: IdleControl::Set { inhibit, reply },
+        })?;
+        receipt.wait("idle inhibit")
     }
 
     fn simulate_user_activity(&self, conn_id: u64) -> Result<(), String> {
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        self.idle_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(IdleControlRequest {
-                conn_id,
-                action: IdleControl::SimulateUserActivity { reply: reply_tx },
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
-        reply_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| "simulate user activity timed out".to_owned())?
+        let (reply, receipt) = mutation_receipt(std::time::Instant::now() + FRAME_REQUEST_TIMEOUT);
+        self.idle_controls.submit(IdleControlRequest {
+            conn_id,
+            action: IdleControl::SimulateUserActivity { reply },
+        })?;
+        receipt.wait("simulate user activity")
     }
 
     fn idle_inhibit_disconnected(&self, conn_id: u64) {
-        let _ = self
-            .idle_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(IdleControlRequest {
-                conn_id,
-                action: IdleControl::Disconnect,
-            });
+        self.idle_controls.deliver_cleanup(IdleControlRequest {
+            conn_id,
+            action: IdleControl::Disconnect,
+        });
     }
 
     fn pick_target(
@@ -1820,32 +1716,26 @@ impl tessera_ipc::Handler for LiveState {
         conn_id: u64,
         kind: tessera_protocol::PickKind,
     ) -> Result<tessera_protocol::PickResult, String> {
+        let deadline = std::time::Instant::now() + PICK_TIMEOUT;
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        self.pick_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(PickControlRequest {
-                conn_id,
-                action: PickControl::Start {
-                    kind,
-                    reply: reply_tx,
-                },
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
+        self.pick_controls.submit(PickControlRequest {
+            conn_id,
+            action: PickControl::Start {
+                deadline,
+                kind,
+                reply: reply_tx,
+            },
+        })?;
         // The reply parks until the user confirms or cancels. The timeout
         // bounds an abandoned picker; expiring also cancels the chrome so
         // the overlay never lingers for a dead requester (ADR-0054).
-        match reply_rx.recv_timeout(PICK_TIMEOUT) {
+        match reply_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
             Ok(result) => result,
             Err(_) => {
-                let _ = self
-                    .pick_controls
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .send(PickControlRequest {
-                        conn_id,
-                        action: PickControl::Cancel,
-                    });
+                self.pick_controls.deliver_cleanup(PickControlRequest {
+                    conn_id,
+                    action: PickControl::Cancel,
+                });
                 Err("interactive pick timed out".to_owned())
             }
         }
@@ -1858,38 +1748,34 @@ impl tessera_ipc::Handler for LiveState {
         body: String,
         accept_label: Option<String>,
     ) -> Result<tessera_protocol::ConfirmPickResult, String> {
+        let deadline = std::time::Instant::now() + PICK_TIMEOUT;
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         self.confirm_pick_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(ConfirmPickControlRequest {
+            .submit(ConfirmPickControlRequest {
                 conn_id,
                 action: ConfirmPickControl::Start {
+                    deadline,
                     title,
                     body,
                     accept_label,
                     style: tessera_shell::component::ConfirmPickStyle::YesNo,
                     reply: reply_tx,
                 },
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
+            })?;
         // The reply parks until the user confirms or cancels, exactly like
         // the other picks; the timeout bounds an abandoned dialog and
         // cancels the chrome so the panel never lingers for a dead
         // requester. The yes/no style only ever answers Confirmed or
         // Cancelled; map defensively anyway.
-        match reply_rx.recv_timeout(PICK_TIMEOUT) {
+        match reply_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
             Ok(Ok(tessera_shell::component::ConfirmAnswer::Confirmed)) => {
                 Ok(tessera_protocol::ConfirmPickResult::Confirmed)
             }
             Ok(Ok(_)) => Ok(tessera_protocol::ConfirmPickResult::Cancelled),
             Ok(Err(message)) => Err(message),
             Err(_) => {
-                let _ = self
-                    .confirm_pick_controls
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .send(ConfirmPickControlRequest {
+                self.confirm_pick_controls
+                    .deliver_cleanup(ConfirmPickControlRequest {
                         conn_id,
                         action: ConfirmPickControl::Cancel,
                     });
@@ -1904,31 +1790,27 @@ impl tessera_ipc::Handler for LiveState {
         title: String,
         reason: Option<String>,
     ) -> Result<tessera_protocol::SecretPromptResult, String> {
+        let deadline = std::time::Instant::now() + PICK_TIMEOUT;
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         self.secret_prompt_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(SecretPromptControlRequest {
+            .submit(SecretPromptControlRequest {
                 conn_id,
                 action: SecretPromptControl::Start {
+                    deadline,
                     title,
                     reason,
                     reply: reply_tx,
                 },
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
+            })?;
         // The reply parks until the user confirms or cancels, exactly like
         // the other picks; the timeout bounds an abandoned prompt and
         // cancels the chrome so the panel never lingers for a dead
         // requester.
-        match reply_rx.recv_timeout(PICK_TIMEOUT) {
+        match reply_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
             Ok(result) => result,
             Err(_) => {
-                let _ = self
-                    .secret_prompt_controls
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .send(SecretPromptControlRequest {
+                self.secret_prompt_controls
+                    .deliver_cleanup(SecretPromptControlRequest {
                         conn_id,
                         action: SecretPromptControl::Cancel,
                     });
@@ -1944,31 +1826,26 @@ impl tessera_ipc::Handler for LiveState {
         subject: Option<String>,
         last_choice: Option<String>,
     ) -> Result<tessera_protocol::AppPickResult, String> {
+        let deadline = std::time::Instant::now() + PICK_TIMEOUT;
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        self.app_pick_controls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(AppPickControlRequest {
-                conn_id,
-                action: AppPickControl::Start {
-                    choices,
-                    subject,
-                    last_choice,
-                    reply: reply_tx,
-                },
-            })
-            .map_err(|_| "compositor is shutting down".to_owned())?;
+        self.app_pick_controls.submit(AppPickControlRequest {
+            conn_id,
+            action: AppPickControl::Start {
+                deadline,
+                choices,
+                subject,
+                last_choice,
+                reply: reply_tx,
+            },
+        })?;
         // The reply parks until the user confirms or cancels. The timeout
         // bounds an abandoned picker and cancels the chrome so the panel
         // never lingers for a dead requester.
-        match reply_rx.recv_timeout(PICK_TIMEOUT) {
+        match reply_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
             Ok(result) => result,
             Err(_) => {
-                let _ = self
-                    .app_pick_controls
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .send(AppPickControlRequest {
+                self.app_pick_controls
+                    .deliver_cleanup(AppPickControlRequest {
                         conn_id,
                         action: AppPickControl::Cancel,
                     });

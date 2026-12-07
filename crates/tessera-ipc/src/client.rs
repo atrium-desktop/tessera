@@ -750,6 +750,19 @@ impl Client {
         }
     }
 
+    /// Fetch the compositor's rolling frame-timing telemetry snapshot.
+    pub fn frame_stats(&mut self) -> io::Result<tessera_protocol::FrameStatsSnapshot> {
+        write_msg(&mut self.stream, &Request::GetFrameStats)?;
+        match read_msg::<_, Response>(&mut self.stream)? {
+            Response::FrameStats { snapshot } => Ok(snapshot),
+            Response::Error { message } => Err(io::Error::other(message)),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("expected FrameStats, got {other:?}"),
+            )),
+        }
+    }
+
     /// Apply one live-system control and return only after the compositor main
     /// loop reports the authoritative result.
     pub fn apply_system_action(&mut self, action: SystemAction) -> io::Result<()> {

@@ -11,11 +11,12 @@ default-members = [
     "crates/tessera-network",
     "crates/tessera-network-system",
     "crates/tessera-settings",
+    "crates/tessera-shell-client",
     "tests",
 ]
 
 [workspace.package]
-version = "0.0.109"
+version = "0.0.110"
 edition = "2024"
 # Workspace crates contain MIT-licensed source, including the bundled cursor
 # art under assets/cursors (original, generated in-tree).
@@ -49,21 +50,21 @@ tessera-audit = { path = "crates/tessera-audit" }
 # Tessera's native crates compile their Slang in build.rs through
 # `optics_build::compile_shader` and validate the reflected vertex-input /
 # colour-output contract; the pin is the Optics release that contains both.
-optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.100", features = ["static"] }
-optics-gfx-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.100", features = ["static"] }
+optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.102", features = ["static"] }
+optics-gfx-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.102", features = ["static"] }
 # optics-ui (immediate-mode UI engine) is the Chrome layer above the graphics
 # canvas: layout, widget store, damage tracking, motion primitives, and the
 # accessibility tree. Since Optics v0.0.88 (Optics ADR-0174) it carries no
 # icon pack: Tessera registers its own vector glyphs per UI context
 # (`tessera-design::icons`). Since Optics v0.0.91 (Optics ADR-0177) it also
 # provides the pure Safe Rust motion primitives at `optics_ui::motion`.
-optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.100", features = ["static"] }
-optics-ui-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.100", features = ["static"] }
+optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.102", features = ["static"] }
+optics-ui-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.102", features = ["static"] }
 # optics-build is the shared Optics build-script plumbing (uninstalled-tree
 # discovery, pkg-config probing, link mode, bindgen defaults). Tessera's own
 # native crates (`tessera-material`, `tessera-scene`) use it to find the gfx
 # headers they compile against, exactly as Optics' -sys crates do.
-optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.100" }
+optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.102" }
 # Tessera-owned native graphics built on the Optics gfx public RHI (ADR-0262).
 # Optics v0.0.88 retired its material, scene and SVG libraries (Optics
 # ADR-0174); the frosted/liquid-glass backdrop materials and the glTF/VRM
@@ -113,6 +114,8 @@ tessera-platform = { path = "crates/tessera-platform" }
 tessera-composite = { path = "crates/tessera-composite" }
 # Unified display server and compositing engine (ADR-0156).
 tessera-shell = { path = "crates/tessera-shell", default-features = false }
+# The supervised desktop shell process (ADR-0297).
+tessera-shell-client = { path = "crates/tessera-shell-client" }
 # Product-specific design tokens, themes, and materials shared by chrome.
 tessera-design = { path = "crates/tessera-design" }
 # Locale negotiation and the typed translated message catalog for chrome.
@@ -166,6 +169,9 @@ wayland-protocols = { version = "0.32.13", features = [
     "staging",
     "unstable",
 ] }
+# Client bindings for the private `tessera_shell_v1` protocol (ADR-0297), used
+# by the shell client and the server's protocol tests.
+wayland-scanner = "0.31.11"
 ash = "0.38"
 xkbcommon = "0.8"
 zeroize = "1.8"

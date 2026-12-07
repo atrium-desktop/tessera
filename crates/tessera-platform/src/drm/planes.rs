@@ -98,20 +98,7 @@ pub(super) struct PlaneInventory {
 
 /// Overlay allocation policy.
 ///
-/// `Disabled` keeps every discovered overlay plane out of commits. `Enabled`
-/// still requires the complete plane set to pass one atomic `TEST_ONLY`
-/// request before the real commit. There is no best-effort variant: a rejected
-/// plane falls back to composition rather than producing a partial scanout
-/// (ADR-0235).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum OverlayPlanePolicy {
-    Disabled,
-    /// Explicit hardware-validation path (`TESSERA_OVERLAY_OFFLOAD`). The
-    /// backend still runs the complete-set `TEST_ONLY` before committing.
-    Enabled,
-}
-
-/// The overlay portion of one output's plane allocation.
+/// The overlay portion of one output's plane allocation (ADR-0291).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct OverlayPlaneAllocation {
     /// Overlay planes that can drive this output's CRTC, with the
@@ -119,47 +106,31 @@ pub(super) struct OverlayPlaneAllocation {
     /// also let telemetry distinguish a plane shared by several CRTCs from
     /// separate planes.
     pub(super) discovered: Vec<OverlayPlaneCapabilities>,
-    pub(super) policy: OverlayPlanePolicy,
-    /// Whether a *subsurface video underlay* may use one of those planes
-    /// **below** Primary (ADR-0277).
-    ///
-    /// This is deliberately independent of [`Self::policy`]. Overlay offload
-    /// puts a client's pixels *on top of* a composited Primary and therefore
-    /// changes what the desktop looks like; it is still behind an explicit
-    /// hardware-validation gate. An underlay puts video *below* Primary and
-    /// punches a transparent hole, leaving every composited pixel above it
-    /// exactly as composition drew it — so it needs no such gate, and
-    /// forbidding it by default means a browser video can never leave the
-    /// composite path. `allows_allocation` admits both; the planners decide
-    /// which one a candidate is.
-    pub(super) underlay: bool,
+    /// Unified presentation bypass policy (ADR-0291). Defaults to
+    /// [`tessera_primitives::PresentationPolicy::Auto`], enabling both overlay
+    /// (above Primary) and underlay (below Primary) subject to per-commit
+    /// atomic `TEST_ONLY`.
+    pub(super) policy: tessera_primitives::PresentationPolicy,
 }
 
 impl OverlayPlaneAllocation {
     pub(super) fn disabled(discovered: Vec<OverlayPlaneCapabilities>) -> Self {
         Self {
             discovered,
-            policy: OverlayPlanePolicy::Disabled,
-            underlay: false,
+            policy: tessera_primitives::PresentationPolicy::CompositeOnly,
         }
     }
 
     pub(super) fn allows_allocation(&self) -> bool {
-        self.policy == OverlayPlanePolicy::Enabled
+        self.policy.allows_overlay()
     }
 
     /// Whether an underlay plane may be allocated on this output.
     pub(super) fn allows_underlay(&self) -> bool {
-        self.underlay
+        self.policy.allows_underlay()
     }
 
     /// Whether this output's planes admit a candidate of the given kind.
-    ///
-    /// The single definition of "which policy governs which bypass". The
-    /// commit path and the planner both call it, so a candidate can never be
-    /// offered by one and refused by the other — which is exactly what happened
-    /// when the commit path checked only the overlay policy and made an enabled
-    /// underlay policy unreachable.
     pub(super) fn admits(&self, underlay: bool) -> bool {
         if underlay {
             self.allows_underlay()
@@ -169,15 +140,12 @@ impl OverlayPlaneAllocation {
     }
 }
 
-pub(super) fn apply_plane_policy(displays: &mut DisplaySet, overlay: bool, underlay: bool) {
-    let policy = if overlay {
-        OverlayPlanePolicy::Enabled
-    } else {
-        OverlayPlanePolicy::Disabled
-    };
+pub(super) fn apply_plane_policy(
+    displays: &mut DisplaySet,
+    policy: tessera_primitives::PresentationPolicy,
+) {
     for output in &mut displays.outputs {
         output.planes.overlay.policy = policy;
-        output.planes.overlay.underlay = underlay;
     }
 }
 
@@ -631,71 +599,28 @@ mod tests {
             },
         };
         let allocation = OverlayPlaneAllocation::disabled(vec![capabilities.clone()]);
-        assert_eq!(allocation.policy, OverlayPlanePolicy::Disabled);
+        assert_eq!(
+            allocation.policy,
+            tessera_primitives::PresentationPolicy::CompositeOnly
+        );
         assert!(!allocation.allows_allocation());
         assert_eq!(allocation.discovered, vec![capabilities]);
     }
 
-    /// The two bypass policies are independent, and the combination that
-    /// matters is "video yes, overlay no".
-    ///
-    /// An underlay keeps every composited pixel above it exactly as
-    /// composition drew it, so it does not belong behind the overlay
-    /// hardware-validation gate. When they were one flag, a browser video — a
-    /// subsurface, which is never a legal overlay candidate — could not leave
-    /// the composite path in any default session.
+    /// Unified presentation policy governs both overlay and underlay planes
+    /// (ADR-0291, `[INV-ARCH-173]`).
     #[test]
-    fn underlay_policy_is_independent_of_overlay_policy() {
+    fn unified_presentation_policy_governs_overlay_and_underlay() {
         let mut allocation = OverlayPlaneAllocation::disabled(Vec::new());
-        // Default: nothing bypasses composition.
         assert!(!allocation.allows_allocation());
         assert!(!allocation.allows_underlay());
+        assert!(!allocation.admits(false));
+        assert!(!allocation.admits(true));
 
-        // Underlay only: video may bypass, offload above Primary may not.
-        allocation.underlay = true;
-        assert!(!allocation.allows_allocation());
-        assert!(allocation.allows_underlay());
-
-        // Overlay only: the hardware-validation path, with no underlay.
-        allocation.policy = OverlayPlanePolicy::Enabled;
-        allocation.underlay = false;
+        allocation.policy = tessera_primitives::PresentationPolicy::Auto;
         assert!(allocation.allows_allocation());
-        assert!(!allocation.allows_underlay());
-    }
-
-    /// `admits` routes each candidate kind to its own policy, which is what the
-    /// DRM commit path asks.
-    ///
-    /// The regression it prevents is silent: when the commit path checked only
-    /// the overlay policy, an enabled underlay policy was unreachable — the
-    /// planner offered a hole-punched plane on every frame and every commit was
-    /// refused as `ScanoutUnsupported`, so video kept compositing and nothing
-    /// in the log said why.
-    #[test]
-    fn admits_routes_each_candidate_kind_to_its_own_policy() {
-        let mut allocation = OverlayPlaneAllocation::disabled(Vec::new());
-        assert!(!allocation.admits(false), "no overlay policy, no overlay");
-        assert!(!allocation.admits(true), "no underlay policy, no underlay");
-
-        allocation.underlay = true;
-        assert!(
-            !allocation.admits(false),
-            "an underlay policy does not admit an overlay"
-        );
-        assert!(
-            allocation.admits(true),
-            "an underlay policy admits an underlay"
-        );
-
-        allocation.policy = OverlayPlanePolicy::Enabled;
-        allocation.underlay = false;
-        assert!(
-            allocation.admits(false),
-            "an overlay policy admits an overlay"
-        );
-        assert!(
-            !allocation.admits(true),
-            "an overlay policy does not admit an underlay"
-        );
+        assert!(allocation.allows_underlay());
+        assert!(allocation.admits(false));
+        assert!(allocation.admits(true));
     }
 }

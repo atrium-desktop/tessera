@@ -161,6 +161,7 @@ pub(crate) unsafe fn resend_fractional_scales(state: *mut State) {
             if !fs.is_null() {
                 send_fractional_scale(fs, state);
             }
+            crate::send_surface_preferred_buffer_hints(p);
         }
     }
 }

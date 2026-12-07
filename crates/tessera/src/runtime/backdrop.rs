@@ -74,6 +74,34 @@ pub(super) struct BackdropPlan {
     pub(super) extent: Rect,
 }
 
+/// Use the compositor's resolved material for both chrome hosts.
+pub(super) fn plan_desktop(
+    shell: &tessera_shell::Shell,
+    server: &tessera_wayland::Server,
+    scale: f32,
+    output_px: (u32, u32),
+) -> Option<BackdropPlan> {
+    let material = shell.design().material;
+    let compositor_bodies = shell.backdrop_bodies();
+    let panel_bodies = server.shell_backdrop_bodies();
+    if panel_bodies.is_empty() || !material.samples_backdrop() {
+        return plan(material, compositor_bodies, scale, output_px);
+    }
+    let bodies: Vec<_> = panel_bodies
+        .iter()
+        .map(|body| {
+            let [x, y, w, h] = body.bounds;
+            BackdropBody {
+                bounds: optics_ui::Rect { x, y, w, h },
+                radius: body.radius,
+                opacity: body.opacity,
+            }
+        })
+        .chain(compositor_bodies.iter().copied())
+        .collect();
+    plan(material, &bodies, scale, output_px)
+}
+
 /// Plan the backdrop for `bodies` (logical output pixels) on an output of
 /// `output_px` physical pixels at `scale`. `None` when `material` does not
 /// sample the backdrop or no body is visible on this output.

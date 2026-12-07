@@ -15,16 +15,31 @@ window opening.
 
 - **Library** (`src/lib.rs`): everything that needs no display server.
   - `module` — the `SettingsModule` contract and `ModuleRegistry`: stable ids
-    (also the deep-link segment), localized titles, icons, categories, search
-    keywords, apply policy, and backend availability.
+    (also the deep-link segment), localized titles and summaries, icons and
+    identity tints, categories, search keywords, apply policy, backend
+    availability, and — for explicit-apply modules — the draft state, apply,
+    and revert the window's apply bar drives.
+  - `kit` — the design kit every page is built from
+    ([ADR-0295](../../docs/adr/0295-settings-design-kit-and-host-owned-apply-bar.md)):
+    grouped cards of rows (switch, menu, segmented, slider, field, value,
+    note), callouts, and empty states, laid out from the Settings tokens in
+    `tessera-design` (`SettingsColors`, `SettingsMetrics`, the product type
+    scale). Pages never choose colors or sizes themselves. Switches, sliders,
+    and fields are named after their row for assistive technology (menus and
+    segments are named by their value and labels, read after the row title),
+    text-holding geometry grows
+    with the accessibility text scale, and a row whose control would crowd
+    its title stacks the control beneath it.
   - `catalog` — the built-in modules in sidebar order: `display`, `input`,
     `power`, `appearance`, `dock`, `accessibility`, and the not-yet-backed
     `users` and `window-rules` pages, which say so honestly.
-  - `host` — `SettingsHost`, the window's model and layout: categorized
-    sidebar (an icon rail below 640 px), search over titles, ids, and
-    keywords, the page column, the link-state line, and the rejection
-    banner. It also owns the outbox, which keeps the newest draft per action
-    kind and holds drafts while the link is down.
+  - `host` — `SettingsHost`, the window's model and layout: the categorized
+    sidebar (a top bar with a page menu below 640 px), search over titles,
+    ids, and keywords, the page header and link-state callouts, the page
+    column, and the floating apply bar under an explicit-apply page with
+    pending edits. It honors the desktop's high-contrast preference. It also
+    owns the outbox, which keeps the newest draft per action kind and holds
+    drafts while the link is down.
 - **Binary** (`src/main.rs`, `src/app/`): the Wayland window and its plumbing.
   - `app/mod.rs` — one `xdg_toplevel` with server-side decorations,
     fractional scale, cursor shapes, and seat input.
@@ -63,7 +78,8 @@ invocation raises the running one. A build the compositor refuses opens
 |-----|--------|
 | `Ctrl+F` | Focus the search field |
 | `Enter` (in search) | Open the first result |
-| `Escape` | Clear the search |
+| `Escape` | Clear the search, or close an open menu |
+| `Up`, `Down`, `Return`, `Space` | Move through and choose from an open menu |
 | `Ctrl+C`, `Ctrl+X` | Copy or cut the selected text |
 | `Ctrl+V` | Paste text from the Wayland clipboard |
 | `Ctrl+W`, `Ctrl+Q` | Close the window |

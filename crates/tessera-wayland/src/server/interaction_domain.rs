@@ -139,27 +139,14 @@ impl Server {
                         break;
                     }
                 };
-                if let Err(error) = stream.set_nonblocking(true) {
+                if let Err(error) = super::lifecycle::attach_client(
+                    &mut self.state,
+                    stream,
+                    Some(portal.interaction_domain),
+                ) {
                     log::warn!(
-                        "InteractionDomain {} portal client could not become non-blocking: {error}",
-                        portal.interaction_domain.0
-                    );
-                    continue;
-                }
-                let fd = stream.into_raw_fd();
-                let wl_client = unsafe { ffi::wl_client_create(self.state.display, fd) };
-                if wl_client.is_null() {
-                    unsafe { libc_close(fd) };
-                    log::warn!(
-                        "InteractionDomain {} portal client was rejected",
-                        portal.interaction_domain.0
-                    );
-                    continue;
-                }
-                unsafe {
-                    self.state.ensure_client_with_interaction_domain(
-                        wl_client,
-                        Some(portal.interaction_domain),
+                        "InteractionDomain {} portal client was rejected: {error}",
+                        portal.interaction_domain.0,
                     );
                 }
             }

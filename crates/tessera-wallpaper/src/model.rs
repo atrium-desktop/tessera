@@ -5,7 +5,9 @@ use std::path::Path;
 use std::time::Instant;
 
 use optics_gfx::{ColorLoad, Target};
-use tessera_scene::{Bounds, Camera, Material, MaterialDesc, MaterialKind, Scene, SceneLight};
+use tessera_scene::{
+    Bounds, Camera, Material, MaterialDesc, MaterialKind, ParsedScene, Scene, SceneLight,
+};
 
 use crate::Error;
 
@@ -29,35 +31,25 @@ pub(super) struct ModelLayer {
 }
 
 impl ModelLayer {
-    pub(super) fn from_path(
-        device: &optics_gfx::Device,
-        surface: &optics_gfx::Surface,
-        path: &Path,
-    ) -> Result<Self, Error> {
-        let bytes = std::fs::read(path).map_err(|error| Error::Open(path.to_path_buf(), error))?;
-        Self::from_bytes(device, surface, &bytes, path)
-    }
-
+    #[cfg(test)]
     pub(super) fn builtin(
         device: &optics_gfx::Device,
         surface: &optics_gfx::Surface,
     ) -> Result<Self, Error> {
-        let bytes = procedural_knot_glb();
-        Self::from_bytes(
-            device,
-            surface,
-            &bytes,
-            Path::new("<built-in procedural knot>"),
-        )
+        let label = Path::new("<built-in procedural knot>");
+        let parsed = ParsedScene::from_glb(&procedural_knot_glb())
+            .map_err(|error| Error::Gltf(label.to_path_buf(), error))?;
+        Self::build(device, surface, parsed, label)
     }
 
-    fn from_bytes(
+    pub(super) fn build(
         device: &optics_gfx::Device,
         surface: &optics_gfx::Surface,
-        bytes: &[u8],
+        parsed: ParsedScene,
         label: &Path,
     ) -> Result<Self, Error> {
-        let scene = Scene::from_glb(device, bytes)
+        let scene = parsed
+            .build(device)
             .map_err(|error| Error::Gltf(label.to_path_buf(), error))?;
         let bounds = scene
             .bounds()
@@ -163,7 +155,7 @@ impl ModelLayer {
 /// Build a compact binary glTF containing a smooth (2,3) torus knot. The
 /// asset is generated in memory so the default 3D wallpaper remains original,
 /// deterministic, and free of a second binary artifact in the repository.
-fn procedural_knot_glb() -> Vec<u8> {
+pub(super) fn procedural_knot_glb() -> Vec<u8> {
     const PATH_SEGMENTS: usize = 128;
     const TUBE_SEGMENTS: usize = 12;
     const MAJOR_RADIUS: f32 = 1.32;

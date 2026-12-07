@@ -1,6 +1,6 @@
 mod accessibility;
 mod appearance;
-mod display;
+pub(crate) mod display;
 mod dock;
 mod input;
 mod power;

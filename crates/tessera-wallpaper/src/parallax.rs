@@ -6,7 +6,7 @@
 //! samples on exposed wallpaper, separated by an intervening window, into a
 //! continuous visual transition instead of a jump.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::{Error, Source, StillSource};
@@ -60,45 +60,23 @@ struct ImagePlane {
 }
 
 impl ImagePlane {
-    fn load(spec: &ParallaxLayerSpec) -> Result<Self, Error> {
-        let source = StillSource::load(Path::new(&spec.path))?;
-        let (width, height) = source.dimensions();
-        Ok(Self {
-            source,
-            width,
-            height,
-            depth: spec.depth,
-            image: None,
-            last_uploaded_gen: u64::MAX,
-        })
-    }
-
-    fn poll_and_upload(&mut self, device: &optics_gfx::Device, now: Instant) {
+    fn poll_and_upload(
+        &mut self,
+        device: &optics_gfx::Device,
+        now: Instant,
+    ) -> Result<(), optics_gfx::Error> {
         let (pixels, generation) = self.source.poll(now);
-        if generation == self.last_uploaded_gen {
-            return;
+        if generation != self.last_uploaded_gen {
+            self.image = Some(optics_gfx::Image::from_bytes(
+                device,
+                self.width,
+                self.height,
+                optics_gfx::Format::Bgra8Unorm,
+                pixels,
+            )?);
+            self.last_uploaded_gen = generation;
         }
-        let needed = self.width as usize * self.height as usize * 4;
-        if pixels.len() != needed {
-            log::warn!(
-                "wallpaper: parallax layer pixel buffer {} bytes, expected {needed}; skipping upload",
-                pixels.len()
-            );
-            return;
-        }
-        match optics_gfx::Image::from_bytes(
-            device,
-            self.width,
-            self.height,
-            optics_gfx::Format::Bgra8Unorm,
-            pixels,
-        ) {
-            Ok(image) => {
-                self.image = Some(image);
-                self.last_uploaded_gen = generation;
-            }
-            Err(error) => log::warn!("wallpaper: parallax layer upload failed: {error:?}"),
-        }
+        Ok(())
     }
 }
 
@@ -173,7 +151,12 @@ pub(super) struct ParallaxScene {
     reduced_motion: bool,
 }
 
-impl ParallaxScene {
+pub(super) struct PreparedParallax {
+    layers: Vec<(StillSource, f32)>,
+    options: ParallaxOptions,
+}
+
+impl PreparedParallax {
     pub(super) fn load(
         specs: &[ParallaxLayerSpec],
         options: ParallaxOptions,
@@ -209,26 +192,53 @@ impl ParallaxScene {
                 ));
             }
             previous_depth = spec.depth;
-            layers.push(ImagePlane::load(spec)?);
+            crate::check_regular_file(&spec.path)?;
+            layers.push((StillSource::load(&spec.path)?, spec.depth));
         }
-        let dimensions = layers
-            .first()
-            .map(|layer| (layer.width, layer.height))
-            .unwrap_or((1, 1));
-        log::info!(
-            "wallpaper: parallax scene loaded ({} layers, max shift {} px, transition {:?})",
-            layers.len(),
-            options.max_shift,
-            options.transition
-        );
-        Ok(Self {
+        Ok(Self { layers, options })
+    }
+
+    pub(super) fn activate(self) -> ParallaxScene {
+        let layers: Vec<_> = self
+            .layers
+            .into_iter()
+            .map(|(source, depth)| {
+                let (width, height) = source.dimensions();
+                ImagePlane {
+                    source,
+                    width,
+                    height,
+                    depth,
+                    image: None,
+                    last_uploaded_gen: u64::MAX,
+                }
+            })
+            .collect();
+        let dimensions = (layers[0].width, layers[0].height);
+        ParallaxScene {
             layers,
             dimensions,
-            max_shift: options.max_shift,
-            motion: Motion::new(options.transition),
+            max_shift: self.options.max_shift,
+            motion: Motion::new(self.options.transition),
             pointer_active: false,
             reduced_motion: false,
-        })
+        }
+    }
+}
+
+impl ParallaxScene {
+    pub(super) fn upload_initial(
+        &mut self,
+        device: &optics_gfx::Device,
+    ) -> Result<(), optics_gfx::Error> {
+        let now = Instant::now();
+        self.layers
+            .iter_mut()
+            .try_for_each(|layer| layer.poll_and_upload(device, now))
+    }
+
+    pub(super) fn retire(self) -> Vec<StillSource> {
+        self.layers.into_iter().map(|layer| layer.source).collect()
     }
 
     pub(super) fn dimensions(&self) -> (u32, u32) {
@@ -297,7 +307,9 @@ impl ParallaxScene {
             self.motion.advance(now);
         }
         for layer in &mut self.layers {
-            layer.poll_and_upload(device, now);
+            if let Err(error) = layer.poll_and_upload(device, now) {
+                log::warn!("wallpaper: parallax upload failed: {error}");
+            }
             let Some(image) = layer.image.as_ref() else {
                 continue;
             };
@@ -390,15 +402,16 @@ mod tests {
 
     #[test]
     fn bundled_alpine_planes_decode_as_a_scene() {
-        let root =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/wallpapers/parallax-alpine");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/wallpapers/parallax-alpine");
         let specs = [
             ParallaxLayerSpec::new(root.join("far.png"), 0.0),
             ParallaxLayerSpec::new(root.join("mid.png"), 0.45),
             ParallaxLayerSpec::new(root.join("near.png"), 1.0),
         ];
-        let scene = ParallaxScene::load(&specs, ParallaxOptions::default())
-            .expect("bundled Alpine planes decode");
+        let scene = PreparedParallax::load(&specs, ParallaxOptions::default())
+            .expect("bundled Alpine planes decode")
+            .activate();
         assert_eq!(scene.layers.len(), 3);
         assert_eq!(scene.dimensions(), (1662, 946));
     }

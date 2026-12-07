@@ -21,6 +21,7 @@ pub(super) enum AppPickControl {
     /// Open the picker with the request's choices; the reply completes when
     /// the user confirms or cancels.
     Start {
+        deadline: std::time::Instant,
         choices: Vec<String>,
         subject: Option<String>,
         last_choice: Option<String>,
@@ -42,14 +43,22 @@ impl CompositorRuntime<'_> {
     /// screenshot freeze to arm: the picker chrome opens over the live scene
     /// as soon as the request is accepted.
     pub(super) fn drain_app_pick_controls(&mut self) {
-        while let Ok(request) = self.app_pick_rx.try_recv() {
+        for index in 0.. {
+            let Some(request) = self.app_pick_rx.take(index) else {
+                break;
+            };
             match request.action {
                 AppPickControl::Start {
+                    deadline,
                     choices,
                     subject,
                     last_choice,
                     reply,
                 } => {
+                    if std::time::Instant::now() >= deadline {
+                        let _ = reply.send(Err("prompt expired before it opened".to_owned()));
+                        continue;
+                    }
                     if self.pending_app_pick.is_some() || self.pending_pick.is_some() {
                         let _ =
                             reply.send(Err("another interactive pick is in progress".to_owned()));

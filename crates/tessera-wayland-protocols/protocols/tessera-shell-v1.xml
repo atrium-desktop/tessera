@@ -1,0 +1,333 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="tessera_shell_v1">
+  <copyright>
+    Copyright © 2026 Tessera Maintainers
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <description summary="private role for Tessera's supervised desktop shell">
+    A private protocol between the Tessera compositor and the one desktop
+    shell process it supervises (ADR-0297). The global is advertised only to
+    the client the compositor attached for the current shell generation;
+    every other client, including one running as the same user, never sees
+    it. Pixels, damage, input and opaque regions, buffer release, frame
+    callbacks, scale and cursor shape use the core and standard extension
+    protocols unchanged.
+  </description>
+
+  <interface name="tessera_shell_v1" version="1">
+    <description summary="shell role manager">
+      Assigns the panel role to one wl_surface of the shell generation.
+    </description>
+
+    <enum name="error">
+      <entry name="role" value="0" summary="the wl_surface already has another role"/>
+      <entry name="already_constructed" value="1" summary="this generation already has a panel"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the manager">
+        Destroys the manager. Existing panel objects are unaffected.
+      </description>
+    </request>
+
+    <request name="get_panel">
+      <description summary="assign the panel role">
+        Assign the panel role to a wl_surface that has no role and no buffer
+        attached. The compositor answers with a configure event; the client
+        must ack it before attaching a buffer.
+      </description>
+      <arg name="id" type="new_id" interface="tessera_shell_panel_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+
+  <interface name="tessera_shell_panel_v1" version="1">
+    <description summary="the shell's output-sized panel surface">
+      The panel covers the primary output's logical rectangle, stacked above
+      client windows and below compositor-owned chrome. A null buffer unmaps
+      it. The compositor shows it only while the session is unlocked and no
+      compositor-owned exclusive presentation is active. Pointer input reaches
+      it only inside the committed input region.
+    </description>
+
+    <enum name="error">
+      <entry name="invalid_reservation" value="0" summary="a reservation edge is negative"/>
+      <entry name="unconfigured_buffer" value="1" summary="a buffer was attached before the first ack_configure"/>
+      <entry name="invalid_serial" value="2" summary="ack_configure named an unknown serial"/>
+      <entry name="invalid_keyboard_interactivity" value="3" summary="an unknown keyboard_interactivity value"/>
+      <entry name="invalid_session_action" value="4" summary="an unknown session_action value"/>
+      <entry name="invalid_builtin" value="5" summary="an unknown builtin value"/>
+      <entry name="invalid_array" value="6" summary="a malformed or oversized record array"/>
+      <entry name="invalid_edge" value="7" summary="an unknown edge value"/>
+    </enum>
+
+    <enum name="keyboard_interactivity">
+      <entry name="none" value="0" summary="the panel never takes keyboard focus"/>
+      <entry name="exclusive" value="1" summary="the panel takes keyboard focus while mapped"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the panel role object">
+        Unmaps the panel and withdraws its reservation and keyboard focus.
+      </description>
+    </request>
+
+    <request name="ack_configure">
+      <description summary="acknowledge a configure event"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="set_reservation">
+      <description summary="reserve output edges from the work area">
+        Logical pixels at each edge of the primary output that tiled and
+        maximized windows avoid. The compositor clamps each edge so the
+        remaining work area is never empty. Double-buffered: applied on the
+        next wl_surface.commit.
+      </description>
+      <arg name="top" type="int"/>
+      <arg name="right" type="int"/>
+      <arg name="bottom" type="int"/>
+      <arg name="left" type="int"/>
+    </request>
+
+    <request name="set_keyboard_interactivity">
+      <description summary="request or release keyboard focus">
+        Double-buffered: applied on the next wl_surface.commit.
+      </description>
+      <arg name="mode" type="uint" enum="keyboard_interactivity"/>
+    </request>
+
+    <enum name="session_action">
+      <entry name="lock" value="0"/>
+      <entry name="suspend" value="1"/>
+      <entry name="reboot" value="2"/>
+      <entry name="power_off" value="3"/>
+    </enum>
+
+    <request name="session_action">
+      <description summary="ask the compositor for a session transition">
+        The user asked the shell to lock the session or change the machine's
+        power state. Lock takes effect through the compositor's lock path;
+        a power transition first passes the compositor's own consent prompt.
+      </description>
+      <arg name="action" type="uint" enum="session_action"/>
+    </request>
+
+    <enum name="builtin">
+      <entry name="screenshot_selector" value="0" summary="the interactive region capture"/>
+    </enum>
+
+    <request name="open_builtin">
+      <description summary="open a compositor-owned application">
+        The user activated an application the compositor presents itself,
+        such as the screenshot region selector.
+      </description>
+      <arg name="app" type="uint" enum="builtin"/>
+    </request>
+
+    <enum name="edge">
+      <entry name="top" value="0"/>
+      <entry name="bottom" value="1"/>
+      <entry name="left" value="2"/>
+      <entry name="right" value="3"/>
+    </enum>
+
+    <request name="set_dock">
+      <description summary="the dock's edge and whether it is shown">
+        Input policy at the output edges (hot zones) follows the dock: its
+        edge decides where the dock's hot zone sits, and a shown dock stands
+        that zone down. Double-buffered: applied on the next
+        wl_surface.commit.
+      </description>
+      <arg name="edge" type="uint" enum="edge"/>
+      <arg name="expanded" type="uint" summary="1 while the dock is shown"/>
+    </request>
+
+    <request name="set_immersive">
+      <description summary="whether an immersive shell surface owns the output">
+        While Pivot or the Control Center is open, compositor edge chrome
+        (hot zones) stands down. Double-buffered: applied on the next
+        wl_surface.commit.
+      </description>
+      <arg name="immersive" type="uint"/>
+    </request>
+
+    <request name="set_minimize_targets">
+      <description summary="where minimizing windows fly to">
+        An array of records, each a little-endian u64 window id followed by
+        four i32 values (x, y, width, height) in panel-local logical pixels.
+        Unknown windows are ignored; at most 256 records. Double-buffered:
+        applied on the next wl_surface.commit.
+      </description>
+      <arg name="targets" type="array"/>
+    </request>
+
+    <request name="set_live_previews">
+      <description summary="client windows the compositor draws into the panel">
+        An array of records, each a little-endian u64 window id, four i32
+        values (x, y, width, height) of the preview rectangle in panel-local
+        logical pixels, and three f32 values: corner radius, opacity and
+        content brightness. The compositor draws each window's live content
+        into its rectangle directly above the panel, clipped to the panel,
+        only while the panel is presented. Windows the user's seat does not
+        control are ignored; at most 32 records. Double-buffered: applied on
+        the next wl_surface.commit, so content and the shell's frame around
+        it change together.
+      </description>
+      <arg name="previews" type="array"/>
+    </request>
+
+    <request name="pong">
+      <description summary="answer a ping">
+        Answer the ping with this serial. A pong naming any other serial is
+        ignored.
+      </description>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="set_backdrop_bodies">
+      <description summary="replace the panel's backdrop shapes">
+        The compositor applies this list with the next wl_surface.commit.
+        Each record holds six little-endian IEEE 754 floats: x, y, width,
+        height, corner radius and opacity in logical panel coordinates.
+        At most 32 bodies are allowed. An empty array clears the list.
+        The compositor chooses the backdrop material.
+      </description>
+      <arg name="bodies" type="array"/>
+    </request>
+
+    <event name="configure">
+      <description summary="the panel's logical size">
+        The logical size of the primary output. The client resizes its
+        buffer accordingly and acks the serial before its next commit.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </event>
+
+    <event name="closed">
+      <description summary="the role was revoked">
+        The compositor withdrew the panel. The client should destroy the
+        object; further requests are ignored.
+      </description>
+    </event>
+
+    <enum name="osd_kind">
+      <entry name="battery" value="0"/>
+      <entry name="wireless" value="1"/>
+      <entry name="bluetooth" value="2"/>
+      <entry name="output" value="3" summary="playback moved to another audio output"/>
+      <entry name="volume" value="4"/>
+      <entry name="brightness" value="5"/>
+    </enum>
+
+    <event name="show_osd">
+      <description summary="raise a transient system reading">
+        A compositor-observed change worth a transient reading (a volume key,
+        a network transition). A new reading replaces the current one. The
+        strings are already localized; an empty detail means none.
+      </description>
+      <arg name="kind" type="uint" enum="osd_kind"/>
+      <arg name="title" type="string"/>
+      <arg name="detail" type="string"/>
+      <arg name="level" type="int" summary="percentage, or -1 for none"/>
+      <arg name="critical" type="uint" summary="1 for the escalated tone"/>
+    </event>
+
+    <event name="show_glance">
+      <description summary="raise the glance HUD">
+        The user asked for the read-only glance HUD (a key binding, a
+        workspace switch or a hot zone).
+      </description>
+    </event>
+
+    <event name="battery_alert">
+      <description summary="raise the low-battery barrier">
+        The battery reached the lowest configured threshold. The shell shows
+        its modal alert until the user dismisses it or the compositor sends
+        battery_alert_cancel.
+      </description>
+      <arg name="percent" type="uint"/>
+      <arg name="critical" type="uint" summary="1 for the critical wording"/>
+    </event>
+
+    <event name="battery_alert_cancel">
+      <description summary="withdraw the low-battery barrier"/>
+    </event>
+
+    <enum name="surface">
+      <entry name="control_center" value="0"/>
+      <entry name="pivot" value="1"/>
+    </enum>
+
+    <enum name="present_mode">
+      <entry name="toggle" value="0"/>
+      <entry name="open" value="1"/>
+      <entry name="close" value="2"/>
+    </enum>
+
+    <event name="present">
+      <description summary="open, close or toggle a shell surface">
+        A compositor key binding, gesture or hot zone addressed a shell
+        surface.
+      </description>
+      <arg name="surface" type="uint" enum="surface"/>
+      <arg name="mode" type="uint" enum="present_mode"/>
+    </event>
+
+    <enum name="hot_zone_slot">
+      <entry name="top" value="0"/>
+      <entry name="bottom" value="1"/>
+      <entry name="left" value="2"/>
+      <entry name="right" value="3"/>
+      <entry name="top_left" value="4"/>
+      <entry name="top_right" value="5"/>
+      <entry name="bottom_left" value="6"/>
+      <entry name="bottom_right" value="7"/>
+    </enum>
+
+    <event name="summon_dock">
+      <description summary="a hot zone summoned the dock">
+        The user activated the dock's hot zone on this slot.
+      </description>
+      <arg name="slot" type="uint" enum="hot_zone_slot"/>
+    </event>
+
+    <event name="dismiss_modal">
+      <description summary="the compositor's modal escape chord">
+        Every modal the shell presents must exit through its safe-negative
+        answer, exactly as if the user had pressed Escape in it.
+      </description>
+    </event>
+
+    <event name="ping">
+      <description summary="check that the shell is responsive">
+        The client must answer with pong as soon as it dispatches this
+        event. The compositor pings while the panel is presented and the
+        shell is being used; a shell that leaves a ping unanswered past the
+        compositor's deadline is disconnected and replaced.
+      </description>
+      <arg name="serial" type="uint"/>
+    </event>
+  </interface>
+</protocol>

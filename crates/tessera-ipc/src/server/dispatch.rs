@@ -12,6 +12,7 @@ fn is_builtin_scope_name(name: &str) -> bool {
             | LOCAL_PORTAL_SCOPE
             | LOCAL_SETTINGS_SCOPE
             | LOCAL_IDLE_SCOPE
+            | LOCAL_SHELL_SCOPE
     )
 }
 
@@ -960,6 +961,30 @@ pub(super) fn drive_read_loop<H: Handler>(
                     }
                 }
             }
+            Request::GetFrameStats => {
+                let scope = effective_scope(
+                    handler,
+                    scope_name.as_deref(),
+                    &granted_scope,
+                    principal.as_deref(),
+                );
+                if granted.query
+                    && scope.as_ref().is_some_and(|scope| {
+                        scope.permits_actor_observation(
+                            principal.is_some(),
+                            ActorCapability::ObserveSystem,
+                        )
+                    })
+                {
+                    Response::FrameStats {
+                        snapshot: handler.frame_stats(),
+                    }
+                } else {
+                    Response::Error {
+                        message: "GetFrameStats requires the query capability".into(),
+                    }
+                }
+            }
             Request::Settings {
                 expected_revision,
                 action,
@@ -1091,6 +1116,10 @@ pub(super) fn drive_read_loop<H: Handler>(
                     } else {
                         Some("out of scope: the Settings scope permits no such command".to_owned())
                     }
+                } else if scope_name.as_deref() == Some(LOCAL_SHELL_SCOPE) && need.session {
+                    // The shell holds `session` only to commit settings
+                    // transactions (ADR-0297); session commands stay closed.
+                    Some("out of scope: the shell scope permits no session command".to_owned())
                 } else if !allowed {
                     Some("command requires a capability not granted".to_owned())
                 } else if !lease_alive {
@@ -1142,8 +1171,10 @@ pub(super) fn drive_read_loop<H: Handler>(
                         Err(message) => Response::Error { message },
                     }
                 } else {
-                    handler.command(conn_id, principal.as_deref(), cmd);
-                    Response::Ok
+                    match handler.command(conn_id, principal.as_deref(), cmd) {
+                        Ok(()) => Response::Ok,
+                        Err(message) => Response::Error { message },
+                    }
                 }
             }
             Request::Transact {
@@ -1259,6 +1290,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                             // their handshake-time ceiling (ADR-0125).
                             filter: principal.is_some().then(|| live_scope.clone()),
                             topics: None,
+                            version,
                         },
                     );
                     sub_id = Some(id);
@@ -1300,6 +1332,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                                 // and scope filter as `GetJournal` (ADR-0125).
                                 filter: principal.is_some().then(|| live_scope.clone()),
                                 topics,
+                                version,
                             },
                         );
                         journal_sub_id = Some(id);

@@ -182,15 +182,15 @@ jobs:
         run: cargo nextest run --profile ci --locked --workspace
       - name: Check selective chrome builds
         run: |
-          cargo check --locked -p tessera --no-default-features
-          cargo check --locked -p tessera --no-default-features --features chrome-control-center
-          cargo check --locked -p tessera --no-default-features \
+          cargo check --locked -p tessera-shell-client --no-default-features
+          cargo check --locked -p tessera-shell-client --no-default-features --features chrome-control-center
+          cargo check --locked -p tessera-shell-client --no-default-features \
             --features chrome-dock,chrome-pivot
       - name: Build release binaries
         run: cargo build --locked --release --workspace
       - name: Verify release binaries link Optics statically
         run: |
-          for bin in tessera tessera-idle tessera-lock tessera-settings tessera-mcp tessera-networkd tessera-cast tessera-castd; do
+          for bin in tessera tessera-idle tessera-lock tessera-settings tessera-shell tessera-mcp tessera-networkd tessera-cast tessera-castd; do
             path="target/release/$bin"
             test -x "$path"
             needed=$(readelf -d -- "$path" | sed -n \

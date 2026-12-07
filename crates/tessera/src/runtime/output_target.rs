@@ -13,10 +13,12 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 
 /// Bounded frame-acquire wait for compositor-owned offscreen DRM targets.
 ///
-/// Mirrors the union DRM acquire timeout (`presentation.rs`): offscreen rings
-/// have no external swapchain presentation engine, so a 2 ms timeout turns any
-/// startup or 4K GPU burst into spurious retry loops and target teardowns.
-pub(super) const TARGET_ACQUIRE_TIMEOUT_NS: u64 = 250_000_000;
+/// Mirrors the union DRM acquire timeout (`presentation.rs`): 16 ms is long
+/// enough to absorb normal 3K/4K GPU bursts without spurious retries, while
+/// preventing a backed-up GPU or starved kernel driver under compile load from
+/// freezing the main event loop and `libinput` for hundreds of milliseconds.
+/// A timeout returns `RetryWait::Deadline` and preserves accumulated damage.
+pub(super) const TARGET_ACQUIRE_TIMEOUT_NS: u64 = 16_000_000;
 
 /// Maximum number of cached source DMA-BUF Vulkan imports per target.
 ///
@@ -301,6 +303,7 @@ impl CompositorRuntime<'_> {
         if self.host.name() != "drm" {
             self.output_targets.clear();
             self.output_target_failures.clear();
+            self.plane_state.deactivate_all();
             return;
         }
         let outputs = self.server.output_infos();
@@ -321,6 +324,8 @@ impl CompositorRuntime<'_> {
                 (output.connector.clone(), (mode, source, pipeline))
             })
             .collect::<std::collections::BTreeMap<_, _>>();
+        let live_connectors: Vec<&str> = desired.keys().map(String::as_str).collect();
+        self.plane_state.retain_outputs(&live_connectors);
         let mut recreated_sources = std::collections::BTreeSet::new();
         self.output_targets.retain(|connector, target| {
             let keep = desired

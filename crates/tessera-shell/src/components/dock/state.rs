@@ -285,6 +285,43 @@ impl DockState {
         }
     }
 
+    /// The rectangle [`Self::live_panel_contains`] accepts: the panel's
+    /// span along its edge, extended through the screen edge so a pointer
+    /// pinned against the bezel still hits it.
+    #[must_use]
+    pub fn live_panel_region(
+        position: DockPosition,
+        current_panel: Rect,
+        display: (f32, f32),
+    ) -> Rect {
+        match position {
+            DockPosition::Top => Rect {
+                x: current_panel.x,
+                y: 0.0,
+                w: current_panel.w,
+                h: (current_panel.y + current_panel.h).max(0.0),
+            },
+            DockPosition::Bottom => Rect {
+                x: current_panel.x,
+                y: current_panel.y,
+                w: current_panel.w,
+                h: (display.1 - current_panel.y).max(0.0),
+            },
+            DockPosition::Left => Rect {
+                x: 0.0,
+                y: current_panel.y,
+                w: (current_panel.x + current_panel.w).max(0.0),
+                h: current_panel.h,
+            },
+            DockPosition::Right => Rect {
+                x: current_panel.x,
+                y: current_panel.y,
+                w: (display.0 - current_panel.x).max(0.0),
+                h: current_panel.h,
+            },
+        }
+    }
+
     /// Whether cursor is inside the live sliding panel and its anchored edge gap.
     #[must_use]
     pub fn live_panel_contains(

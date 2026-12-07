@@ -164,6 +164,7 @@ impl Server {
             self.begin_workspace_slide(old, new, direction);
         }
         self.drop_focus_if_hidden();
+        self.sync_suspended_states();
         unsafe { ffi::wl_display_flush_clients(self.state.display) };
     }
 
@@ -209,7 +210,30 @@ impl Server {
             self.begin_workspace_slide(old, new, direction);
         }
         self.drop_focus_if_hidden();
+        self.sync_suspended_states();
         unsafe { ffi::wl_display_flush_clients(self.state.display) };
+    }
+
+    /// Synchronize `xdg_toplevel.state.suspended` (xdg-shell v6+) for every
+    /// mapped toplevel based on whether it is visible on an active workspace
+    /// and unminimized.
+    pub(crate) fn sync_suspended_states(&mut self) {
+        let visible = self.render_visible();
+        let toplevels: Vec<*mut SurfaceRec> = self
+            .state
+            .live_surfaces()
+            .filter(|&p| unsafe { !(*p).xdg_toplevel.is_null() && (*p).xdg_toplevel_version >= 6 })
+            .collect();
+        for rec in toplevels {
+            unsafe {
+                let should_suspend =
+                    (*rec).window.minimized || !visible.contains(&(*rec).window.id);
+                if (*rec).xdg_suspended != should_suspend {
+                    (*rec).xdg_suspended = should_suspend;
+                    reconfigure_with_state(rec);
+                }
+            }
+        }
     }
 
     /// Move a toplevel to a workspace by id (ADR-0025). If the target is not
@@ -1607,6 +1631,7 @@ impl Server {
             extensions::resend_fractional_scales(self.state.as_ref() as *const State as *mut State)
         };
         unsafe { extensions::session_lock_outputs_changed(self.state.as_mut()) };
+        self.shell_outputs_changed();
         unsafe { ffi::wl_display_flush_clients(self.state.display) };
     }
 

@@ -78,7 +78,7 @@ fn a_cast_over_networkmanager_streams_to_the_sink_and_leaves_the_group() {
             &format!("127.0.0.1:{port}"),
             "--play",
             "--rtp-port",
-            "19000",
+            "0",
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -90,7 +90,10 @@ fn a_cast_over_networkmanager_streams_to_the_sink_and_leaves_the_group() {
     let source_text = text(&source);
     let sink_text = text(&sink);
 
-    assert!(source.status.success(), "caster:\n{source_text}");
+    assert!(
+        source.status.success(),
+        "caster:\n{source_text}\nsink:\n{sink_text}"
+    );
     assert!(sink.status.success(), "sink:\n{sink_text}");
     assert!(
         source_text.contains("radio: NetworkManager"),

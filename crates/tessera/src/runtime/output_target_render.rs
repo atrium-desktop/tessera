@@ -326,9 +326,23 @@ impl CompositorRuntime<'_> {
     /// and the Vulkan device when an unmerged fence wait times out or fails
     /// (ADR-0264, `[INV-ARCH-159]`).
     fn wait_unmerged_or_sync_all(&mut self, fence: &CompletionFence) {
+        let wait_start = std::time::Instant::now();
+        self.active_frame_profile
+            .flags
+            .insert(tessera_composite::presentation::FrameFlags::HAD_SYNC_WAIT);
         if fence.wait_all(UNMERGED_FENCE_WAIT_TIMEOUT) {
+            self.active_frame_profile.stages.sync_wait_us = self
+                .active_frame_profile
+                .stages
+                .sync_wait_us
+                .saturating_add(tessera_composite::presentation::duration_to_us(
+                    wait_start.elapsed(),
+                ));
             return;
         }
+        self.active_frame_profile
+            .flags
+            .insert(tessera_composite::presentation::FrameFlags::HAD_WAIT_IDLE);
         log::warn!(
             "{}: unmerged completion fence wait did not finish cleanly; synchronizing backend and Vulkan device",
             self.host.name()
@@ -340,6 +354,13 @@ impl CompositorRuntime<'_> {
             );
         }
         self.device.wait_idle();
+        self.active_frame_profile.stages.sync_wait_us = self
+            .active_frame_profile
+            .stages
+            .sync_wait_us
+            .saturating_add(tessera_composite::presentation::duration_to_us(
+                wait_start.elapsed(),
+            ));
     }
 
     /// Release retired client buffers immediately after a composited frame
@@ -384,7 +405,18 @@ impl CompositorRuntime<'_> {
                 completion_fence = CompletionFence::Signaled;
             }
             RetiredReleaseAction::WaitDeviceAndRelease => {
+                let wait_start = std::time::Instant::now();
+                self.active_frame_profile
+                    .flags
+                    .insert(tessera_composite::presentation::FrameFlags::HAD_WAIT_IDLE);
                 self.device.wait_idle();
+                self.active_frame_profile.stages.sync_wait_us = self
+                    .active_frame_profile
+                    .stages
+                    .sync_wait_us
+                    .saturating_add(tessera_composite::presentation::duration_to_us(
+                        wait_start.elapsed(),
+                    ));
                 self.server
                     .release_retired_buffers_on_outputs(presented_outputs, None);
                 completion_fence = CompletionFence::Signaled;
@@ -446,7 +478,18 @@ impl CompositorRuntime<'_> {
             return;
         }
         if self.host.presents_through_host_swapchain() {
+            let wait_start = std::time::Instant::now();
+            self.active_frame_profile
+                .flags
+                .insert(tessera_composite::presentation::FrameFlags::HAD_WAIT_IDLE);
             self.device.wait_idle();
+            self.active_frame_profile.stages.sync_wait_us = self
+                .active_frame_profile
+                .stages
+                .sync_wait_us
+                .saturating_add(tessera_composite::presentation::duration_to_us(
+                    wait_start.elapsed(),
+                ));
             self.server.release_retired_buffers(None);
             return;
         }
@@ -468,7 +511,18 @@ impl CompositorRuntime<'_> {
                 self.server.release_retired_buffers(None);
             }
             RetiredReleaseAction::WaitDeviceAndRelease => {
+                let wait_start = std::time::Instant::now();
+                self.active_frame_profile
+                    .flags
+                    .insert(tessera_composite::presentation::FrameFlags::HAD_WAIT_IDLE);
                 self.device.wait_idle();
+                self.active_frame_profile.stages.sync_wait_us = self
+                    .active_frame_profile
+                    .stages
+                    .sync_wait_us
+                    .saturating_add(tessera_composite::presentation::duration_to_us(
+                        wait_start.elapsed(),
+                    ));
                 self.server.release_retired_buffers(None);
             }
         }
@@ -625,11 +679,18 @@ impl CompositorRuntime<'_> {
                     let dst_h = fh * mode.1 as f32;
                     let full_w = presented.width.max(1) as f32;
                     let full_h = presented.height.max(1) as f32;
-                    let mut frame = match group_targets.surfaces[idx]
-                        .begin_frame_timeout_with_damage(
-                            TARGET_ACQUIRE_TIMEOUT_NS,
-                            &optics_gfx::Damage::Full,
-                        ) {
+                    let acquire_start = std::time::Instant::now();
+                    let acquire_res = group_targets.surfaces[idx].begin_frame_timeout_with_damage(
+                        TARGET_ACQUIRE_TIMEOUT_NS,
+                        &optics_gfx::Damage::Full,
+                    );
+                    self.active_frame_profile.stages.acquire_us =
+                        self.active_frame_profile.stages.acquire_us.saturating_add(
+                            tessera_composite::presentation::duration_to_us(
+                                acquire_start.elapsed(),
+                            ),
+                        );
+                    let mut frame = match acquire_res {
                         Ok(frame) => frame,
                         Err(error) => {
                             log::debug!(
@@ -643,6 +704,9 @@ impl CompositorRuntime<'_> {
                             break;
                         }
                     };
+                    let render_start = std::time::Instant::now();
+                    let shell_submit_us: u32 = 0;
+                    let mut submit_elapsed_us: u32 = 0;
                     let submitted = (|| -> Result<optics_gfx::SubmittedFrame<'_>, String> {
                         let session = group_targets.canvases[idx]
                             .begin_session(
@@ -720,8 +784,30 @@ impl CompositorRuntime<'_> {
                             }
                         }
                         session.end().map_err(|error| error.to_string())?;
-                        frame.submit().map_err(|error| error.to_string())
+                        let submit_start = std::time::Instant::now();
+                        let res = frame.submit().map_err(|error| error.to_string());
+                        submit_elapsed_us =
+                            tessera_composite::presentation::duration_to_us(submit_start.elapsed());
+                        res
                     })();
+                    let total_render_block_us =
+                        tessera_composite::presentation::duration_to_us(render_start.elapsed());
+                    self.active_frame_profile.stages.shell_us = self
+                        .active_frame_profile
+                        .stages
+                        .shell_us
+                        .saturating_add(shell_submit_us);
+                    self.active_frame_profile.stages.submit_us = self
+                        .active_frame_profile
+                        .stages
+                        .submit_us
+                        .saturating_add(submit_elapsed_us);
+                    self.active_frame_profile.stages.render_us =
+                        self.active_frame_profile.stages.render_us.saturating_add(
+                            total_render_block_us
+                                .saturating_sub(shell_submit_us)
+                                .saturating_sub(submit_elapsed_us),
+                        );
                     let submitted = match submitted {
                         Ok(submitted) => submitted,
                         Err(error) => {
@@ -734,19 +820,25 @@ impl CompositorRuntime<'_> {
                             break;
                         }
                     };
-                    let exported =
-                        match export_target_dmabuf(&group_targets.surfaces[idx], explicit_sync) {
-                            Ok(exported) => exported,
-                            Err(error) => {
-                                log::warn!(
-                                    "{}: capture target export failed for {connector}: {error}",
-                                    self.host.name()
-                                );
-                                permanently_failed.insert(connector.clone());
-                                group_ok = false;
-                                break;
-                            }
-                        };
+                    let export_start = std::time::Instant::now();
+                    let export_result =
+                        export_target_dmabuf(&group_targets.surfaces[idx], explicit_sync);
+                    self.active_frame_profile.stages.submit_us =
+                        self.active_frame_profile.stages.submit_us.saturating_add(
+                            tessera_composite::presentation::duration_to_us(export_start.elapsed()),
+                        );
+                    let exported = match export_result {
+                        Ok(exported) => exported,
+                        Err(error) => {
+                            log::warn!(
+                                "{}: capture target export failed for {connector}: {error}",
+                                self.host.name()
+                            );
+                            permanently_failed.insert(connector.clone());
+                            group_ok = false;
+                            break;
+                        }
+                    };
                     submitted_frames.push((idx, submitted));
                     commit_batch.push(RenderTargetCommit::from_exported(
                         connector.clone(),
@@ -755,7 +847,13 @@ impl CompositorRuntime<'_> {
                 }
 
                 if group_ok && !commit_batch.is_empty() {
-                    match self.host.present_render_targets(commit_batch) {
+                    let commit_start = std::time::Instant::now();
+                    let commit_res = self.host.present_render_targets(commit_batch);
+                    self.active_frame_profile.stages.commit_us =
+                        self.active_frame_profile.stages.commit_us.saturating_add(
+                            tessera_composite::presentation::duration_to_us(commit_start.elapsed()),
+                        );
+                    match commit_res {
                         Ok(kms_fence) => {
                             kms_fence.append_to(&mut kms_fences);
                             for (idx, submitted) in submitted_frames {
@@ -839,13 +937,41 @@ impl CompositorRuntime<'_> {
     /// Whether a union-composed frame (capture, freeze, stream, or fallback
     /// chrome state) can present through every physical output target.
     pub(super) fn can_present_union_targets(&self) -> bool {
-        if self.host.name() != "drm" || self.overlay_state.active().is_some() {
+        if self.host.name() != "drm" || !self.plane_state.is_empty() {
             return false;
         }
         self.output_targets_cover_all_physical()
     }
 
-    /// Resolve the live DMA-BUF descriptor for the currently active KMS overlay
+    /// Resolve live DMA-BUF descriptors for every active per-output KMS
+    /// overlay/underlay placement (ADR-0291).
+    pub(super) fn active_overlay_dmabufs(
+        &self,
+    ) -> std::collections::BTreeMap<
+        String,
+        (
+            tessera_composite::presentation::OverlayPlacement,
+            tessera_primitives::SurfaceDmabuf,
+        ),
+    > {
+        if self.plane_state.is_empty() {
+            return std::collections::BTreeMap::new();
+        }
+        let sets = self.server.desktop_frame_sets();
+        let mut resolved = std::collections::BTreeMap::new();
+        for (connector, active) in self.plane_state.iter() {
+            if let Some(frame) = sets
+                .dmabuf
+                .iter()
+                .find(|frame| frame.id == active.surface_id)
+            {
+                resolved.insert(connector.to_owned(), (active.clone(), frame.clone()));
+            }
+        }
+        resolved
+    }
+
+    /// Resolve the live DMA-BUF descriptor for the first active KMS overlay
     /// placement, if its surface is still mapped and visible.
     pub(super) fn active_overlay_dmabuf(
         &self,
@@ -853,7 +979,7 @@ impl CompositorRuntime<'_> {
         tessera_composite::presentation::OverlayPlacement,
         tessera_primitives::SurfaceDmabuf,
     )> {
-        let active = self.overlay_state.active()?.clone();
+        let active = self.plane_state.primary_active()?.clone();
         let sets = self.server.desktop_frame_sets();
         // `sets.dmabuf` covers both toplevel surfaces (overlay above Primary)
         // and subsurfaces (video underlay below Primary, ADR-0277).
@@ -881,7 +1007,7 @@ impl CompositorRuntime<'_> {
         &mut self,
         damage: &FrameDamage,
         primary_damage: &FrameDamage,
-        overlay_buffer_changed: bool,
+        changed_overlay_surfaces: &[usize],
         sampled_surface_ids: &[usize],
         cursor_shape: u32,
         cursor_hidden: bool,
@@ -891,25 +1017,26 @@ impl CompositorRuntime<'_> {
         last_committed_sprite_size: (u32, u32),
         mirror_cursor_dirty: bool,
         window_switcher: Option<&tessera_shell::component::WindowSwitcherPresentation>,
-        live_previews: &[tessera_shell::component::LivePreviewPresentation],
+        live_previews: &[tessera_wayland::ShellLivePreview],
     ) -> Result<PresentationOutcome, Box<dyn std::error::Error>> {
-        let overlay_pair = self.active_overlay_dmabuf();
-        if self.overlay_state.active().is_some() && overlay_pair.is_none() {
-            self.overlay_state.deactivate();
+        let active_overlays = self.active_overlay_dmabufs();
+        if active_overlays.len() != self.plane_state.len() {
+            let missing_outputs: Vec<String> = self
+                .plane_state
+                .iter()
+                .filter(|(connector, _)| !active_overlays.contains_key(*connector))
+                .map(|(connector, _)| (*connector).to_owned())
+                .collect();
+            for output in missing_outputs {
+                self.plane_state.deactivate_output(&output);
+            }
             self.damage.force_full_redraw = true;
             self.invalidate_all_surface_damage();
             return Ok(PresentationOutcome::Retry {
                 wait: RetryWait::BackendEvent,
             });
         }
-        let (active_overlay, overlay_frame) = match overlay_pair {
-            Some((active, frame)) => (Some(active), Some(frame)),
-            None => (None, None),
-        };
-        let offloaded_scene_layer = active_overlay
-            .as_ref()
-            .map(OffloadedSceneLayer::from_placement);
-        let target_primary_damage = if active_overlay.is_some() {
+        let target_primary_damage = if !active_overlays.is_empty() {
             primary_damage
         } else {
             damage
@@ -956,7 +1083,6 @@ impl CompositorRuntime<'_> {
             || self.server.workspace_slide_pending();
         let special_full = drew_preview_sources || model_active;
         let shell_composes = self.shell.requires_composition();
-        let backdrop_material = self.shell.design().material;
         let software_cursor = self.uses_software_cursor();
         let explicit_sync = self.host.explicit_sync();
         let cursor = self.input_acc.cursor;
@@ -969,11 +1095,10 @@ impl CompositorRuntime<'_> {
         let mut any_permanent_failure = false;
         let mut cursor_fallback = false;
         let mut reconfigured_or_inactive = false;
-        let mut overlay_rejected = false;
-        // Set only when a complete-set overlay commit was refused. The
-        // overlay-only swap also reports `ScanoutUnsupported` for transient
-        // placement mismatches, which must not be memoized (ADR-0270).
-        let mut overlay_commit_refused = false;
+        // Per-output overlay/underlay rejection tracking: `(connector, commit_refused)`.
+        // Only outputs whose commit actually failed are deactivated and memoized,
+        // leaving healthy outputs' active bypass planes untouched (ADR-0291).
+        let mut rejected_overlay_outputs: Vec<(String, bool)> = Vec::new();
         let mut began_renderer_frame = false;
 
         let mut targets = std::mem::take(&mut self.output_targets);
@@ -1001,9 +1126,9 @@ impl CompositorRuntime<'_> {
                         // frosted / glass bodies repaint when anything they
                         // sample changed (ADR-0253).
                         if primary.as_deref() == Some(output.connector.as_str())
-                            && let Some(plan) = backdrop::plan(
-                                backdrop_material,
-                                self.shell.backdrop_bodies(),
+                            && let Some(plan) = backdrop::plan_desktop(
+                                &self.shell,
+                                self.server,
                                 output.geometry.scale.as_f32().max(0.01),
                                 target.mode,
                             )
@@ -1030,41 +1155,42 @@ impl CompositorRuntime<'_> {
                 // Multi-output steady-state overlay-only update (ADR-0268): if
                 // this group's Primary pixels did not change while another
                 // group rendered, swap only the overlay plane here.
-                if overlay_buffer_changed
-                    && let (Some(active), Some(surface)) =
-                        (active_overlay.as_ref(), overlay_frame.as_ref())
-                    && group.outputs.contains(&active.output)
-                {
-                    match self
-                        .host
-                        .present_overlay_only(tessera_platform::host::OverlayLayer {
-                            surface,
-                            output: &active.output,
-                            target: active.target,
-                            zpos: active.zpos,
-                            underlay: active.underlay,
-                            primary_zpos: active.primary_zpos,
-                        }) {
-                        Ok(kms_fence) => {
-                            kms_fence.append_to(&mut committed_fences);
-                            presented_sources.push(active.output.clone());
-                            submitted_groups.push(vec![active.output.clone()]);
+                if !changed_overlay_surfaces.is_empty() {
+                    for (active, surface) in active_overlays.values().filter(|(active, _)| {
+                        group.outputs.contains(&active.output)
+                            && changed_overlay_surfaces.contains(&active.surface_id)
+                    }) {
+                        match self
+                            .host
+                            .present_overlay_only(tessera_platform::host::OverlayLayer {
+                                surface,
+                                output: &active.output,
+                                target: active.target,
+                                zpos: active.zpos,
+                                underlay: active.underlay,
+                                primary_zpos: active.primary_zpos,
+                            }) {
+                            Ok(kms_fence) => {
+                                kms_fence.append_to(&mut committed_fences);
+                                presented_sources.push(active.output.clone());
+                                submitted_groups.push(vec![active.output.clone()]);
+                            }
+                            Err(HostError::Drm(DrmError::ScanoutUnsupported)) => {
+                                rejected_overlay_outputs.push((active.output.clone(), false));
+                            }
+                            Err(error) => match classify_target_commit_error(&error) {
+                                TargetCommitFailure::CursorFallback => cursor_fallback = true,
+                                TargetCommitFailure::ReconfiguredOrInactive => {
+                                    reconfigured_or_inactive = true;
+                                }
+                                TargetCommitFailure::TransientBusy => {
+                                    transient_retry = Some(RetryWait::BackendEvent);
+                                }
+                                TargetCommitFailure::Permanent => {
+                                    rejected_overlay_outputs.push((active.output.clone(), false));
+                                }
+                            },
                         }
-                        Err(HostError::Drm(DrmError::ScanoutUnsupported)) => {
-                            overlay_rejected = true;
-                        }
-                        Err(error) => match classify_target_commit_error(&error) {
-                            TargetCommitFailure::CursorFallback => cursor_fallback = true,
-                            TargetCommitFailure::ReconfiguredOrInactive => {
-                                reconfigured_or_inactive = true;
-                            }
-                            TargetCommitFailure::TransientBusy => {
-                                transient_retry = Some(RetryWait::BackendEvent);
-                            }
-                            TargetCommitFailure::Permanent => {
-                                overlay_rejected = true;
-                            }
-                        },
                     }
                 }
                 continue;
@@ -1170,9 +1296,16 @@ impl CompositorRuntime<'_> {
                     } else {
                         target_current_damage.to_gfx_damage()
                     };
-                    let mut frame = match group_targets.surfaces[idx]
-                        .begin_frame_timeout_with_damage(TARGET_ACQUIRE_TIMEOUT_NS, &gfx_damage)
-                    {
+                    let acquire_start = std::time::Instant::now();
+                    let acquire_result = group_targets.surfaces[idx]
+                        .begin_frame_timeout_with_damage(TARGET_ACQUIRE_TIMEOUT_NS, &gfx_damage);
+                    self.active_frame_profile.stages.acquire_us =
+                        self.active_frame_profile.stages.acquire_us.saturating_add(
+                            tessera_composite::presentation::duration_to_us(
+                                acquire_start.elapsed(),
+                            ),
+                        );
+                    let mut frame = match acquire_result {
                         Ok(frame) => frame,
                         Err(error) => {
                             log::debug!(
@@ -1193,7 +1326,15 @@ impl CompositorRuntime<'_> {
                         }
                     };
                     let repaint = match frame.repaint_scope() {
-                        Ok(scope) => FrameDamage::from_gfx_damage(scope),
+                        Ok(scope) => {
+                            let dmg = FrameDamage::from_gfx_damage(scope);
+                            if matches!(dmg, FrameDamage::Full) {
+                                self.active_frame_profile.flags.insert(
+                                    tessera_composite::presentation::FrameFlags::DAMAGE_FULL,
+                                );
+                            }
+                            dmg
+                        }
                         Err(error) => {
                             log::warn!(
                                 "{}: repaint_scope query failed for {connector}: {error}",
@@ -1252,6 +1393,9 @@ impl CompositorRuntime<'_> {
                             entries: soft_shadow_entries.as_slice(),
                         },
                     );
+                    let output_offloaded_layer = active_overlays
+                        .get(connector)
+                        .map(|(active, _)| OffloadedSceneLayer::from_placement(active));
                     let is_primary = primary.as_deref() == Some(connector.as_str());
                     // Collect the desktop frame lists once for this output so
                     // backdrop capture and main output draw share one
@@ -1260,8 +1404,11 @@ impl CompositorRuntime<'_> {
                         .then(|| PreparedDesktopFrames::collect(self.server));
                     // The backdrop beneath frosted / glass chrome (ADR-0253),
                     // captured and filtered at this pass boundary.
-                    let backdrop_plan = if is_primary && shell_composes && chrome_in_damage_scope {
-                        backdrop::plan(backdrop_material, self.shell.backdrop_bodies(), scale, mode)
+                    let backdrop_plan = if is_primary
+                        && ((shell_composes && chrome_in_damage_scope)
+                            || self.server.shell_panel_presented())
+                    {
+                        backdrop::plan_desktop(&self.shell, self.server, scale, mode)
                             .and_then(|plan| plan.restrict_to(&canvas_damage))
                     } else {
                         None
@@ -1305,7 +1452,7 @@ impl CompositorRuntime<'_> {
                                             color_scheme,
                                             soft_shadow_layer.as_ref(),
                                             shadow_style,
-                                            offloaded_scene_layer,
+                                            output_offloaded_layer,
                                             prepared_desktop.as_ref(),
                                         );
                                         canvas.restore();
@@ -1328,6 +1475,9 @@ impl CompositorRuntime<'_> {
                         }
                         None => None,
                     };
+                    let render_start = std::time::Instant::now();
+                    let mut shell_submit_us: u32 = 0;
+                    let mut submit_elapsed_us: u32 = 0;
                     let submitted = (|| -> Result<optics_gfx::SubmittedFrame<'_>, String> {
                         let mut draw_body =
                             |session: &optics_gfx::CanvasCommands<'_>| -> Result<(), String> {
@@ -1350,7 +1500,7 @@ impl CompositorRuntime<'_> {
                                     color_scheme,
                                     soft_shadow_layer.as_ref(),
                                     shadow_style,
-                                    offloaded_scene_layer,
+                                    output_offloaded_layer,
                                     prepared_desktop.as_ref(),
                                 )
                                 .map_err(|error| error.to_string())?;
@@ -1358,7 +1508,20 @@ impl CompositorRuntime<'_> {
                                 if let Some(slab) = backdrop_slab.as_ref() {
                                     slab.draw(session);
                                 }
+                                if is_primary && !overview_active {
+                                    session.save();
+                                    session.translate(-(origin.x as f32), -(origin.y as f32));
+                                    draw_shell_panel(
+                                        session,
+                                        self.device,
+                                        self.renderer,
+                                        self.server,
+                                        scale,
+                                    );
+                                    session.restore();
+                                }
                                 if is_primary && shell_composes && chrome_in_damage_scope {
+                                    let shell_submit_start = std::time::Instant::now();
                                     let _uploads = self.device.uploads_begin();
                                     if let Err(error) =
                                         unsafe { self.shell.submit(session.as_raw() as *mut _) }
@@ -1367,6 +1530,11 @@ impl CompositorRuntime<'_> {
                                             "compositor: shell chrome render failed on {connector}: {error}"
                                         );
                                     }
+                                    shell_submit_us = shell_submit_us.saturating_add(
+                                        tessera_composite::presentation::duration_to_us(
+                                            shell_submit_start.elapsed(),
+                                        ),
+                                    );
                                 }
                                 if is_primary {
                                     if let Some(presentation) = window_switcher {
@@ -1479,8 +1647,30 @@ impl CompositorRuntime<'_> {
                             draw_body(&session)?;
                             session.end().map_err(|error| error.to_string())?;
                         }
-                        frame.submit().map_err(|error| error.to_string())
+                        let submit_start = std::time::Instant::now();
+                        let res = frame.submit().map_err(|error| error.to_string());
+                        submit_elapsed_us =
+                            tessera_composite::presentation::duration_to_us(submit_start.elapsed());
+                        res
                     })();
+                    let total_render_block_us =
+                        tessera_composite::presentation::duration_to_us(render_start.elapsed());
+                    self.active_frame_profile.stages.shell_us = self
+                        .active_frame_profile
+                        .stages
+                        .shell_us
+                        .saturating_add(shell_submit_us);
+                    self.active_frame_profile.stages.submit_us = self
+                        .active_frame_profile
+                        .stages
+                        .submit_us
+                        .saturating_add(submit_elapsed_us);
+                    self.active_frame_profile.stages.render_us =
+                        self.active_frame_profile.stages.render_us.saturating_add(
+                            total_render_block_us
+                                .saturating_sub(shell_submit_us)
+                                .saturating_sub(submit_elapsed_us),
+                        );
                     let submitted = match submitted {
                         Ok(submitted) => submitted,
                         Err(error) => {
@@ -1493,25 +1683,29 @@ impl CompositorRuntime<'_> {
                             break;
                         }
                     };
-                    let exported =
-                        match export_target_dmabuf(&group_targets.surfaces[idx], explicit_sync) {
-                            Ok(exported) => exported,
-                            Err(error) => {
-                                log::warn!(
-                                    "{}: target export failed for {connector}: {error}",
-                                    self.host.name()
-                                );
-                                if error.0
-                                    == optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY
-                                {
-                                    transient_retry = Some(RetryWait::BackendEvent);
-                                } else {
-                                    permanently_failed.insert(connector.clone());
-                                }
-                                group_ok = false;
-                                break;
+                    let export_start = std::time::Instant::now();
+                    let export_result =
+                        export_target_dmabuf(&group_targets.surfaces[idx], explicit_sync);
+                    self.active_frame_profile.stages.submit_us =
+                        self.active_frame_profile.stages.submit_us.saturating_add(
+                            tessera_composite::presentation::duration_to_us(export_start.elapsed()),
+                        );
+                    let exported = match export_result {
+                        Ok(exported) => exported,
+                        Err(error) => {
+                            log::warn!(
+                                "{}: target export failed for {connector}: {error}",
+                                self.host.name()
+                            );
+                            if error.0 == optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY {
+                                transient_retry = Some(RetryWait::BackendEvent);
+                            } else {
+                                permanently_failed.insert(connector.clone());
                             }
-                        };
+                            group_ok = false;
+                            break;
+                        }
+                    };
                     submitted_frames.push((idx, submitted));
                     rendered_sources.push(RenderedSource {
                         connector: connector.clone(),
@@ -1703,6 +1897,8 @@ impl CompositorRuntime<'_> {
                             }
                         };
                         let mirror_canvas_damage = frame_damage_scope(&mirror_repaint, mode);
+                        let render_start = std::time::Instant::now();
+                        let mut submit_elapsed_us: u32 = 0;
                         let submitted = (|| -> Result<optics_gfx::SubmittedFrame<'_>, String> {
                             let session = group_targets.canvases[idx]
                                 .begin_session(
@@ -1738,8 +1934,24 @@ impl CompositorRuntime<'_> {
                                 );
                             }
                             session.end().map_err(|error| error.to_string())?;
-                            frame.submit().map_err(|error| error.to_string())
+                            let submit_start = std::time::Instant::now();
+                            let res = frame.submit().map_err(|error| error.to_string());
+                            submit_elapsed_us = tessera_composite::presentation::duration_to_us(
+                                submit_start.elapsed(),
+                            );
+                            res
                         })();
+                        let total_render_block_us =
+                            tessera_composite::presentation::duration_to_us(render_start.elapsed());
+                        self.active_frame_profile.stages.submit_us = self
+                            .active_frame_profile
+                            .stages
+                            .submit_us
+                            .saturating_add(submit_elapsed_us);
+                        self.active_frame_profile.stages.render_us =
+                            self.active_frame_profile.stages.render_us.saturating_add(
+                                total_render_block_us.saturating_sub(submit_elapsed_us),
+                            );
                         let submitted = match submitted {
                             Ok(submitted) => submitted,
                             Err(error) => {
@@ -1834,11 +2046,11 @@ impl CompositorRuntime<'_> {
                         .map(|commit| commit.connector.clone())
                         .collect();
 
-                    let group_overlay = match (active_overlay.as_ref(), overlay_frame.as_ref()) {
-                        (Some(active), Some(surface))
-                            if committed_group_outputs.contains(&active.output) =>
-                        {
-                            Some(tessera_platform::host::OverlayLayer {
+                    let group_overlays: Vec<tessera_platform::host::OverlayLayer<'_>> =
+                        active_overlays
+                            .values()
+                            .filter(|(active, _)| committed_group_outputs.contains(&active.output))
+                            .map(|(active, surface)| tessera_platform::host::OverlayLayer {
                                 surface,
                                 output: &active.output,
                                 target: active.target,
@@ -1846,16 +2058,31 @@ impl CompositorRuntime<'_> {
                                 underlay: active.underlay,
                                 primary_zpos: active.primary_zpos,
                             })
-                        }
-                        _ => None,
-                    };
-                    let had_group_overlay = group_overlay.is_some();
+                            .collect();
+                    let group_overlay_outputs: Vec<String> = group_overlays
+                        .iter()
+                        .map(|layer| layer.output.to_owned())
+                        .collect();
+                    let had_group_overlay = !group_overlays.is_empty();
+                    let had_group_underlay = group_overlays.iter().any(|layer| layer.underlay);
 
-                    match self
+                    let commit_start = std::time::Instant::now();
+                    let commit_result = self
                         .host
-                        .present_render_targets_with_overlay(commit_batch, group_overlay)
-                    {
+                        .present_render_targets_with_overlays(commit_batch, &group_overlays);
+                    self.active_frame_profile.stages.commit_us =
+                        self.active_frame_profile.stages.commit_us.saturating_add(
+                            tessera_composite::presentation::duration_to_us(commit_start.elapsed()),
+                        );
+                    match commit_result {
                         Ok(kms_fence) => {
+                            if had_group_underlay {
+                                self.active_frame_profile.path =
+                                    tessera_composite::presentation::FramePath::Underlay;
+                            } else if had_group_overlay {
+                                self.active_frame_profile.path =
+                                    tessera_composite::presentation::FramePath::Overlay;
+                            }
                             kms_fence.append_to(&mut committed_fences);
                             committed_fences.extend(group_render_fences);
                             for (idx, submitted) in submitted_frames {
@@ -1895,11 +2122,13 @@ impl CompositorRuntime<'_> {
                                 && matches!(error, HostError::Drm(DrmError::ScanoutUnsupported))
                             {
                                 log::warn!(
-                                    "{}: per-output overlay presentation rejected; falling back to composition: {error}",
-                                    self.host.name()
+                                    "{}: per-output overlay presentation rejected on {:?}; falling back to composition: {error}",
+                                    self.host.name(),
+                                    group_overlay_outputs
                                 );
-                                overlay_rejected = true;
-                                overlay_commit_refused = true;
+                                for output in group_overlay_outputs {
+                                    rejected_overlay_outputs.push((output, true));
+                                }
                             } else {
                                 match classify_target_commit_error(&error) {
                                     TargetCommitFailure::CursorFallback => {
@@ -1945,11 +2174,13 @@ impl CompositorRuntime<'_> {
 
         self.output_targets = targets;
 
-        if overlay_rejected {
-            if overlay_commit_refused && let Some(surface) = overlay_frame.as_ref() {
-                self.remember_overlay_rejection(surface);
+        if !rejected_overlay_outputs.is_empty() {
+            for (output, commit_refused) in rejected_overlay_outputs {
+                if commit_refused && let Some((active, surface)) = active_overlays.get(&output) {
+                    self.remember_overlay_rejection_for(active, surface);
+                }
+                self.plane_state.deactivate_output(&output);
             }
-            self.overlay_state.deactivate();
             self.damage.force_full_redraw = true;
             self.invalidate_all_surface_damage();
             return Ok(PresentationOutcome::Retry {
@@ -2029,11 +2260,12 @@ impl CompositorRuntime<'_> {
                 .send_frame_callbacks(self.server.monotonic_ms(), PresentedSurfaces::Nothing);
         } else {
             let mut effective_sampled: Vec<usize> = sampled_surface_ids.to_vec();
-            if let Some(active) = active_overlay.as_ref()
-                && presented_sources.contains(&active.output)
-                && !effective_sampled.contains(&active.surface_id)
-            {
-                effective_sampled.push(active.surface_id);
+            for (active, _) in active_overlays.values() {
+                if presented_sources.contains(&active.output)
+                    && !effective_sampled.contains(&active.surface_id)
+                {
+                    effective_sampled.push(active.surface_id);
+                }
             }
             let target_refs = presented_sources
                 .iter()
@@ -2308,6 +2540,10 @@ fn last_sprite(
 
 #[cfg(test)]
 mod tests {
+    // These tests assert damage and ring ownership. Allow software Vulkan
+    // to finish earlier submissions within a bounded test deadline.
+    const TEST_ACQUIRE_TIMEOUT_NS: u64 = 2_000_000_000;
+
     use super::*;
     use tessera_desktop::output::{
         OutputGeometry, OutputInfo, OutputKind, OutputMode, OutputRole, OutputRoleSource,
@@ -2644,10 +2880,7 @@ mod tests {
         // Frame 1 (initial Full): must report Full repaint scope.
         {
             let mut frame = surface
-                .begin_frame_timeout_with_damage(
-                    TARGET_ACQUIRE_TIMEOUT_NS,
-                    &optics_gfx::Damage::Full,
-                )
+                .begin_frame_timeout_with_damage(TEST_ACQUIRE_TIMEOUT_NS, &optics_gfx::Damage::Full)
                 .unwrap();
             let repaint = FrameDamage::from_gfx_damage(frame.repaint_scope().unwrap());
             assert_eq!(repaint, FrameDamage::Full);
@@ -2665,7 +2898,7 @@ mod tests {
         let local = FrameDamage::Area(vec![rect]);
         for _ in 1..RING_DEPTH {
             let mut frame = surface
-                .begin_frame_timeout_with_damage(TARGET_ACQUIRE_TIMEOUT_NS, &local.to_gfx_damage())
+                .begin_frame_timeout_with_damage(TEST_ACQUIRE_TIMEOUT_NS, &local.to_gfx_damage())
                 .unwrap();
             let repaint = FrameDamage::from_gfx_damage(frame.repaint_scope().unwrap());
             assert_eq!(repaint, FrameDamage::Full);
@@ -2680,7 +2913,7 @@ mod tests {
         // epoch after slot 0 was partial: reusing slot 0 must yield a scoped
         // Area repaint, NOT Full.
         let mut frame = surface
-            .begin_frame_timeout_with_damage(TARGET_ACQUIRE_TIMEOUT_NS, &local.to_gfx_damage())
+            .begin_frame_timeout_with_damage(TEST_ACQUIRE_TIMEOUT_NS, &local.to_gfx_damage())
             .unwrap();
         let repaint = FrameDamage::from_gfx_damage(frame.repaint_scope().unwrap());
         assert!(
@@ -2704,7 +2937,7 @@ mod tests {
         // must force a Full repaint on the next acquire.
         surface.invalidate_damage();
         let mut frame = surface
-            .begin_frame_timeout_with_damage(TARGET_ACQUIRE_TIMEOUT_NS, &local.to_gfx_damage())
+            .begin_frame_timeout_with_damage(TEST_ACQUIRE_TIMEOUT_NS, &local.to_gfx_damage())
             .unwrap();
         let repaint = FrameDamage::from_gfx_damage(frame.repaint_scope().unwrap());
         assert_eq!(repaint, FrameDamage::Full);
@@ -2723,7 +2956,7 @@ mod tests {
         let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
 
         let mut frame = surface
-            .begin_frame_timeout_with_damage(TARGET_ACQUIRE_TIMEOUT_NS, &optics_gfx::Damage::Full)
+            .begin_frame_timeout_with_damage(TEST_ACQUIRE_TIMEOUT_NS, &optics_gfx::Damage::Full)
             .unwrap();
         let slot_before = frame.index();
         let session =
@@ -2735,7 +2968,7 @@ mod tests {
         drop(submitted);
 
         let mut retry_frame = surface
-            .begin_frame_timeout_with_damage(TARGET_ACQUIRE_TIMEOUT_NS, &optics_gfx::Damage::Full)
+            .begin_frame_timeout_with_damage(TEST_ACQUIRE_TIMEOUT_NS, &optics_gfx::Damage::Full)
             .unwrap();
         assert_eq!(
             retry_frame.index(),
@@ -2846,10 +3079,7 @@ mod tests {
             )
             .expect("sRGB union image");
             let mut frame = surface
-                .begin_frame_timeout_with_damage(
-                    TARGET_ACQUIRE_TIMEOUT_NS,
-                    &optics_gfx::Damage::Full,
-                )
+                .begin_frame_timeout_with_damage(TEST_ACQUIRE_TIMEOUT_NS, &optics_gfx::Damage::Full)
                 .expect("begin HDR frame");
             let session = canvas
                 .begin_session(

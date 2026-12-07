@@ -18,8 +18,8 @@ documentation that must move in the same change:
 | **Render, scanout, damage, or plane-role behavior** | `docs/reference/rendering.md` |
 | **Subsystem architectural refactoring or crate boundary change** | New ADR under `docs/adr/`, plus `docs/dev/architecture.md` and `xtask/dependency-policy.toml` when edges move |
 | **Chrome, control surface, or user-visible workflow change** | The matching `docs/how-to/` guide and `docs/dev/design/` where visual language is affected |
-| **Build system, test runner, or CI pipeline change** | `docs/dev/setup.md`, `docs/dev/local-dev.md`, `docs/dev/standards/testing.md`, and this document |
-| **Change to the user-facing build or startup path** | `docs/how-to/build-and-run.md`, plus `docs/dev/local-dev.md` when the development loop moves with it |
+| **Build system, test runner, or CI pipeline change** | `docs/dev/setup.md`, `docs/dev/standards/testing.md`, and this document |
+| **Change to the user-facing build or startup path** | `docs/how-to/build-and-run.md`, plus `docs/dev/local-verification.md` when the local launch or verification steps change |
 | **Contributor bootstrap or local worktree workflow change** | `docs/dev/setup.md` or `docs/dev/local-worktree.md` |
 | **New end-to-end user journey or capability** | `CHANGELOG.md`, a `docs/how-to/` guide, and `docs/tutorials/` when it changes first-run flow |
 | **Production outage, security incident, or data loss** | A postmortem following [Postmortem Standards](standards/postmortems.md), and a triage page when the symptom class is recurring |

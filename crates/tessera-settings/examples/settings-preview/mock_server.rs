@@ -252,7 +252,9 @@ impl Handler for MockSettingsHandler {
         true
     }
 
-    fn command(&self, _conn_id: u64, _subject: Option<&str>, _cmd: Command) {}
+    fn command(&self, _conn_id: u64, _subject: Option<&str>, _cmd: Command) -> Result<(), String> {
+        Ok(())
+    }
 
     fn settings_action(
         &self,

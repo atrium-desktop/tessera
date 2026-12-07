@@ -102,19 +102,27 @@ fn add_epoll_source(
     }
 }
 
-fn signal_completion(fd: &std::os::fd::OwnedFd) {
+pub(in crate::runtime) fn signal_completion(fd: &std::os::fd::OwnedFd) {
     let value = 1u64;
-    let written = unsafe {
-        libc::write(
-            std::os::fd::AsRawFd::as_raw_fd(fd),
-            (&value as *const u64).cast(),
-            std::mem::size_of::<u64>(),
-        )
-    };
-    if written != std::mem::size_of::<u64>() as isize {
+    loop {
+        let written = unsafe {
+            libc::write(
+                std::os::fd::AsRawFd::as_raw_fd(fd),
+                (&value as *const u64).cast(),
+                std::mem::size_of::<u64>(),
+            )
+        };
+        if written == std::mem::size_of::<u64>() as isize {
+            return;
+        }
         let error = std::io::Error::last_os_error();
-        if error.kind() != std::io::ErrorKind::WouldBlock {
-            log::warn!("capture completion wakeup failed: {error}");
+        match error.kind() {
+            std::io::ErrorKind::Interrupted => continue,
+            std::io::ErrorKind::WouldBlock => return,
+            _ => {
+                log::warn!("compositor completion wakeup failed: {error}");
+                return;
+            }
         }
     }
 }

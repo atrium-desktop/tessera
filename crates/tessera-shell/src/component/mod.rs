@@ -583,23 +583,23 @@ pub struct ChromeEvents {
     /// dialog this frame (ADR-0088 agent pairing). The main loop answers
     /// the waiting `PairAgent` IPC request with it.
     pub capability_pick_answered: Option<CapabilityPickResult>,
-    /// Ordered host-system mutations requested by compositor-owned UI.
+    /// Ordered host-system mutations requested by chrome.
     pub system_actions: Vec<SystemAction>,
-    /// Persistent-settings mutations requested by compositor-owned UI; the
+    /// Persistent-settings mutations requested by chrome; the
     /// `Option` is the expected snapshot revision for optimistic concurrency.
     pub settings_actions: Vec<(Option<u64>, tessera_desktop::settings::SettingsAction)>,
     /// Ordered, idempotent pin mutations requested by application menus.
-    /// Drained by the main loop, which updates `[dock] pinned` in the config
-    /// and refreshes the dock catalog.
+    /// Drained by the shell process, which saves them in its dock state and
+    /// refreshes the dock catalog.
     pub dock_pin_actions: Vec<PinAction>,
     /// The complete pinned order the dock committed this frame when the user
     /// finished dragging a tile to a new slot (entry ids in dock order).
-    /// Drained by the main loop into `DockStateStore`, like pin
+    /// Drained by the shell process into its dock state, like pin
     /// actions; the dock has already applied the order optimistically, and
     /// the resulting catalog push reconciles it.
     pub dock_reorder: Option<Vec<String>>,
     /// The screen edge the user dragged the dock to this frame. Drained by
-    /// the main loop into `DockStateStore`; the dock has
+    /// the shell process into its dock state; the dock has
     /// already switched edges optimistically.
     pub dock_position: Option<tessera_desktop::dock::DockPosition>,
     /// Ordered Interaction Domain lifecycle and authority mutations requested by trusted
@@ -674,6 +674,9 @@ pub enum ChromeCommand<'a> {
 #[derive(Clone, Copy)]
 pub enum ChromeUpdate<'a> {
     SystemStatus(&'a SystemStatus),
+    /// One notification was just posted (ADR-0297). Transient presenters
+    /// react to it; the retention history is a separate snapshot.
+    Notification(&'a tessera_desktop::notify::Notification),
     ResourceStats(&'a ResourceStats),
     InteractionDomains(&'a InteractionDomainSnapshot),
     AgentActivity(&'a AgentActivity),
@@ -798,6 +801,24 @@ pub trait Chrome {
         _workspaces: &WorkspaceSnapshot,
     ) -> bool {
         false
+    }
+
+    /// The output-logical rectangles where this component takes the pointer,
+    /// for a host that routes input by region rather than by asking
+    /// [`Chrome::captures_pointer`] per event: the shell panel's input region
+    /// (ADR-0297).
+    ///
+    /// The region must contain every point at which `captures_pointer`
+    /// answers `true` for the same state; a point outside it reaches the
+    /// window beneath. The default is no region, which is right only for a
+    /// component that never captures the pointer.
+    fn input_region(
+        &self,
+        _display: (f32, f32),
+        _windows: &[Window],
+        _workspaces: &WorkspaceSnapshot,
+    ) -> Vec<Rect> {
+        Vec::new()
     }
 
     /// Whether this component temporarily owns the chrome presentation band.
@@ -1180,6 +1201,22 @@ pub struct CompositionRequirements {
     pub blocker: Option<&'static str>,
     /// How many participating components set `visible_pixels`.
     pub blocker_count: usize,
+}
+
+/// The whole output as an input region while `active`, else none: the answer
+/// of a component that takes every pointer event while it is presented.
+#[must_use]
+pub fn full_output_region(active: bool, display: (f32, f32)) -> Vec<Rect> {
+    if active {
+        vec![Rect {
+            x: 0.0,
+            y: 0.0,
+            w: display.0.max(0.0),
+            h: display.1.max(0.0),
+        }]
+    } else {
+        Vec::new()
+    }
 }
 
 /// The last path segment of a `type_name`, keeping generic arguments intact

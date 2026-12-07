@@ -23,6 +23,7 @@ layer boundaries are prohibited.
 ├───────────────────────────────────────────────────────────────┤
 │  Layer 4: Presentation & Surfaces                             │
 │  - Chrome host: `tessera-shell`                               │
+│  - Shell process: `tessera-shell-client` (`tessera-shell`)    │
 │  - Standalone surfaces: `tessera-lock`, `tessera-wallpaper`   │
 │  - Portrait runtime: `tessera-avatar`                         │
 ├───────────────────────────────────────────────────────────────┤
@@ -121,6 +122,30 @@ remains an ordinary typed crate with no build script and no dependencies.
   [ADR-0216](../adr/0216-audio-subsystem-owns-both-directions-and-capture-is-a-privacy-reading.md)).
 
 ---
+
+### 2.8 Runtime Ownership and Fault Isolation
+
+[ADR-0294](../adr/0294-compositor-authority-and-restartable-desktop-shell.md)
+defines the runtime boundary independently of crate boundaries. A shell
+client receives only compositor-projected state, submits its own surfaces,
+and uses scoped asynchronous actions. Compositor state, input and frame
+scheduling remain authoritative when the shell stalls or disconnects.
+Cross-process ingress uses bounded admission and per-iteration work limits.
+The [verification contract](verification/runtime-architecture.md) defines
+the checks required for a component cutover.
+
+[ADR-0297](../adr/0297-shell-client-panel-role-and-supervision.md) makes that
+boundary concrete. The compositor supervises one `tessera-shell` process per
+session and hands it an anonymous Wayland endpoint, the only credential for
+the private `tessera_shell_v1` panel role. The panel is one output-sized
+surface above client windows and below compositor chrome. It hosts the Dock,
+Pivot, the Control Center and the transient readings; the compositor keeps
+trusted and scene-dependent chrome. The shell reads state and acts through
+the IPC socket under the `tessera-shell` scope, and reports the facts the
+compositor's input policy follows (input region, keyboard mode, reservation,
+dock edge) as double-buffered role state. `tessera-shell-client` may not depend
+on the server, platform, compositing engine or composition root
+(`[INV-ARCH-178]`, `check-boundaries`).
 
 ## 3. Crate Addition and Workspace Integrity
 

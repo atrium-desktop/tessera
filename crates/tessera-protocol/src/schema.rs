@@ -144,7 +144,10 @@ use crate::journal::{JournalEntry, JournalSnapshot};
 /// resets through the `tessera-idle` scope, and per-output scanout GPU
 /// ownership (`OutputInfo::scanout_device`, `dev_id`/`foreign`) for multi-GPU
 /// introspection.
-pub const PROTOCOL_VERSION: u32 = 36;
+/// Version 37 (ADR-0297) adds `Event::NotificationsChanged`, delivered only to
+/// subscriptions that negotiated version 37 or later, and the built-in
+/// `tessera-shell` scope of the supervised shell process.
+pub const PROTOCOL_VERSION: u32 = 37;
 /// Built-in owner-only scope used by native `tessera` commands for Interaction Domain
 /// recovery and administration. The Unix socket remains user-private; naming
 /// this scope opts the connection into the high-risk Interaction Domain operation allowlist
@@ -184,6 +187,11 @@ pub const LOCAL_SETTINGS_SCOPE: &str = "tessera-settings";
 /// connection-scoped compositor inhibitor. The compositor process itself
 /// stays D-Bus-free (ADR-0207).
 pub const LOCAL_IDLE_SCOPE: &str = "tessera-idle";
+/// Built-in scope for the supervised desktop shell (`tessera-shell`,
+/// ADR-0297): the window, workspace, launch, notification and system
+/// operations its components emit, plus revisioned settings transactions.
+/// Session commands are closed by name.
+pub const LOCAL_SHELL_SCOPE: &str = "tessera-shell";
 
 /// The capability classes a client may hold (ADR-0027).
 ///
@@ -1245,6 +1253,11 @@ pub enum Event {
     /// the notification itself; the queue is also queryable with
     /// [`Request::GetNotifications`].
     Notified { notification: Notification },
+    /// The retained notification history changed: a post, a dismissal, an
+    /// expiry, or do-not-disturb (version 37). Consumers re-query with
+    /// [`Request::GetNotifications`] and discard snapshots older than
+    /// `revision`.
+    NotificationsChanged { revision: u64 },
     /// A mutation was applied and recorded in the journal (ADR-0033). Pushed
     /// only to connections that sent [`Request::SubscribeJournal`].
     Journal { entry: JournalEntry },
@@ -1316,6 +1329,18 @@ pub enum Event {
         width: u32,
         height: u32,
     },
+}
+
+impl Event {
+    /// The protocol version a connection must have negotiated to decode this
+    /// event. Coarse subscriptions on older versions do not receive it.
+    #[must_use]
+    pub fn min_version(&self) -> u32 {
+        match self {
+            Event::NotificationsChanged { .. } => 37,
+            _ => 0,
+        }
+    }
 }
 
 pub use tessera_primitives::stream::{StreamCursorMode, StreamPixelFormat, StreamTarget};
@@ -1706,6 +1731,8 @@ pub enum Request {
     GetSettings,
     /// Fetch live host and compositor-owned session status.
     GetSystemStatus,
+    /// Fetch rolling compositor frame-timing telemetry and recent slow frames.
+    GetFrameStats,
     /// Persist and apply one settings edit on the compositor main loop. The
     /// response confirms completion and carries the new revision.
     Settings {
@@ -2040,6 +2067,10 @@ pub enum Response {
     SystemStatus {
         snapshot: SystemStatus,
     },
+    /// Reply to [`Request::GetFrameStats`].
+    FrameStats {
+        snapshot: FrameStatsSnapshot,
+    },
     SettingsApplied {
         receipt: SettingsReceipt,
     },
@@ -2194,6 +2225,7 @@ impl std::fmt::Debug for Response {
             Self::ResourceGrantRevoked { .. } => "ResourceGrantRevoked",
             Self::Settings { .. } => "Settings",
             Self::SystemStatus { .. } => "SystemStatus",
+            Self::FrameStats { .. } => "FrameStats",
             Self::SettingsApplied { .. } => "SettingsApplied",
             Self::InteractionDomain { .. } => "InteractionDomain",
             Self::Observed { .. } => "Observed",
@@ -2247,6 +2279,102 @@ impl Response {
             _ => {}
         }
     }
+}
+
+/// Per-stage frame execution timing in microseconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FrameStageStats {
+    #[serde(default)]
+    pub cursor_us: u32,
+    #[serde(default)]
+    pub shell_us: u32,
+    #[serde(default)]
+    pub acquire_us: u32,
+    #[serde(default)]
+    pub render_us: u32,
+    #[serde(default)]
+    pub submit_us: u32,
+    #[serde(default)]
+    pub commit_us: u32,
+    #[serde(default)]
+    pub sync_wait_us: u32,
+}
+
+/// One recorded slow frame whose execution exceeded the watchdog threshold.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SlowFrameEntry {
+    #[serde(default)]
+    pub since_start_ms: u64,
+    #[serde(default)]
+    pub budget_us: u32,
+    #[serde(default)]
+    pub total_us: u32,
+    #[serde(default)]
+    pub interval_us: u32,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub flags: String,
+    #[serde(default)]
+    pub stages: FrameStageStats,
+}
+
+/// Frame counts broken down by presentation/bypass path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FramePathCounts {
+    #[serde(default)]
+    pub composited: u64,
+    #[serde(default)]
+    pub direct_scanout: u64,
+    #[serde(default)]
+    pub overlay: u64,
+    #[serde(default)]
+    pub underlay: u64,
+    #[serde(default)]
+    pub cursor_only: u64,
+    #[serde(default)]
+    pub other: u64,
+}
+
+/// Point-in-time rolling compositor frame-timing telemetry snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FrameStatsSnapshot {
+    #[serde(default)]
+    pub compositor_pid: u32,
+    #[serde(default)]
+    pub total_frames: u64,
+    #[serde(default)]
+    pub window_frames: u32,
+    #[serde(default)]
+    pub refresh_budget_us: u32,
+    #[serde(default)]
+    pub watchdog_budget_us: u32,
+    #[serde(default)]
+    pub budget_miss_frames: u64,
+    #[serde(default)]
+    pub stall_frames: u64,
+    #[serde(default)]
+    pub last_path: String,
+    #[serde(default)]
+    pub path_counts_total: FramePathCounts,
+    #[serde(default)]
+    pub path_counts_window: FramePathCounts,
+    #[serde(default)]
+    pub avg_us: u32,
+    #[serde(default)]
+    pub p50_us: u32,
+    #[serde(default)]
+    pub p95_us: u32,
+    #[serde(default)]
+    pub p99_us: u32,
+    #[serde(default)]
+    pub max_us: u32,
+    #[serde(default)]
+    pub stage_avg: FrameStageStats,
+    #[serde(default)]
+    pub stage_max: FrameStageStats,
+    #[serde(default)]
+    pub recent_slow_frames: Vec<SlowFrameEntry>,
 }
 
 #[cfg(test)]

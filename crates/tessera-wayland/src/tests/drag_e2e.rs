@@ -101,10 +101,18 @@ fn toplevel_drag_probe_binary() -> Option<std::path::PathBuf> {
     let source = super::probe_source("toplevel_drag_probe.c");
     let out = std::env::temp_dir().join(format!("tessera-drag-probe-{}", std::process::id()));
     std::fs::create_dir_all(&out).ok()?;
-    let xml = tessera_test_support::workspace::crate_dir("tessera-wayland-protocols")
-        .join("protocols/xdg-toplevel-drag-v1.xml");
+    let pkgdatadir = std::process::Command::new("pkg-config")
+        .args(["--variable=pkgdatadir", "wayland-protocols"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())?;
+    let pkgdatadir = std::path::PathBuf::from(pkgdatadir);
+    let xml = pkgdatadir.join("staging/xdg-toplevel-drag/xdg-toplevel-drag-v1.xml");
+    let xdg_shell_xml = pkgdatadir.join("stable/xdg-shell/xdg-shell.xml");
     let header = out.join("xdg-toplevel-drag-v1-client.h");
     let code = out.join("xdg-toplevel-drag-v1-protocol.c");
+    let xdg_shell_code = out.join("xdg-shell-protocol.c");
     let bin = out.join("toplevel_drag_probe");
     let ok = std::process::Command::new("wayland-scanner")
         .args(["client-header"])
@@ -119,6 +127,13 @@ fn toplevel_drag_probe_binary() -> Option<std::path::PathBuf> {
             .arg(&code)
             .status()
             .ok()?
+            .success()
+        && std::process::Command::new("wayland-scanner")
+            .args(["private-code"])
+            .arg(&xdg_shell_xml)
+            .arg(&xdg_shell_code)
+            .status()
+            .ok()?
             .success();
     if !ok {
         eprintln!("skipping: wayland-scanner failed");
@@ -130,6 +145,7 @@ fn toplevel_drag_probe_binary() -> Option<std::path::PathBuf> {
         .arg(&bin)
         .arg(&source)
         .arg(&code)
+        .arg(&xdg_shell_code)
         .arg("-I")
         .arg(&out)
         .args([

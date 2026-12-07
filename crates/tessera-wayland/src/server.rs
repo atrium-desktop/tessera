@@ -3,7 +3,11 @@ pub mod input;
 mod interaction_domain;
 mod launch;
 mod lifecycle;
+#[cfg(test)]
+pub(crate) use scene::{effective_opaque_region, effective_surface_opacity};
 mod scene;
+pub(crate) use lifecycle::attach_client;
+pub(crate) use scene::{surface_dmabuf_at, surface_pixels_at};
 mod window_manager;
 mod window_set;
 

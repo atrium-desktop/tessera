@@ -919,6 +919,17 @@ impl Chrome for ControlCenter {
         self.footprint()
     }
 
+    /// The open sheet takes every pointer event, inside its cards and out: a
+    /// press outside them dismisses it.
+    fn input_region(
+        &self,
+        display: (f32, f32),
+        _windows: &[Window],
+        _workspaces: &WorkspaceSnapshot,
+    ) -> Vec<Rect> {
+        crate::component::full_output_region(self.presented(), display)
+    }
+
     fn modal_active(&self) -> bool {
         self.presented()
     }

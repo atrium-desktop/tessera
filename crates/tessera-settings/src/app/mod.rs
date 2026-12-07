@@ -470,7 +470,7 @@ impl App {
                 _ => {}
             }
         }
-        if pressed && event.keysym == Keysym::Escape && self.host.clear_search() {
+        if pressed && event.keysym == Keysym::Escape && self.host.escape() {
             self.dirty = true;
             return;
         }

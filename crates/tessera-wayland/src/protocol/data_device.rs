@@ -13,6 +13,7 @@ static DDM_IMPL: ffi::wl_data_device_manager_interface_impl =
     ffi::wl_data_device_manager_interface_impl {
         create_data_source: ddm_create_data_source,
         get_data_device: ddm_get_data_device,
+        release: res_destroy,
     };
 
 static DATA_DEVICE_IMPL: ffi::wl_data_device_interface_impl = ffi::wl_data_device_interface_impl {

@@ -20,6 +20,12 @@ mod server;
 #[cfg(test)]
 mod tests;
 
+pub use extensions::SecurityContextMetadata;
+pub use extensions::{
+    ShellBackdropBody, ShellCommand, ShellDock, ShellDockEdge, ShellHotZoneSlot, ShellLivePreview,
+    ShellLiveness, ShellOsd, ShellOsdKind, ShellPresentMode, ShellRequest, ShellReservation,
+    ShellSessionAction, ShellSurface,
+};
 pub(crate) use protocol::*;
 pub use server::{
     ClientCursorSurface, ClipboardError, Derived, DesktopFrameSets, FilterOutcome,
@@ -343,7 +349,7 @@ pub(crate) enum PendingReleaseOutputs {
 
 struct RetiredBufferRelease {
     buffer: *mut ffi::wl_resource,
-    explicit_release: *mut ffi::wl_resource,
+    release_callbacks: Vec<*mut ffi::wl_resource>,
     syncobj_release: Option<extensions::SyncobjRelease>,
     pending_outputs: PendingReleaseOutputs,
     /// Owned `sync_file` descriptors duplicated from outputs that already
@@ -497,6 +503,9 @@ struct PositionerState {
     gravity: u32,
     constraint_adjustment: u32,
     offset: tessera_primitives::Point,
+    reactive: bool,
+    parent_size: Option<tessera_primitives::Size>,
+    parent_configure: Option<u32>,
 }
 
 #[derive(Default)]
@@ -711,7 +720,28 @@ pub struct SurfaceRec {
     /// made, so its later destruction cannot leave a dangling resource ptr.
     dmabuf: Option<DmabufBuffer>,
     current_buffer: *mut ffi::wl_resource,
-    current_explicit_release: *mut ffi::wl_resource,
+    surface_version: i32,
+    xdg_toplevel_version: i32,
+    xdg_suspended: bool,
+    alpha_modifier: *mut ffi::wl_resource,
+    pending_alpha_multiplier: f32,
+    alpha_multiplier: f32,
+    color_representation_res: *mut ffi::wl_resource,
+    pending_color_representation: tessera_primitives::color::ColorRepresentation,
+    color_representation: tessera_primitives::color::ColorRepresentation,
+    fifo_res: *mut ffi::wl_resource,
+    pending_fifo_set_barrier: bool,
+    pending_fifo_wait_barrier: bool,
+    fifo_barrier_pending: bool,
+    fifo_wait_blocked: bool,
+    commit_timer_res: *mut ffi::wl_resource,
+    pending_commit_timestamp_ns: Option<u64>,
+    commit_timestamp_ns: Option<u64>,
+    xdg_dialog_res: *mut ffi::wl_resource,
+    current_release_callbacks: Vec<*mut ffi::wl_resource>,
+    pending_release_callbacks: Vec<*mut ffi::wl_resource>,
+    last_preferred_scale: Option<i32>,
+    last_preferred_transform: Option<u32>,
     current_syncobj_release: Option<extensions::SyncobjRelease>,
     /// Output connectors that have sampled or scanned out `current_buffer` in
     /// the current buffer lifetime (ADR-0265). An unpresented buffer (empty
@@ -719,11 +749,9 @@ pub struct SurfaceRec {
     /// vblank interval is released immediately (`[INV-ARCH-70]`).
     current_buffer_presented_outputs: std::collections::BTreeSet<String>,
     current_buffer_presented_all: bool,
-    explicit_sync: *mut c_void,
     drm_syncobj: *mut c_void,
     committed_acquire_fence: i32,
     committed_syncobj_acquire: Option<(std::rc::Rc<extensions::SyncobjTimeline>, u64)>,
-    committed_explicit_release: *mut ffi::wl_resource,
     committed_syncobj_release: Option<extensions::SyncobjRelease>,
     pub(crate) frame_callbacks: Vec<*mut ffi::wl_resource>,
     pub(crate) pending_frame_callbacks: Vec<*mut ffi::wl_resource>,
@@ -754,6 +782,9 @@ pub struct SurfaceRec {
     input_popup_surface: *mut c_void,
     /// ext-session-lock role record, owned by the protocol resource.
     session_lock_surface: *mut c_void,
+    /// `tessera_shell_panel_v1` role record (ADR-0297), owned by the
+    /// protocol resource.
+    shell_panel: *mut c_void,
     xdg_configured: bool,
     xdg_configure_acked: bool,
     pending_xdg_configures: Vec<u32>,
@@ -945,15 +976,34 @@ impl SurfaceRec {
             shm_opaque: false,
             dmabuf: None,
             current_buffer: std::ptr::null_mut(),
-            current_explicit_release: std::ptr::null_mut(),
+            surface_version: 0,
+            xdg_toplevel_version: 0,
+            xdg_suspended: false,
+            alpha_modifier: std::ptr::null_mut(),
+            pending_alpha_multiplier: 1.0,
+            alpha_multiplier: 1.0,
+            color_representation_res: std::ptr::null_mut(),
+            pending_color_representation: tessera_primitives::color::ColorRepresentation::default(),
+            color_representation: tessera_primitives::color::ColorRepresentation::default(),
+            fifo_res: std::ptr::null_mut(),
+            pending_fifo_set_barrier: false,
+            pending_fifo_wait_barrier: false,
+            fifo_barrier_pending: false,
+            fifo_wait_blocked: false,
+            commit_timer_res: std::ptr::null_mut(),
+            pending_commit_timestamp_ns: None,
+            commit_timestamp_ns: None,
+            xdg_dialog_res: std::ptr::null_mut(),
+            current_release_callbacks: Vec::new(),
+            pending_release_callbacks: Vec::new(),
+            last_preferred_scale: None,
+            last_preferred_transform: None,
             current_syncobj_release: None,
             current_buffer_presented_outputs: std::collections::BTreeSet::new(),
             current_buffer_presented_all: false,
-            explicit_sync: std::ptr::null_mut(),
             drm_syncobj: std::ptr::null_mut(),
             committed_acquire_fence: -1,
             committed_syncobj_acquire: None,
-            committed_explicit_release: std::ptr::null_mut(),
             committed_syncobj_release: None,
             frame_callbacks: Vec::new(),
             pending_frame_callbacks: Vec::new(),
@@ -971,6 +1021,7 @@ impl SurfaceRec {
             input_popup_role: false,
             input_popup_surface: std::ptr::null_mut(),
             session_lock_surface: std::ptr::null_mut(),
+            shell_panel: std::ptr::null_mut(),
             xdg_configured: false,
             xdg_configure_acked: false,
             pending_xdg_configures: Vec::new(),
@@ -1231,6 +1282,7 @@ fn surface_has_role(surface: &SurfaceRec) -> bool {
         || surface.drag_icon_role
         || surface.input_popup_role
         || !surface.session_lock_surface.is_null()
+        || !surface.shell_panel.is_null()
 }
 
 /// Resolve a newly mapped toplevel's layout role: an explicit window
@@ -1808,8 +1860,17 @@ pub(crate) struct State {
     #[allow(clippy::vec_box)]
     seat_globals: Vec<Box<SeatGlobal>>,
     /// Registry globals that are physical-session authority and must never be
-    /// advertised to clients launched through an Interaction Domain portal.
+    /// advertised to clients launched through an Interaction Domain portal or
+    /// a `wp_security_context_v1` sandbox listener.
     interaction_domain_hidden_globals: std::collections::HashSet<usize>,
+    /// Verified sandbox metadata attached to clients connected through
+    /// `wp_security_context_v1`.
+    security_contexts: std::collections::HashMap<
+        tessera_authority::interaction_domain::ClientId,
+        extensions::SecurityContextMetadata,
+    >,
+    /// Active `wp_security_context_v1` listeners owned by this server.
+    security_context_listeners: Vec<usize>,
     /// Reverse lookup for every seat-owned protocol resource. Entries remain
     /// until the resource destroy callback, so stale protocol objects fail
     /// closed after an interaction domain is revoked.
@@ -1947,6 +2008,17 @@ pub(crate) struct State {
     /// The object pointer may be null in `Locked` after its client dies. A
     /// replacement first-party locker can then assume responsibility without
     /// exposing the session between clients.
+    /// Connection attached for the current shell generation (ADR-0297).
+    pub(crate) shell_client: *mut ffi::wl_client,
+    pub(crate) shell_global: *mut ffi::wl_global,
+    pub(crate) shell_generation: u64,
+    /// The current generation's panel role record, if bound.
+    pub(crate) shell_panel: *mut c_void,
+    /// Compositor-owned exclusive or modal chrome hides the panel.
+    pub(crate) shell_suppressed: bool,
+    pub(crate) shell_revision: u64,
+    /// Requests from the current shell generation awaiting the runtime.
+    pub(crate) shell_requests: Vec<extensions::ShellRequest>,
     pub(crate) session_lock: *mut c_void,
     pub(crate) session_lock_phase: SessionLockPhase,
     pub(crate) lock_focus_dirty: bool,
@@ -2085,9 +2157,7 @@ pub(crate) struct State {
     next_window_id: u64,
 }
 
-pub mod dock_state;
 mod state;
-pub use dock_state::DockStateStore;
 mod window_state;
 
 /// Existing compositor paths are the physical human-seat path. Dereferencing
@@ -2122,7 +2192,16 @@ unsafe extern "C" fn client_destroyed(listener: *mut ffi::wl_listener, _data: *m
                 state.clients.remove(&(record.client as usize));
             }
             state.client_bound_seats.remove(&(record.client as usize));
+            if std::ptr::eq(state.shell_client, record.client) {
+                state.shell_client = std::ptr::null_mut();
+                state.shell_revision = state.shell_revision.wrapping_add(1);
+                log::info!(
+                    "[server] shell generation {} disconnected",
+                    state.shell_generation
+                );
+            }
             state.client_initial_interaction_domains.remove(&record.id);
+            state.security_contexts.remove(&record.id);
             state.client_process_ids.remove(&record.id);
             let _ = state.authority.disconnect_client(record.id);
         }
@@ -2144,12 +2223,16 @@ unsafe extern "C" fn interaction_domain_global_filter(
         if state.is_null() || client.is_null() || global.is_null() {
             return true;
         }
-        let interaction_domain = (*state)
-            .clients
-            .get(&(client as usize))
-            .and_then(|client_id| (*state).client_initial_interaction_domains.get(client_id))
+        if std::ptr::eq(global, (*state).shell_global) {
+            return extensions::is_shell_client(state, client);
+        }
+        let client_id = (*state).clients.get(&(client as usize)).copied();
+        let interaction_domain = client_id
+            .and_then(|id| (*state).client_initial_interaction_domains.get(&id))
             .copied();
-        if interaction_domain.is_some()
+        let is_security_context_sandboxed =
+            client_id.is_some_and(|id| (*state).security_contexts.contains_key(&id));
+        if (interaction_domain.is_some() || is_security_context_sandboxed)
             && (*state)
                 .interaction_domain_hidden_globals
                 .contains(&(global as usize))
@@ -2278,7 +2361,7 @@ unsafe fn create_seat_global(state: &mut State, seat: SeatId) -> *mut ffi::wl_gl
         });
         let data = record.as_mut() as *mut SeatGlobal as *mut c_void;
         record.global =
-            ffi::wl_global_create(state.display, &ffi::wl_seat_interface, 9, data, seat_bind);
+            ffi::wl_global_create(state.display, &ffi::wl_seat_interface, 10, data, seat_bind);
         if record.global.is_null() {
             return std::ptr::null_mut();
         }

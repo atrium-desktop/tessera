@@ -287,9 +287,14 @@ pub struct AssessedFrameDamage {
     /// When this is `FrameDamage::None` and `overlay_buffer_changed` is `true`,
     /// the compositor can take the zero-GPU overlay-only commit fast path.
     pub primary_output: FrameDamage,
-    /// True when the currently active KMS overlay surface committed a new
-    /// buffer generation without moving or resizing (ADR-0268).
+    /// True when any currently active KMS overlay/underlay surface committed a
+    /// new buffer generation without moving or resizing (ADR-0268, ADR-0291).
     pub overlay_buffer_changed: bool,
+    /// Exact resource ids of the offloaded overlay/underlay surfaces whose
+    /// buffer generation advanced in place this frame (ADR-0291). Allows
+    /// multi-output steady-state commits to swap only the outputs whose
+    /// offloaded surface actually changed.
+    pub changed_overlay_surfaces: Vec<usize>,
     /// Resource ids of the client surfaces this assessment sampled. The
     /// presented frame consumes exactly these surfaces' damage baselines, so
     /// they — and only they — may be marked presented after a successful
@@ -306,6 +311,7 @@ pub struct SplitClientDamage {
     pub total: ClientDamage,
     pub primary_only: ClientDamage,
     pub overlay_buffer_changed: bool,
+    pub changed_overlay_surfaces: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -838,8 +844,8 @@ fn accumulate_surface(
     sample: SurfaceDamageSample<'_>,
     total_rects: &mut Vec<Rect>,
     primary_rects: &mut Vec<Rect>,
-    overlay_surface_id: Option<usize>,
-    overlay_buffer_changed: &mut bool,
+    offloaded_surface_ids: &[usize],
+    changed_overlay_surfaces: &mut Vec<usize>,
 ) {
     let SurfaceDamageSample {
         id,
@@ -882,8 +888,10 @@ fn accumulate_surface(
 
     if previous.generation != generation {
         let placed = placement.place_damage(damage, damage_full);
-        if overlay_surface_id == Some(id) {
-            *overlay_buffer_changed = true;
+        if offloaded_surface_ids.contains(&id) {
+            if !changed_overlay_surfaces.contains(&id) {
+                changed_overlay_surfaces.push(id);
+            }
             total_rects.extend(placed);
         } else {
             total_rects.extend(placed.iter().copied());
@@ -915,19 +923,20 @@ impl ClientDamageTracker {
         &mut self,
         frames: impl IntoIterator<Item = &'f dyn SurfaceDamageFrame>,
     ) -> ClientDamage {
-        self.assess_with_overlay_split(frames, None).total
+        self.assess_with_overlay_split(frames, &[]).total
     }
 
-    /// Assess client damage while separating in-place buffer updates of an
-    /// active KMS overlay surface from Primary-plane damage (ADR-0268).
+    /// Assess client damage while separating in-place buffer updates of any
+    /// active KMS overlay/underlay surfaces from Primary-plane damage
+    /// (ADR-0268, ADR-0291).
     ///
-    /// Every surface's baseline advances in lockstep — including the overlay
-    /// surface — so falling back to composition never starts from a stale
+    /// Every surface's baseline advances in lockstep — including offloaded
+    /// surfaces — so falling back to composition never starts from a stale
     /// generation.
     pub fn assess_with_overlay_split<'f>(
         &mut self,
         frames: impl IntoIterator<Item = &'f dyn SurfaceDamageFrame>,
-        overlay_surface_id: Option<usize>,
+        offloaded_surface_ids: &[usize],
     ) -> SplitClientDamage {
         // Swap in place instead of allocating a fresh HashMap every frame.
         std::mem::swap(&mut self.last, &mut self.scratch);
@@ -937,7 +946,7 @@ impl ClientDamageTracker {
         new.reserve(old.len());
         let mut total_rects: Vec<Rect> = Vec::new();
         let mut primary_rects: Vec<Rect> = Vec::new();
-        let mut overlay_buffer_changed = false;
+        let mut changed_overlay_surfaces: Vec<usize> = Vec::new();
         let mut surfaces = 0u64;
 
         for frame in frames {
@@ -966,8 +975,8 @@ impl ClientDamageTracker {
                 sample,
                 &mut total_rects,
                 &mut primary_rects,
-                overlay_surface_id,
-                &mut overlay_buffer_changed,
+                offloaded_surface_ids,
+                &mut changed_overlay_surfaces,
             );
         }
         for (id, prev) in old {
@@ -989,6 +998,7 @@ impl ClientDamageTracker {
         } else {
             ClientDamage::Area(primary_rects)
         };
+        let overlay_buffer_changed = !changed_overlay_surfaces.is_empty();
         if log::log_enabled!(target: "tessera.damage.assess", log::Level::Trace) {
             let (rect_count, area) = match &total {
                 ClientDamage::None => (0usize, 0i64),
@@ -1013,6 +1023,7 @@ impl ClientDamageTracker {
             total,
             primary_only,
             overlay_buffer_changed,
+            changed_overlay_surfaces,
         }
     }
 }

@@ -19,12 +19,10 @@ pub(super) struct IdleControlRequest {
 pub(super) enum IdleControl {
     Set {
         inhibit: bool,
-        reply: std::sync::mpsc::Sender<Result<bool, String>>,
+        reply: MutationReply<bool>,
     },
     /// Reset compositor idle notification timers (`SimulateUserActivity`).
-    SimulateUserActivity {
-        reply: std::sync::mpsc::Sender<Result<(), String>>,
-    },
+    SimulateUserActivity { reply: MutationReply<()> },
     /// The connection disconnected while holding an inhibitor.
     Disconnect,
 }
@@ -70,16 +68,27 @@ impl CompositorRuntime<'_> {
     /// Drain queued idle-inhibit controls and apply them to the Wayland
     /// server. Drained next to the stream controls each iteration.
     pub(super) fn drain_idle_controls(&mut self) {
-        while let Ok(request) = self.idle_control_rx.try_recv() {
+        for index in 0.. {
+            let Some(request) = self.idle_control_rx.take(index) else {
+                break;
+            };
             match request.action {
                 IdleControl::Set { inhibit, reply } => {
+                    if !reply.admit() {
+                        reply.send(Err("idle request expired before execution".to_owned()));
+                        continue;
+                    }
                     let effective = self.ipc_idle_inhibits.set(request.conn_id, inhibit);
                     self.server.set_ipc_idle_inhibit(effective);
-                    let _ = reply.send(Ok(inhibit));
+                    reply.send(Ok(inhibit));
                 }
                 IdleControl::SimulateUserActivity { reply } => {
+                    if !reply.admit() {
+                        reply.send(Err("idle request expired before execution".to_owned()));
+                        continue;
+                    }
                     self.server.note_user_activity();
-                    let _ = reply.send(Ok(()));
+                    reply.send(Ok(()));
                 }
                 IdleControl::Disconnect => {
                     if let Some(effective) = self.ipc_idle_inhibits.disconnect(request.conn_id) {

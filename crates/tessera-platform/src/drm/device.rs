@@ -16,28 +16,31 @@ pub(super) fn out_fences_complete(
     use_out_fences && target_count > 0 && collected_fences == target_count
 }
 
-/// Whether `commit_scanout` may attach an overlay on `overlay_target_index`
-/// given the commit's `source`, `targets` slice, and any currently active
-/// overlay output index (`current_overlay_index`) (ADR-0268).
+/// Whether `commit_scanout` may attach the requested per-output overlay/underlay
+/// planes (`overlay_targets`) given the commit's `source` and `targets` slice
+/// (ADR-0268, ADR-0291).
 ///
 /// Rules:
-/// - An overlay requires `PrimaryPlaneSource::Composited` (ADR-0237).
-/// - The overlay's target output must be part of `targets`.
-/// - If another output already owns an active overlay outside `targets`, reject
-///   so two CRTCs never carry uncoordinated overlays.
-pub(super) fn overlay_commit_allowed(
+/// - Any overlay/underlay requires `PrimaryPlaneSource::Composited` (ADR-0237).
+/// - Every overlay target output must be part of `targets`.
+/// - At most one overlay/underlay plane may be attached per output in one commit.
+pub(super) fn overlays_commit_allowed(
     source: PrimaryPlaneSource,
-    overlay_target_index: Option<usize>,
-    current_overlay_index: Option<usize>,
+    overlay_targets: &[usize],
     targets: &[usize],
 ) -> bool {
-    let Some(new_index) = overlay_target_index else {
+    if overlay_targets.is_empty() {
         return true;
-    };
-    if !overlay_source_supported(source) || !targets.contains(&new_index) {
+    }
+    if !overlay_source_supported(source) {
         return false;
     }
-    current_overlay_index.is_none_or(|cur| cur == new_index || targets.contains(&cur))
+    for (pos, &index) in overlay_targets.iter().enumerate() {
+        if !targets.contains(&index) || overlay_targets[..pos].contains(&index) {
+            return false;
+        }
+    }
+    true
 }
 
 pub(super) fn scanout_formats_support(
@@ -389,7 +392,7 @@ impl DrmBackend {
                 .map_err(|error| DrmError::Seat(format!("initial dispatch: {error:?}")))?;
         }
 
-        let (card, render_dev_id, displays, secondary_cards) =
+        let (card, render_dev_id, mut displays, secondary_cards) =
             multi_gpu::open_all_cards_and_outputs(
                 &seat,
                 &configured_modes,
@@ -524,12 +527,16 @@ impl DrmBackend {
                 crtc: output.crtc,
                 current: None,
                 retiring: None,
+                current_overlay: None,
+                retiring_overlay: None,
                 source: None,
                 geometry: PrimaryScanoutGeometry::UnionLayout,
                 pending: false,
                 modeset_done: false,
             })
             .collect();
+        let presentation_policy = tessera_primitives::PresentationPolicy::Auto;
+        apply_plane_policy(&mut displays, presentation_policy);
         let mut backend = Self {
             seat,
             seat_event: pending,
@@ -545,10 +552,7 @@ impl DrmBackend {
             failed: false,
             pending_flips: HashSet::new(),
             slots,
-            current_overlay: None,
-            retiring_overlay: None,
-            overlay_offload_enabled: false,
-            underlay_offload_enabled: false,
+            presentation_policy,
             composite_fb_cache: HashMap::new(),
             composite_fb_epoch: 0,
             composite_fb_reap: Vec::new(),
@@ -1753,14 +1757,6 @@ impl DrmBackend {
         if targets.iter().any(|&index| self.slots[index].pending) {
             return Err(DrmError::Busy);
         }
-        if let Some(overlay) = self.current_overlay.as_ref()
-            && self
-                .slot_index_for_connector(&overlay.output)
-                .is_some_and(|index| !targets.contains(&index))
-        {
-            // A subset commit cannot disable an overlay on another CRTC.
-            return Err(DrmError::ScanoutUnsupported);
-        }
         if self.pending_resize.is_some() {
             return Err(DrmError::Reconfigured);
         }
@@ -1824,6 +1820,7 @@ impl DrmBackend {
                 }
             }
         }
+        let overlay_slice = overlay.as_slice();
         let kms_fence = self.commit_scanout(
             &mut scanouts,
             targets,
@@ -1831,7 +1828,7 @@ impl DrmBackend {
             PrimaryPlaneSource::Composited,
             PrimaryScanoutGeometry::UnionLayout,
             false,
-            overlay,
+            overlay_slice,
         )?;
         // Advance the offscreen ring slot only after KMS accepts the atomic flip;
         // if commit_scanout returns EBUSY or fails, SubmittedFrame::drop abandons
@@ -1939,16 +1936,16 @@ impl DrmBackend {
         &mut self,
         targets: Vec<crate::host::RenderTargetCommit>,
     ) -> Result<CompletionFence, DrmError> {
-        self.present_render_targets_with_overlay(targets, None)
+        self.present_render_targets_with_overlays(targets, &[])
     }
 
     /// Present a coherent output group in one atomic commit, optionally
-    /// attaching a KMS overlay plane on one of the committed outputs
-    /// (ADR-0268).
-    pub fn present_render_targets_with_overlay(
+    /// attaching independent KMS overlay/underlay planes on one or more
+    /// committed outputs (ADR-0268, ADR-0291).
+    pub fn present_render_targets_with_overlays(
         &mut self,
         targets: Vec<crate::host::RenderTargetCommit>,
-        overlay: Option<crate::host::OverlayLayer<'_>>,
+        overlays: &[crate::host::OverlayLayer<'_>],
     ) -> Result<CompletionFence, DrmError> {
         if targets.is_empty() {
             return Err(DrmError::ScanoutUnsupported);
@@ -2006,9 +2003,9 @@ impl DrmBackend {
             .collect::<Vec<_>>();
         for (&index, target) in indices.iter().zip(targets) {
             let epoch = target_composite_epoch(&target.connector);
-            let output_underlay = overlay
-                .as_ref()
-                .is_some_and(|layer| layer.underlay && layer.output == target.connector);
+            let output_underlay = overlays
+                .iter()
+                .any(|layer| layer.underlay && layer.output == target.connector);
             let format_override = if output_underlay {
                 let output = &self.displays.outputs[index];
                 let base_format = match output.color_mode {
@@ -2051,7 +2048,7 @@ impl DrmBackend {
             PrimaryPlaneSource::Composited,
             PrimaryScanoutGeometry::ModeSizedTarget,
             false,
-            overlay,
+            overlays,
         )?;
         local_fence.append_to(&mut merged_fences);
         Ok(crate::sync::merge_live_sync_fences(merged_fences))
@@ -2086,7 +2083,7 @@ impl DrmBackend {
         {
             return Err(DrmError::ScanoutUnsupported);
         }
-        let current_matches_output = self
+        let current_matches_output = self.slots[output_index]
             .current_overlay
             .as_ref()
             .is_some_and(|cur| cur.output == layer.output);
@@ -2095,14 +2092,17 @@ impl DrmBackend {
         }
 
         let mut overlay_scanout = self.import_overlay_scanout(&layer)?;
-        let steady_state_same_placement = self.current_overlay.as_ref().is_some_and(|cur| {
-            cur.output == overlay_scanout.output
-                && cur.plane == overlay_scanout.plane
-                && cur.target == overlay_scanout.target
-                && cur.zpos == overlay_scanout.zpos
-                && cur.underlay == overlay_scanout.underlay
-                && cur.primary_zpos == overlay_scanout.primary_zpos
-        });
+        let steady_state_same_placement = self.slots[output_index]
+            .current_overlay
+            .as_ref()
+            .is_some_and(|cur| {
+                cur.output == overlay_scanout.output
+                    && cur.plane == overlay_scanout.plane
+                    && cur.target == overlay_scanout.target
+                    && cur.zpos == overlay_scanout.zpos
+                    && cur.underlay == overlay_scanout.underlay
+                    && cur.primary_zpos == overlay_scanout.primary_zpos
+            });
         if !steady_state_same_placement {
             self.release_overlay_scanout(overlay_scanout);
             return Err(DrmError::ScanoutUnsupported);
@@ -2184,16 +2184,17 @@ impl DrmBackend {
             self.hardware_cursor_failures = 0;
         }
         overlay_scanout.acquire_fence = None;
-        if let Some(unretired) = self.retiring_overlay.take() {
+        let slot = &mut self.slots[output_index];
+        if let Some(unretired) = slot.retiring_overlay.take() {
             log::warn!(
                 "drm: leaking retired overlay scanout on {} (plane {:?}) after a lost page-flip event",
                 unretired.output,
                 unretired.plane
             );
         }
-        self.retiring_overlay = self.current_overlay.take();
-        self.current_overlay = Some(overlay_scanout);
-        self.slots[output_index].pending = true;
+        slot.retiring_overlay = slot.current_overlay.take();
+        slot.current_overlay = Some(overlay_scanout);
+        slot.pending = true;
         self.pending_flips
             .insert(self.displays.outputs[output_index].crtc);
 
@@ -2254,10 +2255,11 @@ impl DrmBackend {
             // rejects this plan, but the backend is the final boundary.
             return Err(DrmError::ScanoutUnsupported);
         }
-        if self.current_overlay.is_some() {
-            // A partial primary commit cannot disable an overlay that lives on
-            // a different CRTC. Let the runtime composite once to clear it;
-            // the next frame can enter direct scanout cleanly.
+        if let Some(target_index) = self.slot_index_for_connector(target)
+            && self.slots[target_index].current_overlay.is_some()
+        {
+            // Let the runtime composite once on this CRTC to clear its active
+            // overlay plane cleanly before entering direct primary scanout.
             return Err(DrmError::ScanoutUnsupported);
         }
         // Direct client scanout on a foreign output imports directly on that
@@ -2338,7 +2340,7 @@ impl DrmBackend {
             PrimaryPlaneSource::DirectClient,
             PrimaryScanoutGeometry::UnionLayout,
             allow_async,
-            None,
+            &[],
         )?;
         // A client buffer now owns the primary plane; the retained composited
         // descriptor no longer describes what is on screen. `commit_scanout`
@@ -2654,23 +2656,17 @@ impl DrmBackend {
         source: PrimaryPlaneSource,
         geometry: PrimaryScanoutGeometry,
         allow_async: bool,
-        overlay: Option<crate::host::OverlayLayer<'_>>,
+        overlays: &[crate::host::OverlayLayer<'_>],
     ) -> Result<CompletionFence, DrmError> {
-        let current_overlay_index = self
-            .current_overlay
-            .as_ref()
-            .and_then(|ov| self.slot_index_for_connector(&ov.output));
-        let new_overlay_index = match overlay.as_ref() {
-            Some(layer) => match self.slot_index_for_connector(layer.output) {
-                Some(index) => Some(index),
-                None => {
-                    self.release_scanout_options(scanouts);
-                    return Err(DrmError::ScanoutUnsupported);
-                }
-            },
-            None => None,
-        };
-        if !overlay_commit_allowed(source, new_overlay_index, current_overlay_index, targets) {
+        let mut overlay_indices = Vec::with_capacity(overlays.len());
+        for layer in overlays {
+            let Some(index) = self.slot_index_for_connector(layer.output) else {
+                self.release_scanout_options(scanouts);
+                return Err(DrmError::ScanoutUnsupported);
+            };
+            overlay_indices.push(index);
+        }
+        if !overlays_commit_allowed(source, &overlay_indices, targets) {
             self.release_scanout_options(scanouts);
             return Err(DrmError::ScanoutUnsupported);
         }
@@ -2702,19 +2698,25 @@ impl DrmBackend {
                 return Err(DrmError::ScanoutUnsupported);
             }
         }
-        let overlay_scanout = match overlay {
-            Some(layer) => match self.import_overlay_scanout(&layer) {
-                Ok(overlay) => Some(overlay),
+        let mut overlay_scanouts: Vec<Option<OverlayScanout>> =
+            (0..self.displays.outputs.len()).map(|_| None).collect();
+        for (&index, layer) in overlay_indices.iter().zip(overlays) {
+            match self.import_overlay_scanout(layer) {
+                Ok(imported) => {
+                    overlay_scanouts[index] = Some(imported);
+                }
                 Err(error) => {
+                    for imported in overlay_scanouts.into_iter().flatten() {
+                        self.release_overlay_scanout(imported);
+                    }
                     self.release_scanout_options(scanouts);
                     return Err(error);
                 }
-            },
-            None => None,
-        };
-        let current_overlay_in_targets =
-            current_overlay_index.is_some_and(|index| targets.contains(&index));
-        let overlay_transition = overlay_scanout.is_some() || current_overlay_in_targets;
+            }
+        }
+        let overlay_transition = targets.iter().any(|&index| {
+            overlay_scanouts[index].is_some() || self.slots[index].current_overlay.is_some()
+        });
         let mut request = atomic::AtomicModeReq::new();
         // Per-commit FB_DAMAGE_CLIPS blobs, destroyed once the commit ioctl
         // has run (the kernel references the blob, it does not borrow ours).
@@ -2929,9 +2931,9 @@ impl DrmBackend {
                     property::Value::SignedRange(acquire_fd as i64),
                 );
             }
-            let output_underlay = overlay_scanout
+            let output_underlay = overlay_scanouts[output_index]
                 .as_ref()
-                .filter(|overlay| overlay.underlay && overlay.output == output.name);
+                .filter(|overlay| overlay.underlay);
             if let Some((blend_prop, premultiplied, none)) = plane_props.pixel_blend_mode {
                 // Enable premultiplied alpha blending on Primary only while a
                 // proven underlay sits beneath it; otherwise restore opaque
@@ -3001,11 +3003,13 @@ impl DrmBackend {
                 };
                 request.add_property(primary.handle, clips_prop, value);
             }
-            if overlay_transition {
+            let slot_has_overlay = self.slots[output_index].current_overlay.is_some();
+            let slot_gets_overlay = overlay_scanouts[output_index].is_some();
+            if slot_has_overlay || slot_gets_overlay {
                 for overlay_plane in &output.planes.overlay.discovered {
-                    let overlay = overlay_scanout.as_ref().filter(|overlay| {
-                        overlay.output == output.name && overlay.plane == overlay_plane.handle
-                    });
+                    let overlay = overlay_scanouts[output_index]
+                        .as_ref()
+                        .filter(|overlay| overlay.plane == overlay_plane.handle);
                     if let Some(overlay) = overlay {
                         add_overlay_plane_to_commit(
                             &mut request,
@@ -3049,7 +3053,7 @@ impl DrmBackend {
                 for blob in damage_blobs {
                     let _ = self.card().destroy_property_blob(blob);
                 }
-                if let Some(overlay) = overlay_scanout {
+                for overlay in overlay_scanouts.into_iter().flatten() {
                     self.release_overlay_scanout(overlay);
                 }
                 let cursor_rejected = !commit_error_is_transient(&error)
@@ -3097,7 +3101,7 @@ impl DrmBackend {
             for blob in damage_blobs {
                 let _ = self.card().destroy_property_blob(blob);
             }
-            if let Some(overlay) = overlay_scanout {
+            for overlay in overlay_scanouts.into_iter().flatten() {
                 self.release_overlay_scanout(overlay);
             }
             let cursor_rejected = !commit_error_is_transient(&error)
@@ -3149,23 +3153,26 @@ impl DrmBackend {
             slot.geometry = geometry;
             slot.pending = true;
         }
-        let mut overlay_scanout = overlay_scanout;
-        if let Some(overlay) = overlay_scanout.as_mut() {
-            overlay.acquire_fence = None;
-        }
-        if overlay_transition {
-            if let Some(unretired) = self.retiring_overlay.take() {
-                // Mirror the primary-scanout rule: a lost page-flip event leaves
-                // the buffer possibly on screen, so leak it rather than freeing
-                // memory KMS may still scan.
-                log::warn!(
-                    "drm: leaking retired overlay scanout on {} (plane {:?}) after a lost page-flip event",
-                    unretired.output,
-                    unretired.plane
-                );
+        for &index in targets {
+            let mut next_overlay = overlay_scanouts[index].take();
+            if let Some(overlay) = next_overlay.as_mut() {
+                overlay.acquire_fence = None;
             }
-            self.retiring_overlay = self.current_overlay.take();
-            self.current_overlay = overlay_scanout;
+            let slot = &mut self.slots[index];
+            if slot.current_overlay.is_some() || next_overlay.is_some() {
+                if let Some(unretired) = slot.retiring_overlay.take() {
+                    // Mirror the primary-scanout rule: a lost page-flip event leaves
+                    // the buffer possibly on screen, so leak it rather than freeing
+                    // memory KMS may still scan.
+                    log::warn!(
+                        "drm: leaking retired overlay scanout on {} (plane {:?}) after a lost page-flip event",
+                        unretired.output,
+                        unretired.plane
+                    );
+                }
+                slot.retiring_overlay = slot.current_overlay.take();
+                slot.current_overlay = next_overlay;
+            }
         }
         self.pending_flips.extend(
             targets

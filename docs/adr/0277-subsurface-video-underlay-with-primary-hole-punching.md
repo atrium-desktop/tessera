@@ -12,6 +12,7 @@ negative_knowledge: true
 
 - Status: Accepted
 - Date: 2026-11-28
+- Amended by: [ADR-0291](0291-unified-per-output-plane-assignment-and-default-bypass.md)
 - Deciders: Tessera Maintainers
 - Related: [ADR-0234](0234-output-layers-are-plane-allocation-contracts-not-scene-layers.md),
   [ADR-0235](0235-overlay-offload-is-a-topmost-opaque-single-surface-candidate.md),

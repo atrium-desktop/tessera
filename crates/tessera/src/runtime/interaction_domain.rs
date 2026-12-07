@@ -3,12 +3,14 @@ use super::*;
 /// One pixel-capture request from an IPC connection thread, answered by the
 /// main loop after it copies the exact output frame being submitted.
 pub(super) struct CaptureRequest {
+    pub(super) deadline: std::time::Instant,
     pub(super) reply: std::sync::mpsc::Sender<Result<tessera_ipc::CaptureOutputPayload, String>>,
     /// Logical-pixel region to capture, or `None` for the full output.
     pub(super) region: Option<tessera_primitives::Rect>,
 }
 
 pub(super) struct InteractionDomainCaptureRequest {
+    pub(super) deadline: std::time::Instant,
     pub(super) actor: ActorBinding,
     pub(super) max_observations: usize,
     pub(super) interaction_domain: tessera_authority::interaction_domain::InteractionDomainId,
@@ -18,6 +20,7 @@ pub(super) struct InteractionDomainCaptureRequest {
 }
 
 pub(super) struct InteractionDomainObserveRequest {
+    pub(super) deadline: std::time::Instant,
     pub(super) actor: ActorBinding,
     pub(super) max_observations: usize,
     pub(super) interaction_domain: tessera_authority::interaction_domain::InteractionDomainId,
@@ -31,7 +34,7 @@ pub(super) struct InteractionDomainActorActionRequest {
     pub(super) scope: tessera_protocol::Scope,
     pub(super) origin: tessera_protocol::Origin,
     pub(super) intent: tessera_protocol::ActorActionIntent,
-    pub(super) reply: std::sync::mpsc::Sender<Result<tessera_protocol::ActorActionReceipt, String>>,
+    pub(super) reply: MutationReply<tessera_protocol::ActorActionReceipt>,
 }
 
 pub(super) struct ObservationDiscardRequest {
@@ -52,7 +55,7 @@ pub(super) struct TransactRequest {
     pub(super) expected_journal_seq: Option<u64>,
     pub(super) expected_interaction_domain_revision: Option<u64>,
     pub(super) ops: Vec<tessera_protocol::Command>,
-    pub(super) reply: std::sync::mpsc::Sender<Result<tessera_protocol::TransactResult, String>>,
+    pub(super) reply: MutationReply<tessera_protocol::TransactResult>,
 }
 
 /// One live-system mutation that must return the main loop's authoritative
@@ -60,7 +63,7 @@ pub(super) struct TransactRequest {
 pub(super) struct SystemControlRequest {
     pub(super) origin: tessera_protocol::Origin,
     pub(super) action: tessera_protocol::SystemAction,
-    pub(super) reply: std::sync::mpsc::Sender<Result<(), String>>,
+    pub(super) reply: MutationReply<()>,
 }
 
 pub(super) struct InteractionDomainControlRequest {
@@ -69,22 +72,14 @@ pub(super) struct InteractionDomainControlRequest {
     /// or compositor-local caller.
     pub(super) subject: Option<String>,
     pub(super) action: tessera_protocol::InteractionDomainAction,
-    pub(super) reply:
-        std::sync::mpsc::Sender<Result<tessera_protocol::InteractionDomainActionResult, String>>,
+    pub(super) reply: MutationReply<tessera_protocol::InteractionDomainActionResult>,
 }
 
 pub(super) struct SettingsControlRequest {
     pub(super) origin: tessera_protocol::Origin,
     pub(super) expected_revision: Option<u64>,
     pub(super) action: tessera_protocol::SettingsAction,
-    pub(super) reply: std::sync::mpsc::Sender<Result<tessera_protocol::SettingsReceipt, String>>,
-}
-
-/// One wallpaper mutation from an IPC connection thread, applied on the
-/// main loop; the reply carries the authoritative decode-and-swap receipt.
-pub(super) struct WallpaperControlRequest {
-    pub(super) path: std::path::PathBuf,
-    pub(super) reply: std::sync::mpsc::Sender<Result<(), String>>,
+    pub(super) reply: MutationReply<tessera_protocol::SettingsReceipt>,
 }
 
 #[derive(Default)]

@@ -318,6 +318,17 @@ impl Chrome for Pivot {
         self.is_active()
     }
 
+    /// Open, Pivot takes the pointer across the whole output: a press
+    /// outside its panel closes it.
+    fn input_region(
+        &self,
+        display: (f32, f32),
+        _windows: &[Window],
+        _workspaces: &WorkspaceSnapshot,
+    ) -> Vec<Rect> {
+        crate::component::full_output_region(self.is_active(), display)
+    }
+
     /// The pointer's reaction to Pivot is confined to its panel.
     ///
     /// Pivot takes the pointer across the whole output (a press outside the

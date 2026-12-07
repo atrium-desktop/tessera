@@ -23,6 +23,7 @@ native = [
     "dep:optics-ui-sys",
     "dep:tessera-dbus",
     "dep:tessera-cast",
+    "dep:tessera-wayland",
 ]
 
 [dependencies]
@@ -55,6 +56,8 @@ tessera-shell = { workspace = true, optional = true, default-features = false, f
 optics-gfx-sys = { workspace = true, optional = true }
 optics-ui-sys = { workspace = true, optional = true }
 tessera-dbus = { workspace = true, optional = true }
+# The production server hosting the shell client end-to-end (ADR-0297).
+tessera-wayland = { workspace = true, optional = true }
 
 [[test]]
 name = "integration"

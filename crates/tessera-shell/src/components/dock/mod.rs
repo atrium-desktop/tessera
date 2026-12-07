@@ -806,6 +806,42 @@ impl Dock {
     /// Live Previews), its owner tile, or the trapezoidal Safe Corridor
     /// connecting the owner to the full facing edge of the preview panel
     /// (`[INV-DOCK-PREVIEW-01]`, ADR-0256).
+    /// Rectangles covering every point [`Self::hover_surface_contains`]
+    /// accepts: the padded hover surface, its owning tile, and the bridge
+    /// between them, which contains the Safe Corridor trapezoid.
+    #[must_use]
+    pub fn hover_surface_region(&self) -> Vec<Rect> {
+        let Some(surface) = self.hover_surface_bounds else {
+            return Vec::new();
+        };
+        let margin = if self.live_preview.is_some() {
+            PREVIEW_FORGIVENESS_MARGIN
+        } else {
+            0.0
+        };
+        let padded_surface = Rect {
+            x: surface.x - margin,
+            y: surface.y - margin,
+            w: surface.w + margin * 2.0,
+            h: surface.h + margin * 2.0,
+        };
+        let mut region = vec![padded_surface];
+        if let Some(owner) = self.hover_owner_bounds {
+            region.push(owner);
+            region.extend(gap_bridge(padded_surface, owner));
+        }
+        // `hover_surface_contains` accepts the far edges too; a region is
+        // half-open, so each rectangle owns one more logical pixel.
+        region
+            .into_iter()
+            .map(|rect| Rect {
+                w: rect.w + 1.0,
+                h: rect.h + 1.0,
+                ..rect
+            })
+            .collect()
+    }
+
     pub fn hover_surface_contains(&self, x: f32, y: f32) -> bool {
         let Some(surface) = self.hover_surface_bounds else {
             return false;

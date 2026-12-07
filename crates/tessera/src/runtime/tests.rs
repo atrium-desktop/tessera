@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn compiled_chrome_controls_default_input_ownership() {
+fn shell_surface_bindings_are_compositor_owned() {
     use tessera_desktop::gesture::GestureAction;
     use tessera_desktop::gesture::GestureAxis;
     use tessera_desktop::keybind::Action;
@@ -10,23 +10,22 @@ fn compiled_chrome_controls_default_input_ownership() {
     let keymap = build_keymap(None);
     assert_eq!(
         keymap.match_key(Mods::SUPER, b' ' as u32),
-        cfg!(feature = "chrome-pivot").then_some(Action::TogglePivot)
+        Some(Action::TogglePivot)
     );
     assert_eq!(keymap.match_key(Mods::SUPER, b'a' as u32), None);
     assert_eq!(
         keymap.match_key(Mods::SUPER, b's' as u32),
-        cfg!(feature = "chrome-control-center").then_some(Action::ToggleControlCenter)
+        Some(Action::ToggleControlCenter)
     );
 
     let gestures = build_gesture_map(None);
     assert_eq!(
         gestures.lookup(4, GestureAxis::Vertical),
-        cfg!(feature = "chrome-control-center").then_some(GestureAction::ControlCenter)
+        Some(GestureAction::ControlCenter)
     );
-    assert_eq!(
+    assert!(
         gestures.claims(4),
-        cfg!(feature = "chrome-control-center"),
-        "the four-finger control center gesture is compositor-owned exactly when the component is built"
+        "the four-finger control center gesture is compositor-owned"
     );
 }
 
@@ -344,7 +343,37 @@ fn icon_raster_scale_uses_effective_output_policy() {
 #[test]
 fn builtin_scopes_are_fail_closed_allowlists() {
     let scopes = builtin_ipc_scopes();
-    assert_eq!(scopes.len(), 6, "only the six built-in component scopes");
+    assert_eq!(scopes.len(), 7, "only the seven built-in component scopes");
+
+    // The shell (ADR-0297) holds exactly what its components emit: window,
+    // workspace, launch, notification and system operations. It cannot inject
+    // input, capture, or reach Interaction Domain authority.
+    let shell = scopes
+        .get(tessera_protocol::LOCAL_SHELL_SCOPE)
+        .expect("built-in shell scope");
+    assert!(shell.permits(&tessera_protocol::Command::Close {
+        id: tessera_desktop::window::WindowId(9),
+    }));
+    assert!(shell.permits(&tessera_protocol::Command::LaunchApp {
+        desktop_id: "foot.desktop".into(),
+        placement: None,
+    }));
+    assert!(!shell.permits(&tessera_protocol::Command::Screenshot {
+        path: "/tmp/x.png".into(),
+        region: None,
+    }));
+    assert!(!shell.permits(&tessera_protocol::Command::MoveToWorkspace {
+        window: tessera_desktop::window::WindowId(9),
+        workspace: tessera_desktop::workspace::WorkspaceId(2),
+    }));
+    for capability in [
+        tessera_protocol::ActorCapability::InjectInput,
+        tessera_protocol::ActorCapability::CaptureOutput,
+        tessera_protocol::ActorCapability::StreamOutput,
+        tessera_protocol::ActorCapability::CreateInteractionDomain,
+    ] {
+        assert!(!shell.ops.as_deref().unwrap().contains(&capability));
+    }
 
     // The idle daemon may hold an idle inhibitor and do nothing else
     // (ADR-0271): no command, no capture, no settings.

@@ -126,3 +126,30 @@ count alone.
 `surface` is the Wayland resource pointer used as the renderer cache identity.
 Use both: the pointer correlates with `SurfacePixels::id`, the window id
 correlates with user-visible clients.
+
+---
+
+## Frame Telemetry and Zero-Interference Observation
+
+Per-frame execution timing and KMS bypass counters are collected in-memory on
+every session with zero heap allocation, zero file I/O, and zero visible pixels
+(ADR-0292). The compositor never reads `/proc` or `/sys` on its frame thread;
+host CPU, Linux PSI, memory, and GPU frequency/engine metrics are sampled
+externally by `tessera system frame-stats`:
+
+```bash
+# Inspect the in-memory 256-frame blackbox + recent stalls after a test
+tessera system frame-stats
+
+# Stream live aligned frame, bypass, GPU, CPU, PSI, and memory metrics (SSH / second monitor)
+tessera system frame-stats --watch 500
+
+# Headless zero-window background JSONL recording during fullscreen direct-scanout tests
+tessera system frame-stats --watch 500 --json > /tmp/tessera-trace.jsonl &
+```
+
+When a frame exceeds `compositor.scheduling.watchdog_ms`, the compositor logs a
+single `WARN` line containing the exact stage breakdown (`cursor`, `shell`,
+`acquire`, `render`, `submit`, `commit`, `sync_wait`, `other`), presentation
+path (`direct_scanout`, `overlay`, `underlay`, `composited`, `cursor_only`),
+and diagnostic flags.

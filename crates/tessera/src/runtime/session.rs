@@ -282,6 +282,7 @@ const RESTART_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(
 /// the streak resets so a healthy process that dies later starts at the base
 /// backoff again.
 const IDLE_CRASH_THRESHOLD: std::time::Duration = std::time::Duration::from_secs(20);
+const COORDINATOR_STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 const OUTPUT_WAKE_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The restart delay after `crash_streak` consecutive immediate exits:
@@ -362,11 +363,13 @@ impl OutputWakeRecovery {
 /// broken sibling binary cannot hammer the session loop and the journal.
 /// Any run that survives past [`IDLE_CRASH_THRESHOLD`] resets the counter.
 pub(super) struct IdleProcess {
+    spawner: super::child_spawner::ChildSpawner,
+    spawning: bool,
     child: Option<std::process::Child>,
     settings: tessera_desktop::settings::IdleSettings,
     nested: bool,
     available: bool,
-    stopping: bool,
+    stop_deadline: Option<std::time::Instant>,
     restart_at: std::time::Instant,
     output_wake: OutputWakeRecovery,
     /// Number of consecutive immediate exits; drives the exponential backoff.
@@ -385,14 +388,17 @@ impl IdleProcess {
         settings: tessera_desktop::settings::IdleSettings,
         nested: bool,
         available: bool,
+        spawner: super::child_spawner::ChildSpawner,
     ) -> Self {
         let now = std::time::Instant::now();
         let mut process = Self {
+            spawner,
+            spawning: false,
             child: None,
             settings,
             nested,
             available,
-            stopping: false,
+            stop_deadline: None,
             restart_at: now,
             output_wake: OutputWakeRecovery::new(now),
             crash_streak: 0,
@@ -421,16 +427,7 @@ impl IdleProcess {
             OutputWakeReason::CoordinatorRecovery,
             std::time::Instant::now(),
         );
-        self.stopping = true;
-        if !send_control(CONTROL_MESSAGE_STOP)
-            && let Some(child) = self.child.as_mut()
-        {
-            let _ = child.kill();
-        }
-        if self.child.is_none() {
-            self.stopping = false;
-            self.spawn();
-        }
+        self.request_replacement();
     }
 
     /// Switch the session power mode live (ADR-0140). The hot path is one
@@ -448,7 +445,7 @@ impl IdleProcess {
         }
         self.maintain();
         let message = [CONTROL_MESSAGE_MODE_PREFIX, mode.as_str().as_bytes()].concat();
-        if !self.stopping && send_control(&message) {
+        if self.stop_deadline.is_none() && send_control(&message) {
             return;
         }
         log::debug!("session: idle coordinator not reachable for mode change; replacing it");
@@ -456,15 +453,22 @@ impl IdleProcess {
             OutputWakeReason::CoordinatorRecovery,
             std::time::Instant::now(),
         );
-        self.stopping = true;
-        if !send_control(CONTROL_MESSAGE_STOP)
-            && let Some(child) = self.child.as_mut()
-        {
-            let _ = child.kill();
-        }
-        if self.child.is_none() {
-            self.stopping = false;
+        self.request_replacement();
+    }
+
+    fn request_replacement(&mut self) {
+        if self.child.is_none() && !self.spawning {
+            self.stop_deadline = None;
             self.spawn();
+        } else if self.stop_deadline.is_none() {
+            let now = std::time::Instant::now();
+            self.stop_deadline = Some(
+                if self.child.is_some() && send_control(CONTROL_MESSAGE_STOP) {
+                    now + COORDINATOR_STOP_GRACE
+                } else {
+                    now
+                },
+            );
         }
     }
 
@@ -479,6 +483,27 @@ impl IdleProcess {
         if !self.available {
             return;
         }
+        if self.spawning
+            && let Some(result) = self.spawner.poll()
+        {
+            self.spawning = false;
+            match result {
+                Ok(mut child) => {
+                    if self.stop_deadline.is_some() {
+                        let _ = child.kill();
+                    } else {
+                        log::info!("session: idle coordinator started");
+                    }
+                    self.spawned_at = Some(std::time::Instant::now());
+                    self.child = Some(child);
+                }
+                Err(_) if self.stop_deadline.is_some() => {
+                    self.stop_deadline = None;
+                    self.restart_at = std::time::Instant::now();
+                }
+                Err(error) => self.record_spawn_failure(error),
+            }
+        }
         let exited = self
             .child
             .as_mut()
@@ -489,9 +514,9 @@ impl IdleProcess {
             let now = std::time::Instant::now();
             self.output_wake
                 .require(OutputWakeReason::CoordinatorRecovery, now);
-            if self.stopping {
+            if self.stop_deadline.is_some() {
                 log::debug!("session: idle coordinator replaced ({status})");
-                self.stopping = false;
+                self.stop_deadline = None;
                 self.restart_at = now;
             } else {
                 // A deliberately stopped replacement is not a crash; only an
@@ -514,7 +539,13 @@ impl IdleProcess {
                 self.restart_at = now + delay;
             }
         }
-        if self.child.is_none() && std::time::Instant::now() >= self.restart_at {
+        if let Some(deadline) = self.stop_deadline
+            && let Some(child) = self.child.as_mut()
+            && std::time::Instant::now() >= deadline
+        {
+            let _ = child.kill();
+        }
+        if self.child.is_none() && !self.spawning && std::time::Instant::now() >= self.restart_at {
             self.spawn();
         }
     }
@@ -542,7 +573,7 @@ impl IdleProcess {
             return;
         }
         self.maintain();
-        if !self.stopping && send_control(CONTROL_MESSAGE_LOCK) {
+        if self.stop_deadline.is_none() && send_control(CONTROL_MESSAGE_LOCK) {
             return;
         }
         // The daemon may still be between exec and bind. Its one-shot mode
@@ -578,85 +609,79 @@ impl IdleProcess {
 
     fn spawn(&mut self) {
         let settings = self.settings;
-        let enabled_timeout = |seconds: u32| {
-            if settings.enabled && seconds != 0 {
-                seconds.to_string()
-            } else {
-                "off".to_owned()
-            }
-        };
-        let program = match trusted_sibling_program("tessera-idle") {
-            Ok(program) => program,
-            Err(error) => {
-                log::warn!("session: could not start tessera-idle: {error}");
-                self.crash_streak = self.crash_streak.saturating_add(1);
-                let delay = idle_restart_delay(self.crash_streak);
-                self.restart_at = std::time::Instant::now() + delay;
-                return;
-            }
-        };
-        let mut command = std::process::Command::new(program);
-        command
-            .args([
-                "--dim-after",
-                &enabled_timeout(if self.nested {
-                    0
-                } else {
-                    settings.dim_after_seconds
-                }),
-            ])
-            .args([
-                "--lock-after",
-                &enabled_timeout(settings.lock_after_seconds),
-            ])
-            .args([
-                "--display-off-after",
-                &enabled_timeout(if self.nested {
-                    0
-                } else {
-                    settings.display_off_after_seconds
-                }),
-            ])
-            .args([
-                "--suspend-after",
-                &enabled_timeout(if self.nested {
-                    0
-                } else {
-                    settings.suspend_after_seconds
-                }),
-            ])
-            .args(["--dim-percent", &settings.dim_percent.to_string()])
-            .args(["--mode", self.mode.as_str()])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null());
-        if self.nested {
-            command.arg("--no-logind");
-        }
-        // `[INV-ARCH-96]`: the child must not inherit the frame thread's
-        // dedicated-CPU pin, or the whole idle/lock daemon runs on the core the
-        // compositor reserved for presentation.
-        detach_from_frame_pin(&mut command);
-        match command.spawn() {
-            Ok(child) => {
-                log::info!(
-                    "session: idle coordinator started (automatic idle {})",
-                    if settings.enabled {
-                        "enabled"
-                    } else {
-                        "disabled"
-                    }
-                );
-                self.spawned_at = Some(std::time::Instant::now());
-                self.child = Some(child);
-            }
-            Err(error) => {
-                log::warn!("session: could not start tessera-idle: {error}");
-                self.crash_streak = self.crash_streak.saturating_add(1);
-                let delay = idle_restart_delay(self.crash_streak);
-                self.restart_at = std::time::Instant::now() + delay;
-            }
+        let nested = self.nested;
+        let mode = self.mode;
+        match self
+            .spawner
+            .submit(move || launch_idle(settings, nested, mode))
+        {
+            Ok(()) => self.spawning = true,
+            Err(error) => self.record_spawn_failure(error),
         }
     }
+
+    fn record_spawn_failure(&mut self, error: std::io::Error) {
+        log::warn!("session: could not start tessera-idle: {error}");
+        self.crash_streak = self.crash_streak.saturating_add(1);
+        self.restart_at = std::time::Instant::now() + idle_restart_delay(self.crash_streak);
+    }
+}
+
+fn launch_idle(
+    settings: tessera_desktop::settings::IdleSettings,
+    nested: bool,
+    mode: tessera_desktop::power::PowerMode,
+) -> std::io::Result<std::process::Child> {
+    let enabled_timeout = |seconds: u32| {
+        if settings.enabled && seconds != 0 {
+            seconds.to_string()
+        } else {
+            "off".to_owned()
+        }
+    };
+    let program = trusted_sibling_program("tessera-idle")?;
+    let mut command = std::process::Command::new(program);
+    command
+        .args([
+            "--dim-after",
+            &enabled_timeout(if nested {
+                0
+            } else {
+                settings.dim_after_seconds
+            }),
+        ])
+        .args([
+            "--lock-after",
+            &enabled_timeout(settings.lock_after_seconds),
+        ])
+        .args([
+            "--display-off-after",
+            &enabled_timeout(if nested {
+                0
+            } else {
+                settings.display_off_after_seconds
+            }),
+        ])
+        .args([
+            "--suspend-after",
+            &enabled_timeout(if nested {
+                0
+            } else {
+                settings.suspend_after_seconds
+            }),
+        ])
+        .args(["--dim-percent", &settings.dim_percent.to_string()])
+        .args(["--mode", mode.as_str()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null());
+    if nested {
+        command.arg("--no-logind");
+    }
+    // `[INV-ARCH-96]`: the child must not inherit the frame thread's
+    // dedicated-CPU pin, or the whole idle/lock daemon runs on the core the
+    // compositor reserved for presentation.
+    detach_from_frame_pin(&mut command);
+    command.spawn()
 }
 
 impl Drop for IdleProcess {
@@ -684,6 +709,7 @@ fn send_control(message: &[u8]) -> bool {
     };
     std::os::unix::net::UnixDatagram::unbound()
         .and_then(|socket| {
+            socket.set_nonblocking(true)?;
             socket.connect(path)?;
             socket.send(message)
         })
@@ -714,7 +740,9 @@ pub(crate) fn trusted_sibling_program(name: &str) -> std::io::Result<std::ffi::O
 
     let current = std::env::current_exe()?;
     let path = current.with_file_name(name);
-    let current_metadata = std::fs::symlink_metadata(&current)?;
+    // The current path can be replaced by an atomic build or package install.
+    // Resolve ownership from the executable inode that started this process.
+    let current_metadata = std::fs::metadata("/proc/self/exe")?;
     let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
         std::io::Error::new(
             error.kind(),
@@ -793,6 +821,36 @@ mod tests {
         recovery.require(OutputWakeReason::CoordinatorRecovery, now);
         assert_eq!(recovery.due(true, now), None);
         assert_eq!(recovery.due(false, now), None);
+    }
+
+    #[test]
+    fn a_coordinator_that_ignores_stop_is_killed_at_the_deadline() {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        use std::os::unix::process::ExitStatusExt;
+        use std::time::{Duration, Instant};
+
+        let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        assert!(fd >= 0);
+        let wake = std::sync::Arc::new(unsafe { OwnedFd::from_raw_fd(fd) });
+        let spawner = super::super::child_spawner::ChildSpawner::new(wake).unwrap();
+        let mut idle = IdleProcess::start(Default::default(), true, false, spawner);
+        idle.child = Some(
+            std::process::Command::new("/bin/sleep")
+                .arg("30")
+                .spawn()
+                .unwrap(),
+        );
+        idle.available = true;
+
+        idle.stop_deadline = Some(Instant::now() + Duration::from_secs(5));
+        idle.maintain();
+        assert!(idle.child.as_mut().unwrap().try_wait().unwrap().is_none());
+        idle.stop_deadline = Some(Instant::now());
+        idle.maintain();
+        assert_eq!(
+            idle.child.take().unwrap().wait().unwrap().signal(),
+            Some(libc::SIGKILL)
+        );
     }
 
     #[test]

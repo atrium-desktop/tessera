@@ -1195,8 +1195,9 @@ fn a_backdrop_material_reports_the_bodies_of_the_built_scene() {
     );
 }
 
-/// Every chrome component the compositor registers, registered the same way
-/// the runtime does (`crates/tessera/src/runtime.rs`), minus `AgentFeedback`,
+/// Every chrome component the compositor or the shell client registers,
+/// registered the same way their hosts do (`crates/tessera/src/runtime.rs`,
+/// `crates/tessera-shell-client`), minus `AgentFeedback`,
 /// whose constructor needs a GPU device. Its idle answer is covered in
 /// `agent_feedback.rs`.
 ///
@@ -1204,13 +1205,11 @@ fn a_backdrop_material_reports_the_bodies_of_the_built_scene() {
 /// trait has no `requires_composition` default, so the compiler forces the
 /// decision. This test checks that the decision is right while idle.
 fn default_chrome_shell() -> Shell {
-    use tessera_desktop::notify::NotificationQueue;
     let mut shell = Shell::headless().unwrap();
-    let queue = std::sync::Arc::new(std::sync::Mutex::new(NotificationQueue::new(3_600_000)));
     shell.add(Box::new(crate::ControlledWindowGuard::new()));
     shell.add(Box::new(crate::SystemOsd::new()));
     shell.add(Box::new(crate::GlanceHud::new()));
-    shell.add(Box::new(crate::Toast::new(std::sync::Arc::clone(&queue))));
+    shell.add(Box::new(crate::Toast::new()));
     #[cfg(feature = "chrome-pivot")]
     shell.add(Box::new(crate::components::pivot::Pivot::new()));
     shell.add(Box::new(crate::Overview::new()));
@@ -1281,4 +1280,76 @@ fn composition_requirements_name_the_first_blocker() {
         crate::component::short_type_name("a::b::Wrapper<c::d::Inner>"),
         "Wrapper<c::d::Inner>"
     );
+}
+
+/// Every point where `component` captures the pointer lies inside its input
+/// region (ADR-0297): the shell panel routes by region, so a captured point
+/// outside it would fall through to the window beneath.
+pub(crate) fn assert_input_region_covers_capture(component: &dyn Chrome, display: (f32, f32)) {
+    let workspaces = WorkspaceSnapshot {
+        outputs: Vec::new(),
+    };
+    let region = component.input_region(display, &[], &workspaces);
+    let inside = |x: f32, y: f32| {
+        region
+            .iter()
+            .any(|r| x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h)
+    };
+    let mut y = 0.0;
+    while y < display.1 {
+        let mut x = 0.0;
+        while x < display.0 {
+            if component.captures_pointer(x, y, display, &[], &workspaces) {
+                assert!(
+                    inside(x, y),
+                    "{} captures ({x}, {y}) outside its input region {region:?}",
+                    component.chrome_name()
+                );
+            }
+            x += 7.0;
+        }
+        y += 7.0;
+    }
+}
+
+#[test]
+fn battery_alert_input_region_covers_its_capture() {
+    let mut alert = crate::BatteryAlert::new();
+    let display = (1280.0, 800.0);
+    assert_input_region_covers_capture(&alert, display);
+    assert!(
+        alert
+            .input_region(
+                display,
+                &[],
+                &WorkspaceSnapshot {
+                    outputs: Vec::new()
+                }
+            )
+            .is_empty()
+    );
+    let mut events = ChromeEvents::default();
+    alert.command(
+        &crate::component::ChromeCommand::StartBatteryAlert(
+            &crate::component::BatteryAlertParams {
+                percent: 4,
+                critical: true,
+            },
+        ),
+        &mut events,
+    );
+    assert!(alert.modal_active());
+    assert_input_region_covers_capture(&alert, display);
+}
+
+#[cfg(feature = "chrome-pivot")]
+#[test]
+fn pivot_input_region_covers_its_capture() {
+    let mut pivot = crate::components::pivot::Pivot::new();
+    let display = (1280.0, 800.0);
+    assert_input_region_covers_capture(&pivot, display);
+    let mut events = ChromeEvents::default();
+    pivot.command(&crate::component::ChromeCommand::TogglePivot, &mut events);
+    assert!(pivot.pivot_active());
+    assert_input_region_covers_capture(&pivot, display);
 }

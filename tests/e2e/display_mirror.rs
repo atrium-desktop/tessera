@@ -114,7 +114,14 @@ impl Handler for DisplayHandler {
         }
     }
 
-    fn command(&self, _conn_id: u64, _subject: Option<&str>, _command: Command) {}
+    fn command(
+        &self,
+        _conn_id: u64,
+        _subject: Option<&str>,
+        _command: Command,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 
     fn resolve_scope(&self, name: &str) -> Option<Scope> {
         (name == LOCAL_OWNER_ADMIN_SCOPE).then_some(Scope {

@@ -1,5 +1,5 @@
-//! Persistent compositor-owned dock state: pinned applications, autopopulate flag,
-//! and screen edge anchor position.
+//! Persistent dock state owned by the shell process (ADR-0297): pinned
+//! applications, the autopopulate flag, and the screen edge.
 //!
 //! Stored under `$XDG_STATE_HOME/tessera/dock_state.json`.
 
@@ -45,7 +45,7 @@ impl DockStateStore {
         Self::CURRENT_VERSION
     }
 
-    /// Resolve the compositor's default persistent dock-state path.
+    /// Resolve the default persistent dock-state path.
     ///
     /// Follows the XDG Base Directory specification:
     /// 1. `$XDG_STATE_HOME/tessera/dock_state.json`

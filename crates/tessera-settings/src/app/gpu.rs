@@ -216,7 +216,7 @@ impl RenderSurface {
         self.ui.set_reduced_motion(host.reduced_motion());
 
         let mut frame = self.surface.begin_frame()?;
-        let background = design.colors.application_surface;
+        let background = host.background();
         let session = self.canvas.begin_session(
             &mut frame,
             optics_gfx::CanvasPassOptions {

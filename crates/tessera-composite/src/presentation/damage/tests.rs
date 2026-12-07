@@ -879,7 +879,7 @@ fn test_inv_arch_131_overlay_in_place_buffer_commit_leaves_primary_damage_none()
             &bg as &dyn SurfaceDamageFrame,
             &ov as &dyn SurfaceDamageFrame,
         ],
-        Some(2),
+        &[2],
     );
     assert!(matches!(first.primary_only, ClientDamage::Area(_)));
     assert!(!first.overlay_buffer_changed);
@@ -894,7 +894,7 @@ fn test_inv_arch_131_overlay_in_place_buffer_commit_leaves_primary_damage_none()
             &bg as &dyn SurfaceDamageFrame,
             &ov_next as &dyn SurfaceDamageFrame,
         ],
-        Some(2),
+        &[2],
     );
     assert_eq!(second.primary_only, ClientDamage::None);
     assert!(second.overlay_buffer_changed);
@@ -911,8 +911,43 @@ fn test_inv_arch_131_overlay_in_place_buffer_commit_leaves_primary_damage_none()
             &bg as &dyn SurfaceDamageFrame,
             &ov_moved as &dyn SurfaceDamageFrame,
         ],
-        Some(2),
+        &[2],
     );
     assert!(matches!(third.primary_only, ClientDamage::Area(_)));
     assert!(!third.overlay_buffer_changed);
+    assert!(third.changed_overlay_surfaces.is_empty());
+
+    // Frame 4: two offloaded surfaces on separate outputs; only surface 2
+    // updates in place, so surface 3 must not appear in `changed_overlay_surfaces`.
+    let ov3 = Frame {
+        id: 3,
+        x: 1920,
+        y: 0,
+        w: 640,
+        h: 360,
+        generation: 1,
+    };
+    let _ = tracker.assess_with_overlay_split(
+        [
+            &bg as &dyn SurfaceDamageFrame,
+            &ov_moved as &dyn SurfaceDamageFrame,
+            &ov3 as &dyn SurfaceDamageFrame,
+        ],
+        &[2, 3],
+    );
+    let ov2_next = Frame {
+        generation: 4,
+        ..ov_moved
+    };
+    let split = tracker.assess_with_overlay_split(
+        [
+            &bg as &dyn SurfaceDamageFrame,
+            &ov2_next as &dyn SurfaceDamageFrame,
+            &ov3 as &dyn SurfaceDamageFrame,
+        ],
+        &[2, 3],
+    );
+    assert_eq!(split.primary_only, ClientDamage::None);
+    assert!(split.overlay_buffer_changed);
+    assert_eq!(split.changed_overlay_surfaces, vec![2]);
 }

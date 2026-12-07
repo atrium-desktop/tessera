@@ -61,9 +61,6 @@ unsafe extern "C" {
     pub static zwp_linux_dmabuf_v1_interface: wl_interface;
     pub static zwp_linux_buffer_params_v1_interface: wl_interface;
     pub static zwp_linux_dmabuf_feedback_v1_interface: wl_interface;
-    pub static zwp_linux_explicit_synchronization_v1_interface: wl_interface;
-    pub static zwp_linux_surface_synchronization_v1_interface: wl_interface;
-    pub static zwp_linux_buffer_release_v1_interface: wl_interface;
 
     pub static zwp_tablet_manager_v2_interface: wl_interface;
     pub static zwp_tablet_seat_v2_interface: wl_interface;
@@ -190,4 +187,45 @@ unsafe extern "C" {
     pub static wp_linux_drm_syncobj_manager_v1_interface: wl_interface;
     pub static wp_linux_drm_syncobj_timeline_v1_interface: wl_interface;
     pub static wp_linux_drm_syncobj_surface_v1_interface: wl_interface;
+
+    // single-pixel-buffer-v1
+    pub static wp_single_pixel_buffer_manager_v1_interface: wl_interface;
+
+    // alpha-modifier-v1
+    pub static wp_alpha_modifier_v1_interface: wl_interface;
+    pub static wp_alpha_modifier_surface_v1_interface: wl_interface;
+
+    // color-representation-v1
+    pub static wp_color_representation_manager_v1_interface: wl_interface;
+    pub static wp_color_representation_surface_v1_interface: wl_interface;
+
+    // fifo-v1
+    pub static wp_fifo_manager_v1_interface: wl_interface;
+    pub static wp_fifo_v1_interface: wl_interface;
+
+    // commit-timing-v1
+    pub static wp_commit_timing_manager_v1_interface: wl_interface;
+    pub static wp_commit_timer_v1_interface: wl_interface;
+
+    // xdg-dialog-v1
+    pub static xdg_wm_dialog_v1_interface: wl_interface;
+    pub static xdg_dialog_v1_interface: wl_interface;
+
+    // xdg-toplevel-icon-v1
+    pub static xdg_toplevel_icon_manager_v1_interface: wl_interface;
+    pub static xdg_toplevel_icon_v1_interface: wl_interface;
+
+    // xdg-toplevel-tag-v1
+    pub static xdg_toplevel_tag_manager_v1_interface: wl_interface;
+
+    // pointer-warp-v1
+    pub static wp_pointer_warp_v1_interface: wl_interface;
+
+    // security-context-v1
+    pub static wp_security_context_manager_v1_interface: wl_interface;
+    pub static wp_security_context_v1_interface: wl_interface;
+
+    // tessera-shell-v1 (private, ADR-0297)
+    pub static tessera_shell_v1_interface: wl_interface;
+    pub static tessera_shell_panel_v1_interface: wl_interface;
 }

@@ -10,7 +10,7 @@ pub(super) struct PreferenceOverrides {
 }
 
 impl PreferenceOverrides {
-    fn from_env() -> Self {
+    pub(super) fn from_env() -> Self {
         Self {
             icon_theme: nonempty_env("TESSERA_ICON_THEME"),
             cursor_theme: nonempty_env("XCURSOR_THEME"),
@@ -106,7 +106,7 @@ pub(super) fn apply_appearance(
     changed
 }
 
-fn nonempty_env(name: &str) -> Option<String> {
+pub(super) fn nonempty_env(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .map(|value| value.trim().to_owned())
@@ -176,166 +176,6 @@ pub(super) fn wallpaper_source_overridden() -> bool {
     nonempty_env("TESSERA_WALLPAPER").is_some()
 }
 
-/// Build the effective wallpaper from the persistent mode model plus the
-/// backwards-compatible process environment. Relative configured paths are
-/// resolved beside `config.toml`; environment paths retain their historical
-/// current-working-directory semantics.
-pub(super) fn load_wallpaper(
-    config: Option<&tessera_config::Config>,
-    config_path: Option<&std::path::Path>,
-    device: &optics_gfx::Device,
-    surface: &optics_gfx::Surface,
-    target_size: (u32, u32),
-    bundled_image: &[u8],
-) -> Result<(wallpaper::Wallpaper, String), wallpaper::Error> {
-    let source_override = nonempty_env("TESSERA_WALLPAPER");
-    let model_override = nonempty_env("TESSERA_WALLPAPER_MODEL");
-    let override_is_gltf = source_override
-        .as_deref()
-        .is_some_and(|path| has_extension(path, "glb"));
-    let configured_is_parallax = source_override.is_none()
-        && config
-            .is_some_and(|config| config.wallpaper.mode == tessera_config::WallpaperMode::Parallax);
-
-    let (mut wallpaper, mut label) = if let Some(path) = source_override.as_deref() {
-        let wallpaper = if override_is_gltf {
-            wallpaper::Wallpaper::from_gltf(device, surface, path)?
-        } else {
-            wallpaper::Wallpaper::from_path_with_worker_init(
-                path,
-                target_size.0,
-                target_size.1,
-                Some(super::sched::mark_frame_feeder),
-            )?
-        };
-        (wallpaper, format!("environment source {path}"))
-    } else {
-        load_configured_wallpaper(
-            config.map(|config| &config.wallpaper),
-            config_path,
-            device,
-            surface,
-            target_size,
-            bundled_image,
-        )?
-    };
-
-    if !override_is_gltf
-        && !configured_is_parallax
-        && let Some(model) = model_override.as_deref()
-    {
-        if model == "builtin" {
-            wallpaper.set_builtin_model(device, surface)?;
-        } else {
-            wallpaper.set_model_from_gltf(device, surface, model)?;
-        }
-        label.push_str(&format!(" + environment model {model}"));
-    } else if configured_is_parallax && model_override.is_some() {
-        log::warn!("wallpaper: TESSERA_WALLPAPER_MODEL ignored for explicit parallax mode");
-    }
-    Ok((wallpaper, label))
-}
-
-fn load_configured_wallpaper(
-    config: Option<&tessera_config::WallpaperConfig>,
-    config_path: Option<&std::path::Path>,
-    device: &optics_gfx::Device,
-    surface: &optics_gfx::Surface,
-    target_size: (u32, u32),
-    bundled_image: &[u8],
-) -> Result<(wallpaper::Wallpaper, String), wallpaper::Error> {
-    let defaults = tessera_config::WallpaperConfig::default();
-    let config = config.unwrap_or(&defaults);
-    use tessera_config::WallpaperMode;
-
-    match config.mode {
-        WallpaperMode::Image => {
-            if let Some(path) = config.source.as_deref() {
-                let path = configured_asset_path(config_path, path);
-                let wallpaper = wallpaper::Wallpaper::from_image_path(&path)?;
-                Ok((wallpaper, format!("image {}", path.display())))
-            } else {
-                Ok((
-                    wallpaper::Wallpaper::from_static_image_bytes(
-                        bundled_image,
-                        "bundled procedural-generation.png",
-                    )?,
-                    "bundled image".into(),
-                ))
-            }
-        }
-        WallpaperMode::Video => {
-            let path = configured_asset_path(
-                config_path,
-                config
-                    .source
-                    .as_deref()
-                    .expect("validated video wallpaper source"),
-            );
-            let wallpaper = wallpaper::Wallpaper::from_video_path_with_worker_init(
-                &path,
-                target_size.0,
-                target_size.1,
-                Some(super::sched::mark_frame_feeder),
-            )?;
-            Ok((wallpaper, format!("video {}", path.display())))
-        }
-        WallpaperMode::ThreeD => {
-            let model = config
-                .source
-                .as_deref()
-                .expect("validated 3D wallpaper source");
-            let mut wallpaper = if let Some(background) = config.background.as_deref() {
-                let background = configured_asset_path(config_path, background);
-                wallpaper::Wallpaper::from_path_with_worker_init(
-                    &background,
-                    target_size.0,
-                    target_size.1,
-                    Some(super::sched::mark_frame_feeder),
-                )?
-            } else if model == "builtin" {
-                return Ok((
-                    wallpaper::Wallpaper::from_builtin_model(device, surface)?,
-                    "3d builtin".into(),
-                ));
-            } else {
-                let path = configured_asset_path(config_path, model);
-                return Ok((
-                    wallpaper::Wallpaper::from_gltf(device, surface, &path)?,
-                    format!("3d {}", path.display()),
-                ));
-            };
-            if model == "builtin" {
-                wallpaper.set_builtin_model(device, surface)?;
-            } else {
-                let path = configured_asset_path(config_path, model);
-                wallpaper.set_model_from_gltf(device, surface, &path)?;
-            }
-            Ok((wallpaper, format!("3d {model} with background")))
-        }
-        WallpaperMode::Parallax => {
-            let layers = config
-                .layers
-                .iter()
-                .map(|layer| {
-                    wallpaper::ParallaxLayerSpec::new(
-                        configured_asset_path(config_path, &layer.path),
-                        layer.depth,
-                    )
-                })
-                .collect::<Vec<_>>();
-            let wallpaper = wallpaper::Wallpaper::from_parallax_layers(
-                &layers,
-                wallpaper::ParallaxOptions {
-                    max_shift: config.max_shift,
-                    transition: std::time::Duration::from_millis(config.transition_ms.into()),
-                },
-            )?;
-            Ok((wallpaper, format!("parallax ({} layers)", layers.len())))
-        }
-    }
-}
-
 pub(super) fn configured_asset_path(
     config_path: Option<&std::path::Path>,
     value: &str,
@@ -355,13 +195,6 @@ pub(super) fn configured_asset_path(
         return path.to_path_buf();
     }
     beside_config
-}
-
-fn has_extension(path: &str, wanted: &str) -> bool {
-    std::path::Path::new(path)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case(wanted))
 }
 
 /// Resolve `$TESSERA_BACKEND`, defaulting to `auto`.
@@ -516,106 +349,54 @@ pub(super) fn warn_deprecated_keys(config: &tessera_config::Config) {
     }
 }
 
-pub(super) fn reload_config(
-    path: &std::path::Path,
-    config: &mut Option<tessera_config::Config>,
+pub(super) fn apply_config_snapshot(
+    config: Option<&tessera_config::Config>,
     keymap: &mut tessera_desktop::keybind::Keymap,
     gesture_map: &mut tessera_desktop::gesture::GestureMap,
     server: &mut tessera_wayland::Server,
     shell: &mut tessera_shell::Shell,
     cursor_cache: &mut cursor::CursorCache,
-) -> bool {
-    let apply = |config: &Option<tessera_config::Config>,
-                 server: &mut tessera_wayland::Server,
-                 shell: &mut tessera_shell::Shell,
-                 cursor_cache: &mut cursor::CursorCache| {
-        let preferences = effective_desktop_preferences(config.as_ref());
-        server.set_window_rules(
-            config
-                .as_ref()
-                .map(|c| c.window_rules.clone())
-                .unwrap_or_default(),
-        );
-        if let Some(c) = config.as_ref() {
-            server.set_remember_window_positions(c.layout.remember_window_positions);
-            server.set_minimize_animation(c.dock.minimize_animation);
-            shell.set_reduced_motion(preferences.reduced_motion);
-            server.set_reduced_motion(preferences.reduced_motion);
-            apply_appearance(shell, &preferences);
-            server.set_decoration_policy(c.ui.window_decorations);
-            server.set_output_policies(c.output_policies());
-            server.set_display_topology(c.display_topology());
-            server.set_keyboard_repeat(c.input.keyboard);
-            server.set_keyboard_accessibility(c.accessibility.keyboard);
-            shell.set_hot_zones(c.hot_zones.resolve(c.dock.position));
-            warn_deprecated_keys(c);
-        } else {
-            server.set_remember_window_positions(true);
-            server.set_minimize_animation(tessera_desktop::dock::MinimizeAnimationStyle::default());
-            shell.set_reduced_motion(preferences.reduced_motion);
-            server.set_reduced_motion(preferences.reduced_motion);
-            apply_appearance(shell, &preferences);
-            server.set_decoration_policy(tessera_desktop::window::DecorationPolicy::default());
-            server.set_output_policies(std::collections::HashMap::new());
-            server.set_display_topology(tessera_desktop::output::DisplayTopology::default());
-            server.set_keyboard_repeat(tessera_primitives::input::KeyboardConfig::default());
-            server.set_keyboard_accessibility(preferences.accessibility.keyboard);
-            shell.set_hot_zones(tessera_desktop::hot_zone::HotZonePolicy::default());
-        }
-        cursor_cache.set_preferences(preferences.cursor_theme, preferences.cursor_size);
-    };
-    match tessera_config::load(path) {
-        Ok(Some(new_cfg)) => {
-            log::info!("config: reloaded {}", path.display());
-            *config = Some(new_cfg);
-            *keymap = build_keymap(config.as_ref());
-            *gesture_map = build_gesture_map(config.as_ref());
-            apply(config, server, shell, cursor_cache);
-            true
-        }
-        Ok(None) => {
-            log::warn!("config: {} removed; reverting to defaults", path.display());
-            *config = None;
-            *keymap = build_keymap(config.as_ref());
-            *gesture_map = build_gesture_map(config.as_ref());
-            apply(config, server, shell, cursor_cache);
-            true
-        }
-        Err(e) => {
-            match &e {
-                tessera_config::LoadError::Invalid { diagnostics, .. } => {
-                    for d in diagnostics {
-                        log::warn!("config: {d}");
-                    }
-                }
-                _ => log::warn!("config: {e}"),
-            }
-            log::warn!("config: reload failed; keeping previous configuration");
-            false
-        }
+) {
+    *keymap = build_keymap(config);
+    *gesture_map = build_gesture_map(config);
+    let preferences = effective_desktop_preferences(config);
+    server.set_window_rules(config.map(|c| c.window_rules.clone()).unwrap_or_default());
+    if let Some(c) = config {
+        server.set_remember_window_positions(c.layout.remember_window_positions);
+        server.set_minimize_animation(c.dock.minimize_animation);
+        shell.set_reduced_motion(preferences.reduced_motion);
+        server.set_reduced_motion(preferences.reduced_motion);
+        apply_appearance(shell, &preferences);
+        server.set_decoration_policy(c.ui.window_decorations);
+        server.set_output_policies(c.output_policies());
+        server.set_display_topology(c.display_topology());
+        server.set_keyboard_repeat(c.input.keyboard);
+        server.set_keyboard_accessibility(c.accessibility.keyboard);
+        shell.set_hot_zones(super::shell_client::hot_zone_policy(
+            Some(c),
+            server.shell_dock(),
+        ));
+        warn_deprecated_keys(c);
+    } else {
+        server.set_remember_window_positions(true);
+        server.set_minimize_animation(tessera_desktop::dock::MinimizeAnimationStyle::default());
+        shell.set_reduced_motion(preferences.reduced_motion);
+        server.set_reduced_motion(preferences.reduced_motion);
+        apply_appearance(shell, &preferences);
+        server.set_decoration_policy(tessera_desktop::window::DecorationPolicy::default());
+        server.set_output_policies(std::collections::HashMap::new());
+        server.set_display_topology(tessera_desktop::output::DisplayTopology::default());
+        server.set_keyboard_repeat(tessera_primitives::input::KeyboardConfig::default());
+        server.set_keyboard_accessibility(preferences.accessibility.keyboard);
+        shell.set_hot_zones(tessera_desktop::hot_zone::HotZonePolicy::default());
     }
+    cursor_cache.set_preferences(preferences.cursor_theme, preferences.cursor_size);
 }
 
-/// Persist and apply one validated System Settings display edit through the
-/// same configuration path used by startup and external file changes.
-/// Explicit field borrows let this run after chrome rendering while the
-/// current gfx frame still borrows the unrelated presentation surface.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn apply_display_settings(
-    settings: tessera_desktop::settings::DisplaySettings,
-    config_path: Option<&std::path::Path>,
-    config_writer: &ConfigWriter,
-    config: &mut Option<tessera_config::Config>,
-    keymap: &mut tessera_desktop::keybind::Keymap,
-    gesture_map: &mut tessera_desktop::gesture::GestureMap,
-    server: &mut tessera_wayland::Server,
-    shell: &mut tessera_shell::Shell,
-    cursor_cache: &mut cursor::CursorCache,
-    host: &mut Host,
-    reload: &mut Option<tessera_config::ReloadWatcher>,
-    live: &std::sync::Arc<LiveState>,
-    system_status: &mut tessera_shell::component::SystemStatus,
-    input_acc: &mut InputAccumulator,
+pub(super) fn validate_display_settings(
+    settings: &tessera_desktop::settings::DisplaySettings,
+    server: &tessera_wayland::Server,
+    host: &Host,
 ) -> Result<(), String> {
     if host.name() != "drm" {
         return Err("the outer compositor owns display settings in a nested session".into());
@@ -659,132 +440,6 @@ pub(super) fn apply_display_settings(
             "mirror source '{source}' is not a connected extended display"
         ));
     }
-    let path = config_path
-        .map(std::path::Path::to_path_buf)
-        .ok_or_else(|| "no writable configuration path is available".to_owned())?;
-    // Persist through the serialized config-write worker (same queue as dock
-    // pins and touchpad) and block on the receipt, so this read-modify-write
-    // cannot lose a concurrent edit and the settings reply stays synchronous.
-    config_writer.apply_and_wait(tessera_config::ConfigEdit::SetOutput { settings })?;
-
-    if !reload_config(
-        &path,
-        config,
-        keymap,
-        gesture_map,
-        server,
-        shell,
-        cursor_cache,
-    ) {
-        return Err("the saved display configuration could not be reloaded".into());
-    }
-    // Reset the watcher baseline after our own atomic replacement so it does
-    // not apply the same edit again on the next frame.
-    *reload = Some(tessera_config::ReloadWatcher::at(&path));
-    host.set_configured_modes(configured_output_modes(config.as_ref()));
-    host.set_configured_topology(
-        configured_display_topology(config.as_ref()),
-        configured_output_policies(config.as_ref()),
-    );
-    host.set_configured_color_policies(configured_color_policies(config.as_ref()));
-    host.set_configured_icc_profiles(configured_icc_profiles(config.as_ref()));
-    server.set_display_topology(configured_display_topology(config.as_ref()));
-    server.set_color_pipeline(host.color_pipeline());
-    server.set_outputs(host.output_infos());
-    let outputs = server.output_infos_owned();
-    live.set_outputs(outputs.clone());
-    if let Some(logical) = outputs.first().map(|output| output.geometry.logical_size()) {
-        input_acc.display_size = (logical.w.max(1) as f32, logical.h.max(1) as f32);
-    }
-    system_status.display = tessera_desktop::settings::DisplayStatus {
-        configurable: true,
-        topology: configured_display_topology(config.as_ref()),
-        outputs,
-        vrr_modes: configured_vrr_modes(config.as_ref()),
-        error: None,
-        pending_revert_seconds: None,
-    };
-    Ok(())
-}
-
-/// Persist the session topology default and reconcile the live outputs.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn apply_display_topology(
-    topology: tessera_desktop::output::DisplayTopology,
-    config_path: Option<&std::path::Path>,
-    config_writer: &ConfigWriter,
-    config: &mut Option<tessera_config::Config>,
-    server: &mut tessera_wayland::Server,
-    host: &mut Host,
-    reload: &mut Option<tessera_config::ReloadWatcher>,
-    live: &std::sync::Arc<LiveState>,
-    system_status: &mut tessera_shell::component::SystemStatus,
-) -> Result<(), String> {
-    if host.name() != "drm" {
-        return Err("the outer compositor owns display settings in a nested session".into());
-    }
-    let path = config_path
-        .map(std::path::Path::to_path_buf)
-        .ok_or_else(|| "no writable configuration path is available".to_owned())?;
-    config_writer.apply_and_wait(tessera_config::ConfigEdit::SetDisplayTopology { topology })?;
-    if let Some(current) = config.as_mut() {
-        current.display.topology = topology;
-    }
-    host.set_configured_topology(topology, configured_output_policies(config.as_ref()));
-    server.set_display_topology(topology);
-    server.set_outputs(host.output_infos());
-    let outputs = server.output_infos_owned();
-    live.set_outputs(outputs.clone());
-    *reload = Some(tessera_config::ReloadWatcher::at(&path));
-    system_status.display = tessera_desktop::settings::DisplayStatus {
-        configurable: true,
-        topology,
-        outputs,
-        vrr_modes: configured_vrr_modes(config.as_ref()),
-        error: None,
-        pending_revert_seconds: None,
-    };
-    Ok(())
-}
-
-/// Persist a complete desktop-preferences transaction and feed the resolved
-/// values back through the same reload path used by external file edits.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn apply_desktop_preferences(
-    preferences: tessera_desktop::settings::DesktopPreferences,
-    config_path: Option<&std::path::Path>,
-    config_writer: &ConfigWriter,
-    config: &mut Option<tessera_config::Config>,
-    keymap: &mut tessera_desktop::keybind::Keymap,
-    gesture_map: &mut tessera_desktop::gesture::GestureMap,
-    server: &mut tessera_wayland::Server,
-    shell: &mut tessera_shell::Shell,
-    cursor_cache: &mut cursor::CursorCache,
-    reload: &mut Option<tessera_config::ReloadWatcher>,
-) -> Result<(), String> {
-    let path = config_path
-        .map(std::path::Path::to_path_buf)
-        .ok_or_else(|| "no writable configuration path is available".to_owned())?;
-    let preferences = preferences_for_persistence(
-        config.as_ref(),
-        preferences,
-        &PreferenceOverrides::from_env(),
-    );
-    config_writer
-        .apply_and_wait(tessera_config::ConfigEdit::SetDesktopPreferences { preferences })
-        .map_err(|error| format!("failed to persist desktop preferences: {error}"))?;
-    if !reload_config(
-        &path,
-        config,
-        keymap,
-        gesture_map,
-        server,
-        shell,
-        cursor_cache,
-    ) {
-        return Err("the saved desktop preferences could not be reloaded".into());
-    }
-    *reload = Some(tessera_config::ReloadWatcher::at(&path));
     Ok(())
 }
 
@@ -829,40 +484,15 @@ pub(super) fn build_keymap(
         for e in &errs {
             log::warn!("config: {e}");
         }
-        for binding in cfg_binds {
-            if let Some(feature) = unavailable_key_action_feature(binding.action) {
-                log::warn!(
-                    "config: key binding action {:?} requires the disabled '{feature}' feature",
-                    binding.action
-                );
-            } else {
-                overrides.push(binding);
-            }
-        }
+        overrides.extend(cfg_binds);
     }
 
     if !overrides.is_empty() {
         log::debug!("keybinds: {} override(s) applied", overrides.len());
     }
-    tessera_desktop::keybind::Keymap::defaults()
-        .with_overrides(overrides)
-        .retain_actions(|action| unavailable_key_action_feature(action).is_none())
-}
-
-const fn unavailable_key_action_feature(
-    action: tessera_desktop::keybind::Action,
-) -> Option<&'static str> {
-    match action {
-        tessera_desktop::keybind::Action::TogglePivot if !cfg!(feature = "chrome-pivot") => {
-            Some("chrome-pivot")
-        }
-        tessera_desktop::keybind::Action::ToggleControlCenter
-            if !cfg!(feature = "chrome-control-center") =>
-        {
-            Some("chrome-control-center")
-        }
-        _ => None,
-    }
+    // Bindings that address shell surfaces are always compositor-owned; the
+    // shell process decides whether it presents the surface (ADR-0297).
+    tessera_desktop::keybind::Keymap::defaults().with_overrides(overrides)
 }
 
 /// Build the active gesture map from the config file's `[[gesture]]`
@@ -877,37 +507,13 @@ pub(super) fn build_gesture_map(
         for e in &errs {
             log::warn!("config: {e}");
         }
-        for binding in cfg_binds {
-            if let Some(feature) = unavailable_gesture_action_feature(binding.action) {
-                log::warn!(
-                    "config: gesture action {:?} requires the disabled '{feature}' feature",
-                    binding.action
-                );
-            } else {
-                overrides.push(binding);
-            }
-        }
+        overrides.extend(cfg_binds);
     }
 
     if !overrides.is_empty() {
         log::debug!("gestures: {} override(s) applied", overrides.len());
     }
-    tessera_desktop::gesture::GestureMap::defaults()
-        .with_overrides(overrides)
-        .retain_actions(|action| unavailable_gesture_action_feature(action).is_none())
-}
-
-const fn unavailable_gesture_action_feature(
-    action: tessera_desktop::gesture::GestureAction,
-) -> Option<&'static str> {
-    match action {
-        tessera_desktop::gesture::GestureAction::ControlCenter
-            if !cfg!(feature = "chrome-control-center") =>
-        {
-            Some("chrome-control-center")
-        }
-        _ => None,
-    }
+    tessera_desktop::gesture::GestureMap::defaults().with_overrides(overrides)
 }
 
 /// Built-in trusted named IPC scopes for ordinary owner control, agent
@@ -995,6 +601,31 @@ pub(super) fn builtin_ipc_scopes() -> std::collections::HashMap<String, tessera_
                 ask_ops: None,
             },
         ),
+        // The supervised shell (ADR-0297): exactly the operations its
+        // ordinary components emit. Settings transactions ride its session
+        // lease; the dispatcher closes session commands for this scope, and
+        // destructive power actions reach the compositor's consent prompt
+        // through the panel protocol, never through `SystemControl`'s IPC path.
+        (
+            tessera_protocol::LOCAL_SHELL_SCOPE.to_string(),
+            tessera_protocol::Scope {
+                windows: None,
+                workspaces: None,
+                outputs: None,
+                interaction_domains: None,
+                ops: Some(vec![
+                    tessera_protocol::ActorCapability::Focus,
+                    tessera_protocol::ActorCapability::Minimize,
+                    tessera_protocol::ActorCapability::SetWindowGeometry,
+                    tessera_protocol::ActorCapability::Close,
+                    tessera_protocol::ActorCapability::SwitchWorkspaceTo,
+                    tessera_protocol::ActorCapability::LaunchApp,
+                    tessera_protocol::ActorCapability::DismissNotification,
+                    tessera_protocol::ActorCapability::SystemControl,
+                ]),
+                ask_ops: None,
+            },
+        ),
         // The portal backend (ADR-0075; mechanisms ADR-0052/0054) serves
         // compositor-owned capture, inhibit, target/app/consent prompts, and
         // notification/wallpaper actions through explicit fail-closed ops.
@@ -1054,6 +685,19 @@ pub(super) fn builtin_scope_executables(name: &str) -> Option<Vec<std::path::Pat
             // the trusted-sibling ownership and permission checks, in every
             // build; that exact binary may claim the scope.
             if let Ok(sibling) = super::session::trusted_sibling_program("tessera-idle") {
+                paths.push(std::path::PathBuf::from(sibling));
+            }
+            paths
+        }
+        tessera_protocol::LOCAL_SHELL_SCOPE => {
+            let mut paths: Vec<std::path::PathBuf> = ["/usr/bin", "/usr/libexec", "/usr/local/bin"]
+                .into_iter()
+                .map(|dir| executable(dir, "tessera-shell"))
+                .collect();
+            // The supervisor execs the shell from the compositor's own
+            // directory after the trusted-sibling checks; that exact binary
+            // may claim the scope.
+            if let Ok(sibling) = super::session::trusted_sibling_program("tessera-shell") {
                 paths.push(std::path::PathBuf::from(sibling));
             }
             paths

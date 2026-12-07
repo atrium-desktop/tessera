@@ -2329,3 +2329,81 @@ fn unified_event_bus_v35_requests_and_responses_round_trip() {
     let decoded: Response = serde_json::from_str(&json).unwrap();
     assert!(matches!(decoded, Response::EventPublished { seq: 42 }));
 }
+
+#[test]
+fn frame_stats_request_and_response_roundtrip() {
+    let req_json = serde_json::to_string(&Request::GetFrameStats).unwrap();
+    let req: Request = serde_json::from_str(&req_json).unwrap();
+    assert!(matches!(req, Request::GetFrameStats));
+
+    let snapshot = FrameStatsSnapshot {
+        compositor_pid: 4242,
+        total_frames: 500,
+        window_frames: 256,
+        refresh_budget_us: 8_333,
+        watchdog_budget_us: 100_000,
+        budget_miss_frames: 12,
+        stall_frames: 2,
+        last_path: "overlay".into(),
+        path_counts_total: FramePathCounts {
+            composited: 100,
+            direct_scanout: 300,
+            overlay: 50,
+            underlay: 40,
+            cursor_only: 10,
+            other: 0,
+        },
+        path_counts_window: FramePathCounts {
+            composited: 56,
+            direct_scanout: 150,
+            overlay: 30,
+            underlay: 15,
+            cursor_only: 5,
+            other: 0,
+        },
+        avg_us: 2_400,
+        p50_us: 2_100,
+        p95_us: 6_200,
+        p99_us: 14_500,
+        max_us: 180_000,
+        stage_avg: FrameStageStats {
+            cursor_us: 50,
+            shell_us: 400,
+            acquire_us: 150,
+            render_us: 1_100,
+            submit_us: 300,
+            commit_us: 350,
+            sync_wait_us: 0,
+        },
+        stage_max: FrameStageStats {
+            cursor_us: 300,
+            shell_us: 2_000,
+            acquire_us: 1_500,
+            render_us: 4_000,
+            submit_us: 2_500,
+            commit_us: 170_000,
+            sync_wait_us: 5_000,
+        },
+        recent_slow_frames: vec![SlowFrameEntry {
+            since_start_ms: 42_000,
+            budget_us: 100_000,
+            total_us: 180_000,
+            interval_us: 8_333,
+            path: "composited".into(),
+            flags: "damage_full".into(),
+            stages: FrameStageStats {
+                commit_us: 170_000,
+                ..Default::default()
+            },
+        }],
+    };
+    let resp = Response::FrameStats {
+        snapshot: snapshot.clone(),
+    };
+    let resp_json = serde_json::to_string(&resp).unwrap();
+    let decoded: Response = serde_json::from_str(&resp_json).unwrap();
+    match decoded {
+        Response::FrameStats { snapshot: out } => assert_eq!(out, snapshot),
+        other => panic!("expected FrameStats response, got {other:?}"),
+    }
+}

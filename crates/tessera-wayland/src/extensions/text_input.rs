@@ -37,6 +37,9 @@ static TEXT_INPUT_IMPL: ffi::zwp_text_input_v3_interface_impl =
         set_content_type: text_input_set_content_type,
         set_cursor_rectangle: text_input_set_cursor_rectangle,
         commit: text_input_commit,
+        set_available_actions: text_input_set_available_actions,
+        show_input_panel: text_input_show_input_panel,
+        hide_input_panel: text_input_hide_input_panel,
     };
 
 fn count_text_input_commit(serial: &mut u32) {
@@ -279,6 +282,56 @@ unsafe extern "C" fn text_input_set_cursor_rectangle(
             (*rec).pending.cursor_rect = Some((x, y, width, height));
         }
     }
+}
+
+unsafe extern "C" fn text_input_set_available_actions(
+    _client: *mut ffi::wl_client,
+    resource: *mut ffi::wl_resource,
+    available_actions: *mut ffi::wl_array,
+) {
+    unsafe {
+        if available_actions.is_null()
+            || !(*available_actions)
+                .size
+                .is_multiple_of(std::mem::size_of::<u32>())
+        {
+            ffi::wl_resource_post_error(
+                resource,
+                0, // zwp_text_input_v3.error.invalid_action
+                c"set_available_actions: invalid array length".as_ptr(),
+            );
+            return;
+        }
+        let count = (*available_actions).size / std::mem::size_of::<u32>();
+        if count > 0 && !(*available_actions).data.is_null() {
+            let slice = std::slice::from_raw_parts((*available_actions).data as *const u32, count);
+            let mut seen = std::collections::HashSet::with_capacity(count);
+            for &action in slice {
+                if action == 0 || !seen.insert(action) {
+                    ffi::wl_resource_post_error(
+                        resource,
+                        0, // zwp_text_input_v3.error.invalid_action
+                        c"set_available_actions: action none or duplicate action".as_ptr(),
+                    );
+                    return;
+                }
+            }
+        }
+    }
+}
+
+unsafe extern "C" fn text_input_show_input_panel(
+    _client: *mut ffi::wl_client,
+    _resource: *mut ffi::wl_resource,
+) {
+    // Hint for on-screen keyboard; ignored on hardware-keyboard sessions per spec.
+}
+
+unsafe extern "C" fn text_input_hide_input_panel(
+    _client: *mut ffi::wl_client,
+    _resource: *mut ffi::wl_resource,
+) {
+    // Hint for on-screen keyboard; ignored on hardware-keyboard sessions per spec.
 }
 
 unsafe extern "C" fn text_input_commit(

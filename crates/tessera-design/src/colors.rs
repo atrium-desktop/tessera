@@ -13,7 +13,10 @@
 //! literal colors or selecting an appearance themselves.
 
 use optics_ui::Color;
-use tessera_desktop::settings::ColorScheme;
+use tessera_desktop::settings::{ColorScheme, Contrast};
+
+use crate::Design;
+use crate::settings::PageTint;
 
 /// Semantic color roles shared across Tessera-owned surfaces.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -223,6 +226,200 @@ impl ControlCenterColors {
 impl Default for ControlCenterColors {
     fn default() -> Self {
         Self::dark()
+    }
+}
+
+/// The Settings window's color planes and control colors.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct SettingsColors {
+    pub light: bool,
+    pub high_contrast: bool,
+    /// Page background.
+    pub canvas: Color,
+    /// Navigation rail, one plane above the canvas.
+    pub rail: Color,
+    /// Resting surface of a settings group.
+    pub card: Color,
+    pub card_border: Color,
+    /// Hairline between rows that share a card.
+    pub divider: Color,
+    /// Resting surface of a control that sits on a card.
+    pub control: Color,
+    pub control_hover: Color,
+    pub control_pressed: Color,
+    pub control_border: Color,
+    /// Wells: text fields, segmented tracks.
+    pub sunken: Color,
+    /// Menus, popovers, and the floating apply bar.
+    pub elevated: Color,
+    pub shadow: Color,
+    pub text: Color,
+    pub text_secondary: Color,
+    pub text_tertiary: Color,
+    pub accent: Color,
+    /// Selection wash in the rail.
+    pub nav_selected: Color,
+    pub nav_hover: Color,
+    pub nav_pressed: Color,
+    /// The chosen segment of a segmented control.
+    pub segment_thumb: Color,
+    /// Off track of a switch; the knob is always [`Self::on_tint`].
+    pub switch_track: Color,
+    pub switch_track_hover: Color,
+    pub slider_track: Color,
+    /// The slider skin draws its knob with no outline or shadow, so a white
+    /// knob would vanish on a white card: the light scheme uses the accent.
+    pub slider_knob: Color,
+    pub scrollbar_thumb: Color,
+    pub warning: Color,
+    pub critical: Color,
+    pub success: Color,
+    /// Glyphs and knobs drawn on a tint or the accent.
+    pub on_tint: Color,
+}
+
+impl SettingsColors {
+    /// The colors for `design`'s scheme, strengthened when `contrast` is
+    /// [`Contrast::High`].
+    #[must_use]
+    pub fn for_design(design: &Design, contrast: Contrast) -> Self {
+        let accent = design.colors.application_accent;
+        let colors = if design.is_light() {
+            Self::light(accent)
+        } else {
+            Self::dark(accent)
+        };
+        if contrast == Contrast::High {
+            colors.high_contrast()
+        } else {
+            colors
+        }
+    }
+
+    fn dark(accent: Color) -> Self {
+        Self {
+            light: false,
+            high_contrast: false,
+            canvas: Color::rgba(17, 17, 19, 255),
+            rail: Color::rgba(25, 25, 28, 255),
+            card: Color::rgba(31, 31, 35, 255),
+            card_border: Color::rgba(42, 42, 47, 255),
+            divider: Color::rgba(40, 40, 45, 255),
+            control: Color::rgba(47, 47, 52, 255),
+            control_hover: Color::rgba(57, 57, 63, 255),
+            control_pressed: Color::rgba(66, 66, 72, 255),
+            control_border: Color::rgba(58, 58, 64, 255),
+            sunken: Color::rgba(20, 20, 23, 255),
+            elevated: Color::rgba(44, 44, 49, 255),
+            shadow: Color::rgba(0, 0, 0, 120),
+            text: Color::rgba(242, 242, 247, 255),
+            text_secondary: Color::rgba(168, 168, 175, 255),
+            text_tertiary: Color::rgba(116, 116, 124, 255),
+            accent,
+            nav_selected: Color::rgba(40, 40, 45, 255),
+            nav_hover: Color::rgba(33, 33, 37, 255),
+            nav_pressed: Color::rgba(46, 46, 52, 255),
+            segment_thumb: Color::rgba(70, 70, 77, 255),
+            switch_track: Color::rgba(62, 62, 68, 255),
+            switch_track_hover: Color::rgba(74, 74, 81, 255),
+            slider_track: Color::rgba(62, 62, 68, 255),
+            slider_knob: Color::rgba(255, 255, 255, 255),
+            scrollbar_thumb: Color::rgba(255, 255, 255, 56),
+            warning: Color::rgba(255, 166, 38, 255),
+            critical: Color::rgba(255, 92, 82, 255),
+            success: Color::rgba(64, 210, 104, 255),
+            on_tint: Color::rgba(255, 255, 255, 255),
+        }
+    }
+
+    fn light(accent: Color) -> Self {
+        Self {
+            light: true,
+            high_contrast: false,
+            canvas: Color::rgba(245, 245, 247, 255),
+            rail: Color::rgba(236, 236, 240, 255),
+            card: Color::rgba(255, 255, 255, 255),
+            card_border: Color::rgba(222, 222, 227, 255),
+            divider: Color::rgba(233, 233, 237, 255),
+            control: Color::rgba(242, 242, 245, 255),
+            control_hover: Color::rgba(232, 232, 237, 255),
+            control_pressed: Color::rgba(222, 222, 228, 255),
+            control_border: Color::rgba(214, 214, 220, 255),
+            sunken: Color::rgba(232, 232, 237, 255),
+            elevated: Color::rgba(255, 255, 255, 255),
+            shadow: Color::rgba(15, 18, 28, 46),
+            text: Color::rgba(29, 29, 31, 255),
+            text_secondary: Color::rgba(96, 96, 102, 255),
+            text_tertiary: Color::rgba(142, 142, 148, 255),
+            accent,
+            nav_selected: Color::rgba(222, 222, 228, 255),
+            nav_hover: Color::rgba(229, 229, 234, 255),
+            nav_pressed: Color::rgba(214, 214, 221, 255),
+            segment_thumb: Color::rgba(255, 255, 255, 255),
+            switch_track: Color::rgba(214, 214, 220, 255),
+            switch_track_hover: Color::rgba(204, 204, 211, 255),
+            slider_track: Color::rgba(216, 216, 222, 255),
+            slider_knob: accent,
+            scrollbar_thumb: Color::rgba(0, 0, 0, 60),
+            warning: Color::rgba(214, 120, 0, 255),
+            critical: Color::rgba(215, 40, 47, 255),
+            success: Color::rgba(36, 160, 72, 255),
+            on_tint: Color::rgba(255, 255, 255, 255),
+        }
+    }
+
+    /// Strengthen every boundary and every secondary text tone. High
+    /// contrast keeps the planes but makes each edge and label legible on its
+    /// own, without relying on a subtle tonal step.
+    fn high_contrast(self) -> Self {
+        let (edge, secondary, tertiary, selected, track) = if self.light {
+            (
+                Color::rgba(118, 118, 126, 255),
+                Color::rgba(44, 44, 48, 255),
+                Color::rgba(78, 78, 84, 255),
+                Color::rgba(200, 200, 208, 255),
+                Color::rgba(150, 150, 158, 255),
+            )
+        } else {
+            (
+                Color::rgba(132, 132, 140, 255),
+                Color::rgba(222, 222, 228, 255),
+                Color::rgba(178, 178, 186, 255),
+                Color::rgba(62, 62, 70, 255),
+                Color::rgba(110, 110, 118, 255),
+            )
+        };
+        Self {
+            high_contrast: true,
+            card_border: edge,
+            divider: edge,
+            control_border: edge,
+            text_secondary: secondary,
+            text_tertiary: tertiary,
+            nav_selected: selected,
+            switch_track: track,
+            slider_track: track,
+            ..self
+        }
+    }
+
+    /// The resolved color of a page tint, tuned per scheme like the system
+    /// colors it follows.
+    #[must_use]
+    pub fn tint(&self, tint: PageTint) -> Color {
+        let (dark, light) = match tint {
+            PageTint::Blue => ((10, 132, 255), (0, 122, 255)),
+            PageTint::Indigo => ((94, 92, 230), (88, 86, 214)),
+            PageTint::Purple => ((191, 90, 242), (175, 82, 222)),
+            PageTint::Pink => ((255, 55, 95), (255, 45, 85)),
+            PageTint::Orange => ((255, 149, 10), (255, 141, 0)),
+            PageTint::Green => ((48, 196, 84), (40, 186, 78)),
+            PageTint::Teal => ((50, 178, 205), (36, 160, 190)),
+            PageTint::Graphite => ((128, 128, 136), (138, 138, 146)),
+        };
+        let (r, g, b) = if self.light { light } else { dark };
+        Color::rgba(r, g, b, 255)
     }
 }
 

@@ -549,7 +549,7 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             Self {
-                server: tessera_wayland::Server::new().expect("Server::new"),
+                server: tessera_wayland::Server::new_without_listener().expect("Wayland display"),
                 notifications: std::sync::Arc::new(std::sync::Mutex::new(
                     tessera_desktop::notify::NotificationQueue::new(60_000),
                 )),

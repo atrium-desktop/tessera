@@ -519,7 +519,14 @@ fn unified_event_bus_supports_topic_filtered_subscription_and_publish_event() {
                 outputs: Vec::new(),
             }
         }
-        fn command(&self, _conn_id: u64, _principal: Option<&str>, _cmd: Command) {}
+        fn command(
+            &self,
+            _conn_id: u64,
+            _principal: Option<&str>,
+            _cmd: Command,
+        ) -> Result<(), String> {
+            Ok(())
+        }
         fn notifications(&self) -> Vec<tessera_desktop::notify::Notification> {
             Vec::new()
         }

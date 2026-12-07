@@ -252,7 +252,14 @@ mod tests {
                 latest_seq: 0,
             }
         }
-        fn command(&self, _conn_id: u64, _subject: Option<&str>, _cmd: tessera_protocol::Command) {}
+        fn command(
+            &self,
+            _conn_id: u64,
+            _subject: Option<&str>,
+            _cmd: tessera_protocol::Command,
+        ) -> Result<(), String> {
+            Ok(())
+        }
         fn agent_lookup(
             &self,
             credential: &str,

@@ -124,6 +124,23 @@ impl NotificationQueue {
         }
     }
 
+    /// Replace the entries with an authoritative snapshot from the queue's
+    /// owner (the shell's mirror of the compositor history, ADR-0297).
+    /// Bumps the revision only when the entries changed.
+    pub fn replace(&mut self, entries: Vec<Notification>) {
+        if self.entries != entries {
+            self.entries = entries;
+            self.next_id = self
+                .entries
+                .iter()
+                .map(|n| n.id + 1)
+                .max()
+                .unwrap_or(0)
+                .max(self.next_id);
+            self.revision += 1;
+        }
+    }
+
     /// The live entries, oldest first. Call [`Self::expire`] first to age
     /// out expired ones.
     pub fn recent(&self) -> &[Notification] {
@@ -276,5 +293,25 @@ mod tests {
         queue.set_do_not_disturb(false);
         assert!(!queue.do_not_disturb());
         assert_eq!(queue.len(), 1);
+    }
+
+    #[test]
+    fn replace_installs_a_snapshot_and_bumps_the_revision_only_on_change() {
+        let mut queue = NotificationQueue::new(60_000);
+        let snapshot = vec![Notification {
+            id: 7,
+            summary: "s".into(),
+            body: String::new(),
+            app_id: None,
+            external_id: None,
+            at_ms: 0,
+        }];
+        queue.replace(snapshot.clone());
+        let revision = queue.revision();
+        assert_eq!(queue.recent(), snapshot.as_slice());
+        queue.replace(snapshot);
+        assert_eq!(queue.revision(), revision);
+        assert!(queue.dismiss(7));
+        assert!(queue.is_empty());
     }
 }

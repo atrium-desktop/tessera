@@ -551,20 +551,20 @@ impl Host {
         &mut self,
         targets: Vec<RenderTargetCommit>,
     ) -> Result<CompletionFence, HostError> {
-        self.present_render_targets_with_overlay(targets, None)
+        self.present_render_targets_with_overlays(targets, &[])
     }
 
     /// Present a coherent group of mode-sized compositor targets in one
-    /// atomic commit, optionally programming a KMS overlay plane on one of the
-    /// committed outputs (ADR-0268).
-    pub fn present_render_targets_with_overlay(
+    /// atomic commit, optionally programming independent KMS overlay/underlay
+    /// planes across one or more committed outputs (ADR-0268, ADR-0291).
+    pub fn present_render_targets_with_overlays(
         &mut self,
         targets: Vec<RenderTargetCommit>,
-        overlay: Option<OverlayLayer<'_>>,
+        overlays: &[OverlayLayer<'_>],
     ) -> Result<CompletionFence, HostError> {
         match self {
             Self::Nested(_) => Err(HostError::Drm(DrmError::ScanoutUnsupported)),
-            Self::Drm(host) => Ok(host.present_render_targets_with_overlay(targets, overlay)?),
+            Self::Drm(host) => Ok(host.present_render_targets_with_overlays(targets, overlays)?),
         }
     }
 
@@ -751,21 +751,11 @@ impl Host {
         }
     }
 
-    /// Enable the explicit overlay hardware-validation path. Nested
-    /// presentation has no KMS planes to enable.
-    pub fn set_overlay_offload_enabled(&mut self, enabled: bool) {
+    /// Set the unified hardware presentation bypass policy (ADR-0291).
+    /// Nested presentation owns no KMS planes and ignores the setting.
+    pub fn set_presentation_policy(&mut self, policy: tessera_primitives::PresentationPolicy) {
         if let Self::Drm(host) = self {
-            host.set_overlay_offload_enabled(enabled);
-        }
-    }
-
-    /// Enable subsurface video underlay (ADR-0277). Nested presentation has no
-    /// planes. Independent of [`Self::set_overlay_offload_enabled`]: an
-    /// underlay leaves every composited pixel above it intact, so it does not
-    /// belong behind the overlay hardware-validation gate.
-    pub fn set_underlay_offload_enabled(&mut self, enabled: bool) {
-        if let Self::Drm(host) = self {
-            host.set_underlay_offload_enabled(enabled);
+            host.set_presentation_policy(policy);
         }
     }
 

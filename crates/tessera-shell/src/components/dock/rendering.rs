@@ -779,6 +779,46 @@ impl Chrome for Dock {
         Self::live_panel_contains(self.position, (x, y), current_panel, display)
     }
 
+    /// The same decision as [`Chrome::captures_pointer`], as rectangles.
+    fn input_region(
+        &self,
+        display: (f32, f32),
+        _windows: &[Window],
+        _workspaces: &WorkspaceSnapshot,
+    ) -> Vec<Rect> {
+        if self.fullscreen_locked() || self.launcher_active {
+            return Vec::new();
+        }
+        if self.press.as_ref().is_some_and(|press| press.dragging) {
+            return crate::component::full_output_region(true, display);
+        }
+        let mut region: Vec<Rect> = self.app_menu.bounds(display).into_iter().collect();
+        region.extend(self.hover_surface_region());
+        let rest = self.pointer_bounds(display);
+        let effective_autohide = self.effective_autohide();
+        if effective_autohide && self.autohide_reveal() <= 0.001 {
+            return region;
+        }
+        let rest_len = if self.position.is_vertical() {
+            rest.h
+        } else {
+            rest.w
+        };
+        let current_panel = if effective_autohide {
+            Self::revealed_panel_rect(self.position, display, rest_len, self.autohide_reveal())
+        } else {
+            rest
+        };
+        region.push(
+            crate::components::dock::state::DockState::live_panel_region(
+                self.position,
+                current_panel,
+                display,
+            ),
+        );
+        region
+    }
+
     fn persistent_decoration(&self) -> bool {
         true
     }

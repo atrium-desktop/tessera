@@ -29,13 +29,13 @@ pub(super) struct OutputLayerPlans {
     /// covering opaque client for this frame. Empty for the ordinary one-target
     /// or composite path.
     pub(super) direct_targets: Vec<(String, PrimaryPlanePlan)>,
-    /// `Some` only for a composited Primary while overlay presentation is
-    /// enabled or debug audit logging is active. Production does not pay a
-    /// per-frame window-clone cost for a plan it cannot present.
-    pub(super) overlay: Option<OverlayAudit>,
-    /// Subsurface video underlay candidate evaluated when Primary is
-    /// composited and overlay above Primary was not accepted (ADR-0277).
-    pub(super) underlay: Option<UnderlayAudit>,
+    /// Per-output overlay audits evaluated when Primary is composited
+    /// (ADR-0291). Each physical output may promote its own topmost opaque
+    /// single-surface candidate.
+    pub(super) overlays: Vec<OverlayAudit>,
+    /// Per-output video underlay audits evaluated for outputs not already
+    /// assigned an accepted overlay above Primary (ADR-0277, ADR-0291).
+    pub(super) underlays: Vec<UnderlayAudit>,
 }
 
 pub(super) struct OverlayAudit {
@@ -68,6 +68,22 @@ impl CompositorRuntime<'_> {
         client_cursor_on_hw_plane: bool,
         frame_capture_pending: bool,
     ) -> OutputLayerPlans {
+        if !self.presentation_policy.allows_direct_scanout() {
+            let primary = tessera_composite::presentation::plan_scanout(
+                tessera_composite::presentation::ScanoutSceneFacts::default(),
+                physical_size,
+                logical_size,
+                None,
+                false,
+            );
+            return OutputLayerPlans {
+                primary,
+                scanout_target: None,
+                direct_targets: Vec::new(),
+                overlays: Vec::new(),
+                underlays: Vec::new(),
+            };
+        }
         let shell = self
             .shell
             .composition_requirements(self.input_acc.display_size);
@@ -91,9 +107,8 @@ impl CompositorRuntime<'_> {
             .output_infos()
             .iter()
             .any(|output| output.role.is_mirror());
-        let facts = tessera_composite::presentation::ScanoutSceneFacts {
+        let blockers = tessera_composite::presentation::OutputSceneBlockers {
             session_locked: self.server.session_locked(),
-            mirror_present,
             capture_pending: frame_capture_pending
                 || self.pending_capture.is_some()
                 || self.pending_interaction_domain_capture.is_some(),
@@ -101,6 +116,16 @@ impl CompositorRuntime<'_> {
             transition_pending: self.server.transitions_pending(),
             overview_active: self.shell.overview_active(),
             window_switcher_active: self.shell.window_switcher_active(),
+            mirror_present,
+        };
+        let facts = tessera_composite::presentation::ScanoutSceneFacts {
+            session_locked: blockers.session_locked,
+            mirror_present: blockers.mirror_present,
+            capture_pending: blockers.capture_pending,
+            screenshot_freeze: blockers.screenshot_freeze,
+            transition_pending: blockers.transition_pending,
+            overview_active: blockers.overview_active,
+            window_switcher_active: blockers.window_switcher_active,
             shell_visible_pixels: shell.visible_pixels,
             shell_blocker: shell.blocker,
             client_overlay_count: self
@@ -110,7 +135,10 @@ impl CompositorRuntime<'_> {
                 + self
                     .server
                     .overlay_dmabuf_frames_with_cursor(!client_cursor_on_hw_plane)
-                    .len(),
+                    .len()
+                // The shell panel is client content above every window
+                // (ADR-0297); while it draws, nothing beneath it scans out.
+                + usize::from(self.server.shell_panel_presented()),
             software_cursor_visible: self.uses_software_cursor() && !cursor_hidden,
             shm_surface_count,
             dmabuf_surface_count,
@@ -268,10 +296,11 @@ impl CompositorRuntime<'_> {
             }
         }
 
-        let overlay = (tessera_composite::presentation::overlay_plan_permitted(&primary)
-            && (self.overlay_offload_enabled || log::log_enabled!(log::Level::Debug)))
-        .then(|| {
-            self.plan_overlay_layer(
+        let overlays = if tessera_composite::presentation::overlay_plan_permitted(&primary)
+            && self.presentation_policy.allows_overlay()
+        {
+            self.plan_overlay_layers(
+                blockers,
                 &sets,
                 windows,
                 physical_size,
@@ -279,138 +308,71 @@ impl CompositorRuntime<'_> {
                 scale,
                 cursor_hidden,
                 client_cursor_on_hw_plane,
-                frame_capture_pending,
             )
-        });
-        if !self.overlay_offload_enabled
-            && let Some(audit) = &overlay
-            && audit.plan.rejection().is_none()
-        {
-            let candidate = sets
-                .dmabuf
-                .iter()
-                .find(|frame| Some(frame.id) == audit.plan.candidate_surface_id());
-            if let (Some(surface), Some(output)) = (candidate, audit.output.as_deref()) {
-                let layer = tessera_platform::host::OverlayLayer {
-                    surface,
-                    output,
-                    target: audit.target,
-                    zpos: audit.plan.zpos(),
-                    underlay: false,
-                    primary_zpos: None,
-                };
-                if let Err(error) = self.host.probe_overlay(&layer)
-                    && let Some(window) = audit.plan.window()
-                {
-                    self.overlay_rejections.record(
-                        tessera_composite::presentation::OverlayProofKey::new(
-                            window,
-                            surface,
-                            output,
-                            audit.target,
-                            audit.plan.zpos(),
-                        ),
-                    );
-                    self.overlay_telemetry.record_rejection(
-                        self.host.name(),
-                        tessera_composite::presentation::OverlayRejectReason::KmsRejected,
-                        true,
-                    );
-                    log::debug!(
-                        "{}: overlay TEST_ONLY rejected for {output}: {error}",
-                        self.host.name()
-                    );
-                }
-            }
-        }
-        let underlay = if tessera_composite::presentation::overlay_plan_permitted(&primary)
-            && self.underlay_offload_enabled
-            && !mirror_present
-            && overlay
-                .as_ref()
-                .is_none_or(|audit| audit.plan.rejection().is_some())
+        } else {
+            Vec::new()
+        };
+        let accepted_overlay_outputs: std::collections::BTreeSet<String> = overlays
+            .iter()
+            .filter(|audit| audit.plan.rejection().is_none())
+            .filter_map(|audit| audit.output.clone())
+            .collect();
+        let underlays = if tessera_composite::presentation::overlay_plan_permitted(&primary)
+            && self.presentation_policy.allows_underlay()
+            && !blockers.mirror_present
         {
             let mut tracker = std::mem::take(&mut self.underlay_activity);
-            let result = self.plan_underlay_layer(
+            let result = self.plan_underlay_layers(
                 &mut tracker,
+                blockers,
                 &sets,
                 windows,
                 physical_size,
                 scale,
-                frame_capture_pending,
-                mirror_present,
+                &accepted_overlay_outputs,
             );
             self.underlay_activity = tracker;
             result
         } else {
-            None
+            Vec::new()
         };
         OutputLayerPlans {
             primary,
             scanout_target,
             direct_targets,
-            overlay,
-            underlay,
+            overlays,
+            underlays,
         }
     }
 
-    /// Evaluate visible opaque dma-buf subsurfaces for KMS underlay offload
-    /// with Primary hole-punching (ADR-0277, `[INV-ARCH-172]`).
+    /// Evaluate visible opaque dma-buf surfaces for per-output KMS underlay
+    /// offload with Primary hole-punching (ADR-0277, ADR-0291, `[INV-ARCH-172]`).
     #[allow(clippy::too_many_arguments)]
-    fn plan_underlay_layer(
+    fn plan_underlay_layers(
         &self,
         underlay_activity: &mut tessera_composite::presentation::UnderlayActivityTracker,
+        blockers: tessera_composite::presentation::OutputSceneBlockers,
         sets: &tessera_wayland::DesktopFrameSets<'_>,
         windows: &[tessera_desktop::window::Window],
         physical_size: (u32, u32),
         scale: f32,
-        frame_capture_pending: bool,
-        mirror_present: bool,
-    ) -> Option<UnderlayAudit> {
+        excluded_outputs: &std::collections::BTreeSet<String>,
+    ) -> Vec<UnderlayAudit> {
         let live_ids: Vec<usize> = sets.dmabuf.iter().map(|frame| frame.id).collect();
         underlay_activity.retain_surfaces(&live_ids);
         if sets.dmabuf.is_empty() {
-            return None;
+            return Vec::new();
         }
         let outputs = self.server.output_infos();
         let planes = self.host.overlay_planes();
-        let backdrop_plan = backdrop::plan(
-            self.shell.design().material,
-            self.shell.backdrop_bodies(),
-            scale,
-            physical_size,
-        );
+        let backdrop_plan = backdrop::plan_desktop(&self.shell, self.server, scale, physical_size);
         let now = std::time::Instant::now();
-        let session_locked = self.server.session_locked();
-        let capture_pending = frame_capture_pending
-            || self.pending_capture.is_some()
-            || self.pending_interaction_domain_capture.is_some();
-        let screenshot_freeze = self.screenshot_freeze.armed;
-        let transition_pending = self.server.transitions_pending();
-        let overview_active = self.shell.overview_active();
-        let window_switcher_active = self.shell.window_switcher_active();
+        let mut accepted = Vec::new();
+        let mut assigned_outputs = excluded_outputs.clone();
 
-        // Walk windows topmost-first so the most prominent active video wins.
+        // Walk windows topmost-first so the most prominent active video wins
+        // on each physical output independently.
         for window in windows.iter().rev() {
-            let window_surface_count = sets
-                .dmabuf
-                .iter()
-                .filter(|frame| frame.window == Some(window.id))
-                .count()
-                + sets
-                    .shm
-                    .iter()
-                    .filter(|frame| frame.window == Some(window.id))
-                    .count();
-            // Single-surface topmost windows are evaluated by overlay offload
-            // above Primary only when overlay offload is enabled; when overlay
-            // offload is off (the default per ADR-0286), let them fall through
-            // to video underlay below Primary instead of dropping into GPU
-            // composition.
-            let is_topmost = windows.last().map(|w| w.id) == Some(window.id);
-            if self.overlay_offload_enabled && is_topmost && window_surface_count <= 1 {
-                continue;
-            }
             for frame in sets.dmabuf.iter().filter(|f| f.window == Some(window.id)) {
                 let placement = tessera_composite::presentation::SurfacePlacement::resolve(
                     &frame.geometry,
@@ -422,15 +384,18 @@ impl CompositorRuntime<'_> {
                     continue;
                 }
                 let Some(output_info) = outputs.iter().find(|info| {
-                    info.kind.is_physical() && !info.role.is_mirror() && {
-                        let rect = info.geometry.logical_rect();
-                        target.origin.x >= rect.origin.x
-                            && target.origin.y >= rect.origin.y
-                            && target.origin.x.saturating_add(target.size.w)
-                                <= rect.origin.x.saturating_add(rect.size.w)
-                            && target.origin.y.saturating_add(target.size.h)
-                                <= rect.origin.y.saturating_add(rect.size.h)
-                    }
+                    info.kind.is_physical()
+                        && !info.role.is_mirror()
+                        && !assigned_outputs.contains(&info.connector)
+                        && {
+                            let rect = info.geometry.logical_rect();
+                            target.origin.x >= rect.origin.x
+                                && target.origin.y >= rect.origin.y
+                                && target.origin.x.saturating_add(target.size.w)
+                                    <= rect.origin.x.saturating_add(rect.size.w)
+                                && target.origin.y.saturating_add(target.size.h)
+                                    <= rect.origin.y.saturating_add(rect.size.h)
+                        }
                 }) else {
                     continue;
                 };
@@ -498,13 +463,13 @@ impl CompositorRuntime<'_> {
                 );
                 let plan = tessera_composite::presentation::plan_underlay(
                     tessera_composite::presentation::UnderlaySceneFacts {
-                        session_locked,
-                        capture_pending,
-                        screenshot_freeze,
-                        transition_pending,
-                        overview_active,
-                        window_switcher_active,
-                        mirror_present,
+                        session_locked: blockers.session_locked,
+                        capture_pending: blockers.capture_pending,
+                        screenshot_freeze: blockers.screenshot_freeze,
+                        transition_pending: blockers.transition_pending,
+                        overview_active: blockers.overview_active,
+                        window_switcher_active: blockers.window_switcher_active,
+                        mirror_present: blockers.mirror_present,
                         output_transformed,
                         backdrop_overlaps_candidate,
                         output: output_rect,
@@ -534,7 +499,8 @@ impl CompositorRuntime<'_> {
                     },
                 );
                 if plan.is_accepted() {
-                    return Some(UnderlayAudit {
+                    assigned_outputs.insert(output_info.connector.clone());
+                    accepted.push(UnderlayAudit {
                         plan,
                         output: Some(output_info.connector.clone()),
                         target: local_target,
@@ -542,12 +508,13 @@ impl CompositorRuntime<'_> {
                 }
             }
         }
-        None
+        accepted
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn plan_overlay_layer(
+    fn plan_overlay_layers(
         &self,
+        blockers: tessera_composite::presentation::OutputSceneBlockers,
         sets: &tessera_wayland::DesktopFrameSets<'_>,
         windows: &[tessera_desktop::window::Window],
         physical_size: (u32, u32),
@@ -555,41 +522,82 @@ impl CompositorRuntime<'_> {
         scale: f32,
         cursor_hidden: bool,
         client_cursor_on_hw_plane: bool,
-        frame_capture_pending: bool,
-    ) -> OverlayAudit {
-        let Some(window) = windows.last() else {
-            return OverlayAudit {
-                plan: tessera_composite::presentation::plan_overlay(
-                    OverlaySceneFacts {
-                        output: self.server.output_logical_rect(),
-                        ..Default::default()
-                    },
-                    None,
-                    None,
-                    OverlayPlaneFacts::default(),
-                ),
-                output: None,
-                target: tessera_primitives::Rect::new(0, 0, 0, 0),
+    ) -> Vec<OverlayAudit> {
+        let output_infos = self.server.output_infos();
+        let physical_outputs: Vec<_> = output_infos
+            .iter()
+            .filter(|info| info.kind.is_physical() && !info.role.is_mirror())
+            .collect();
+        if physical_outputs.is_empty() {
+            return Vec::new();
+        }
+        let mut audits = Vec::with_capacity(physical_outputs.len());
+        for info in physical_outputs {
+            let output_rect = info.geometry.logical_rect();
+            // Pick the topmost window wholly inside this output whose rect is
+            // not intersected by any higher-stacked window.
+            let candidate_window = windows.iter().enumerate().rev().find_map(|(idx, window)| {
+                let rect = tessera_primitives::Rect {
+                    origin: window.position,
+                    size: window.size,
+                };
+                let inside_output = rect.size.w > 0
+                    && rect.size.h > 0
+                    && rect.origin.x >= output_rect.origin.x
+                    && rect.origin.y >= output_rect.origin.y
+                    && rect.origin.x.saturating_add(rect.size.w)
+                        <= output_rect.origin.x.saturating_add(output_rect.size.w)
+                    && rect.origin.y.saturating_add(rect.size.h)
+                        <= output_rect.origin.y.saturating_add(output_rect.size.h);
+                if !inside_output {
+                    return None;
+                }
+                let occluded_by_higher = windows[idx + 1..].iter().any(|higher| {
+                    let higher_rect = tessera_primitives::Rect {
+                        origin: higher.position,
+                        size: higher.size,
+                    };
+                    rect.intersect(higher_rect).is_some()
+                });
+                (!occluded_by_higher).then_some(window)
+            });
+            let Some(window) = candidate_window else {
+                continue;
             };
-        };
+            audits.push(self.plan_overlay_for_window(
+                blockers,
+                sets,
+                window,
+                info,
+                physical_size,
+                logical_size,
+                scale,
+                cursor_hidden,
+                client_cursor_on_hw_plane,
+            ));
+        }
+        audits
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plan_overlay_for_window(
+        &self,
+        blockers: tessera_composite::presentation::OutputSceneBlockers,
+        sets: &tessera_wayland::DesktopFrameSets<'_>,
+        window: &tessera_desktop::window::Window,
+        output_info: &tessera_desktop::output::OutputInfo,
+        physical_size: (u32, u32),
+        logical_size: (u32, u32),
+        scale: f32,
+        cursor_hidden: bool,
+        client_cursor_on_hw_plane: bool,
+    ) -> OverlayAudit {
         let target = tessera_primitives::Rect {
             origin: window.position,
             size: window.size,
         };
-        let output_infos = self.server.output_infos();
-        let (output_rect, output_name) = output_infos
-            .iter()
-            .find(|info| {
-                let output = info.geometry.logical_rect();
-                target.origin.x >= output.origin.x
-                    && target.origin.y >= output.origin.y
-                    && target.origin.x.saturating_add(target.size.w)
-                        <= output.origin.x.saturating_add(output.size.w)
-                    && target.origin.y.saturating_add(target.size.h)
-                        <= output.origin.y.saturating_add(output.size.h)
-            })
-            .map(|info| (info.geometry.logical_rect(), Some(info.connector.clone())))
-            .unwrap_or_else(|| (self.server.output_logical_rect(), None));
+        let output_rect = output_info.geometry.logical_rect();
+        let output_name = Some(output_info.connector.clone());
 
         let mut dmabuf = None;
         let mut dmabuf_count = 0;
@@ -604,23 +612,13 @@ impl CompositorRuntime<'_> {
             .iter()
             .filter(|frame| frame.window == Some(window.id))
             .count();
-        let candidate_is_topmost = windows.last().map(|window| window.id) == Some(window.id);
+        let candidate_is_topmost = true;
         let candidate = (dmabuf_count == 1).then_some(dmabuf).flatten();
 
         let physical_target =
             logical_rect_to_physical(target, scale, physical_size.0, physical_size.1);
-        // The plane must reproduce exactly what composition draws: the
-        // surface's composited rect is the window rect, and plane SRC can
-        // express its buffer mapping. Scaling between the two is accepted
-        // here and proven by TEST_ONLY (ADR-0270).
-        // Overlay SRC/CRTC programming does not compose with an output
-        // transform yet: a transformed output composites (ADR-0273).
-        let output_transformed = output_name.as_deref().is_some_and(|name| {
-            output_infos.iter().any(|info| {
-                info.connector == name
-                    && info.geometry.transform != tessera_primitives::Transform::Normal
-            })
-        });
+        let output_transformed =
+            output_info.geometry.transform != tessera_primitives::Transform::Normal;
         let source = candidate.filter(|_| !output_transformed).and_then(|frame| {
             let placement = tessera_composite::presentation::SurfacePlacement::resolve(
                 &frame.geometry,
@@ -673,14 +671,12 @@ impl CompositorRuntime<'_> {
         };
         let plan = tessera_composite::presentation::plan_overlay(
             OverlaySceneFacts {
-                session_locked: self.server.session_locked(),
-                capture_pending: frame_capture_pending
-                    || self.pending_capture.is_some()
-                    || self.pending_interaction_domain_capture.is_some(),
-                screenshot_freeze: self.screenshot_freeze.armed,
-                transition_pending: self.server.transitions_pending(),
-                overview_active: self.shell.overview_active(),
-                window_switcher_active: self.shell.window_switcher_active(),
+                session_locked: blockers.session_locked,
+                capture_pending: blockers.capture_pending,
+                screenshot_freeze: blockers.screenshot_freeze,
+                transition_pending: blockers.transition_pending,
+                overview_active: blockers.overview_active,
+                window_switcher_active: blockers.window_switcher_active,
                 candidate_is_topmost,
                 dma_buf_surfaces_for_window: dmabuf_count,
                 shm_surfaces_for_window: shm_count,
@@ -691,7 +687,8 @@ impl CompositorRuntime<'_> {
                     + self
                         .server
                         .overlay_dmabuf_frames_with_cursor(!client_cursor_on_hw_plane)
-                        .len(),
+                        .len()
+                    + usize::from(self.server.shell_panel_presented()),
                 chrome_overlaps_candidate,
                 software_cursor_overlaps_candidate: software_cursor_visible,
                 output: output_rect,
@@ -839,22 +836,21 @@ impl CompositorRuntime<'_> {
         self.host.uses_software_cursor()
     }
 
-    /// Remember that the kernel refused the active overlay configuration so
-    /// the planner does not offer it again until something about it changes
-    /// (ADR-0270). Call before deactivating the overlay.
-    pub(super) fn remember_overlay_rejection(
+    /// Remember that the kernel refused a specific output's overlay/underlay
+    /// configuration so the planner does not offer it again until something
+    /// about it changes (ADR-0270, ADR-0291).
+    pub(super) fn remember_overlay_rejection_for(
         &mut self,
+        active: &tessera_composite::presentation::OverlayPlacement,
         surface: &tessera_primitives::SurfaceDmabuf,
     ) {
-        if let Some(active) = self.overlay_state.active() {
-            let key = tessera_composite::presentation::OverlayProofKey::new(
-                active.window,
-                surface,
-                &active.output,
-                active.target,
-                active.zpos,
-            );
-            self.overlay_rejections.record(key);
-        }
+        let key = tessera_composite::presentation::OverlayProofKey::new(
+            active.window,
+            surface,
+            &active.output,
+            active.target,
+            active.zpos,
+        );
+        self.overlay_rejections.record(key);
     }
 }

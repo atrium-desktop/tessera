@@ -5,9 +5,11 @@ mod content_type;
 mod damage;
 mod geometry;
 mod overlay;
+mod plan;
 mod scanout;
 mod scheduler;
 mod stream;
+mod telemetry;
 mod underlay;
 mod vrr;
 
@@ -23,6 +25,7 @@ pub use overlay::{
     OverlayRejectReason, OverlayRejection, OverlayRejectionMemo, OverlaySceneFacts, OverlayState,
     OverlaySurfaceFacts, OverlayTelemetry, intersects_any, overlay_transition_damage, plan_overlay,
 };
+pub use plan::{OutputPlaneAssignment, OutputSceneBlockers, PerOutputPlaneState};
 pub use scanout::{
     PrimaryPlanePlan, PrimaryPlaneState, SCANOUT_SUSTAINED_BLOCK_WARNING, ScanoutLogEvent,
     ScanoutRejectReason, ScanoutRejection, ScanoutSceneFacts, ScanoutTelemetry, ScanoutTotals,
@@ -42,6 +45,10 @@ pub use stream::{
     enumerate_slot_ring, fence_signaled, full_target_damage, output_cursor_blit,
     render_offscreen_stream_dmabuf, render_offscreen_stream_shm, resolve_output_rect,
     submit_capture_frame, window_stream_cursor, window_stream_render_due,
+};
+pub use telemetry::{
+    FRAME_WINDOW_CAPACITY, FrameFlags, FramePath, FramePathCounts, FrameProfile, FrameStages,
+    FrameTelemetry, FrameTelemetrySummary, SLOW_FRAME_CAPACITY, SlowFrameRecord, duration_to_us,
 };
 pub use underlay::{
     UnderlayActivityTracker, UnderlayCandidateFacts, UnderlayPlan, UnderlayPlaneFacts,

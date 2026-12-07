@@ -79,9 +79,6 @@ pub trait HostSystem: Send + Sync {
     /// Set keyboard backlight brightness in percent (0..=100) (ADR-0168).
     fn set_keyboard_brightness(&self, level: u8) -> Result<(), String>;
 
-    /// Step keyboard backlight brightness through supported hardware tiers (ADR-0168).
-    fn step_keyboard_brightness(&self) -> Result<(), String>;
-
     /// Dispatch session suspend.
     fn suspend(&self) -> Result<(), String>;
 
@@ -164,39 +161,6 @@ impl HostSystem for LiveHostSystem {
             "brightnessctl",
             &["--device=*::kbd_backlight", "set", &amount],
         )
-    }
-
-    fn step_keyboard_brightness(&self) -> Result<(), String> {
-        let (level, steps) = detect_keyboard_backlight();
-        let cur = level.unwrap_or(0);
-        // Cycle the hardware's own ladder when the backlight is stepped, so a
-        // three-rung ThinkPad advances 0 → 50 → 100, not through a fixed
-        // four-rung sequence the device cannot represent.
-        let next = match steps.filter(|n| *n >= 2) {
-            Some(levels) => {
-                let last = (levels - 1) as u32;
-                let rung = (0..levels as u32)
-                    .min_by_key(|step| {
-                        let percent = (step * 100 + last / 2) / last;
-                        (percent as i32 - cur as i32).unsigned_abs()
-                    })
-                    .unwrap_or(0);
-                let next_rung = (rung + 1) % levels as u32;
-                ((next_rung * 100 + last / 2) / last) as u8
-            }
-            None => {
-                if cur >= 90 {
-                    0
-                } else if cur >= 60 {
-                    100
-                } else if cur >= 30 {
-                    66
-                } else {
-                    33
-                }
-            }
-        };
-        self.set_keyboard_brightness(next)
     }
 
     fn suspend(&self) -> Result<(), String> {
@@ -338,39 +302,6 @@ impl HostSystem for MockHostSystem {
     fn set_keyboard_brightness(&self, level: u8) -> Result<(), String> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.kbd_brightness = Some(level);
-        Ok(())
-    }
-
-    fn step_keyboard_brightness(&self) -> Result<(), String> {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let cur = st.kbd_brightness.unwrap_or(0);
-        // Advance through the simulated hardware's own ladder when it is
-        // stepped, mirroring the live backend.
-        let next = match st.kbd_brightness_levels.filter(|n| *n >= 2) {
-            Some(levels) => {
-                let last = (levels - 1) as u32;
-                let rung = (0..levels as u32)
-                    .min_by_key(|step| {
-                        let percent = (step * 100 + last / 2) / last;
-                        (percent as i32 - cur as i32).unsigned_abs()
-                    })
-                    .unwrap_or(0);
-                let next_rung = (rung + 1) % levels as u32;
-                ((next_rung * 100 + last / 2) / last) as u8
-            }
-            None => {
-                if cur >= 90 {
-                    0
-                } else if cur >= 60 {
-                    100
-                } else if cur >= 30 {
-                    66
-                } else {
-                    33
-                }
-            }
-        };
-        st.kbd_brightness = Some(next);
         Ok(())
     }
 
@@ -665,6 +596,25 @@ fn detect_brightness() -> Option<u8> {
     None
 }
 
+/// Advance through the hardware's sampled brightness levels.
+pub(crate) fn next_keyboard_brightness(level: Option<u8>, steps: Option<u8>) -> u8 {
+    let current = level.unwrap_or(0);
+    if let Some(steps) = steps.filter(|steps| *steps >= 2) {
+        let last = u32::from(steps - 1);
+        let percent = |rung| ((rung * 100 + last / 2) / last) as u8;
+        let nearest = (0..=last)
+            .min_by_key(|&rung| percent(rung).abs_diff(current))
+            .unwrap_or(0);
+        return percent((nearest + 1) % (last + 1));
+    }
+    match current {
+        90.. => 0,
+        60..=89 => 100,
+        30..=59 => 66,
+        _ => 33,
+    }
+}
+
 /// Probe the keyboard backlight: `(level_percent, distinct_steps)`.
 ///
 /// The level is normalized to 0..=100 for presentation. The step count is
@@ -951,7 +901,9 @@ mod tests {
         // Keyboard backlight
         assert!(mock.set_keyboard_brightness(50).is_ok());
         assert_eq!(mock.detect_status().kbd_brightness, Some(50));
-        assert!(mock.step_keyboard_brightness().is_ok());
+        let sampled = mock.detect_status();
+        let next = next_keyboard_brightness(sampled.kbd_brightness, sampled.kbd_brightness_levels);
+        assert!(mock.set_keyboard_brightness(next).is_ok());
         assert_eq!(mock.detect_status().kbd_brightness, Some(67));
 
         // Power actions

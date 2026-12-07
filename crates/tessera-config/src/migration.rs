@@ -177,7 +177,11 @@ pub fn migrate_file(path: &Path) -> Result<MigrationOutcome, LoadError> {
             source,
         }
     })?;
-    write_document_atomic(path, &migration.contents)?;
+    let (_, durability) = write_document_atomic(path, &migration.contents, None)?;
+    durability.map_err(|source| LoadError::Durability {
+        path: path.into(),
+        source,
+    })?;
     Ok(MigrationOutcome::Migrated {
         path: path.into(),
         backup,

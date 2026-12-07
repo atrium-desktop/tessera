@@ -1,6 +1,6 @@
 # IPC Reference
 
-The tessera IPC is protocol version 34, carried as length-framed JSON over the
+The tessera IPC is protocol version 37, carried as length-framed JSON over the
 owner-only Unix socket at `$XDG_RUNTIME_DIR/tessera.sock`, or at
 `$TESSERA_IPC_SOCKET` when that is set (see [Socket Path](#socket-path)). Every connection starts
 with `Hello`; commands are accepted only after capability and scope checks.
@@ -90,6 +90,7 @@ survive; its execution session cannot.
 | `GetInteractionDomains` | `InteractionDomains` | `query`; Actor: `ObserveInteractionDomains` |
 | `GetSettings` | `Settings` with a revisioned snapshot | `query`; Actor: `ObserveSettings` |
 | `GetSystemStatus` | `SystemStatus` with a live snapshot | `query`; Actor: `ObserveSystem` |
+| `GetFrameStats` | `FrameStats` with `compositor_pid`, rolling 256-frame timing percentiles, KMS bypass path counts, stage averages/maximums, and recent watchdog stalls (ADR-0292) | `query`; Actor: `ObserveSystem` |
 | `InteractionDomain { action }` | `InteractionDomain` with a commit receipt | `interaction_domain` + explicit scope op |
 | `Settings { expected_revision, action }` | `SettingsApplied` with a commit receipt | `session` |
 | `CaptureOutput` | `CaptureOutput` | `control` + explicit scope op |
@@ -119,6 +120,11 @@ is the baseline for `GetJournal` and the precondition for `Transact`.
 - `WindowsChanged`, `WorkspaceChanged`, `InteractionDomainsChanged { revision }`,
   `SettingsChanged { revision }`, and `SystemStatusChanged`
   invalidate the corresponding snapshots.
+- `NotificationsChanged { revision }` (protocol 37) invalidates the
+  `GetNotifications` history after a post, a dismissal, an expiry or a
+  do-not-disturb change. A subscription that negotiated an older version
+  never receives it; every event is withheld from connections too old to
+  decode it.
 - `SpaceUseChanged { state }` reports the strongest visible output-space
   consumer. `state` is `available`, `maximized`, or `fullscreen`; fullscreen
   has precedence over maximized.
@@ -228,11 +234,15 @@ exclusive filesystem lock, and never terminates the compositor.
 | `Screenshot { path }` | `control` | `Screenshot` | Focused output |
 | `Quit` | `session` | — | Session |
 
-`Do` returns `Ok` after most commands are queued, not after they are applied.
+`Do` acknowledges admission to the compositor queue for ordinary commands.
+A saturated queue returns `Error`.
 `System { action }` is the exception: its reply is an authoritative main-loop
 receipt, and an apply refusal returns `Error`. Read the next snapshot or
 journal entry to observe other commands, or use `Transact` (below) when the
-caller needs a commit receipt.
+caller needs a commit receipt. For transactions, system control, Settings, Interaction Domain management and
+wallpaper, a timeout before execution guarantees there was no mutation. Once admitted,
+the compositor can report an unknown outcome if it loses the final receipt.
+Query live state before retrying a request with an unknown outcome.
 Protocol 21 removes the unguarded `Command::InjectInteractionDomainInput` shape entirely;
 Interaction Domain input exists only as the observation-bound `ActInInteractionDomain` request.
 Window-targeted physical commands are reauthorized on the compositor thread.
@@ -406,12 +416,19 @@ The operation requires `session` plus a live privileged lease. It is refused
 while the session is locked. When `expected_revision` does not match the
 current revision, the complete action is refused without changing state.
 
-`SettingsApplied { receipt: { revision } }` is a confirmation, not a queue
-acknowledgement. The server sends it only after the compositor main loop has
-validated, persisted, and applied the action. A successful mutation increments
-the revision, publishes the replacement snapshot, broadcasts
-`SettingsChanged`, and records the action and before/after revisions in the
-mutation journal.
+For a persistent edit, `SettingsApplied { receipt: { revision } }` follows
+worker validation, persistence and application of the committed snapshot by
+the compositor. Successful application advances the revision, publishes the
+replacement snapshot, broadcasts `SettingsChanged`, and records the action
+and before/after revisions in the mutation journal. A failure before atomic
+replacement preserves the previous configuration. If directory sync fails
+after replacement, the compositor applies the visible snapshot and reports
+uncertain durability.
+
+`SetDisplay` with `tentative: true` returns its revision after installing
+an in-memory preview. `ConfirmDisplay` persists the edit while the preview
+is active, provided the file still matches the preview baseline. An expired
+preview restores the previous live policy without writing the file.
 
 Display, input (keyboard repeat, mouse and touchpad motion and scrolling),
 desktop appearance, and idle power policy are settings domains in the current
@@ -871,6 +888,17 @@ when the target window's app id is Settings itself, which lets a later
 invocation raise the running window. The scope therefore authorizes
 `Settings` transactions plus self-focus and nothing else
 ([ADR-0238](../adr/0238-settings-is-a-standalone-application-behind-its-own-scope.md)).
+
+The desktop shell process uses the built-in `tessera-shell` scope
+([ADR-0297](../adr/0297-shell-client-panel-role-and-supervision.md)), bound to
+`tessera-shell` in `/usr/bin`, `/usr/libexec` and `/usr/local/bin` and to the
+trusted sibling the compositor starts. It grants `Focus`, `Minimize`,
+`SetWindowGeometry`, `Close`, `SwitchWorkspaceTo`, `LaunchApp`,
+`DismissNotification` and `SystemControl`, plus `session` and a lease for
+`Settings` transactions. The server refuses every session command on it, such
+as `Quit`. Locking and power transitions do not use this scope: the shell asks
+for them over its private Wayland role, and power transitions pass the
+compositor's consent prompt.
 
 `xdg-desktop-portal-atrium` uses the built-in owner-only `atrium-portal`
 scope, which grants exactly these operations: `CaptureOutput` for Screenshot,

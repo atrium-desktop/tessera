@@ -16,8 +16,8 @@ pub mod catalog;
 pub mod host;
 pub mod module;
 
+mod kit;
 mod modules;
-mod widgets;
 
 pub use catalog::builtin_modules;
 pub use host::SettingsHost;

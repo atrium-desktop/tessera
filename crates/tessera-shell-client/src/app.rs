@@ -1,0 +1,619 @@
+//! The shell process: one panel surface, the chrome host drawn into it, and
+//! the compositor link, driven by one `poll` loop.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tessera_desktop::notify::NotificationQueue;
+use tessera_shell::catalog::{IconCache, ScanRequest, Scanner};
+
+use tessera_shell::Shell;
+use tessera_wl_client::{WakeReceiver, WakeSignal, XkbKeyboard, run_event_loop, wake_channel};
+use wayland_client::{
+    Connection, Dispatch, QueueHandle,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{
+        wl_compositor::WlCompositor,
+        wl_keyboard::WlKeyboard,
+        wl_pointer::WlPointer,
+        wl_region::WlRegion,
+        wl_registry::{self, WlRegistry},
+        wl_seat::WlSeat,
+        wl_surface::{self, WlSurface},
+    },
+};
+use wayland_protocols::wp::{
+    cursor_shape::v1::client::{
+        wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+    },
+    fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+    },
+    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+};
+
+use crate::actions::{self, Intent};
+use crate::dock::DockHost;
+use crate::gpu::{Graphics, PanelSurface, physical_size};
+use crate::input::{Keyboard, Pointer};
+use crate::link::{Link, LinkEvent};
+use crate::protocol::tessera_shell_panel_v1::TesseraShellPanelV1;
+use crate::protocol::tessera_shell_v1::TesseraShellV1;
+use crate::role::RoleState;
+
+/// How often installed applications are rescanned; a scan that finds no
+/// change costs no upload.
+const APP_RESCAN_INTERVAL: Duration = Duration::from_secs(30);
+/// The retention of the compositor's notification history is the
+/// compositor's; the mirror only replaces snapshots, so its own TTL is moot.
+const MIRROR_TTL_MS: u64 = u64::MAX;
+
+/// Frame pacing while a component animates. The swapchain's FIFO present is
+/// the real pacer; this only bounds how long the loop sleeps between builds.
+const ANIMATION_TICK: Duration = Duration::from_millis(8);
+
+pub struct Options {
+    pub socket: PathBuf,
+}
+
+pub(crate) struct App {
+    connection: Connection,
+    pub(crate) qh: QueueHandle<App>,
+    wl_surface: WlSurface,
+    compositor: WlCompositor,
+    _manager: TesseraShellV1,
+    panel: TesseraShellPanelV1,
+    viewport: Option<WpViewport>,
+    _fractional_scale: Option<WpFractionalScaleV1>,
+    scale_120: u32,
+    /// The panel's configured logical size; `None` until the first configure.
+    pub(crate) logical_size: Option<(u32, u32)>,
+    // Seat state. Pointer events arrive only inside the committed input
+    // region; keyboard events only while the compositor granted exclusive
+    // keyboard interactivity.
+    pub(crate) _seat: Option<WlSeat>,
+    pub(crate) wl_pointer: Option<WlPointer>,
+    pub(crate) wl_keyboard: Option<WlKeyboard>,
+    pub(crate) cursor_shapes: Option<WpCursorShapeManagerV1>,
+    pub(crate) cursor_device: Option<WpCursorShapeDeviceV1>,
+    pub(crate) pointer_serial: u32,
+    cursor_shape: Option<Shape>,
+    pub(crate) pointer: Pointer,
+    pub(crate) keyboard: Keyboard,
+    pub(crate) xkb: XkbKeyboard,
+    /// The panel role state last requested of the compositor.
+    role: RoleState,
+    dock: DockHost,
+    /// The discovered applications the catalog was last built from.
+    apps: Vec<tessera_desktop::app::Entry>,
+    // Drop order matters: the swapchain, the chrome host and the icon
+    // textures it borrows are released before the device they live on.
+    surface: Option<PanelSurface>,
+    pub(crate) shell: Shell,
+    icons: Option<IconCache>,
+    graphics: Graphics,
+    link: Link,
+    link_rx: WakeReceiver<LinkEvent>,
+    /// The compositor's notification history, mirrored for the Control
+    /// Center; replaced wholesale by each snapshot.
+    notifications: Arc<Mutex<NotificationQueue>>,
+    scanner: Scanner,
+    /// The scan the catalog last asked for and when to ask again.
+    scan: Option<ScanRequest>,
+    next_scan: Instant,
+    /// A rebuild is owed: a snapshot, a configure, input or a scale change.
+    pub(crate) dirty: bool,
+    /// When a component asked to be rebuilt without animating.
+    deadline: Option<Instant>,
+    last_frame: Instant,
+    pub(crate) exit: bool,
+    fatal: Option<String>,
+}
+
+pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
+    // `WAYLAND_SOCKET` names the endpoint the compositor created for this
+    // shell generation; libwayland consumes and unsets it.
+    let connection = Connection::connect_to_env()?;
+    let (globals, mut event_queue) = registry_queue_init::<App>(&connection)?;
+    let qh = event_queue.handle();
+    let wake = WakeSignal::new()?;
+    let (link_tx, link_rx) = wake_channel::<LinkEvent>(wake.clone());
+    let link = Link::spawn(options.socket, link_tx)?;
+    let scanner_wake = wake.clone();
+    let scanner = Scanner::spawn(|| {}, move || scanner_wake.wake())?;
+
+    let compositor: WlCompositor = globals.bind(&qh, 4..=6, ())?;
+    let manager: TesseraShellV1 = globals
+        .bind(&qh, 1..=1, ())
+        .map_err(|_| "the compositor did not grant the shell role to this connection")?;
+    let wl_surface = compositor.create_surface(&qh, ());
+    let panel = manager.get_panel(&wl_surface, &qh, ());
+    let seat: Option<WlSeat> = globals.bind(&qh, 1..=9, ()).ok();
+
+    let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
+    let fractional: Option<WpFractionalScaleManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
+    let (viewport, fractional_scale) = match (&viewporter, &fractional) {
+        (Some(viewporter), Some(manager)) => (
+            Some(viewporter.get_viewport(&wl_surface, &qh, ())),
+            Some(manager.get_fractional_scale(&wl_surface, &qh, ())),
+        ),
+        _ => (None, None),
+    };
+    wl_surface.commit();
+
+    let graphics = Graphics::new(&connection)?;
+    // SAFETY: the device is owned by `graphics`, which the App drops after
+    // the shell (field order).
+    let mut shell = unsafe { Shell::new(graphics.raw_device()) }?;
+    let notifications = Arc::new(Mutex::new(NotificationQueue::new(MIRROR_TTL_MS)));
+    // Registration order is paint order: the Dock first, transient readings
+    // above it, Pivot and the Control Center sheet above those, the battery
+    // barrier above everything.
+    let dock = DockHost::load();
+    #[cfg(feature = "chrome-dock")]
+    {
+        let preferences = dock.preferences();
+        let mut component = tessera_shell::components::dock::Dock::new();
+        component.set_autohide(preferences.autohide);
+        component.set_autohide_timeout(preferences.autohide_timeout);
+        shell.add(Box::new(component));
+    }
+    shell.add(Box::new(tessera_shell::SystemOsd::new()));
+    shell.add(Box::new(tessera_shell::GlanceHud::new()));
+    shell.add(Box::new(tessera_shell::Toast::new()));
+    #[cfg(feature = "chrome-pivot")]
+    shell.add(Box::new(tessera_shell::components::pivot::Pivot::new()));
+    // The SNI tray host lives with its only consumer.
+    #[cfg(feature = "chrome-control-center")]
+    shell.add(Box::new(
+        tessera_shell::components::control_center::ControlCenter::new(
+            graphics.device(),
+            tessera_shell::tray::spawn(),
+            Arc::clone(&notifications),
+        ),
+    ));
+    shell.add(Box::new(tessera_shell::BatteryAlert::new()));
+    apply_preview_request(&mut shell);
+
+    let mut app = App {
+        connection: connection.clone(),
+        qh: qh.clone(),
+        wl_surface,
+        compositor,
+        _manager: manager,
+        panel,
+        viewport,
+        _fractional_scale: fractional_scale,
+        scale_120: 120,
+        logical_size: None,
+        _seat: seat,
+        wl_pointer: None,
+        wl_keyboard: None,
+        cursor_shapes: globals.bind(&qh, 1..=1, ()).ok(),
+        cursor_device: None,
+        pointer_serial: 0,
+        cursor_shape: None,
+        pointer: Pointer::default(),
+        keyboard: Keyboard::default(),
+        xkb: XkbKeyboard::new(),
+        role: RoleState::default(),
+        dock,
+        apps: Vec::new(),
+        surface: None,
+        shell,
+        icons: None,
+        graphics,
+        link,
+        link_rx,
+        notifications,
+        scanner,
+        scan: None,
+        next_scan: Instant::now(),
+        dirty: true,
+        deadline: None,
+        last_frame: Instant::now(),
+        exit: false,
+        fatal: None,
+    };
+
+    run_event_loop(
+        &connection,
+        &mut event_queue,
+        &mut app,
+        Some(&wake),
+        App::tick,
+        |app| app.exit,
+        App::poll_timeout,
+    )?;
+
+    if let Some(surface) = app.surface.take() {
+        app.graphics.destroy_surface(surface);
+    }
+    match app.fatal.take() {
+        Some(error) => Err(error.into()),
+        None => Ok(()),
+    }
+}
+
+impl App {
+    fn scale(&self) -> f32 {
+        self.scale_120 as f32 / 120.0
+    }
+
+    fn fail(&mut self, message: String) {
+        log::error!("shell: {message}");
+        self.fatal = Some(message);
+        self.exit = true;
+    }
+
+    fn tick(&mut self) {
+        while let Ok(event) = self.link_rx.try_recv() {
+            self.link_event(event);
+        }
+        self.maintain_catalog();
+        for key in self.keyboard.repeats(Instant::now()) {
+            self.deliver_key(key);
+        }
+        let deadline_due = self.deadline.is_some_and(|at| Instant::now() >= at);
+        if deadline_due {
+            // A component's timed state change (a toast leaving its window)
+            // is not an animation; the host rebuilds when it falls due.
+            self.shell.mark_dirty();
+            self.deadline = None;
+        }
+        if self.dirty || deadline_due || self.shell.anim_pending() {
+            self.frame();
+        }
+    }
+
+    fn poll_timeout(&self) -> Option<Duration> {
+        if self.dirty || self.shell.anim_pending() {
+            return Some(ANIMATION_TICK);
+        }
+        [
+            self.deadline,
+            self.keyboard.next_repeat(),
+            self.scan.is_some().then_some(self.next_scan),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .map(|at| at.saturating_duration_since(Instant::now()))
+    }
+
+    /// Hand one resolved key to the chrome that captures the keyboard.
+    pub(crate) fn deliver_key(&mut self, key: tessera_primitives::input::KeyChar) {
+        if self.shell.captures_keyboard() {
+            self.shell.key_char(key);
+            self.dirty = true;
+            self.dispatch_intents();
+        }
+    }
+
+    /// Send what the components asked for to where it is executed.
+    fn dispatch_intents(&mut self) {
+        self.apply_dock_intents();
+        for intent in actions::drain(&mut self.shell) {
+            match intent {
+                Intent::Link(action) => self.link.act(action),
+                Intent::Session(action) => self.panel.session_action(action),
+                Intent::OpenBuiltin(app) => self.panel.open_builtin(app),
+                Intent::DismissLocally(id) => {
+                    self.notifications
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .dismiss(id);
+                }
+            }
+        }
+    }
+
+    /// Persist the dock's pin, order and edge edits, and hand the resolved
+    /// catalog back; the dock applied each edit optimistically.
+    fn apply_dock_intents(&mut self) {
+        let pins = self.shell.take_dock_pin_actions();
+        let reorder = self.shell.take_dock_reorder();
+        let position = self.shell.take_dock_position();
+        let Some(icons) = self.icons.as_ref() else {
+            return;
+        };
+        let mut changed = self.dock.pin(&self.apps, icons, &pins);
+        if let Some(order) = reorder {
+            changed |= self.dock.reorder(order);
+        }
+        if let Some(position) = position {
+            changed |= self.dock.move_to(position);
+        }
+        if changed {
+            self.shell
+                .set_app_catalog(self.dock.catalog(&self.apps, icons));
+            self.dirty = true;
+        }
+    }
+
+    /// Ask for a scan when the theme or scale changed or the rescan interval
+    /// elapsed, and install a changed result.
+    fn maintain_catalog(&mut self) {
+        if let Some(result) = self.scanner.try_result() {
+            // Upload first; the catalog that names the textures is pushed in
+            // the same step, and the old cache is released only after it.
+            let icons =
+                tessera_shell::catalog::build_icon_cache(self.graphics.device(), &result.decoded);
+            self.shell
+                .set_app_catalog(self.dock.catalog(&result.apps, &icons));
+            self.apps = result.apps;
+            self.icons = Some(icons);
+            self.dirty = true;
+        }
+        if let Some(request) = &self.scan
+            && Instant::now() >= self.next_scan
+        {
+            self.scanner.request(request.clone());
+            self.next_scan = Instant::now() + APP_RESCAN_INTERVAL;
+        }
+    }
+
+    /// The catalog follows the configured icon theme and the panel's scale.
+    fn want_scan(&mut self, icon_theme: Option<String>) {
+        let icon_theme =
+            icon_theme.or_else(|| self.scan.as_ref().map(|scan| scan.icon_theme.clone()));
+        let Some(icon_theme) = icon_theme else {
+            return;
+        };
+        let request = ScanRequest {
+            icon_theme,
+            scale: (self.scale_120.div_ceil(120)).max(1),
+        };
+        if self.scan.as_ref() != Some(&request) {
+            self.scan = Some(request);
+            self.next_scan = Instant::now();
+        }
+    }
+
+    fn link_event(&mut self, event: LinkEvent) {
+        match event {
+            LinkEvent::Settings(snapshot) => {
+                let preferences = &snapshot.preferences;
+                let material = snapshot
+                    .material
+                    .map_or(preferences.material, |resolved| resolved.effective);
+                self.shell
+                    .set_appearance(preferences.color_scheme, material);
+                self.shell.set_reduced_motion(preferences.reduced_motion);
+                let icon_theme = preferences.icon_theme.clone();
+                self.shell.set_settings(*snapshot);
+                self.want_scan(Some(icon_theme));
+            }
+            LinkEvent::SystemStatus(status) => {
+                {
+                    let mut history = self.notifications.lock().unwrap_or_else(|e| e.into_inner());
+                    if history.do_not_disturb() != status.do_not_disturb {
+                        history.set_do_not_disturb(status.do_not_disturb);
+                    }
+                }
+                self.shell.set_system_status(*status);
+            }
+            LinkEvent::Notifications(entries) => self
+                .notifications
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .replace(entries),
+            LinkEvent::Windows(windows) => self.shell.set_windows(windows, true, true),
+            LinkEvent::SpaceUse(space_use) => self.shell.set_space_use(space_use),
+            LinkEvent::Refused(reason) => log::debug!("shell: refused: {reason}"),
+            LinkEvent::Notified(notification) => self.shell.post_notification(&notification),
+            LinkEvent::Workspaces(workspaces) => self.shell.set_workspaces(*workspaces),
+        }
+        self.dirty = true;
+    }
+
+    fn frame(&mut self) {
+        self.dirty = false;
+        let Some(logical) = self.logical_size else {
+            return;
+        };
+        let now = Instant::now();
+        let dt = now
+            .duration_since(self.last_frame)
+            .as_secs_f32()
+            .clamp(0.0, 0.1);
+        self.last_frame = now;
+        self.shell.set_scale(self.scale());
+        let display = (logical.0 as f32, logical.1 as f32);
+        let input = self.pointer.take_frame(display, dt);
+        self.shell.prepare_frame(&input);
+        self.dispatch_intents();
+        let role_changed = self.sync_role_state(display);
+        if self.shell.requires_composition() {
+            let scene_changed = self.shell.take_scene_changed();
+            let damage = self.shell.chrome_damage_regions(display, scene_changed);
+            self.present(logical, damage);
+        } else if !self.unmap() && role_changed {
+            // Nothing else commits this frame; the double-buffered input
+            // region and keyboard mode still have to apply.
+            self.wl_surface.commit();
+        }
+        self.sync_cursor();
+        self.deadline = self
+            .shell
+            .next_animation_deadline()
+            .map(|delay| Instant::now() + delay);
+    }
+
+    fn present(&mut self, logical: (u32, u32), damage: Option<Vec<tessera_primitives::Rect>>) {
+        let scale = self.scale();
+        let physical = physical_size(logical, scale);
+        if let Some(viewport) = &self.viewport {
+            viewport.set_destination(logical.0 as i32, logical.1 as i32);
+        } else {
+            self.wl_surface
+                .set_buffer_scale(self.scale_120.div_ceil(120) as i32);
+        }
+        let result = match &mut self.surface {
+            Some(surface) => surface.resize(physical),
+            None => self
+                .graphics
+                .create_surface(&self.connection, &self.wl_surface, physical)
+                .map(|surface| self.surface = Some(surface)),
+        };
+        if let Err(error) = result {
+            self.fail(format!("panel surface: {error}"));
+            return;
+        }
+        // Mesa commits the matching panel buffer in queue present. Send the
+        // shapes on the same display before presenting that buffer.
+        let bodies = self
+            .shell
+            .backdrop_bodies()
+            .iter()
+            .take(32)
+            .flat_map(|body| {
+                let bounds = body.bounds;
+                [
+                    bounds.x,
+                    bounds.y,
+                    bounds.w,
+                    bounds.h,
+                    body.radius,
+                    body.opacity,
+                ]
+            })
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        if let Some(surface) = &mut self.surface
+            && let Err(error) = surface.render(&mut self.shell, scale, damage, || {
+                self.panel.set_backdrop_bodies(bodies)
+            })
+        {
+            self.fail(format!("render: {error}"));
+        }
+    }
+
+    /// Withdraw the panel's pixels: destroy the swapchain and commit a null
+    /// buffer, so the compositor keeps direct scanout while nothing draws.
+    /// Returns whether it committed.
+    fn unmap(&mut self) -> bool {
+        let Some(surface) = self.surface.take() else {
+            return false;
+        };
+        self.graphics.destroy_surface(surface);
+        self.wl_surface.attach(None, 0, 0);
+        self.wl_surface.commit();
+        true
+    }
+
+    /// Request the role state this frame's chrome needs: input region,
+    /// keyboard mode, work-area reservation, the dock's edge, minimize
+    /// targets and live previews. All are double-buffered and apply with the
+    /// frame's commit. Returns whether anything was requested.
+    fn sync_role_state(&mut self, display: (f32, f32)) -> bool {
+        let wanted = crate::role::wanted(&self.shell, display, self.dock.position());
+        self.role.apply(
+            wanted,
+            &self.panel,
+            &self.wl_surface,
+            &self.compositor,
+            &self.qh,
+        )
+    }
+
+    /// Show the cursor shape the chrome under the pointer asks for.
+    fn sync_cursor(&mut self) {
+        if self.pointer.position().is_none() {
+            return;
+        }
+        let shape = self
+            .shell
+            .cursor_hint()
+            .and_then(|hint| Shape::try_from(hint as u32).ok())
+            .unwrap_or(Shape::Default);
+        if self.cursor_shape == Some(shape) {
+            return;
+        }
+        if let Some(device) = &self.cursor_device {
+            device.set_shape(self.pointer_serial, shape);
+            self.cursor_shape = Some(shape);
+        }
+    }
+
+    /// The pointer entered the panel: the cursor must be set again.
+    pub(crate) fn forget_cursor(&mut self) {
+        self.cursor_shape = None;
+    }
+}
+
+impl Dispatch<WpFractionalScaleV1, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
+            && scale != app.scale_120
+        {
+            app.scale_120 = scale.max(1);
+            app.dirty = true;
+        }
+    }
+}
+
+impl Dispatch<WlSurface, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &WlSurface,
+        event: wl_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // Without fractional scaling the integer preferred scale decides.
+        if let wl_surface::Event::PreferredBufferScale { factor } = event
+            && app.viewport.is_none()
+        {
+            let scale_120 = (factor.max(1) as u32) * 120;
+            if scale_120 != app.scale_120 {
+                app.scale_120 = scale_120;
+                app.dirty = true;
+            }
+        }
+    }
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for App {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+wayland_client::delegate_noop!(App: ignore WlCompositor);
+wayland_client::delegate_noop!(App: ignore WpCursorShapeManagerV1);
+wayland_client::delegate_noop!(App: ignore WpCursorShapeDeviceV1);
+wayland_client::delegate_noop!(App: ignore WlRegion);
+wayland_client::delegate_noop!(App: ignore TesseraShellV1);
+wayland_client::delegate_noop!(App: ignore WpViewporter);
+wayland_client::delegate_noop!(App: ignore WpViewport);
+wayland_client::delegate_noop!(App: ignore WpFractionalScaleManagerV1);
+
+/// `TESSERA_PREVIEW` opens a shell surface at startup for design review, as
+/// it does for compositor chrome.
+fn apply_preview_request(shell: &mut Shell) {
+    if let Ok(preview) = std::env::var("TESSERA_PREVIEW") {
+        match preview.trim().to_ascii_lowercase().as_str() {
+            "control-center" | "control_center" => shell.toggle_control_center(),
+            "pivot" => shell.toggle_pivot(),
+            _ => {}
+        }
+    }
+}

@@ -137,6 +137,14 @@ normal = ["ash", "optics-gfx", "optics-gfx-sys", "optics-ui", "optics-ui-sys", "
 build = ["pkg-config"]
 dev = []
 
+# The supervised shell process (ADR-0297, `[INV-ARCH-178]`): a Wayland and
+# IPC client. It must never link the server, platform, compositing engine or
+# composition root.
+[tessera-shell-client]
+normal = ["ash", "optics-gfx", "optics-gfx-sys", "optics-ui", "optics-ui-sys", "libc", "log", "serde", "serde_json", "tessera-config", "tessera-desktop", "tessera-env", "tessera-ipc", "tessera-primitives", "tessera-protocol", "tessera-shell", "tessera-wl-client", "wayland-client", "wayland-protocols", "wayland-scanner"]
+build = ["pkg-config"]
+dev = ["tempfile"]
+
 [tessera-shell]
 normal = ["optics-gfx", "optics-gfx-sys", "optics-ui", "optics-ui-sys", "libc", "log", "tessera-assets", "tessera-authority", "tessera-avatar", "tessera-dbus", "tessera-design", "tessera-desktop", "tessera-i18n", "tessera-launch-services", "tessera-primitives", "zeroize"]
 build = []
@@ -152,7 +160,7 @@ dev = ["tessera-composite"]
 # the subscriber (ADR-0079, ADR-0230, ADR-0232).
 normal = ["log", "serde", "serde_json", "tessera-authority", "tessera-desktop", "tessera-primitives", "tessera-wayland-protocols", "xkbcommon"]
 build = ["pkg-config"]
-dev = ["proptest", "tempfile", "tessera-test-support"]
+dev = ["proptest", "tempfile", "tessera-test-support", "wayland-client", "wayland-scanner"]
 
 # Tessera-owned native graphics on the Optics gfx public RHI (ADR-0262).
 [tessera-material]
@@ -181,7 +189,7 @@ dev = []
 # dependencies are optional and gated by the `native` feature so native-free CI
 # can compile the logical suites with --no-default-features.
 [tessera-tests]
-normal = ["libc", "serde_json", "tempfile", "tessera-audit", "tessera-authority", "tessera-cast", "tessera-control", "tessera-composite", "tessera-config", "tessera-desktop", "tessera-env", "tessera-ipc", "tessera-launch-services", "tessera-mcp", "tessera-primitives", "tessera-protocol", "tessera-shell", "tessera-test-support", "optics-gfx-sys", "optics-ui-sys", "tessera-dbus"]
+normal = ["libc", "serde_json", "tempfile", "tessera-audit", "tessera-authority", "tessera-cast", "tessera-control", "tessera-composite", "tessera-config", "tessera-desktop", "tessera-env", "tessera-ipc", "tessera-launch-services", "tessera-mcp", "tessera-primitives", "tessera-protocol", "tessera-shell", "tessera-test-support", "optics-gfx-sys", "optics-ui-sys", "tessera-dbus", "tessera-wayland"]
 build = []
 dev = []
 

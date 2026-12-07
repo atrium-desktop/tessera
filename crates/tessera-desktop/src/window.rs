@@ -288,6 +288,18 @@ pub struct Window {
     /// Whether this window is currently suspended because an active modal descendant is awaiting input.
     #[cfg_attr(feature = "serde", serde(default))]
     pub suspended_by_modal: bool,
+    /// Whether the client declared this toplevel as a modal dialog (`xdg_dialog_v1`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub modal: bool,
+    /// Stable client-declared window tag (`xdg_toplevel_tag_v1`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub tag: Option<String>,
+    /// Human-readable client-declared window description (`xdg_toplevel_tag_v1`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub description: Option<String>,
+    /// Client-declared icon name (`xdg_toplevel_icon_v1`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub icon_name: Option<String>,
     /// Whether this window is currently displaying an attention pulse animation.
     #[cfg_attr(feature = "serde", serde(default))]
     pub attention_pulse: bool,

@@ -68,7 +68,6 @@ impl CompositorRuntime<'_> {
             }
         }
         if availability == PresentationAvailability::Available {
-            self.tick_display_revert();
             let pending = self.backend_presentation_pending();
             self.presentation.reconcile_backend(pending);
             if let Some(elapsed) = self.presentation.take_stall_warning(now) {
@@ -174,11 +173,23 @@ impl CompositorRuntime<'_> {
         } else {
             None
         };
-        // Compositor-owned timed visual changes (a toast leaving its window)
+        // Compositor-owned timed visual changes (a display preview expiring)
         // announce the exact instant they need a frame. They are not
         // animations, so they must not pump the loop meanwhile; waking once at
         // the deadline clears the strip with a single frame.
-        let chrome_deadline = self.shell.next_animation_deadline();
+        let preview_wait = if self.host.is_active() {
+            self.display_preview_deadline()
+                .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()))
+        } else {
+            None
+        };
+        let chrome_deadline = merge_wakes(self.shell.next_animation_deadline(), preview_wait);
+        // Shell supervision also runs when there is no visual work (ADR-0297).
+        let shell_supervision_wait = self
+            .shell_process
+            .next_deadline()
+            .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()));
+        let chrome_deadline = merge_wakes(chrome_deadline, shell_supervision_wait);
         // Media wallpapers expose their next source frame directly. A 3D
         // wallpaper is intentionally capped at 60 Hz independently of shell
         // and client pacing; using the render timestamp retains that cadence
@@ -229,7 +240,7 @@ impl CompositorRuntime<'_> {
     /// The result is cached against `outputs_revision` — this sits on the
     /// per-frame pacing path and a hotplug is the only event that can move
     /// it.
-    fn presentation_interval(&mut self) -> std::time::Duration {
+    pub(super) fn presentation_interval(&mut self) -> std::time::Duration {
         let groups = self.presentation_groups();
         let interval = groups
             .iter()
@@ -358,7 +369,21 @@ impl CompositorRuntime<'_> {
         self.sync_output_targets();
         self.previous_render_at = std::time::Instant::now();
         while self.wait_for_work() {
-            let work = match self.prepare_iteration() {
+            let preparation_start = self
+                .sched_watchdog
+                .as_ref()
+                .map(|_| std::time::Instant::now());
+            let preparation = self.prepare_iteration();
+            if let Some(start) = preparation_start
+                && let Some(watchdog) = self.sched_watchdog.as_ref()
+                && let Some(stall) = watchdog.check_execution_stall(start.elapsed())
+            {
+                log::warn!(
+                    "compositor: iteration preparation took {stall:?} (exceeding {}ms watchdog budget)",
+                    watchdog.budget().as_millis()
+                );
+            }
+            let work = match preparation {
                 Ok(Some(work)) => work,
                 Ok(None) => continue,
                 Err(error) => {
@@ -398,28 +423,12 @@ impl CompositorRuntime<'_> {
                 self.presentation.reconcile_backend(pending);
             }
             if !self.presentation.can_redraw() {
-                if is_cursor_fast_path && let Some(pending) = self.pending_frame.as_ref() {
-                    let allow = self.vrr_cursor_throttle.allow_cursor_only_commit(
-                        std::time::Instant::now(),
-                        self.pointer_on_vrr_output(),
-                        true,
-                    );
-                    if matches!(
-                        allow,
-                        tessera_composite::presentation::CursorCommitDecision::CommitNow
-                    ) {
-                        let (session_locked, cursor_hidden, cursor_shape) = (
-                            pending.session_locked,
-                            pending.cursor_hidden,
-                            pending.cursor_shape,
-                        );
-                        let _ = self.present_pointer_cursor(
-                            session_locked,
-                            cursor_hidden,
-                            cursor_shape,
-                        );
-                    }
-                }
+                // While a primary content flip is in flight, never issue a
+                // concurrent out-of-band DRM atomic cursor commit: on i915 it
+                // contends for the CRTC modeset lock with kernel commit work
+                // and causes 100–500 ms stalls under CPU load. `pending_frame`
+                // already holds the latest cursor state and lands immediately
+                // when the in-flight flip completes.
                 continue;
             }
             self.presentation.begin_redraw();
@@ -446,6 +455,7 @@ impl CompositorRuntime<'_> {
             frame.set_dt(frame_dt);
 
             self.last_submission_was_cursor_only = false;
+            self.active_frame_profile = tessera_composite::presentation::FrameProfile::default();
             let outcome = match self.render_and_present(frame) {
                 Ok(outcome) => outcome,
                 Err(error) => {
@@ -466,6 +476,69 @@ impl CompositorRuntime<'_> {
             let now = std::time::Instant::now();
             let execution_time = now.saturating_duration_since(render_at);
 
+            self.active_frame_profile.total_us =
+                tessera_composite::presentation::duration_to_us(execution_time);
+            self.active_frame_profile.interval_us =
+                tessera_composite::presentation::duration_to_us(frame_interval);
+            if was_animating || self.animating {
+                self.active_frame_profile
+                    .flags
+                    .insert(tessera_composite::presentation::FrameFlags::ANIMATING);
+            }
+            match outcome {
+                PresentationOutcome::NoDamage { .. } => {
+                    self.active_frame_profile.path =
+                        tessera_composite::presentation::FramePath::NoDamage;
+                }
+                PresentationOutcome::Retry { .. } | PresentationOutcome::RetryAt { .. } => {
+                    self.active_frame_profile.path =
+                        tessera_composite::presentation::FramePath::Retry;
+                }
+                PresentationOutcome::Submitted => {
+                    if self.last_submission_was_cursor_only {
+                        self.active_frame_profile.path =
+                            tessera_composite::presentation::FramePath::CursorOnly;
+                    }
+                }
+            }
+
+            let refresh_budget_us =
+                tessera_composite::presentation::duration_to_us(refresh_interval);
+            let watchdog_budget_us = self
+                .sched_watchdog
+                .as_ref()
+                .map(|w| tessera_composite::presentation::duration_to_us(w.budget()))
+                .unwrap_or(0);
+            let since_start_ms = now.saturating_duration_since(self.start).as_millis() as u64;
+            let is_stall =
+                watchdog_budget_us > 0 && self.active_frame_profile.total_us > watchdog_budget_us;
+            // Record every real presented frame, plus any stalled NoDamage/Retry
+            // iteration so normal 0.05 ms early-exits never dilute percentiles
+            // or inflate frame counts while stalls remain 100% visible.
+            let slow_record = if matches!(outcome, PresentationOutcome::Submitted) || is_stall {
+                self.frame_telemetry.record(
+                    self.active_frame_profile,
+                    refresh_budget_us,
+                    watchdog_budget_us,
+                    since_start_ms,
+                )
+            } else {
+                None
+            };
+            // Publish rolling frame telemetry to IPC on every stall or every
+            // 16th frame (non-blocking `try_write`), keeping normal frames
+            // free of allocation and lock contention.
+            if slow_record.is_some()
+                || (matches!(outcome, PresentationOutcome::Submitted)
+                    && self.frame_count.is_multiple_of(16))
+            {
+                let summary = self
+                    .frame_telemetry
+                    .summary(refresh_budget_us, watchdog_budget_us);
+                self.live
+                    .try_set_frame_stats(frame_stats_snapshot_from_summary(&summary));
+            }
+
             // Observe execution time and active animation pacing stalls under
             // compile or IO load without false positives during idle sleep.
             // Gate the pacing check on `was_animating` (whether the loop was
@@ -475,8 +548,9 @@ impl CompositorRuntime<'_> {
             if let Some(watchdog) = self.sched_watchdog.as_ref() {
                 if let Some(stall) = watchdog.check_execution_stall(execution_time) {
                     log::warn!(
-                        "compositor: frame render/presentation took {stall:?} (exceeding {}ms watchdog budget)",
-                        watchdog.budget().as_millis()
+                        "compositor: frame render/presentation took {stall:?} (exceeding {}ms watchdog budget) | {}",
+                        watchdog.budget().as_millis(),
+                        self.active_frame_profile,
                     );
                 }
                 if let Some(stall) = watchdog.check_pacing_stall(was_animating, frame_interval) {
@@ -551,6 +625,70 @@ fn merge_wakes(
         (Some(a), Some(b)) => Some(a.min(b)),
         (Some(a), None) => Some(a),
         (None, b) => b,
+    }
+}
+
+fn frame_stages_to_wire(
+    stages: tessera_composite::presentation::FrameStages,
+) -> tessera_protocol::FrameStageStats {
+    tessera_protocol::FrameStageStats {
+        cursor_us: stages.cursor_us,
+        shell_us: stages.shell_us,
+        acquire_us: stages.acquire_us,
+        render_us: stages.render_us,
+        submit_us: stages.submit_us,
+        commit_us: stages.commit_us,
+        sync_wait_us: stages.sync_wait_us,
+    }
+}
+
+fn frame_path_counts_to_wire(
+    counts: tessera_composite::presentation::FramePathCounts,
+) -> tessera_protocol::FramePathCounts {
+    tessera_protocol::FramePathCounts {
+        composited: counts.composited,
+        direct_scanout: counts.direct_scanout,
+        overlay: counts.overlay,
+        underlay: counts.underlay,
+        cursor_only: counts.cursor_only,
+        other: counts.other,
+    }
+}
+
+fn frame_stats_snapshot_from_summary(
+    summary: &tessera_composite::presentation::FrameTelemetrySummary,
+) -> tessera_protocol::FrameStatsSnapshot {
+    tessera_protocol::FrameStatsSnapshot {
+        compositor_pid: std::process::id(),
+        total_frames: summary.total_frames,
+        window_frames: summary.window_frames,
+        refresh_budget_us: summary.refresh_budget_us,
+        watchdog_budget_us: summary.watchdog_budget_us,
+        budget_miss_frames: summary.budget_miss_frames,
+        stall_frames: summary.stall_frames,
+        last_path: summary.last_path.as_str().to_owned(),
+        path_counts_total: frame_path_counts_to_wire(summary.path_counts_total),
+        path_counts_window: frame_path_counts_to_wire(summary.path_counts_window),
+        avg_us: summary.avg_us,
+        p50_us: summary.p50_us,
+        p95_us: summary.p95_us,
+        p99_us: summary.p99_us,
+        max_us: summary.max_us,
+        stage_avg: frame_stages_to_wire(summary.stage_avg),
+        stage_max: frame_stages_to_wire(summary.stage_max),
+        recent_slow_frames: summary
+            .recent_slow_frames
+            .iter()
+            .map(|rec| tessera_protocol::SlowFrameEntry {
+                since_start_ms: rec.since_start_ms,
+                budget_us: rec.budget_us,
+                total_us: rec.profile.total_us,
+                interval_us: rec.profile.interval_us,
+                path: rec.profile.path.as_str().to_owned(),
+                flags: rec.profile.flags.to_string(),
+                stages: frame_stages_to_wire(rec.profile.stages),
+            })
+            .collect(),
     }
 }
 

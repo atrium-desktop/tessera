@@ -567,6 +567,10 @@ fn apply_sched_policy_fallback(plan: &SchedPlan, role: ThreadRole, policy: Sched
             }
         }
         SchedPolicy::Other => {
+            // A thread spawned from the SCHED_FIFO frame loop inherits
+            // SCHED_FIFO on Linux; explicitly demote back to SCHED_OTHER
+            // before adjusting nice so background work never runs at RT.
+            let _ = try_set_sched(libc::SCHED_OTHER, 0);
             let target_nice = plan.nice_for(role);
             set_other_nice(role, target_nice);
         }

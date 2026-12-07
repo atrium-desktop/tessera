@@ -56,6 +56,8 @@ const FEATURE_PARAMETRIC: u32 = 1;
 const FEATURE_SET_PRIMARIES: u32 = 2;
 const FEATURE_SET_TF_POWER: u32 = 3;
 const FEATURE_SET_LUMINANCES: u32 = 4;
+const FEATURE_WINDOWS_SCRGB: u32 = 7;
+const FEATURE_WINDOWS_BT2100: u32 = 8;
 // named transfer functions we advertise (protocol ids)
 const TF_EXT_LINEAR: u32 = 5;
 const TF_GAMMA22: u32 = 2;
@@ -251,9 +253,9 @@ static COLOR_MANAGER_IMPL: ffi::wp_color_manager_v1_interface_impl =
         get_surface_feedback: color_manager_get_surface_feedback,
         create_icc_creator: color_manager_create_icc_creator,
         create_parametric_creator: color_manager_create_parametric_creator,
-        create_windows_scrgb: color_manager_unsupported,
-        get_image_description: color_manager_unsupported_with_output,
-        create_windows_bt2100: color_manager_unsupported,
+        create_windows_scrgb: color_manager_create_windows_scrgb,
+        get_image_description: color_manager_get_image_description,
+        create_windows_bt2100: color_manager_create_windows_bt2100,
     };
 
 pub(crate) unsafe extern "C" fn color_manager_bind(
@@ -263,12 +265,11 @@ pub(crate) unsafe extern "C" fn color_manager_bind(
     id: u32,
 ) {
     unsafe {
-        // Advertised at v1: the later-version vtable slots post
-        // unsupported_feature errors (see the stubs).
+        let bound_version = version.min(3);
         let res = ffi::checked_resource_create(
             client,
             &ffi::wp_color_manager_v1_interface,
-            version.min(1) as c_int,
+            bound_version as c_int,
             id,
         );
         if res.is_null() {
@@ -290,8 +291,16 @@ pub(crate) unsafe extern "C" fn color_manager_bind(
             FEATURE_SET_PRIMARIES,
             FEATURE_SET_TF_POWER,
             FEATURE_SET_LUMINANCES,
+            FEATURE_WINDOWS_SCRGB,
         ] {
             ffi::wl_resource_post_event(res, ffi::WP_COLOR_MANAGER_V1_SUPPORTED_FEATURE, feature);
+        }
+        if bound_version >= 3 {
+            ffi::wl_resource_post_event(
+                res,
+                ffi::WP_COLOR_MANAGER_V1_SUPPORTED_FEATURE,
+                FEATURE_WINDOWS_BT2100,
+            );
         }
         // The sRGB curve's wire id moved in interface version 2; advertise
         // only the spelling the bound version defines (the protocol forbids
@@ -320,34 +329,94 @@ pub(crate) unsafe extern "C" fn color_manager_bind(
     }
 }
 
-/// Stubs for requests whose features the bind burst does not advertise
-/// (windows_scrgb / windows_bt2100 / the v2 get_image_description).
-unsafe extern "C" fn color_manager_unsupported(
-    _client: *mut ffi::wl_client,
+/// Create a Windows scRGB image description (sRGB primaries, extended linear
+/// transfer, 80 cd/m² reference white).
+unsafe extern "C" fn color_manager_create_windows_scrgb(
+    client: *mut ffi::wl_client,
     mgr: *mut ffi::wl_resource,
-    _id: u32,
+    id: u32,
 ) {
     unsafe {
-        ffi::wl_resource_post_error(
-            mgr,
-            MANAGER_ERROR_UNSUPPORTED_FEATURE,
-            c"wp_color_manager_v1: feature not supported by this compositor".as_ptr(),
-        );
+        let state = ffi::wl_resource_get_user_data(mgr) as *mut State;
+        let version = ffi::wl_resource_get_version(mgr).max(1) as u32;
+        let value = ContentColor::Parametric(ParametricColor {
+            primaries: ContentPrimaries::Named(NamedPrimaries::Srgb),
+            transfer: ContentTransfer::Named(NamedTransfer::Linear),
+            luminances: Some(Luminances {
+                min: 0.0,
+                max: 1000.0,
+                reference: 80.0,
+            }),
+            max_cll: None,
+            max_fall: None,
+        });
+        let identity = fresh_identity(state);
+        create_image_description_resource(client, version, id, value, true, identity);
     }
 }
 
-unsafe extern "C" fn color_manager_unsupported_with_output(
-    _client: *mut ffi::wl_client,
+/// Create a Windows BT.2100 image description (BT.2020 primaries, ST2084 PQ
+/// transfer, 203 cd/m² reference white per ITU-R BT.2408-7, since v3).
+unsafe extern "C" fn color_manager_create_windows_bt2100(
+    client: *mut ffi::wl_client,
     mgr: *mut ffi::wl_resource,
-    _id: u32,
-    _output: *mut ffi::wl_resource,
+    id: u32,
 ) {
     unsafe {
-        ffi::wl_resource_post_error(
-            mgr,
-            MANAGER_ERROR_UNSUPPORTED_FEATURE,
-            c"wp_color_manager_v1: get_image_description needs interface version 2".as_ptr(),
-        );
+        let state = ffi::wl_resource_get_user_data(mgr) as *mut State;
+        let version = ffi::wl_resource_get_version(mgr).max(1) as u32;
+        let value = ContentColor::Parametric(ParametricColor {
+            primaries: ContentPrimaries::Named(NamedPrimaries::Bt2020),
+            transfer: ContentTransfer::Named(NamedTransfer::Pq),
+            luminances: Some(Luminances {
+                min: 0.0,
+                max: 10_000.0,
+                reference: 203.0,
+            }),
+            max_cll: None,
+            max_fall: None,
+        });
+        let identity = fresh_identity(state);
+        create_image_description_resource(client, version, id, value, true, identity);
+    }
+}
+
+/// Resolve a `wp_image_description_reference_v1` into a ready
+/// `wp_image_description_v1` (wp_color_manager_v1 v2+).
+unsafe extern "C" fn color_manager_get_image_description(
+    client: *mut ffi::wl_client,
+    mgr: *mut ffi::wl_resource,
+    id: u32,
+    reference: *mut ffi::wl_resource,
+) {
+    unsafe {
+        let state = ffi::wl_resource_get_user_data(mgr) as *mut State;
+        let version = ffi::wl_resource_get_version(mgr).max(1) as u32;
+        if reference.is_null() {
+            ffi::wl_resource_post_error(
+                mgr,
+                MANAGER_ERROR_UNSUPPORTED_FEATURE,
+                c"wp_color_manager_v1: null image description reference".as_ptr(),
+            );
+            return;
+        }
+        let rec = ffi::wl_resource_get_user_data(reference) as *const ImageDescriptionRec;
+        let (value, valid) = if rec.is_null() {
+            (
+                ContentColor::Parametric(ParametricColor {
+                    primaries: ContentPrimaries::Named(NamedPrimaries::Srgb),
+                    transfer: ContentTransfer::Named(NamedTransfer::Srgb),
+                    luminances: None,
+                    max_cll: None,
+                    max_fall: None,
+                }),
+                true,
+            )
+        } else {
+            ((*rec).value.clone(), !(*rec).failed)
+        };
+        let identity = fresh_identity(state);
+        create_image_description_resource(client, version, id, value, valid, identity);
     }
 }
 
@@ -769,9 +838,18 @@ unsafe fn create_image_description_resource(
             Some(image_description_resource_destroy),
         );
         if valid {
-            // `ready` carries the record identity; 0 is the reserved
-            // invalid id and a garbage vararg here is UB.
-            ffi::wl_resource_post_event(res, ffi::WP_IMAGE_DESCRIPTION_V1_READY, identity);
+            // `ready` (v1) carries a 32-bit identity; `ready2` (v2+) carries a
+            // 64-bit `(hi, lo)` identity.
+            if version >= 2 {
+                ffi::wl_resource_post_event(
+                    res,
+                    ffi::WP_IMAGE_DESCRIPTION_V1_READY2,
+                    0u32,
+                    identity,
+                );
+            } else {
+                ffi::wl_resource_post_event(res, ffi::WP_IMAGE_DESCRIPTION_V1_READY, identity);
+            }
         } else {
             // `failed` is (cause, msg): both arguments are mandatory.
             ffi::wl_resource_post_event(

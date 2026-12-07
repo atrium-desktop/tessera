@@ -123,6 +123,46 @@ impl Bounds {
     }
 }
 
+/// Parsed geometry and scene graph, with no device resources.
+pub struct ParsedScene(std::ptr::NonNull<sys::tessera_scene_data>);
+
+// SAFETY: Parsing owns its allocations and retains neither the input slice
+// nor a device. Building requires exclusive ownership and consumes the data.
+unsafe impl Send for ParsedScene {}
+
+impl ParsedScene {
+    pub fn from_glb(bytes: &[u8]) -> Result<Self, Error> {
+        let mut raw = std::ptr::null_mut();
+        let options = sys::tessera_scene_parse_glb_opts {
+            bytes: bytes.as_ptr().cast(),
+            byte_count: bytes.len(),
+            out: &mut raw,
+        };
+        check(unsafe { sys::tessera_scene_parse_glb(&options) })?;
+        std::ptr::NonNull::new(raw).map(Self).ok_or(Error::from_raw(
+            sys::optics_gfx_result::OPTICS_GFX_ERROR_INVALID_STATE,
+        ))
+    }
+
+    pub fn build(self, device: &Device) -> Result<Scene, Error> {
+        let mut raw = std::ptr::null_mut();
+        let options = sys::tessera_scene_data_build_opts {
+            data: self.0.as_ptr(),
+            out: &mut raw,
+        };
+        // The C build consumes the contents on success and failure. Drop
+        // still releases the now-empty outer allocation.
+        check(unsafe { sys::tessera_scene_data_build(device.as_raw(), &options) })?;
+        Ok(Scene { raw })
+    }
+}
+
+impl Drop for ParsedScene {
+    fn drop(&mut self) {
+        unsafe { sys::tessera_scene_data_free(self.0.as_ptr()) };
+    }
+}
+
 pub struct Scene {
     raw: *mut sys::tessera_scene,
 }

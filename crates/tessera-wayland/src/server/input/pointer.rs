@@ -887,6 +887,15 @@ impl Server {
             }
             Self::hit_test_tree(s, x, y, &mut hit, 0);
         }
+        // The shell panel stacks above every client window (ADR-0297). It
+        // takes the physical pointer only inside its committed input region.
+        if physical
+            && synthetic_target.is_none()
+            && let Some(panel) = extensions::shell_panel_presented(&self.state)
+            && surface_accepts_point(panel, x, y)
+        {
+            hit = panel.resource;
+        }
         hit
     }
 

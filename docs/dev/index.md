@@ -8,7 +8,7 @@ the other `docs/` sections; see the [documentation index](../index.md).
 | Page | Purpose |
 |------|---------|
 | [Setup](setup.md) | Toolchain, dependencies, and environment preparation |
-| [Local Development Run Loop](local-dev.md) | Running from the source tree, attaching a debugger, what hot-reloads, and running tests |
+| [Local Verification](local-verification.md) | Starting a source-tree session, checking changes by hand, debugging, and hot reload |
 | [Verification](verification/index.md) | Running Tessera during development and checking changes by hand: the manual verification playbook, surface and VT/DRM procedures, and hardware acceptance gates |
 | [Support Matrix](verification/support-matrix.md) | What is verified right now, on which environment, and when |
 | [Local Worktree](local-worktree.md) | Why a linked `local` worktree exists, what it isolates, and how to develop against a local Optics checkout, guard commits, and promote to `main` |
@@ -16,7 +16,7 @@ the other `docs/` sections; see the [documentation index](../index.md).
 | [Nested Backend Development](nested-backend.md) | Successful-build process replacement, scene restoration, and backend validation inside a Wayland session |
 | [First-Party Application Development](first-party-applications.md) | Installation staging, application discovery, and focused test behavior for standalone system applications |
 | [Distribution Packaging](packaging.md) | Reproducible build inputs, complete install manifest, package integration, and validation |
-| [Presentation Roadmap Handoff](presentation-roadmap-handoff.md) | What landed for overlay, content type, VRR, transforms, and per-output color; the remaining work in order; environment pitfalls |
+| [Runtime Architecture Migration Handoff](runtime-migration-handoff.md) | Production shell cutover, current runtime boundaries, remaining service work, and verification gates |
 | [How to Validate KMS Overlay Offload](../how-to/kms-overlay-validation.md) | Hardware validation for the complete-set overlay candidate, `TEST_ONLY`, deactivation paths, and failure triage |
 | [Project Layout](project-layout.md) | Source tree map and ownership boundaries |
 | [Machine Gates](workflow.md#gate-a-mechanical-gates) | The xtask checks and the CI lanes that run them |

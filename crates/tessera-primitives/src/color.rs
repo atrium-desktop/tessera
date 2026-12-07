@@ -58,6 +58,55 @@ pub enum NamedTransfer {
     Hlg,
 }
 
+/// Alpha premultiplication mode (`wp_color_representation_v1.alpha_mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum AlphaMode {
+    #[default]
+    PremultipliedElectrical,
+    PremultipliedOptical,
+    Straight,
+}
+
+/// Matrix coefficients for YCbCr/RGB conversion (`wp_color_representation_v1.coefficients`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum YuvCoefficients {
+    Identity,
+    Bt709,
+    Bt601,
+    Bt2020,
+}
+
+/// Signal quantization range (`wp_color_representation_v1.range`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ColorRange {
+    Full,
+    Limited,
+}
+
+/// Subsampled chroma sample position (`wp_color_representation_v1.chroma_location`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ChromaLocation {
+    Type0,
+    Type1,
+    Type2,
+    Type3,
+    Type4,
+    Type5,
+}
+
+/// Surface color-representation metadata (`wp_color_representation_v1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ColorRepresentation {
+    pub alpha_mode: AlphaMode,
+    pub coefficients: Option<(YuvCoefficients, ColorRange)>,
+    pub chroma_location: Option<ChromaLocation>,
+}
+
 /// The transfer function of a content color space: a named curve or a
 /// pure gamma power (protocol `set_tf_power`).
 #[derive(Debug, Clone, Copy, PartialEq)]

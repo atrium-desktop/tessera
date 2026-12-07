@@ -25,30 +25,19 @@ surface, composite client surfaces, or draw shell chrome.
 
 ## Runtime Effect
 
-`Wallpaper::from_path` preserves automatic image/video detection for callers
-such as the Wallpaper portal. `Wallpaper::from_image_path`,
-`Wallpaper::from_video_path`, and `Wallpaper::from_gltf` construct explicit
-single-source modes. `Wallpaper::from_parallax_layers` constructs an ordered
-image stack whose normalized depths control relative pointer displacement.
+The session worker uses `PreparedWallpaper` to read and decode sources,
+wait for the first video frame, and parse model geometry. The render owner
+calls `PreparedWallpaper::activate` with its device and surface. Activation
+creates the initial textures and model resources before the wallpaper becomes
+visible. `Wallpaper::retire` releases GPU resources on the render owner and
+returns media to the worker for decoder and CPU cleanup.
 
 `Wallpaper::draw` paints image, video, or parallax content.
-`Wallpaper::draw_model` records a depth-tested pass directly to the output;
-`Wallpaper::draw_model_to` records the same layer into an offscreen image so
-the complete desktop can feed backdrop effects. Video support requires
-`ffmpeg` on the host.
+`Wallpaper::draw_model` records a depth-tested pass directly to the output.
+`Wallpaper::draw_model_to` records it into an offscreen image so the complete
+desktop can feed backdrop effects. Video support requires `ffmpeg`.
 
 ## Use
-
-```rust
-let mut wallpaper =
-    tessera_wallpaper::Wallpaper::from_path("background.webp", 1920, 1080)?;
-wallpaper.set_model_from_gltf(&device, &surface, "sculpture.glb")?;
-
-wallpaper.draw(&device, &canvas, 1920.0, 1080.0);
-canvas.end();
-wallpaper.draw_model(&device, &mut frame);
-canvas.begin(&frame, None)?;
-```
 
 Parallax planes are supplied back-to-front. The caller withholds a pointer
 sample whenever a client or shell surface covers the desktop point:
@@ -61,23 +50,25 @@ let layers = [
     tessera_wallpaper::ParallaxLayerSpec::new("mid.png", 0.45),
     tessera_wallpaper::ParallaxLayerSpec::new("near.png", 1.0),
 ];
-let mut wallpaper = tessera_wallpaper::Wallpaper::from_parallax_layers(
+let prepared = tessera_wallpaper::PreparedWallpaper::from_parallax_layers(
     &layers,
     tessera_wallpaper::ParallaxOptions {
         max_shift: 36.0,
         transition: Duration::from_millis(260),
     },
 )?;
+let mut wallpaper = prepared
+    .activate(&device, &surface)
+    .map_err(|failure| failure.0)?;
 wallpaper.set_pointer_position(Some((640.0, 360.0)), (1280.0, 720.0));
 ```
 
-For the first snippet, the caller begins the first canvas pass before the code
-and ends the final pass afterward. Construct every wallpaper once and retain
-it across frames so decode state, scene resources, and per-slot depth targets
-remain effective.
+Prepare the source on a worker and activate it on the GPU owner. Retain the
+active wallpaper across frames to reuse its scene, textures, and depth targets.
 
 ## Related Documentation
 
+- [Wallpaper worker and activation decision](../../docs/adr/0293-wallpaper-preparation-outside-the-frame-loop.md)
 - [Wallpaper decision](../../docs/adr/0018-wallpaper-crate.md)
 - [Wallpaper modes and parallax](../../docs/adr/0092-explicit-wallpaper-modes-and-continuous-parallax.md)
 - [Wallpaper configuration](../../docs/reference/config.md#wallpaper)

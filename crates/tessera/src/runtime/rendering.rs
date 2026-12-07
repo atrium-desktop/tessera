@@ -419,6 +419,33 @@ pub(super) fn draw_client_scene(
     canvas.restore();
 }
 
+/// The supervised shell's panel (ADR-0297): above every client window and
+/// below compositor-owned chrome and protocol overlays. The server withholds
+/// it while the session is locked or compositor chrome owns the output.
+pub(super) fn draw_shell_panel(
+    canvas: &optics_gfx::CanvasCommands<'_>,
+    device: &optics_gfx::Device,
+    renderer: &mut tessera_composite::Renderer,
+    server: &tessera_wayland::Server,
+    scale: f32,
+) {
+    if !server.shell_panel_presented() {
+        return;
+    }
+    canvas.save();
+    if scale != 1.0 {
+        canvas.scale(scale, scale);
+    }
+    renderer.draw_toplevels(device, canvas, &server.shell_panel_frames(), (0.0, 0.0));
+    renderer.draw_dmabuf_toplevels(
+        device,
+        canvas,
+        &server.shell_panel_dmabuf_frames(),
+        (0.0, 0.0),
+    );
+    canvas.restore();
+}
+
 /// Input-method popups, drag icons, and client cursor surfaces are protocol
 /// overlays, not ordinary client content. Draw them after compositor chrome
 /// so a Dock or status bar cannot cover the candidate panel or cursor.
@@ -826,10 +853,12 @@ pub(super) fn draw_window_switcher_cards(
     canvas.restore();
 }
 
-/// Draw compositor-owned live-preview popovers contributed by ordinary shell
-/// chrome. Each card gets its own clip and mapping pass so a window's
-/// subsurfaces cannot bleed into a neighbouring card and unrelated windows
-/// are never redrawn over the popover.
+/// Draw the live client windows the shell panel asked for (ADR-0297): each
+/// into its committed panel-local rectangle, above the panel's own pixels.
+/// Each card gets its own clip and mapping pass so a window's subsurfaces
+/// cannot bleed into a neighbouring card and unrelated windows are never
+/// redrawn over the popover. The server already limited the set to windows
+/// the physical user's seat controls and to a presented panel.
 pub(super) fn draw_live_preview_scenes(
     canvas: &optics_gfx::CanvasCommands<'_>,
     device: &optics_gfx::Device,
@@ -837,46 +866,52 @@ pub(super) fn draw_live_preview_scenes(
     server: &tessera_wayland::Server,
     windows: &[tessera_desktop::window::Window],
     scale: f32,
-    presentations: &[tessera_shell::component::LivePreviewPresentation],
+    previews: &[tessera_wayland::ShellLivePreview],
 ) {
-    if presentations.is_empty() {
+    if previews.is_empty() {
         return;
     }
-
     canvas.save();
     if scale != 1.0 {
         canvas.scale(scale, scale);
     }
-    for presentation in presentations {
-        if presentation.visibility <= 0.001 {
+    for preview in previews {
+        if preview.opacity <= 0.001 {
             continue;
         }
-        for card in &presentation.cards {
-            let Some(window) = windows.iter().find(|window| window.id == card.window) else {
-                continue;
-            };
-            let target_set: std::collections::HashSet<_> = [card.window].into_iter().collect();
-            let shm = server.client_preview_frames_for(&target_set);
-            let dmabuf = server.client_preview_dmabuf_frames_for(&target_set);
-            let surface_order = server.client_preview_frame_order_for(&target_set);
-            let brightness = tessera_shell::component::preview::content_brightness(
-                presentation.focused,
-                card.window,
-                presentation.inactive_content_brightness,
-            );
-            draw_preview_card_scene(
-                canvas,
-                device,
-                renderer,
-                &surface_order,
-                &shm,
-                &dmabuf,
-                window,
-                card,
-                presentation.visibility,
-                brightness,
-            );
-        }
+        let Some(window) = windows.iter().find(|window| window.id == preview.window) else {
+            continue;
+        };
+        let card = tessera_shell::component::PreviewCard {
+            window: preview.window,
+            geometry: tessera_shell::layout::window_switcher::Card {
+                outer: preview.rect,
+                preview: preview.rect,
+                label: tessera_primitives::Rect::new(
+                    preview.rect.origin.x,
+                    preview.rect.origin.y,
+                    0,
+                    0,
+                ),
+            },
+            corner_radius: preview.corner_radius,
+        };
+        let target_set: std::collections::HashSet<_> = [preview.window].into_iter().collect();
+        let shm = server.client_preview_frames_for(&target_set);
+        let dmabuf = server.client_preview_dmabuf_frames_for(&target_set);
+        let surface_order = server.client_preview_frame_order_for(&target_set);
+        draw_preview_card_scene(
+            canvas,
+            device,
+            renderer,
+            &surface_order,
+            &shm,
+            &dmabuf,
+            window,
+            &card,
+            preview.opacity,
+            preview.brightness,
+        );
     }
     canvas.restore();
 }

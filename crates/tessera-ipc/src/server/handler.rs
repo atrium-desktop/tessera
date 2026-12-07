@@ -58,6 +58,10 @@ pub trait Handler: Send + Sync {
     fn system_status(&self) -> tessera_desktop::system::SystemStatus {
         tessera_desktop::system::SystemStatus::default()
     }
+    /// Rolling compositor frame-timing telemetry snapshot.
+    fn frame_stats(&self) -> tessera_protocol::FrameStatsSnapshot {
+        tessera_protocol::FrameStatsSnapshot::default()
+    }
     /// Resolve a named scope from configuration (ADR-0034). Returns `None`
     /// if the name is unknown; an explicitly named connection is refused.
     fn resolve_scope(&self, _name: &str) -> Option<Scope> {
@@ -374,7 +378,7 @@ pub trait Handler: Send + Sync {
     /// because the Wayland server state is not `Send`. Fire-and-forget: the
     /// caller acknowledges queuing, not completion. [`Command::System`] is
     /// dispatched through [`Handler::system_action`] instead.
-    fn command(&self, conn_id: u64, subject: Option<&str>, cmd: Command);
+    fn command(&self, conn_id: u64, subject: Option<&str>, cmd: Command) -> Result<(), String>;
     /// Commit one live-system action on the compositor main thread and return
     /// its authoritative apply result.
     fn system_action(

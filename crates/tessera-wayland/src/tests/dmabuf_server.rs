@@ -211,9 +211,40 @@ fn dmabuf_v4_feedback_roundtrips_through_wayland_info() {
         .lines()
         .find(|line| line.contains("interface: 'zwp_linux_dmabuf_v1'"));
     assert!(
-        dmabuf_global.is_some_and(|line| line.contains("version:  4")),
-        "linux-dmabuf v4 global missing:\n{stdout}"
+        dmabuf_global.is_some_and(|line| line.contains("version:  6")),
+        "linux-dmabuf v6 global missing:\n{stdout}"
     );
+    assert!(
+        !stdout.contains("zwp_linux_explicit_synchronization_v1"),
+        "deprecated zwp_linux_explicit_synchronization_v1 must not be advertised:\n{stdout}"
+    );
+    for (iface, ver) in [
+        ("wl_compositor", "version:  7"),
+        ("wl_seat", "version: 10"),
+        ("wl_data_device_manager", "version:  4"),
+        ("xdg_wm_base", "version:  7"),
+        ("wp_color_manager_v1", "version:  3"),
+        ("wp_presentation", "version:  2"),
+        ("zwp_tablet_manager_v2", "version:  2"),
+        ("zwp_text_input_manager_v3", "version:  2"),
+        ("wp_single_pixel_buffer_manager_v1", "version:  1"),
+        ("wp_alpha_modifier_v1", "version:  1"),
+        ("wp_color_representation_manager_v1", "version:  1"),
+        ("wp_fifo_manager_v1", "version:  1"),
+        ("wp_commit_timing_manager_v1", "version:  1"),
+        ("xdg_wm_dialog_v1", "version:  1"),
+        ("xdg_toplevel_icon_manager_v1", "version:  1"),
+        ("xdg_toplevel_tag_manager_v1", "version:  1"),
+        ("wp_pointer_warp_v1", "version:  1"),
+        ("wp_security_context_manager_v1", "version:  1"),
+    ] {
+        let needle = format!("interface: '{iface}'");
+        let found = stdout.lines().find(|line| line.contains(&needle));
+        assert!(
+            found.is_some_and(|line| line.contains(ver)),
+            "expected {iface} at {ver} in wayland-info output:\n{stdout}"
+        );
+    }
     assert!(
         feedback_updated,
         "wayland-info did not keep a v4 feedback subscription alive long enough to refresh"
@@ -640,7 +671,7 @@ fn test_inv_arch_159_per_output_buffer_retirement_isolates_sibling_outputs() {
         .retired_buffer_releases
         .push(RetiredBufferRelease {
             buffer: std::ptr::null_mut(),
-            explicit_release: std::ptr::null_mut(),
+            release_callbacks: Vec::new(),
             syncobj_release: None,
             pending_outputs: PendingReleaseOutputs::Outputs(hdmi_outputs),
             collected_fences: Vec::new(),
@@ -650,7 +681,7 @@ fn test_inv_arch_159_per_output_buffer_retirement_isolates_sibling_outputs() {
         .retired_buffer_releases
         .push(RetiredBufferRelease {
             buffer: std::ptr::null_mut(),
-            explicit_release: std::ptr::null_mut(),
+            release_callbacks: Vec::new(),
             syncobj_release: None,
             pending_outputs: PendingReleaseOutputs::Outputs(spanning_outputs),
             collected_fences: Vec::new(),
@@ -811,4 +842,101 @@ fn test_inv_arch_173_per_surface_dmabuf_feedback_targets_surface_scanout_device(
     );
 
     server.state.surfaces.clear();
+}
+
+#[test]
+fn single_pixel_buffer_converts_premultiplied_rgba32_to_bgra8() {
+    let opaque = extensions::SinglePixelBuffer {
+        r: 0x1100_0000,
+        g: 0x2200_0000,
+        b: 0x3300_0000,
+        a: u32::MAX,
+    };
+    assert_eq!(opaque.to_bgra8(), ([0x33, 0x22, 0x11, 0xff], true));
+
+    let translucent = extensions::SinglePixelBuffer {
+        r: 0x8000_0000,
+        g: 0x4000_0000,
+        b: 0x2000_0000,
+        a: 0x8000_0000,
+    };
+    assert_eq!(translucent.to_bgra8(), ([0x20, 0x40, 0x80, 0x80], false));
+}
+
+#[test]
+fn alpha_modifier_combines_opacity_and_suppresses_opaque_region() {
+    let rects = [tessera_primitives::Rect::new(0, 0, 100, 100)];
+    assert_eq!(server::effective_surface_opacity(None, 1.0), None);
+    assert_eq!(server::effective_surface_opacity(None, 0.5), Some(0.5));
+    assert_eq!(server::effective_surface_opacity(Some(0.8), 0.5), Some(0.4));
+    assert_eq!(
+        server::effective_opaque_region(Some(&rects), 1.0),
+        Some(&rects[..])
+    );
+    assert_eq!(server::effective_opaque_region(Some(&rects), 0.99), None);
+}
+
+#[test]
+fn fifo_and_commit_timing_clear_when_surface_presents() {
+    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+        eprintln!("skipping: XDG_RUNTIME_DIR not set");
+        return;
+    }
+    let mut server = Server::new().expect("Server::new");
+    let fake_surface_res = 0x5555usize as *mut ffi::wl_resource;
+    let mut rec = Box::new(SurfaceRec::new(fake_surface_res));
+    rec.fifo_barrier_pending = true;
+    rec.fifo_wait_blocked = true;
+    rec.commit_timestamp_ns = Some(42_000_000);
+    rec.color_representation = tessera_primitives::color::ColorRepresentation {
+        alpha_mode: tessera_primitives::color::AlphaMode::Straight,
+        coefficients: Some((
+            tessera_primitives::color::YuvCoefficients::Bt709,
+            tessera_primitives::color::ColorRange::Limited,
+        )),
+        chroma_location: Some(tessera_primitives::color::ChromaLocation::Type0),
+    };
+    let rec_ptr = &mut *rec as *mut SurfaceRec;
+    server.state.surfaces.push(rec_ptr);
+
+    assert!(server.any_surface_fifo_pending());
+    assert_eq!(server.earliest_commit_timestamp_ns(), Some(42_000_000));
+    assert_eq!(
+        server.surface_color_representation(fake_surface_res as usize),
+        Some(rec.color_representation)
+    );
+
+    server.acknowledge_presented_surface_damage_on_outputs(
+        std::iter::empty::<&usize>(),
+        true,
+        Some(&["eDP-1"]),
+    );
+    assert!(!server.any_surface_fifo_pending());
+    assert_eq!(server.earliest_commit_timestamp_ns(), None);
+
+    server.state.surfaces.clear();
+}
+
+#[test]
+fn security_context_metadata_is_queryable_and_hides_privileged_globals() {
+    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+        eprintln!("skipping: XDG_RUNTIME_DIR not set");
+        return;
+    }
+    let mut server = Server::new().expect("Server::new");
+    let cid = tessera_authority::interaction_domain::ClientId(999);
+    assert!(server.client_security_context(cid).is_none());
+    let meta = SecurityContextMetadata {
+        sandbox_engine: Some("org.flatpak".to_owned()),
+        app_id: Some("org.mozilla.firefox".to_owned()),
+        instance_id: Some("inst-1".to_owned()),
+    };
+    server.state.security_contexts.insert(cid, meta.clone());
+    assert_eq!(server.client_security_context(cid), Some(&meta));
+    // Security context manager itself is registered in hidden globals so
+    // sandboxed clients cannot create nested contexts.
+    assert!(
+        server.state.interaction_domain_hidden_globals.len() >= 6,
+        "privileged globals including security_context_manager must be hidden from sandboxes"
+    );
 }

@@ -22,11 +22,7 @@ fn main() {
     let protocols: &[(&str, &str)] = &[
         // stable
         ("stable/xdg-shell", "xdg-shell"),
-        ("unstable/linux-dmabuf", "linux-dmabuf-unstable-v1"),
-        (
-            "unstable/linux-explicit-synchronization",
-            "linux-explicit-synchronization-unstable-v1",
-        ),
+        ("stable/linux-dmabuf", "linux-dmabuf-v1"),
         ("stable/viewporter", "viewporter"),
         ("stable/presentation-time", "presentation-time"),
         ("stable/tablet", "tablet-v2"),
@@ -65,6 +61,17 @@ fn main() {
         ("staging/tearing-control", "tearing-control-v1"),
         ("staging/content-type", "content-type-v1"),
         ("staging/linux-drm-syncobj", "linux-drm-syncobj-v1"),
+        ("staging/xdg-toplevel-drag", "xdg-toplevel-drag-v1"),
+        ("staging/single-pixel-buffer", "single-pixel-buffer-v1"),
+        ("staging/alpha-modifier", "alpha-modifier-v1"),
+        ("staging/color-representation", "color-representation-v1"),
+        ("staging/fifo", "fifo-v1"),
+        ("staging/commit-timing", "commit-timing-v1"),
+        ("staging/xdg-dialog", "xdg-dialog-v1"),
+        ("staging/xdg-toplevel-icon", "xdg-toplevel-icon-v1"),
+        ("staging/xdg-toplevel-tag", "xdg-toplevel-tag-v1"),
+        ("staging/pointer-warp", "pointer-warp-v1"),
+        ("staging/security-context", "security-context-v1"),
     ];
 
     let mut build = cc::Build::new();
@@ -90,7 +97,7 @@ fn main() {
     for base in [
         "input-method-unstable-v2",
         "virtual-keyboard-unstable-v1",
-        "xdg-toplevel-drag-v1",
+        "tessera-shell-v1",
     ] {
         let xml = manifest.join("protocols").join(format!("{base}.xml"));
         let cfile = out.join(format!("{base}-protocol.c"));

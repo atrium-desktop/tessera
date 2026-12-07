@@ -19,6 +19,10 @@ const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 /// `zwp_linux_dmabuf_feedback_v1_tranche_flags.scanout` from the stable
 /// linux-dmabuf v1 protocol XML.
 const ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SCANOUT: u32 = 1;
+/// `zwp_linux_dmabuf_feedback_v1_tranche_flags.sampling` (since v6).
+const ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SAMPLING: u32 = 2;
+/// `zwp_linux_buffer_params_v1.error.invalid_dev_t_size` (since v6).
+const ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_DEV_T_SIZE: u32 = 8;
 
 // Linux memfd flags and seals. The feedback format table becomes immutable
 // before its fd is transferred to libwayland/client code.
@@ -73,6 +77,7 @@ static PARAMS_IMPL: ffi::zwp_linux_buffer_params_v1_interface_impl =
         add: params_add,
         create: params_create,
         create_immed: params_create_immed,
+        set_sampling_device: params_set_sampling_device,
     };
 
 pub(crate) static WL_BUFFER_IMPL: ffi::wl_buffer_interface_impl = ffi::wl_buffer_interface_impl {
@@ -422,6 +427,11 @@ unsafe fn send_dmabuf_feedback_for(
 
         // Mandatory renderer fallback: every entry in the table remains
         // sampleable/importable even when scanout is unavailable at runtime.
+        let renderer_flags = if ffi::wl_resource_get_version(feedback) >= 6 {
+            ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SAMPLING
+        } else {
+            0u32
+        };
         ffi::wl_resource_post_event(
             feedback,
             ffi::ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_TARGET_DEVICE,
@@ -430,7 +440,7 @@ unsafe fn send_dmabuf_feedback_for(
         ffi::wl_resource_post_event(
             feedback,
             ffi::ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS,
-            0u32,
+            renderer_flags,
         );
 
         let indices = (0..pairs.len())
@@ -769,6 +779,30 @@ unsafe extern "C" fn params_create_immed(
                 msg.as_ptr(),
             );
         }
+    }
+}
+
+unsafe extern "C" fn params_set_sampling_device(
+    _client: *mut ffi::wl_client,
+    params: *mut ffi::wl_resource,
+    device: *mut ffi::wl_array,
+) {
+    unsafe {
+        if device.is_null()
+            || (*device).size != std::mem::size_of::<u64>()
+            || (*device).data.is_null()
+        {
+            ffi::wl_resource_post_error(
+                params,
+                ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_DEV_T_SIZE,
+                c"set_sampling_device: device array must contain a dev_t (8 bytes)".as_ptr(),
+            );
+            return;
+        }
+        // Validated dev_t hint. Single-GPU and multi-GPU import paths in the
+        // compositor already accept buffers across all renderer-supported
+        // devices; non-advertised devices are not a protocol error per spec.
+        let _dev = std::ptr::read_unaligned((*device).data as *const u64);
     }
 }
 

@@ -16,4 +16,6 @@ mod display_mirror;
 #[cfg(feature = "native")]
 mod multi_gpu_outputs;
 #[cfg(feature = "native")]
+mod shell_client;
+#[cfg(feature = "native")]
 mod tray_smoke;

@@ -12,103 +12,434 @@ impl CompositorRuntime<'_> {
         );
     }
 
-    /// Persist and apply one settings transaction. The main loop is the only
-    /// writer, so checking and advancing the revision here is atomic with the
-    /// actual backend/config mutation.
-    pub(super) fn commit_settings(
-        &mut self,
-        expected_revision: Option<u64>,
-        action: tessera_protocol::SettingsAction,
-    ) -> Result<tessera_protocol::SettingsReceipt, String> {
-        if matches!(action, tessera_protocol::SettingsAction::ConfirmDisplay) {
-            self.pending_display_revert = None;
-            self.system_status.display.pending_revert_seconds = None;
-            self.publish_settings();
-            return Ok(tessera_protocol::SettingsReceipt {
-                revision: self.settings_revision,
-            });
-        }
-        let snapshot = action.clone();
-        let previous = match &snapshot {
-            tessera_protocol::SettingsAction::SetDisplay { settings } if settings.tentative => {
-                display_settings_for_status(&self.system_status.display, &settings.connector)
-            }
-            _ => None,
-        };
-        let result = commit_settings_parts(
-            expected_revision,
-            action,
-            &mut self.settings_revision,
-            self.config_path.as_deref(),
-            &self.config_writer,
-            &mut self.config,
+    /// Apply a worker-owned configuration snapshot on the compositor.
+    fn install_configuration(&mut self, snapshot: Option<tessera_config::Config>) {
+        let icon_theme = effective_desktop_preferences(self.config.as_ref()).icon_theme;
+        let wallpaper_before_reload = self
+            .config
+            .as_ref()
+            .map(|config| config.wallpaper.clone())
+            .unwrap_or_default();
+        let previous = std::mem::replace(&mut self.config, snapshot);
+        let before = previous.as_ref();
+        let after = self.config.as_ref();
+        let display_changed = before.map(|config| (&config.display, &config.outputs))
+            != after.map(|config| (&config.display, &config.outputs));
+        let input_changed = before.map(|config| &config.input) != after.map(|config| &config.input);
+        apply_config_snapshot(
+            self.config.as_ref(),
             &mut self.keymap,
             &mut self.gesture_map,
             self.server,
             &mut self.shell,
             &mut self.cursor_cache,
-            self.host,
-            &mut self.reload,
-            &mut self.idle_process,
-            &self.live,
-            &mut self.system_status,
-            &mut self.input_acc,
-            &self.ipc,
         );
-        if result.is_ok() {
-            match &snapshot {
-                tessera_protocol::SettingsAction::SetDisplay { settings } => {
-                    if settings.tentative {
-                        self.pending_display_revert =
-                            previous.map(|settings| PendingDisplayRevert {
-                                settings,
-                                deadline: std::time::Instant::now()
-                                    + std::time::Duration::from_secs(DISPLAY_REVERT_SECONDS),
-                            });
-                        self.system_status.display.pending_revert_seconds = self
-                            .pending_display_revert
-                            .is_some()
-                            .then_some(DISPLAY_REVERT_SECONDS as u32);
-                        self.publish_settings();
-                    } else {
-                        self.pending_display_revert = None;
-                        self.system_status.display.pending_revert_seconds = None;
-                    }
+        self.damage.chrome_dirty = true;
+        // Built-in scope executable allowlists follow the reload
+        // (ADR-0128): the next connection handshake resolves against
+        // the fresh table.
+        self.live.set_scope_executables(
+            self.config
+                .as_ref()
+                .map(|config| config.ipc.scope_executables.clone())
+                .unwrap_or_default(),
+        );
+        let wallpaper_after_reload = self
+            .config
+            .as_ref()
+            .map(|config| config.wallpaper.clone())
+            .unwrap_or_default();
+        if wallpaper_before_reload != wallpaper_after_reload {
+            self.wallpaper_reload_pending = true;
+        }
+        if let Some(wallpaper) = self.wallpaper.as_mut() {
+            wallpaper.set_reduced_motion(
+                self.config
+                    .as_ref()
+                    .is_some_and(|config| config.ui.reduced_motion),
+            );
+        }
+        self.screenshot_dir = self
+            .config
+            .as_ref()
+            .map(|c| std::path::PathBuf::from(&c.screenshot.save_dir))
+            .unwrap_or_else(tessera_config::default_screenshot_dir);
+        // Output follow-through: hand the backend the fresh mode
+        // requests, then re-feed its current geometries so a policy
+        // *removed* from the file reverts to the backend-reported value
+        // instead of lingering in the live output set. Direct DRM queues
+        // a live re-modeset after its in-flight page flip retires.
+        if input_changed {
+            let mut input_status = self.host.set_input_config(
+                self.config
+                    .as_ref()
+                    .map(|c| c.input.clone())
+                    .unwrap_or_default(),
+            );
+            input_status.keyboard = self
+                .config
+                .as_ref()
+                .map(|c| c.input.keyboard)
+                .unwrap_or_default();
+            self.server.set_keyboard_repeat(input_status.keyboard);
+            self.system_status.input = input_status;
+        }
+        if display_changed {
+            self.host
+                .set_configured_modes(configured_output_modes(self.config.as_ref()));
+            self.host.set_configured_topology(
+                configured_display_topology(self.config.as_ref()),
+                configured_output_policies(self.config.as_ref()),
+            );
+            self.host
+                .set_configured_color_policies(configured_color_policies(self.config.as_ref()));
+            self.host
+                .set_configured_icc_profiles(configured_icc_profiles(self.config.as_ref()));
+            self.server.set_color_pipeline(self.host.color_pipeline());
+            self.server.set_outputs(self.host.output_infos());
+            self.live.set_outputs(self.server.output_infos_owned());
+            if let Some(logical) = self
+                .server
+                .output_infos()
+                .first()
+                .map(|output| output.geometry.logical_size())
+            {
+                self.input_acc.display_size = (logical.w.max(1) as f32, logical.h.max(1) as f32);
+            }
+            self.system_status.display = tessera_desktop::settings::DisplayStatus {
+                configurable: self.host.name() == "drm",
+                topology: configured_display_topology(self.config.as_ref()),
+                outputs: self.server.output_infos_owned(),
+                vrr_modes: configured_vrr_modes(self.config.as_ref()),
+                error: None,
+                pending_revert_seconds: None,
+            };
+        }
+        publish_system_status_parts(&self.system_status, &mut self.shell, &self.live, &self.ipc);
+        self.idle_process.reconfigure(
+            self.config
+                .as_ref()
+                .map(|config| config.idle)
+                .unwrap_or_default(),
+        );
+        self.shell
+            .set_app_catalog(tessera_shell::component::AppCatalog {
+                apps: self.launcher_apps.clone(),
+                pinned: Vec::new(),
+                icons: self.icon_cache.as_icon_set(),
+                position: tessera_desktop::dock::DockPosition::default(),
+            });
+        // Theme selection follows the same live-reload contract as the
+        // rest of the effective desktop-preferences snapshot.
+        if icon_theme != effective_desktop_preferences(self.config.as_ref()).icon_theme {
+            self.queue_app_scan();
+        }
+    }
+
+    pub(super) fn poll_configuration(&mut self) {
+        match self.config_worker.poll() {
+            Some(ConfigCompletion::Edit(result)) => {
+                if let Some(request) = self.pending_settings.take() {
+                    self.complete_settings(request, result);
+                } else if let Err(error) = result {
+                    log::warn!("config: {error}");
                 }
-                tessera_protocol::SettingsAction::SetWallpaper { .. } => {
-                    self.wallpaper_reload_pending = true;
+            }
+            Some(ConfigCompletion::Reload(Ok(config))) => {
+                // An explicit external edit supersedes an unconfirmed live preview.
+                self.pending_display_revert = None;
+                self.system_status.display.pending_revert_seconds = None;
+                self.install_configuration(config);
+                self.settings_revision = self.settings_revision.saturating_add(1);
+                self.publish_settings();
+            }
+            Some(ConfigCompletion::Reload(Err(error))) => log::warn!("config: {error}"),
+            Some(ConfigCompletion::Unchanged) | None => {}
+        }
+        self.tick_display_revert();
+    }
+
+    pub(super) fn drain_settings(&mut self) {
+        // Embedded chrome and the independent Settings application use
+        // the same mutation path. No settings work runs during rendering.
+        let local = self.shell.take_settings_actions();
+        for (revision, action) in local {
+            let request = PendingSettings {
+                origin: tessera_protocol::Origin::Chrome,
+                action,
+                reply: None,
+            };
+            self.submit_settings(revision, request);
+        }
+        if self.config_worker.busy() {
+            return;
+        }
+        for index in 0.. {
+            let Some(request) = self.settings_control_rx.take(index) else {
+                break;
+            };
+            if !request.reply.admit() {
+                request.reply.send(Err("request admission expired".into()));
+                continue;
+            }
+            let expected = request.expected_revision;
+            self.submit_settings(
+                expected,
+                PendingSettings {
+                    origin: request.origin,
+                    action: request.action,
+                    reply: Some(request.reply),
+                },
+            );
+            if self.config_worker.busy() {
+                break;
+            }
+        }
+    }
+
+    fn submit_settings(&mut self, expected: Option<u64>, request: PendingSettings) {
+        let work = self.prepare_settings(expected, &request.action);
+        match work.and_then(|work| self.config_worker.submit(work)) {
+            Ok(()) => self.pending_settings = Some(request),
+            Err(error) => self.publish_settings_result(request, self.settings_revision, Err(error)),
+        }
+    }
+
+    fn prepare_settings(
+        &self,
+        expected: Option<u64>,
+        action: &tessera_protocol::SettingsAction,
+    ) -> Result<ConfigWork, String> {
+        use tessera_config::ConfigEdit;
+        use tessera_protocol::SettingsAction;
+
+        if self.server.session_locked() || !self.host.is_active() {
+            return Err("session is locked or inactive".into());
+        }
+        if let Some(expected) = expected
+            && expected != self.settings_revision
+        {
+            return Err(format!(
+                "settings revision conflict: expected {expected}, actual {}",
+                self.settings_revision
+            ));
+        }
+        action.validate().map_err(str::to_owned)?;
+        if self.pending_display_revert.is_some()
+            && !matches!(action, SettingsAction::ConfirmDisplay)
+        {
+            return Err("confirm the active display preview or let it expire".into());
+        }
+
+        let mut mode = EditMode::Persist;
+        let edit = match action {
+            SettingsAction::SetDisplay { settings } => {
+                validate_display_settings(settings, self.server, self.host)?;
+                if settings.tentative {
+                    mode = EditMode::Preview;
+                }
+                ConfigEdit::SetOutput {
+                    settings: settings.clone(),
+                }
+            }
+            SettingsAction::ConfirmDisplay => {
+                mode = EditMode::Confirm;
+                let pending = self
+                    .pending_display_revert
+                    .as_ref()
+                    .filter(|pending| std::time::Instant::now() < pending.deadline)
+                    .ok_or_else(|| "no active display preview".to_owned())?;
+                validate_display_settings(&pending.settings, self.server, self.host)?;
+                ConfigEdit::SetOutput {
+                    settings: pending.settings.clone(),
+                }
+            }
+            SettingsAction::SetDisplayTopology { topology } => {
+                if self.host.name() != "drm" {
+                    return Err(
+                        "the outer compositor owns display settings in a nested session".into(),
+                    );
+                }
+                ConfigEdit::SetDisplayTopology {
+                    topology: *topology,
+                }
+            }
+            SettingsAction::SetInput { config } => ConfigEdit::SetInput {
+                touchpad: config.touchpad,
+                mouse: config.mouse,
+                keyboard: config.keyboard,
+                mappings: config.mappings.clone(),
+            },
+            SettingsAction::SetDesktopPreferences { preferences } => {
+                ConfigEdit::SetDesktopPreferences {
+                    preferences: preferences_for_persistence(
+                        self.config.as_ref(),
+                        preferences.clone(),
+                        &PreferenceOverrides::from_env(),
+                    ),
+                }
+            }
+            SettingsAction::SetIdle { settings } => ConfigEdit::SetIdle {
+                settings: *settings,
+            },
+            SettingsAction::SetDock { settings } => ConfigEdit::SetDockMinimizeAnimation {
+                style: settings.minimize_animation,
+            },
+            SettingsAction::SetWallpaper { settings } => {
+                use tessera_config::WallpaperMode;
+                let mode = match settings.mode.as_str() {
+                    "video" => WallpaperMode::Video,
+                    "3d" => WallpaperMode::ThreeD,
+                    "parallax" => WallpaperMode::Parallax,
+                    _ => WallpaperMode::Image,
+                };
+                let source = settings
+                    .source
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned);
+                if matches!(mode, WallpaperMode::Video | WallpaperMode::ThreeD) && source.is_none()
+                {
+                    return Err(format!(
+                        "wallpaper mode '{}' requires a source path",
+                        settings.mode
+                    ));
+                }
+                ConfigEdit::SetWallpaper { mode, source }
+            }
+        };
+        Ok(ConfigWork::Edit { edit, mode })
+    }
+
+    fn complete_settings(
+        &mut self,
+        request: PendingSettings,
+        result: Result<PreparedSettings, String>,
+    ) {
+        use tessera_protocol::SettingsAction;
+        let before = self.settings_revision;
+        let result = result.and_then(|prepared| {
+            let mut snapshot = prepared.config;
+            match &request.action {
+                SettingsAction::SetDisplay { settings } if settings.tentative => {
+                    if self.server.session_locked() || !self.host.is_active() {
+                        return Err("session is locked or inactive".into());
+                    }
+                    validate_display_settings(settings, self.server, self.host)?;
+                    if let Some(current) = self.config.as_ref() {
+                        let mut candidate = current.clone();
+                        candidate.outputs = snapshot.outputs;
+                        candidate.display = snapshot.display;
+                        snapshot = candidate;
+                    }
+                    self.pending_display_revert = Some(PendingDisplayRevert {
+                        settings: settings.clone(),
+                        previous: self.config.clone(),
+                        deadline: std::time::Instant::now() + DISPLAY_REVERT_DURATION,
+                    });
+                }
+                SettingsAction::ConfirmDisplay => {
+                    self.pending_display_revert = None;
                 }
                 _ => {}
             }
+            self.install_configuration(Some(snapshot));
+            self.system_status.display.pending_revert_seconds = self
+                .pending_display_revert
+                .as_ref()
+                .map(|_| DISPLAY_REVERT_DURATION.as_secs() as u32);
+            self.settings_revision = self.settings_revision.saturating_add(1);
+            if let Some(warning) = prepared.durability_warning {
+                return Err(warning);
+            }
+            Ok(tessera_protocol::SettingsReceipt {
+                revision: self.settings_revision,
+            })
+        });
+        if matches!(request.action, SettingsAction::ConfirmDisplay)
+            && result.is_err()
+            && self.settings_revision == before
+        {
+            self.revert_display_preview();
         }
-        result
+        self.publish_settings_result(request, before, result);
     }
 
-    /// Advance the display-preview countdown; revert when it expires.
-    pub(super) fn tick_display_revert(&mut self) {
-        let Some(pending) = self.pending_display_revert.as_ref() else {
+    fn publish_settings_result(
+        &mut self,
+        request: PendingSettings,
+        before_revision: u64,
+        result: Result<tessera_protocol::SettingsReceipt, String>,
+    ) {
+        use tessera_protocol::{Effect, JournalMutation, SettingsAction};
+        if matches!(
+            &request.action,
+            SettingsAction::SetDisplay { .. }
+                | SettingsAction::SetDisplayTopology { .. }
+                | SettingsAction::ConfirmDisplay
+        ) {
+            self.system_status.display.error = result.as_ref().err().cloned();
+        }
+        self.damage.chrome_dirty = true;
+        self.publish_settings();
+        let effect = match &result {
+            Err(reason) if self.settings_revision == before_revision => Effect::Refused {
+                reason: reason.clone(),
+            },
+            _ => Effect::Applied,
+        };
+        journal_mutation_effect_and_broadcast(
+            &self.journal,
+            &self.ipc,
+            self.start.elapsed().as_millis() as u64,
+            request.origin,
+            JournalMutation::Settings {
+                action: request.action,
+                before_revision,
+                after_revision: self.settings_revision,
+            },
+            effect,
+        );
+        if let Some(reply) = request.reply {
+            reply.send(result);
+        }
+    }
+
+    pub(super) fn display_preview_deadline(&self) -> Option<std::time::Instant> {
+        if self.pending_settings.as_ref().is_some_and(|request| {
+            matches!(
+                request.action,
+                tessera_protocol::SettingsAction::ConfirmDisplay
+            )
+        }) {
+            return None;
+        }
+        self.pending_display_revert
+            .as_ref()
+            .map(|preview| preview.deadline)
+    }
+
+    fn tick_display_revert(&mut self) {
+        let Some(preview) = self.pending_display_revert.as_ref() else {
+            return;
+        };
+        let Some(deadline) = self.display_preview_deadline() else {
             return;
         };
         let now = std::time::Instant::now();
-        if now >= pending.deadline {
-            let Some(settings) = self
-                .pending_display_revert
-                .take()
-                .map(|pending| pending.settings)
-            else {
-                return;
-            };
-            self.system_status.display.pending_revert_seconds = None;
-            log::warn!("display settings were not confirmed; reverting to the previous geometry");
-            if let Err(error) = self.commit_settings(
-                None,
-                tessera_protocol::SettingsAction::SetDisplay { settings },
-            ) {
-                log::error!("display preview revert failed: {error}");
-            }
+        if now >= deadline
+            || self.server.session_locked()
+            || !self
+                .server
+                .output_infos()
+                .iter()
+                .any(|output| output.connector == preview.settings.connector)
+        {
+            self.revert_display_preview();
             return;
         }
-        let remaining = pending
+        let remaining = preview
             .deadline
             .saturating_duration_since(now)
             .as_secs()
@@ -118,39 +449,23 @@ impl CompositorRuntime<'_> {
             self.publish_settings();
         }
     }
+
+    fn revert_display_preview(&mut self) {
+        if let Some(preview) = self.pending_display_revert.take() {
+            self.system_status.display.pending_revert_seconds = None;
+            self.install_configuration(preview.previous);
+            self.settings_revision = self.settings_revision.saturating_add(1);
+            self.publish_settings();
+        }
+    }
 }
 
-const DISPLAY_REVERT_SECONDS: u64 = 15;
+const DISPLAY_REVERT_DURATION: std::time::Duration = std::time::Duration::from_secs(15);
 
-fn display_settings_for_status(
-    status: &tessera_desktop::settings::DisplayStatus,
-    connector: &str,
-) -> Option<tessera_desktop::settings::DisplaySettings> {
-    let index = status
-        .outputs
-        .iter()
-        .position(|output| output.connector == connector)?;
-    let output = &status.outputs[index];
-    let role = if output.role_source.is_auto() {
-        None
-    } else {
-        Some(output.role.clone())
-    };
-    let mirror = output.role.is_mirror();
-    Some(tessera_desktop::settings::DisplaySettings {
-        connector: connector.to_owned(),
-        role,
-        mode: Some(tessera_desktop::output::ModeSpec {
-            width: output.geometry.mode.width,
-            height: output.geometry.mode.height,
-            refresh_hz: Some(output.geometry.mode.refresh_mhz.saturating_add(500) / 1_000),
-        }),
-        scale: (!mirror).then_some(f64::from(output.geometry.scale.as_f32())),
-        position: (!mirror).then_some(output.geometry.logical_origin),
-        primary: !mirror && index == 0,
-        vrr: Some(status.vrr_modes.get(connector).copied().unwrap_or_default()),
-        tentative: false,
-    })
+pub(super) struct PendingSettings {
+    origin: tessera_protocol::Origin,
+    action: tessera_protocol::SettingsAction,
+    reply: Option<MutationReply<tessera_protocol::SettingsReceipt>>,
 }
 
 pub(super) fn publish_settings_parts(
@@ -192,211 +507,5 @@ pub(super) fn publish_settings_parts(
         ipc.broadcast(tessera_protocol::Event::SettingsChanged {
             revision: snapshot.revision,
         });
-    }
-}
-
-/// Disjoint-field form used while a gfx frame borrows `surface`. Keeping the
-/// arguments explicit lets the renderer borrow and settings mutation coexist
-/// without turning the whole runtime into one mutable borrow.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn commit_settings_parts(
-    expected_revision: Option<u64>,
-    action: tessera_protocol::SettingsAction,
-    revision: &mut u64,
-    config_path: Option<&std::path::Path>,
-    config_writer: &ConfigWriter,
-    config: &mut Option<tessera_config::Config>,
-    keymap: &mut tessera_desktop::keybind::Keymap,
-    gesture_map: &mut tessera_desktop::gesture::GestureMap,
-    server: &mut tessera_wayland::Server,
-    shell: &mut tessera_shell::Shell,
-    cursor_cache: &mut crate::cursor::CursorCache,
-    host: &mut Host,
-    reload: &mut Option<tessera_config::ReloadWatcher>,
-    idle_process: &mut session::IdleProcess,
-    live: &std::sync::Arc<LiveState>,
-    status: &mut tessera_shell::component::SystemStatus,
-    input_acc: &mut InputAccumulator,
-    ipc: &Option<tessera_ipc::Server>,
-) -> Result<tessera_protocol::SettingsReceipt, String> {
-    if expected_revision.is_some_and(|expected| expected != *revision) {
-        return Err(format!(
-            "settings revision conflict: expected {}, actual {}",
-            expected_revision.unwrap(),
-            *revision
-        ));
-    }
-    action.validate().map_err(str::to_owned)?;
-    let display_action = matches!(
-        &action,
-        tessera_protocol::SettingsAction::SetDisplay { .. }
-            | tessera_protocol::SettingsAction::SetDisplayTopology { .. }
-    );
-
-    let result = match action {
-        tessera_protocol::SettingsAction::SetInput { config: input } => {
-            // The TOML rewrite runs on the serialized config-write worker so
-            // it cannot interleave with dock-pin writes; the receipt keeps
-            // the IPC reply synchronous.
-            config_writer
-                .apply_and_wait(tessera_config::ConfigEdit::SetInput {
-                    touchpad: input.touchpad,
-                    mouse: input.mouse,
-                    keyboard: input.keyboard,
-                    mappings: input.mappings.clone(),
-                })
-                .map_err(|error| format!("failed to persist input settings: {error}"))?;
-            if let Some(current) = config.as_mut() {
-                current.input = input.clone();
-            }
-            // Keyboard repeat is a server-side advertisement; push it to the
-            // compositor so bound clients re-learn the rate.
-            server.set_keyboard_repeat(input.keyboard);
-            status.input = host.set_input_config(input.clone());
-            // Backends without a keyboard device model cannot know the
-            // persisted profile; the runtime is authoritative for it.
-            status.input.keyboard = input.keyboard;
-            Ok(())
-        }
-        tessera_protocol::SettingsAction::SetDisplay { settings } => apply_display_settings(
-            settings,
-            config_path,
-            config_writer,
-            config,
-            keymap,
-            gesture_map,
-            server,
-            shell,
-            cursor_cache,
-            host,
-            reload,
-            live,
-            status,
-            input_acc,
-        ),
-        tessera_protocol::SettingsAction::ConfirmDisplay => Ok(()),
-        tessera_protocol::SettingsAction::SetDisplayTopology { topology } => {
-            apply_display_topology(
-                topology,
-                config_path,
-                config_writer,
-                config,
-                server,
-                host,
-                reload,
-                live,
-                status,
-            )
-        }
-        tessera_protocol::SettingsAction::SetDesktopPreferences { preferences } => {
-            apply_desktop_preferences(
-                preferences,
-                config_path,
-                config_writer,
-                config,
-                keymap,
-                gesture_map,
-                server,
-                shell,
-                cursor_cache,
-                reload,
-            )
-        }
-        tessera_protocol::SettingsAction::SetIdle { settings } => {
-            config_writer
-                .apply_and_wait(tessera_config::ConfigEdit::SetIdle { settings })
-                .map_err(|error| format!("failed to persist idle settings: {error}"))?;
-            if let Some(current) = config.as_mut() {
-                current.idle = settings;
-            } else if let Some(path) = config_path {
-                *config = tessera_config::load(path)
-                    .map_err(|error| format!("failed to reload idle settings: {error}"))?;
-            }
-            idle_process.reconfigure(settings);
-            Ok(())
-        }
-        tessera_protocol::SettingsAction::SetDock { settings } => {
-            config_writer
-                .apply_and_wait(tessera_config::ConfigEdit::SetDockMinimizeAnimation {
-                    style: settings.minimize_animation,
-                })
-                .map_err(|error| format!("failed to persist dock settings: {error}"))?;
-            if let Some(current) = config.as_mut() {
-                current.dock.minimize_animation = settings.minimize_animation;
-            }
-            server.set_minimize_animation(settings.minimize_animation);
-            Ok(())
-        }
-        tessera_protocol::SettingsAction::SetWallpaper { settings } => {
-            let mode = match settings.mode.as_str() {
-                "video" => tessera_config::WallpaperMode::Video,
-                "3d" => tessera_config::WallpaperMode::ThreeD,
-                "parallax" => tessera_config::WallpaperMode::Parallax,
-                _ => tessera_config::WallpaperMode::Image,
-            };
-            let source = settings
-                .source
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned);
-            if matches!(
-                mode,
-                tessera_config::WallpaperMode::Video | tessera_config::WallpaperMode::ThreeD
-            ) && source.is_none()
-            {
-                return Err(format!(
-                    "wallpaper mode '{}' requires a source path",
-                    settings.mode
-                ));
-            }
-            if let Some(src) = source.as_deref()
-                && !(mode == tessera_config::WallpaperMode::ThreeD && src == "builtin")
-                && mode != tessera_config::WallpaperMode::Parallax
-            {
-                let resolved = configured_asset_path(config_path, src);
-                let is_file = std::fs::metadata(&resolved).is_ok_and(|meta| meta.is_file());
-                if !is_file {
-                    return Err(format!(
-                        "wallpaper source '{}' does not exist or is not a regular file",
-                        resolved.display()
-                    ));
-                }
-            }
-            config_writer
-                .apply_and_wait(tessera_config::ConfigEdit::SetWallpaper {
-                    mode,
-                    source: source.clone(),
-                })
-                .map_err(|error| format!("failed to persist wallpaper settings: {error}"))?;
-            if let Some(current) = config.as_mut() {
-                current.wallpaper.mode = mode;
-                current.wallpaper.source = source;
-            }
-            if let Some(path) = config_path {
-                *reload = Some(tessera_config::ReloadWatcher::at(path));
-            }
-            Ok(())
-        }
-    };
-
-    match result {
-        Ok(()) => {
-            *revision = revision.saturating_add(1);
-            if display_action {
-                status.display.error = None;
-            }
-            publish_settings_parts(*revision, status, config.as_ref(), shell, live, ipc);
-            Ok(tessera_protocol::SettingsReceipt {
-                revision: *revision,
-            })
-        }
-        Err(error) => {
-            if display_action {
-                status.display.error = Some(error.clone());
-            }
-            publish_settings_parts(*revision, status, config.as_ref(), shell, live, ipc);
-            Err(error)
-        }
     }
 }

@@ -32,8 +32,8 @@ use tessera_protocol::schema::{
     Event, InteractionDomainAction, InteractionDomainActionResult, InteractionDomainCapture,
     InteractionDomainObservation, LOCAL_AGENT_ADMIN_SCOPE, LOCAL_IDLE_SCOPE,
     LOCAL_INTERACTION_DOMAIN_ADMIN_SCOPE, LOCAL_OWNER_ADMIN_SCOPE, LOCAL_PORTAL_SCOPE,
-    LOCAL_SETTINGS_SCOPE, LeaseGrant, MAX_TRANSACT_OPS, PROTOCOL_VERSION, Request, Response, Scope,
-    SettingsAction, SettingsReceipt, SettingsSnapshot, TransactOp,
+    LOCAL_SETTINGS_SCOPE, LOCAL_SHELL_SCOPE, LeaseGrant, MAX_TRANSACT_OPS, PROTOCOL_VERSION,
+    Request, Response, Scope, SettingsAction, SettingsReceipt, SettingsSnapshot, TransactOp,
 };
 
 /// Large output-capture payload transferred as a sealed memfd by the IPC
@@ -158,6 +158,9 @@ struct SubscriptionLane {
     /// Optional topic allowlist for journal subscriptions (ADR-0260).
     /// `None` delivers every topic permitted by `filter`.
     topics: Option<Vec<tessera_protocol::EventTopic>>,
+    /// The protocol version the connection negotiated; events newer than it
+    /// are withheld rather than sent undecodable.
+    version: u32,
 }
 
 impl SubscriptionLane {
@@ -183,7 +186,9 @@ fn event_observe_capability(ev: &Event) -> Option<ActorCapability> {
     Some(match ev {
         Event::WindowsChanged | Event::SpaceUseChanged { .. } => ActorCapability::ObserveWindows,
         Event::WorkspaceChanged => ActorCapability::ObserveWorkspaces,
-        Event::Notified { .. } => ActorCapability::ObserveNotifications,
+        Event::Notified { .. } | Event::NotificationsChanged { .. } => {
+            ActorCapability::ObserveNotifications
+        }
         Event::InteractionDomainsChanged { .. } | Event::InteractionDomainDamaged { .. } => {
             ActorCapability::ObserveInteractionDomains
         }
@@ -505,6 +510,9 @@ impl Server {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|_, lane| {
+                if lane.version < ev.min_version() {
+                    return true;
+                }
                 if let (Some(filter), Some(binding)) = (&filter, &lane.filter)
                     && !filter(&ev, binding)
                 {

@@ -1570,6 +1570,11 @@ pub enum LoadError {
         path: PathBuf,
         source: std::io::Error,
     },
+    /// The replacement is visible but its directory sync failed.
+    Durability {
+        path: PathBuf,
+        source: std::io::Error,
+    },
 }
 
 impl std::fmt::Display for LoadError {
@@ -1579,7 +1584,12 @@ impl std::fmt::Display for LoadError {
             Self::Invalid { path, diagnostics } => {
                 write!(f, "{}: {} error(s)", path.display(), diagnostics.len())
             }
-            Self::Write { path, .. } => write!(f, "{}: write failed", path.display()),
+            Self::Write { path, source } => write!(f, "{}: write failed: {source}", path.display()),
+            Self::Durability { path, source } => write!(
+                f,
+                "{}: configuration installed but durability could not be confirmed: {source}",
+                path.display()
+            ),
         }
     }
 }
@@ -1587,7 +1597,9 @@ impl std::fmt::Display for LoadError {
 impl std::error::Error for LoadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Read { source, .. } | Self::Write { source, .. } => Some(source),
+            Self::Read { source, .. }
+            | Self::Write { source, .. }
+            | Self::Durability { source, .. } => Some(source),
             Self::Invalid { .. } => None,
         }
     }
@@ -2366,11 +2378,30 @@ impl std::str::FromStr for Config {
     }
 }
 
+fn read_config_text(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "configuration is not a regular file",
+        ));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
+}
+
 /// Read and parse the config file at `path`. Returns `Ok(None)` when the
 /// file does not exist (the caller falls back to defaults), an error for
 /// read or validation failures.
 pub fn load(path: &Path) -> Result<Option<Config>, LoadError> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match read_config_text(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
@@ -2439,6 +2470,14 @@ pub struct ConfigStore {
     path: PathBuf,
 }
 
+/// A published snapshot with its exact on-disk watcher baseline. The file
+/// remains visible if the final directory sync fails.
+pub struct ConfigCommit {
+    pub config: Config,
+    pub watcher: ReloadWatcher,
+    pub durability: Result<(), LoadError>,
+}
+
 impl ConfigStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
@@ -2459,6 +2498,47 @@ impl ConfigStore {
     /// unknown fields, unsupported schema versions, and invalid values are
     /// reported without replacing the original file.
     pub fn apply(&self, edit: ConfigEdit) -> Result<(), LoadError> {
+        self.apply_snapshot(edit)?.durability
+    }
+
+    /// Commit the edit and return the validated configuration and watcher
+    /// baseline for the exact file published by this transaction.
+    pub fn apply_snapshot(&self, edit: ConfigEdit) -> Result<ConfigCommit, LoadError> {
+        self.commit_snapshot(edit, None)
+    }
+
+    /// Commit a preview only if the file still matches its original baseline.
+    pub fn confirm_snapshot(
+        &self,
+        edit: ConfigEdit,
+        expected: &ReloadWatcher,
+    ) -> Result<ConfigCommit, LoadError> {
+        self.commit_snapshot(edit, Some(expected))
+    }
+
+    fn commit_snapshot(
+        &self,
+        edit: ConfigEdit,
+        expected: Option<&ReloadWatcher>,
+    ) -> Result<ConfigCommit, LoadError> {
+        let (config, contents) = self.prepare_edit(edit)?;
+        let (stamp, durability) = write_document_atomic(&self.path, &contents, expected)?;
+        Ok(ConfigCommit {
+            config,
+            watcher: ReloadWatcher { last: Some(stamp) },
+            durability: durability.map_err(|source| LoadError::Durability {
+                path: self.path.clone(),
+                source,
+            }),
+        })
+    }
+
+    /// Validate a candidate without changing the persistent document.
+    pub fn preview(&self, edit: ConfigEdit) -> Result<Config, LoadError> {
+        self.prepare_edit(edit).map(|(config, _)| config)
+    }
+
+    fn prepare_edit(&self, edit: ConfigEdit) -> Result<(Config, String), LoadError> {
         let mut document = editable_document(&self.path)?;
         match edit {
             ConfigEdit::SetDockMinimizeAnimation { style } => {
@@ -2483,11 +2563,11 @@ impl ConfigStore {
             }
         }
         let contents = document.to_string();
-        Config::parse(&contents).map_err(|diagnostics| LoadError::Invalid {
+        let config = Config::parse(&contents).map_err(|diagnostics| LoadError::Invalid {
             path: self.path.clone(),
             diagnostics,
         })?;
-        write_document_atomic(&self.path, &contents)
+        Ok((config, contents))
     }
 }
 
@@ -2850,7 +2930,7 @@ fn apply_display_topology(
 }
 
 fn editable_document(path: &Path) -> Result<DocumentMut, LoadError> {
-    match std::fs::read_to_string(path) {
+    match read_config_text(path) {
         Ok(text) => text
             .parse::<DocumentMut>()
             .map_err(|error| LoadError::Invalid {
@@ -2904,7 +2984,11 @@ fn format_mode_spec(mode: tessera_desktop::output::ModeSpec) -> String {
     }
 }
 
-fn write_document_atomic(path: &Path, contents: &str) -> Result<(), LoadError> {
+fn write_document_atomic(
+    path: &Path,
+    contents: &str,
+    expected: Option<&ReloadWatcher>,
+) -> Result<(FileStamp, std::io::Result<()>), LoadError> {
     let Some(parent) = path.parent() else {
         return Err(LoadError::Write {
             path: path.into(),
@@ -2914,7 +2998,16 @@ fn write_document_atomic(path: &Path, contents: &str) -> Result<(), LoadError> {
             ),
         });
     };
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
     std::fs::create_dir_all(parent).map_err(|source| LoadError::Write {
+        path: path.into(),
+        source,
+    })?;
+    let directory = std::fs::File::open(parent).map_err(|source| LoadError::Write {
         path: path.into(),
         source,
     })?;
@@ -2955,24 +3048,27 @@ fn write_document_atomic(path: &Path, contents: &str) -> Result<(), LoadError> {
             ),
         });
     };
-    let write_result = (|| -> std::io::Result<()> {
+    let write_result = (|| -> std::io::Result<FileStamp> {
         file.write_all(contents.as_bytes())?;
         file.sync_all()?;
+        let stamp = FileStamp::read(file.metadata()?)?;
         drop(file);
-        std::fs::rename(&temporary_path, path)?;
-        if let Ok(directory) = std::fs::File::open(parent) {
-            let _ = directory.sync_all();
+        if expected.is_some_and(|baseline| !baseline.is_current(path)) {
+            return Err(std::io::Error::other(
+                "display configuration changed on disk",
+            ));
         }
-        Ok(())
+        std::fs::rename(&temporary_path, path)?;
+        Ok(stamp)
     })();
-    if let Err(source) = write_result {
+    let stamp = write_result.map_err(|source| {
         let _ = std::fs::remove_file(&temporary_path);
-        return Err(LoadError::Write {
+        LoadError::Write {
             path: path.into(),
             source,
-        });
-    }
-    Ok(())
+        }
+    })?;
+    Ok((stamp, directory.sync_all()))
 }
 
 /// The default config path: `$XDG_CONFIG_HOME/tessera/config.toml`, falling back
@@ -2988,50 +3084,57 @@ fn byte_to_line(text: &str, offset: usize) -> usize {
     1 + text[..upto].bytes().filter(|&b| b == b'\n').count()
 }
 
-/// Mtime-based live-reload tracker, polled by the caller's event loop.
-///
-/// Construct with [`ReloadWatcher::at`] after the initial load; call
-/// [`ReloadWatcher::changed`] each frame. It reports `true` once after a
-/// create, modify, or delete transition, then stays quiet until the next
-/// transition. There is no background thread: a `stat` per frame is cheap,
-/// and avoiding threads keeps reload on the compositor's main loop where
-/// the keymap rebuild must happen anyway.
+#[derive(Debug, PartialEq, Eq)]
+struct FileStamp {
+    device: u64,
+    inode: u64,
+    length: u64,
+    modified: std::time::SystemTime,
+}
+
+impl FileStamp {
+    fn read(metadata: std::fs::Metadata) -> std::io::Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        Ok(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            length: metadata.len(),
+            modified: metadata.modified()?,
+        })
+    }
+
+    fn at(path: &Path) -> Option<Self> {
+        std::fs::metadata(path).and_then(Self::read).ok()
+    }
+}
+
+/// File identity and modification tracker for a configuration worker.
 #[derive(Debug)]
 pub struct ReloadWatcher {
-    last: Option<std::time::SystemTime>,
+    last: Option<FileStamp>,
 }
 
 impl ReloadWatcher {
-    /// Capture the file's current mtime as the baseline. If the file is
-    /// absent, the baseline is `None`, so a later creation is reported as a
-    /// change.
-    pub fn at(path: &Path) -> ReloadWatcher {
-        let last = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        ReloadWatcher { last }
+    /// Capture the file's current state. An absent file has no baseline.
+    pub fn at(path: &Path) -> Self {
+        Self {
+            last: FileStamp::at(path),
+        }
     }
 
-    /// `true` if the file's mtime changed since the last call (or since
-    /// construction). Updates the internal baseline, so it returns `true`
-    /// at most once per transition.
+    /// Check whether a prepared operation still refers to the tracked file.
+    pub fn is_current(&self, path: &Path) -> bool {
+        FileStamp::at(path) == self.last
+    }
+
+    /// Consume a create, modify, replace, or delete transition.
     pub fn changed(&mut self, path: &Path) -> bool {
-        match std::fs::metadata(path).and_then(|m| m.modified()) {
-            Ok(m) => {
-                if Some(m) != self.last {
-                    self.last = Some(m);
-                    true
-                } else {
-                    false
-                }
-            }
-            Err(_) => {
-                if self.last.is_some() {
-                    self.last = None;
-                    true
-                } else {
-                    false
-                }
-            }
+        let current = FileStamp::at(path);
+        if current == self.last {
+            return false;
         }
+        self.last = current;
+        true
     }
 }
 

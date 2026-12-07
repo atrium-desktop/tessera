@@ -1,5 +1,4 @@
-use optics_ui::{Align, Frame, LayoutOpts, TextBuf};
-use tessera_design::Design;
+use optics_ui::{CornerRadii, Frame, Insets, LayoutOpts, TextBuf};
 use tessera_design::icons::Glyph;
 use tessera_desktop::output::ModeSpec;
 use tessera_desktop::output::OutputInfo;
@@ -10,47 +9,57 @@ use tessera_desktop::settings::DisplaySettings;
 use tessera_desktop::settings::DisplayStatus;
 use tessera_desktop::settings::SettingsAction;
 use tessera_desktop::settings::SettingsSnapshot;
-use tessera_i18n::{Localizer, Message};
+use tessera_i18n::Message;
 use tessera_primitives::Point;
 
-use crate::module::{
-    ApplyPolicy, ModuleAvailability, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata,
-    SettingsModule,
+use crate::kit::{
+    self, Callout, ChoiceSpec, ControlState, Name, SliderSpec, Tone, metrics, weight,
 };
-use crate::widgets::{section_heading_layout, settings_card_layout, unavailable_row};
+use crate::module::{
+    ApplyPolicy, DraftState, Kit, ModuleAvailability, ModuleCategory, ModuleEvents, ModuleId,
+    ModuleMetadata, PageTint, SettingsModule,
+};
 
 pub(crate) const DISPLAY_MODULE_ID: ModuleId = ModuleId::new("display");
 
-const LAYOUT_RIGHT: i32 = 0;
-const LAYOUT_LEFT: i32 = 1;
-const LAYOUT_ABOVE: i32 = 2;
-const LAYOUT_BELOW: i32 = 3;
-const LAYOUT_CUSTOM: i32 = 4;
+const LAYOUT_RIGHT: usize = 0;
+const LAYOUT_LEFT: usize = 1;
+const LAYOUT_ABOVE: usize = 2;
+const LAYOUT_BELOW: usize = 3;
+const LAYOUT_CUSTOM: usize = 4;
 
-const ROLE_AUTO: i32 = 0;
-const ROLE_EXTEND: i32 = 1;
-const ROLE_MIRROR: i32 = 2;
+const ROLE_AUTO: usize = 0;
+const ROLE_EXTEND: usize = 1;
+const ROLE_MIRROR: usize = 2;
 
-const VRR_OFF: i32 = 0;
-const VRR_AUTO: i32 = 1;
-const VRR_ON: i32 = 2;
+const VRR_OFF: usize = 0;
+const VRR_AUTO: usize = 1;
+const VRR_ON: usize = 2;
+
+/// Width of the resolution menu at 1× text scale; it carries the longest
+/// labels on the page.
+const MODE_W: f32 = 230.0;
 
 /// Display editor with an explicit apply boundary.
 pub(crate) struct DisplayModule {
     status: DisplayStatus,
-    output_index: i32,
-    mode_index: i32,
+    output_index: usize,
+    mode_index: usize,
     scale: f32,
     primary: bool,
-    role: i32,
-    vrr: i32,
-    mirror_source_index: i32,
-    topology_index: i32,
-    layout: i32,
+    role: usize,
+    vrr: usize,
+    mirror_source_index: usize,
+    topology_index: usize,
+    layout: usize,
     x: TextBuf,
     y: TextBuf,
     editor_connector: Option<String>,
-    dirty: bool,
+    /// The user edited the draft since the editor last synced.
+    touched: bool,
+    /// The transaction the editor described when it last synced: a draft
+    /// equal to it has nothing to apply, however it got there.
+    baseline: Option<Result<DisplaySettings, Message>>,
 }
 
 impl DisplayModule {
@@ -69,7 +78,8 @@ impl DisplayModule {
             x: TextBuf::new(16, "0"),
             y: TextBuf::new(16, "0"),
             editor_connector: None,
-            dirty: false,
+            touched: false,
+            baseline: None,
         }
     }
 
@@ -82,7 +92,8 @@ impl DisplayModule {
             self.vrr = VRR_OFF;
             self.mirror_source_index = 0;
             self.editor_connector = None;
-            self.dirty = false;
+            self.touched = false;
+            self.baseline = None;
             return;
         }
         let preferred = connector
@@ -94,13 +105,13 @@ impl DisplayModule {
             })
             .unwrap_or(0);
         let output = outputs[preferred].clone();
-        self.output_index = preferred as i32;
+        self.output_index = preferred;
         self.editor_connector = Some(output.connector.clone());
         self.mode_index = output
             .available_modes
             .iter()
             .position(|mode| *mode == output.geometry.mode)
-            .unwrap_or(0) as i32;
+            .unwrap_or(0);
         self.scale = output.geometry.scale.as_f32().clamp(0.25, 4.0);
         self.primary = preferred == 0;
         self.vrr = match self
@@ -133,7 +144,7 @@ impl DisplayModule {
                         && !candidate.role.is_mirror()
                 })
                 .position(|candidate| &candidate.connector == source)
-                .unwrap_or(0) as i32,
+                .unwrap_or(0),
             OutputRole::Extend => 0,
         };
         self.x.set(&output.geometry.logical_origin.x.to_string());
@@ -142,7 +153,8 @@ impl DisplayModule {
             .first()
             .map(|primary| infer_layout(&output, primary))
             .unwrap_or(LAYOUT_CUSTOM);
-        self.dirty = false;
+        self.touched = false;
+        self.baseline = Some(self.pending_settings());
     }
 
     fn position(&self, output: &OutputInfo, mode: OutputMode) -> Option<Point> {
@@ -184,6 +196,183 @@ impl DisplayModule {
     }
 }
 
+impl DisplayModule {
+    /// Whether the draft differs from what the editor last synced to.
+    fn edited(&self) -> bool {
+        self.touched && self.baseline.as_ref() != Some(&self.pending_settings())
+    }
+
+    /// The output the editor is showing.
+    fn output(&self) -> Option<&OutputInfo> {
+        self.status.outputs.get(self.output_index)
+    }
+
+    /// Outputs `output` may mirror: other physical outputs that are not
+    /// mirrors themselves.
+    fn mirror_candidates(&self, output: &OutputInfo) -> Vec<usize> {
+        self.status
+            .outputs
+            .iter()
+            .enumerate()
+            .filter(|(_, candidate)| {
+                candidate.connector != output.connector
+                    && candidate.kind.is_physical()
+                    && !candidate.role.is_mirror()
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// The draft as the one display transaction it applies as, or the reason
+    /// it cannot be applied.
+    fn pending_settings(&self) -> Result<DisplaySettings, Message> {
+        let output = self.output().ok_or(Message::NoDisplays)?;
+        let role = if output.kind.is_physical() {
+            self.role
+        } else {
+            ROLE_AUTO
+        };
+        let modes = output_modes(output);
+        let mode = modes[self.mode_index.min(modes.len() - 1)];
+        let vrr = output.vrr.capable.then_some(match self.vrr {
+            VRR_AUTO => VrrMode::Automatic,
+            VRR_ON => VrrMode::On,
+            _ => VrrMode::Off,
+        });
+        if role == ROLE_MIRROR {
+            let candidates = self.mirror_candidates(output);
+            let source = candidates
+                .get(
+                    self.mirror_source_index
+                        .min(candidates.len().saturating_sub(1)),
+                )
+                .map(|index| self.status.outputs[*index].connector.clone())
+                .ok_or(Message::NoMirrorSource)?;
+            return Ok(DisplaySettings {
+                connector: output.connector.clone(),
+                role: Some(OutputRole::Mirror { source }),
+                mode: Some(mode_spec(mode)),
+                scale: None,
+                position: None,
+                primary: false,
+                vrr,
+                tentative: true,
+            });
+        }
+        let position = self
+            .position(output, mode)
+            .ok_or(Message::InvalidPosition)?;
+        Ok(DisplaySettings {
+            connector: output.connector.clone(),
+            role: (role != ROLE_AUTO).then_some(OutputRole::Extend),
+            mode: Some(mode_spec(mode)),
+            scale: Some(f64::from(self.scale.clamp(0.25, 4.0))),
+            position: Some(position),
+            primary: self.primary,
+            vrr,
+            tentative: true,
+        })
+    }
+
+    /// One tile per output; pressing a tile edits that output.
+    ///
+    /// Only one display transaction can be pending (the outbox keeps the
+    /// newest `SetDisplay`), so while this display has unapplied edits the
+    /// other tiles are locked rather than silently discarding the draft.
+    fn render_picker(&mut self, frame: &mut Frame, kit: &Kit) {
+        let m = metrics();
+        let i18n = kit.i18n();
+        let p = *kit.palette();
+        let locked = self.edited();
+        let count = self.status.outputs.len().max(1) as f32;
+        let tile_w = ((kit.width - m.space_md * (count - 1.0)) / count).clamp(
+            kit.scaled(120.0).min(kit.width),
+            kit.scaled(220.0).min(kit.width),
+        );
+        let mut picked = None;
+        frame
+            .row()
+            .with_opts(&LayoutOpts {
+                width: kit.width,
+                gap: m.space_md,
+                row_gap: m.space_md,
+                wrap: true,
+                ..Default::default()
+            })
+            .show(|frame| {
+                for (index, output) in self.status.outputs.iter().enumerate() {
+                    let selected = index == self.output_index;
+                    let interactive = selected || !locked;
+                    let opts = LayoutOpts {
+                        width: tile_w,
+                        padding: Insets::all(m.space_md),
+                        gap: 2.0,
+                        bg: p.card,
+                        border: if selected { p.accent } else { p.card_border },
+                        border_width: if selected {
+                            2.0 * kit.design.strokes.hairline
+                        } else {
+                            kit.design.strokes.hairline
+                        },
+                        corner_radii: CornerRadii::uniform(m.card_radius),
+                        ..Default::default()
+                    };
+                    let text = if interactive {
+                        (p.text, p.text_secondary)
+                    } else {
+                        (p.text_tertiary, p.text_tertiary)
+                    };
+                    let body = |frame: &mut Frame| {
+                        screen_shape(frame, kit, &output.geometry.mode, selected);
+                        kit.space(frame, m.space_sm);
+                        kit.label(
+                            frame,
+                            &output.connector,
+                            kit.body_size(),
+                            weight::SEMIBOLD,
+                            text.0,
+                        );
+                        kit.label(
+                            frame,
+                            &format_output_mode(&output.geometry.mode),
+                            kit.caption_size(),
+                            weight::REGULAR,
+                            text.1,
+                        );
+                        let caption = if index == 0 {
+                            Some((i18n.text(Message::PrimaryDisplay).to_owned(), p.accent))
+                        } else if output.role.is_mirror() {
+                            Some((role_text(&output.role, i18n), p.text_tertiary))
+                        } else {
+                            None
+                        };
+                        if let Some((caption, color)) = caption {
+                            kit.label(frame, &caption, kit.caption_size(), weight::MEDIUM, color);
+                        }
+                    };
+                    if interactive {
+                        let (response, ()) = frame
+                            .column()
+                            .with_opts(&opts)
+                            .id_label(&format!("display-pick-{index}"), &output.connector)
+                            .show(body);
+                        if response.clicked && !selected {
+                            picked = Some(output.connector.clone());
+                        }
+                    } else {
+                        frame.column().with_opts(&opts).show(body);
+                    }
+                }
+            });
+        if locked && self.status.outputs.len() > 1 {
+            kit.footnote(frame, i18n.text(Message::DisplayFinishChangesFirst));
+        }
+        if let Some(connector) = picked {
+            self.sync_editor(Some(&connector));
+        }
+    }
+}
+
 impl Default for DisplayModule {
     fn default() -> Self {
         Self::new()
@@ -195,7 +384,9 @@ impl SettingsModule for DisplayModule {
         ModuleMetadata {
             id: DISPLAY_MODULE_ID,
             title: Message::Display,
+            summary: Message::DisplayDescription,
             icon: Glyph::Monitor.id(),
+            tint: PageTint::Blue,
             category: ModuleCategory::Hardware,
             keywords: &["display", "monitor", "resolution", "refresh", "scale"],
             apply_policy: ApplyPolicy::Explicit,
@@ -203,174 +394,138 @@ impl SettingsModule for DisplayModule {
         }
     }
 
-    fn render(
-        &mut self,
-        frame: &mut Frame,
-        i18n: &Localizer,
-        design: &Design,
-        out: &mut ModuleEvents,
-    ) {
-        frame.heading(i18n.text(Message::Display), 2);
-        frame.label_with(
-            i18n.text(Message::DisplayDescription),
-            &optics_ui::LabelOpts {
-                size: design.typography.label,
-                wrap: true,
-                max_width: 560.0,
-                ..Default::default()
-            },
-        );
+    fn render(&mut self, frame: &mut Frame, kit: &Kit, out: &mut ModuleEvents) {
+        let i18n = kit.i18n();
 
         if let Some(seconds) = self.status.pending_revert_seconds {
-            frame.label_with(
-                &format!("{} {seconds}s", i18n.text(Message::DisplayRevertPending)),
-                &optics_ui::LabelOpts {
-                    size: design.typography.footnote,
-                    wrap: true,
-                    max_width: 560.0,
-                    ..Default::default()
-                },
-            );
-            frame.size_next(160.0, 30.0);
-            if frame.button(i18n.text(Message::ConfirmDisplay)) {
+            let title = format!("{} {seconds}s", i18n.text(Message::DisplayRevertPending));
+            if kit
+                .callout(
+                    frame,
+                    &Callout::new("display-revert", Tone::Warning, &title)
+                        .action(i18n.text(Message::ConfirmDisplay)),
+                )
+                .action
+            {
                 out.actions.push(SettingsAction::ConfirmDisplay);
             }
         }
-        if self.status.configurable {
-            let topology_labels = [
-                i18n.text(Message::Automatic),
-                i18n.text(Message::ExtendDesktop),
-                i18n.text(Message::MirrorDisplay),
-            ];
-            frame.label_with(
-                i18n.text(Message::DefaultTopology),
-                &optics_ui::LabelOpts {
-                    size: design.typography.label,
-                    ..Default::default()
-                },
-            );
-            let before = self.topology_index;
-            frame.dropdown(
-                "##settings-display-topology",
-                &mut self.topology_index,
-                &topology_labels,
-            );
-            if self.topology_index != before {
-                out.actions.push(SettingsAction::SetDisplayTopology {
-                    topology: topology_from_index(self.topology_index),
-                });
-            }
+        if let Some(error) = self.status.error.as_deref() {
+            kit.callout(frame, &Callout::new("display-error", Tone::Critical, error));
         }
 
-        let outputs = self.status.outputs.clone();
-        frame
-            .column()
-            .with_opts(&settings_card_layout(design))
-            .show(|frame| {
-                if outputs.is_empty() {
-                    unavailable_row(frame, i18n.text(Message::NoDisplays), i18n, design);
-                    return;
-                }
-                let output_labels = outputs
-                    .iter()
-                    .map(|output| {
-                        format!(
-                            "{} · {} × {}",
-                            output.connector,
-                            output.geometry.mode.width,
-                            output.geometry.mode.height
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                let output_items = output_labels.iter().map(String::as_str).collect::<Vec<_>>();
-                let before_output = self.output_index;
-                frame.label_with(
-                    i18n.text(Message::Displays),
-                    &optics_ui::LabelOpts {
-                        size: design.typography.label,
-                        ..Default::default()
-                    },
-                );
-                frame.dropdown(
-                    "##settings-display-output",
-                    &mut self.output_index,
-                    &output_items,
-                );
-                self.output_index = self
-                    .output_index
-                    .clamp(0, outputs.len().saturating_sub(1) as i32);
-                if self.output_index != before_output
-                    || self.editor_connector.as_deref()
-                        != Some(outputs[self.output_index as usize].connector.as_str())
-                {
-                    let connector = outputs[self.output_index as usize].connector.clone();
-                    self.sync_editor(Some(&connector));
-                }
-                let output = outputs[self.output_index as usize].clone();
+        if self.status.outputs.is_empty() {
+            kit.empty_state(
+                frame,
+                Glyph::Monitor.id(),
+                i18n.text(Message::NoDisplays),
+                "",
+            );
+            return;
+        }
+        self.output_index = self.output_index.min(self.status.outputs.len() - 1);
+        if self.editor_connector.as_deref()
+            != Some(self.status.outputs[self.output_index].connector.as_str())
+        {
+            let connector = self.status.outputs[self.output_index].connector.clone();
+            self.sync_editor(Some(&connector));
+        }
 
-                if !self.status.configurable {
-                    frame.label_with(
-                        i18n.text(Message::DisplayHostManaged),
-                        &optics_ui::LabelOpts {
-                            size: design.typography.footnote,
-                            wrap: true,
-                            max_width: 560.0,
-                            ..Default::default()
-                        },
+        self.render_picker(frame, kit);
+        let output = self.status.outputs[self.output_index].clone();
+
+        if !self.status.configurable {
+            kit.callout(
+                frame,
+                &Callout::new(
+                    "display-host-managed",
+                    Tone::Info,
+                    i18n.text(Message::DisplayHostManaged),
+                ),
+            );
+            kit.group(
+                frame,
+                "display-summary",
+                Some(&output.connector),
+                None,
+                |group| {
+                    group.value(
+                        i18n.text(Message::ResolutionAndRefresh),
+                        None,
+                        &format_output_mode(&output.geometry.mode),
                     );
-                    display_summary(frame, &output, design);
-                    return;
-                }
+                    group.value(
+                        i18n.text(Message::Scale),
+                        None,
+                        &format!("{:.0}%", output.geometry.scale.as_f32() * 100.0),
+                    );
+                    group.value(
+                        i18n.text(Message::Arrangement),
+                        None,
+                        &format!(
+                            "{}, {}",
+                            output.geometry.logical_origin.x, output.geometry.logical_origin.y
+                        ),
+                    );
+                },
+            );
+            return;
+        }
 
-                let can_mirror = output.kind.is_physical();
+        let can_mirror = output.kind.is_physical();
+        if !can_mirror {
+            self.role = ROLE_AUTO;
+        }
+        let current_primary = self
+            .status
+            .outputs
+            .first()
+            .is_some_and(|primary| primary.connector == output.connector);
+        if current_primary {
+            self.layout = LAYOUT_CUSTOM;
+        }
+        let mut edited = false;
+
+        kit.group(
+            frame,
+            "display-output",
+            Some(&output.connector),
+            None,
+            |group| {
                 if can_mirror {
-                    let role_labels = [
-                        i18n.text(Message::Automatic),
-                        i18n.text(Message::ExtendDesktop),
-                        i18n.text(Message::MirrorDisplay),
-                    ];
-                    frame.label_with(
+                    // While automatic, say what the policy resolved this display
+                    // to, so the choice is never a mystery.
+                    let automatic = (self.role == ROLE_AUTO).then(|| {
+                        format!(
+                            "{} ({})",
+                            i18n.text(Message::FollowsAutomaticTopology),
+                            role_text(&output.role, i18n)
+                        )
+                    });
+                    edited |= group.choice(
+                        "display-role",
                         i18n.text(Message::OutputRole),
-                        &optics_ui::LabelOpts {
-                            size: design.typography.label,
-                            ..Default::default()
-                        },
+                        automatic.as_deref(),
+                        &mut self.role,
+                        &[
+                            i18n.text(Message::Automatic),
+                            i18n.text(Message::ExtendDesktop),
+                            i18n.text(Message::MirrorDisplay),
+                        ],
+                        true,
                     );
-                    if frame.dropdown("##settings-display-role", &mut self.role, &role_labels) {
-                        self.dirty = true;
-                    }
-                } else {
-                    self.role = ROLE_AUTO;
                 }
                 let mirroring = can_mirror && self.role == ROLE_MIRROR;
-                let automatic = self.role == ROLE_AUTO;
-                let mut mirror_source: Option<String> = None;
+
                 if mirroring {
-                    let candidates = outputs
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, candidate)| {
-                            candidate.connector != output.connector
-                                && candidate.kind.is_physical()
-                                && !candidate.role.is_mirror()
-                        })
-                        .map(|(index, _)| index)
-                        .collect::<Vec<_>>();
+                    let candidates = self.mirror_candidates(&output);
                     if candidates.is_empty() {
-                        frame.label_with(
-                            i18n.text(Message::NoMirrorSource),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.footnote,
-                                wrap: true,
-                                max_width: 560.0,
-                                ..Default::default()
-                            },
-                        );
+                        group.note(Some(Tone::Warning), i18n.text(Message::NoMirrorSource));
                     } else {
-                        let source_labels = candidates
+                        let labels = candidates
                             .iter()
                             .map(|index| {
-                                let candidate = &outputs[*index];
+                                let candidate = &self.status.outputs[*index];
                                 format!(
                                     "{} · {} × {}",
                                     candidate.connector,
@@ -379,351 +534,228 @@ impl SettingsModule for DisplayModule {
                                 )
                             })
                             .collect::<Vec<_>>();
-                        let source_items =
-                            source_labels.iter().map(String::as_str).collect::<Vec<_>>();
-                        self.mirror_source_index = self
-                            .mirror_source_index
-                            .clamp(0, candidates.len().saturating_sub(1) as i32);
-                        frame.label_with(
+                        let items = labels.iter().map(String::as_str).collect::<Vec<_>>();
+                        self.mirror_source_index =
+                            self.mirror_source_index.min(candidates.len() - 1);
+                        edited |= group.choice(
+                            "display-mirror-source",
                             i18n.text(Message::MirrorSource),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.label,
-                                ..Default::default()
-                            },
-                        );
-                        if frame.dropdown(
-                            "##settings-display-mirror-source",
+                            Some(i18n.text(Message::MirrorFollowsSource)),
                             &mut self.mirror_source_index,
-                            &source_items,
-                        ) {
-                            self.dirty = true;
-                        }
-                        mirror_source = Some(
-                            outputs[candidates[self.mirror_source_index as usize]]
-                                .connector
-                                .clone(),
-                        );
-                        frame.label_with(
-                            i18n.text(Message::MirrorFollowsSource),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.footnote,
-                                wrap: true,
-                                max_width: 560.0,
-                                ..Default::default()
-                            },
+                            &items,
+                            true,
                         );
                     }
                 }
 
-                if automatic {
-                    frame.label_with(
-                        i18n.text(Message::FollowsAutomaticTopology),
-                        &optics_ui::LabelOpts {
-                            size: design.typography.footnote,
-                            wrap: true,
-                            max_width: 560.0,
-                            ..Default::default()
-                        },
-                    );
-                    frame.label_with(
-                        &output.role.label(),
-                        &optics_ui::LabelOpts {
-                            size: design.typography.footnote,
-                            wrap: true,
-                            max_width: 560.0,
-                            ..Default::default()
-                        },
-                    );
-                }
-
-                let modes = if output.available_modes.is_empty() {
-                    vec![output.geometry.mode]
-                } else {
-                    output.available_modes.clone()
-                };
-                let mode_labels = modes.iter().map(format_output_mode).collect::<Vec<_>>();
-                let mode_items = mode_labels.iter().map(String::as_str).collect::<Vec<_>>();
-                self.mode_index = self
-                    .mode_index
-                    .clamp(0, modes.len().saturating_sub(1) as i32);
-                frame.label_with(
-                    i18n.text(Message::ResolutionAndRefresh),
-                    &optics_ui::LabelOpts {
-                        size: design.typography.label,
-                        ..Default::default()
+                let modes = output_modes(&output);
+                let labels = modes.iter().map(format_output_mode).collect::<Vec<_>>();
+                let items = labels.iter().map(String::as_str).collect::<Vec<_>>();
+                self.mode_index = self.mode_index.min(modes.len() - 1);
+                edited |= group.choice_with(
+                    &ChoiceSpec {
+                        id: "display-mode",
+                        title: i18n.text(Message::ResolutionAndRefresh),
+                        subtitle: None,
+                        items: &items,
+                        enabled: true,
+                        width: MODE_W,
                     },
+                    &mut self.mode_index,
                 );
-                if frame.dropdown("##settings-display-mode", &mut self.mode_index, &mode_items) {
-                    self.dirty = true;
+                if mirroring {
+                    return;
                 }
-                let mut selected_mode: Option<OutputMode> = Some(modes[self.mode_index as usize]);
-                let mut selected_position: Option<Point> = None;
-                if !mirroring {
-                    frame
-                        .row()
-                        .with_opts(&section_heading_layout())
-                        .show(|frame| {
-                            frame.label_with(
-                                i18n.text(Message::Scale),
-                                &optics_ui::LabelOpts {
-                                    size: design.typography.label,
-                                    ..Default::default()
-                                },
-                            );
-                            frame.flex(1.0);
-                            frame.spacer(0.0);
-                            frame.label_with(
-                                &format!("{:.0}%", self.scale * 100.0),
-                                &optics_ui::LabelOpts {
-                                    size: design.typography.label,
-                                    ..Default::default()
-                                },
-                            );
-                        });
-                    if frame.slider("##settings-display-scale", &mut self.scale, 0.25, 4.0) {
-                        self.scale = (self.scale * 4.0).round() / 4.0;
-                        self.dirty = true;
-                    }
 
-                    frame.label_with(
+                let reading = format!("{:.0}%", self.scale * 100.0);
+                if group.slider(
+                    &SliderSpec {
+                        id: "display-scale",
+                        title: i18n.text(Message::Scale),
+                        value_text: &reading,
+                        range: (0.25, 4.0),
+                        ends: Some(("25%", "400%")),
+                        state: ControlState::Enabled,
+                    },
+                    &mut self.scale,
+                ) {
+                    self.scale = (self.scale * 4.0).round() / 4.0;
+                    edited = true;
+                }
+
+                if output.vrr.capable {
+                    edited |= group.segmented(
+                        "display-vrr",
                         i18n.text(Message::AdaptiveSync),
-                        &optics_ui::LabelOpts {
-                            size: design.typography.label,
-                            ..Default::default()
-                        },
-                    );
-                    if output.vrr.capable {
-                        let vrr_labels = [
+                        None,
+                        &mut self.vrr,
+                        &[
                             i18n.text(Message::Off),
                             i18n.text(Message::AdaptiveSyncAuto),
                             i18n.text(Message::On),
-                        ];
-                        if frame.dropdown("##settings-display-vrr", &mut self.vrr, &vrr_labels) {
-                            self.dirty = true;
-                        }
-                    } else {
-                        frame.label_with(
-                            i18n.text(Message::AdaptiveSyncUnavailable),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.footnote,
-                                ..Default::default()
-                            },
-                        );
-                    }
-
-                    if self.primary {
-                        frame.label_with(
-                            i18n.text(Message::PrimaryDisplay),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.label,
-                                ..Default::default()
-                            },
-                        );
-                    } else {
-                        frame.size_next(160.0, 30.0);
-                        if frame.button(i18n.text(Message::MakePrimary)) {
-                            self.primary = true;
-                            self.dirty = true;
-                        }
-                    }
-
-                    let arrangement_labels = [
-                        i18n.text(Message::RightOfPrimary),
-                        i18n.text(Message::LeftOfPrimary),
-                        i18n.text(Message::AbovePrimary),
-                        i18n.text(Message::BelowPrimary),
-                        i18n.text(Message::CustomPosition),
-                    ];
-                    frame.label_with(
-                        i18n.text(Message::Arrangement),
-                        &optics_ui::LabelOpts {
-                            size: design.typography.label,
-                            ..Default::default()
-                        },
+                        ],
                     );
-                    let current_primary = outputs
-                        .first()
-                        .is_some_and(|primary| primary.connector == output.connector);
-                    if current_primary {
-                        self.layout = LAYOUT_CUSTOM;
-                        frame.label_with(
-                            i18n.text(Message::CustomPosition),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.footnote,
-                                ..Default::default()
-                            },
-                        );
-                    } else if frame.dropdown(
-                        "##settings-display-arrangement",
-                        &mut self.layout,
-                        &arrangement_labels,
+                } else {
+                    group.value(
+                        i18n.text(Message::AdaptiveSync),
+                        None,
+                        i18n.text(Message::AdaptiveSyncUnavailable),
+                    );
+                }
+
+                // There is always exactly one primary, and the picker tile already
+                // names it: only another display offers the switch, which can
+                // promote it but never demote the current primary.
+                if !current_primary {
+                    let mut primary = self.primary;
+                    if group.switch(
+                        "display-primary",
+                        i18n.text(Message::MakePrimary),
+                        None,
+                        &mut primary,
+                        true,
                     ) {
-                        self.dirty = true;
+                        self.primary = primary;
+                        edited = true;
                     }
-                    if self.layout == LAYOUT_CUSTOM {
-                        frame
-                            .row()
+                }
+
+                if current_primary {
+                    group.value(
+                        i18n.text(Message::Arrangement),
+                        None,
+                        i18n.text(Message::CustomPosition),
+                    );
+                } else {
+                    edited |= group.choice(
+                        "display-arrangement",
+                        i18n.text(Message::Arrangement),
+                        None,
+                        &mut self.layout,
+                        &[
+                            i18n.text(Message::RightOfPrimary),
+                            i18n.text(Message::LeftOfPrimary),
+                            i18n.text(Message::AbovePrimary),
+                            i18n.text(Message::BelowPrimary),
+                            i18n.text(Message::CustomPosition),
+                        ],
+                        true,
+                    );
+                }
+                if self.layout == LAYOUT_CUSTOM {
+                    let gap = metrics().space_lg;
+                    let field_w = ((group.inner_width() - gap) / 2.0).max(80.0);
+                    group.custom(|f, kit| {
+                        let p = *kit.palette();
+                        f.row()
                             .with_opts(&LayoutOpts {
-                                gap: 10.0,
-                                cross: Align::Center,
+                                gap,
+                                wrap: true,
+                                row_gap: metrics().space_sm,
                                 ..Default::default()
                             })
-                            .show(|frame| {
-                                frame.flex(1.0);
-                                frame
-                                    .column()
-                                    .with_opts(&LayoutOpts {
-                                        gap: 4.0,
-                                        cross: Align::Stretch,
-                                        ..Default::default()
-                                    })
-                                    .show(|frame| {
-                                        frame.label_with(
-                                            i18n.text(Message::HorizontalPosition),
-                                            &optics_ui::LabelOpts {
-                                                size: design.typography.footnote,
-                                                ..Default::default()
-                                            },
-                                        );
-                                        let resp_x = frame.textedit(
-                                            "##settings-display-position-x",
-                                            &mut self.x,
-                                            &optics_ui::TextEditOpts {
-                                                accept_tab: true,
-                                                select_all_on_focus: true,
-                                                ..Default::default()
-                                            },
-                                        );
-                                        if resp_x.changed || resp_x.submitted {
-                                            self.dirty = true;
-                                        }
-                                    });
-                                frame.flex(1.0);
-                                frame
-                                    .column()
-                                    .with_opts(&LayoutOpts {
-                                        gap: 4.0,
-                                        cross: Align::Stretch,
-                                        ..Default::default()
-                                    })
-                                    .show(|frame| {
-                                        frame.label_with(
-                                            i18n.text(Message::VerticalPosition),
-                                            &optics_ui::LabelOpts {
-                                                size: design.typography.footnote,
-                                                ..Default::default()
-                                            },
-                                        );
-                                        let resp_y = frame.textedit(
-                                            "##settings-display-position-y",
-                                            &mut self.y,
-                                            &optics_ui::TextEditOpts {
-                                                accept_tab: true,
-                                                select_all_on_focus: true,
-                                                ..Default::default()
-                                            },
-                                        );
-                                        if resp_y.changed || resp_y.submitted {
-                                            self.dirty = true;
-                                        }
-                                    });
+                            .show(|f| {
+                                for (id, title, buffer) in [
+                                    (
+                                        "display-position-x",
+                                        Message::HorizontalPosition,
+                                        &mut self.x,
+                                    ),
+                                    ("display-position-y", Message::VerticalPosition, &mut self.y),
+                                ] {
+                                    f.column()
+                                        .with_opts(&LayoutOpts {
+                                            gap: metrics().space_xs + 2.0,
+                                            ..Default::default()
+                                        })
+                                        .show(|f| {
+                                            let title = i18n.text(title);
+                                            kit.label(
+                                                f,
+                                                title,
+                                                kit.caption_size(),
+                                                weight::REGULAR,
+                                                p.text_secondary,
+                                            );
+                                            edited |= kit::field(
+                                                f,
+                                                kit,
+                                                id,
+                                                Name {
+                                                    title,
+                                                    description: None,
+                                                },
+                                                buffer,
+                                                None,
+                                                field_w,
+                                            );
+                                        });
+                                }
                             });
-                    }
-
-                    let mode = modes[self.mode_index as usize];
-                    let position = self.position(&output, mode);
-                    if position.is_none() {
-                        frame.label_with(
-                            i18n.text(Message::InvalidPosition),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.footnote,
-                                wrap: true,
-                                max_width: 560.0,
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    selected_mode = Some(mode);
-                    selected_position = position;
-                }
-                if let Some(error) = self.status.error.as_deref() {
-                    frame.label_with(
-                        error,
-                        &optics_ui::LabelOpts {
-                            size: design.typography.footnote,
-                            wrap: true,
-                            max_width: 560.0,
-                            ..Default::default()
-                        },
-                    );
-                }
-                frame.label_with(
-                    i18n.text(Message::DisplayApplyHint),
-                    &optics_ui::LabelOpts {
-                        size: design.typography.footnote,
-                        wrap: true,
-                        max_width: 560.0,
-                        ..Default::default()
-                    },
-                );
-                frame
-                    .row()
-                    .with_opts(&LayoutOpts {
-                        height: 32.0,
-                        gap: 8.0,
-                        cross: Align::Center,
-                        ..Default::default()
-                    })
-                    .show(|frame| {
-                        frame.size_next(190.0, 30.0);
-                        let apply = frame.button(i18n.text(Message::ApplyDisplaySettings));
-                        if apply && self.dirty {
-                            let selected_vrr = output.vrr.capable.then_some(match self.vrr {
-                                VRR_AUTO => VrrMode::Automatic,
-                                VRR_ON => VrrMode::On,
-                                _ => VrrMode::Off,
-                            });
-                            let settings = if mirroring {
-                                mirror_source.clone().map(|source| DisplaySettings {
-                                    connector: output.connector.clone(),
-                                    role: Some(OutputRole::Mirror { source }),
-                                    mode: selected_mode.map(mode_spec),
-                                    scale: None,
-                                    position: None,
-                                    primary: false,
-                                    vrr: selected_vrr,
-                                    tentative: true,
-                                })
-                            } else {
-                                selected_mode
-                                    .zip(selected_position)
-                                    .map(|(mode, position)| DisplaySettings {
-                                        connector: output.connector.clone(),
-                                        role: if automatic {
-                                            None
-                                        } else {
-                                            Some(OutputRole::Extend)
-                                        },
-                                        mode: Some(mode_spec(mode)),
-                                        scale: Some(f64::from(self.scale.clamp(0.25, 4.0))),
-                                        position: Some(position),
-                                        primary: self.primary,
-                                        vrr: selected_vrr,
-                                        tentative: true,
-                                    })
-                            };
-                            if let Some(settings) = settings {
-                                out.actions.push(SettingsAction::SetDisplay { settings });
-                                self.dirty = false;
-                            }
-                        }
-                        frame.size_next(92.0, 30.0);
-                        if frame.button(i18n.text(Message::ResetDisplaySettings)) {
-                            let connector = output.connector.clone();
-                            self.sync_editor(Some(&connector));
-                        }
                     });
+                    let mode = modes[self.mode_index];
+                    if self.position(&output, mode).is_none() {
+                        group.note(Some(Tone::Critical), i18n.text(Message::InvalidPosition));
+                    }
+                }
+            },
+        );
+        self.touched |= edited;
+
+        if self.status.configurable {
+            let mut topology = self.topology_index;
+            kit.group(frame, "display-topology", None, None, |group| {
+                group.choice(
+                    "display-topology",
+                    i18n.text(Message::DefaultTopology),
+                    None,
+                    &mut topology,
+                    &[
+                        i18n.text(Message::Automatic),
+                        i18n.text(Message::ExtendDesktop),
+                        i18n.text(Message::MirrorDisplay),
+                    ],
+                    true,
+                )
             });
+            if topology != self.topology_index {
+                self.topology_index = topology;
+                out.actions.push(SettingsAction::SetDisplayTopology {
+                    topology: topology_from_index(topology),
+                });
+            }
+        }
+        kit.footnote(frame, i18n.text(Message::DisplayApplyHint));
+    }
+
+    fn draft_state(&self) -> DraftState {
+        if !self.edited() {
+            return DraftState::Clean;
+        }
+        match self.pending_settings() {
+            Ok(_) => DraftState::Dirty,
+            Err(reason) => DraftState::Invalid(reason),
+        }
+    }
+
+    fn apply(&mut self, out: &mut ModuleEvents) {
+        if self.draft_state() != DraftState::Dirty {
+            return;
+        }
+        if let Ok(settings) = self.pending_settings() {
+            out.actions.push(SettingsAction::SetDisplay {
+                settings: settings.clone(),
+            });
+            // The draft is now what the compositor holds (tentatively, under
+            // its revert timer); the confirming snapshot resyncs the editor.
+            self.baseline = Some(Ok(settings));
+            self.touched = false;
+        }
+    }
+
+    fn revert(&mut self) {
+        let connector = self.editor_connector.clone();
+        self.sync_editor(connector.as_deref());
     }
 
     fn update_settings(&mut self, snapshot: &SettingsSnapshot) {
@@ -735,15 +767,16 @@ impl SettingsModule for DisplayModule {
                 .iter()
                 .any(|output| output.connector == connector)
         });
+        let pending = self.edited();
         self.status = snapshot.display.clone();
         self.topology_index = topology_index(self.status.topology);
-        if !self.dirty || !selected_still_present {
+        if !pending || !selected_still_present {
             self.sync_editor(selected.as_deref());
         }
     }
 }
 
-fn topology_index(topology: tessera_desktop::output::DisplayTopology) -> i32 {
+fn topology_index(topology: tessera_desktop::output::DisplayTopology) -> usize {
     match topology {
         tessera_desktop::output::DisplayTopology::Auto => 0,
         tessera_desktop::output::DisplayTopology::Extend => 1,
@@ -751,7 +784,7 @@ fn topology_index(topology: tessera_desktop::output::DisplayTopology) -> i32 {
     }
 }
 
-fn topology_from_index(index: i32) -> tessera_desktop::output::DisplayTopology {
+fn topology_from_index(index: usize) -> tessera_desktop::output::DisplayTopology {
     match index {
         1 => tessera_desktop::output::DisplayTopology::Extend,
         2 => tessera_desktop::output::DisplayTopology::Mirror,
@@ -759,7 +792,7 @@ fn topology_from_index(index: i32) -> tessera_desktop::output::DisplayTopology {
     }
 }
 
-fn infer_layout(output: &OutputInfo, primary: &OutputInfo) -> i32 {
+fn infer_layout(output: &OutputInfo, primary: &OutputInfo) -> usize {
     if output.connector == primary.connector {
         return LAYOUT_CUSTOM;
     }
@@ -803,33 +836,86 @@ fn format_output_mode(mode: &OutputMode) -> String {
     format!("{} × {} · {refresh}", mode.width, mode.height)
 }
 
-fn display_summary(frame: &mut Frame, output: &OutputInfo, design: &Design) {
-    frame.label_with(
-        &format_output_mode(&output.geometry.mode),
-        &optics_ui::LabelOpts {
-            size: design.typography.label,
+/// A display drawn as its screen: a bezel at the mode's aspect ratio, filled
+/// with the accent when it is the one being edited. A shape, not a glyph, so
+/// the picker costs nothing from the glyph budget however many displays
+/// there are.
+fn screen_shape(frame: &mut Frame, kit: &Kit, mode: &OutputMode, selected: bool) {
+    const BOX_W: f32 = 56.0;
+    const BOX_H: f32 = 36.0;
+    let p = kit.palette();
+    let aspect = if mode.height > 0 {
+        mode.width as f32 / mode.height as f32
+    } else {
+        16.0 / 9.0
+    };
+    let (w, h) = if aspect >= BOX_W / BOX_H {
+        (BOX_W, (BOX_W / aspect).max(12.0))
+    } else {
+        ((BOX_H * aspect).max(12.0), BOX_H)
+    };
+    frame
+        .row()
+        .with_opts(&LayoutOpts {
+            width: BOX_W,
+            height: BOX_H,
+            cross: optics_ui::Align::End,
             ..Default::default()
-        },
-    );
-    frame.label_with(
-        &format!(
-            "{:.0}% · ({}, {})",
-            output.geometry.scale.as_f32() * 100.0,
-            output.geometry.logical_origin.x,
-            output.geometry.logical_origin.y
-        ),
-        &optics_ui::LabelOpts {
-            size: design.typography.footnote,
-            ..Default::default()
-        },
-    );
+        })
+        .show(|frame| {
+            frame
+                .row()
+                .with_opts(&LayoutOpts {
+                    width: w,
+                    height: h,
+                    padding: Insets::all(3.0),
+                    bg: if selected { p.accent } else { p.control_hover },
+                    corner_radii: CornerRadii::uniform(5.0),
+                    ..Default::default()
+                })
+                .show(|frame| {
+                    frame
+                        .row()
+                        .with_opts(&LayoutOpts {
+                            flex: 1.0,
+                            height: h - 6.0,
+                            bg: if selected {
+                                p.wash(p.on_tint, true)
+                            } else {
+                                p.sunken
+                            },
+                            corner_radii: CornerRadii::uniform(3.0),
+                            ..Default::default()
+                        })
+                        .show(|_| {});
+                });
+        });
+}
+
+/// The localized description of an output role.
+fn role_text(role: &OutputRole, i18n: &tessera_i18n::Localizer) -> String {
+    match role {
+        OutputRole::Extend => i18n.text(Message::ExtendDesktop).to_owned(),
+        OutputRole::Mirror { source } => {
+            format!("{} · {source}", i18n.text(Message::MirrorDisplay))
+        }
+    }
+}
+
+/// The modes an output offers; never empty.
+fn output_modes(output: &OutputInfo) -> Vec<OutputMode> {
+    if output.available_modes.is_empty() {
+        vec![output.geometry.mode]
+    } else {
+        output.available_modes.clone()
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn output(connector: &str, x: i32, y: i32, width: i32, height: i32) -> OutputInfo {
+    pub(crate) fn output(connector: &str, x: i32, y: i32, width: i32, height: i32) -> OutputInfo {
         let mode = OutputMode {
             width,
             height,
@@ -852,6 +938,97 @@ mod tests {
             vrr: Default::default(),
             scanout_device: Default::default(),
         }
+    }
+
+    fn two_displays() -> DisplayModule {
+        let mut module = DisplayModule::new();
+        module.update_settings(&SettingsSnapshot {
+            display: DisplayStatus {
+                configurable: true,
+                topology: tessera_desktop::output::DisplayTopology::Auto,
+                outputs: vec![
+                    output("eDP-1", 0, 0, 1920, 1080),
+                    output("DP-1", 1920, 0, 2560, 1440),
+                ],
+                vrr_modes: Default::default(),
+                error: None,
+                pending_revert_seconds: None,
+            },
+            ..SettingsSnapshot::default()
+        });
+        module.sync_editor(Some("DP-1"));
+        module
+    }
+
+    #[test]
+    fn a_draft_edited_back_to_the_synced_state_is_clean() {
+        let mut module = two_displays();
+        assert_eq!(module.draft_state(), DraftState::Clean);
+        let scale = module.scale;
+        module.scale = scale + 0.25;
+        module.touched = true;
+        assert_eq!(module.draft_state(), DraftState::Dirty);
+        module.scale = scale;
+        assert_eq!(module.draft_state(), DraftState::Clean);
+    }
+
+    #[test]
+    fn invalid_drafts_name_their_reason() {
+        let mut module = two_displays();
+        module.layout = LAYOUT_CUSTOM;
+        module.x.set("left");
+        module.touched = true;
+        assert_eq!(
+            module.draft_state(),
+            DraftState::Invalid(Message::InvalidPosition)
+        );
+
+        let mut module = two_displays();
+        // The only other display is already a mirror: nothing to mirror.
+        module.status.outputs[0].role = OutputRole::Mirror {
+            source: "DP-1".into(),
+        };
+        module.role = ROLE_MIRROR;
+        module.touched = true;
+        assert_eq!(
+            module.draft_state(),
+            DraftState::Invalid(Message::NoMirrorSource)
+        );
+        let mut out = ModuleEvents::default();
+        module.apply(&mut out);
+        assert!(out.actions.is_empty(), "an invalid draft never leaves");
+    }
+
+    #[test]
+    fn applying_emits_one_tentative_transaction_and_settles() {
+        let mut module = two_displays();
+        module.scale = 2.0;
+        module.touched = true;
+        let mut out = ModuleEvents::default();
+        module.apply(&mut out);
+        module.apply(&mut out);
+        assert_eq!(out.actions.len(), 1);
+        assert!(matches!(
+            &out.actions[0],
+            SettingsAction::SetDisplay { settings } if settings.tentative && settings.connector == "DP-1"
+        ));
+        assert_eq!(module.draft_state(), DraftState::Clean);
+    }
+
+    #[test]
+    fn role_text_is_localized() {
+        let i18n = tessera_i18n::Localizer::new("zh-CN");
+        assert_eq!(
+            role_text(&OutputRole::Extend, &i18n),
+            i18n.text(Message::ExtendDesktop)
+        );
+        let mirror = role_text(
+            &OutputRole::Mirror {
+                source: "eDP-1".into(),
+            },
+            &i18n,
+        );
+        assert!(mirror.starts_with(i18n.text(Message::MirrorDisplay)) && mirror.ends_with("eDP-1"));
     }
 
     #[test]

@@ -920,8 +920,12 @@ struct PlaneSlot {
     crtc: crtc::Handle,
     /// Framebuffer currently programmed on this CRTC's primary plane.
     current: Option<PrimaryScanout>,
-    /// Previous framebuffer whose page-flip event has not arrived.
+    /// Previous primary framebuffer whose page-flip event has not arrived.
     retiring: Option<PrimaryScanout>,
+    /// Overlay/underlay client buffer currently programmed on this CRTC (ADR-0291).
+    current_overlay: Option<OverlayScanout>,
+    /// Previous overlay/underlay buffer on this CRTC awaiting page-flip retirement.
+    retiring_overlay: Option<OverlayScanout>,
     /// Semantic source of `current`.
     source: Option<PrimaryPlaneSource>,
     /// Primary-plane geometry (`UnionLayout` vs `ModeSizedTarget`) programmed
@@ -1327,20 +1331,12 @@ pub struct DrmBackend {
     /// One primary-plane slot per output. A slot owns the framebuffer it is
     /// scanning until its own page-flip event retires it, so a partially
     /// committed batch can release one CRTC without invalidating another
-    /// CRTC's scanout (ADR-0185).
+    /// CRTC's scanout (ADR-0185, ADR-0291: owns both Primary and Overlay/Underlay
+    /// buffer lifetimes per CRTC).
     slots: Vec<PlaneSlot>,
-    /// Overlay plane currently scanning out a client buffer. Kept separate
-    /// from Primary because its buffer lifetime and disable path are its own.
-    current_overlay: Option<OverlayScanout>,
-    retiring_overlay: Option<OverlayScanout>,
-    /// Hardware-validation gate for overlay allocation. Policy is reapplied
-    /// after every hotplug reprobe so a selected topology cannot silently
-    /// enable or disable it.
-    overlay_offload_enabled: bool,
-    /// Gate for subsurface video underlay (ADR-0277). Independent of the
-    /// overlay gate: an underlay leaves every composited pixel above it
-    /// intact, so it is not part of the overlay hardware-validation path.
-    underlay_offload_enabled: bool,
+    /// Unified hardware presentation bypass policy (ADR-0291). Reapplied after
+    /// every hotplug reprobe so a selected topology cannot silently reset it.
+    presentation_policy: tessera_primitives::PresentationPolicy,
     /// KMS framebuffer imports for gfx compositor-output swapchain images.
     composite_fb_cache: HashMap<CompositeFbKey, CachedCompositeFb>,
     /// Generation of the live gfx surface/storage. Resize and recreation
@@ -1436,33 +1432,14 @@ pub struct DrmBackend {
 }
 
 impl DrmBackend {
-    /// Enable or disable the explicit overlay hardware-validation path.
+    /// Set the unified hardware presentation bypass policy (ADR-0291).
     ///
-    /// Enabling the policy allocates nothing by itself: the next overlay
-    /// commit still proves the complete plane set with `TEST_ONLY` (ADR-0235).
-    pub fn set_overlay_offload_enabled(&mut self, enabled: bool) {
-        self.set_plane_policy(enabled, self.underlay_offload_enabled);
-    }
-
-    /// Enable or disable subsurface video underlay (ADR-0277).
-    ///
-    /// Independent of [`Self::set_overlay_offload_enabled`]: an underlay keeps
-    /// every composited pixel above it intact, so it is not part of the
-    /// overlay hardware-validation gate. Allocation is still proven by the
-    /// complete-set `TEST_ONLY` before any commit.
-    pub fn set_underlay_offload_enabled(&mut self, enabled: bool) {
-        self.set_plane_policy(self.overlay_offload_enabled, enabled);
-    }
-
-    fn set_plane_policy(&mut self, overlay: bool, underlay: bool) {
-        self.overlay_offload_enabled = overlay;
-        self.underlay_offload_enabled = underlay;
-        apply_plane_policy(&mut self.displays, overlay, underlay);
-        log::info!(
-            "drm: plane bypass policy overlay={} underlay={} (complete-set TEST_ONLY still required)",
-            if overlay { "enabled" } else { "disabled" },
-            if underlay { "enabled" } else { "disabled" },
-        );
+    /// Enabling bypass tiers allocates nothing by itself: every plane commit
+    /// still proves the complete plane set with atomic `TEST_ONLY`.
+    pub fn set_presentation_policy(&mut self, policy: tessera_primitives::PresentationPolicy) {
+        self.presentation_policy = policy;
+        apply_plane_policy(&mut self.displays, policy);
+        log::info!("drm: presentation policy={policy:?} (complete-set TEST_ONLY still required)",);
     }
 
     /// Overlay planes discovered on every active output, with the
@@ -2068,12 +2045,6 @@ impl Drop for DrmBackend {
 
         if self.active {
             self.clear_plane_slots(true);
-            if let Some(overlay) = self.current_overlay.take() {
-                self.release_overlay_scanout(overlay);
-            }
-            if let Some(overlay) = self.retiring_overlay.take() {
-                self.release_overlay_scanout(overlay);
-            }
             // Cache owns compositor-output framebuffer/GEM resources; release
             // all of them exactly once while the originating card fd is live.
             if self.card.is_some() {
@@ -2083,8 +2054,6 @@ impl Drop for DrmBackend {
             // libseat has revoked this fd. Kernel resources died with it, and
             // cleanup ioctls must not be sent to a future/reused handle.
             self.clear_plane_slots(false);
-            self.current_overlay = None;
-            self.retiring_overlay = None;
             self.forget_composite_fb_cache();
         }
         if self.active

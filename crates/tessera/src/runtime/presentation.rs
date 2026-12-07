@@ -63,148 +63,6 @@ impl CompositorRuntime<'_> {
             .collect()
     }
 
-    pub(super) fn present_pointer_cursor(
-        &mut self,
-        session_locked: bool,
-        cursor_hidden: bool,
-        cursor_shape: u32,
-    ) -> bool {
-        if session_locked || !self.hardware_cursor_available() || !self.host.is_active() {
-            return false;
-        }
-        // Re-arm a rejected cursor plane opportunistically; when the backoff
-        // has elapsed, this out-of-band commit is the probe. A renewed
-        // rejection disables the plane inside the backend and the render
-        // path repaints the software cursor.
-        self.host.poll_hardware_cursor_retry();
-        let outputs = self.server.output_infos();
-        let placements = self.hardware_cursor_placements(outputs);
-        let scale = outputs
-            .first()
-            .map(|o| o.geometry.scale.as_f32())
-            .filter(|s| *s > 0.0)
-            .unwrap_or_else(|| self.host.scale());
-        let cursor_position = (
-            (self.input_acc.cursor.0 * scale).round() as i32,
-            (self.input_acc.cursor.1 * scale).round() as i32,
-        );
-        if cursor_hidden {
-            let allow_client_hw_cursor = !self.streams.any_output_live()
-                && self.pending_capture.is_none()
-                && self.pending_interaction_domain_capture.is_none()
-                && !self.screenshot_freeze.armed
-                && !outputs.iter().any(|output| output.role.is_mirror())
-                && !self
-                    .server
-                    .point_over_virtual_output(self.input_acc.cursor.0, self.input_acc.cursor.1);
-            let prepared = allow_client_hw_cursor
-                .then(|| {
-                    let extent = self.host.hardware_cursor_extent()?;
-                    let surface = self.server.client_cursor_surface()?;
-                    cursor::prepare_client_hardware_cursor(&surface, scale, extent).ok()
-                })
-                .flatten();
-            let Some(prepared) = prepared else {
-                // Hiding is itself a cursor-plane commit the render path
-                // performs (FB_ID 0); a hidden cursor needs no position update.
-                return false;
-            };
-            let client_key = Some((prepared.id, prepared.generation));
-            if self.damage.last_presented_cursor == Some((cursor_shape, cursor_hidden))
-                && self.damage.last_presented_client_cursor == client_key
-                && self.damage.last_presented_cursor_position == Some(cursor_position)
-                && self.damage.last_presented_cursor_hotspot == Some(prepared.hotspot)
-                && self.damage.last_presented_cursor_pixels == Some(prepared.size)
-            {
-                return true;
-            }
-            if !self.host.set_hardware_cursor(Some(HardwareCursor {
-                pixels: &prepared.pixels,
-                size: prepared.size,
-                hotspot: prepared.hotspot,
-                position: cursor_position,
-                placements: &placements,
-            })) {
-                return false;
-            }
-            return match self.host.present_cursor() {
-                Ok(()) => {
-                    self.vrr_cursor_throttle
-                        .note_cursor_commit(std::time::Instant::now());
-                    self.damage.last_present_minute = Some(wall_clock_minute());
-                    self.damage.last_presented_cursor = Some((cursor_shape, cursor_hidden));
-                    self.damage.last_presented_client_cursor = client_key;
-                    self.damage.last_presented_cursor_position = Some(cursor_position);
-                    self.damage.last_presented_cursor_hotspot = Some(prepared.hotspot);
-                    self.damage.last_presented_cursor_pixels = Some(prepared.size);
-                    true
-                }
-                Err(_) => false,
-            };
-        }
-        let Some((pixels, size, hotspot)) = self
-            .cursor_cache
-            .get(self.device, cursor_shape, scale)
-            .map(|cursor| {
-                (
-                    std::sync::Arc::clone(&cursor.pixels),
-                    (cursor.width as u32, cursor.height as u32),
-                    (cursor.xhot as u32, cursor.yhot as u32),
-                )
-            })
-        else {
-            // Sprite rasterization failed: the render path owns the
-            // fallback decision (disable + software cursor).
-            return false;
-        };
-        // Same sprite, hotspot, and position as the last committed cursor:
-        // the plane already shows exactly this state.
-        if self.damage.last_presented_cursor == Some((cursor_shape, cursor_hidden))
-            && self.damage.last_presented_client_cursor.is_none()
-            && self.damage.last_presented_cursor_position == Some(cursor_position)
-            && self.damage.last_presented_cursor_hotspot == Some(hotspot)
-            && self.damage.last_presented_cursor_pixels == Some(size)
-        {
-            return true;
-        }
-        if !self.host.set_hardware_cursor(Some(HardwareCursor {
-            pixels: &pixels,
-            size,
-            hotspot,
-            position: cursor_position,
-            placements: &placements,
-        })) {
-            // The backend rejected the sprite or disabled the plane; the
-            // render path repaints the software cursor.
-            return false;
-        }
-        // Deliberately not vetoed by live output streams (ADR-0130): this
-        // commit occupies no primary-plane flip, so it cannot delay a
-        // stream-paced composite, and stream captures sample the cursor
-        // at their own cadence either way. The physical pointer stops
-        // riding the stream's frame rate.
-        match self.host.present_cursor() {
-            Ok(()) => {
-                self.vrr_cursor_throttle
-                    .note_cursor_commit(std::time::Instant::now());
-                self.damage.last_present_minute = Some(wall_clock_minute());
-                self.damage.last_presented_cursor = Some((cursor_shape, cursor_hidden));
-                self.damage.last_presented_client_cursor = None;
-                self.damage.last_presented_cursor_position = Some(cursor_position);
-                self.damage.last_presented_cursor_hotspot = Some(hotspot);
-                self.damage.last_presented_cursor_pixels = Some(size);
-                true
-            }
-            Err(_) => {
-                // Busy/Inactive/Reconfigured: the plane state is unchanged
-                // and the composite path restates cursor properties with its
-                // next commit, so the delta is not lost. Fallback decisions
-                // stay with the render path.
-                false
-            }
-        }
-    }
-
     pub(super) fn render_and_present(
         &mut self,
         state: FrameState,
@@ -261,6 +119,11 @@ impl CompositorRuntime<'_> {
         // rather than offloaded onto the KMS cursor plane.
         let mut frame_capture =
             self.prepare_frame_capture(session_locked, &mut pending_screenshots);
+        if frame_capture.is_some() {
+            self.active_frame_profile
+                .flags
+                .insert(tessera_composite::presentation::FrameFlags::HAD_CAPTURE);
+        }
         // A due dmabuf stream (ADR-0130) forces a composite present exactly
         // like a bound readback: its capture-surface slot is filled from the
         // presented frame right after the commit. An active stream paces
@@ -297,6 +160,7 @@ impl CompositorRuntime<'_> {
         let mut last_committed_sprite_size: (u32, u32) = (0, 0);
         let mut client_cursor_on_hw_plane = false;
         let mut client_cursor_key: Option<(usize, u64)> = None;
+        let cursor_stage_start = std::time::Instant::now();
         if self.hardware_cursor_available() {
             let outputs = self.server.output_infos();
             let placements = self.hardware_cursor_placements(outputs);
@@ -470,7 +334,15 @@ impl CompositorRuntime<'_> {
         // plane assignment. An input-only hidden Dock can therefore turn a
         // bottom-edge entry into visible animation even while the previous
         // frames were direct-scanned-out and no canvas pass was running.
+        self.active_frame_profile.stages.cursor_us =
+            self.active_frame_profile.stages.cursor_us.saturating_add(
+                tessera_composite::presentation::duration_to_us(cursor_stage_start.elapsed()),
+            );
+        let shell_prep_start = std::time::Instant::now();
         self.shell.prepare_frame(&input);
+        // Compositor chrome that owns the output this frame withholds the
+        // shell panel's pixels and input before damage is assessed.
+        self.sync_shell_suppression();
         // The switcher is the one chrome surface that also needs the server's
         // frozen MRU order and live window list. Resolve it here, before damage
         // assessment, so `anim_pending`, hover, and the panel's damage footprint
@@ -496,7 +368,9 @@ impl CompositorRuntime<'_> {
         // window model keeps desktop-global coordinates. Use the server's
         // output-local view so a configured non-zero origin cannot shift the
         // switcher off the surface it is composited into.
-        let switcher_display = self.shell.reserved().inset(self.server.output_local_rect());
+        let switcher_display = self
+            .work_area_reserved()
+            .inset(self.server.output_local_rect());
         let window_switcher = self.shell.prepare_window_switcher(
             &input,
             switcher_display,
@@ -504,6 +378,10 @@ impl CompositorRuntime<'_> {
             switcher_order,
             switcher_selected,
         );
+        self.active_frame_profile.stages.shell_us =
+            self.active_frame_profile.stages.shell_us.saturating_add(
+                tessera_composite::presentation::duration_to_us(shell_prep_start.elapsed()),
+            );
         let assessed_damage = self.assess_frame_damage(
             DamageAssessment {
                 had_input,
@@ -522,6 +400,7 @@ impl CompositorRuntime<'_> {
         let mut damage = assessed_damage.output;
         let mut primary_damage = assessed_damage.primary_output;
         let overlay_buffer_changed = assessed_damage.overlay_buffer_changed;
+        let changed_overlay_surfaces = assessed_damage.changed_overlay_surfaces;
         let mut sampled_surface_ids = assessed_damage.sampled_surface_ids;
         let has_mirror_target = has_active_mirror_target(self.server.output_infos(), |connector| {
             self.output_targets.contains_key(connector)
@@ -548,9 +427,11 @@ impl CompositorRuntime<'_> {
             && !self.server.retired_buffers_pending();
         if cursor_only_eligible {
             let now = std::time::Instant::now();
+            let on_vrr = self.pointer_on_vrr_output();
+            let refresh_interval = self.presentation_interval();
             if let tessera_composite::presentation::CursorCommitDecision::Defer(deadline) = self
                 .vrr_cursor_throttle
-                .allow_cursor_only_commit(now, self.pointer_on_vrr_output(), false)
+                .allow_cursor_only_commit(now, on_vrr, false, refresh_interval)
             {
                 self.drain_shell_chrome_events();
                 return Ok(match deadline {
@@ -560,7 +441,13 @@ impl CompositorRuntime<'_> {
                     },
                 });
             }
-            match self.host.present_cursor() {
+            let cursor_commit_start = std::time::Instant::now();
+            let cursor_commit_res = self.host.present_cursor();
+            self.active_frame_profile.stages.cursor_us =
+                self.active_frame_profile.stages.cursor_us.saturating_add(
+                    tessera_composite::presentation::duration_to_us(cursor_commit_start.elapsed()),
+                );
+            match cursor_commit_res {
                 Ok(()) => {
                     self.vrr_cursor_throttle.note_cursor_commit(now);
                     self.last_submission_was_cursor_only = true;
@@ -682,63 +569,89 @@ impl CompositorRuntime<'_> {
             frame_capture.is_some() || self.streams.any_output_live(),
         );
         self.windows = observed_windows;
-        if let Some(overlay) = &output_layer_plans.overlay {
+        for overlay in &output_layer_plans.overlays {
             self.overlay_telemetry
                 .record(self.host.name(), &overlay.plan);
         }
-        if let Some(underlay) = &output_layer_plans.underlay {
+        for underlay in &output_layer_plans.underlays {
             self.underlay_telemetry
                 .record(self.host.name(), &underlay.plan);
         }
-        let wanted_overlay = if (self.overlay_offload_enabled || self.underlay_offload_enabled)
-            && !mirror_present
-            && self.direct_outputs.is_empty()
-        {
-            output_layer_plans
-                .overlay
-                .as_ref()
-                .filter(|_| self.overlay_offload_enabled)
-                .and_then(|audit| {
-                    tessera_composite::presentation::OverlayPlacement::from_plan(
-                        &audit.plan,
-                        audit.output.clone()?,
-                        audit.target,
+        let mut wanted_overlays = std::collections::BTreeMap::new();
+        if !mirror_present && self.direct_outputs.is_empty() {
+            let mut candidate_outputs = std::collections::BTreeSet::new();
+            for audit in &output_layer_plans.overlays {
+                if let Some(output) = audit.output.as_deref() {
+                    candidate_outputs.insert(output);
+                }
+            }
+            for audit in &output_layer_plans.underlays {
+                if let Some(output) = audit.output.as_deref() {
+                    candidate_outputs.insert(output);
+                }
+            }
+            for output in candidate_outputs {
+                if let Some(placement) =
+                    tessera_composite::presentation::OutputPlaneAssignment::resolve(
+                        self.presentation_policy,
+                        output,
+                        &output_layer_plans.primary,
+                        output_layer_plans
+                            .overlays
+                            .iter()
+                            .find(|audit| audit.output.as_deref() == Some(output))
+                            .map(|audit| (&audit.plan, audit.target)),
+                        output_layer_plans
+                            .underlays
+                            .iter()
+                            .find(|audit| audit.output.as_deref() == Some(output))
+                            .map(|audit| (&audit.plan, audit.target)),
+                        self.output_targets.contains_key(output),
                     )
-                })
-                .or_else(|| {
-                    output_layer_plans.underlay.as_ref().and_then(|audit| {
-                        let output = audit.output.clone()?;
-                        self.output_targets
-                            .contains_key(&output)
-                            .then(|| audit.plan.placement(output, audit.target))
-                            .flatten()
-                    })
-                })
-        } else {
-            None
-        };
-        let overlay_change = self.overlay_state.reconcile(wanted_overlay);
-        if overlay_change.requires_primary_repaint() {
+                    .into_bypass_placement()
+                {
+                    wanted_overlays.insert(output.to_owned(), placement);
+                }
+            }
+        }
+        let overlay_changes = self.plane_state.reconcile_outputs(wanted_overlays);
+        let any_overlay_primary_repaint = overlay_changes
+            .values()
+            .any(|change| change.requires_primary_repaint());
+        let overlay_steady_updated = !self.plane_state.is_empty()
+            && !any_overlay_primary_repaint
+            && overlay_changes.values().all(|change| {
+                matches!(
+                    change,
+                    tessera_composite::presentation::OverlayChange::Updated
+                )
+            });
+        if any_overlay_primary_repaint {
             self.damage.force_full_redraw = true;
             self.invalidate_all_surface_damage();
             damage = FrameDamage::Full;
             primary_damage = FrameDamage::Full;
-            if matches!(
-                overlay_change,
-                tessera_composite::presentation::OverlayChange::Deactivated
-            ) {
-                log::info!(
-                    "{}: overlay offload inactive; compositing",
-                    self.host.name()
-                );
-            } else if let Some(overlay) = self.overlay_state.active() {
-                log::info!(
-                    "{}: overlay offload active for window {:?} on {} at {:?}",
-                    self.host.name(),
-                    overlay.window,
-                    overlay.output,
-                    overlay.target
-                );
+            if self.plane_state.is_empty() {
+                log::info!("{}: plane bypass inactive; compositing", self.host.name());
+            } else {
+                for (output, change) in &overlay_changes {
+                    if change.requires_primary_repaint()
+                        && let Some(overlay) = self.plane_state.active_for(output)
+                    {
+                        log::info!(
+                            "{}: {} active for window {:?} on {} at {:?}",
+                            self.host.name(),
+                            if overlay.underlay {
+                                "video underlay"
+                            } else {
+                                "overlay offload"
+                            },
+                            overlay.window,
+                            overlay.output,
+                            overlay.target
+                        );
+                    }
+                }
             }
         }
         if output_layer_plans.direct_targets.len() > 1 {
@@ -749,10 +662,17 @@ impl CompositorRuntime<'_> {
                     all_ok = false;
                     break;
                 };
-                match self
+                let scanout_commit_start = std::time::Instant::now();
+                let scanout_res = self
                     .host
-                    .present_scanout(candidate, target, damage.area_rects())
-                {
+                    .present_scanout(candidate, target, damage.area_rects());
+                self.active_frame_profile.stages.commit_us =
+                    self.active_frame_profile.stages.commit_us.saturating_add(
+                        tessera_composite::presentation::duration_to_us(
+                            scanout_commit_start.elapsed(),
+                        ),
+                    );
+                match scanout_res {
                     Ok(fence) => fence.append_to(&mut direct_fences),
                     Err(error) => {
                         log::warn!(
@@ -765,6 +685,8 @@ impl CompositorRuntime<'_> {
                 }
             }
             if all_ok {
+                self.active_frame_profile.path =
+                    tessera_composite::presentation::FramePath::DirectScanout;
                 if let Some((_, plan)) = output_layer_plans.direct_targets.first()
                     && let Some(candidate) = plan.direct_candidate()
                 {
@@ -777,7 +699,7 @@ impl CompositorRuntime<'_> {
                     .collect::<std::collections::BTreeSet<_>>();
                 let target_refs = targets.iter().map(String::as_str).collect::<Vec<_>>();
                 self.direct_outputs = targets.clone();
-                self.overlay_state.deactivate();
+                self.plane_state.deactivate_all();
                 self.streams.accumulate_damage(&damage);
                 self.server.acknowledge_presented_surface_damage_on_outputs(
                     sampled_surface_ids.iter(),
@@ -821,15 +743,22 @@ impl CompositorRuntime<'_> {
                 .scanout_target
                 .clone()
                 .unwrap_or_default();
-            match self
-                .host
-                .present_scanout(candidate, &scanout_target, damage.area_rects())
-            {
+            let scanout_commit_start = std::time::Instant::now();
+            let scanout_result =
+                self.host
+                    .present_scanout(candidate, &scanout_target, damage.area_rects());
+            self.active_frame_profile.stages.commit_us =
+                self.active_frame_profile.stages.commit_us.saturating_add(
+                    tessera_composite::presentation::duration_to_us(scanout_commit_start.elapsed()),
+                );
+            match scanout_result {
                 Ok(completion_fence) => {
+                    self.active_frame_profile.path =
+                        tessera_composite::presentation::FramePath::DirectScanout;
                     let entered_scanout = self.primary_plane_state.commit_direct(candidate.id);
                     self.scanout_telemetry.record_success(self.host.name());
                     if entered_scanout {
-                        log::info!(
+                        log::debug!(
                             "{}: direct scanout active for {:#x} (mod {:#x}); composite bypassed",
                             self.host.name(),
                             candidate.drm_format,
@@ -847,7 +776,7 @@ impl CompositorRuntime<'_> {
                     // a stopped stream's leftover damage still accumulates
                     // for the next captured frame (ADR-0127).
                     self.direct_outputs.insert(scanout_target.clone());
-                    self.overlay_state.deactivate();
+                    self.plane_state.deactivate_all();
                     self.streams.accumulate_damage(&damage);
                     // Direct scanout samples exactly one buffer — the
                     // candidate that is now on the primary plane — so the
@@ -976,10 +905,9 @@ impl CompositorRuntime<'_> {
             .filter(|o| o.kind.is_physical())
             .count()
             <= 1;
-        let overlay_only_eligible = matches!(
-            overlay_change,
-            tessera_composite::presentation::OverlayChange::Updated
-        ) && matches!(primary_damage, FrameDamage::None)
+        let overlay_only_eligible = overlay_steady_updated
+            && self.plane_state.len() == 1
+            && matches!(primary_damage, FrameDamage::None)
             && overlay_buffer_changed
             && !was_scanout
             && !mirror_present
@@ -1066,7 +994,7 @@ impl CompositorRuntime<'_> {
                         "{}: overlay-only commit rejected ({error}); falling back to composition",
                         self.host.name()
                     );
-                    self.overlay_state.deactivate();
+                    self.plane_state.deactivate_all();
                     self.damage.force_full_redraw = true;
                     self.invalidate_all_surface_damage();
                     damage = FrameDamage::Full;
@@ -1078,7 +1006,7 @@ impl CompositorRuntime<'_> {
         // union path remains for capture/screenshot frames and for complex
         // chrome states that still own union-coupled state.
         let target_live_previews = if window_switcher.is_none() {
-            self.shell.live_preview_presentations()
+            self.server.shell_live_previews()
         } else {
             Vec::new()
         };
@@ -1096,7 +1024,7 @@ impl CompositorRuntime<'_> {
             let outcome = self.render_output_targets(
                 &damage,
                 &primary_damage,
-                overlay_buffer_changed,
+                &changed_overlay_surfaces,
                 &sampled_surface_ids,
                 cursor_shape,
                 cursor_hidden,
@@ -1137,41 +1065,39 @@ impl CompositorRuntime<'_> {
         }
         // Bounded frame acquire (Optics ADR-0124 integration).
         //
-        // On the direct DRM path the acquire waits for the slot's fence from
-        // three frames ago; no presentation engine owns those images, so a
-        // timeout here means the GPU is genuinely behind and dropping the
-        // already-assessed frame would forfeit its damage baselines. Wait long
-        // enough for the queue to retire (250 ms) instead of the 2 ms that
-        // turned any burst of GPU work into a retry loop, a full-output repaint
-        // and a visible frame-time jump.
-        //
-        // A host swapchain is different: `vkAcquireNextImageKHR` can block
-        // because the outer compositor holds every image while occluded or
-        // suspended. Keep that bound short (one frame at 60 Hz) so an invisible
-        // nested window cannot park the loop, and let the scheduler retry at
-        // the next presentation boundary.
-        let acquire_timeout_ns = if self.host.presents_through_host_swapchain() {
-            16_000_000
-        } else {
-            250_000_000
-        };
+        // Cap both host-swapchain and direct-DRM acquire waits at 16 ms:
+        // long enough to absorb normal 3K/4K GPU bursts without spurious
+        // retries, yet short enough that a backed-up GPU under CPU compile
+        // load yields back to the event loop and `libinput` instead of
+        // freezing the desktop for 250 ms.
+        let acquire_timeout_ns = 16_000_000;
         // A frosted or glass body shows a blur of what surrounds it, so damage
         // inside its sampling reach repaints the whole body (ADR-0253).
-        if let Some(plan) = backdrop::plan(
-            self.shell.design().material,
-            self.shell.backdrop_bodies(),
-            scale,
-            physical_size,
-        ) {
+        if let Some(plan) = backdrop::plan_desktop(&self.shell, self.server, scale, physical_size) {
+            self.active_frame_profile
+                .flags
+                .insert(tessera_composite::presentation::FrameFlags::HAD_BACKDROP);
             damage = plan.widen(damage);
+        }
+        if matches!(damage, FrameDamage::Full) {
+            self.active_frame_profile
+                .flags
+                .insert(tessera_composite::presentation::FrameFlags::DAMAGE_FULL);
         }
         let current_damage = damage.to_gfx_damage();
         // Read before the surface/canvas borrows below (ADR-0273).
         let composited_cursor = self.uses_software_cursor();
-        match self
+        let acquire_start = std::time::Instant::now();
+        let acquire_result = self
             .surface
-            .begin_frame_timeout_with_damage(acquire_timeout_ns, &current_damage)
-        {
+            .begin_frame_timeout_with_damage(acquire_timeout_ns, &current_damage);
+        self.active_frame_profile.stages.acquire_us =
+            self.active_frame_profile.stages.acquire_us.saturating_add(
+                tessera_composite::presentation::duration_to_us(acquire_start.elapsed()),
+            );
+        let render_stage_start = std::time::Instant::now();
+        let mut single_surface_shell_us: u32 = 0;
+        match acquire_result {
             Ok(mut frame) => {
                 let frame_slot = frame.index() as usize;
                 // Damage belongs to the swapchain image the presentation
@@ -1194,7 +1120,7 @@ impl CompositorRuntime<'_> {
                     scale,
                 };
                 let live_previews = if window_switcher.is_none() {
-                    self.shell.live_preview_presentations()
+                    self.server.shell_live_previews()
                 } else {
                     Vec::new()
                 };
@@ -1302,30 +1228,6 @@ impl CompositorRuntime<'_> {
                     || !live_previews.is_empty()
                     || self.server.workspace_slide_pending();
 
-                // Minimize flight targets follow the dock's resting tile
-                // layout; pushing them every composite keeps even
-                // client-initiated minimizes aimed at the real icon.
-                let targets = self.shell.minimize_targets(self.input_acc.display_size);
-                self.server.set_minimize_targets(targets);
-                // The do-not-disturb indicator is drawn by chrome and is part
-                // of the composite; publish it here (after `assess_frame_damage`
-                // consumed the change as full damage) so both the fan-out and
-                // the repaint observe the same transition.
-                let do_not_disturb = self
-                    .notif_queue
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .do_not_disturb();
-                if self.system_status.do_not_disturb != do_not_disturb {
-                    self.system_status.do_not_disturb = do_not_disturb;
-                    publish_system_status_parts(
-                        &self.system_status,
-                        &mut self.shell,
-                        &self.live,
-                        &self.ipc,
-                    );
-                }
-
                 let shell_requires_composition = self.shell.requires_composition();
 
                 if freeze_capturing && !self.screenshot_freeze.failed {
@@ -1341,13 +1243,10 @@ impl CompositorRuntime<'_> {
                         // (ADR-0253). Its own executor: sharing the live
                         // backdrop's capture or filter slots in one frame would
                         // give their images a second writer.
-                        let freeze_plan = if shell_requires_composition {
-                            backdrop::plan(
-                                self.shell.design().material,
-                                self.shell.backdrop_bodies(),
-                                scale,
-                                physical_size,
-                            )
+                        let freeze_plan = if shell_requires_composition
+                            || self.server.shell_panel_presented()
+                        {
+                            backdrop::plan_desktop(&self.shell, self.server, scale, physical_size)
                         } else {
                             None
                         };
@@ -1462,6 +1361,16 @@ impl CompositorRuntime<'_> {
                             if let Some(slab) = freeze_slab.as_ref() {
                                 slab.draw(&s2);
                             }
+                            if !overview_active {
+                                draw_shell_panel(
+                                    &s2,
+                                    self.device,
+                                    self.renderer,
+                                    self.server,
+                                    scale,
+                                );
+                            }
+
                             let (include_live_cursor, cursor_position) =
                                 if !human_screenshot_session {
                                     (false, None)
@@ -1480,7 +1389,13 @@ impl CompositorRuntime<'_> {
                                 };
                             if shell_requires_composition {
                                 let _uploads = self.device.uploads_begin();
+                                let shell_submit_start = std::time::Instant::now();
                                 let _ = unsafe { self.shell.submit(s2.as_raw() as *mut _) };
+                                single_surface_shell_us = single_surface_shell_us.saturating_add(
+                                    tessera_composite::presentation::duration_to_us(
+                                        shell_submit_start.elapsed(),
+                                    ),
+                                );
                             }
                             // Draw window-switcher and Dock live-preview thumbnails AFTER
                             // `self.shell.submit` so their client-surface miniatures sit on
@@ -1584,9 +1499,15 @@ impl CompositorRuntime<'_> {
                     // the desktop scene, exactly as the screenshot path below
                     // degrades. Propagating here would drop a live
                     // `CanvasSession` mid-pass and forfeit the whole frame.
+                    let shell_submit_start = std::time::Instant::now();
                     if let Err(error) = unsafe { self.shell.submit(s.as_raw() as *mut _) } {
                         log::warn!("compositor: shell chrome render failed: {error}");
                     }
+                    single_surface_shell_us = single_surface_shell_us.saturating_add(
+                        tessera_composite::presentation::duration_to_us(
+                            shell_submit_start.elapsed(),
+                        ),
+                    );
                     s
                 } else {
                     // Determine upfront whether shell chrome participates in this
@@ -1609,14 +1530,11 @@ impl CompositorRuntime<'_> {
                     // The backdrop beneath frosted / glass chrome (ADR-0253):
                     // captured and filtered at this pass boundary, drawn
                     // between the desktop and the chrome below.
-                    let backdrop_plan = if draw_chrome && !self.screenshot_freeze.active() {
-                        backdrop::plan(
-                            self.shell.design().material,
-                            self.shell.backdrop_bodies(),
-                            scale,
-                            physical_size,
-                        )
-                        .and_then(|plan| plan.restrict_to(&output_damage_scope))
+                    let backdrop_plan = if (draw_chrome || self.server.shell_panel_presented())
+                        && !self.screenshot_freeze.active()
+                    {
+                        backdrop::plan_desktop(&self.shell, self.server, scale, physical_size)
+                            .and_then(|plan| plan.restrict_to(&output_damage_scope))
                     } else {
                         None
                     };
@@ -1655,8 +1573,8 @@ impl CompositorRuntime<'_> {
                                             color_scheme,
                                             soft_shadow_layer.as_ref(),
                                             shadow_style,
-                                            self.overlay_state
-                                                .active()
+                                            self.plane_state
+                                                .primary_active()
                                                 .map(OffloadedSceneLayer::from_placement),
                                             union_prepared_desktop.as_ref(),
                                         )
@@ -1717,8 +1635,8 @@ impl CompositorRuntime<'_> {
                             color_scheme,
                             soft_shadow_layer.as_ref(),
                             shadow_style,
-                            self.overlay_state
-                                .active()
+                            self.plane_state
+                                .primary_active()
                                 .map(OffloadedSceneLayer::from_placement),
                             union_prepared_desktop.as_ref(),
                         )?;
@@ -1728,15 +1646,25 @@ impl CompositorRuntime<'_> {
                         slab.draw(&active);
                     }
 
+                    if !overview_active {
+                        draw_shell_panel(&active, self.device, self.renderer, self.server, scale);
+                    }
+
                     if draw_chrome {
                         let _uploads = self.device.uploads_begin();
                         // See the occluded branch above: a shell chrome draw
                         // failure degrades to a chrome-less frame instead of
                         // dropping the still-open session.
+                        let shell_submit_start = std::time::Instant::now();
                         if let Err(error) = unsafe { self.shell.submit(active.as_raw() as *mut _) }
                         {
                             log::warn!("compositor: shell chrome render failed: {error}");
                         }
+                        single_surface_shell_us = single_surface_shell_us.saturating_add(
+                            tessera_composite::presentation::duration_to_us(
+                                shell_submit_start.elapsed(),
+                            ),
+                        );
                     }
 
                     // Draw window-switcher and Dock live-preview thumbnails AFTER
@@ -2003,22 +1931,7 @@ impl CompositorRuntime<'_> {
                     casting: &self.casting,
                     host_system: &self.host_system,
                     status_refresh_tx: &self.status_refresh_tx,
-                    config_path: self.config_path.as_deref(),
-                    config_writer: &self.config_writer,
-                    config: &mut self.config,
-                    keymap: &mut self.keymap,
-                    gesture_map: &mut self.gesture_map,
-                    cursor_cache: &mut self.cursor_cache,
-                    reload: &mut self.reload,
-                    wallpaper_reload_pending: &mut self.wallpaper_reload_pending,
-                    settings_revision: &mut self.settings_revision,
                     damage: &mut self.damage,
-                    scan_req_tx: &self.scan_req_tx,
-                    next_app_scan: &mut self.next_app_scan,
-                    dock_state: &mut self.dock_state,
-                    dock_state_path: &self.dock_state_path,
-                    launcher_apps: &self.launcher_apps,
-                    icon_cache: &self.icon_cache,
                     automatically_paused_interaction_domains: &mut self
                         .automatically_paused_interaction_domains,
                     capture_worker: &self.capture_worker,
@@ -2133,8 +2046,8 @@ impl CompositorRuntime<'_> {
                     }
                 });
                 let overlay_frame = self.active_overlay_dmabuf().map(|(_, frame)| frame);
-                if self.overlay_state.active().is_some() && overlay_frame.is_none() {
-                    self.overlay_state.deactivate();
+                if !self.plane_state.is_empty() && overlay_frame.is_none() {
+                    self.plane_state.deactivate_all();
                     self.damage.force_full_redraw = true;
                     self.surface.invalidate_damage();
                     log::warn!(
@@ -2145,8 +2058,29 @@ impl CompositorRuntime<'_> {
                         wait: RetryWait::BackendEvent,
                     });
                 }
+                let render_elapsed_us =
+                    tessera_composite::presentation::duration_to_us(render_stage_start.elapsed());
+                self.active_frame_profile.stages.shell_us = self
+                    .active_frame_profile
+                    .stages
+                    .shell_us
+                    .saturating_add(single_surface_shell_us);
+                self.active_frame_profile.stages.render_us = self
+                    .active_frame_profile
+                    .stages
+                    .render_us
+                    .saturating_add(render_elapsed_us.saturating_sub(single_surface_shell_us));
+                let submit_start = std::time::Instant::now();
                 let submitted = match frame.submit() {
-                    Ok(submitted) => submitted,
+                    Ok(submitted) => {
+                        self.active_frame_profile.stages.submit_us =
+                            self.active_frame_profile.stages.submit_us.saturating_add(
+                                tessera_composite::presentation::duration_to_us(
+                                    submit_start.elapsed(),
+                                ),
+                            );
+                        submitted
+                    }
                     Err(error) => {
                         if let Some(capture) = capture_for_present.take() {
                             refuse_capture_target(
@@ -2214,16 +2148,18 @@ impl CompositorRuntime<'_> {
                     (!targets.is_empty()).then_some(targets)
                 };
                 let target_presentation = self.can_present_union_targets();
+                let commit_start = std::time::Instant::now();
                 let present_result = if target_presentation {
                     self.direct_outputs.clear();
                     self.host
                         .compose_only(self.surface, submitted, damage_rects)
                 } else if let (Some(active), Some(overlay_surface), None) = (
-                    self.overlay_state.active(),
+                    self.plane_state.primary_active(),
                     overlay_frame.as_ref(),
                     present_targets.as_deref(),
                 ) {
-                    self.host.present_with_overlay(
+                    let is_underlay = active.underlay;
+                    let res = self.host.present_with_overlay(
                         self.surface,
                         submitted,
                         damage_rects,
@@ -2235,7 +2171,15 @@ impl CompositorRuntime<'_> {
                             underlay: active.underlay,
                             primary_zpos: active.primary_zpos,
                         },
-                    )
+                    );
+                    if res.is_ok() {
+                        self.active_frame_profile.path = if is_underlay {
+                            tessera_composite::presentation::FramePath::Underlay
+                        } else {
+                            tessera_composite::presentation::FramePath::Overlay
+                        };
+                    }
+                    res
                 } else if let Some(targets) = present_targets.as_deref() {
                     let target_refs = targets.iter().map(String::as_str).collect::<Vec<_>>();
                     self.host
@@ -2244,16 +2188,23 @@ impl CompositorRuntime<'_> {
                     self.direct_outputs.clear();
                     self.host.present(self.surface, submitted, damage_rects)
                 };
+                self.active_frame_profile.stages.commit_us =
+                    self.active_frame_profile.stages.commit_us.saturating_add(
+                        tessera_composite::presentation::duration_to_us(commit_start.elapsed()),
+                    );
                 let completion_fence = match present_result {
                     Ok(fence) => fence,
                     Err(error) => {
-                        if self.overlay_state.active().is_some()
+                        if !self.plane_state.is_empty()
                             && matches!(&error, HostError::Drm(DrmError::ScanoutUnsupported))
                         {
-                            if let Some(surface) = overlay_frame.as_ref() {
-                                self.remember_overlay_rejection(surface);
+                            if let (Some(active), Some(surface)) = (
+                                self.plane_state.primary_active().cloned(),
+                                overlay_frame.as_ref(),
+                            ) {
+                                self.remember_overlay_rejection_for(&active, surface);
                             }
-                            self.overlay_state.deactivate();
+                            self.plane_state.deactivate_all();
                             self.damage.force_full_redraw = true;
                             self.invalidate_all_surface_damage();
                             log::warn!(
@@ -2367,7 +2318,7 @@ impl CompositorRuntime<'_> {
                 if dmabuf_stream_capture_due {
                     self.blit_dmabuf_stream_frames(&completion_fence);
                 }
-                if let Some(overlay) = self.overlay_state.active()
+                if let Some(overlay) = self.plane_state.primary_active()
                     && !sampled_surface_ids.contains(&overlay.surface_id)
                 {
                     // The overlay surface bypassed the composite pass, but it
@@ -2479,7 +2430,7 @@ impl CompositorRuntime<'_> {
             {
                 // A capture bound by the pre-pass never got its frame; refuse
                 // it so the worker lane is released for the next iteration.
-                log::trace!("frame acquire timed out: {error}");
+                log::debug!("frame acquire timed out: {error}");
                 if let Some(capture) = frame_capture.take() {
                     refuse_capture_target(
                         &self.capture_worker,
@@ -2890,22 +2841,7 @@ impl CompositorRuntime<'_> {
             casting: &self.casting,
             host_system: &self.host_system,
             status_refresh_tx: &self.status_refresh_tx,
-            config_path: self.config_path.as_deref(),
-            config_writer: &self.config_writer,
-            config: &mut self.config,
-            keymap: &mut self.keymap,
-            gesture_map: &mut self.gesture_map,
-            cursor_cache: &mut self.cursor_cache,
-            reload: &mut self.reload,
-            wallpaper_reload_pending: &mut self.wallpaper_reload_pending,
-            settings_revision: &mut self.settings_revision,
             damage: &mut self.damage,
-            scan_req_tx: &self.scan_req_tx,
-            next_app_scan: &mut self.next_app_scan,
-            dock_state: &mut self.dock_state,
-            dock_state_path: &self.dock_state_path,
-            launcher_apps: &self.launcher_apps,
-            icon_cache: &self.icon_cache,
             automatically_paused_interaction_domains: &mut self
                 .automatically_paused_interaction_domains,
             capture_worker: &self.capture_worker,
@@ -2944,23 +2880,8 @@ struct ShellChromeDrainParts<'a> {
     bluetooth: &'a crate::bluetooth::BluetoothHandle,
     casting: &'a crate::casting::CastHandle,
     host_system: &'a std::sync::Arc<dyn crate::host_system::HostSystem>,
-    status_refresh_tx: &'a std::sync::mpsc::Sender<()>,
-    config_path: Option<&'a std::path::Path>,
-    config_writer: &'a ConfigWriter,
-    config: &'a mut Option<tessera_config::Config>,
-    keymap: &'a mut tessera_desktop::keybind::Keymap,
-    gesture_map: &'a mut tessera_desktop::gesture::GestureMap,
-    cursor_cache: &'a mut cursor::CursorCache,
-    reload: &'a mut Option<tessera_config::ReloadWatcher>,
-    wallpaper_reload_pending: &'a mut bool,
-    settings_revision: &'a mut u64,
+    status_refresh_tx: &'a std::sync::mpsc::SyncSender<()>,
     damage: &'a mut DamageTracking,
-    scan_req_tx: &'a std::sync::mpsc::Sender<AppScanRequest>,
-    next_app_scan: &'a mut std::time::Instant,
-    dock_state: &'a mut tessera_wayland::DockStateStore,
-    dock_state_path: &'a std::path::Path,
-    launcher_apps: &'a [tessera_desktop::app::Entry],
-    icon_cache: &'a IconCache,
     automatically_paused_interaction_domains: &'a mut std::collections::BTreeSet<
         tessera_authority::interaction_domain::InteractionDomainId,
     >,
@@ -3358,7 +3279,9 @@ fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) {
                         parts.system_status,
                         parts.shell.localizer(),
                     ) {
-                        parts.shell.show_osd(params);
+                        parts
+                            .server
+                            .send_shell_command(&tessera_wayland::ShellCommand::ShowOsd(params));
                     }
                     tessera_protocol::Effect::Applied
                 }
@@ -3383,84 +3306,11 @@ fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) {
             // optimistic values, and the poller thread
             // re-probes the host right away so the main loop never
             // blocks on a subprocess.
-            let _ = parts.status_refresh_tx.send(());
+            let _ = parts.status_refresh_tx.try_send(());
         }
     }
-    // Persistent-settings mutations from compositor-owned settings
-    // UI: the same commit/journal path as IPC settings requests.
-    let settings_actions = parts.shell.take_settings_actions();
-    for (expected_revision, action) in settings_actions {
-        let appearance_changed = matches!(
-            &action,
-            tessera_protocol::SettingsAction::SetDesktopPreferences { .. }
-        );
-        let wallpaper_changed = matches!(
-            &action,
-            tessera_protocol::SettingsAction::SetWallpaper { .. }
-        );
-        let before_revision = *parts.settings_revision;
-        let result = if parts.server.session_locked() {
-            Err("session is locked".into())
-        } else {
-            // Disjoint-field form: a gfx frame borrows
-            // `parts.surface` across this whole section.
-            settings::commit_settings_parts(
-                expected_revision,
-                action.clone(),
-                parts.settings_revision,
-                parts.config_path,
-                parts.config_writer,
-                parts.config,
-                parts.keymap,
-                parts.gesture_map,
-                parts.server,
-                parts.shell,
-                parts.cursor_cache,
-                parts.host,
-                parts.reload,
-                parts.idle_process,
-                parts.live,
-                parts.system_status,
-                parts.input_acc,
-                parts.ipc,
-            )
-        };
-        if result.is_ok() {
-            // A committed settings action may redraw status chrome
-            // outside the signed server-state paths.
-            parts.damage.chrome_dirty = true;
-            if wallpaper_changed {
-                *parts.wallpaper_reload_pending = true;
-            }
-            if appearance_changed {
-                queue_app_scan_parts(
-                    parts.server,
-                    parts.host,
-                    parts.config.as_ref(),
-                    parts.scan_req_tx,
-                    parts.next_app_scan,
-                );
-            }
-        }
-        let after_revision = *parts.settings_revision;
-        let effect = match &result {
-            Ok(_) => tessera_protocol::Effect::Applied,
-            Err(reason) => tessera_protocol::Effect::Refused {
-                reason: reason.clone(),
-            },
-        };
-        journal_mutation_effect_and_broadcast(
-            parts.journal,
-            parts.ipc,
-            ts,
-            origin.clone(),
-            tessera_protocol::JournalMutation::Settings {
-                action,
-                before_revision,
-                after_revision,
-            },
-            effect,
-        );
+    if parts.shell.has_settings_actions() {
+        signal_completion(&parts.capture_worker.wake_handle());
     }
     // The Control Center's Lock now row: lock immediately through
     // the same idle-process path as the Super+L binding.
@@ -3471,27 +3321,47 @@ fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) {
     if let Some((slot, target)) = parts.shell.take_hot_zone_summon() {
         use tessera_desktop::hot_zone::HotZoneTarget;
         match target {
-            HotZoneTarget::Dock => parts.shell.summon_dock(slot),
+            HotZoneTarget::Dock => {
+                parts
+                    .server
+                    .send_shell_command(&tessera_wayland::ShellCommand::SummonDock(
+                        shell_client::hot_zone_slot(slot),
+                    ));
+            }
             HotZoneTarget::GlanceHud => {
-                parts.shell.show_glance_hud();
-                let _ = parts.status_refresh_tx.send(());
+                parts
+                    .server
+                    .send_shell_command(&tessera_wayland::ShellCommand::ShowGlance);
+                let _ = parts.status_refresh_tx.try_send(());
             }
-            HotZoneTarget::Overview => parts.shell.toggle_overview(),
+            HotZoneTarget::Overview => shell_client::toggle_overview(parts.shell, parts.server),
             HotZoneTarget::ControlCenter => {
-                parts.shell.open_control_center();
-                let _ = parts.status_refresh_tx.send(());
+                shell_client::present_shell_surface(
+                    parts.shell,
+                    parts.server,
+                    tessera_wayland::ShellSurface::ControlCenter,
+                    tessera_wayland::ShellPresentMode::Open,
+                );
+                let _ = parts.status_refresh_tx.try_send(());
             }
-            HotZoneTarget::Pivot => parts.shell.toggle_pivot(),
+            HotZoneTarget::Pivot => shell_client::present_shell_surface(
+                parts.shell,
+                parts.server,
+                tessera_wayland::ShellSurface::Pivot,
+                tessera_wayland::ShellPresentMode::Toggle,
+            ),
             HotZoneTarget::ShowDesktop => {
                 let mut changed = false;
                 if parts.shell.overview_active() {
                     parts.shell.toggle_overview();
                     changed = true;
                 }
-                if parts.shell.control_center_active() {
-                    parts.shell.toggle_control_center();
-                    changed = true;
-                }
+                parts
+                    .server
+                    .send_shell_command(&tessera_wayland::ShellCommand::Present {
+                        surface: tessera_wayland::ShellSurface::ControlCenter,
+                        mode: tessera_wayland::ShellPresentMode::Close,
+                    });
                 if parts.server.toggle_show_desktop() {
                     changed = true;
                 }
@@ -3503,115 +3373,12 @@ fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) {
     }
     // The dock's Pivot tile was clicked: toggle Pivot.
     if parts.shell.take_toggle_pivot() {
-        parts.shell.toggle_pivot();
-    }
-    // Clipboard copy requests (e.g. from Pivot calculator)
-    if let Some(text) = parts.shell.take_clipboard_copy() {
-        log::info!("clipboard: copied expression from Pivot: {text}");
-    }
-    // Dispatched AI Agent prompts from Pivot
-    if let Some(prompt) = parts.shell.take_agent_prompt() {
-        log::info!("agent-broker: dispatched prompt from Pivot: {prompt}");
-    }
-    // Dock context-menu pin/unpin requests: apply the explicit,
-    // idempotent action to dock state, persist to dock_state.json,
-    // and refresh immediately.
-    let pin_actions = parts.shell.take_dock_pin_actions();
-    if !pin_actions.is_empty() {
-        let mut pinned_list = parts.dock_state.pinned.clone();
-        pinned_list = materialize_pins_for_manual_edit(
-            parts.launcher_apps,
-            &parts.icon_cache.map,
-            &pinned_list,
-            parts.dock_state.autopopulate,
+        shell_client::present_shell_surface(
+            parts.shell,
+            parts.server,
+            tessera_wayland::ShellSurface::Pivot,
+            tessera_wayland::ShellPresentMode::Toggle,
         );
-        pinned_list = apply_pin_actions(parts.launcher_apps, &pinned_list, &pin_actions);
-        parts.dock_state.pinned = pinned_list.clone();
-        parts.dock_state.autopopulate = false;
-        if let Err(error) = parts.dock_state.save_to_path(parts.dock_state_path) {
-            log::warn!("dock: pins not saved: {error}");
-        }
-        if let Some(c) = parts.config.as_mut() {
-            c.dock.pinned = pinned_list.clone();
-            c.dock.autopopulate = false;
-        }
-        let pinned = resolve_chrome_pins(
-            parts.launcher_apps,
-            &parts.icon_cache.map,
-            &pinned_list,
-            false,
-        );
-        parts
-            .shell
-            .set_app_catalog(tessera_shell::component::AppCatalog {
-                apps: parts.launcher_apps.to_vec(),
-                pinned,
-                icons: parts.icon_cache.as_icon_set(),
-                position: parts.dock_state.position,
-            });
-    }
-    // A committed drag reorder carries the complete pinned list
-    // in dock order (entry ids, already materialized from the
-    // visible strip): persist it to dock_state.json. The dock
-    // applied the order optimistically; this push reconciles it.
-    if let Some(pinned_list) = parts.shell.take_dock_reorder() {
-        parts.dock_state.pinned = pinned_list.clone();
-        parts.dock_state.autopopulate = false;
-        if let Err(error) = parts.dock_state.save_to_path(parts.dock_state_path) {
-            log::warn!("dock: reordered pins not saved: {error}");
-        }
-        if let Some(c) = parts.config.as_mut() {
-            c.dock.pinned = pinned_list.clone();
-            c.dock.autopopulate = false;
-        }
-        let pinned = resolve_chrome_pins(
-            parts.launcher_apps,
-            &parts.icon_cache.map,
-            &pinned_list,
-            false,
-        );
-        parts
-            .shell
-            .set_app_catalog(tessera_shell::component::AppCatalog {
-                apps: parts.launcher_apps.to_vec(),
-                pinned,
-                icons: parts.icon_cache.as_icon_set(),
-                position: parts.dock_state.position,
-            });
-    }
-    // A dock edge drag commits the edge it landed on: persist
-    // it to dock_state.json and reconcile the catalog-carried position.
-    // The dock already switched edges optimistically during the gesture.
-    if let Some(position) = parts.shell.take_dock_position() {
-        parts.dock_state.position = position;
-        if let Err(error) = parts.dock_state.save_to_path(parts.dock_state_path) {
-            log::warn!("dock: position not saved: {error}");
-        }
-        if let Some(c) = parts.config.as_mut() {
-            c.dock.position = position;
-        }
-        let pinned = resolve_chrome_pins(
-            parts.launcher_apps,
-            &parts.icon_cache.map,
-            &parts.dock_state.pinned,
-            parts.dock_state.autopopulate,
-        );
-        parts
-            .shell
-            .set_app_catalog(tessera_shell::component::AppCatalog {
-                apps: parts.launcher_apps.to_vec(),
-                pinned,
-                icons: parts.icon_cache.as_icon_set(),
-                position,
-            });
-        let hot_zone_policy = parts
-            .config
-            .as_ref()
-            .map(|c| c.hot_zones.resolve(position))
-            .unwrap_or_else(|| {
-                tessera_desktop::hot_zone::HotZonePolicy::with_dock_position(position)
-            });
-        parts.shell.set_hot_zones(hot_zone_policy);
     }
     // Launch the application the launcher's clicked row asked for.
     // The child is detached (setsid) and inherits the Wayland/XDG

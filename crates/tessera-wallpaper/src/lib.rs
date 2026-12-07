@@ -9,7 +9,9 @@
 //! [`Wallpaper::draw`] with the current device, canvas, and output size. See
 //! ADR-0018 and ADR-0092 for the design.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 mod model;
@@ -18,10 +20,26 @@ mod still;
 mod video;
 
 use model::ModelLayer;
-use parallax::ParallaxScene;
 pub use parallax::{ParallaxLayerSpec, ParallaxOptions};
+use parallax::{ParallaxScene, PreparedParallax};
 use still::StillSource;
 use video::VideoSource;
+
+fn check_regular_file(path: &Path) -> Result<(), Error> {
+    let metadata =
+        std::fs::metadata(path).map_err(|error| Error::Open(path.to_path_buf(), error))?;
+    if metadata.is_file() {
+        Ok(())
+    } else {
+        Err(Error::Open(
+            path.to_path_buf(),
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "wallpaper source is not a regular file",
+            ),
+        ))
+    }
+}
 
 /// Errors raised while loading or advancing a wallpaper source.
 #[derive(Debug)]
@@ -31,6 +49,7 @@ pub enum Error {
     UnsupportedFormat(PathBuf, Option<String>),
     FfmpegSpawn(std::io::Error),
     FfmpegEmpty(PathBuf),
+    Cancelled,
     Gltf(PathBuf, tessera_scene::Error),
     GltfBounds(PathBuf),
     Gfx(optics_gfx::Error),
@@ -54,11 +73,12 @@ impl std::fmt::Display for Error {
             Self::FfmpegEmpty(path) => {
                 write!(f, "wallpaper: ffmpeg produced no frames for {path:?}")
             }
+            Self::Cancelled => f.write_str("wallpaper loading was cancelled"),
             Self::Gltf(path, err) => write!(f, "wallpaper: glTF model {path:?}: {err}"),
             Self::GltfBounds(path) => {
                 write!(f, "wallpaper: glTF model {path:?} has no measurable bounds")
             }
-            Self::Gfx(err) => write!(f, "wallpaper: 3D render resource: {err}"),
+            Self::Gfx(err) => write!(f, "wallpaper: render resource: {err}"),
             Self::Parallax(msg) => write!(f, "wallpaper: parallax configuration: {msg}"),
         }
     }
@@ -131,7 +151,31 @@ pub struct Wallpaper {
     parallax: Option<ParallaxScene>,
 }
 
-impl Wallpaper {
+/// Options for a video decoder started during wallpaper preparation.
+#[derive(Clone, Copy, Default)]
+pub struct VideoOptions<'a> {
+    pub on_worker_start: Option<fn()>,
+    /// Cancellation of the wait for the first frame.
+    pub cancelled: Option<&'a AtomicBool>,
+}
+
+/// CPU-side wallpaper content. Load on a worker, then activate on the
+/// compositor's GPU owner. Dropping video content can reap its decoder.
+pub struct PreparedWallpaper {
+    source: SourceKind,
+    width: u32,
+    height: u32,
+    model: Option<(tessera_scene::ParsedScene, PathBuf)>,
+    parallax: Option<PreparedParallax>,
+}
+
+/// A retired media source whose decoder and pixels can be released off-thread.
+pub struct RetiredWallpaper {
+    _source: SourceKind,
+    _parallax: Vec<StillSource>,
+}
+
+impl PreparedWallpaper {
     /// Load a wallpaper from `path`. Image decode is tried first; on
     /// failure the file is handed to `ffmpeg` as a short-video source.
     ///
@@ -140,77 +184,61 @@ impl Wallpaper {
     /// size. On either path the final frame is GPU-scaled to whatever
     /// destination size [`Wallpaper::draw`] is given.
     pub fn from_path(path: impl AsRef<Path>, target_w: u32, target_h: u32) -> Result<Self, Error> {
-        Self::from_path_with_worker_init(path, target_w, target_h, None)
+        Self::from_path_with_video_options(path, target_w, target_h, VideoOptions::default())
     }
 
     /// Load an image or video wallpaper, invoking `on_worker_start` on any
     /// background decode thread spawned for video playback.
-    pub fn from_path_with_worker_init(
+    pub fn from_path_with_video_options(
         path: impl AsRef<Path>,
         target_w: u32,
         target_h: u32,
-        on_worker_start: Option<fn()>,
+        options: VideoOptions<'_>,
     ) -> Result<Self, Error> {
         let path = path.as_ref();
         log::debug!("wallpaper: loading {path:?}");
 
-        let metadata =
-            std::fs::metadata(path).map_err(|error| Error::Open(path.to_path_buf(), error))?;
-        if !metadata.is_file() {
-            return Err(Error::Open(
-                path.to_path_buf(),
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "wallpaper source is not a regular file",
-                ),
-            ));
-        }
+        check_regular_file(path)?;
 
-        if let Ok(still) = StillSource::load(path) {
+        // All native still-image formats are identified within 12 bytes.
+        // Probe before decoding so an ordinary video is never read into RAM.
+        let mut header = Vec::with_capacity(12);
+        std::fs::File::open(path)
+            .and_then(|file| file.take(12).read_to_end(&mut header))
+            .map_err(|error| Error::Open(path.to_path_buf(), error))?;
+        if tessera_image::detect_format(&header).is_some()
+            && let Ok(still) = StillSource::load(path)
+        {
             let (w, h) = still.dimensions();
             let count = still.frame_count();
             log::info!("wallpaper: image loaded {path:?} ({w}x{h}, {count} frame(s))");
-            return Ok(Wallpaper {
+            return Ok(Self {
                 source: SourceKind::Still(still),
                 width: w,
                 height: h,
-                optics_gfx_image: None,
-                last_uploaded_gen: u64::MAX,
                 model: None,
                 parallax: None,
             });
         }
 
         log::debug!("wallpaper: not an image, trying ffmpeg");
-        let video = VideoSource::open(path, target_w, target_h, on_worker_start)?;
+        let video = VideoSource::open(path, target_w, target_h, options)?;
         let (w, h) = video.dimensions();
         log::info!("wallpaper: video loaded {path:?} ({w}x{h}, via ffmpeg)");
-        Ok(Wallpaper {
+        Ok(Self {
             source: SourceKind::Video(video),
             width: w,
             height: h,
-            optics_gfx_image: None,
-            last_uploaded_gen: u64::MAX,
             model: None,
             parallax: None,
         })
     }
 
-    /// Load only an image source. Unlike [`Wallpaper::from_path`], this does
+    /// Load only an image source. Unlike [`Self::from_path`], this does
     /// not fall back to ffmpeg when image decoding fails.
     pub fn from_image_path(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref();
-        let metadata =
-            std::fs::metadata(path).map_err(|error| Error::Open(path.to_path_buf(), error))?;
-        if !metadata.is_file() {
-            return Err(Error::Open(
-                path.to_path_buf(),
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "wallpaper source is not a regular file",
-                ),
-            ));
-        }
+        check_regular_file(path)?;
         let still = StillSource::load(path)?;
         let (width, height) = still.dimensions();
         log::info!("wallpaper: image loaded {path:?} ({width}x{height})");
@@ -218,8 +246,6 @@ impl Wallpaper {
             source: SourceKind::Still(still),
             width,
             height,
-            optics_gfx_image: None,
-            last_uploaded_gen: u64::MAX,
             model: None,
             parallax: None,
         })
@@ -231,38 +257,26 @@ impl Wallpaper {
         target_w: u32,
         target_h: u32,
     ) -> Result<Self, Error> {
-        Self::from_video_path_with_worker_init(path, target_w, target_h, None)
+        Self::from_video_path_with_options(path, target_w, target_h, VideoOptions::default())
     }
 
     /// Load only a video source through ffmpeg, invoking `on_worker_start` on
     /// the spawned decode thread.
-    pub fn from_video_path_with_worker_init(
+    pub fn from_video_path_with_options(
         path: impl AsRef<Path>,
         target_w: u32,
         target_h: u32,
-        on_worker_start: Option<fn()>,
+        options: VideoOptions<'_>,
     ) -> Result<Self, Error> {
         let path = path.as_ref();
-        let metadata =
-            std::fs::metadata(path).map_err(|error| Error::Open(path.to_path_buf(), error))?;
-        if !metadata.is_file() {
-            return Err(Error::Open(
-                path.to_path_buf(),
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "wallpaper source is not a regular file",
-                ),
-            ));
-        }
-        let video = VideoSource::open(path, target_w, target_h, on_worker_start)?;
+        check_regular_file(path)?;
+        let video = VideoSource::open(path, target_w, target_h, options)?;
         let (width, height) = video.dimensions();
         log::info!("wallpaper: video loaded {path:?} ({width}x{height})");
         Ok(Self {
             source: SourceKind::Video(video),
             width,
             height,
-            optics_gfx_image: None,
-            last_uploaded_gen: u64::MAX,
             model: None,
             parallax: None,
         })
@@ -279,88 +293,109 @@ impl Wallpaper {
             source: SourceKind::Still(still),
             width: w,
             height: h,
-            optics_gfx_image: None,
-            last_uploaded_gen: u64::MAX,
             model: None,
             parallax: None,
         })
     }
 
-    /// Load a `.glb` as a model-only wallpaper. The scene is automatically
-    /// framed, then rendered with an orbiting camera and animated key light.
-    pub fn from_gltf(
-        device: &optics_gfx::Device,
-        surface: &optics_gfx::Surface,
-        path: impl AsRef<Path>,
-    ) -> Result<Self, Error> {
-        let path = path.as_ref();
-        let model = ModelLayer::from_path(device, surface, path)?;
-        Ok(Self {
+    pub fn model_only() -> Self {
+        Self {
             source: SourceKind::Still(StillSource::transparent_pixel()),
             width: 1,
             height: 1,
-            optics_gfx_image: None,
-            last_uploaded_gen: u64::MAX,
-            model: Some(model),
+            model: None,
             parallax: None,
-        })
+        }
     }
 
-    /// Construct a model-only wallpaper with the built-in procedural scene.
-    pub fn from_builtin_model(
-        device: &optics_gfx::Device,
-        surface: &optics_gfx::Surface,
-    ) -> Result<Self, Error> {
-        let model = ModelLayer::builtin(device, surface)?;
-        Ok(Self {
-            source: SourceKind::Still(StillSource::transparent_pixel()),
-            width: 1,
-            height: 1,
-            optics_gfx_image: None,
-            last_uploaded_gen: u64::MAX,
-            model: Some(model),
-            parallax: None,
-        })
-    }
-
-    /// Load a back-to-front stack of image planes as a pointer-driven
-    /// parallax wallpaper.
     pub fn from_parallax_layers(
         layers: &[ParallaxLayerSpec],
         options: ParallaxOptions,
     ) -> Result<Self, Error> {
-        let parallax = ParallaxScene::load(layers, options)?;
-        let (width, height) = parallax.dimensions();
         Ok(Self {
-            source: SourceKind::Still(StillSource::transparent_pixel()),
+            parallax: Some(PreparedParallax::load(layers, options)?),
+            ..Self::model_only()
+        })
+    }
+
+    pub fn set_model_from_gltf(&mut self, path: impl AsRef<Path>) -> Result<(), Error> {
+        let path = path.as_ref();
+        check_regular_file(path)?;
+        let bytes = std::fs::read(path).map_err(|error| Error::Open(path.to_path_buf(), error))?;
+        self.parse_model(&bytes, path.to_path_buf())
+    }
+
+    pub fn set_builtin_model(&mut self) -> Result<(), Error> {
+        self.parse_model(
+            &model::procedural_knot_glb(),
+            PathBuf::from("<built-in procedural knot>"),
+        )
+    }
+
+    fn parse_model(&mut self, bytes: &[u8], label: PathBuf) -> Result<(), Error> {
+        let parsed = tessera_scene::ParsedScene::from_glb(bytes)
+            .map_err(|error| Error::Gltf(label.clone(), error))?;
+        self.model = Some((parsed, label));
+        Ok(())
+    }
+
+    /// Activate device-owned resources. On failure return the media for
+    /// off-thread retirement, since it may own a live decoder.
+    pub fn activate(
+        mut self,
+        device: &optics_gfx::Device,
+        surface: &optics_gfx::Surface,
+    ) -> Result<Wallpaper, Box<(Error, RetiredWallpaper)>> {
+        let model = match self.model.take() {
+            Some((parsed, path)) => match ModelLayer::build(device, surface, parsed, &path) {
+                Ok(model) => Some(model),
+                Err(error) => return Err(Box::new((error, self.into_wallpaper(None).retire()))),
+            },
+            None => None,
+        };
+        let mut wallpaper = self.into_wallpaper(model);
+        let upload = match wallpaper.parallax.as_mut() {
+            Some(parallax) => parallax.upload_initial(device),
+            None => wallpaper.poll_and_upload(device),
+        };
+        if let Err(error) = upload {
+            return Err(Box::new((error.into(), wallpaper.retire())));
+        }
+        Ok(wallpaper)
+    }
+
+    fn into_wallpaper(self, model: Option<ModelLayer>) -> Wallpaper {
+        let parallax = self.parallax.map(PreparedParallax::activate);
+        let (width, height) = parallax
+            .as_ref()
+            .map_or((self.width, self.height), ParallaxScene::dimensions);
+        Wallpaper {
+            source: self.source,
             width,
             height,
             optics_gfx_image: None,
             last_uploaded_gen: u64::MAX,
-            model: None,
-            parallax: Some(parallax),
-        })
+            model,
+            parallax,
+        }
+    }
+}
+
+impl Wallpaper {
+    pub fn from_image_path(path: impl AsRef<Path>) -> Result<Self, Error> {
+        Ok(PreparedWallpaper::from_image_path(path)?.into_wallpaper(None))
     }
 
-    /// Add a caller-selected `.glb` model over the current media background.
-    pub fn set_model_from_gltf(
-        &mut self,
-        device: &optics_gfx::Device,
-        surface: &optics_gfx::Surface,
-        path: impl AsRef<Path>,
-    ) -> Result<(), Error> {
-        self.model = Some(ModelLayer::from_path(device, surface, path.as_ref())?);
-        Ok(())
+    pub fn from_static_image_bytes(bytes: &[u8], label: impl Into<PathBuf>) -> Result<Self, Error> {
+        Ok(PreparedWallpaper::from_static_image_bytes(bytes, label)?.into_wallpaper(None))
     }
 
-    /// Add the built-in procedural knot model over the current background.
-    pub fn set_builtin_model(
-        &mut self,
-        device: &optics_gfx::Device,
-        surface: &optics_gfx::Surface,
-    ) -> Result<(), Error> {
-        self.model = Some(ModelLayer::builtin(device, surface)?);
-        Ok(())
+    /// Release device-owned resources here and return media for worker cleanup.
+    pub fn retire(self) -> RetiredWallpaper {
+        RetiredWallpaper {
+            _source: self.source,
+            _parallax: self.parallax.map_or_else(Vec::new, ParallaxScene::retire),
+        }
     }
 
     pub fn has_model(&self) -> bool {
@@ -491,34 +526,8 @@ impl Wallpaper {
             parallax.draw(device, canvas, dst_w, dst_h);
             return;
         }
-        let now = Instant::now();
-        let (pixels, r#gen) = match &mut self.source {
-            SourceKind::Still(s) => s.poll(now),
-            SourceKind::Video(v) => v.poll(now),
-        };
-
-        if r#gen != self.last_uploaded_gen {
-            let need = (self.width as usize) * (self.height as usize) * 4;
-            if pixels.len() == need {
-                match optics_gfx::Image::from_bytes(
-                    device,
-                    self.width,
-                    self.height,
-                    optics_gfx::Format::Bgra8Unorm,
-                    pixels,
-                ) {
-                    Ok(img) => {
-                        self.optics_gfx_image = Some(img);
-                        self.last_uploaded_gen = r#gen;
-                    }
-                    Err(e) => log::warn!("wallpaper: upload failed: {e:?}"),
-                }
-            } else {
-                log::warn!(
-                    "wallpaper: pixel buffer {} bytes, expected {need}; skipping upload",
-                    pixels.len()
-                );
-            }
+        if let Err(error) = self.poll_and_upload(device) {
+            log::warn!("wallpaper: upload failed: {error}");
         }
 
         if let Some(img) = &self.optics_gfx_image {
@@ -530,6 +539,24 @@ impl Wallpaper {
                 canvas.draw_image(img, 0.0, 0.0, dst_w, dst_h);
             }
         }
+    }
+    fn poll_and_upload(&mut self, device: &optics_gfx::Device) -> Result<(), optics_gfx::Error> {
+        let now = Instant::now();
+        let (pixels, generation) = match &mut self.source {
+            SourceKind::Still(source) => source.poll(now),
+            SourceKind::Video(source) => source.poll(now),
+        };
+        if generation != self.last_uploaded_gen {
+            self.optics_gfx_image = Some(optics_gfx::Image::from_bytes(
+                device,
+                self.width,
+                self.height,
+                optics_gfx::Format::Bgra8Unorm,
+                pixels,
+            )?);
+            self.last_uploaded_gen = generation;
+        }
+        Ok(())
     }
 }
 
@@ -559,7 +586,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let result = Wallpaper::from_path(&path, 1920, 1080);
+        let result = PreparedWallpaper::from_path(&path, 1920, 1080);
         assert!(matches!(result, Err(Error::Open(failed, _)) if failed == path));
     }
 

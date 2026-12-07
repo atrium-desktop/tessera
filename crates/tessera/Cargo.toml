@@ -11,18 +11,6 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-# Packaged builds retain the complete compositor chrome. Integrators can
-# disable the default and select only the independently compiled components
-# required by their product without changing the shared shell contract.
-default = ["full-chrome"]
-full-chrome = [
-    "chrome-dock",
-    "chrome-pivot",
-    "chrome-control-center",
-]
-chrome-dock = ["tessera-shell/chrome-dock"]
-chrome-pivot = ["tessera-shell/chrome-pivot"]
-chrome-control-center = ["tessera-shell/chrome-control-center"]
 dbus-system = ["dep:tessera-dbus"]
 
 [dependencies]
@@ -39,10 +27,10 @@ tessera-composite = { workspace = true }
 tessera-design = { workspace = true }
 tessera-wayland = { workspace = true }
 tessera-platform = { workspace = true }
-tessera-shell = { workspace = true, default-features = false }
-# Chrome components split out of tessera-shell (ADR-0044); only the binary
-# composes them into the shell.
-# Modal control center (ADR-0080).
+# Compositor-owned chrome (overview, switcher, prompts, pickers, hot zones,
+# Agent feedback) and the shared application catalog. Ordinary chrome is
+# composed by the shell process (`tessera-shell-client`, ADR-0297).
+tessera-shell = { workspace = true, default-features = false, features = ["app-catalog"] }
 tessera-wallpaper = { workspace = true }
 # Declarative configuration: TOML schema + live reload (ADR-0026).
 tessera-config = { workspace = true }

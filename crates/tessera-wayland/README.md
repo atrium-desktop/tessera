@@ -56,10 +56,11 @@ as compositor-positioned overlays. Interaction Domain registries do not expose t
 input-method or virtual-keyboard manager globals. Destroyed keyboard resources
 are removed from forwarding without dereferencing their lifecycle tombstones.
 
-The server deliberately does not advertise `wp_presentation` until the backend
-can provide commit-correlated presentation timestamps. Clients use
-`wl_surface.frame` callbacks instead; the runtime completes those callbacks
-after output presentation.
+The server advertises `wp_presentation` (presentation-time) and completes
+commit-correlated feedback objects with real monotonic presentation timestamps
+and output refresh intervals when frames reach the display. Explicit GPU
+synchronization uses `wp_linux_drm_syncobj_v1` exclusively; the deprecated
+`zwp_linux_explicit_synchronization_v1` protocol is not advertised.
 
 ## Use
 

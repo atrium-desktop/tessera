@@ -23,7 +23,16 @@ impl CompositorRuntime<'_> {
         pending_screenshots: &mut Vec<PendingScreenshot>,
     ) -> Option<FrameCapture> {
         let mut frame_capture = None;
-        for req in self.capture_rx.try_iter() {
+        for index in 0.. {
+            let Some(req) = self.capture_rx.take(index) else {
+                break;
+            };
+            if std::time::Instant::now() >= req.deadline {
+                let _ = req
+                    .reply
+                    .send(Err("capture expired before scheduling".into()));
+                continue;
+            }
             if session_locked || !self.host.is_active() {
                 let _ = req
                     .reply

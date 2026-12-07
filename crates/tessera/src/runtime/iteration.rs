@@ -39,13 +39,12 @@ pub(super) struct PendingCatalog {
     pub(super) scale: u32,
 }
 
-/// Disjoint-field form used while a gfx frame borrows `surface` (the same
-/// split as `commit_settings`/`commit_settings_parts`).
+/// Queue application discovery and icon preparation for the current appearance.
 pub(super) fn queue_app_scan_parts(
     server: &tessera_wayland::Server,
     host: &Host,
     config: Option<&tessera_config::Config>,
-    scan_req_tx: &std::sync::mpsc::Sender<AppScanRequest>,
+    scanner: &tessera_shell::catalog::Scanner,
     next_app_scan: &mut std::time::Instant,
 ) {
     let scale = effective_icon_scale(
@@ -56,7 +55,7 @@ pub(super) fn queue_app_scan_parts(
         host.scale(),
     );
     let icon_theme = effective_desktop_preferences(config).icon_theme;
-    let _ = scan_req_tx.send(AppScanRequest { icon_theme, scale });
+    scanner.request(tessera_shell::catalog::ScanRequest { icon_theme, scale });
     *next_app_scan = std::time::Instant::now() + APP_RESCAN_INTERVAL;
 }
 
@@ -91,18 +90,12 @@ impl CompositorRuntime<'_> {
             return false;
         };
         let icons = upload.into_cache();
-        let pinned = resolve_chrome_pins(
-            &pending.apps,
-            &icons.map,
-            &self.dock_state.pinned,
-            self.dock_state.autopopulate,
-        );
         self.shell
             .set_app_catalog(tessera_shell::component::AppCatalog {
                 apps: pending.apps.clone(),
-                pinned,
+                pinned: Vec::new(),
                 icons: icons.as_icon_set(),
-                position: self.dock_state.position,
+                position: tessera_desktop::dock::DockPosition::default(),
             });
         // Components now point only at `icons`; replacing the live cache in the
         // same step is what keeps the old textures alive for exactly as long as
@@ -119,12 +112,12 @@ impl CompositorRuntime<'_> {
         true
     }
 
-    fn queue_app_scan(&mut self) {
+    pub(super) fn queue_app_scan(&mut self) {
         queue_app_scan_parts(
             self.server,
             self.host,
             self.config.as_ref(),
-            &self.scan_req_tx,
+            &self.app_scanner,
             &mut self.next_app_scan,
         );
     }
@@ -149,6 +142,9 @@ impl CompositorRuntime<'_> {
         // into compositor animation.
         self.capture_worker.drain_wakeup();
         self.idle_process.maintain();
+        self.shell_process.maintain(&mut *self.server);
+        self.execute_shell_requests();
+        self.sync_shell_dock();
         self.evaluate_night_light();
         let outputs_powered = self.host.outputs_powered();
         if !self.server.session_locked() && !outputs_powered {
@@ -646,18 +642,30 @@ impl CompositorRuntime<'_> {
                 }
             }
         }
+        // Reclaim streams and release slots even when the VT is inactive.
+        self.drain_stream_controls();
+        // Drain prompt cancellations and idle cleanup even while the VT
+        // is inactive. Each prompt validates the current VT before opening.
+        self.drain_idle_controls();
+        self.drain_pick_controls();
+        self.drain_app_pick_controls();
+        self.drain_secret_prompt_controls();
+        self.drain_confirm_pick_controls();
+        self.drain_capability_pick_controls();
         // libseat revokes DRM/input devices while another VT owns the seat.
         // The backend continues dispatching seat events but no rendering or
         // client input may occur until the enable event restores ownership.
         if !self.host.is_active() {
+            self.publish_stream_status();
             return Ok(None);
         }
-        while let Ok(mut detected) = self.status_rx.try_recv() {
-            detected.do_not_disturb = self
-                .notif_queue
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .do_not_disturb();
+        let pending_status = self
+            .pending_status
+            .try_lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        if let Some(mut detected) = pending_status {
+            detected.do_not_disturb = self.system_status.do_not_disturb;
             detected.idle_inhibited = self.system_status.idle_inhibited;
             // Compositor-owned like `idle_inhibited`: the session power mode
             // (ADR-0140) must survive a host status sample.
@@ -668,24 +676,45 @@ impl CompositorRuntime<'_> {
             detected.capture_streams = self.system_status.capture_streams;
             detected.virtual_displays = self.system_status.virtual_displays;
             detected.cast_streams = self.system_status.cast_streams;
-            detected.cast = self.casting.snapshot();
+            detected.cast = self
+                .casting
+                .try_snapshot()
+                .unwrap_or_else(|| self.system_status.cast.clone());
             let mut input_status = self.host.input_status();
             // The backend has no keyboard device model; the runtime owns the
             // persisted repeat profile.
             input_status.keyboard = self.system_status.input.keyboard;
             detected.input = input_status;
             detected.display = self.system_status.display.clone();
-            apply_network_snapshot(&mut detected, &self.network.snapshot());
+            if let Some(network) = self.network.try_snapshot() {
+                apply_network_snapshot(&mut detected, &network);
+            } else {
+                detected.wifi_enabled = self.system_status.wifi_enabled;
+                detected.wifi_state = self.system_status.wifi_state;
+                detected.wifi_ssid.clone_from(&self.system_status.wifi_ssid);
+                detected
+                    .wifi_networks
+                    .clone_from(&self.system_status.wifi_networks);
+                detected.network = self.system_status.network;
+                detected
+                    .network_interface
+                    .clone_from(&self.system_status.network_interface);
+            }
             // The subsystem reports adapter power when a Bluetooth service
             // answered; when none did, the host's rfkill probe is the fallback
             // (`enabled()` is stably `None` only in that case, so the two never
             // alternate between ticks).
-            let bluetooth_snap = self.bluetooth.snapshot();
-            detected.bluetooth_enabled = bluetooth_snap
-                .enabled
-                .or_else(crate::host_system::detect_bluetooth_radio);
-            detected.bluetooth_state = bluetooth_snap.state;
-            detected.bluetooth_devices = bluetooth_snap.devices;
+            if let Some(bluetooth) = self.bluetooth.try_snapshot() {
+                detected.bluetooth_enabled = bluetooth.enabled.or(detected.bluetooth_enabled);
+                detected.bluetooth_state = bluetooth.state;
+                detected.bluetooth_devices = bluetooth.devices;
+            } else {
+                detected.bluetooth_enabled = self.system_status.bluetooth_enabled;
+                detected.bluetooth_state = self.system_status.bluetooth_state;
+                detected
+                    .bluetooth_devices
+                    .clone_from(&self.system_status.bluetooth_devices);
+            }
             if detected != self.system_status {
                 // An output switch is acknowledged only here, where the server's
                 // own default marker has actually moved. The write that asked
@@ -717,16 +746,19 @@ impl CompositorRuntime<'_> {
                     self.publish_settings();
                 }
                 if let Some(description) = moved_to {
-                    self.shell.show_osd(tessera_shell::component::OsdParams {
-                        kind: tessera_shell::component::OsdKind::Output,
-                        title: self.shell.localizer().audio_output(&description),
-                        detail: None,
-                        level: None,
-                        critical: false,
-                    });
+                    self.server
+                        .send_shell_command(&tessera_wayland::ShellCommand::ShowOsd(
+                            tessera_wayland::ShellOsd {
+                                kind: tessera_wayland::ShellOsdKind::Output,
+                                title: self.shell.localizer().audio_output(&description),
+                                detail: None,
+                                level: None,
+                                critical: false,
+                            },
+                        ));
                 }
             }
-            // Evaluate every drained sample, not only changed ones: a warning
+            // Evaluate unchanged samples too: a warning
             // skipped behind a lock or another modal retries on the next tick.
             self.poll_battery_warning();
         }
@@ -835,169 +867,7 @@ impl CompositorRuntime<'_> {
                 self.publish_settings();
             }
         }
-        // Hot-reload the configuration when its mtime moves (ADR-0026). Pace
-        // the `stat` check at 500 ms so high-rate input wakeups do not hit the
-        // VFS on every event under heavy I/O or compile load.
-        let config_probe_due =
-            self.config_reload_last_probe.elapsed() >= std::time::Duration::from_millis(500);
-        if config_probe_due {
-            self.config_reload_last_probe = std::time::Instant::now();
-        }
-        let wallpaper_before_reload = if config_probe_due {
-            self.config
-                .as_ref()
-                .map(|config| config.wallpaper.clone())
-                .unwrap_or_default()
-        } else {
-            Default::default()
-        };
-        if config_probe_due
-            && let Some(path) = self.config_path.as_deref()
-            && self.reload.as_mut().is_some_and(|w| w.changed(path))
-            && reload_config(
-                path,
-                &mut self.config,
-                &mut self.keymap,
-                &mut self.gesture_map,
-                self.server,
-                &mut self.shell,
-                &mut self.cursor_cache,
-            )
-        {
-            self.damage.chrome_dirty = true;
-            // Built-in scope executable allowlists follow the reload
-            // (ADR-0128): the next connection handshake resolves against
-            // the fresh table.
-            self.live.set_scope_executables(
-                self.config
-                    .as_ref()
-                    .map(|config| config.ipc.scope_executables.clone())
-                    .unwrap_or_default(),
-            );
-            let wallpaper_after_reload = self
-                .config
-                .as_ref()
-                .map(|config| config.wallpaper.clone())
-                .unwrap_or_default();
-            if wallpaper_before_reload != wallpaper_after_reload {
-                self.wallpaper_reload_pending = true;
-            }
-            if let Some(wallpaper) = self.wallpaper.as_mut() {
-                wallpaper.set_reduced_motion(
-                    self.config
-                        .as_ref()
-                        .is_some_and(|config| config.ui.reduced_motion),
-                );
-            }
-            self.screenshot_dir = self
-                .config
-                .as_ref()
-                .map(|c| std::path::PathBuf::from(&c.screenshot.save_dir))
-                .unwrap_or_else(tessera_config::default_screenshot_dir);
-            // Output follow-through: hand the backend the fresh mode
-            // requests, then re-feed its current geometries so a policy
-            // *removed* from the file reverts to the backend-reported value
-            // instead of lingering in the live output set. Direct DRM queues
-            // a live re-modeset after its in-flight page flip retires.
-            self.host
-                .set_configured_modes(configured_output_modes(self.config.as_ref()));
-            self.host.set_configured_topology(
-                configured_display_topology(self.config.as_ref()),
-                configured_output_policies(self.config.as_ref()),
-            );
-            self.host
-                .set_configured_color_policies(configured_color_policies(self.config.as_ref()));
-            self.host
-                .set_configured_icc_profiles(configured_icc_profiles(self.config.as_ref()));
-            let mut input_status = self.host.set_input_config(
-                self.config
-                    .as_ref()
-                    .map(|c| c.input.clone())
-                    .unwrap_or_default(),
-            );
-            input_status.keyboard = self
-                .config
-                .as_ref()
-                .map(|c| c.input.keyboard)
-                .unwrap_or_default();
-            self.server.set_keyboard_repeat(input_status.keyboard);
-            self.system_status.input = input_status;
-            publish_system_status_parts(
-                &self.system_status,
-                &mut self.shell,
-                &self.live,
-                &self.ipc,
-            );
-            self.server.set_outputs(self.host.output_infos());
-            if let Some(logical) = self
-                .server
-                .output_infos()
-                .first()
-                .map(|output| output.geometry.logical_size())
-            {
-                self.input_acc.display_size = (logical.w.max(1) as f32, logical.h.max(1) as f32);
-            }
-            self.system_status.display = tessera_desktop::settings::DisplayStatus {
-                configurable: self.host.name() == "drm",
-                topology: configured_display_topology(self.config.as_ref()),
-                outputs: self.server.output_infos_owned(),
-                vrr_modes: configured_vrr_modes(self.config.as_ref()),
-                error: None,
-                pending_revert_seconds: None,
-            };
-            self.settings_revision = self.settings_revision.saturating_add(1);
-            self.idle_process.reconfigure(
-                self.config
-                    .as_ref()
-                    .map(|config| config.idle)
-                    .unwrap_or_default(),
-            );
-            self.publish_settings();
-            let pinned = resolve_chrome_pins(
-                &self.launcher_apps,
-                &self.icon_cache.map,
-                &self.dock_state.pinned,
-                self.dock_state.autopopulate,
-            );
-            self.shell
-                .set_app_catalog(tessera_shell::component::AppCatalog {
-                    apps: self.launcher_apps.clone(),
-                    pinned,
-                    icons: self.icon_cache.as_icon_set(),
-                    position: self.dock_state.position,
-                });
-            // Theme selection follows the same live-reload contract as the
-            // rest of the effective desktop-preferences snapshot.
-            self.queue_app_scan();
-        }
-
-        if std::mem::take(&mut self.wallpaper_reload_pending) && !wallpaper_source_overridden() {
-            let size = self.host.physical_size();
-            match load_wallpaper(
-                self.config.as_ref(),
-                self.config_path.as_deref(),
-                self.device,
-                self.surface,
-                size,
-                DEFAULT_WALLPAPER,
-            ) {
-                Ok((mut wallpaper, label)) => {
-                    wallpaper.set_reduced_motion(
-                        self.config
-                            .as_ref()
-                            .is_some_and(|config| config.ui.reduced_motion),
-                    );
-                    self.wallpaper = Some(wallpaper);
-                    self.damage.force_full_redraw = true;
-                    log::info!("wallpaper: reloaded ({label})");
-                }
-                Err(error) => {
-                    log::warn!(
-                        "wallpaper: configured reload failed; keeping previous scene: {error}"
-                    );
-                }
-            }
-        }
+        self.poll_configuration();
 
         if app_scan_due(
             std::time::Instant::now(),
@@ -1012,13 +882,13 @@ impl CompositorRuntime<'_> {
         if self.advance_icon_upload() {
             self.damage.chrome_dirty = true;
         }
-        while let Ok((
-            refreshed_theme,
-            refreshed_scale,
-            refreshed,
-            refreshed_snapshot,
-            refreshed_decoded,
-        )) = self.scan_result_rx.try_recv()
+        while let Some(tessera_shell::catalog::ScanResult {
+            icon_theme: refreshed_theme,
+            scale: refreshed_scale,
+            apps: refreshed,
+            snapshot: refreshed_snapshot,
+            decoded: refreshed_decoded,
+        }) = self.app_scanner.try_result()
         {
             let catalog_changed = refreshed != self.launcher_apps;
             let icons_changed = refreshed_snapshot != self.icon_snapshot;
@@ -1065,322 +935,7 @@ impl CompositorRuntime<'_> {
         // Expiry is timer-driven, not request-driven. Cascade it before
         // other IPC work so idle Actors lose observations and resource grants promptly.
         self.live.expire_due_actor_sessions();
-        self.drain_idle_controls();
-        self.drain_pick_controls();
-        self.drain_app_pick_controls();
-        self.drain_secret_prompt_controls();
-        self.drain_confirm_pick_controls();
         self.drain_system_confirm_requests();
-        self.drain_capability_pick_controls();
-        while let Ok(request) = self.stream_control_rx.try_recv() {
-            match request.action {
-                StreamControl::Start {
-                    max_fps,
-                    target,
-                    allow_dmabuf,
-                    cursor,
-                    reply,
-                } => {
-                    let result = if self.server.session_locked() || !self.host.is_active() {
-                        Err("session is locked or inactive".to_owned())
-                    } else {
-                        let (width, height) = self.surface.size();
-                        match &target {
-                            tessera_protocol::StreamTarget::Output { output } => {
-                                if let Some(connector) = output.as_deref()
-                                    && self.server.is_virtual_output(connector)
-                                {
-                                    // Per-virtual-output independent offscreen
-                                    // rendering (`[INV-ARCH-76]`, ADR-0186).
-                                    match virtual_output_geometry(self.server, connector) {
-                                        Err(reason) => Err(reason),
-                                        Ok(geometry) => self.start_offscreen_stream(
-                                            request.conn_id,
-                                            max_fps,
-                                            target.clone(),
-                                            cursor,
-                                            allow_dmabuf,
-                                            OffscreenTarget::VirtualOutput(connector.to_string()),
-                                            geometry,
-                                        ),
-                                    }
-                                } else {
-                                    // A physical connector selector (IPC
-                                    // protocol 29) resolves to that output's
-                                    // sub-region of the desktop frame; an
-                                    // unknown connector is an error, not a
-                                    // fallback.
-                                    let region = match output {
-                                        None => Some(tessera_primitives::Rect::new(
-                                            0,
-                                            0,
-                                            width as i32,
-                                            height as i32,
-                                        )),
-                                        Some(connector) => resolve_output_rect(
-                                            self.server.output_infos(),
-                                            connector,
-                                            output_render_scale(self.server, self.host),
-                                            width,
-                                            height,
-                                        )
-                                        .filter(|rect| rect.size.w > 0 && rect.size.h > 0),
-                                    };
-                                    match (output, region) {
-                                        (Some(connector), None) => {
-                                            Err(format!("unknown output connector '{connector}'"))
-                                        }
-                                        (_, Some(region)) => {
-                                            let size = (region.size.w as u32, region.size.h as u32);
-                                            let mut capture = None;
-                                            if allow_dmabuf {
-                                                match self.create_dmabuf_capture(size.0, size.1) {
-                                                    Ok(created) => capture = Some(created),
-                                                    Err(reason) => log::warn!(
-                                                        "stream: dmabuf capture unavailable ({reason}); \
-                                                         falling back to shm"
-                                                    ),
-                                                }
-                                            }
-                                            match capture {
-                                                Some(capture) => Ok(self.streams.start_dmabuf(
-                                                    request.conn_id,
-                                                    max_fps,
-                                                    size,
-                                                    target.clone(),
-                                                    cursor,
-                                                    capture,
-                                                )),
-                                                None => Ok(self.streams.start(
-                                                    request.conn_id,
-                                                    max_fps,
-                                                    size,
-                                                    target.clone(),
-                                                    cursor,
-                                                )),
-                                            }
-                                        }
-                                        (None, None) => {
-                                            unreachable!("whole-desktop region is sized")
-                                        }
-                                    }
-                                }
-                            }
-                            tessera_protocol::StreamTarget::Window { window } => {
-                                // Per-window independent rendering
-                                // (ADR-0127): the negotiated extent is the
-                                // window's physical size at the capture
-                                // scale of the output it sits on; the
-                                // per-stream target is created now and
-                                // cached until the stream stops.
-                                match window_tree_geometry(self.server, *window) {
-                                    Err(reason) => Err(reason),
-                                    Ok(geometry) => self.start_offscreen_stream(
-                                        request.conn_id,
-                                        max_fps,
-                                        target.clone(),
-                                        cursor,
-                                        allow_dmabuf,
-                                        OffscreenTarget::Window(*window),
-                                        geometry,
-                                    ),
-                                }
-                            }
-                        }
-                    };
-                    if let Ok(info) = &result {
-                        log::info!(
-                            "stream {}: started for IPC connection {} ({}x{}, {:?})",
-                            info.stream_id,
-                            request.conn_id,
-                            info.width,
-                            info.height,
-                            target
-                        );
-                    }
-                    let _ = reply.send(result);
-                }
-                StreamControl::Renegotiate {
-                    stream_id,
-                    max_fps,
-                    allow_dmabuf,
-                    reply,
-                } => {
-                    let result = if self.server.session_locked() || !self.host.is_active() {
-                        Err("session is locked or inactive".to_owned())
-                    } else {
-                        let target = self.streams.target_of(stream_id).map(|(target, _)| target);
-                        let is_offscreen = self
-                            .streams
-                            .streams
-                            .get(&stream_id)
-                            .is_some_and(|stream| stream.is_offscreen());
-                        let (width, height) = self.surface.size();
-                        let resolved_size = match &target {
-                            None => Err(format!("unknown stream {stream_id}")),
-                            Some(tessera_protocol::StreamTarget::Output { output: None }) => {
-                                Ok((width, height))
-                            }
-                            Some(tessera_protocol::StreamTarget::Output {
-                                output: Some(connector),
-                            }) => {
-                                if self.server.is_virtual_output(connector) {
-                                    virtual_output_geometry(self.server, connector)
-                                        .map(|geo| (geo.physical_width, geo.physical_height))
-                                } else {
-                                    resolve_output_rect(
-                                        self.server.output_infos(),
-                                        connector,
-                                        output_render_scale(self.server, self.host),
-                                        width,
-                                        height,
-                                    )
-                                    .filter(|rect| rect.size.w > 0 && rect.size.h > 0)
-                                    .map(|rect| (rect.size.w as u32, rect.size.h as u32))
-                                    .ok_or_else(|| format!("output '{connector}' disconnected"))
-                                }
-                            }
-                            Some(tessera_protocol::StreamTarget::Window { window }) => {
-                                window_tree_geometry(self.server, *window)
-                                    .map(|geo| (geo.physical_width, geo.physical_height))
-                            }
-                        };
-                        match resolved_size {
-                            Err(reason) => Err(reason),
-                            Ok(size) => {
-                                let mut capture = None;
-                                if allow_dmabuf {
-                                    match self.create_dmabuf_capture(size.0, size.1) {
-                                        Ok(created) => capture = Some(created),
-                                        Err(reason) => log::warn!(
-                                            "stream {stream_id}: dmabuf renegotiate unavailable ({reason}); \
-                                             falling back to shm"
-                                        ),
-                                    }
-                                }
-                                let offscreen_shm = if capture.is_none() && is_offscreen {
-                                    match OffscreenShmTarget::new(self.device, size.0, size.1) {
-                                        Ok(shm) => Some(shm),
-                                        Err(reason) => {
-                                            let _ = reply.send(Err(reason));
-                                            continue;
-                                        }
-                                    }
-                                } else {
-                                    None
-                                };
-                                self.streams.renegotiate(
-                                    request.conn_id,
-                                    stream_id,
-                                    max_fps,
-                                    size,
-                                    capture,
-                                    offscreen_shm,
-                                )
-                            }
-                        }
-                    };
-                    if result.is_ok() {
-                        // The rebuilt target reports full damage on its first
-                        // frame (ADR-0187).
-                        self.offscreen_damage.remove(&stream_id);
-                    }
-                    let _ = reply.send(result);
-                }
-                StreamControl::CreateVirtualOutput { spec, reply } => {
-                    let result = if self.server.session_locked() || !self.host.is_active() {
-                        Err("session is locked or inactive".to_owned())
-                    } else {
-                        match self
-                            .server
-                            .create_virtual_output(Some(request.conn_id), spec)
-                        {
-                            Ok(created) => {
-                                let infos = self.server.output_infos_owned();
-                                self.live.set_outputs(infos.clone());
-                                tessera_protocol::OutputInfo::project(&infos)
-                                    .into_iter()
-                                    .find(|output| output.connector == created.connector)
-                                    .ok_or_else(|| {
-                                        format!(
-                                            "virtual output '{}' missing from projection",
-                                            created.connector
-                                        )
-                                    })
-                            }
-                            Err(reason) => Err(reason),
-                        }
-                    };
-                    self.publish_stream_status();
-                    let _ = reply.send(result);
-                }
-                StreamControl::ResizeVirtualOutput {
-                    connector,
-                    mode,
-                    scale,
-                    logical_origin,
-                    reply,
-                } => {
-                    let result = if self.server.session_locked() || !self.host.is_active() {
-                        Err("session is locked or inactive".to_owned())
-                    } else {
-                        match self.server.resize_virtual_output(
-                            Some(request.conn_id),
-                            &connector,
-                            mode,
-                            scale,
-                            logical_origin,
-                        ) {
-                            Ok(resized) => {
-                                let infos = self.server.output_infos_owned();
-                                self.live.set_outputs(infos.clone());
-                                tessera_protocol::OutputInfo::project(&infos)
-                                    .into_iter()
-                                    .find(|output| output.connector == resized.connector)
-                                    .ok_or_else(|| {
-                                        format!(
-                                            "virtual output '{}' missing from projection",
-                                            resized.connector
-                                        )
-                                    })
-                            }
-                            Err(reason) => Err(reason),
-                        }
-                    };
-                    self.publish_stream_status();
-                    let _ = reply.send(result);
-                }
-                StreamControl::DestroyVirtualOutput { connector, reply } => {
-                    let result = self
-                        .server
-                        .destroy_virtual_output(Some(request.conn_id), &connector)
-                        .map(|()| {
-                            let infos = self.server.output_infos_owned();
-                            self.live.set_outputs(infos);
-                            connector
-                        });
-                    self.publish_stream_status();
-                    let _ = reply.send(result);
-                }
-                StreamControl::Stop { stream_id } => {
-                    log::info!("stream {stream_id}: stopped");
-                    self.streams.stop(stream_id);
-                    self.offscreen_damage.remove(&stream_id);
-                }
-                StreamControl::ReleaseSlot { stream_id, slot } => {
-                    self.streams.release_slot(stream_id, slot);
-                }
-                StreamControl::Disconnect => {
-                    self.streams.disconnect(request.conn_id);
-                    self.offscreen_damage
-                        .retain(|stream_id, _| self.streams.streams.contains_key(stream_id));
-                    let reclaimed = self.server.disconnect_virtual_outputs(request.conn_id);
-                    if !reclaimed.is_empty() {
-                        self.live.set_outputs(self.server.output_infos_owned());
-                    }
-                }
-            }
-        }
         // Offscreen streams (window ADR-0127 and virtual-output ADR-0186) produce
         // independently of physical presentation: geometry re-checks, dirty-driven
         // and liveness renders into each stream's cached offscreen target.
@@ -1389,7 +944,14 @@ impl CompositorRuntime<'_> {
         // mutation above (start, stop, disconnect) — the same frame the
         // change drained in, so it paints promptly (ADR-0128).
         self.publish_stream_status();
-        while let Ok(request) = self.interaction_domain_control_rx.try_recv() {
+        for index in 0.. {
+            let Some(request) = self.interaction_domain_control_rx.take(index) else {
+                break;
+            };
+            if !request.reply.admit() {
+                request.reply.send(Err("request admission expired".into()));
+                continue;
+            }
             let committed_action = request.action.clone();
             let before_revision = self.server.interaction_domain_revision();
             let allowed_while_locked = match &request.action {
@@ -1493,10 +1055,17 @@ impl CompositorRuntime<'_> {
                 },
                 effect,
             );
-            let _ = request.reply.send(result);
+            request.reply.send(result);
         }
-        while let Ok(request) = self.interaction_domain_observe_rx.try_recv() {
-            let result = if self.server.session_locked() || !self.host.is_active() {
+        for index in 0.. {
+            let Some(request) = self.interaction_domain_observe_rx.take(index) else {
+                break;
+            };
+            let result = if std::time::Instant::now() >= request.deadline {
+                Err("observation request expired before scheduling".into())
+            } else if let Err(error) = self.live.revalidate_actor_session(&request.actor) {
+                Err(error)
+            } else if self.server.session_locked() || !self.host.is_active() {
                 Err("session is locked or inactive".into())
             } else {
                 self.server
@@ -1530,7 +1099,16 @@ impl CompositorRuntime<'_> {
             self.observations
                 .discard_for_actor(&request.actor, &request.token);
         }
-        while let Ok(request) = self.actor_action_rx.try_recv() {
+        for index in 0.. {
+            let Some(request) = self.actor_action_rx.take(index) else {
+                break;
+            };
+            if !request.reply.admit() {
+                request
+                    .reply
+                    .send(Err("Actor action admission expired".into()));
+                continue;
+            }
             let result: Result<tessera_protocol::ActorActionReceipt, String> =
                 if self.server.session_locked() || !self.host.is_active() {
                     self.observations.discard(&request.intent.observation);
@@ -1651,58 +1229,28 @@ impl CompositorRuntime<'_> {
                 },
                 effect,
             );
-            let _ = request.reply.send(result);
+            request.reply.send(result);
         }
-        while let Ok(request) = self.settings_control_rx.try_recv() {
-            let action = request.action.clone();
-            let appearance_changed = matches!(
-                &action,
-                tessera_protocol::SettingsAction::SetDesktopPreferences { .. }
+        self.drain_settings();
+        self.config_worker.probe_if_due();
+
+        if std::mem::take(&mut self.wallpaper_reload_pending) && !wallpaper_source_overridden() {
+            self.wallpaper_loader.configure(
+                self.config.as_ref(),
+                self.config_path.as_deref(),
+                self.host.physical_size(),
             );
-            let before_revision = self.settings_revision;
-            let result = if self.server.session_locked() {
-                Err("session is locked".into())
-            } else {
-                self.commit_settings(request.expected_revision, request.action)
+        }
+        self.advance_wallpaper();
+
+        for index in 0.. {
+            let Some(request) = self.system_control_rx.take(index) else {
+                break;
             };
-            if result.is_ok() {
-                // A committed settings action may redraw status chrome
-                // outside the signed server-state paths.
-                self.damage.chrome_dirty = true;
-                if appearance_changed {
-                    self.queue_app_scan();
-                }
+            if !request.reply.admit() {
+                request.reply.send(Err("request admission expired".into()));
+                continue;
             }
-            let after_revision = self.settings_revision;
-            let effect = match &result {
-                Ok(_) => tessera_protocol::Effect::Applied,
-                Err(reason) => tessera_protocol::Effect::Refused {
-                    reason: reason.clone(),
-                },
-            };
-            journal_mutation_effect_and_broadcast(
-                &self.journal,
-                &self.ipc,
-                self.start.elapsed().as_millis() as u64,
-                request.origin,
-                tessera_protocol::JournalMutation::Settings {
-                    action,
-                    before_revision,
-                    after_revision,
-                },
-                effect,
-            );
-            let _ = request.reply.send(result);
-        }
-        while let Ok(request) = self.wallpaper_control_rx.try_recv() {
-            let result = if self.server.session_locked() {
-                Err("session is locked".into())
-            } else {
-                self.swap_wallpaper(&request.path)
-            };
-            let _ = request.reply.send(result);
-        }
-        while let Ok(request) = self.system_control_rx.try_recv() {
             let action = request.action;
             // Correlate every event produced while applying this live-system
             // control request. `debug_span` is elided at the default `info`
@@ -1749,10 +1297,11 @@ impl CompositorRuntime<'_> {
                     &self.system_status,
                     self.shell.localizer(),
                 ) {
-                    self.shell.show_osd(params);
+                    self.server
+                        .send_shell_command(&tessera_wayland::ShellCommand::ShowOsd(params));
                 }
                 self.damage.chrome_dirty = true;
-                let _ = self.status_refresh_tx.send(());
+                let _ = self.status_refresh_tx.try_send(());
             }
             let effect = match &result {
                 Ok(()) => tessera_protocol::Effect::Applied,
@@ -1768,11 +1317,14 @@ impl CompositorRuntime<'_> {
                 command,
                 effect,
             );
-            let _ = request.reply.send(result);
+            request.reply.send(result);
         }
         let mut pending_synthetic_input = Vec::new();
         let mut pending_screenshots = Vec::new();
-        while let Ok(request) = self.ipc_cmd_rx.try_recv() {
+        for index in 0.. {
+            let Some(request) = self.ipc_cmd_rx.take(index) else {
+                break;
+            };
             let cmd = request.command;
             let origin = request.origin;
             let ts = self.start.elapsed().as_millis() as u64;
@@ -1817,7 +1369,7 @@ impl CompositorRuntime<'_> {
                             &self.ipc,
                         );
                         self.damage.chrome_dirty = true;
-                        let _ = self.status_refresh_tx.send(());
+                        let _ = self.status_refresh_tx.try_send(());
                         tessera_protocol::Effect::Applied
                     }
                     Err(reason) => tessera_protocol::Effect::Refused { reason },
@@ -1966,7 +1518,7 @@ impl CompositorRuntime<'_> {
             // The overview lives in the shell; toggling it is a presentation
             // change, not a server mutation, but it still passes the journal.
             if matches!(cmd, tessera_protocol::Command::ToggleOverview) {
-                self.shell.toggle_overview();
+                shell_client::toggle_overview(&mut self.shell, self.server);
                 journal_and_broadcast(&self.journal, &self.ipc, ts, origin, cmd);
                 continue;
             }
@@ -1996,7 +1548,14 @@ impl CompositorRuntime<'_> {
         // checked at this commit boundary, then ops apply in order through
         // the same chokepoint as `Do` and each returns its own journal
         // sequence number and effect as the receipt.
-        while let Ok(request) = self.transact_rx.try_recv() {
+        for index in 0.. {
+            let Some(request) = self.transact_rx.take(index) else {
+                break;
+            };
+            if !request.reply.admit() {
+                request.reply.send(Err("request admission expired".into()));
+                continue;
+            }
             let result = apply_transact_batch(
                 self.server,
                 &self.notif_queue,
@@ -2009,12 +1568,22 @@ impl CompositorRuntime<'_> {
                 request.expected_interaction_domain_revision,
                 request.ops,
             );
-            let _ = request.reply.send(result);
+            request.reply.send(result);
         }
         // Age out expired notifications without blocking the frame thread on
         // background IPC/notification writers (avoids priority inversion).
         if let Ok(mut queue) = self.notif_queue.try_lock() {
             queue.expire(self.start.elapsed().as_millis() as u64);
+            // One invalidation per iteration covers every mutation path
+            // (post, dismissal, expiry, do-not-disturb): history readers
+            // such as the shell's Control Center re-query (ADR-0297).
+            let revision = queue.revision();
+            if self.published_notifications_revision != Some(revision) {
+                self.published_notifications_revision = Some(revision);
+                if let Some(ipc) = self.ipc.as_ref() {
+                    ipc.broadcast(tessera_protocol::Event::NotificationsChanged { revision });
+                }
+            }
         }
 
         Ok(Some(IterationWork {
@@ -2023,9 +1592,6 @@ impl CompositorRuntime<'_> {
         }))
     }
 
-    /// Decode `path` and swap the live wallpaper (the Wallpaper portal's
-    /// compositor side). glTF stays startup-only: its decode needs the GPU
-    /// device and surface, which the IPC path deliberately does not touch.
     /// Night light: pace a 1 Hz evaluation of the configured schedule and
     /// fade the CRTC gamma ramp toward the target temperature. This is
     /// KMS-level channel gain — the render pipeline is untouched.
@@ -2060,34 +1626,6 @@ impl CompositorRuntime<'_> {
             self.host
                 .set_gamma_gains(self.night_light.active.then_some(gains));
         }
-    }
-
-    pub(super) fn swap_wallpaper(&mut self, path: &std::path::Path) -> Result<(), String> {
-        let is_gltf = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"));
-        if is_gltf {
-            return Err("glTF wallpapers are not supported over IPC".into());
-        }
-        let (width, height) = self.host.physical_size();
-        let wallpaper = wallpaper::Wallpaper::from_path_with_worker_init(
-            path,
-            width,
-            height,
-            Some(super::sched::mark_frame_feeder),
-        )
-        .map_err(|error| format!("could not decode {}: {error}", path.display()))?;
-        self.wallpaper = Some(wallpaper);
-        // Full-output repaint for the swap: the damage path has no dedicated
-        // wallpaper hook, so the out-of-band mutation signal stands in (the
-        // same one config reloads and IPC settings use).
-        self.damage.chrome_dirty = true;
-        log::info!(
-            "compositor: wallpaper replaced via IPC ({})",
-            path.display()
-        );
-        Ok(())
     }
 }
 

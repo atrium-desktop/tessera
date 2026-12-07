@@ -53,17 +53,47 @@ impl Server {
         dmabuf_scanout_formats: Vec<tessera_primitives::dmabuf::DmabufFormat>,
         dmabuf_scanout_device: Option<u64>,
     ) -> Result<Server, ServerError> {
+        Self::create_display(
+            true,
+            dmabuf_supported,
+            explicit_sync_supported,
+            dmabuf_formats,
+            dmabuf_main_device,
+            dmabuf_scanout_formats,
+            dmabuf_scanout_device,
+        )
+    }
+
+    /// Create a display without publishing a listening socket. Embedders and
+    /// tests connect peers explicitly through [`Self::connect_client`].
+    pub fn new_without_listener() -> Result<Self, ServerError> {
+        Self::create_display(false, false, false, Vec::new(), None, Vec::new(), None)
+    }
+
+    fn create_display(
+        listen: bool,
+        dmabuf_supported: bool,
+        explicit_sync_supported: bool,
+        dmabuf_formats: Vec<tessera_primitives::dmabuf::DmabufFormat>,
+        dmabuf_main_device: Option<u64>,
+        dmabuf_scanout_formats: Vec<tessera_primitives::dmabuf::DmabufFormat>,
+        dmabuf_scanout_device: Option<u64>,
+    ) -> Result<Self, ServerError> {
         unsafe {
             let display = ffi::wl_display_create();
             if display.is_null() {
                 return Err(ServerError::DisplayCreate);
             }
-            let sock = ffi::wl_display_add_socket_auto(display);
-            if sock.is_null() {
-                ffi::wl_display_destroy(display);
-                return Err(ServerError::Socket);
-            }
-            let socket = CStr::from_ptr(sock).to_string_lossy().into_owned();
+            let socket = if listen {
+                let sock = ffi::wl_display_add_socket_auto(display);
+                if sock.is_null() {
+                    ffi::wl_display_destroy(display);
+                    return Err(ServerError::Socket);
+                }
+                CStr::from_ptr(sock).to_string_lossy().into_owned()
+            } else {
+                String::new()
+            };
             if ffi::wl_display_init_shm(display) != 0 {
                 ffi::wl_display_destroy(display);
                 return Err(ServerError::Shm);
@@ -139,7 +169,7 @@ impl Server {
             );
             if dmabuf_supported {
                 let version = if state.dmabuf_main_device.is_some() {
-                    4
+                    6
                 } else {
                     3
                 };
@@ -152,13 +182,6 @@ impl Server {
                 );
             }
             if dmabuf_supported && explicit_sync_supported {
-                ffi::wl_global_create(
-                    display,
-                    &ffi::zwp_linux_explicit_synchronization_v1_interface,
-                    1,
-                    data,
-                    extensions::explicit_sync_bind,
-                );
                 state.syncobj_device =
                     extensions::SyncobjDevice::open_for_device(state.dmabuf_main_device);
                 if state.syncobj_device.is_some() {
@@ -223,7 +246,7 @@ impl Server {
             ffi::wl_global_create(
                 display,
                 &ffi::wp_presentation_interface,
-                1,
+                2,
                 data,
                 extensions::presentation_bind,
             );
@@ -251,14 +274,49 @@ impl Server {
                 data,
                 extensions::content_type_bind,
             );
-            // wp_color_management_v1 (staging) at v1: parametric + ICC image
-            // descriptions for client content tagging.
+            // wp_color_management_v1 (staging) at v3: parametric + ICC +
+            // Windows scRGB/BT.2100 image descriptions.
             ffi::wl_global_create(
                 display,
                 &ffi::wp_color_manager_v1_interface,
-                1,
+                3,
                 data,
                 extensions::color_manager_bind,
+            );
+            ffi::wl_global_create(
+                display,
+                &ffi::wp_single_pixel_buffer_manager_v1_interface,
+                1,
+                data,
+                extensions::single_pixel_buffer_bind,
+            );
+            ffi::wl_global_create(
+                display,
+                &ffi::wp_alpha_modifier_v1_interface,
+                1,
+                data,
+                extensions::alpha_modifier_bind,
+            );
+            ffi::wl_global_create(
+                display,
+                &ffi::wp_color_representation_manager_v1_interface,
+                1,
+                data,
+                extensions::color_representation_bind,
+            );
+            ffi::wl_global_create(
+                display,
+                &ffi::wp_fifo_manager_v1_interface,
+                1,
+                data,
+                extensions::fifo_manager_bind,
+            );
+            ffi::wl_global_create(
+                display,
+                &ffi::wp_commit_timing_manager_v1_interface,
+                1,
+                data,
+                extensions::commit_timing_bind,
             );
             let idle_inhibit_global = ffi::wl_global_create(
                 display,
@@ -311,7 +369,7 @@ impl Server {
             ffi::wl_global_create(
                 display,
                 &ffi::zwp_tablet_manager_v2_interface,
-                1,
+                2,
                 data,
                 extensions::tablet_manager_bind,
             );
@@ -380,6 +438,53 @@ impl Server {
                 data,
                 extensions::xdg_toplevel_drag_manager_bind,
             );
+            ffi::wl_global_create(
+                display,
+                &ffi::xdg_wm_dialog_v1_interface,
+                1,
+                data,
+                extensions::xdg_wm_dialog_bind,
+            );
+            ffi::wl_global_create(
+                display,
+                &ffi::xdg_toplevel_icon_manager_v1_interface,
+                1,
+                data,
+                extensions::xdg_toplevel_icon_manager_bind,
+            );
+            ffi::wl_global_create(
+                display,
+                &ffi::xdg_toplevel_tag_manager_v1_interface,
+                1,
+                data,
+                extensions::xdg_toplevel_tag_bind,
+            );
+            ffi::wl_global_create(
+                display,
+                &ffi::wp_pointer_warp_v1_interface,
+                1,
+                data,
+                extensions::pointer_warp_bind,
+            );
+            let security_context_global = ffi::wl_global_create(
+                display,
+                &ffi::wp_security_context_manager_v1_interface,
+                1,
+                data,
+                extensions::security_context_manager_bind,
+            );
+            state
+                .interaction_domain_hidden_globals
+                .insert(security_context_global as usize);
+            // Private shell role (ADR-0297): the filter advertises it to the
+            // current shell generation's connection only.
+            state.shell_global = ffi::wl_global_create(
+                display,
+                &ffi::tessera_shell_v1_interface,
+                1,
+                data,
+                extensions::shell_bind,
+            );
             ffi::wl_display_set_global_filter(
                 display,
                 Some(interaction_domain_global_filter),
@@ -407,7 +512,18 @@ impl Server {
         self.runtime_dir = Some(runtime_dir);
     }
 
-    /// The socket name clients connect to (set `WAYLAND_DISPLAY` to this).
+    /// Connect a client over an anonymous socket pair. The endpoint carries
+    /// ordinary client authority; possession alone grants no shell roles.
+    pub fn connect_client(&mut self) -> std::io::Result<std::os::unix::net::UnixStream> {
+        let (server, client) = std::os::unix::net::UnixStream::pair()?;
+        let id = attach_client(&mut self.state, server, None)?;
+        // SO_PEERCRED on a socket pair identifies its creator. The endpoint
+        // can be transferred to a child, so that PID is not its identity.
+        self.state.client_process_ids.remove(&id);
+        Ok(client)
+    }
+
+    /// The socket name for `WAYLAND_DISPLAY`, or empty for a listener-free display.
     pub fn socket(&self) -> &str {
         &self.socket
     }
@@ -434,16 +550,35 @@ impl Server {
     }
 }
 
+pub(crate) fn attach_client(
+    state: &mut State,
+    stream: std::os::unix::net::UnixStream,
+    domain: Option<InteractionDomainId>,
+) -> std::io::Result<tessera_authority::interaction_domain::ClientId> {
+    stream.set_nonblocking(true)?;
+    let fd = stream.into_raw_fd();
+    let client = unsafe { ffi::wl_client_create(state.display, fd) };
+    if client.is_null() {
+        let error = std::io::Error::last_os_error();
+        unsafe { libc_close(fd) };
+        return Err(error);
+    }
+    Ok(unsafe { state.ensure_client_with_interaction_domain(client, domain) })
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         unsafe {
-            // `wl_display_destroy` fires each live resource's destroy notify;
+            extensions::teardown_security_context_listeners(&mut self.state);
+            // Destroy clients while their callback state is still alive.
+            // Each live resource's destroy notify runs here;
             // `surface_resource_destroy` frees each surface's box and nulls its
             // slot. This MUST run before the orphan-reclaim loop below — the
             // opposite order frees the boxes while the wl_resources still hold
             // dangling user_data pointers, so the notifies fired here would
             // dereference freed memory (use-after-free, observed as a flaky
             // shutdown segfault roughly one run in three).
+            ffi::wl_display_destroy_clients(self.state.display);
             ffi::wl_display_destroy(self.state.display);
             // Reclaim any orphaned boxes whose destroy notify never fired
             // (slot still non-null). Boxes freed via their notify have a null
@@ -454,5 +589,75 @@ impl Drop for Server {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::process::{Child, Command, Stdio};
+
+    fn send_sync(client: &mut UnixStream) {
+        // wl_display.sync(new_id=2), native-endian Wayland wire.
+        let words = [1_u32, 12 << 16, 2];
+        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_ne_bytes).collect();
+        client.write_all(&bytes).unwrap();
+    }
+
+    fn expect_sync(client: &mut UnixStream) {
+        // wl_callback.done and wl_display.delete_id are each 12 bytes.
+        let mut reply = [0; 24];
+        client.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply[0..4], &2_u32.to_ne_bytes());
+        assert_eq!(&reply[4..8], &(12_u32 << 16).to_ne_bytes());
+        assert_eq!(&reply[12..16], &1_u32.to_ne_bytes());
+        assert_eq!(&reply[16..20], &((12_u32 << 16) | 1).to_ne_bytes());
+        assert_eq!(&reply[20..24], &2_u32.to_ne_bytes());
+    }
+
+    #[test]
+    fn listener_free_clients_make_progress_independently_and_are_revoked_on_disconnect() {
+        let mut server = Server::new_without_listener().unwrap();
+        let mut stalled = server.connect_client().unwrap();
+        let mut responsive = server.connect_client().unwrap();
+        responsive.set_nonblocking(true).unwrap();
+
+        struct StalledClient(Child);
+
+        impl Drop for StalledClient {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        send_sync(&mut stalled);
+        let fd: std::os::fd::OwnedFd = stalled.into();
+        let stalled = StalledClient(
+            Command::new("/bin/sleep")
+                .arg("30")
+                .stdin(Stdio::from(fd))
+                .spawn()
+                .unwrap(),
+        );
+        send_sync(&mut responsive);
+        server.dispatch();
+        expect_sync(&mut responsive);
+        assert_eq!(server.state.clients.len(), 2);
+        assert!(server.state.client_process_ids.is_empty());
+
+        drop(stalled);
+        server.dispatch();
+        assert_eq!(server.state.clients.len(), 1);
+
+        // The same remaining connection can continue after its peer exits.
+        send_sync(&mut responsive);
+        server.dispatch();
+        expect_sync(&mut responsive);
+
+        drop(server);
+        assert_eq!(responsive.read(&mut [0]).unwrap(), 0);
     }
 }

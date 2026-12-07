@@ -13,9 +13,10 @@
 
 use optics_ui::Frame;
 use optics_ui::sys::optics_ui_icon_id;
-use tessera_design::Design;
 use tessera_desktop::settings::{SettingsAction, SettingsSnapshot};
 use tessera_i18n::{Localizer, Message};
+
+pub use crate::kit::{Kit, PageTint};
 
 /// Stable identifier for a settings module; also the deep-link segment
 /// (`tessera-settings display`).
@@ -66,6 +67,19 @@ pub enum ApplyPolicy {
     Explicit,
 }
 
+/// The state of an explicit-apply module's local draft, which drives the
+/// window's apply bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftState {
+    /// Nothing to apply.
+    Clean,
+    /// Edited and ready to apply.
+    Dirty,
+    /// Edited, but the draft cannot be applied as it stands; the message
+    /// says what to fix.
+    Invalid(Message),
+}
+
 /// Whether the module's authoritative backend is usable in this build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModuleAvailability {
@@ -78,7 +92,11 @@ pub enum ModuleAvailability {
 pub struct ModuleMetadata {
     pub id: ModuleId,
     pub title: Message,
+    /// One sentence under the page title saying what the page governs.
+    pub summary: Message,
     pub icon: optics_ui_icon_id,
+    /// Identity hue of the page's icon tile.
+    pub tint: PageTint,
     pub category: ModuleCategory,
     /// Lower-case search terms beyond the localized title.
     pub keywords: &'static [&'static str],
@@ -112,18 +130,27 @@ pub struct ModuleEvents {
 pub trait SettingsModule {
     fn metadata(&self) -> ModuleMetadata;
 
-    fn render(
-        &mut self,
-        frame: &mut Frame,
-        i18n: &Localizer,
-        design: &Design,
-        out: &mut ModuleEvents,
-    );
+    /// Build the page body. The host has already drawn the page header from
+    /// [`ModuleMetadata`]; the module adds its groups through `kit`.
+    fn render(&mut self, frame: &mut Frame, kit: &Kit, out: &mut ModuleEvents);
 
     /// Replace the module's authoritative snapshot. Modules keep local editor
     /// state only while it is dirty; each decides how a newer snapshot
     /// reconciles with its draft.
     fn update_settings(&mut self, snapshot: &SettingsSnapshot);
+
+    /// The draft behind the apply bar. Only [`ApplyPolicy::Explicit`]
+    /// modules hold drafts; instant modules keep the default.
+    fn draft_state(&self) -> DraftState {
+        DraftState::Clean
+    }
+
+    /// Emit the draft as intents. Called by the host's apply bar only while
+    /// [`Self::draft_state`] is [`DraftState::Dirty`].
+    fn apply(&mut self, _out: &mut ModuleEvents) {}
+
+    /// Discard the draft and return to the authoritative settings.
+    fn revert(&mut self) {}
 }
 
 /// Ordered module registry used for navigation, search, and deep links.
@@ -174,24 +201,20 @@ impl ModuleRegistry {
             .map(|module| module.id)
     }
 
-    /// Render one module's page. Returns `false` when no module has `id`.
-    pub fn render(
-        &mut self,
-        id: ModuleId,
-        frame: &mut Frame,
-        i18n: &Localizer,
-        design: &Design,
-        out: &mut ModuleEvents,
-    ) -> bool {
-        let Some(module) = self
-            .modules
+    /// The module registered under `id`.
+    pub fn module_mut(&mut self, id: ModuleId) -> Option<&mut (dyn SettingsModule + 'static)> {
+        self.modules
             .iter_mut()
             .find(|module| module.metadata().id == id)
-        else {
-            return false;
-        };
-        module.render(frame, i18n, design, out);
-        true
+            .map(|module| &mut **module)
+    }
+
+    /// The draft state of the module registered under `id`.
+    pub fn draft_state(&self, id: ModuleId) -> DraftState {
+        self.modules
+            .iter()
+            .find(|module| module.metadata().id == id)
+            .map_or(DraftState::Clean, |module| module.draft_state())
     }
 
     pub fn update_settings(&mut self, snapshot: &SettingsSnapshot) {

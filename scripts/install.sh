@@ -53,6 +53,7 @@ tessera
 tessera-idle
 tessera-lock
 tessera-settings
+tessera-shell
 tessera-mcp
 tessera-networkd
 tessera-cast
@@ -107,6 +108,7 @@ if [ -n "$optics_src" ]; then
                 -p tessera-idle \
                 -p tessera-lock \
                 -p tessera-settings \
+                -p tessera-shell-client \
                 -p tessera-mcp \
                 -p tessera-network-system \
                 -p tessera-cast
@@ -141,6 +143,7 @@ else
                 -p tessera-idle \
                 -p tessera-lock \
                 -p tessera-settings \
+                -p tessera-shell-client \
                 -p tessera-mcp \
                 -p tessera-network-system \
                 -p tessera-cast
@@ -220,6 +223,9 @@ install_file 0644 \
     "$repo_root/system/lib/systemd/user/tessera-shutdown.target" \
     /usr/lib/systemd/user/tessera-shutdown.target
 install_file 0644 \
+    "$repo_root/system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf" \
+    /usr/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf
+install_file 0644 \
     "$repo_root/system/share/applications/com.hihusky.Tessera.Settings.desktop" \
     /usr/share/applications/com.hihusky.Tessera.Settings.desktop
 install_file 0644 \
@@ -240,4 +246,5 @@ if [ -x /usr/bin/gtk-update-icon-cache ] && [ -d /usr/share/icons/hicolor ]; the
 fi
 
 printf '\nTessera installed.\n'
-printf 'Run systemctl --user daemon-reload and restart your session to use the new build.\n'
+printf 'Run sudo systemctl daemon-reload and systemctl --user daemon-reload.\n'
+printf 'Start a new systemd user manager session to apply the compositor limits.\n'

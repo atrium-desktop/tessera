@@ -208,7 +208,8 @@ build_workspace() {
         -p tessera-lock \
         -p tessera-network-system \
         -p tessera-cast \
-        -p tessera-settings
+        -p tessera-settings \
+        -p tessera-shell-client
     cargo "$@"
 }
 

@@ -247,3 +247,49 @@ fn running_windows_fold_into_pinned_app_tile_without_bento_cells() {
     assert!(tiles[0].running);
     assert_eq!(tiles[0].windows, vec![WindowId(1), WindowId(2)]);
 }
+
+#[test]
+fn the_input_region_covers_every_captured_point_on_every_edge() {
+    let display = (1280.0, 800.0);
+    let catalog = crate::component::AppCatalog {
+        apps: vec![sample_entry("a", "A"), sample_entry("b", "B")],
+        pinned: vec![sample_entry("a", "A"), sample_entry("b", "B")],
+        ..Default::default()
+    };
+    for position in [
+        DockPosition::Top,
+        DockPosition::Bottom,
+        DockPosition::Left,
+        DockPosition::Right,
+    ] {
+        let mut dock = Dock::new();
+        dock.update(ChromeUpdate::AppCatalog(&catalog));
+        dock.position = position;
+        crate::tests::assert_input_region_covers_capture(&dock, display);
+
+        // An open hover surface with its corridor.
+        let owner = dock.pointer_bounds(display);
+        dock.hover_owner_bounds = Some(owner);
+        dock.hover_surface_bounds = Some(Rect {
+            x: 400.0,
+            y: 300.0,
+            w: 300.0,
+            h: 160.0,
+        });
+        crate::tests::assert_input_region_covers_capture(&dock, display);
+    }
+}
+
+#[test]
+fn a_hidden_or_silenced_dock_takes_no_input() {
+    let display = (1280.0, 800.0);
+    let ws = tessera_desktop::workspace::WorkspaceSnapshot {
+        outputs: Vec::new(),
+    };
+    let mut hidden = Dock::new();
+    hidden.set_autohide(true);
+    assert!(hidden.input_region(display, &[], &ws).is_empty());
+    let mut fullscreen = Dock::new();
+    fullscreen.apply_space_use(SpaceUse::Fullscreen);
+    assert!(fullscreen.input_region(display, &[], &ws).is_empty());
+}

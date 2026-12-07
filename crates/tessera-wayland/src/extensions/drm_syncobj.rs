@@ -573,7 +573,7 @@ unsafe extern "C" fn syncobj_manager_get_surface(
         if surface.is_null() {
             return;
         }
-        if !(*surface).drm_syncobj.is_null() || !(*surface).explicit_sync.is_null() {
+        if !(*surface).drm_syncobj.is_null() {
             ffi::wl_resource_post_error(
                 resource,
                 MANAGER_ERR_SURFACE_EXISTS,

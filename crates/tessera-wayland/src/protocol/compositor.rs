@@ -5,6 +5,7 @@ use crate::*;
 static COMPOSITOR_IMPL: ffi::wl_compositor_interface_impl = ffi::wl_compositor_interface_impl {
     create_surface: compositor_create_surface,
     create_region: compositor_create_region,
+    release: res_destroy,
 };
 
 pub(crate) unsafe extern "C" fn compositor_bind(
@@ -51,6 +52,7 @@ unsafe extern "C" fn compositor_create_surface(
         }
         let rec = Box::into_raw(Box::new(SurfaceRec::new(surface)));
         (*rec).state = state;
+        (*rec).surface_version = ver;
         (*rec).client_id = (*state).ensure_client(client);
         (*rec).index = (*state).surfaces.len();
         ffi::wl_resource_set_implementation(
@@ -60,6 +62,52 @@ unsafe extern "C" fn compositor_create_surface(
             Some(surface_resource_destroy),
         );
         (*state).surfaces.push(rec);
+        send_surface_preferred_buffer_hints(rec);
+    }
+}
+
+/// Emit `wl_surface.preferred_buffer_scale` and
+/// `wl_surface.preferred_buffer_transform` (wl_surface v6+) when the surface's
+/// preferred scale or transform changes.
+pub(crate) unsafe fn send_surface_preferred_buffer_hints(rec: *mut SurfaceRec) {
+    unsafe {
+        if rec.is_null()
+            || (*rec).resource.is_null()
+            || (*rec).state.is_null()
+            || (*rec).surface_version < 6
+        {
+            return;
+        }
+        let state = &*(*rec).state;
+        let preferred_scale = extensions::session_lock_surface_preferred_scale_120(rec)
+            .map(|s120| s120.div_ceil(120).max(1) as i32)
+            .unwrap_or_else(|| (state.output_geometry.scale.0.ceil() as i32).max(1));
+        if (*rec).last_preferred_scale != Some(preferred_scale) {
+            (*rec).last_preferred_scale = Some(preferred_scale);
+            ffi::wl_resource_post_event(
+                (*rec).resource,
+                ffi::WL_SURFACE_PREFERRED_BUFFER_SCALE,
+                preferred_scale,
+            );
+        }
+        let preferred_transform = match state.output_geometry.transform {
+            tessera_primitives::Transform::Normal => 0u32,
+            tessera_primitives::Transform::Rotate90 => 1,
+            tessera_primitives::Transform::Rotate180 => 2,
+            tessera_primitives::Transform::Rotate270 => 3,
+            tessera_primitives::Transform::FlipHorizontal => 4,
+            tessera_primitives::Transform::FlipRotate90 => 5,
+            tessera_primitives::Transform::FlipRotate180 => 6,
+            tessera_primitives::Transform::FlipRotate270 => 7,
+        };
+        if (*rec).last_preferred_transform != Some(preferred_transform) {
+            (*rec).last_preferred_transform = Some(preferred_transform);
+            ffi::wl_resource_post_event(
+                (*rec).resource,
+                ffi::WL_SURFACE_PREFERRED_BUFFER_TRANSFORM,
+                preferred_transform,
+            );
+        }
     }
 }
 
@@ -96,6 +144,8 @@ static SURFACE_IMPL: ffi::wl_surface_interface_impl = ffi::wl_surface_interface_
     set_buffer_transform: surface_set_buffer_transform,
     set_buffer_scale: surface_set_buffer_scale,
     damage_buffer: surface_damage_buffer,
+    offset: surface_offset,
+    get_release: surface_get_release,
 };
 
 /// Maximum number of exact rectangles retained for one surface between
@@ -286,10 +336,79 @@ unsafe extern "C" fn surface_attach(
     y: i32,
 ) {
     unsafe {
+        if ffi::wl_resource_get_version(resource) >= 5 && (x != 0 || y != 0) {
+            ffi::wl_resource_post_error(
+                resource,
+                ffi::WL_SURFACE_ERROR_INVALID_OFFSET,
+                c"wl_surface.attach x and y must be 0 in version >= 5; use wl_surface.offset"
+                    .as_ptr(),
+            );
+            return;
+        }
         let rec = ffi::wl_resource_get_user_data(resource) as *mut SurfaceRec;
         (*rec).pending_buffer = buffer;
         (*rec).pending_buffer_set = true;
-        (*rec).pending_attach_offset = tessera_primitives::Point { x, y };
+        if ffi::wl_resource_get_version(resource) < 5 {
+            (*rec).pending_attach_offset = tessera_primitives::Point { x, y };
+        }
+    }
+}
+
+unsafe extern "C" fn surface_offset(
+    _client: *mut ffi::wl_client,
+    resource: *mut ffi::wl_resource,
+    x: i32,
+    y: i32,
+) {
+    unsafe {
+        let rec = ffi::wl_resource_get_user_data(resource) as *mut SurfaceRec;
+        if !rec.is_null() {
+            (*rec).pending_attach_offset = tessera_primitives::Point { x, y };
+        }
+    }
+}
+
+unsafe extern "C" fn surface_get_release(
+    client: *mut ffi::wl_client,
+    resource: *mut ffi::wl_resource,
+    callback_id: u32,
+) {
+    unsafe {
+        let rec = ffi::wl_resource_get_user_data(resource) as *mut SurfaceRec;
+        if rec.is_null() {
+            return;
+        }
+        let cb = ffi::checked_resource_create(client, &ffi::wl_callback_interface, 1, callback_id);
+        if cb.is_null() {
+            return;
+        }
+        ffi::wl_resource_set_implementation(
+            cb,
+            std::ptr::null(),
+            rec as *mut c_void,
+            Some(release_callback_resource_destroy),
+        );
+        (*rec).pending_release_callbacks.push(cb);
+    }
+}
+
+unsafe extern "C" fn release_callback_resource_destroy(resource: *mut ffi::wl_resource) {
+    unsafe {
+        let rec = ffi::wl_resource_get_user_data(resource) as *mut SurfaceRec;
+        if rec.is_null() {
+            return;
+        }
+        (*rec)
+            .pending_release_callbacks
+            .retain(|&cb| cb != resource);
+        (*rec)
+            .current_release_callbacks
+            .retain(|&cb| cb != resource);
+        if !(*rec).state.is_null() {
+            for retired in &mut (*(*rec).state).retired_buffer_releases {
+                retired.release_callbacks.retain(|&cb| cb != resource);
+            }
+        }
     }
 }
 
@@ -318,12 +437,11 @@ unsafe fn retire_surface_buffer(rec: *mut SurfaceRec) {
             return;
         }
         let buffer = std::mem::replace(&mut (*rec).current_buffer, std::ptr::null_mut());
-        let explicit_release =
-            std::mem::replace(&mut (*rec).current_explicit_release, std::ptr::null_mut());
+        let mut release_callbacks = std::mem::take(&mut (*rec).current_release_callbacks);
         let mut syncobj_release = (*rec).current_syncobj_release.take();
         let presented_outputs = std::mem::take(&mut (*rec).current_buffer_presented_outputs);
         let presented_all = std::mem::replace(&mut (*rec).current_buffer_presented_all, false);
-        if buffer.is_null() && explicit_release.is_null() && syncobj_release.is_none() {
+        if buffer.is_null() && release_callbacks.is_empty() && syncobj_release.is_none() {
             return;
         }
         let presented = presented_all || !presented_outputs.is_empty();
@@ -338,7 +456,7 @@ unsafe fn retire_surface_buffer(rec: *mut SurfaceRec) {
                     .retired_buffer_releases
                     .push(RetiredBufferRelease {
                         buffer,
-                        explicit_release,
+                        release_callbacks,
                         syncobj_release,
                         pending_outputs,
                         collected_fences: Vec::new(),
@@ -352,12 +470,11 @@ unsafe fn retire_surface_buffer(rec: *mut SurfaceRec) {
                 if !buffer.is_null() {
                     ffi::wl_resource_post_event(buffer, ffi::WL_BUFFER_RELEASE);
                 }
-                if !explicit_release.is_null() {
-                    ffi::wl_resource_post_event(
-                        explicit_release,
-                        ffi::ZWP_LINUX_BUFFER_RELEASE_V1_IMMEDIATE_RELEASE,
-                    );
-                    ffi::wl_resource_destroy(explicit_release);
+                for cb in release_callbacks.drain(..) {
+                    if !cb.is_null() {
+                        ffi::wl_resource_post_event(cb, ffi::WL_CALLBACK_DONE, 0u32);
+                        ffi::wl_resource_destroy(cb);
+                    }
                 }
                 if let Some(ref mut release) = syncobj_release {
                     release.signal(None);
@@ -1121,11 +1238,29 @@ pub(crate) unsafe extern "C" fn surface_commit(
             || viewport_dst_changed
             || (*rec).pending_transform != (*rec).buffer_transform
             || (*rec).pending_scale != (*rec).buffer_scale;
+        let alpha_changed =
+            ((*rec).alpha_multiplier - (*rec).pending_alpha_multiplier).abs() > f32::EPSILON;
+        let color_repr_changed = (*rec).color_representation != (*rec).pending_color_representation;
         let visual_metadata_changed = (*rec).pending_window_geometry.is_some()
             || geometry_revision_changed
             || (*rec).pending_opaque_region.is_some()
             || (*rec).pending_image_description.is_some()
+            || alpha_changed
+            || color_repr_changed
             || (*rec).pending_damage_reported;
+        if alpha_changed {
+            (*rec).alpha_multiplier = (*rec).pending_alpha_multiplier;
+        }
+        if color_repr_changed {
+            (*rec).color_representation = (*rec).pending_color_representation;
+        }
+        let wait_barrier = std::mem::take(&mut (*rec).pending_fifo_wait_barrier);
+        let set_barrier = std::mem::take(&mut (*rec).pending_fifo_set_barrier);
+        (*rec).fifo_wait_blocked = wait_barrier && (*rec).fifo_barrier_pending;
+        if set_barrier {
+            (*rec).fifo_barrier_pending = true;
+        }
+        (*rec).commit_timestamp_ns = (*rec).pending_commit_timestamp_ns.take();
         let old_window_size = (*rec).window.size;
         if let Some(region) = (*rec).pending_input_region.take() {
             (*rec).input_region = region;
@@ -1189,7 +1324,13 @@ pub(crate) unsafe extern "C" fn surface_commit(
         let buffer = (*rec).pending_buffer;
         let buffer_set = std::mem::take(&mut (*rec).pending_buffer_set);
         let scene_changed = buffer_set || visual_metadata_changed;
-        if !extensions::explicit_sync_surface_committed(rec, buffer_set, buffer) {
+        if !(*rec).pending_release_callbacks.is_empty() && (!buffer_set || buffer.is_null()) {
+            ffi::wl_resource_post_error(
+                resource,
+                ffi::WL_SURFACE_ERROR_NO_BUFFER,
+                c"wl_surface.get_release requires a non-null buffer attached in the same commit"
+                    .as_ptr(),
+            );
             return;
         }
         if !extensions::drm_syncobj_surface_committed(rec, buffer_set, buffer) {
@@ -1408,6 +1549,7 @@ pub(crate) unsafe extern "C" fn surface_commit(
             }
         }
         extensions::session_lock_surface_committed(rec);
+        extensions::shell_panel_surface_committed(rec);
     }
 }
 
@@ -1706,9 +1848,14 @@ unsafe extern "C" fn surface_resource_destroy(resource: *mut ffi::wl_resource) {
         extensions::tearing_control_surface_destroyed(rec);
         extensions::content_type_surface_destroyed(rec);
         extensions::color_management_surface_destroyed(rec);
+        extensions::alpha_modifier_surface_destroyed(rec);
+        extensions::color_representation_surface_destroyed(rec);
+        extensions::fifo_surface_destroyed(rec);
+        extensions::commit_timing_surface_destroyed(rec);
+        extensions::xdg_dialog_surface_destroyed(rec);
         extensions::session_lock_surface_destroyed(rec);
+        extensions::shell_panel_surface_destroyed(rec);
         extensions::idle_inhibit_surface_destroyed(rec);
-        extensions::explicit_sync_surface_destroyed(rec);
         extensions::drm_syncobj_surface_destroyed(rec);
         extensions::input_popup_surface_destroyed(rec);
         extensions::xdg_foreign_surface_destroyed(rec, (*rec).state);
@@ -1716,21 +1863,18 @@ unsafe extern "C" fn surface_resource_destroy(resource: *mut ffi::wl_resource) {
         // presentation feedback as discarded (ADR-0122).
         extensions::discard_surface_feedback(rec);
         discard_surface_frame_callbacks(rec);
+        for cb in std::mem::take(&mut (*rec).pending_release_callbacks) {
+            if !cb.is_null() {
+                ffi::wl_resource_set_user_data(cb, std::ptr::null_mut());
+                ffi::wl_resource_destroy(cb);
+            }
+        }
         retire_surface_buffer(rec);
         if (*rec).committed_acquire_fence >= 0 {
             libc_close((*rec).committed_acquire_fence);
             (*rec).committed_acquire_fence = -1;
         }
         (*rec).committed_syncobj_acquire = None;
-        if !(*rec).committed_explicit_release.is_null() {
-            let release =
-                std::mem::replace(&mut (*rec).committed_explicit_release, std::ptr::null_mut());
-            ffi::wl_resource_post_event(
-                release,
-                ffi::ZWP_LINUX_BUFFER_RELEASE_V1_IMMEDIATE_RELEASE,
-            );
-            ffi::wl_resource_destroy(release);
-        }
         if let Some(mut release) = (*rec).committed_syncobj_release.take() {
             release.signal(None);
         }
@@ -2175,13 +2319,31 @@ unsafe fn apply_committed_buffer(
                     (*rec).generation = (*rec).generation.wrapping_add(1);
                     (*rec).mapped = true;
                     (*rec).current_buffer = buffer;
-                    (*rec).current_explicit_release = std::mem::replace(
-                        &mut (*rec).committed_explicit_release,
-                        std::ptr::null_mut(),
-                    );
+                    (*rec).current_release_callbacks =
+                        std::mem::take(&mut (*rec).pending_release_callbacks);
                     (*rec).current_syncobj_release = (*rec).committed_syncobj_release.take();
                     (*rec).current_buffer_presented_outputs.clear();
                     (*rec).current_buffer_presented_all = false;
+                }
+                (*rec).pending_buffer = std::ptr::null_mut();
+            } else if let Some(spb) = extensions::single_pixel_buffer_get(buffer) {
+                let (bgra, opaque) = spb.to_bgra8();
+                retire_surface_buffer(rec);
+                (*rec).dmabuf = None;
+                (*rec).content_is_dmabuf = false;
+                (*rec).shm_opaque = opaque;
+                (*rec).width = 1;
+                (*rec).height = 1;
+                (*rec).pixels.clear();
+                (*rec).pixels.extend_from_slice(&bgra);
+                (*rec).generation = (*rec).generation.wrapping_add(1);
+                (*rec).mapped = true;
+                ffi::wl_resource_post_event(buffer, ffi::WL_BUFFER_RELEASE);
+                for cb in std::mem::take(&mut (*rec).pending_release_callbacks) {
+                    if !cb.is_null() {
+                        ffi::wl_resource_post_event(cb, ffi::WL_CALLBACK_DONE, 0u32);
+                        ffi::wl_resource_destroy(cb);
+                    }
                 }
                 (*rec).pending_buffer = std::ptr::null_mut();
             } else {
@@ -2321,16 +2483,11 @@ unsafe fn apply_committed_buffer(
                     }
                 }
                 ffi::wl_resource_post_event(buffer, ffi::WL_BUFFER_RELEASE);
-                if !(*rec).committed_explicit_release.is_null() {
-                    let release = std::mem::replace(
-                        &mut (*rec).committed_explicit_release,
-                        std::ptr::null_mut(),
-                    );
-                    ffi::wl_resource_post_event(
-                        release,
-                        ffi::ZWP_LINUX_BUFFER_RELEASE_V1_IMMEDIATE_RELEASE,
-                    );
-                    ffi::wl_resource_destroy(release);
+                for cb in std::mem::take(&mut (*rec).pending_release_callbacks) {
+                    if !cb.is_null() {
+                        ffi::wl_resource_post_event(cb, ffi::WL_CALLBACK_DONE, 0u32);
+                        ffi::wl_resource_destroy(cb);
+                    }
                 }
                 (*rec).pending_buffer = std::ptr::null_mut();
             }

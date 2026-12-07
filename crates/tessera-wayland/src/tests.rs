@@ -7,6 +7,7 @@ mod drag_e2e;
 mod output_damage;
 mod popup_e2e;
 mod protocol_state;
+mod shell;
 mod transitions;
 
 /// Source of a Wayland client probe under this crate's `tests/fixtures/`.

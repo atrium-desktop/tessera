@@ -1,11 +1,14 @@
 # tessera-shell
 
-`tessera-shell` hosts compositor chrome built on optics-ui and exposes user interaction
-as typed intents to the compositor loop.
+`tessera-shell` is the chrome library both chrome hosts share: the
+compositor, which hosts trusted and scene-dependent chrome, and the
+supervised `tessera-shell` process (`tessera-shell-client`), which hosts the
+ordinary chrome (ADR-0297). It exposes user interaction as typed intents to
+the hosting loop.
 
 ## Responsibilities
 
-- Own the optics-ui context bound to the compositor's gfx device.
+- Own the optics-ui context bound to the hosting process's gfx device.
 - Host pluggable `Chrome` components in a defined render order.
 - Own the shared chrome contract — `Chrome`, `ChromeCommand`, `ChromeUpdate`,
   `ChromeEvents`, and the `AppCatalog` snapshot — and provide the built-in
@@ -22,6 +25,9 @@ as typed intents to the compositor loop.
   and transactional-reload runtime used by the lock and Control Center.
 - Draw the launcher, notification toasts, Overview, the Interaction Domain transfer shelf,
   and trusted Agent operation feedback.
+- Answer each component's input region (`Chrome::input_region`) for a host
+  that routes the pointer by region, and provide the shared application
+  catalog (`catalog`, feature `app-catalog`).
 - Consume window, workspace, Interaction Domain, application, notification, and input
   snapshots.
 - Report focus, minimize, close, launch, workspace, and notification intents

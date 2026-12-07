@@ -9,11 +9,15 @@
 //!
 //! The tiers are therefore:
 //!
-//! * **Every threshold above the lowest** raises the transient system OSD
-//!   ([`tessera_shell::SystemOsd`]) — a reading in the corner for a couple of
-//!   seconds that never takes the pointer or the keyboard.
-//! * **The lowest threshold** raises the barrier ([`BatteryAlert`]), because that
-//!   is the crossing after which the session actually ends.
+//! * **Every threshold above the lowest** raises the transient system OSD — a
+//!   reading in the corner for a couple of seconds that never takes the
+//!   pointer or the keyboard.
+//! * **The lowest threshold** raises the barrier, because that is the crossing
+//!   after which the session actually ends.
+//!
+//! Both are presented by the shell client (ADR-0297). A crossing observed
+//! while no shell panel is bound is not latched, so a restarted shell still
+//! receives it on the next sample.
 //!
 //! Once per threshold per discharge cycle, recovery rearm, and charge reset all
 //! live in the tested latch (`tessera_desktop::system::BatteryWarningLatches`);
@@ -44,8 +48,8 @@ impl CompositorRuntime<'_> {
             || self.pending_confirm_pick.is_some()
             || self.pending_capability_pick.is_some()
             || self.shell.screenshot_active()
-            || self.shell.control_center_active()
             || self.shell.window_switcher_active()
+            || !self.server.shell_panel_bound()
         {
             return;
         }
@@ -63,22 +67,25 @@ impl CompositorRuntime<'_> {
         // The lowest configured threshold is the one that ends the session.
         let critical = thresholds.iter().min().copied() == Some(threshold);
         if critical {
-            self.shell
-                .start_battery_alert(tessera_shell::component::BatteryAlertParams {
+            self.server
+                .send_shell_command(&tessera_wayland::ShellCommand::BatteryAlert {
                     percent: battery.percent,
                     critical,
                 });
         } else {
-            self.shell.show_osd(tessera_shell::component::OsdParams {
-                kind: tessera_shell::component::OsdKind::Battery,
-                title: self
-                    .shell
-                    .localizer()
-                    .osd_battery_low(battery.percent, false),
-                detail: None,
-                level: Some(battery.percent),
-                critical: false,
-            });
+            self.server
+                .send_shell_command(&tessera_wayland::ShellCommand::ShowOsd(
+                    tessera_wayland::ShellOsd {
+                        kind: tessera_wayland::ShellOsdKind::Battery,
+                        title: self
+                            .shell
+                            .localizer()
+                            .osd_battery_low(battery.percent, false),
+                        detail: None,
+                        level: Some(battery.percent),
+                        critical: false,
+                    },
+                ));
         }
         // Both surfaces are shell mutations outside the signed paths; without
         // damage the tick that carried an unchanged sample would present

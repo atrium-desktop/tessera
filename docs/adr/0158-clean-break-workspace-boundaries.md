@@ -10,6 +10,7 @@ superseded_by: null
 
 - Status: Accepted
 - Date: 2026-09-17
+- Amended by: [ADR-0294](0294-compositor-authority-and-restartable-desktop-shell.md)
 - Scope: workspace package architecture
 - Deciders: Tessera maintainers
 - Amended by: [ADR-0159](0159-package-boundaries-follow-capabilities.md) — *Package boundaries follow capabilities*

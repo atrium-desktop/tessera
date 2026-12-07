@@ -1,19 +1,18 @@
-use optics_ui::{Align, Frame, LayoutOpts};
-use tessera_design::Design;
+use optics_ui::{Align, CornerRadii, Frame, Insets, LayoutOpts};
 use tessera_design::icons::Glyph;
 use tessera_desktop::settings::SettingsAction;
 use tessera_desktop::settings::SettingsSnapshot;
-use tessera_i18n::{Localizer, Message};
+use tessera_i18n::Message;
 use tessera_primitives::input::KeyboardConfig;
 use tessera_primitives::input::MouseStatus;
 use tessera_primitives::input::TouchpadScrollMethod;
 use tessera_primitives::input::TouchpadStatus;
 
+use crate::kit::{Callout, ControlState, Group, SliderSpec, Tone, metrics, weight};
 use crate::module::{
-    ApplyPolicy, ModuleAvailability, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata,
-    SettingsModule,
+    ApplyPolicy, Kit, ModuleAvailability, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata,
+    PageTint, SettingsModule,
 };
-use crate::widgets::{section_heading_layout, settings_card_layout, unavailable_row};
 
 pub(crate) const INPUT_MODULE_ID: ModuleId = ModuleId::new("input");
 
@@ -51,7 +50,9 @@ impl SettingsModule for InputModule {
         ModuleMetadata {
             id: INPUT_MODULE_ID,
             title: Message::Input,
+            summary: Message::InputDescription,
             icon: Glyph::MousePointer.id(),
+            tint: PageTint::Graphite,
             category: ModuleCategory::Hardware,
             keywords: &[
                 "input", "keyboard", "repeat", "mouse", "pointer", "speed", "scroll", "touchpad",
@@ -62,13 +63,8 @@ impl SettingsModule for InputModule {
         }
     }
 
-    fn render(
-        &mut self,
-        frame: &mut Frame,
-        i18n: &Localizer,
-        design: &Design,
-        out: &mut ModuleEvents,
-    ) {
+    fn render(&mut self, frame: &mut Frame, kit: &Kit, out: &mut ModuleEvents) {
+        let i18n = kit.i18n();
         // The whole domain commits as one coherent profile; draft edits in
         // local copies and emit one SetInput action when anything moved.
         let mut touchpad = self.touchpad.config;
@@ -86,305 +82,164 @@ impl SettingsModule for InputModule {
             |capability: bool| self.touchpad.configurable && touchpad_devices && capability;
         let can_edit_mouse =
             |capability: bool| self.mouse.configurable && mouse_devices && capability;
+        let slow_fast = Some((i18n.text(Message::Slow), i18n.text(Message::Fast)));
 
-        frame
-            .column()
-            .with_opts(&LayoutOpts {
-                gap: 5.0,
-                cross: Align::Stretch,
-                ..Default::default()
-            })
-            .show(|frame| {
-                frame.heading(i18n.text(Message::Input), 2);
-                frame.label_with(
-                    i18n.text(Message::InputDescription),
-                    &optics_ui::LabelOpts {
-                        size: design.typography.label,
-                        ..Default::default()
-                    },
-                );
-                if !self.touchpad.configurable && !self.mouse.configurable {
-                    frame.label_with(
-                        i18n.text(Message::InputHostManaged),
-                        &optics_ui::LabelOpts {
-                            size: design.typography.footnote,
-                            wrap: true,
-                            max_width: 560.0,
-                            ..Default::default()
-                        },
-                    );
-                } else {
-                    let mut devices: Vec<String> = Vec::new();
-                    if touchpad_devices {
-                        devices.extend(self.touchpad.device_names.iter().cloned());
-                    }
-                    if mouse_devices {
-                        devices.extend(self.mouse.device_names.iter().cloned());
-                    }
-                    if devices.is_empty() {
-                        frame.label_with(
-                            i18n.text(Message::NoTouchpadDetected),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.footnote,
-                                wrap: true,
-                                max_width: 560.0,
-                                ..Default::default()
-                            },
-                        );
-                    } else {
-                        devices.sort();
-                        devices.dedup();
-                        frame.label_with(
-                            &devices.join(" · "),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.footnote,
-                                ..Default::default()
-                            },
-                        );
-                    }
-                }
-            });
+        if !self.touchpad.configurable && !self.mouse.configurable {
+            kit.callout(
+                frame,
+                &Callout::new(
+                    "input-host-managed",
+                    Tone::Info,
+                    i18n.text(Message::InputHostManaged),
+                ),
+            );
+        } else {
+            let mut devices: Vec<String> = Vec::new();
+            if touchpad_devices {
+                devices.extend(self.touchpad.device_names.iter().cloned());
+            }
+            if mouse_devices {
+                devices.extend(self.mouse.device_names.iter().cloned());
+            }
+            devices.sort();
+            devices.dedup();
+            if devices.is_empty() {
+                kit.footnote(frame, i18n.text(Message::NoTouchpadDetected));
+            } else {
+                device_pills(frame, kit, &devices);
+            }
+        }
 
         // ---- Keyboard -------------------------------------------------
-        frame
-            .column()
-            .with_opts(&settings_card_layout(design))
-            .show(|frame| {
-                frame.heading(i18n.text(Message::Keyboard), 3);
-                frame.label_with(
-                    i18n.text(Message::KeyboardRepeatDescription),
-                    &optics_ui::LabelOpts {
-                        size: design.typography.footnote,
-                        wrap: true,
-                        max_width: 560.0,
-                        ..Default::default()
+        kit.group(
+            frame,
+            "input-keyboard",
+            Some(i18n.text(Message::Keyboard)),
+            Some(i18n.text(Message::KeyboardRepeatDescription)),
+            |group| {
+                let rate = keyboard_rate.round() as u32;
+                let rate_text = if rate == 0 {
+                    i18n.text(Message::RepeatDisabled).to_owned()
+                } else {
+                    format!("{rate} / {}", i18n.text(Message::RepeatRateUnit))
+                };
+                changed |= group.slider(
+                    &SliderSpec {
+                        id: "keyboard-repeat-rate",
+                        title: i18n.text(Message::RepeatRate),
+                        value_text: &rate_text,
+                        range: (0.0, tessera_primitives::input::MAX_REPEAT_RATE as f32),
+                        ends: Some((i18n.text(Message::RepeatDisabled), i18n.text(Message::Fast))),
+                        state: ControlState::Enabled,
                     },
-                );
-                frame.separator();
-                frame
-                    .row()
-                    .with_opts(&section_heading_layout())
-                    .show(|frame| {
-                        frame.label_with(
-                            i18n.text(Message::RepeatRate),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.label,
-                                ..Default::default()
-                            },
-                        );
-                        frame.flex(1.0);
-                        frame.spacer(0.0);
-                        frame.label_with(
-                            &format!(
-                                "{} / {}",
-                                keyboard_rate.round() as u32,
-                                i18n.text(Message::RepeatRateUnit)
-                            ),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.footnote,
-                                ..Default::default()
-                            },
-                        );
-                    });
-                changed |= frame.slider(
-                    "##keyboard-repeat-rate",
                     &mut keyboard_rate,
-                    0.0,
-                    tessera_primitives::input::MAX_REPEAT_RATE as f32,
                 );
-                frame
-                    .row()
-                    .with_opts(&LayoutOpts {
-                        height: 18.0,
-                        cross: Align::Center,
-                        ..Default::default()
-                    })
-                    .show(|frame| {
-                        frame.label_with(
-                            i18n.text(Message::RepeatDisabled),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.caption,
-                                ..Default::default()
-                            },
-                        );
-                        frame.flex(1.0);
-                        frame.spacer(0.0);
-                        frame.label_with(
-                            i18n.text(Message::Fast),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.caption,
-                                ..Default::default()
-                            },
-                        );
-                    });
-
-                frame
-                    .row()
-                    .with_opts(&section_heading_layout())
-                    .show(|frame| {
-                        frame.label_with(
-                            i18n.text(Message::RepeatDelay),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.label,
-                                ..Default::default()
-                            },
-                        );
-                        frame.flex(1.0);
-                        frame.spacer(0.0);
-                        frame.label_with(
-                            &format!(
-                                "{} {}",
-                                keyboard_delay.round() as u32,
-                                i18n.text(Message::Milliseconds)
-                            ),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.footnote,
-                                ..Default::default()
-                            },
-                        );
-                    });
-                changed |= frame.slider(
-                    "##keyboard-repeat-delay",
+                let delay_text = format!(
+                    "{} {}",
+                    keyboard_delay.round() as u32,
+                    i18n.text(Message::Milliseconds)
+                );
+                changed |= group.slider(
+                    &SliderSpec {
+                        id: "keyboard-repeat-delay",
+                        title: i18n.text(Message::RepeatDelay),
+                        value_text: &delay_text,
+                        range: (50.0, tessera_primitives::input::MAX_REPEAT_DELAY_MS as f32),
+                        ends: Some((i18n.text(Message::Fast), i18n.text(Message::Slow))),
+                        state: ControlState::Enabled,
+                    },
                     &mut keyboard_delay,
-                    50.0,
-                    tessera_primitives::input::MAX_REPEAT_DELAY_MS as f32,
                 );
-                frame
-                    .row()
-                    .with_opts(&LayoutOpts {
-                        height: 18.0,
-                        cross: Align::Center,
-                        ..Default::default()
-                    })
-                    .show(|frame| {
-                        frame.label_with(
-                            i18n.text(Message::Slow),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.caption,
-                                ..Default::default()
-                            },
-                        );
-                        frame.flex(1.0);
-                        frame.spacer(0.0);
-                        frame.label_with(
-                            i18n.text(Message::Fast),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.caption,
-                                ..Default::default()
-                            },
-                        );
-                    });
-            });
+            },
+        );
 
         // ---- Mouse ----------------------------------------------------
-        frame
-            .column()
-            .with_opts(&settings_card_layout(design))
-            .show(|frame| {
-                frame.heading(i18n.text(Message::Mouse), 3);
-                render_pointer_speed(
-                    frame,
-                    i18n,
-                    design,
+        kit.group(
+            frame,
+            "input-mouse",
+            Some(i18n.text(Message::Mouse)),
+            None,
+            |group| {
+                changed |= pointer_speed(
+                    group,
                     "mouse",
                     &mut mouse.pointer_speed,
                     can_edit_mouse(self.mouse.capabilities.pointer_speed),
-                    &mut changed,
+                    slow_fast,
                 );
-                render_scroll_speed(
-                    frame,
-                    i18n,
-                    design,
+                changed |= scroll_speed(
+                    group,
                     "mouse",
                     &mut mouse.scroll_speed,
                     // The scroll factor applies to wheel motion from any
                     // configurable pointer, independent of the other rows.
                     self.mouse.configurable && mouse_devices,
-                    &mut changed,
+                    slow_fast,
                 );
-                frame.separator();
-                changed |= frame
-                    .setting_switch(
-                        "mouse-natural-scroll",
-                        i18n.text(Message::NaturalScroll),
-                        i18n.text(Message::NaturalScrollDescription),
-                        &mut mouse.natural_scroll,
-                        !can_edit_mouse(self.mouse.capabilities.natural_scroll),
-                    )
-                    .changed;
-            });
+                changed |= group.switch(
+                    "mouse-natural-scroll",
+                    i18n.text(Message::NaturalScroll),
+                    Some(i18n.text(Message::NaturalScrollDescription)),
+                    &mut mouse.natural_scroll,
+                    can_edit_mouse(self.mouse.capabilities.natural_scroll),
+                );
+            },
+        );
 
         // ---- Touchpad -------------------------------------------------
-        frame
-            .column()
-            .with_opts(&settings_card_layout(design))
-            .show(|frame| {
-                frame.heading(i18n.text(Message::Touchpad), 3);
-                changed |= frame
-                    .setting_switch(
-                        "touchpad-tap-to-click",
-                        i18n.text(Message::TapToClick),
-                        i18n.text(Message::TapToClickDescription),
-                        &mut touchpad.tap_to_click,
-                        !can_edit_touchpad(self.touchpad.capabilities.tap_to_click),
-                    )
-                    .changed;
-                changed |= frame
-                    .setting_switch(
-                        "touchpad-tap-and-drag",
-                        i18n.text(Message::TapAndDrag),
-                        i18n.text(Message::TapAndDragDescription),
-                        &mut touchpad.tap_and_drag,
-                        !touchpad.tap_to_click
-                            || !can_edit_touchpad(self.touchpad.capabilities.tap_and_drag),
-                    )
-                    .changed;
-                changed |= frame
-                    .setting_switch(
-                        "touchpad-drag-lock",
-                        i18n.text(Message::DragLock),
-                        i18n.text(Message::DragLockDescription),
-                        &mut touchpad.drag_lock,
-                        !touchpad.tap_to_click
-                            || !touchpad.tap_and_drag
-                            || !can_edit_touchpad(self.touchpad.capabilities.drag_lock),
-                    )
-                    .changed;
-                changed |= frame
-                    .setting_switch(
-                        "touchpad-disable-while-typing",
-                        i18n.text(Message::DisableWhileTyping),
-                        i18n.text(Message::DisableWhileTypingDescription),
-                        &mut touchpad.disable_while_typing,
-                        !can_edit_touchpad(self.touchpad.capabilities.disable_while_typing),
-                    )
-                    .changed;
-
-                frame.separator();
-                render_pointer_speed(
-                    frame,
-                    i18n,
-                    design,
+        kit.group(
+            frame,
+            "input-touchpad",
+            Some(i18n.text(Message::Touchpad)),
+            None,
+            |group| {
+                changed |= group.switch(
+                    "touchpad-tap-to-click",
+                    i18n.text(Message::TapToClick),
+                    Some(i18n.text(Message::TapToClickDescription)),
+                    &mut touchpad.tap_to_click,
+                    can_edit_touchpad(self.touchpad.capabilities.tap_to_click),
+                );
+                changed |= group.switch(
+                    "touchpad-tap-and-drag",
+                    i18n.text(Message::TapAndDrag),
+                    Some(i18n.text(Message::TapAndDragDescription)),
+                    &mut touchpad.tap_and_drag,
+                    touchpad.tap_to_click
+                        && can_edit_touchpad(self.touchpad.capabilities.tap_and_drag),
+                );
+                changed |= group.switch(
+                    "touchpad-drag-lock",
+                    i18n.text(Message::DragLock),
+                    Some(i18n.text(Message::DragLockDescription)),
+                    &mut touchpad.drag_lock,
+                    touchpad.tap_to_click
+                        && touchpad.tap_and_drag
+                        && can_edit_touchpad(self.touchpad.capabilities.drag_lock),
+                );
+                changed |= group.switch(
+                    "touchpad-disable-while-typing",
+                    i18n.text(Message::DisableWhileTyping),
+                    Some(i18n.text(Message::DisableWhileTypingDescription)),
+                    &mut touchpad.disable_while_typing,
+                    can_edit_touchpad(self.touchpad.capabilities.disable_while_typing),
+                );
+                changed |= pointer_speed(
+                    group,
                     "touchpad",
                     &mut touchpad.pointer_speed,
                     can_edit_touchpad(self.touchpad.capabilities.pointer_speed),
-                    &mut changed,
+                    slow_fast,
                 );
-
-                frame.separator();
-                changed |= frame
-                    .setting_switch(
-                        "touchpad-natural-scroll",
-                        i18n.text(Message::NaturalScroll),
-                        i18n.text(Message::NaturalScrollDescription),
-                        &mut touchpad.natural_scroll,
-                        !can_edit_touchpad(self.touchpad.capabilities.natural_scroll),
-                    )
-                    .changed;
-                render_scroll_speed(
-                    frame,
-                    i18n,
-                    design,
+                changed |= group.switch(
+                    "touchpad-natural-scroll",
+                    i18n.text(Message::NaturalScroll),
+                    Some(i18n.text(Message::NaturalScrollDescription)),
+                    &mut touchpad.natural_scroll,
+                    can_edit_touchpad(self.touchpad.capabilities.natural_scroll),
+                );
+                changed |= scroll_speed(
+                    group,
                     "touchpad",
                     &mut touchpad.scroll_speed,
                     // The scroll factor applies to touchpad scroll sequences from
@@ -393,78 +248,50 @@ impl SettingsModule for InputModule {
                         self.touchpad.capabilities.two_finger_scroll
                             || self.touchpad.capabilities.edge_scroll,
                     ),
-                    &mut changed,
+                    slow_fast,
                 );
 
                 let can_two_finger =
                     can_edit_touchpad(self.touchpad.capabilities.two_finger_scroll);
                 let can_edge = can_edit_touchpad(self.touchpad.capabilities.edge_scroll);
-                frame
-                    .row()
-                    .with_opts(&LayoutOpts {
-                        min_height: 34.0,
-                        gap: 12.0,
-                        cross: Align::Center,
-                        ..Default::default()
-                    })
-                    .show(|frame| {
-                        frame.label_with(
-                            i18n.text(Message::ScrollMethod),
-                            &optics_ui::LabelOpts {
-                                size: design.typography.label,
-                                ..Default::default()
-                            },
-                        );
-                        frame.flex(1.0);
-                        frame.spacer(0.0);
-                        if can_two_finger && can_edge {
-                            frame.size_next(190.0, 30.0);
-                            let mut selected = match touchpad.scroll_method {
-                                TouchpadScrollMethod::TwoFinger => 0,
-                                TouchpadScrollMethod::Edge => 1,
-                            };
-                            if frame.dropdown(
-                                "##touchpad-scroll-method",
-                                &mut selected,
-                                &[
-                                    i18n.text(Message::TwoFingerScroll),
-                                    i18n.text(Message::EdgeScroll),
-                                ],
-                            ) {
-                                touchpad.scroll_method = if selected == 0 {
-                                    TouchpadScrollMethod::TwoFinger
-                                } else {
-                                    TouchpadScrollMethod::Edge
-                                };
-                                changed = true;
-                            }
-                        } else if can_two_finger {
-                            frame.label_with(
-                                i18n.text(Message::TwoFingerScroll),
-                                &optics_ui::LabelOpts {
-                                    size: design.typography.footnote,
-                                    ..Default::default()
-                                },
-                            );
-                        } else if can_edge {
-                            frame.label_with(
-                                i18n.text(Message::EdgeScroll),
-                                &optics_ui::LabelOpts {
-                                    size: design.typography.footnote,
-                                    ..Default::default()
-                                },
-                            );
+                let title = i18n.text(Message::ScrollMethod);
+                if can_two_finger && can_edge {
+                    let mut selected = match touchpad.scroll_method {
+                        TouchpadScrollMethod::TwoFinger => 0,
+                        TouchpadScrollMethod::Edge => 1,
+                    };
+                    if group.segmented(
+                        "touchpad-scroll-method",
+                        title,
+                        None,
+                        &mut selected,
+                        &[
+                            i18n.text(Message::TwoFingerScroll),
+                            i18n.text(Message::EdgeScroll),
+                        ],
+                    ) {
+                        touchpad.scroll_method = if selected == 0 {
+                            TouchpadScrollMethod::TwoFinger
                         } else {
-                            frame.label_with(
-                                i18n.text(Message::Unavailable),
-                                &optics_ui::LabelOpts {
-                                    size: design.typography.footnote,
-                                    ..Default::default()
-                                },
-                            );
-                        }
-                    });
-            });
+                            TouchpadScrollMethod::Edge
+                        };
+                        changed = true;
+                    }
+                } else {
+                    group.value(
+                        title,
+                        None,
+                        i18n.text(if can_two_finger {
+                            Message::TwoFingerScroll
+                        } else if can_edge {
+                            Message::EdgeScroll
+                        } else {
+                            Message::Unavailable
+                        }),
+                    );
+                }
+            },
+        );
 
         if changed {
             touchpad.pointer_speed = touchpad.pointer_speed.clamp(-1.0, 1.0);
@@ -501,128 +328,91 @@ impl SettingsModule for InputModule {
     }
 }
 
-/// Shared pointer-speed row + slider, used by the mouse and touchpad cards.
-fn render_pointer_speed(
-    frame: &mut Frame,
-    i18n: &Localizer,
-    design: &Design,
-    device: &str,
-    speed: &mut f32,
-    editable: bool,
-    changed: &mut bool,
-) {
+/// The connected pointer devices, as quiet pills under the page header.
+fn device_pills(frame: &mut Frame, kit: &Kit, devices: &[String]) {
+    let p = *kit.palette();
     frame
         .row()
-        .with_opts(&section_heading_layout())
+        .with_opts(&LayoutOpts {
+            width: kit.width,
+            gap: metrics().space_sm,
+            row_gap: metrics().space_sm,
+            wrap: true,
+            cross: Align::Center,
+            padding: Insets::trbl(0.0, 0.0, 0.0, metrics().hang),
+            ..Default::default()
+        })
         .show(|frame| {
-            frame.label_with(
-                i18n.text(Message::PointerSpeed),
-                &optics_ui::LabelOpts {
-                    size: design.typography.label,
-                    ..Default::default()
-                },
-            );
-            frame.flex(1.0);
-            frame.spacer(0.0);
-            frame.label_with(
-                &format!("{:+.0}%", *speed * 100.0),
-                &optics_ui::LabelOpts {
-                    size: design.typography.footnote,
-                    ..Default::default()
-                },
-            );
+            for device in devices {
+                frame
+                    .row()
+                    .with_opts(&LayoutOpts {
+                        height: kit.scaled(24.0),
+                        padding: Insets::xy(10.0, 0.0),
+                        gap: 6.0,
+                        cross: Align::Center,
+                        bg: p.card,
+                        border: p.card_border,
+                        border_width: kit.design.strokes.hairline,
+                        corner_radii: CornerRadii::uniform(kit.scaled(24.0) * 0.5),
+                        ..Default::default()
+                    })
+                    .show(|frame| {
+                        kit.dot(frame, p.success);
+                        kit.label(
+                            frame,
+                            device,
+                            kit.caption_size(),
+                            weight::MEDIUM,
+                            p.text_secondary,
+                        );
+                    });
+            }
         });
-    if editable {
-        *changed |= frame.slider(&format!("##{device}-pointer-speed"), speed, -1.0, 1.0);
-        frame
-            .row()
-            .with_opts(&LayoutOpts {
-                height: 18.0,
-                cross: Align::Center,
-                ..Default::default()
-            })
-            .show(|frame| {
-                frame.label_with(
-                    i18n.text(Message::Slow),
-                    &optics_ui::LabelOpts {
-                        size: design.typography.caption,
-                        ..Default::default()
-                    },
-                );
-                frame.flex(1.0);
-                frame.spacer(0.0);
-                frame.label_with(
-                    i18n.text(Message::Fast),
-                    &optics_ui::LabelOpts {
-                        size: design.typography.caption,
-                        ..Default::default()
-                    },
-                );
-            });
-    } else {
-        unavailable_row(frame, i18n.text(Message::PointerSpeed), i18n, design);
-    }
 }
 
-/// Shared scroll-speed row + slider, used by the mouse and touchpad cards.
-fn render_scroll_speed(
-    frame: &mut Frame,
-    i18n: &Localizer,
-    design: &Design,
+/// Pointer speed, shared by the mouse and touchpad groups.
+fn pointer_speed(
+    group: &mut Group<'_, '_, '_>,
     device: &str,
     speed: &mut f32,
-    editable: bool,
-    changed: &mut bool,
-) {
-    frame
-        .row()
-        .with_opts(&section_heading_layout())
-        .show(|frame| {
-            frame.label_with(
-                i18n.text(Message::ScrollSpeed),
-                &optics_ui::LabelOpts {
-                    size: design.typography.label,
-                    ..Default::default()
-                },
-            );
-            frame.flex(1.0);
-            frame.spacer(0.0);
-            frame.label_with(
-                &format!("×{:.1}", *speed),
-                &optics_ui::LabelOpts {
-                    size: design.typography.footnote,
-                    ..Default::default()
-                },
-            );
-        });
-    if editable {
-        *changed |= frame.slider(&format!("##{device}-scroll-speed"), speed, 0.1, 10.0);
-        frame
-            .row()
-            .with_opts(&LayoutOpts {
-                height: 18.0,
-                cross: Align::Center,
-                ..Default::default()
-            })
-            .show(|frame| {
-                frame.label_with(
-                    i18n.text(Message::Slow),
-                    &optics_ui::LabelOpts {
-                        size: design.typography.caption,
-                        ..Default::default()
-                    },
-                );
-                frame.flex(1.0);
-                frame.spacer(0.0);
-                frame.label_with(
-                    i18n.text(Message::Fast),
-                    &optics_ui::LabelOpts {
-                        size: design.typography.caption,
-                        ..Default::default()
-                    },
-                );
-            });
-    } else {
-        unavailable_row(frame, i18n.text(Message::ScrollSpeed), i18n, design);
-    }
+    available: bool,
+    ends: Option<(&str, &str)>,
+) -> bool {
+    let i18n = group.kit().i18n();
+    let reading = format!("{:+.0}%", *speed * 100.0);
+    group.slider(
+        &SliderSpec {
+            id: &format!("{device}-pointer-speed"),
+            title: i18n.text(Message::PointerSpeed),
+            value_text: &reading,
+            range: (-1.0, 1.0),
+            ends,
+            state: ControlState::available_if(available),
+        },
+        speed,
+    )
+}
+
+/// Scroll speed, shared by the mouse and touchpad groups.
+fn scroll_speed(
+    group: &mut Group<'_, '_, '_>,
+    device: &str,
+    speed: &mut f32,
+    available: bool,
+    ends: Option<(&str, &str)>,
+) -> bool {
+    let i18n = group.kit().i18n();
+    let reading = format!("×{:.1}", *speed);
+    group.slider(
+        &SliderSpec {
+            id: &format!("{device}-scroll-speed"),
+            title: i18n.text(Message::ScrollSpeed),
+            value_text: &reading,
+            range: (0.1, 10.0),
+            ends,
+            state: ControlState::available_if(available),
+        },
+        speed,
+    )
 }

@@ -368,6 +368,15 @@ impl Chrome for BatteryAlert {
         self.active
     }
 
+    fn input_region(
+        &self,
+        display: (f32, f32),
+        _windows: &[Window],
+        _workspaces: &crate::WorkspaceSnapshot,
+    ) -> Vec<Rect> {
+        crate::component::full_output_region(self.active, display)
+    }
+
     fn modal_active(&self) -> bool {
         self.active
     }

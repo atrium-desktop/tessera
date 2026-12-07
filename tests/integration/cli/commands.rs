@@ -192,8 +192,9 @@ impl Handler for CtlHandler {
             },
         ]
     }
-    fn command(&self, _conn_id: u64, _subject: Option<&str>, cmd: Command) {
+    fn command(&self, _conn_id: u64, _subject: Option<&str>, cmd: Command) -> Result<(), String> {
         self.commands.lock().unwrap().push(cmd);
+        Ok(())
     }
     fn system_action(
         &self,

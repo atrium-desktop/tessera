@@ -119,7 +119,8 @@ impl CompositorRuntime<'_> {
     /// Damage from client surface commits since the previous assessment.
     /// Every presentation-visible surface class the scene draw pulls feeds
     /// the tracker: toplevels, subsurfaces, overlays (including the client
-    /// cursor surface), and lock surfaces, in both SHM and dma-buf form.
+    /// cursor surface), lock surfaces, and the shell panel, in both SHM and
+    /// dma-buf form.
     ///
     /// Also returns the resource ids of every surface sampled this pass. These
     /// are exactly the surfaces whose damage baseline the frame consumes, so
@@ -128,7 +129,7 @@ impl CompositorRuntime<'_> {
     fn client_damage(
         &mut self,
         include_client_cursor: bool,
-        overlay_surface_id: Option<usize>,
+        offloaded_surface_ids: &[usize],
     ) -> (SplitClientDamage, Vec<usize>) {
         let server = &self.server;
         // Share one visibility/occlusion snapshot across the SHM and dma-buf
@@ -140,6 +141,8 @@ impl CompositorRuntime<'_> {
         let lock = server.lock_frames();
         let overlay_dmabuf = server.overlay_dmabuf_frames_with_cursor(include_client_cursor);
         let lock_dmabuf = server.lock_dmabuf_frames();
+        let panel = server.shell_panel_frames();
+        let panel_dmabuf = server.shell_panel_dmabuf_frames();
         let mut sampled = Vec::with_capacity(
             client_sets.shm.len() + overlay.len() + lock.len() + client_sets.dmabuf.len(),
         );
@@ -153,8 +156,10 @@ impl CompositorRuntime<'_> {
                 .chain(client_sets.dmabuf.iter().map(as_damage_frame))
                 .chain(overlay_dmabuf.iter().map(as_damage_frame))
                 .chain(lock_dmabuf.iter().map(as_damage_frame))
+                .chain(panel.iter().map(as_damage_frame))
+                .chain(panel_dmabuf.iter().map(as_damage_frame))
                 .inspect(|frame| sampled.push(frame.id())),
-            overlay_surface_id,
+            offloaded_surface_ids,
         );
         (damage, sampled)
     }
@@ -181,21 +186,15 @@ impl CompositorRuntime<'_> {
             scale,
             physical_size,
         } = assessment;
-        let notif_revision = self
-            .notif_queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .revision();
         // Modal chrome states whose transitions are not otherwise signed:
         // overview, window switcher, keyboard-grabbing chrome (launcher),
-        // screenshot selector, modal/exclusive overlays, and Control Center.
+        // screenshot selector, and modal/exclusive overlays.
         let chrome_mode = (
             self.shell.overview_active(),
             self.shell.window_switcher_active(),
             self.shell.captures_keyboard(),
             self.shell.screenshot_active(),
             self.shell.modal_or_exclusive_active(),
-            self.shell.control_center_active(),
         );
         let ws_sig = self.server.workspace_signature();
         let outputs_revision = self.server.outputs_revision();
@@ -358,22 +357,9 @@ impl CompositorRuntime<'_> {
 
         // Localized extra damage rects for chrome and server state changes:
         let mut chrome_extra_rects = Vec::new();
-        let display = self.input_acc.display_size;
-        let reserved = self.shell.reserved();
 
-        // 1. When the dock's global window strip changes (e.g. app mapped on another workspace).
-        // A moved window is not a strip change: the strip draws one icon per
-        // window at fixed slots, so a drag must not repaint a full-width band
-        // on every frame. Only membership and identity reach it.
-        if self.all_windows.scope.chrome() {
-            let dock_h = reserved.bottom.max(64);
-            chrome_extra_rects.push(tessera_primitives::Rect::new(
-                0,
-                (display.1 as i32) - dock_h,
-                display.0 as i32,
-                dock_h,
-            ));
-        }
+        // 1. The Dock's window strip is drawn by the shell client (ADR-0297);
+        // its changes arrive as panel surface damage.
 
         // 2. When DND status changes: the indicator is drawn inside the
         // Control Center's controls card, whose own footprint covers it while
@@ -383,15 +369,8 @@ impl CompositorRuntime<'_> {
         // damage report covers it, so neither change schedules a chrome
         // repaint here.
 
-        // 3. When notification toast arrives/dismisses:
-        if self.damage.last_notif_revision != Some(notif_revision) {
-            chrome_extra_rects.push(tessera_primitives::Rect::new(
-                (display.0 as i32).saturating_sub(420),
-                0,
-                420,
-                360,
-            ));
-        }
+        // 3. Notification toasts are drawn by the shell client (ADR-0297);
+        // their pixels arrive as panel surface damage.
 
         // 4. When window focus changes without client buffer commits. Focus is
         // metadata, so the frame's own window scope already says whether it
@@ -535,19 +514,16 @@ impl CompositorRuntime<'_> {
         self.last_outputs_revision = Some(outputs_revision);
         self.last_interaction_domain_revision = Some(interaction_domain_revision);
         self.damage.last_session_locked = session_locked;
-        self.damage.last_notif_revision = Some(notif_revision);
         self.damage.last_chrome_mode = Some(chrome_mode);
         self.damage.chrome_dirty = false;
 
         // Always collect client damage so surface baseline generations advance
         // in lockstep with client commits across all frames.
-        let active_overlay_surface = self
-            .overlay_state
-            .active()
-            .map(|overlay| overlay.surface_id);
+        let active_overlay_surfaces = self.plane_state.active_surface_ids();
         let (client_split, sampled_surface_ids) =
-            self.client_damage(include_client_cursor_overlay, active_overlay_surface);
+            self.client_damage(include_client_cursor_overlay, &active_overlay_surfaces);
         let overlay_buffer_changed = client_split.overlay_buffer_changed;
+        let changed_overlay_surfaces = client_split.changed_overlay_surfaces;
         let (output, primary_output) = if output_full {
             (FrameDamage::Full, FrameDamage::Full)
         } else {
@@ -612,6 +588,7 @@ impl CompositorRuntime<'_> {
             output,
             primary_output,
             overlay_buffer_changed,
+            changed_overlay_surfaces,
             sampled_surface_ids,
         }
     }

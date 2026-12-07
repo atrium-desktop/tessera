@@ -42,7 +42,14 @@ impl Handler for EntryHandler {
         }
     }
 
-    fn command(&self, _conn_id: u64, _subject: Option<&str>, _command: tessera_protocol::Command) {}
+    fn command(
+        &self,
+        _conn_id: u64,
+        _subject: Option<&str>,
+        _command: tessera_protocol::Command,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[test]

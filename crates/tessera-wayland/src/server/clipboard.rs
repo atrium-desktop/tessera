@@ -170,6 +170,26 @@ fn clipboard_writer() -> &'static ClipboardWriter {
         match std::thread::Builder::new()
             .name("tessera-clipboard".into())
             .spawn(move || {
+                // This worker is lazily spawned from the Wayland dispatch
+                // thread, which may already run under SCHED_FIFO. Demote to
+                // SCHED_OTHER so blocking pipe writes never compete at RT.
+                #[cfg(target_os = "linux")]
+                {
+                    #[repr(C)]
+                    struct SchedParam {
+                        sched_priority: i32,
+                    }
+                    unsafe extern "C" {
+                        fn sched_setscheduler(
+                            pid: i32,
+                            policy: i32,
+                            param: *const SchedParam,
+                        ) -> i32;
+                    }
+                    const SCHED_OTHER: i32 = 0;
+                    let param = SchedParam { sched_priority: 0 };
+                    let _ = unsafe { sched_setscheduler(0, SCHED_OTHER, &param) };
+                }
                 while let Ok(job) = rx.recv() {
                     use std::io::Write;
                     use std::os::fd::FromRawFd;

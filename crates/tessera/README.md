@@ -21,28 +21,15 @@ corresponding `tessera-*` library so the executable remains wiring and lifecycle
 code. The executable selects the presentation backend from `TESSERA_BACKEND`:
 `auto` nests inside an existing session and drives DRM/KMS on a bare TTY.
 
-## Build-Time Chrome Selection
+## Shell Process
 
-The default `full-chrome` feature preserves the packaged desktop. Custom
-product builds can disable it and select independently compiled chrome
-components:
-
-| Feature | Component | Additional service |
-|---------|-----------|--------------------|
-| `chrome-dock` | Persistent application Dock, with its status reading cells | StatusNotifierItem tray |
-| `chrome-pivot` | System intent and action surface (ADR-0151) | None |
-| `chrome-control-center` | Modal system control center | StatusNotifierItem tray |
-
-For example, build only the Dock and Pivot on top of the shared shell:
-
-```bash
-cargo build -p tessera --no-default-features \
-  --features chrome-dock,chrome-pivot
-```
-
-Cargo features determine which component crates enter the binary. Runtime
-configuration, such as `[dock] enabled`, controls a component only when its crate
-was compiled in.
+Ordinary desktop chrome (the Dock, Pivot, the Control Center, notification
+toasts, system readings and the battery barrier) runs in the supervised
+`tessera-shell` process, which this executable starts beside itself
+([ADR-0297](../../docs/adr/0297-shell-client-panel-role-and-supervision.md)).
+Product builds select chrome components with the features of
+`tessera-shell-client`; the compositor keeps the trusted and scene-dependent
+chrome and has no chrome features of its own.
 
 ## Runtime Effect
 

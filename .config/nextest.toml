@@ -49,11 +49,11 @@ priority = 100
 
 # Every profile that runs the root suites needs the sibling binaries.
 [[profile.default.scripts]]
-filter = 'package(tessera-tests) and test(/^(command_entry|display_mirror|cast_networkmanager|tray_smoke)::|mcp_bridge::stdio_discovers/)'
+filter = 'package(tessera-tests) and test(/^(command_entry|display_mirror|shell_client|cast_networkmanager|tray_smoke)::|mcp_bridge::stdio_discovers/)'
 platform = "cfg(unix)"
 setup = "workspace-binaries"
 
 [[profile.ci.scripts]]
-filter = 'package(tessera-tests) and test(/^(command_entry|display_mirror|cast_networkmanager|tray_smoke)::|mcp_bridge::stdio_discovers/)'
+filter = 'package(tessera-tests) and test(/^(command_entry|display_mirror|shell_client|cast_networkmanager|tray_smoke)::|mcp_bridge::stdio_discovers/)'
 platform = "cfg(unix)"
 setup = "workspace-binaries"

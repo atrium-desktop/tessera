@@ -40,11 +40,15 @@ static POSITIONER_IMPL: ffi::xdg_positioner_interface_impl = ffi::xdg_positioner
     set_gravity: positioner_set_gravity,
     set_constraint_adjustment: positioner_set_constraint_adjustment,
     set_offset: positioner_set_offset,
+    set_reactive: positioner_set_reactive,
+    set_parent_size: positioner_set_parent_size,
+    set_parent_configure: positioner_set_parent_configure,
 };
 
 static POPUP_IMPL: ffi::xdg_popup_interface_impl = ffi::xdg_popup_interface_impl {
     destroy: popup_destroy,
     grab: popup_grab,
+    reposition: popup_reposition,
 };
 
 unsafe extern "C" fn xdg_wm_base_create_positioner(
@@ -156,6 +160,48 @@ unsafe extern "C" fn positioner_set_constraint_adjustment(
         let state = ffi::wl_resource_get_user_data(resource) as *mut PositionerState;
         if !state.is_null() {
             (*state).constraint_adjustment = adjustment & 0x3f;
+        }
+    }
+}
+
+unsafe extern "C" fn positioner_set_reactive(
+    _client: *mut ffi::wl_client,
+    resource: *mut ffi::wl_resource,
+) {
+    unsafe {
+        let state = ffi::wl_resource_get_user_data(resource) as *mut PositionerState;
+        if !state.is_null() {
+            (*state).reactive = true;
+        }
+    }
+}
+
+unsafe extern "C" fn positioner_set_parent_size(
+    _client: *mut ffi::wl_client,
+    resource: *mut ffi::wl_resource,
+    parent_width: i32,
+    parent_height: i32,
+) {
+    unsafe {
+        let state = ffi::wl_resource_get_user_data(resource) as *mut PositionerState;
+        if !state.is_null() {
+            (*state).parent_size = Some(tessera_primitives::Size {
+                w: parent_width.max(0),
+                h: parent_height.max(0),
+            });
+        }
+    }
+}
+
+unsafe extern "C" fn positioner_set_parent_configure(
+    _client: *mut ffi::wl_client,
+    resource: *mut ffi::wl_resource,
+    serial: u32,
+) {
+    unsafe {
+        let state = ffi::wl_resource_get_user_data(resource) as *mut PositionerState;
+        if !state.is_null() {
+            (*state).parent_configure = Some(serial);
         }
     }
 }
@@ -431,6 +477,7 @@ unsafe extern "C" fn xdg_surface_get_toplevel(
             return;
         }
         (*rec).xdg_toplevel = toplevel;
+        (*rec).xdg_toplevel_version = ver;
         // Initialize the window metadata so subsequent state requests (set_title,
         // set_min_size, ...) have somewhere to write.
         // Allocate a durable window id (ADR-0032). The surface address is no
@@ -459,6 +506,24 @@ unsafe extern "C" fn xdg_surface_get_toplevel(
             rec as *mut c_void,
             None,
         );
+        if ver >= 5 {
+            let mut caps = [
+                ffi::XDG_TOPLEVEL_WM_CAPABILITIES_WINDOW_MENU,
+                ffi::XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE,
+                ffi::XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN,
+                ffi::XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE,
+            ];
+            let mut arr = ffi::wl_array {
+                size: std::mem::size_of_val(&caps),
+                alloc: std::mem::size_of_val(&caps),
+                data: caps.as_mut_ptr() as *mut c_void,
+            };
+            ffi::wl_resource_post_event(
+                toplevel,
+                ffi::XDG_TOPLEVEL_WM_CAPABILITIES,
+                &mut arr as *mut ffi::wl_array,
+            );
+        }
     }
 }
 
@@ -495,6 +560,45 @@ unsafe extern "C" fn xdg_surface_get_popup(
         } else {
             ffi::wl_resource_get_user_data(parent) as *mut SurfaceRec
         };
+        let (local_origin, popup_size, popup_pos) =
+            compute_popup_placement(rec, parent_rec, pos_state);
+        (*rec).position = popup_pos;
+        (*rec).xdg_toplevel = std::ptr::null_mut(); // popups are not toplevels
+        (*rec).xdg_popup = pop;
+        (*rec).popup_parent = parent_rec;
+        ffi::wl_resource_set_implementation(
+            pop,
+            &POPUP_IMPL as *const _ as *const c_void,
+            rec as *mut c_void,
+            None,
+        );
+        // Send the initial configure so the client sizes and maps its buffer.
+        ffi::wl_resource_post_event(
+            pop,
+            ffi::XDG_POPUP_CONFIGURE,
+            local_origin.x,
+            local_origin.y,
+            popup_size.w,
+            popup_size.h,
+        );
+        // The xdg_surface configure serial must follow per xdg-shell.
+        if !(*rec).xdg_surface.is_null() {
+            send_xdg_surface_configure(rec);
+            (*rec).xdg_configured = true;
+        }
+    }
+}
+
+unsafe fn compute_popup_placement(
+    rec: *mut SurfaceRec,
+    parent_rec: *mut SurfaceRec,
+    pos_state: *mut PositionerState,
+) -> (
+    tessera_primitives::Point,
+    tessera_primitives::Size,
+    tessera_primitives::Point,
+) {
+    unsafe {
         let parent_origin = if parent_rec.is_null() {
             tessera_primitives::Point::default()
         } else {
@@ -575,29 +679,36 @@ unsafe extern "C" fn xdg_surface_get_popup(
             x: parent_origin.x + local_origin.x,
             y: parent_origin.y + local_origin.y,
         };
+        (local_origin, popup_size, popup_pos)
+    }
+}
+
+unsafe extern "C" fn popup_reposition(
+    _client: *mut ffi::wl_client,
+    popup: *mut ffi::wl_resource,
+    positioner: *mut ffi::wl_resource,
+    token: u32,
+) {
+    unsafe {
+        let rec = ffi::wl_resource_get_user_data(popup) as *mut SurfaceRec;
+        if rec.is_null() || positioner.is_null() {
+            return;
+        }
+        let pos_state = ffi::wl_resource_get_user_data(positioner) as *mut PositionerState;
+        let (local_origin, popup_size, popup_pos) =
+            compute_popup_placement(rec, (*rec).popup_parent, pos_state);
         (*rec).position = popup_pos;
-        (*rec).xdg_toplevel = std::ptr::null_mut(); // popups are not toplevels
-        (*rec).xdg_popup = pop;
-        (*rec).popup_parent = parent_rec;
-        ffi::wl_resource_set_implementation(
-            pop,
-            &POPUP_IMPL as *const _ as *const c_void,
-            rec as *mut c_void,
-            None,
-        );
-        // Send the initial configure so the client sizes and maps its buffer.
+        ffi::wl_resource_post_event(popup, ffi::XDG_POPUP_REPOSITIONED, token);
         ffi::wl_resource_post_event(
-            pop,
+            popup,
             ffi::XDG_POPUP_CONFIGURE,
             local_origin.x,
             local_origin.y,
             popup_size.w,
             popup_size.h,
         );
-        // The xdg_surface configure serial must follow per xdg-shell.
         if !(*rec).xdg_surface.is_null() {
             send_xdg_surface_configure(rec);
-            (*rec).xdg_configured = true;
         }
     }
 }
@@ -1073,7 +1184,29 @@ pub(crate) unsafe fn reconfigure_with_size(rec: *mut SurfaceRec, w: i32, h: i32)
         if (*rec).xdg_toplevel.is_null() {
             return;
         }
-        let states = (*rec).window.state.to_state_array();
+        if (*rec).xdg_toplevel_version >= 4 && !(*rec).state.is_null() {
+            let bounds = (*(*rec).state).output_rect_for_window((*rec).window.id);
+            ffi::wl_resource_post_event(
+                (*rec).xdg_toplevel,
+                ffi::XDG_TOPLEVEL_CONFIGURE_BOUNDS,
+                bounds.size.w.max(0),
+                bounds.size.h.max(0),
+            );
+        }
+        let mut states = (*rec).window.state.to_state_array();
+        if (*rec).xdg_toplevel_version >= 2
+            && (*rec).window.layout_role == tessera_desktop::layout::LayoutRole::Tiled
+        {
+            states.push(ffi::XDG_TOPLEVEL_STATE_TILED_LEFT);
+            states.push(ffi::XDG_TOPLEVEL_STATE_TILED_RIGHT);
+            states.push(ffi::XDG_TOPLEVEL_STATE_TILED_TOP);
+            states.push(ffi::XDG_TOPLEVEL_STATE_TILED_BOTTOM);
+        }
+        if (*rec).xdg_toplevel_version >= 6
+            && ((*rec).window.minimized || (*rec).window.suspended_by_modal || (*rec).xdg_suspended)
+        {
+            states.push(ffi::XDG_TOPLEVEL_STATE_SUSPENDED);
+        }
         let mut arr = ffi::wl_array::empty();
         // Pack the active state values into a wl_array as u32s. Each state entry
         // is one `uint` per the protocol, so the array's element size is 4.

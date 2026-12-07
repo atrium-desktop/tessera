@@ -12,6 +12,7 @@ negative_knowledge: true
 
 - Status: Accepted
 - Date: 2026-12-06
+- Amended by: [ADR-0291](0291-unified-per-output-plane-assignment-and-default-bypass.md)
 - Deciders: Tessera Maintainers
 - Amends: [ADR-0285](0285-scheduling-protection-is-layered-not-switched.md), [ADR-0286](0286-video-underlay-is-its-own-policy.md)
 - Related: [ADR-0223](0223-a-failed-chrome-build-is-isolated-not-fatal.md), [ADR-0277](0277-subsurface-video-underlay-with-primary-hole-punching.md)
