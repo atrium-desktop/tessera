@@ -617,6 +617,44 @@ fn pick_mode_with_spec_uses_highest_refresh_then_tie_breakers() {
 }
 
 #[test]
+fn flip_timing_uses_the_kernel_event_and_is_scoped_to_the_slot() {
+    use std::time::Duration;
+
+    let crtc = |raw| crtc::Handle::from(std::num::NonZeroU32::new(raw).unwrap());
+    let mut first = FlipTiming {
+        commit_started: Some(Duration::from_millis(10)),
+        ..Default::default()
+    };
+    let mut second = FlipTiming::default();
+    first.complete(&control::PageFlipEvent {
+        frame: 40,
+        duration: Duration::from_millis(12),
+        crtc: crtc(1),
+    });
+    second.complete(&control::PageFlipEvent {
+        frame: 60,
+        duration: Duration::from_millis(15),
+        crtc: crtc(2),
+    });
+    assert_eq!(first.latest.unwrap().commit_to_flip_us, Some(2_000));
+    assert_eq!(first.latest.unwrap().interval_us, None);
+    assert_eq!(second.latest.unwrap().commit_to_flip_us, None);
+
+    first.complete(&control::PageFlipEvent {
+        frame: 41,
+        duration: Duration::from_millis(20),
+        crtc: crtc(1),
+    });
+    assert_eq!(first.latest.unwrap().interval_us, Some(8_000));
+    assert_eq!(second.latest.unwrap().sequence, 60);
+    assert_eq!(first.commit_to_flip.stats().samples, 1);
+    assert_eq!(first.commit_to_flip.stats().max_us, 2_000);
+    assert_eq!(first.intervals.stats().samples, 1);
+    assert_eq!(first.intervals.stats().p99_us, 8_000);
+    assert_eq!(second.intervals.stats().samples, 0);
+}
+
+#[test]
 fn per_crtc_modeset_tracks_each_slot_independently() {
     let raw = |value| std::num::NonZeroU32::new(value).expect("non-zero crtc");
     let mut slots = vec![
@@ -629,6 +667,10 @@ fn per_crtc_modeset_tracks_each_slot_independently() {
             source: None,
             geometry: device::PrimaryScanoutGeometry::UnionLayout,
             pending: false,
+            flip_timing: Default::default(),
+            flip_completion: None,
+            flip_identity: Rc::new(()),
+            submission_serial: 0,
             modeset_done: false,
         },
         PlaneSlot {
@@ -640,6 +682,10 @@ fn per_crtc_modeset_tracks_each_slot_independently() {
             source: None,
             geometry: device::PrimaryScanoutGeometry::UnionLayout,
             pending: false,
+            flip_timing: Default::default(),
+            flip_completion: None,
+            flip_identity: Rc::new(()),
+            submission_serial: 0,
             modeset_done: false,
         },
     ];
@@ -650,6 +696,27 @@ fn per_crtc_modeset_tracks_each_slot_independently() {
 
     // Committing CRTC 0 marks only CRTC 0 done; CRTC 1 still requires ALLOW_MODESET.
     slots[0].modeset_done = true;
+    slots[0].pending = true;
+    let receipt = slots[0].track_pending_flip();
+    let lock = SecureFlip {
+        slot: Rc::clone(&slots[0].flip_identity),
+        receipt: receipt.clone(),
+    };
+    assert!(!lock.presented_on(&slots[0]));
+    slots[1].mark_flip_presented(&control::PageFlipEvent {
+        frame: 1,
+        duration: Duration::ZERO,
+        crtc: crtc::Handle::from(raw(2)),
+    });
+    assert_eq!(receipt.state(), FlipState::Pending);
+    slots[0].mark_flip_presented(&control::PageFlipEvent {
+        frame: 2,
+        duration: Duration::ZERO,
+        crtc: crtc::Handle::from(raw(1)),
+    });
+    assert!(lock.presented_on(&slots[0]));
+    slots[0].mark_scanout_disabled();
+    assert!(!lock.presented_on(&slots[0]));
     assert!(!device::targets_need_modeset(&slots, &[0]));
     assert!(device::targets_need_modeset(&slots, &[1]));
     assert!(device::targets_need_modeset(&slots, &[0, 1]));

@@ -32,6 +32,7 @@ debugging, and hot reload.
 | [`previews.md`](previews.md) | Preview guide | 2 | Using `settings-preview` and `lock-preview`; the authoring contract for new previews. |
 | [`surface-verification.md`](surface-verification.md) | Procedure | 2–4 | Control Center, Settings, and lock screen: previews, agent pixel capture, nested lock, physical lock, production exclusion. |
 | [`vt-drm-verification.md`](vt-drm-verification.md) | Procedure | 4 | Bare-metal DRM/KMS session: desktop pass, presentation loop, planes and direct scanout, client GPU acceleration. |
+| [`automated-isolated-vt-drm.md`](automated-isolated-vt-drm.md) | Procedure | 4 | Automated isolated-VT DRM/KMS harness: `logind` VT switching, environment and scheduler isolation, telemetry phases, and safe host recovery. |
 | [`multi-output-acceptance.md`](multi-output-acceptance.md) | Acceptance gate | 4 | Output roles, mirror letterbox, absolute input, simultaneous direct scanout, tentative display revert, per-output targets. |
 | [`network-hardware-acceptance.md`](network-hardware-acceptance.md) | Acceptance gate | 4 | Live NetworkManager/iwd checks, station operations on an isolated AP, Miracast group formation (ADR-0242). |
 

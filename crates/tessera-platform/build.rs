@@ -7,7 +7,7 @@ fn main() {
         .probe("wayland-client")
         .expect("pkg-config: wayland-client not found");
     let mut rpath_dirs = Vec::new();
-    if let Ok(rpaths) = std::env::var("DEP_OPTICS_GFX_RPATHS") {
+    if let Ok(rpaths) = std::env::var("DEP_OPTICS_GFX_RS_RPATHS") {
         for dir in rpaths.split(';').filter(|path| !path.is_empty()) {
             if !rpath_dirs.iter().any(|existing| existing == dir) {
                 rpath_dirs.push(dir.to_owned());

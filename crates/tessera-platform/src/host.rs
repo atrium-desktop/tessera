@@ -404,6 +404,31 @@ impl Host {
         }
     }
 
+    /// Submit a frame, exporting its read-completion fence on windowed hosts
+    /// whose GPU supports pollable `sync_file` exports. `None` leaves
+    /// synchronization with the caller. The ordinary DRM submission exports
+    /// through its image.
+    pub fn submit_frame<'surface>(
+        &self,
+        mut frame: optics_gfx::Frame<'surface>,
+    ) -> Result<
+        (
+            optics_gfx::SubmittedFrame<'surface>,
+            Option<CompletionFence>,
+        ),
+        optics_gfx::Error,
+    > {
+        if self.presents_through_host_swapchain() && frame.request_completion_fd().is_ok() {
+            let mut submitted = frame.submit()?;
+            let completion = submitted
+                .take_completion_fd()
+                .ok()
+                .map(CompletionFence::from_option);
+            return Ok((submitted, completion));
+        }
+        frame.submit().map(|submitted| (submitted, None))
+    }
+
     pub fn present(
         &mut self,
         surface: &optics_gfx::Surface,
@@ -629,20 +654,6 @@ impl Host {
         match self {
             Self::Nested(_) => Err(HostError::Drm(DrmError::ScanoutUnsupported)),
             Self::Drm(host) => Ok(host.present_cursor()?),
-        }
-    }
-
-    /// Confirm completion of the most recently submitted secure frame.
-    /// Direct DRM has an exact per-CRTC page-flip barrier. Nested mode is a
-    /// development host and can only wait for completion of our Vulkan work;
-    /// the outer compositor remains the physical presentation authority.
-    pub fn wait_presented(&mut self, device: &optics_gfx::Device) -> Result<(), HostError> {
-        match self {
-            Self::Nested(_) => {
-                device.wait_idle();
-                Ok(())
-            }
-            Self::Drm(host) => Ok(host.wait_presented()?),
         }
     }
 

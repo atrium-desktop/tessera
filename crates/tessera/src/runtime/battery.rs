@@ -36,17 +36,17 @@ impl CompositorRuntime<'_> {
     /// sample. An already-open alert is not a gate: a deeper crossing
     /// escalates it in place to the critical wording.
     pub(super) fn poll_battery_warning(&mut self) {
-        let Some(battery) = self.system_status.battery else {
+        let Some(battery) = self.probes.system_status.battery else {
             return;
         };
         if self.server.session_locked() || !self.host.is_active() {
             return;
         }
-        if self.pending_pick.is_some()
-            || self.pending_app_pick.is_some()
-            || self.pending_secret_prompt.is_some()
-            || self.pending_confirm_pick.is_some()
-            || self.pending_capability_pick.is_some()
+        if self.prompts.pending_pick.is_some()
+            || self.prompts.pending_app_pick.is_some()
+            || self.prompts.pending_secret_prompt.is_some()
+            || self.prompts.pending_confirm_pick.is_some()
+            || self.prompts.pending_capability_pick.is_some()
             || self.shell.screenshot_active()
             || self.shell.window_switcher_active()
             || !self.server.shell_panel_bound()
@@ -59,7 +59,8 @@ impl CompositorRuntime<'_> {
             .map(|config| config.battery.warn_at.as_slice())
             .unwrap_or(&[]);
         let Some(threshold) =
-            self.battery_latches
+            self.probes
+                .battery_latches
                 .poll(battery.percent, battery.charging, thresholds)
         else {
             return;

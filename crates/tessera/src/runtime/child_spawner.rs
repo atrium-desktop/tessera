@@ -24,7 +24,7 @@ impl ChildSpawner {
         let worker = thread::Builder::new()
             .name("tessera-session-spawn".into())
             .spawn(move || {
-                super::sched::mark_background();
+                super::sched::mark_session_spawner();
                 while let Ok(launch) = jobs.recv() {
                     if let Err(error) = ready.send(launch()) {
                         if let Ok(child) = error.0 {

@@ -190,7 +190,7 @@ pub(super) fn begin_window_capture(
             gfx_last_error_detail()
         )
     })?;
-    let mut frame = surface.begin_frame_timeout(5_000_000).map_err(|error| {
+    let mut frame = surface.begin_frame_timeout(2_000_000).map_err(|error| {
         format!(
             "begin window {} frame: {error}{}",
             window.0,

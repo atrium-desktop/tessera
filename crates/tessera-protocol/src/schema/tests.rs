@@ -2374,6 +2374,7 @@ fn frame_stats_request_and_response_roundtrip() {
             submit_us: 300,
             commit_us: 350,
             sync_wait_us: 0,
+            dispatch_to_render_us: 800,
         },
         stage_max: FrameStageStats {
             cursor_us: 300,
@@ -2383,7 +2384,17 @@ fn frame_stats_request_and_response_roundtrip() {
             submit_us: 2_500,
             commit_us: 170_000,
             sync_wait_us: 5_000,
+            dispatch_to_render_us: 1_200,
         },
+        output_flips: vec![OutputFlipSample {
+            connector: "DP-1".into(),
+            crtc: 42,
+            sequence: 5,
+            commit_to_flip_us: Some(2_000),
+            interval_us: Some(8_333),
+            commit_to_flip: Default::default(),
+            intervals: Default::default(),
+        }],
         recent_slow_frames: vec![SlowFrameEntry {
             since_start_ms: 42_000,
             budget_us: 100_000,

@@ -24,7 +24,7 @@ impl CompositorRuntime<'_> {
     ) -> Option<FrameCapture> {
         let mut frame_capture = None;
         for index in 0.. {
-            let Some(req) = self.capture_rx.take(index) else {
+            let Some(req) = self.ingress.capture_rx.take(index) else {
                 break;
             };
             if std::time::Instant::now() >= req.deadline {
@@ -37,7 +37,7 @@ impl CompositorRuntime<'_> {
                 let _ = req
                     .reply
                     .send(Err("session is locked or inactive".to_owned()));
-            } else if !self.capture_worker.reserve() {
+            } else if !self.capture.capture_worker.reserve() {
                 let _ = req
                     .reply
                     .send(Err("another capture is still being processed".to_owned()));
@@ -70,7 +70,7 @@ impl CompositorRuntime<'_> {
                         reason: "session is locked or inactive".into(),
                     },
                 );
-            } else if !self.capture_worker.reserve() {
+            } else if !self.capture.capture_worker.reserve() {
                 journal_effect_and_broadcast(
                     &self.journal,
                     &self.ipc,
@@ -107,12 +107,15 @@ impl CompositorRuntime<'_> {
         // attaches a cursor snapshot so the worker produces a composited
         // twin of the frame next to the pristine one (ADR-0127).
         if frame_capture.is_none()
-            && self.pending_capture.is_none()
-            && !self.stream_job_in_flight
+            && self.capture.pending_capture.is_none()
+            && !self.capture.stream_job_in_flight
             && !session_locked
             && self.host.is_active()
-            && !self.capture_worker.is_busy()
-            && self.streams.forcing_due_shm(std::time::Instant::now())
+            && !self.capture.capture_worker.is_busy()
+            && self
+                .capture
+                .streams
+                .forcing_due_shm(std::time::Instant::now())
         {
             frame_capture = Some(FrameCapture {
                 crop: None,

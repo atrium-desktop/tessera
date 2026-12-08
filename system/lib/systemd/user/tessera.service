@@ -23,6 +23,22 @@ TimeoutStopSec=5
 UMask=0077
 LimitNOFILE=1048576
 
+# Session-level cgroup v2 resource guardrails against app.slice workloads
+# (e.g. `cargo build` / `lld` in terminals). Ordinary applications are placed
+# into transient scopes under `app.slice` so these weights and memory floor
+# protect the compositor and its supervised shell without starving them during
+# CPU, I/O, or memory pressure:
+#   CPUWeight=1000            — 10x default (100) CPU share vs app.slice.
+#   IOWeight=1000             — 10x default (100) block I/O share vs app.slice.
+#   MemoryLow=256M            — soft reclaim protection for the compositor's
+#                               working set during page-cache storms.
+#   ManagedOOMPreference=omit — instruct systemd-oomd to reclaim app.slice
+#                               workloads before killing the display server.
+CPUWeight=1000
+IOWeight=1000
+MemoryLow=256M
+ManagedOOMPreference=omit
+
 # Frame-loop scheduling delegation. The compositor raises its frame loop to
 # realtime priority and pins it to a dedicated CPU so a CPU-saturating
 # workload (a `cargo build`, a desktop scan) cannot starve the desktop; it

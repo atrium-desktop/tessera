@@ -34,12 +34,13 @@ pub use server::{
 
 use std::ffi::{CStr, CString, c_void};
 use std::ops::{Deref, DerefMut};
-use std::os::fd::IntoRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::raw::{c_int, c_ulong};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use tessera_primitives::completion::ReadCompletion;
 
 use tessera_authority::interaction_domain::AuthorityTransfer;
 use tessera_authority::interaction_domain::HUMAN_INTERACTION_DOMAIN;
@@ -345,6 +346,8 @@ pub(crate) enum PendingReleaseOutputs {
     All,
     /// Presented on a concrete non-empty set of output connectors.
     Outputs(std::collections::BTreeSet<String>),
+    /// All output contributions are known, but a completion fence is live.
+    Completion,
 }
 
 struct RetiredBufferRelease {
@@ -352,20 +355,8 @@ struct RetiredBufferRelease {
     release_callbacks: Vec<*mut ffi::wl_resource>,
     syncobj_release: Option<extensions::SyncobjRelease>,
     pending_outputs: PendingReleaseOutputs,
-    /// Owned `sync_file` descriptors duplicated from outputs that already
-    /// finished presenting a cross-output buffer, merged when the final output
-    /// completes.
-    collected_fences: Vec<i32>,
-}
-
-impl Drop for RetiredBufferRelease {
-    fn drop(&mut self) {
-        for fd in self.collected_fences.drain(..) {
-            if fd >= 0 {
-                unsafe { libc_close(fd) };
-            }
-        }
-    }
+    /// Shared ownership avoids losing a completion dependency on fd exhaustion.
+    read_completions: Vec<ReadCompletion>,
 }
 
 /// Which protocol interface the selection's `source` resource belongs to.
@@ -521,7 +512,6 @@ struct PollFd {
 }
 
 const POLLIN: i16 = 0x0001;
-const POLLNVAL: i16 = 0x0020;
 
 // Minimal close()/poll() without pulling the libc crate.
 unsafe extern "C" {
@@ -550,77 +540,6 @@ pub(crate) fn sync_file_is_signaled(fd: i32) -> bool {
     };
     let rc = unsafe { poll(&mut pfd, 1, 0) };
     rc > 0 && (pfd.revents & POLLIN) != 0
-}
-
-/// Block until `sync_file` `fd` signals or `timeout_ms` elapses, retrying on
-/// `EINTR`. Returns `true` when `POLLIN` was observed.
-pub(crate) fn wait_sync_file_fd(fd: i32, timeout_ms: i32) -> bool {
-    if fd < 0 {
-        return false;
-    }
-    let deadline_ns = monotonic_ns().saturating_add((timeout_ms.max(0) as u64) * 1_000_000);
-    loop {
-        let now_ns = monotonic_ns();
-        let remaining_ms = deadline_ns.saturating_sub(now_ns) / 1_000_000;
-        let mut pfd = PollFd {
-            fd,
-            events: POLLIN,
-            revents: 0,
-        };
-        let rc = unsafe { poll(&mut pfd, 1, remaining_ms.min(i32::MAX as u64) as c_int) };
-        if rc > 0 {
-            return (pfd.revents & POLLIN) != 0 && (pfd.revents & POLLNVAL) == 0;
-        }
-        if rc == 0 {
-            return false;
-        }
-        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-            return false;
-        }
-    }
-}
-
-/// Merge two Linux `sync_file` descriptors into a fresh owned `sync_file` fd
-/// using a compile-time-verified NUL-terminated label (ADR-0264).
-pub(crate) fn merge_two_sync_files(fd1: i32, fd2: i32) -> Option<i32> {
-    #[repr(C)]
-    struct SyncMergeData {
-        name: [u8; 32],
-        fd2: i32,
-        fence: i32,
-        flags: u32,
-        pad: u32,
-    }
-    const SYNC_IOC_MERGE: c_ulong = 0xC030_3E03;
-    const _: () = assert!(std::mem::size_of::<SyncMergeData>() == 48);
-    const fn label() -> [u8; 32] {
-        let src = b"tessera-wl";
-        let mut out = [0u8; 32];
-        let mut i = 0;
-        while i < src.len() {
-            out[i] = src[i];
-            i += 1;
-        }
-        out
-    }
-    const MERGE_LABEL: [u8; 32] = label();
-
-    let mut data = SyncMergeData {
-        name: MERGE_LABEL,
-        fd2,
-        fence: -1,
-        flags: 0,
-        pad: 0,
-    };
-    let rc = unsafe { ioctl(fd1, SYNC_IOC_MERGE, &mut data as *mut SyncMergeData) };
-    if rc < 0 || data.fence < 0 {
-        log::warn!(
-            "wayland: SYNC_IOC_MERGE failed for cross-output buffer release: {}",
-            std::io::Error::last_os_error()
-        );
-        return None;
-    }
-    Some(data.fence)
 }
 
 /// `struct timespec` as `clock_gettime` writes it. `tv_sec`/`tv_nsec` are
@@ -1966,6 +1885,7 @@ pub(crate) struct State {
     /// `None` when no render node supports `DRM_CAP_SYNCOBJ_TIMELINE`.
     pub(crate) syncobj_device: Option<std::rc::Rc<extensions::SyncobjDevice>>,
     retired_buffer_releases: Vec<RetiredBufferRelease>,
+    retirement_poll: Option<OwnedFd>,
     /// Bound `ext_foreign_toplevel_list_v1` resources. New toplevels, title
     /// changes, and removals are pushed to each.
     foreign_toplevel_lists: Vec<*mut ffi::wl_resource>,
@@ -2018,9 +1938,10 @@ pub(crate) struct State {
     pub(crate) shell_suppressed: bool,
     pub(crate) shell_revision: u64,
     /// Requests from the current shell generation awaiting the runtime.
-    pub(crate) shell_requests: Vec<extensions::ShellRequest>,
+    pub(crate) shell_requests: std::collections::VecDeque<extensions::ShellRequest>,
     pub(crate) session_lock: *mut c_void,
     pub(crate) session_lock_phase: SessionLockPhase,
+    pub(crate) session_lock_epoch: u64,
     pub(crate) lock_focus_dirty: bool,
     pub(crate) pending_lock_focus: *mut ffi::wl_resource,
     pub(crate) pre_lock_keyboard_focus: *mut ffi::wl_resource,

@@ -98,8 +98,24 @@ struct AppData {
     fatal: Option<String>,
 }
 
+/// Best-effort scheduling elevation for interactive lock-screen UI so compile
+/// storms in `app.slice` cannot starve password input or lock rendering,
+/// regardless of whether `tessera-lock` was spawned by `tessera-idle` or
+/// directly by the compositor.
+#[cfg(target_os = "linux")]
+fn elevate_lock_ui_priority() {
+    const LOCK_UI_NICE: libc::c_int = -5;
+    // SAFETY: `setpriority` on tid 0 affects only the current process/thread
+    // and is best-effort (fails cleanly with EPERM when `RLIMIT_NICE` is absent).
+    let _ = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, LOCK_UI_NICE) };
+}
+
+#[cfg(not(target_os = "linux"))]
+fn elevate_lock_ui_priority() {}
+
 fn main() {
     tessera_env::init("info");
+    elevate_lock_ui_priority();
     if let Err(error) = run() {
         log::error!("lock: {error}");
         eprintln!("tessera-lock: {error}");

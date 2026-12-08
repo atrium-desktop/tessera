@@ -321,7 +321,7 @@ pub(super) fn begin_interaction_domain_capture(
         .expect("interaction_domain render target was just installed");
     let mut frame = target
         .surface
-        .begin_frame_timeout(5_000_000)
+        .begin_frame_timeout(2_000_000)
         .map_err(|error| {
             format!(
                 "begin interaction_domain {} frame: {error}{}",

@@ -43,9 +43,7 @@ tessera-design = { workspace = true }
 tessera-i18n = { workspace = true }
 tessera-avatar = { workspace = true, optional = true, features = ["persona"] }
 optics-gfx = { workspace = true }
-optics-gfx-sys = { workspace = true }
 optics-ui = { workspace = true }
-optics-ui-sys = { workspace = true }
 log.workspace = true
 # statvfs for the resource probe's root-filesystem usage sample.
 libc.workspace = true
@@ -55,9 +53,6 @@ zeroize = { workspace = true }
 [dev-dependencies]
 # `.svgz` fixtures are gzip streams, built in process by the tests.
 flate2 = { workspace = true }
-
-[package.metadata.cargo-machete]
-ignored = ["optics-gfx-sys", "optics-ui-sys"]
 
 [lints]
 workspace = true

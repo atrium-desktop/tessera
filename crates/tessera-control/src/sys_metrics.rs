@@ -36,6 +36,8 @@ pub struct HostMetricsSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compositor_vmlck_kib: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_thread: Option<FrameThreadMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu_freq_cur_mhz: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu_freq_max_mhz: Option<u32>,
@@ -43,6 +45,53 @@ pub struct HostMetricsSnapshot {
     pub gpu_busy_pct: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compositor_gpu_render_pct: Option<f64>,
+}
+
+/// Linux scheduling actually applied to the compositor's thread-group
+/// leader, which owns the runtime event and presentation loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FrameThreadMetrics {
+    pub policy: u32,
+    pub realtime_priority: u32,
+    pub nice: i32,
+    pub runqueue_wait_us: Option<u64>,
+    pub runqueue_wait_delta_us: Option<u64>,
+}
+
+impl FrameThreadMetrics {
+    pub fn policy_name(self) -> &'static str {
+        match self.policy {
+            0 => "OTHER",
+            1 => "FIFO",
+            2 => "RR",
+            3 => "BATCH",
+            5 => "IDLE",
+            6 => "DEADLINE",
+            7 => "EXT",
+            _ => "unknown",
+        }
+    }
+}
+
+fn parse_frame_thread(stat: &str) -> Option<(u64, FrameThreadMetrics)> {
+    // A process name can contain spaces or right parentheses. The final
+    // parenthesis terminates the comm field before numbered stat fields.
+    let (_, fields) = stat.rsplit_once(')')?;
+    let mut fields = fields.split_whitespace();
+    let nice = fields.nth(16)?.parse().ok()?;
+    let start_time = fields.nth(2)?.parse().ok()?;
+    let realtime_priority = fields.nth(17)?.parse().ok()?;
+    let policy = fields.next()?.parse().ok()?;
+    Some((
+        start_time,
+        FrameThreadMetrics {
+            policy,
+            realtime_priority,
+            nice,
+            runqueue_wait_us: None,
+            runqueue_wait_delta_us: None,
+        },
+    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +107,7 @@ struct CpuTotals {
 pub struct HostMetricsSampler {
     prev_cpu: Option<CpuTotals>,
     prev_gpu_render: Option<(u32, Instant, u64)>,
+    prev_frame_wait: Option<(u32, u64, u64)>,
 }
 
 impl HostMetricsSampler {
@@ -107,6 +157,25 @@ impl HostMetricsSampler {
         }
 
         if compositor_pid > 0 {
+            if let Ok(stat) = fs::read_to_string(format!("/proc/{compositor_pid}/stat"))
+                && let Some((start_time, mut frame)) = parse_frame_thread(&stat)
+            {
+                if let Some(wait_ns) =
+                    fs::read_to_string(format!("/proc/{compositor_pid}/schedstat"))
+                        .ok()
+                        .and_then(|text| text.split_whitespace().nth(1)?.parse::<u64>().ok())
+                {
+                    frame.runqueue_wait_us = Some(wait_ns / 1_000);
+                    if let Some((pid, start, previous)) = self.prev_frame_wait
+                        && (pid, start) == (compositor_pid, start_time)
+                    {
+                        frame.runqueue_wait_delta_us =
+                            wait_ns.checked_sub(previous).map(|delta| delta / 1_000);
+                    }
+                    self.prev_frame_wait = Some((compositor_pid, start_time, wait_ns));
+                }
+                out.frame_thread = Some(frame);
+            }
             if let Ok(status) = fs::read_to_string(format!("/proc/{compositor_pid}/status")) {
                 let (rss, vmlck) = parse_proc_status_mem(&status);
                 out.compositor_rss_kib = rss;
@@ -318,6 +387,22 @@ fn read_u32(path: &Path) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sched_stat_uses_numbered_fields_even_with_parentheses_in_comm() {
+        let mut fields = ["0"; 39];
+        fields[0] = "S";
+        fields[16] = "-10";
+        fields[19] = "12345";
+        fields[37] = "9";
+        fields[38] = "1";
+        let stat = format!("37 (parent ) child) {}", fields.join(" "));
+        let (start, frame) = parse_frame_thread(&stat).unwrap();
+        assert_eq!(start, 12345);
+        assert_eq!(frame.policy_name(), "FIFO");
+        assert_eq!(frame.nice, -10);
+        assert_eq!(frame.realtime_priority, 9);
+    }
 
     #[test]
     fn parses_proc_stat_psi_meminfo_status_and_drm_fdinfo() {

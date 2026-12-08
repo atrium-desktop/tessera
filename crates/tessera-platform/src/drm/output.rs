@@ -487,6 +487,10 @@ impl DrmBackend {
                     source: None,
                     geometry: device::PrimaryScanoutGeometry::UnionLayout,
                     pending: false,
+                    flip_timing: Default::default(),
+                    flip_completion: None,
+                    flip_identity: Rc::new(()),
+                    submission_serial: 0,
                     modeset_done: false,
                 })
             })
@@ -620,6 +624,10 @@ impl DrmBackend {
                 source: None,
                 geometry: device::PrimaryScanoutGeometry::UnionLayout,
                 pending: false,
+                flip_timing: Default::default(),
+                flip_completion: None,
+                flip_identity: Rc::new(()),
+                submission_serial: 0,
                 modeset_done: false,
             })
             .collect();
@@ -738,6 +746,9 @@ impl DrmBackend {
             apply_disable_plan(&mut request, &plan);
             self.card()
                 .atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request)?;
+            for slot in &mut self.slots {
+                slot.mark_scanout_disabled();
+            }
         }
         self.cursor_plane_active = false;
         Ok(())

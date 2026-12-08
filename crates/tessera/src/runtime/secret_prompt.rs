@@ -42,7 +42,7 @@ impl CompositorRuntime<'_> {
     /// the live scene as soon as the request is accepted.
     pub(super) fn drain_secret_prompt_controls(&mut self) {
         for index in 0.. {
-            let Some(request) = self.secret_prompt_rx.take(index) else {
+            let Some(request) = self.ingress.secret_prompt_rx.take(index) else {
                 break;
             };
             match request.action {
@@ -56,16 +56,16 @@ impl CompositorRuntime<'_> {
                         let _ = reply.send(Err("prompt expired before it opened".to_owned()));
                         continue;
                     }
-                    if self.pending_secret_prompt.is_some()
-                        || self.pending_app_pick.is_some()
-                        || self.pending_pick.is_some()
+                    if self.prompts.pending_secret_prompt.is_some()
+                        || self.prompts.pending_app_pick.is_some()
+                        || self.prompts.pending_pick.is_some()
                     {
                         let _ =
                             reply.send(Err("another interactive pick is in progress".to_owned()));
                     } else if self.server.session_locked() || !self.host.is_active() {
                         let _ = reply.send(Err("session is locked or inactive".to_owned()));
                     } else {
-                        self.pending_secret_prompt = Some(PendingSecretPrompt {
+                        self.prompts.pending_secret_prompt = Some(PendingSecretPrompt {
                             conn_id: request.conn_id,
                             reply,
                         });
@@ -76,6 +76,7 @@ impl CompositorRuntime<'_> {
                 }
                 SecretPromptControl::Cancel => {
                     if self
+                        .prompts
                         .pending_secret_prompt
                         .as_ref()
                         .is_some_and(|pick| pick.conn_id == request.conn_id)
@@ -91,7 +92,7 @@ impl CompositorRuntime<'_> {
     /// if any. Used by the timeout path, and by the session-lock path before
     /// the lock screen covers the prompt.
     pub(super) fn abandon_pending_secret_prompt(&mut self, reason: &str) {
-        if let Some(pick) = self.pending_secret_prompt.take() {
+        if let Some(pick) = self.prompts.pending_secret_prompt.take() {
             let _ = pick.reply.send(Err(reason.to_owned()));
         }
         self.shell.cancel_secret_prompt();

@@ -208,7 +208,7 @@ pub enum TrayCommand {
 #[derive(Clone)]
 pub struct TrayHandle {
     snapshot: Arc<Mutex<TraySnapshot>>,
-    commands: mpsc::Sender<TrayCommand>,
+    commands: mpsc::SyncSender<TrayCommand>,
 }
 
 impl TrayHandle {
@@ -217,9 +217,13 @@ impl TrayHandle {
         &self.snapshot
     }
 
-    /// Queue one tray interaction for the D-Bus worker.
+    /// Queue one tray interaction for the D-Bus worker without blocking the UI thread.
     pub fn send(&self, command: TrayCommand) -> Result<(), mpsc::SendError<TrayCommand>> {
-        self.commands.send(command)
+        self.commands.try_send(command).map_err(|err| match err {
+            mpsc::TrySendError::Full(cmd) | mpsc::TrySendError::Disconnected(cmd) => {
+                mpsc::SendError(cmd)
+            }
+        })
     }
 }
 

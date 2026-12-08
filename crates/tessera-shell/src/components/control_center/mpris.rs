@@ -39,8 +39,10 @@ pub(super) enum MediaCommand {
 /// the bounded receive timeout.
 pub(super) struct MediaHandle {
     snapshot: Arc<Mutex<MediaSnapshot>>,
-    commands: mpsc::Sender<MediaCommand>,
+    commands: mpsc::SyncSender<MediaCommand>,
 }
+
+const MPRIS_COMMAND_QUEUE_CAPACITY: usize = 32;
 
 impl MediaHandle {
     pub fn snapshot(&self) -> MediaSnapshot {
@@ -51,13 +53,13 @@ impl MediaHandle {
     }
 
     pub fn send(&self, command: MediaCommand) {
-        let _ = self.commands.send(command);
+        let _ = self.commands.try_send(command);
     }
 
     /// A controllable media handle standing in for a session bus in tests.
     #[cfg(test)]
     pub fn mock() -> Self {
-        let (commands, rx) = mpsc::channel();
+        let (commands, rx) = mpsc::sync_channel(MPRIS_COMMAND_QUEUE_CAPACITY);
         let snapshot = Arc::new(Mutex::new(MediaSnapshot {
             available: true,
             playing: true,
@@ -99,7 +101,7 @@ pub(super) fn spawn() -> Option<MediaHandle> {
         }
     };
     let snapshot = Arc::new(Mutex::new(MediaSnapshot::default()));
-    let (commands, receiver) = mpsc::channel();
+    let (commands, receiver) = mpsc::sync_channel(MPRIS_COMMAND_QUEUE_CAPACITY);
     let worker_snapshot = Arc::clone(&snapshot);
     let spawned = thread::Builder::new()
         .name("mpris-control-center".to_string())

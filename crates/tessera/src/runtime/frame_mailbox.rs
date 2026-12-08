@@ -13,7 +13,7 @@ use super::capture::signal_completion;
 
 /// Separate mailboxes preserve service between unrelated request classes.
 /// At most this many requests of one class are applied per loop pass.
-const PER_ITERATION: usize = 8;
+pub(super) const PER_ITERATION: usize = 8;
 const CAPACITY: usize = 32;
 
 pub(super) const FRAME_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -138,6 +138,18 @@ impl<T> FrameSender<T> {
 }
 
 impl<T> FrameInbox<T> {
+    /// Apply one cleanup batch. A full batch leaves actions gated until
+    /// a later iteration observes the cleanup channel empty.
+    pub(super) fn drain_cleanup(&self, mut apply: impl FnMut(T)) -> bool {
+        for index in 0..PER_ITERATION {
+            let Some(item) = self.take(index) else {
+                return true;
+            };
+            apply(item);
+        }
+        false
+    }
+
     /// The caller starts at zero each iteration and stops on the first None.
     /// Rearm after a full batch because the original wake was coalesced.
     pub(super) fn take(&self, index: usize) -> Option<T> {
@@ -202,6 +214,21 @@ mod tests {
         }
         writer.join().unwrap();
         assert_eq!(inbox.take(0), Some(CAPACITY));
+    }
+
+    #[test]
+    fn cleanup_reports_drained_only_after_observing_an_empty_inbox() {
+        let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        assert!(fd >= 0);
+        let (sender, inbox) = frame_mailbox(Arc::new(unsafe { OwnedFd::from_raw_fd(fd) }));
+        for item in 0..=PER_ITERATION {
+            sender.submit(item).unwrap();
+        }
+        let mut drained = Vec::new();
+        assert!(!inbox.drain_cleanup(|item| drained.push(item)));
+        assert_eq!(drained, (0..PER_ITERATION).collect::<Vec<_>>());
+        assert!(inbox.drain_cleanup(|item| drained.push(item)));
+        assert_eq!(drained, (0..=PER_ITERATION).collect::<Vec<_>>());
     }
 
     #[test]

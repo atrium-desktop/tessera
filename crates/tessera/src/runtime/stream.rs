@@ -275,7 +275,7 @@ pub(super) fn output_render_scale(server: &tessera_wayland::Server, host: &Host)
 impl CompositorRuntime<'_> {
     pub(super) fn drain_stream_controls(&mut self) {
         for index in 0.. {
-            let Some(request) = self.stream_control_rx.take(index) else {
+            let Some(request) = self.ingress.stream_control_rx.take(index) else {
                 break;
             };
             match request.action {
@@ -352,15 +352,17 @@ impl CompositorRuntime<'_> {
                                                 }
                                             }
                                             match capture {
-                                                Some(capture) => Ok(self.streams.start_dmabuf(
-                                                    request.conn_id,
-                                                    max_fps,
-                                                    size,
-                                                    target.clone(),
-                                                    cursor,
-                                                    capture,
-                                                )),
-                                                None => Ok(self.streams.start(
+                                                Some(capture) => {
+                                                    Ok(self.capture.streams.start_dmabuf(
+                                                        request.conn_id,
+                                                        max_fps,
+                                                        size,
+                                                        target.clone(),
+                                                        cursor,
+                                                        capture,
+                                                    ))
+                                                }
+                                                None => Ok(self.capture.streams.start(
                                                     request.conn_id,
                                                     max_fps,
                                                     size,
@@ -422,8 +424,13 @@ impl CompositorRuntime<'_> {
                     let result = if self.server.session_locked() || !self.host.is_active() {
                         Err("session is locked or inactive".to_owned())
                     } else {
-                        let target = self.streams.target_of(stream_id).map(|(target, _)| target);
+                        let target = self
+                            .capture
+                            .streams
+                            .target_of(stream_id)
+                            .map(|(target, _)| target);
                         let is_offscreen = self
+                            .capture
                             .streams
                             .streams
                             .get(&stream_id)
@@ -482,7 +489,7 @@ impl CompositorRuntime<'_> {
                                 } else {
                                     None
                                 };
-                                self.streams.renegotiate(
+                                self.capture.streams.renegotiate(
                                     request.conn_id,
                                     stream_id,
                                     max_fps,
@@ -496,7 +503,7 @@ impl CompositorRuntime<'_> {
                     if result.is_ok() {
                         // The rebuilt target reports full damage on its first
                         // frame (ADR-0187).
-                        self.offscreen_damage.remove(&stream_id);
+                        self.capture.offscreen_damage.remove(&stream_id);
                     }
                     reply.send(result);
                 }
@@ -589,16 +596,17 @@ impl CompositorRuntime<'_> {
                 }
                 StreamControl::Stop { stream_id } => {
                     log::info!("stream {stream_id}: stopped");
-                    self.streams.stop(stream_id);
-                    self.offscreen_damage.remove(&stream_id);
+                    self.capture.streams.stop(stream_id);
+                    self.capture.offscreen_damage.remove(&stream_id);
                 }
                 StreamControl::ReleaseSlot { stream_id, slot } => {
-                    self.streams.release_slot(stream_id, slot);
+                    self.capture.streams.release_slot(stream_id, slot);
                 }
                 StreamControl::Disconnect => {
-                    self.streams.disconnect(request.conn_id);
-                    self.offscreen_damage
-                        .retain(|stream_id, _| self.streams.streams.contains_key(stream_id));
+                    self.capture.streams.disconnect(request.conn_id);
+                    self.capture.offscreen_damage.retain(|stream_id, _| {
+                        self.capture.streams.streams.contains_key(stream_id)
+                    });
                     let reclaimed = self.server.disconnect_virtual_outputs(request.conn_id);
                     if !reclaimed.is_empty() {
                         self.live.set_outputs(self.server.output_infos_owned());
@@ -616,24 +624,29 @@ impl CompositorRuntime<'_> {
     /// track the frame the change happened on instead of waiting for unrelated
     /// damage.
     pub(super) fn publish_stream_status(&mut self) {
-        let capture = self.streams.len() as u32;
+        let capture = self.capture.streams.len() as u32;
         let virtual_displays = self
             .server
             .output_infos()
             .iter()
             .filter(|output| output.kind.is_virtual())
             .count() as u32;
-        let cast = self.streams.live_virtual_outputs();
-        if self.system_status.capture_streams == capture
-            && self.system_status.virtual_displays == virtual_displays
-            && self.system_status.cast_streams == cast
+        let cast = self.capture.streams.live_virtual_outputs();
+        if self.probes.system_status.capture_streams == capture
+            && self.probes.system_status.virtual_displays == virtual_displays
+            && self.probes.system_status.cast_streams == cast
         {
             return;
         }
-        self.system_status.capture_streams = capture;
-        self.system_status.virtual_displays = virtual_displays;
-        self.system_status.cast_streams = cast;
-        publish_system_status_parts(&self.system_status, &mut self.shell, &self.live, &self.ipc);
+        self.probes.system_status.capture_streams = capture;
+        self.probes.system_status.virtual_displays = virtual_displays;
+        self.probes.system_status.cast_streams = cast;
+        publish_system_status_parts(
+            &self.probes.system_status,
+            &mut self.shell,
+            &self.live,
+            &self.ipc,
+        );
         self.damage.chrome_dirty = true;
     }
 
@@ -646,7 +659,7 @@ impl CompositorRuntime<'_> {
     /// fix: SHM blanking would need a delivery-gate bypass and dmabuf blanking
     /// would need GPU work during the lock.
     pub(super) fn end_streams_for_suspension(&mut self) {
-        let ids = self.streams.take_all();
+        let ids = self.capture.streams.take_all();
         if ids.is_empty() {
             return;
         }
@@ -660,7 +673,7 @@ impl CompositorRuntime<'_> {
             }
         }
         for stream_id in &ids {
-            self.offscreen_damage.remove(stream_id);
+            self.capture.offscreen_damage.remove(stream_id);
         }
         self.publish_stream_status();
     }
@@ -685,14 +698,15 @@ impl CompositorRuntime<'_> {
         let mut outputs = None;
         let mut ended: Vec<(u64, String)> = Vec::new();
         let mut frozen: Vec<(u64, u32, u32)> = Vec::new();
-        for stream_id in self.streams.due_shm_ids(now) {
-            let Some((sequence, dropped)) = self.streams.sequence_and_dropped(stream_id) else {
+        for stream_id in self.capture.streams.due_shm_ids(now) {
+            let Some((sequence, dropped)) = self.capture.streams.sequence_and_dropped(stream_id)
+            else {
                 continue;
             };
-            let Some((target, size)) = self.streams.target_of(stream_id) else {
+            let Some((target, size)) = self.capture.streams.target_of(stream_id) else {
                 continue;
             };
-            let cursor_embedded = self.streams.cursor_of(stream_id)
+            let cursor_embedded = self.capture.streams.cursor_of(stream_id)
                 == Some(tessera_protocol::StreamCursorMode::Embedded);
             let pixels = if cursor_embedded {
                 frame.cursor_bgra.as_ref().unwrap_or(&frame.bgra)
@@ -700,6 +714,7 @@ impl CompositorRuntime<'_> {
                 &frame.bgra
             };
             let sampled = self
+                .capture
                 .streams
                 .streams
                 .get_mut(&stream_id)
@@ -767,20 +782,20 @@ impl CompositorRuntime<'_> {
                 tessera_protocol::StreamTarget::Window { .. } => continue,
             };
             let delivered = ipc.push_stream_frame(payload);
-            self.streams.record_frame(stream_id, now, delivered);
-            if delivered && let Some(stream) = self.streams.streams.get_mut(&stream_id) {
+            self.capture.streams.record_frame(stream_id, now, delivered);
+            if delivered && let Some(stream) = self.capture.streams.streams.get_mut(&stream_id) {
                 stream.note_delivered();
             }
         }
         for (stream_id, width, height) in frozen {
             log::info!("stream {stream_id}: target geometry changed to {width}x{height}; freezing");
             ipc.stream_geometry_changed(stream_id, width, height);
-            self.streams.freeze(stream_id);
+            self.capture.streams.freeze(stream_id);
         }
         for (stream_id, reason) in ended {
             log::info!("stream {stream_id}: {reason}; ending");
             ipc.end_stream(stream_id, &reason);
-            self.streams.stop(stream_id);
+            self.capture.streams.stop(stream_id);
         }
         self.publish_stream_status();
     }
@@ -796,8 +811,8 @@ impl CompositorRuntime<'_> {
         let scale = output_render_scale(self.server, self.host);
         let (frame_width, frame_height) = self.surface.size();
         let mut outputs = None;
-        for stream_id in self.streams.due_shm_ids(now) {
-            let origin = match self.streams.target_of(stream_id) {
+        for stream_id in self.capture.streams.due_shm_ids(now) {
+            let origin = match self.capture.streams.target_of(stream_id) {
                 Some((tessera_protocol::StreamTarget::Output { output: None }, _)) => {
                     tessera_primitives::Point { x: 0, y: 0 }
                 }
@@ -817,8 +832,8 @@ impl CompositorRuntime<'_> {
                 }
                 _ => continue,
             };
-            let sampled = self.streams.sample_damage(stream_id, origin);
-            if let Some(stream) = self.streams.streams.get_mut(&stream_id) {
+            let sampled = self.capture.streams.sample_damage(stream_id, origin);
+            if let Some(stream) = self.capture.streams.streams.get_mut(&stream_id) {
                 stream.pending_frame_damage = Some(sampled);
             }
         }
@@ -835,7 +850,7 @@ impl CompositorRuntime<'_> {
     /// only); a client-provided cursor surface is already composited into
     /// the frame as an overlay and is likewise left alone.
     pub(super) fn stream_shm_cursor_state(&self) -> Option<CaptureCursorState> {
-        if !self.streams.any_shm_embedded() || self.uses_software_cursor() {
+        if !self.capture.streams.any_shm_embedded() || self.uses_software_cursor() {
             return None;
         }
         let state = self.capture_cursor_state();
@@ -900,16 +915,22 @@ impl CompositorRuntime<'_> {
         match capture {
             Some(capture) => {
                 let info = self
+                    .capture
                     .streams
                     .start_dmabuf(conn_id, max_fps, size, target, cursor, capture);
-                self.streams
+                self.capture
+                    .streams
                     .attach_offscreen(info.stream_id, offscreen_state(None));
                 Ok(info)
             }
             None => match OffscreenShmTarget::new(self.device, size.0, size.1) {
                 Ok(target_shm) => {
-                    let info = self.streams.start(conn_id, max_fps, size, target, cursor);
-                    self.streams
+                    let info = self
+                        .capture
+                        .streams
+                        .start(conn_id, max_fps, size, target, cursor);
+                    self.capture
+                        .streams
                         .attach_offscreen(info.stream_id, offscreen_state(Some(target_shm)));
                     Ok(info)
                 }
@@ -938,14 +959,16 @@ impl CompositorRuntime<'_> {
             .acquire_fence
             .as_ref()
             .or_else(|| fallback_fence.live_fd());
-        if acquire_fence.is_none()
-            && matches!(
-                fallback_fence,
-                tessera_platform::sync::CompletionFence::Unmerged(_)
-            )
-            && !fallback_fence.wait_all(Duration::from_secs(1))
-        {
-            self.device.wait_idle();
+        let now = Instant::now();
+        if acquire_fence.is_none() && !fallback_fence.is_signaled() {
+            // The capture blit can import only one acquire fence. Preserve
+            // accumulated damage and advance pacing without sampling the
+            // source or blocking desktop presentation.
+            for stream_id in self.capture.streams.due_dmabuf_ids(now) {
+                self.capture.streams.record_frame(stream_id, now, false);
+            }
+            self.publish_stream_status();
+            return;
         }
         let presented = PresentedFrameRef {
             fd: &presented_dmabuf.fd,
@@ -954,7 +977,6 @@ impl CompositorRuntime<'_> {
             stride: presented_dmabuf.stride,
             modifier: presented_dmabuf.modifier,
         };
-        let now = Instant::now();
         let scale = output_render_scale(self.server, self.host);
         let mut outputs = None;
         let mut ended: Vec<(u64, String)> = Vec::new();
@@ -976,12 +998,12 @@ impl CompositorRuntime<'_> {
                 blit.scale,
             );
         };
-        for stream_id in self.streams.due_dmabuf_ids(now) {
+        for stream_id in self.capture.streams.due_dmabuf_ids(now) {
             // Connector-addressed streams blit only their output's
             // sub-region of the presented frame (IPC protocol 29); the same
             // geometry-change/gone rules as the SHM path apply.
             let mut cursor_blit = None;
-            let src_rect = match self.streams.target_of(stream_id) {
+            let src_rect = match self.capture.streams.target_of(stream_id) {
                 Some((
                     tessera_protocol::StreamTarget::Output {
                         output: Some(connector),
@@ -1034,15 +1056,15 @@ impl CompositorRuntime<'_> {
                 _ => None,
             };
             let cursor_blit = cursor_blit.filter(|_| {
-                self.streams.cursor_of(stream_id)
+                self.capture.streams.cursor_of(stream_id)
                     == Some(tessera_protocol::StreamCursorMode::Embedded)
             });
             let damage_origin = src_rect
                 .as_ref()
                 .map(|rect| rect.origin)
                 .unwrap_or(tessera_primitives::Point { x: 0, y: 0 });
-            let sampled = self.streams.sample_damage(stream_id, damage_origin);
-            let Some(stream) = self.streams.streams.get_mut(&stream_id) else {
+            let sampled = self.capture.streams.sample_damage(stream_id, damage_origin);
+            let Some(stream) = self.capture.streams.streams.get_mut(&stream_id) else {
                 continue;
             };
             let Some(dmabuf) = stream.dmabuf.as_mut() else {
@@ -1064,7 +1086,7 @@ impl CompositorRuntime<'_> {
             let dropped = stream.dropped;
             // Snapshot the security generation with the blit: delivery below
             // re-checks it, mirroring the SHM worker's completion check.
-            let security_generation = self.capture_worker.security_generation();
+            let security_generation = self.capture.capture_worker.security_generation();
             match blit_presented_frame(
                 self.device,
                 dmabuf,
@@ -1111,12 +1133,12 @@ impl CompositorRuntime<'_> {
                     "stream {stream_id}: target geometry changed to {width}x{height}; freezing"
                 );
                 ipc.stream_geometry_changed(stream_id, width, height);
-                self.streams.freeze(stream_id);
+                self.capture.streams.freeze(stream_id);
             }
             for (stream_id, reason) in ended {
                 log::warn!("stream {stream_id}: {reason}; ending");
                 ipc.end_stream(stream_id, &reason);
-                self.streams.stop(stream_id);
+                self.capture.streams.stop(stream_id);
             }
         }
         self.publish_stream_status();
@@ -1130,8 +1152,8 @@ impl CompositorRuntime<'_> {
             return;
         };
         let now = Instant::now();
-        let worker = &self.capture_worker;
-        let streams = &mut self.streams;
+        let worker = &self.capture.capture_worker;
+        let streams = &mut self.capture.streams;
         streams.poll_dmabuf_fences(
             now,
             |generation| worker.permits(generation),
@@ -1148,14 +1170,17 @@ impl CompositorRuntime<'_> {
     pub(super) fn handle_output_geometry_change(&mut self) {
         // A topology or modeset change invalidates any direct client scanout;
         // the next frame must reclaim every CRTC with the composite.
-        self.direct_outputs.clear();
+        self.bypass.direct_outputs.clear();
         let Some(ipc) = self.ipc.as_ref() else {
             return;
         };
         let frame_size = self.surface.size();
         let scale = output_render_scale(self.server, self.host);
         let outputs = self.server.output_infos();
-        let actions = self.streams.reconcile_geometry(frame_size, scale, outputs);
+        let actions = self
+            .capture
+            .streams
+            .reconcile_geometry(frame_size, scale, outputs);
         if actions.is_empty() {
             return;
         }
@@ -1170,12 +1195,12 @@ impl CompositorRuntime<'_> {
                         "stream {stream_id}: target geometry changed to {width}x{height}; freezing"
                     );
                     ipc.stream_geometry_changed(stream_id, width, height);
-                    self.streams.freeze(stream_id);
+                    self.capture.streams.freeze(stream_id);
                 }
                 tessera_composite::presentation::GeometryAction::End(reason) => {
                     log::info!("stream {stream_id}: {reason}; ending");
                     ipc.end_stream(stream_id, &reason);
-                    self.streams.stop(stream_id);
+                    self.capture.streams.stop(stream_id);
                 }
                 tessera_composite::presentation::GeometryAction::Unchanged => {}
             }
@@ -1197,6 +1222,7 @@ impl CompositorRuntime<'_> {
             self.server.outputs_revision(),
         );
         if !self
+            .capture
             .streams
             .streams
             .values()
@@ -1206,7 +1232,7 @@ impl CompositorRuntime<'_> {
         }
         let now = Instant::now();
         let scheme = self.shell.design().scheme;
-        let security_generation = self.capture_worker.security_generation();
+        let security_generation = self.capture.capture_worker.security_generation();
         // The theme cursor, when one is currently drawable.
         let cursor_state = {
             let state = self.capture_cursor_state();
@@ -1233,7 +1259,7 @@ impl CompositorRuntime<'_> {
                 virtual_output_tree_generations(server, connector)
             }
         };
-        let damage_trackers = &mut self.offscreen_damage;
+        let damage_trackers = &mut self.capture.offscreen_damage;
         let mut tree_damage = |stream_id: u64, target: &OffscreenTarget| match target {
             OffscreenTarget::Window(window) => {
                 let shm = server.window_capture_frames(*window);
@@ -1254,18 +1280,21 @@ impl CompositorRuntime<'_> {
                 )
             }
         };
-        let effects = self.streams.drive_offscreen_streams(OffscreenStreamDrive {
-            now,
-            device,
-            signature: sig,
-            resolve_geometry: &mut resolve_geometry,
-            tree_generations: &mut tree_generations,
-            tree_damage: &mut tree_damage,
-            cursor_state,
-            clear: interaction_domain_clear(scheme),
-            security_generation,
-            painter: &mut painter,
-        });
+        let effects = self
+            .capture
+            .streams
+            .drive_offscreen_streams(OffscreenStreamDrive {
+                now,
+                device,
+                signature: sig,
+                resolve_geometry: &mut resolve_geometry,
+                tree_generations: &mut tree_generations,
+                tree_damage: &mut tree_damage,
+                cursor_state,
+                clear: interaction_domain_clear(scheme),
+                security_generation,
+                painter: &mut painter,
+            });
         let now_ms = self.server.monotonic_ms();
         for connector in &effects.rendered_virtual_outputs {
             self.server.send_output_frame_callbacks(connector, now_ms);
@@ -1276,15 +1305,15 @@ impl CompositorRuntime<'_> {
         for (stream_id, width, height) in &effects.frozen {
             log::info!("stream {stream_id}: target geometry changed to {width}x{height}; freezing");
             ipc.stream_geometry_changed(*stream_id, *width, *height);
-            self.streams.freeze(*stream_id);
+            self.capture.streams.freeze(*stream_id);
             // A frozen stream's next frame is a fresh, fully-damaged target.
-            self.offscreen_damage.remove(stream_id);
+            self.capture.offscreen_damage.remove(stream_id);
         }
         for (stream_id, reason) in &effects.ended {
             log::info!("stream {stream_id}: {reason}; ending");
             ipc.end_stream(*stream_id, reason);
-            self.streams.stop(*stream_id);
-            self.offscreen_damage.remove(stream_id);
+            self.capture.streams.stop(*stream_id);
+            self.capture.offscreen_damage.remove(stream_id);
         }
         self.publish_stream_status();
     }
@@ -1302,6 +1331,7 @@ impl CompositorRuntime<'_> {
         }
         let now = Instant::now();
         let ids: Vec<u64> = self
+            .capture
             .streams
             .streams
             .iter()
@@ -1316,7 +1346,7 @@ impl CompositorRuntime<'_> {
             .map(|(stream_id, _)| *stream_id)
             .collect();
         for stream_id in ids {
-            let Some(stream) = self.streams.streams.get_mut(&stream_id) else {
+            let Some(stream) = self.capture.streams.streams.get_mut(&stream_id) else {
                 continue;
             };
             let (width, height) = stream.size;
@@ -1342,7 +1372,7 @@ impl CompositorRuntime<'_> {
             if !ready {
                 continue;
             }
-            if self.capture_worker.is_busy() {
+            if self.capture.capture_worker.is_busy() {
                 let held_since = held_since_slot.get_or_insert(now);
                 if now.duration_since(*held_since) >= Duration::from_secs(2) {
                     log::warn!(
@@ -1361,7 +1391,7 @@ impl CompositorRuntime<'_> {
             else {
                 continue;
             };
-            if !self.capture_worker.permits(security_generation) {
+            if !self.capture.capture_worker.permits(security_generation) {
                 // The frame was rendered before a lock/VT boundary: drop it
                 // without spending a worker conversion (ADR-0127).
                 stream.dropped += 1;
@@ -1384,7 +1414,7 @@ impl CompositorRuntime<'_> {
                     *held_since_slot = None;
                     *stage = OffscreenStreamStage::Converting { damage };
                     queue_captured_pixels(
-                        &self.capture_worker,
+                        &self.capture.capture_worker,
                         capture,
                         CaptureTarget::StreamWindow { stream_id },
                         &self.journal,
@@ -1413,6 +1443,7 @@ impl CompositorRuntime<'_> {
     ) {
         let now = Instant::now();
         let damage = match self
+            .capture
             .streams
             .streams
             .get_mut(&stream_id)
@@ -1437,8 +1468,8 @@ impl CompositorRuntime<'_> {
         let Some(ipc) = self.ipc.as_ref() else {
             return;
         };
-        if !self.capture_worker.permits(security_generation) {
-            if let Some(stream) = self.streams.streams.get_mut(&stream_id) {
+        if !self.capture.capture_worker.permits(security_generation) {
+            if let Some(stream) = self.capture.streams.streams.get_mut(&stream_id) {
                 stream.dropped += 1;
                 stream.fold_damage_back(damage);
             }
@@ -1446,10 +1477,12 @@ impl CompositorRuntime<'_> {
         }
         match pixels {
             Ok(frame) => {
-                let Some((sequence, dropped)) = self.streams.sequence_and_dropped(stream_id) else {
+                let Some((sequence, dropped)) =
+                    self.capture.streams.sequence_and_dropped(stream_id)
+                else {
                     return;
                 };
-                let Some((_, size)) = self.streams.target_of(stream_id) else {
+                let Some((_, size)) = self.capture.streams.target_of(stream_id) else {
                     return;
                 };
                 let payload = tessera_primitives::stream::StreamFramePayload::Pixels(
@@ -1466,8 +1499,8 @@ impl CompositorRuntime<'_> {
                     },
                 );
                 let delivered = ipc.push_stream_frame(payload);
-                self.streams.record_frame(stream_id, now, delivered);
-                if let Some(stream) = self.streams.streams.get_mut(&stream_id) {
+                self.capture.streams.record_frame(stream_id, now, delivered);
+                if let Some(stream) = self.capture.streams.streams.get_mut(&stream_id) {
                     if delivered {
                         stream.note_delivered();
                     } else {
@@ -1477,7 +1510,7 @@ impl CompositorRuntime<'_> {
             }
             Err(reason) => {
                 log::warn!("stream {stream_id}: window frame conversion failed: {reason}");
-                if let Some(stream) = self.streams.streams.get_mut(&stream_id) {
+                if let Some(stream) = self.capture.streams.streams.get_mut(&stream_id) {
                     stream.dropped += 1;
                     stream.fold_damage_back(damage);
                 }

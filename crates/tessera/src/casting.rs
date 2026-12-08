@@ -62,8 +62,10 @@ impl Default for CastServiceOptions {
 }
 
 /// Non-blocking handle to the cast service.
+const CAST_COMMAND_QUEUE_CAPACITY: usize = 64;
+
 pub struct CastHandle {
-    commands: mpsc::Sender<Request>,
+    commands: mpsc::SyncSender<Request>,
     snapshot: Arc<Mutex<CastStatus>>,
 }
 
@@ -75,7 +77,7 @@ impl CastHandle {
             service: CastServiceState::Unavailable,
             ..CastStatus::default()
         }));
-        let (commands, command_rx) = mpsc::channel();
+        let (commands, command_rx) = mpsc::sync_channel(CAST_COMMAND_QUEUE_CAPACITY);
         let thread_snapshot = snapshot.clone();
         if let Err(err) = std::thread::Builder::new()
             .name("tessera-cast".into())
@@ -96,19 +98,19 @@ impl CastHandle {
     }
 
     pub fn start_discovery(&self) {
-        let _ = self.commands.send(Request::StartDiscovery);
+        let _ = self.commands.try_send(Request::StartDiscovery);
     }
 
     pub fn stop_discovery(&self) {
-        let _ = self.commands.send(Request::StopDiscovery);
+        let _ = self.commands.try_send(Request::StopDiscovery);
     }
 
     pub fn connect(&self, sink: String) {
-        let _ = self.commands.send(Request::Connect { sink });
+        let _ = self.commands.try_send(Request::Connect { sink });
     }
 
     pub fn disconnect(&self, session: u64) {
-        let _ = self.commands.send(Request::Disconnect { session });
+        let _ = self.commands.try_send(Request::Disconnect { session });
     }
 }
 

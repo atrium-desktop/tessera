@@ -394,27 +394,28 @@ impl SyncobjRelease {
         }
     }
 
-    /// Signal the release timeline point, pipelining `completion_fence` onto
-    /// the DRM timeline when live. If timeline transfer fails while a live
-    /// fence is present, waits on `completion_fence` before signaling so the
-    /// client never overwrites a buffer still in use.
-    pub(crate) fn signal(&mut self, completion_fence: Option<RawFd>) {
+    /// Transfer live completion to the client's timeline. A failed transfer
+    /// leaves the release armed for a retry after the fence signals.
+    pub(crate) fn try_signal(&mut self, completion_fence: Option<RawFd>) -> bool {
         if self.signaled {
-            return;
+            return true;
         }
-        self.signaled = true;
-        if let Some(fence_fd) = completion_fence
-            && fence_fd >= 0
-        {
-            if self
+        if let Some(fence_fd) = completion_fence {
+            if !self
                 .timeline
                 .transfer_sync_file_to_point(self.point, fence_fd)
             {
-                return;
+                return false;
             }
-            crate::wait_sync_file_fd(fence_fd, 1_000);
+        } else {
+            self.timeline.signal_point_immediate(self.point);
         }
-        self.timeline.signal_point_immediate(self.point);
+        self.signaled = true;
+        true
+    }
+
+    pub(crate) fn signal_completed(&mut self) {
+        self.try_signal(None);
     }
 }
 
@@ -917,7 +918,7 @@ mod tests {
 
         // Signal release point 4 using the live sync_file transfer path.
         let mut rel = SyncobjRelease::new(Rc::clone(&timeline), 4);
-        rel.signal(Some(sf.as_raw_fd()));
+        assert!(rel.try_signal(Some(sf.as_raw_fd())));
         assert_eq!(
             query_timeline_point(&timeline),
             4,

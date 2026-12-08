@@ -2284,6 +2284,9 @@ impl Response {
 /// Per-stage frame execution timing in microseconds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FrameStageStats {
+    /// Time from host dispatch return to render start in the submitting iteration.
+    #[serde(default)]
+    pub dispatch_to_render_us: u32,
     #[serde(default)]
     pub cursor_us: u32,
     #[serde(default)]
@@ -2336,6 +2339,31 @@ pub struct FramePathCounts {
     pub other: u64,
 }
 
+/// Fixed-size rolling samples of one hardware timing metric.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FlipWindowStats {
+    pub samples: u32,
+    pub p99_us: u64,
+    pub max_us: u64,
+}
+
+/// Latest hardware page flip observed for a DRM output.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OutputFlipSample {
+    pub connector: String,
+    pub crtc: u32,
+    pub sequence: u32,
+    /// Time from entering atomic commit to the kernel's flip timestamp.
+    /// Absent when the DRM device cannot supply monotonic timestamps.
+    pub commit_to_flip_us: Option<u64>,
+    /// Time since the previous observed flip on this CRTC, including idle time.
+    pub interval_us: Option<u64>,
+    #[serde(default)]
+    pub commit_to_flip: FlipWindowStats,
+    #[serde(default)]
+    pub intervals: FlipWindowStats,
+}
+
 /// Point-in-time rolling compositor frame-timing telemetry snapshot.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FrameStatsSnapshot {
@@ -2375,6 +2403,8 @@ pub struct FrameStatsSnapshot {
     pub stage_max: FrameStageStats,
     #[serde(default)]
     pub recent_slow_frames: Vec<SlowFrameEntry>,
+    #[serde(default)]
+    pub output_flips: Vec<OutputFlipSample>,
 }
 
 #[cfg(test)]

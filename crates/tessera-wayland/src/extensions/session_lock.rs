@@ -126,6 +126,7 @@ unsafe extern "C" fn session_lock_manager_lock(
             return;
         }
         (*state).session_lock = record_ptr as *mut c_void;
+        (*state).session_lock_epoch = (*state).session_lock_epoch.wrapping_add(1);
         (*state).session_lock_phase.begin(std::time::Instant::now());
         log::info!("[server] session lock requested; normal content hidden");
         (*state).pre_lock_keyboard_focus = (*state).keyboard_focus;

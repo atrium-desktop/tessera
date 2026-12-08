@@ -148,6 +148,17 @@ tessera system frame-stats --watch 500
 tessera system frame-stats --watch 500 --json > /tmp/tessera-trace.jsonl &
 ```
 
+The dispatch-to-render stage measures elapsed time from host dispatch return to
+render start in the submitting iteration. The render execution total remains
+separate. On DRM, each snapshot includes the latest observed flip for each
+output, the kernel flip sequence, and the interval since that CRTC's preceding
+observed flip. This interval can include idle time. Commit-to-flip starts at
+atomic commit entry and uses the kernel's flip timestamp when the card reports
+monotonic timestamps. The compositor also reports 128-sample per-CRTC timing
+windows for commit-to-flip and flip intervals. The observer reads the frame
+thread's effective policy, realtime priority, nice, and Linux runqueue wait
+counters from procfs where available.
+
 When a frame exceeds `compositor.scheduling.watchdog_ms`, the compositor logs a
 single `WARN` line containing the exact stage breakdown (`cursor`, `shell`,
 `acquire`, `render`, `submit`, `commit`, `sync_wait`, `other`), presentation

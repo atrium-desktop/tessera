@@ -1,4 +1,5 @@
 use super::*;
+use tessera_primitives::completion::ReadCompletion;
 
 /// Per-gesture state of an in-flight compositor-owned touchpad swipe:
 /// finger count, per-axis pixel accumulators, the latched axis, and the
@@ -151,119 +152,178 @@ pub(super) struct PendingDisplayRevert {
 /// direct scanout on one output never clobbers another output's retained
 /// completion fence on multi-output systems with independent pacing (ADR-0249).
 #[derive(Debug, Default)]
-pub(super) struct RetainedOutputFences {
-    by_output: std::collections::BTreeMap<String, tessera_platform::sync::CompletionFence>,
-    unscoped: tessera_platform::sync::CompletionFence,
+pub(super) struct RetainedOutputCompletions {
+    by_output: std::collections::BTreeMap<String, Vec<ReadCompletion>>,
+    unscoped: Vec<ReadCompletion>,
 }
 
-impl RetainedOutputFences {
-    pub(super) fn clear(&mut self) {
-        self.by_output.clear();
-        self.unscoped = tessera_platform::sync::CompletionFence::Signaled;
-    }
-
-    pub(super) fn record(
-        &mut self,
-        outputs: Option<&[&str]>,
-        fence: tessera_platform::sync::CompletionFence,
-    ) {
-        let fence = fence.prune_signaled();
-        match outputs {
-            None => {
-                self.by_output.clear();
-                self.unscoped = fence;
-            }
-            Some([]) => {}
-            Some([only]) => {
-                self.by_output.insert((*only).to_owned(), fence);
-            }
-            Some([first, rest @ ..]) => {
-                let mut cloned_rest = Vec::with_capacity(rest.len());
-                let mut clone_failed = false;
-                for &connector in rest {
-                    if let Some(copy) = fence.try_clone() {
-                        cloned_rest.push((connector, copy));
-                    } else {
-                        clone_failed = true;
-                        break;
-                    }
-                }
-                if clone_failed {
-                    // Preserve the fence unscoped rather than dropping it for
-                    // sibling outputs on EMFILE.
-                    let prev = std::mem::take(&mut self.unscoped);
-                    self.unscoped = tessera_platform::sync::merge_completions([prev, fence]);
-                } else {
-                    self.by_output.insert((*first).to_owned(), fence);
-                    for (connector, copy) in cloned_rest {
-                        self.by_output.insert(connector.to_owned(), copy);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Collect and merge the live retained fences covering `connectors` (and
-    /// `unscoped` when `has_unscoped` is set or a connector has no dedicated
-    /// per-output entry). Prunes signaled entries along the way.
-    pub(super) fn completion_for_idle(
-        &mut self,
-        has_unscoped: bool,
-        connectors: &[String],
-    ) -> tessera_platform::sync::CompletionFence {
-        let unscoped = std::mem::take(&mut self.unscoped).prune_signaled();
-        let mut need_unscoped = has_unscoped;
-        let mut collected = Vec::new();
-
-        for connector in connectors {
-            if let Some(entry) = self.by_output.remove(connector) {
-                let pruned = entry.prune_signaled();
-                if let Some(copy) = pruned.try_clone() {
-                    collected.push(copy);
-                    if !pruned.is_signaled() {
-                        self.by_output.insert(connector.clone(), pruned);
-                    }
-                } else {
-                    collected.push(pruned);
-                }
-            } else {
-                need_unscoped = true;
-            }
-        }
-
-        if has_unscoped {
-            let keys: Vec<String> = self.by_output.keys().cloned().collect();
-            for key in keys {
-                if connectors.contains(&key) {
-                    continue;
-                }
-                if let Some(entry) = self.by_output.remove(&key) {
-                    let pruned = entry.prune_signaled();
-                    if let Some(copy) = pruned.try_clone() {
-                        collected.push(copy);
-                        if !pruned.is_signaled() {
-                            self.by_output.insert(key, pruned);
-                        }
-                    } else {
-                        collected.push(pruned);
-                    }
-                }
-            }
-        }
-
-        if need_unscoped {
-            if let Some(copy) = unscoped.try_clone() {
-                collected.push(copy);
-                self.unscoped = unscoped;
-            } else {
-                collected.push(unscoped);
+impl RetainedOutputCompletions {
+    pub(super) fn record(&mut self, outputs: Option<&[&str]>, fences: &[ReadCompletion]) {
+        if let Some(outputs) = outputs {
+            for &connector in outputs {
+                let entry = self.by_output.entry(connector.to_owned()).or_default();
+                entry.clear();
+                entry.extend_from_slice(fences);
             }
         } else {
-            self.unscoped = unscoped;
+            self.by_output.clear();
+            self.unscoped.clear();
+            self.unscoped.extend_from_slice(fences);
         }
-
-        tessera_platform::sync::merge_completions(collected)
     }
+
+    pub(super) fn completion_for_idle(
+        &self,
+        has_unscoped: bool,
+        connectors: &[String],
+    ) -> Vec<ReadCompletion> {
+        let needs_unscoped = has_unscoped
+            || connectors
+                .iter()
+                .any(|connector| !self.by_output.contains_key(connector));
+        let mut collected = Vec::new();
+        let mut collect = |fences: &[ReadCompletion]| {
+            for completion in fences {
+                if !completion.is_complete(tessera_platform::sync::sync_file_is_signaled)
+                    && !collected
+                        .iter()
+                        .any(|other: &ReadCompletion| other.same_source(completion))
+                {
+                    collected.push(completion.clone());
+                }
+            }
+        };
+        if needs_unscoped {
+            collect(&self.unscoped);
+        }
+        for (connector, fences) in &self.by_output {
+            if has_unscoped || connectors.contains(connector) {
+                collect(fences);
+            }
+        }
+        collected
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SecurePresentation {
+    pub(super) epoch: Option<u64>,
+    pub(super) outputs_revision: u64,
+    pub(super) flips: std::collections::BTreeMap<String, tessera_platform::drm::SecureFlip>,
+    pub(super) nested: Option<Vec<ReadCompletion>>,
+}
+
+/// Bounded IPC/actor control inboxes drained by the compositor event loop.
+pub(super) struct IpcIngress {
+    pub(super) ipc_cmd_rx: FrameInbox<IpcCommandRequest>,
+    pub(super) transact_rx: FrameInbox<TransactRequest>,
+    pub(super) system_control_rx: FrameInbox<SystemControlRequest>,
+    pub(super) capture_rx: FrameInbox<CaptureRequest>,
+    pub(super) interaction_domain_control_rx: FrameInbox<InteractionDomainControlRequest>,
+    pub(super) settings_control_rx: FrameInbox<SettingsControlRequest>,
+    pub(super) wallpaper_control_rx: FrameInbox<WallpaperControlRequest>,
+    pub(super) interaction_domain_capture_rx: FrameInbox<InteractionDomainCaptureRequest>,
+    pub(super) window_capture_rx: FrameInbox<WindowCaptureRequest>,
+    pub(super) interaction_domain_observe_rx: FrameInbox<InteractionDomainObserveRequest>,
+    pub(super) actor_action_rx: FrameInbox<InteractionDomainActorActionRequest>,
+    pub(super) observation_discard_rx: FrameInbox<ObservationDiscardRequest>,
+    pub(super) actor_disconnect_rx: std::sync::mpsc::Receiver<u64>,
+    pub(super) stream_control_rx: FrameInbox<StreamControlRequest>,
+    pub(super) idle_control_rx: FrameInbox<IdleControlRequest>,
+    pub(super) pick_rx: FrameInbox<PickControlRequest>,
+    pub(super) app_pick_rx: FrameInbox<AppPickControlRequest>,
+    pub(super) secret_prompt_rx: FrameInbox<SecretPromptControlRequest>,
+    pub(super) confirm_pick_rx: FrameInbox<ConfirmPickControlRequest>,
+    pub(super) capability_pick_rx: FrameInbox<CapabilityPickControlRequest>,
+}
+
+/// Interactive modal pickers, consent prompts, and pending destructive system actions.
+#[derive(Default)]
+pub(super) struct PromptState {
+    pub(super) pending_pick: Option<PendingPick>,
+    pub(super) pending_pick_open: Option<tessera_protocol::PickKind>,
+    pub(super) pending_app_pick: Option<PendingAppPick>,
+    pub(super) pending_secret_prompt: Option<PendingSecretPrompt>,
+    pub(super) pending_confirm_pick: Option<PendingConfirmPick>,
+    pub(super) system_confirm_requests: Vec<tessera_desktop::system::SystemAction>,
+    pub(super) pending_system_action: Option<tessera_desktop::system::SystemAction>,
+    pub(super) pending_capability_pick: Option<PendingCapabilityPick>,
+}
+
+/// Hardware presentation bypass state: direct scanout, KMS overlay/underlay, and VRR throttling.
+pub(super) struct BypassState {
+    pub(super) primary_plane_state: PrimaryPlaneState,
+    pub(super) direct_outputs: std::collections::BTreeSet<String>,
+    pub(super) scanout_telemetry: ScanoutTelemetry,
+    pub(super) overlay_telemetry: tessera_composite::presentation::OverlayTelemetry,
+    pub(super) presentation_policy: tessera_primitives::PresentationPolicy,
+    pub(super) plane_state: tessera_composite::presentation::PerOutputPlaneState,
+    pub(super) overlay_rejections: tessera_composite::presentation::OverlayRejectionMemo,
+    pub(super) underlay_activity: tessera_composite::presentation::UnderlayActivityTracker,
+    pub(super) underlay_telemetry: tessera_composite::presentation::UnderlayTelemetry,
+    pub(super) vrr_cursor_throttle: tessera_composite::presentation::VrrCursorThrottle,
+    pub(super) last_submission_was_cursor_only: bool,
+}
+
+/// Background host-service handles, status probes, night-light cadence, and async host mutations.
+pub(super) struct HostProbes {
+    pub(super) system_status: tessera_shell::component::SystemStatus,
+    pub(super) network: crate::network::NetworkHandle,
+    pub(super) bluetooth: crate::bluetooth::BluetoothHandle,
+    pub(super) casting: crate::casting::CastHandle,
+    pub(super) pending_status:
+        std::sync::Arc<std::sync::Mutex<Option<tessera_shell::component::SystemStatus>>>,
+    pub(super) status_refresh_tx: std::sync::mpsc::SyncSender<()>,
+    pub(super) battery_latches: tessera_desktop::system::BatteryWarningLatches,
+    pub(super) night_light: tessera_desktop::night_light::NightLight,
+    pub(super) night_light_last_eval: std::time::Instant,
+    pub(super) input_status_last_probe: std::time::Instant,
+    pub(super) last_network_revision: u64,
+    pub(super) last_bluetooth_revision: u64,
+    pub(super) host_actions: HostActions,
+}
+
+/// Screenshot freeze, one-shot capture, and live offscreen/output stream state.
+pub(super) struct CaptureState {
+    pub(super) screenshot_freeze: ScreenshotFreeze,
+    pub(super) pending_capture: Option<PendingCapture>,
+    pub(super) capture_worker: CaptureWorker,
+    pub(super) streams: OutputStreams,
+    pub(super) offscreen_damage:
+        std::collections::HashMap<u64, tessera_composite::presentation::ClientDamageTracker>,
+    pub(super) stream_job_in_flight: bool,
+    pub(super) screenshot_dir: std::path::PathBuf,
+    pub(super) pending_window_capture: Option<PendingWindowCapture>,
+}
+
+/// Agent Interaction Domain supervision, offscreen render targets, and observation leases.
+pub(super) struct InteractionDomainState {
+    pub(super) interaction_domain_processes: InteractionDomainProcesses,
+    pub(super) interaction_domain_render_targets: std::collections::BTreeMap<
+        tessera_authority::interaction_domain::InteractionDomainId,
+        InteractionDomainRenderTarget,
+    >,
+    pub(super) pending_interaction_domain_capture: Option<PendingInteractionDomainCapture>,
+    pub(super) interaction_domain_damage_sequence: u64,
+    pub(super) agent_activity_sequence: u64,
+    pub(super) observations: ObservationRegistry,
+    pub(super) previous_agent_suspended: bool,
+    pub(super) automatically_paused_interaction_domains:
+        std::collections::BTreeSet<tessera_authority::interaction_domain::InteractionDomainId>,
+    pub(super) last_interaction_domain_revision: Option<u64>,
+}
+
+/// Installed application catalog, background scanner, and paced GPU icon upload state.
+pub(super) struct AppCatalogState {
+    pub(super) icon_theme: String,
+    pub(super) icon_scale: u32,
+    pub(super) launcher_apps: Vec<tessera_desktop::app::Entry>,
+    pub(super) icon_cache: IconCache,
+    pub(super) icon_upload: Option<IconUpload>,
+    pub(super) pending_catalog: Option<PendingCatalog>,
+    pub(super) icon_snapshot: IconSnapshot,
+    pub(super) next_app_scan: std::time::Instant,
+    pub(super) app_scanner: tessera_shell::catalog::Scanner,
 }
 
 /// Owns the mutable composition state used by the compositor event loop.
@@ -305,40 +365,12 @@ pub(super) struct CompositorRuntime<'engine> {
     /// The same, for the screenshot freeze's capture frame: separate images
     /// and filter slots from the live one, so neither gains a second writer.
     pub(super) freeze_backdrop: super::backdrop::ChromeBackdrop,
-    /// The frozen trigger-frame snapshot the screenshot selector samples.
-    pub(super) screenshot_freeze: ScreenshotFreeze,
-    pub(super) pending_capture: Option<PendingCapture>,
-    pub(super) capture_worker: CaptureWorker,
-    /// Live output frame streams (ADR-0052) and the in-flight flag bounding
-    /// the main-loop → worker stream lane to one frame.
-    pub(super) streams: OutputStreams,
-    /// Per-offscreen-stream client-damage baselines (ADR-0187), keyed by
-    /// `stream_id`. Window and virtual-output streams derive their frame
-    /// damage from their own surface tree through these trackers, never from
-    /// the physical desktop accumulator. An entry is dropped when its stream
-    /// stops, freezes, or renegotiates (a rebuilt target reports full damage
-    /// on its first frame).
-    pub(super) offscreen_damage:
-        std::collections::HashMap<u64, tessera_composite::presentation::ClientDamageTracker>,
-    pub(super) stream_job_in_flight: bool,
+    /// Screenshot freeze, capture worker, and live output/offscreen stream state.
+    pub(super) capture: CaptureState,
     pub(super) cursor_cache: cursor::CursorCache,
-    pub(super) screenshot_dir: std::path::PathBuf,
     pub(super) server: &'engine mut tessera_wayland::Server,
-    pub(super) icon_theme: String,
-    pub(super) icon_scale: u32,
-    pub(super) launcher_apps: Vec<tessera_desktop::app::Entry>,
-    pub(super) icon_cache: IconCache,
-    /// A catalog whose icons are still uploading, if any.
-    ///
-    /// A rescan can hand over a few hundred decoded bitmaps at once.
-    /// Uploading them all in one iteration put every `vkCreateImage` the
-    /// desktop owns on one frame; this plan spreads the set across frames and
-    /// is the only thing allowed to replace `icon_cache`, so a published
-    /// texture is never freed while chrome still points at it.
-    pub(super) icon_upload: Option<IconUpload>,
-    /// The catalog waiting for [`CompositorRuntime::icon_upload`] to finish.
-    pub(super) pending_catalog: Option<PendingCatalog>,
-    pub(super) icon_snapshot: IconSnapshot,
+    /// Application discovery catalog, scanner, and paced GPU icon uploads.
+    pub(super) catalog: AppCatalogState,
     pub(super) shell: tessera_shell::Shell,
     pub(super) input_acc: InputAccumulator,
     /// Touchpad swipe bindings: the built-in defaults layered with the
@@ -349,15 +381,8 @@ pub(super) struct CompositorRuntime<'engine> {
     /// gesture is running.
     pub(super) swipe: Option<SwipeState>,
     pub(super) renderer: &'engine mut tessera_composite::Renderer,
-    pub(super) interaction_domain_processes: InteractionDomainProcesses,
-    pub(super) interaction_domain_render_targets: std::collections::BTreeMap<
-        tessera_authority::interaction_domain::InteractionDomainId,
-        InteractionDomainRenderTarget,
-    >,
-    pub(super) pending_interaction_domain_capture: Option<PendingInteractionDomainCapture>,
-    pub(super) pending_window_capture: Option<PendingWindowCapture>,
-    pub(super) interaction_domain_damage_sequence: u64,
-    pub(super) agent_activity_sequence: u64,
+    /// Agent Interaction Domain processes, offscreen targets, and observation leases.
+    pub(super) interaction_domains: InteractionDomainState,
     pub(super) start: std::time::Instant,
     pub(super) wallpaper: Option<wallpaper::Wallpaper>,
     pub(super) wallpaper_loader: WallpaperLoader,
@@ -366,14 +391,12 @@ pub(super) struct CompositorRuntime<'engine> {
     pub(super) frame_count: u64,
     /// Per-output retained GPU/KMS completion fences for `NoDamage` fast-exit
     /// retired-buffer release (ADR-0250, ADR-0264, ADR-0265, `[INV-ARCH-159]`).
-    pub(super) retained_output_fences: RetainedOutputFences,
-    /// Content owner of the primary plane after the last successful present.
-    /// Failed submissions never advance this state.
-    pub(super) primary_plane_state: PrimaryPlaneState,
-    /// Outputs currently owned by direct client scanouts. Other outputs keep
-    /// presenting the composite; the next composite that changes one of these
-    /// outputs reclaims it (ADR-0185).
-    pub(super) direct_outputs: std::collections::BTreeSet<String>,
+    pub(super) retained_output_completions: RetainedOutputCompletions,
+    /// Windowed GPU completion can be unavailable on unsupported devices.
+    pub(super) nested_completion: Option<Vec<ReadCompletion>>,
+    pub(super) secure_presentation: SecurePresentation,
+    /// Hardware presentation bypass state (direct scanout, overlay, underlay, VRR).
+    pub(super) bypass: BypassState,
     /// Physical outputs with a mode-sized compositor target. A mirror not in
     /// this map falls back to the union framebuffer's plane scaling; an
     /// extended output without a target falls back to the union path.
@@ -385,30 +408,6 @@ pub(super) struct CompositorRuntime<'engine> {
     /// compositor re-applies the previous geometry without starting a new
     /// preview (ADR-0244).
     pub(super) pending_display_revert: Option<PendingDisplayRevert>,
-    /// Bounded primary-plane rejection counters and rate-limited diagnostics.
-    /// Kept independently from `primary_plane_state` so a persistent video client
-    /// explains why it is composited instead of failing silently every frame.
-    pub(super) scanout_telemetry: ScanoutTelemetry,
-    /// Overlay-candidate audit counters. This records why candidates are
-    /// rejected so the opt-in policy remains evidence-based (ADR-0235).
-    pub(super) overlay_telemetry: tessera_composite::presentation::OverlayTelemetry,
-    /// Unified hardware presentation bypass policy (ADR-0291, `[INV-ARCH-174]`).
-    /// Defaults to `Auto` (Direct Scanout -> Overlay -> Underlay -> Composite);
-    /// set `TESSERA_PRESENTATION_MODE=composite` to force GPU composition.
-    pub(super) presentation_policy: tessera_primitives::PresentationPolicy,
-    /// Per-output active bypass plane state machine (`[INV-ARCH-174]`). Owns
-    /// activation, buffer-only updates, replacement, and deactivation per CRTC.
-    pub(super) plane_state: tessera_composite::presentation::PerOutputPlaneState,
-    /// The last overlay configuration the kernel rejected (ADR-0270). The
-    /// planner refuses that exact key, so an unscalable candidate costs one
-    /// failed proof instead of a failed commit and full repaint per frame.
-    pub(super) overlay_rejections: tessera_composite::presentation::OverlayRejectionMemo,
-    /// Dual-channel video-underlay engagement tracker (ADR-0277): fast path
-    /// for `ContentType::Video`/YUV and bounded hysteresis for untagged RGB
-    /// subsurfaces.
-    pub(super) underlay_activity: tessera_composite::presentation::UnderlayActivityTracker,
-    /// Aggregated underlay rejection telemetry (ADR-0277).
-    pub(super) underlay_telemetry: tessera_composite::presentation::UnderlayTelemetry,
     /// Resolved content type per physical output (ADR-0271): the type of the
     /// fullscreen window owning it, else none. Changes are pushed to the
     /// connector; presentation policy (VRR) reads it too.
@@ -417,12 +416,6 @@ pub(super) struct CompositorRuntime<'engine> {
     /// Whether adaptive sync is accepted as enabled per physical output
     /// (ADR-0272). Absent means "never requested", i.e. off.
     pub(super) output_vrr: std::collections::BTreeMap<String, bool>,
-    /// Throttles cursor-only atomic commits on outputs with VRR engaged so
-    /// pointer motion does not spike panel refresh rates (ADR-0272).
-    pub(super) vrr_cursor_throttle: tessera_composite::presentation::VrrCursorThrottle,
-    /// Marks whether the most recent `PresentationOutcome::Submitted` was a
-    /// cursor-only commit so the VRR cadence tracker ignores it as content.
-    pub(super) last_submission_was_cursor_only: bool,
     /// Whether per-output render targets currently allow applying output
     /// transforms on DRM (ADR-0273). Drops to `false` with a diagnostic if
     /// target allocation fails and falls back to union scanout.
@@ -430,16 +423,8 @@ pub(super) struct CompositorRuntime<'engine> {
     pub(super) keyboard_capture: tessera_primitives::input::KeyboardCaptureState,
     pub(super) double_super: tessera_desktop::keybind::DoubleSuperDetector,
     pub(super) keymap: tessera_desktop::keybind::Keymap,
-    pub(super) system_status: tessera_shell::component::SystemStatus,
-    pub(super) network: crate::network::NetworkHandle,
-    pub(super) bluetooth: crate::bluetooth::BluetoothHandle,
-    pub(super) casting: crate::casting::CastHandle,
-    pub(super) pending_status:
-        std::sync::Arc<std::sync::Mutex<Option<tessera_shell::component::SystemStatus>>>,
-    /// Wakes the status poller for an out-of-cycle refresh after a system
-    /// action, so the HUD reconciles optimistic values without the main loop
-    /// ever blocking on a probe subprocess.
-    pub(super) status_refresh_tx: std::sync::mpsc::SyncSender<()>,
+    /// Background host-service handles, probes, night-light, and async host mutations.
+    pub(super) probes: HostProbes,
     /// Handle to the serialized config-write worker. Typed edits share one
     /// path-bound store and reach the TOML file in submission order. Dock
     /// edits are fire-and-forget; settings edits wait for an accurate IPC
@@ -455,51 +440,10 @@ pub(super) struct CompositorRuntime<'engine> {
     /// The notification-history revision last announced over IPC.
     pub(super) published_notifications_revision: Option<u64>,
     pub(super) quit_requested: bool,
-    pub(super) ipc_cmd_rx: FrameInbox<IpcCommandRequest>,
-    pub(super) transact_rx: FrameInbox<TransactRequest>,
-    pub(super) system_control_rx: FrameInbox<SystemControlRequest>,
-    pub(super) capture_rx: FrameInbox<CaptureRequest>,
-    pub(super) interaction_domain_control_rx: FrameInbox<InteractionDomainControlRequest>,
-    pub(super) settings_control_rx: FrameInbox<SettingsControlRequest>,
-    pub(super) wallpaper_control_rx: FrameInbox<WallpaperControlRequest>,
-    pub(super) interaction_domain_capture_rx: FrameInbox<InteractionDomainCaptureRequest>,
-    pub(super) window_capture_rx: FrameInbox<WindowCaptureRequest>,
-    pub(super) interaction_domain_observe_rx: FrameInbox<InteractionDomainObserveRequest>,
-    pub(super) actor_action_rx: FrameInbox<InteractionDomainActorActionRequest>,
-    pub(super) observation_discard_rx: std::sync::mpsc::Receiver<ObservationDiscardRequest>,
-    pub(super) actor_disconnect_rx: std::sync::mpsc::Receiver<u64>,
-    pub(super) observations: ObservationRegistry,
-    pub(super) stream_control_rx: FrameInbox<StreamControlRequest>,
-    pub(super) idle_control_rx: FrameInbox<IdleControlRequest>,
-    /// Interactive-pick controls from IPC connection threads (ADR-0054), the
-    /// pick waiting for user interaction, and the pick kind whose chrome
-    /// opens once the freeze holds.
-    pub(super) pick_rx: FrameInbox<PickControlRequest>,
-    pub(super) pending_pick: Option<PendingPick>,
-    pub(super) pending_pick_open: Option<tessera_protocol::PickKind>,
-    pub(super) app_pick_rx: FrameInbox<AppPickControlRequest>,
-    pub(super) pending_app_pick: Option<PendingAppPick>,
-    pub(super) secret_prompt_rx: FrameInbox<SecretPromptControlRequest>,
-    pub(super) pending_secret_prompt: Option<PendingSecretPrompt>,
-    pub(super) confirm_pick_rx: FrameInbox<ConfirmPickControlRequest>,
-    pub(super) pending_confirm_pick: Option<PendingConfirmPick>,
-    /// Destructive session actions (power off / reboot / suspend) requested
-    /// by chrome during a frame, waiting to open the system-level
-    /// confirmation dialog. Collected inside the render pass (where the
-    /// frame's borrow forbids the `&mut self` consent call) and drained by
-    /// the iteration loop right after.
-    pub(super) system_confirm_requests: Vec<tessera_desktop::system::SystemAction>,
-    /// A destructive session action (power off / reboot / suspend) waiting
-    /// behind the system-level confirmation dialog. Chrome surfaces only
-    /// ever *request* these transitions; the runtime owns the consent
-    /// architecture, so the action stays parked here until the user
-    /// confirms or cancels.
-    pub(super) pending_system_action: Option<tessera_desktop::system::SystemAction>,
-    pub(super) capability_pick_rx: FrameInbox<CapabilityPickControlRequest>,
-    pub(super) pending_capability_pick: Option<PendingCapabilityPick>,
-    /// Once-per-discharge-cycle memory of the low-battery warnings already
-    /// shown (`battery.rs`).
-    pub(super) battery_latches: tessera_desktop::system::BatteryWarningLatches,
+    /// Bounded IPC and actor control inboxes drained per event-loop iteration.
+    pub(super) ingress: IpcIngress,
+    /// Interactive modal pickers, consent prompts, and pending destructive actions.
+    pub(super) prompts: PromptState,
     /// IPC connections currently holding a surfaceless idle inhibitor.
     pub(super) ipc_idle_inhibits: IdleInhibits,
     pub(super) journal:
@@ -525,7 +469,6 @@ pub(super) struct CompositorRuntime<'engine> {
     /// a repeated verdict does not re-broadcast.
     pub(super) published_space_use: Option<tessera_desktop::window::SpaceUse>,
     pub(super) last_ws_sig: Option<u64>,
-    pub(super) last_interaction_domain_revision: Option<u64>,
     pub(super) last_outputs_revision: Option<u64>,
     /// Cached `atomic_domain_interval` keyed by `outputs_revision`.
     /// `presentation_interval` sits on the per-frame pacing path (render
@@ -554,32 +497,12 @@ pub(super) struct CompositorRuntime<'engine> {
     pub(super) presentation: PresentationScheduler,
     pub(super) pending_frame: Option<FrameState>,
     pub(super) settings_revision: u64,
-    pub(super) previous_agent_suspended: bool,
-    pub(super) automatically_paused_interaction_domains:
-        std::collections::BTreeSet<tessera_authority::interaction_domain::InteractionDomainId>,
     pub(super) animating: bool,
     pub(super) chrome_pointer_captured: bool,
     pub(super) synthetic_pointer_active: bool,
     pub(super) last_cursor_shape: u32,
     pub(super) last_cursor_hidden: bool,
-    pub(super) next_app_scan: std::time::Instant,
-    pub(super) app_scanner: tessera_shell::catalog::Scanner,
     pub(super) previous_render_at: std::time::Instant,
-    /// Night-light live state and its 1 Hz evaluation cadence
-    /// (tessera_desktop::night_light; applied through the backend's GAMMA_LUT).
-    pub(super) night_light: tessera_desktop::night_light::NightLight,
-    pub(super) night_light_last_eval: std::time::Instant,
-    /// Last probe of `Host::input_status`. The probe interrogates every
-    /// libinput device (several config queries each) and allocates a
-    /// `Vec<String>` of device names, so it must not run per frame — the
-    /// device set only moves on hotplug, which the same event iteration
-    /// observes anyway. Probed at `TOUCHPAD_PROBE_INTERVAL` instead.
-    pub(super) input_status_last_probe: std::time::Instant,
-    /// Last `NetworkHandle::revision` reconciled on the frame thread.
-    pub(super) last_network_revision: u64,
-    /// Last `BluetoothHandle::revision` reconciled on the frame thread.
-    pub(super) last_bluetooth_revision: u64,
-    pub(super) host_system: std::sync::Arc<dyn crate::host_system::HostSystem>,
     pub(super) _preview_sandbox: Option<PreviewSandbox>,
 }
 

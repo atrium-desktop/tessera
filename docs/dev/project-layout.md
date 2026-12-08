@@ -21,25 +21,31 @@ crates/
   tessera-control         domain-oriented session control and command dispatch library for tessera
   tessera-composite       GPU composition, damage tracking, scanout, streams, and capture encoding
   tessera-config          declarative configuration schema, loader, and live reload
+  tessera-dbus            minimal native D-Bus wire client and server runtime
   tessera-design          product design tokens, themes, and glass materials
   tessera-desktop         pure desktop state, windows, workspaces, layouts, and deterministic rules
   tessera-env             shared process environment, tracing/log bridge, and runtime hygiene
   tessera-i18n            locale negotiation and generated translated message tables (ADR-0283)
   tessera-idle            out-of-process idle detection and inhibition sidecar
+  tessera-image           image decoding/encoding kernels (PNG/JPEG/WebP)
   tessera-ipc             Unix socket transport, framing, client, and server connection handling
   tessera-launch-services desktop application discovery, icon lookup, process launching, and intent search (ADR-0164)
   tessera-lock            standalone session lock client
+  tessera-material        frosted and liquid-glass backdrop shaders on Optics gfx (ADR-0262)
   tessera-mcp             Model Context Protocol adapter daemon
   tessera-network         pure network snapshots, backend contract, and service protocol (ADR-0242)
   tessera-network-system  NetworkManager/iwd backends and the tessera-networkd service (ADR-0242)
   tessera-platform        DRM/KMS, nested display, seat, and input adapters
   tessera-primitives      foundational physical geometry, color, buffer descriptor, identity, and input primitives (ADR-0164)
   tessera-protocol        versioned wire DTOs and audit vocabulary (zero socket/GPU dependencies)
+  tessera-scene           glTF/VRM native scene runtime on Optics gfx (ADR-0262)
+  tessera-settings        standalone desktop settings application
   tessera-shell           Optics UI host, chrome components and the shared application catalog
   tessera-shell-client    The supervised shell process (`tessera-shell`) hosting ordinary chrome (ADR-0297)
   tessera-wallpaper       desktop wallpaper and continuous parallax runtime
   tessera-wayland         Wayland protocol handlers and client state machines
   tessera-wayland-protocols generated Wayland C ABI interface tables
+  tessera-wl-client       shared Wayland client event-loop and XKB keyboard helpers
   tessera-test-support    shared test-only infrastructure (dev-dependency only)
 tests/                    root external suites: common/, integration/, e2e/
 assets/                   data compiled into binaries (cursors, icons, wallpapers)

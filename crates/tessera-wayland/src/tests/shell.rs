@@ -738,13 +738,14 @@ fn session_requests_reach_the_runtime_and_die_with_their_generation() {
     panel.panel.session_action(SessionAction::PowerOff);
     assert!(client.roundtrip(&mut server));
     assert_eq!(
-        server.take_shell_requests(),
-        vec![
-            ShellRequest::Session(ShellSessionAction::Lock),
-            ShellRequest::Session(ShellSessionAction::PowerOff),
-        ]
+        server.next_shell_request(),
+        Some(ShellRequest::Session(ShellSessionAction::Lock))
     );
-    assert!(server.take_shell_requests().is_empty());
+    assert_eq!(
+        server.next_shell_request(),
+        Some(ShellRequest::Session(ShellSessionAction::PowerOff))
+    );
+    assert!(!server.has_shell_requests());
 
     // A flood is bounded.
     for _ in 0..100 {
@@ -756,7 +757,7 @@ fn session_requests_reach_the_runtime_and_die_with_their_generation() {
     // Unexecuted requests of a retired generation are discarded.
     server.disconnect_shell_client();
     server.dispatch();
-    assert!(server.take_shell_requests().is_empty());
+    assert!(!server.has_shell_requests());
 }
 
 #[test]

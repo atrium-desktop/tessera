@@ -3,6 +3,7 @@
 
 pub mod accessibility;
 pub mod color;
+pub mod completion;
 pub mod cursor_shape;
 pub mod dmabuf;
 pub mod edid;

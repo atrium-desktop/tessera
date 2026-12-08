@@ -56,9 +56,11 @@ pub struct NetworkServiceOptions {
     pub backend: NetworkServiceBackend,
 }
 
+const NETWORK_COMMAND_QUEUE_CAPACITY: usize = 64;
+
 /// Non-blocking handle to the network service.
 pub struct NetworkHandle {
-    commands: mpsc::Sender<Request>,
+    commands: mpsc::SyncSender<Request>,
     snapshot: Arc<Mutex<NetworkSnapshot>>,
     revision: Arc<std::sync::atomic::AtomicU64>,
 }
@@ -72,7 +74,7 @@ impl NetworkHandle {
             "the network service is not reachable",
         )));
         let revision = Arc::new(std::sync::atomic::AtomicU64::new(1));
-        let (commands, command_rx) = mpsc::channel();
+        let (commands, command_rx) = mpsc::sync_channel(NETWORK_COMMAND_QUEUE_CAPACITY);
         let thread_snapshot = snapshot.clone();
         let thread_revision = revision.clone();
         if let Err(error) = std::thread::Builder::new()
@@ -123,35 +125,35 @@ impl NetworkHandle {
     }
 
     pub fn request_scan(&self) {
-        let _ = self.commands.send(Request::ScanWifi);
+        let _ = self.commands.try_send(Request::ScanWifi);
     }
 
     pub fn connect(&self, ssid: String, passphrase: Option<String>) {
         let _ = self
             .commands
-            .send(Request::ConnectWifi { ssid, passphrase });
+            .try_send(Request::ConnectWifi { ssid, passphrase });
     }
 
     pub fn disconnect(&self) {
-        let _ = self.commands.send(Request::DisconnectWifi);
+        let _ = self.commands.try_send(Request::DisconnectWifi);
     }
 
     pub fn set_enabled(&self, enabled: bool) {
-        let _ = self.commands.send(Request::SetWifiEnabled { enabled });
+        let _ = self.commands.try_send(Request::SetWifiEnabled { enabled });
     }
 
     pub fn forget(&self, ssid: String) {
-        let _ = self.commands.send(Request::ForgetWifi { ssid });
+        let _ = self.commands.try_send(Request::ForgetWifi { ssid });
     }
 
     pub fn set_auto_connect(&self, ssid: String, auto_connect: bool) {
         let _ = self
             .commands
-            .send(Request::SetWifiAutoConnect { ssid, auto_connect });
+            .try_send(Request::SetWifiAutoConnect { ssid, auto_connect });
     }
 
     pub fn request_refresh(&self) {
-        let _ = self.commands.send(Request::Refresh);
+        let _ = self.commands.try_send(Request::Refresh);
     }
 }
 

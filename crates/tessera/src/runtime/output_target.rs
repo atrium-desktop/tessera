@@ -11,14 +11,27 @@ use super::*;
 use std::collections::VecDeque;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 
-/// Bounded frame-acquire wait for compositor-owned offscreen DRM targets.
+/// Minimum and maximum bounded frame-acquire wait (1–2 ms) for compositor
+/// render targets and host swapchains.
 ///
-/// Mirrors the union DRM acquire timeout (`presentation.rs`): 16 ms is long
-/// enough to absorb normal 3K/4K GPU bursts without spurious retries, while
-/// preventing a backed-up GPU or starved kernel driver under compile load from
-/// freezing the main event loop and `libinput` for hundreds of milliseconds.
-/// A timeout returns `RetryWait::Deadline` and preserves accumulated damage.
-pub(super) const TARGET_ACQUIRE_TIMEOUT_NS: u64 = 16_000_000;
+/// With a 3-slot `optics_gfx` ring (`FRAMES_IN_FLIGHT = 3`), normal steady-state
+/// acquires return in microseconds. Capping the wait at `refresh_interval / 4`
+/// clamped to `1..=2 ms` (ADR-0199) absorbs brief GPU jitter without letting a
+/// backed-up GPU stall the single-threaded event loop, `libinput`, or hardware
+/// cursor across refresh boundaries on 120–240 Hz displays. A timeout returns
+/// `RetryWait::Deadline` and preserves accumulated damage.
+const MIN_FRAME_ACQUIRE_TIMEOUT_NS: u64 = 1_000_000;
+const MAX_FRAME_ACQUIRE_TIMEOUT_NS: u64 = 2_000_000;
+
+/// Compute the bounded `begin_frame` acquire timeout in nanoseconds for the
+/// active display refresh interval.
+pub(super) fn frame_acquire_timeout_ns(refresh_interval: std::time::Duration) -> u64 {
+    let quarter_ns = (refresh_interval / 4).as_nanos();
+    quarter_ns.clamp(
+        u128::from(MIN_FRAME_ACQUIRE_TIMEOUT_NS),
+        u128::from(MAX_FRAME_ACQUIRE_TIMEOUT_NS),
+    ) as u64
+}
 
 /// Maximum number of cached source DMA-BUF Vulkan imports per target.
 ///
@@ -303,7 +316,7 @@ impl CompositorRuntime<'_> {
         if self.host.name() != "drm" {
             self.output_targets.clear();
             self.output_target_failures.clear();
-            self.plane_state.deactivate_all();
+            self.bypass.plane_state.deactivate_all();
             return;
         }
         let outputs = self.server.output_infos();
@@ -325,7 +338,7 @@ impl CompositorRuntime<'_> {
             })
             .collect::<std::collections::BTreeMap<_, _>>();
         let live_connectors: Vec<&str> = desired.keys().map(String::as_str).collect();
-        self.plane_state.retain_outputs(&live_connectors);
+        self.bypass.plane_state.retain_outputs(&live_connectors);
         let mut recreated_sources = std::collections::BTreeSet::new();
         self.output_targets.retain(|connector, target| {
             let keep = desired
@@ -464,6 +477,7 @@ impl CompositorRuntime<'_> {
             self.output_targets.clear();
             return;
         };
+        let acquire_timeout_ns = frame_acquire_timeout_ns(self.presentation_interval());
         let outputs = self.server.output_infos();
         let explicit_sync = self.host.explicit_sync();
         let mut targets = std::mem::take(&mut self.output_targets);
@@ -531,10 +545,10 @@ impl CompositorRuntime<'_> {
             } else {
                 None
             };
-            let frame = match target.surface.begin_frame_timeout_with_damage(
-                TARGET_ACQUIRE_TIMEOUT_NS,
-                &optics_gfx::Damage::Full,
-            ) {
+            let frame = match target
+                .surface
+                .begin_frame_timeout_with_damage(acquire_timeout_ns, &optics_gfx::Damage::Full)
+            {
                 Ok(frame) => frame,
                 Err(error) => {
                     log::debug!(
@@ -686,7 +700,7 @@ pub(super) fn gfx_format_for_drm(fourcc: u32) -> optics_gfx::Format {
 
 #[cfg(test)]
 mod tests {
-    use super::{TargetImportKey, dmabuf_inode, gfx_format_for_drm};
+    use super::{TargetImportKey, dmabuf_inode, frame_acquire_timeout_ns, gfx_format_for_drm};
     use std::os::fd::{AsRawFd, FromRawFd};
 
     #[test]
@@ -755,5 +769,34 @@ mod tests {
             ..key1
         };
         assert_ne!(key1, key2);
+    }
+
+    #[test]
+    fn frame_acquire_timeout_scales_with_refresh_and_stays_within_1_to_2_ms() {
+        // 60 Hz (16.67 ms) -> quarter is 4.16 ms, clamped to 2 ms.
+        assert_eq!(
+            frame_acquire_timeout_ns(std::time::Duration::from_nanos(16_666_667)),
+            2_000_000
+        );
+        // 120 Hz (8.33 ms) -> quarter is 2.08 ms, clamped to 2 ms.
+        assert_eq!(
+            frame_acquire_timeout_ns(std::time::Duration::from_nanos(8_333_333)),
+            2_000_000
+        );
+        // 144 Hz (6.94 ms) -> quarter is ~1.74 ms, strictly between 1 and 2 ms.
+        let hz144 = frame_acquire_timeout_ns(std::time::Duration::from_nanos(6_944_444));
+        assert!(hz144 > 1_000_000 && hz144 < 2_000_000, "144 Hz: {hz144}");
+        // 240 Hz (4.17 ms) -> quarter is ~1.04 ms.
+        let hz240 = frame_acquire_timeout_ns(std::time::Duration::from_nanos(4_166_667));
+        assert!(hz240 > 1_000_000 && hz240 < 1_100_000, "240 Hz: {hz240}");
+        // 360 Hz / zero edge cases -> floor at 1 ms.
+        assert_eq!(
+            frame_acquire_timeout_ns(std::time::Duration::from_nanos(2_777_778)),
+            1_000_000
+        );
+        assert_eq!(
+            frame_acquire_timeout_ns(std::time::Duration::ZERO),
+            1_000_000
+        );
     }
 }

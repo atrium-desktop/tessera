@@ -547,3 +547,112 @@ fn wayland_portal() -> (tempfile::TempDir, UnixListener, PathBuf) {
     listener.set_nonblocking(true).unwrap();
     (directory, listener, path)
 }
+
+#[test]
+fn scope_component_sanitizes_desktop_ids_and_special_characters() {
+    assert_eq!(
+        sanitize_scope_component("org.gnome.Terminal.desktop"),
+        "org-gnome-Terminal"
+    );
+    assert_eq!(sanitize_scope_component("alacritty.desktop"), "alacritty");
+    assert_eq!(sanitize_scope_component("///..."), "app");
+    assert_eq!(sanitize_scope_component(""), "app");
+    let long = "a".repeat(80);
+    assert_eq!(sanitize_scope_component(&long).len(), 48);
+}
+
+#[test]
+fn app_scope_units_are_unique_and_follow_xdg_naming() {
+    let first = next_app_scope_unit("org.example.Editor.desktop");
+    let second = next_app_scope_unit("org.example.Editor.desktop");
+    assert!(first.starts_with("app-tessera-org-example-Editor-"));
+    assert!(first.ends_with(".scope"));
+    assert_ne!(
+        first, second,
+        "consecutive launches must not collide on scope name"
+    );
+}
+
+#[test]
+fn ordinary_launch_command_wraps_with_systemd_app_slice_when_enabled() {
+    let src = Src {
+        exec: Some("echo ok"),
+        terminal: false,
+        icon: None,
+        wd: None,
+    };
+    let opts = LaunchOpts::default();
+    let scoped =
+        build_ordinary_launch_command(&src, "echo ok", &opts, Some(Path::new(SYSTEMD_RUN)))
+            .unwrap();
+    assert_eq!(scoped.get_program(), SYSTEMD_RUN);
+    let args: Vec<&str> = scoped.get_args().map(|arg| arg.to_str().unwrap()).collect();
+    assert!(args.contains(&"--user"));
+    assert!(args.contains(&"--scope"));
+    assert!(args.contains(&"--slice=app.slice"));
+    assert!(args.contains(&"--collect"));
+    assert!(args.contains(&SETSID));
+    assert!(args.contains(&"--fork"));
+
+    let fallback = build_ordinary_launch_command(&src, "echo ok", &opts, None).unwrap();
+    assert_eq!(fallback.get_program(), SETSID);
+}
+
+#[test]
+fn detached_launch_enters_app_slice_when_systemd_user_is_available() {
+    if !systemd_user_scope_available() {
+        return;
+    }
+    let dir = tempfile_dir();
+    let marker = dir.path().join("cgroup.txt");
+    let src = Src {
+        exec: Some("sh -c %f"),
+        terminal: false,
+        icon: None,
+        wd: Some(dir.path().to_path_buf()),
+    };
+    let payload = format!("cat /proc/self/cgroup > {}", marker.display());
+    let opts = LaunchOpts {
+        files: vec![payload],
+        ..Default::default()
+    };
+    launch(&src as &dyn LaunchSource, &opts).unwrap();
+
+    for _ in 0..300 {
+        if marker.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let cgroup = std::fs::read_to_string(&marker).expect("child wrote its cgroup");
+    assert!(
+        cgroup.contains("/app.slice/app-tessera-test-"),
+        "ordinary launched app must run in app.slice, got: {cgroup}"
+    );
+}
+
+#[test]
+fn reaper_runs_fallback_when_primary_scope_exits_nonzero() {
+    let dir = tempfile_dir();
+    let marker = dir.path().join("fallback.txt");
+    let failing_primary = Command::new("/bin/sh")
+        .args(["-c", "exit 1"])
+        .spawn()
+        .expect("spawn failing primary");
+    let mut fallback = Command::new("/bin/sh");
+    fallback.args(["-c", &format!("echo ok > {}", marker.display())]);
+    reap_detached(failing_primary, Some(fallback));
+
+    for _ in 0..300 {
+        if marker.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&marker)
+            .expect("reaper must execute fallback when primary fails")
+            .trim(),
+        "ok"
+    );
+}

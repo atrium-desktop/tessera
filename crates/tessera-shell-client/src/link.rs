@@ -84,15 +84,17 @@ enum Request {
     Act(Action),
 }
 
+const LINK_REQUEST_QUEUE_CAPACITY: usize = 128;
+
 /// The shell's handle for submitting actions.
 pub struct Link {
-    requests: mpsc::Sender<Request>,
+    requests: mpsc::SyncSender<Request>,
 }
 
 impl Link {
     /// Start both link threads. They end when the shell drops its receiver.
     pub fn spawn(socket: PathBuf, events: WakeSender<LinkEvent>) -> io::Result<Link> {
-        let (requests, inbox) = mpsc::channel();
+        let (requests, inbox) = mpsc::sync_channel(LINK_REQUEST_QUEUE_CAPACITY);
         let command_socket = socket.clone();
         let command_events = events.clone();
         thread::Builder::new()
@@ -106,7 +108,9 @@ impl Link {
     }
 
     pub fn act(&self, action: Action) {
-        let _ = self.requests.send(Request::Act(action));
+        if let Err(mpsc::TrySendError::Full(_)) = self.requests.try_send(Request::Act(action)) {
+            log::warn!("shell: link command queue full; dropping action");
+        }
     }
 }
 
@@ -319,7 +323,7 @@ fn lease_deadline(client: &Client) -> Option<Instant> {
         .map(|lease| Instant::now() + Duration::from_millis(lease.ttl_ms / 2))
 }
 
-fn watch_loop(socket: &Path, refresh: &mpsc::Sender<Request>, events: &WakeSender<LinkEvent>) {
+fn watch_loop(socket: &Path, refresh: &mpsc::SyncSender<Request>, events: &WakeSender<LinkEvent>) {
     let mut backoff = Backoff::new();
     let ask = |wanted: Refresh| refresh.send(Request::Refresh(wanted)).is_ok();
     loop {

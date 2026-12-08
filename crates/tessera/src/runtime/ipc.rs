@@ -19,7 +19,7 @@ pub(super) struct LiveChannels {
     pub(super) window_capture: FrameSender<WindowCaptureRequest>,
     pub(super) interaction_domain_observe: FrameSender<InteractionDomainObserveRequest>,
     pub(super) actor_actions: FrameSender<InteractionDomainActorActionRequest>,
-    pub(super) observation_discards: std::sync::mpsc::SyncSender<ObservationDiscardRequest>,
+    pub(super) observation_discards: FrameSender<ObservationDiscardRequest>,
     pub(super) actor_disconnects: std::sync::mpsc::Sender<u64>,
     pub(super) stream_controls: FrameSender<StreamControlRequest>,
     pub(super) idle_controls: FrameSender<IdleControlRequest>,
@@ -60,7 +60,7 @@ pub(super) struct LiveState {
     window_capture: FrameSender<WindowCaptureRequest>,
     interaction_domain_observe: FrameSender<InteractionDomainObserveRequest>,
     actor_actions: FrameSender<InteractionDomainActorActionRequest>,
-    observation_discards: std::sync::mpsc::SyncSender<ObservationDiscardRequest>,
+    observation_discards: FrameSender<ObservationDiscardRequest>,
     actor_disconnects: std::sync::mpsc::Sender<u64>,
     stream_controls: FrameSender<StreamControlRequest>,
     idle_controls: FrameSender<IdleControlRequest>,
@@ -1567,10 +1567,11 @@ impl tessera_ipc::Handler for LiveState {
         token: &tessera_protocol::ObservationToken,
     ) {
         if let Ok((actor, _)) = self.actor_binding(conn_id, subject) {
-            let _ = self.observation_discards.send(ObservationDiscardRequest {
-                actor,
-                token: token.clone(),
-            });
+            self.observation_discards
+                .deliver_cleanup(ObservationDiscardRequest {
+                    actor,
+                    token: token.clone(),
+                });
         }
     }
 

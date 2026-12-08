@@ -28,26 +28,32 @@ stalls or exits. The acceptance list is the
 
 | Area | Result |
 | --- | --- |
-| Runtime ingress | Idle mutations use bounded admission, expiry and receipts. Interactive prompts use bounded, wakeable lanes with start deadlines and reliable cancellation, including during VT inactivity. Actor observation cleanup still drains before Actor actions. Its lane needs a work budget that preserves revocation ordering. |
+| Runtime ingress | IPC request classes, Actor observation cleanup, capture completions, and Shell requests have per-iteration budgets. A partial Actor cleanup batch defers Actor actions and rearms dispatch. Idle and prompt mutations retain expiry and receipt handling, including during VT inactivity. Wayland protocol dispatch still uses libwayland's dispatch boundary. |
 | Host observations | The status worker keeps the newest snapshot and coalesces refresh requests. On contention the frame thread retains its previous service readings. The rfkill fallback and keyboard backlight stepping use the host sample. |
-| Configuration and launch | Config persistence and shell/idle process spawn already have workers. Output and input configuration still apply on the backend owner. Audio, brightness and power command dispatch still cross host-service entry points from the compositor. |
-| GPU completion | Retired client buffers can still trigger synchronous waits in `output_target_render.rs` and Wayland fence fallback in `server/scene.rs`. Preserve per-output buffer ownership and defer each release until all its reads complete when replacing these waits. The nested swapchain path also needs a completion primitive for retirement without a device-wide wait. |
+| Configuration and host mutations | Configuration persistence, child launch, and host audio, brightness, and system power commands use workers. Host mutations return to the compositor for state publication and IPC receipts. Output power, modesetting, and input configuration remain on the backend owner. |
+| GPU completion | Client-buffer retirement retains shared completion references across outputs. Single-fence transfer preserves pipelining when the client path accepts it. When transfer fails or multiple fences remain live, a pollable wakeup resumes retirement on a static desktop. Windowed hosts use `optics-gfx`'s safe `Frame::request_completion_fd` / `SubmittedFrame::take_completion_fd` API (Optics v0.0.103+) for the same mechanism. |
+| Physical fallback | Missing KMS out-fences are covered by receipts for the same atomic commit. Physical lock confirmation consumes the matching receipts for each active CRTC. Multi-GPU linear CPU staging runs on a bounded background worker (`SCHED_OTHER`) with `eventfd` poll wakeups and a 4-slot ring; a source fence timeout refuses the copy without blocking the frame thread. |
+| Scheduling isolation | Realtime `SCHED_FIFO`/`SCHED_RR` elevation sets `SCHED_RESET_ON_FORK` so applications, terminals, and `tessera-shell` revert to `SCHED_OTHER` instead of contending at parity with the frame thread. |
 | Shutdown | The runtime waits for Vulkan idle at teardown and the supervisors kill and reap their children. These waits are after the presentation loop. |
 
 ## Verification status
 
-- Optics [v0.0.102](https://github.com/ming2k/optics/releases/tag/v0.0.102)
-  ships incremental present. Tessera's workspace dependencies and release
-  lockfile pin that tag. The locked workspace check and all 2,513 selected
-  tests passed with static Optics v0.0.102 and the local Cargo patch disabled
-  (17 tests were skipped by the suite).
+- Optics [v0.0.103](https://github.com/ming2k/optics/releases/tag/v0.0.103)
+  ships incremental present and pollable windowed completion `sync_file` exports.
+  Tessera's workspace dependencies and release lockfile pin that tag.
 - The shell e2e test passed with Mesa software Vulkan and incremental present
   enabled. A separate nested run confirmed that IPC remained responsive while
   the shell was stopped and that the compositor started a replacement after
   the heartbeat timed out.
-- Physical DRM validation remains open. Check panel material, fractional-scale
-  damage, direct scanout recovery, focus, output changes, lock and replacement
-  of a stopped shell in a dedicated VT session.
+- The single-display physical smoke test verified kernel page flips and a
+  lock/unlock round trip on eDP-1 (120 Hz). Under full-core `SCHED_OTHER` CPU
+  saturation, an Intel GPU benchmark, and a `SIGSTOP`-frozen Shell, the frame
+  thread (`SCHED_FIFO 10` with `SCHED_RESET_ON_FORK`) held 8.34 ms max flip
+  intervals (71 us runqueue wait growth during CPU load), and `tessera-shell`
+  was verified running under `SCHED_OTHER`. SHM 30 fps capture completed with
+  16.7 ms p99 / 25.0 ms max flip intervals. Mixed outputs, hotplug, and the
+  foreign-GPU linear staging path on dual physical GPUs still require a
+  multi-GPU hardware pass (the async staging worker is covered by unit tests).
 
 ## Checks
 
@@ -66,7 +72,7 @@ cargo run --locked -p xtask -- check-docs
 ```
 
 The e2e test needs Mesa's software Vulkan driver and skips without it. Set
-`TESSERA_TEST_INCREMENTAL_PRESENT=1` with Optics v0.0.102 to assert that
+`TESSERA_TEST_INCREMENTAL_PRESENT=1` with Optics v0.0.103 to assert that
 a transient OSD reaches the Wayland server as regional damage. For
 physical validation use the [VT and DRM procedure](verification/vt-drm-verification.md):
 compare a healthy shell with a stopped one (`kill -STOP` on `tessera-shell`) until its heartbeat times out

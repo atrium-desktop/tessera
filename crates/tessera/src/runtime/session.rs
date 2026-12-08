@@ -12,21 +12,37 @@
 /// project name, matching what `tessera-launch-services` compares `OnlyShowIn=` against.
 const DESKTOP_NAME: &str = "tessera";
 
-/// Release the compositor's dedicated-CPU pin from a child before `exec`.
+/// Scheduling priority for supervised interactive session UI processes
+/// (`tessera-shell`, `tessera-lock`): elevated above ordinary `app.slice`
+/// workloads (`nice 0`) while staying strictly below the compositor's frame
+/// thread (`SCHED_FIFO` / `nice -10`). Falls back cleanly to `nice 0` when
+/// `RLIMIT_NICE` is absent.
+pub(crate) const SUPERVISED_UI_NICE: i32 = -5;
+
+/// Configure a supervised child's CPU affinity and scheduling before `exec`.
 ///
-/// `[INV-ARCH-96]` A child inherits the **forking thread's** CPU affinity mask.
-/// The frame thread and every background worker the plan pinned hold a
-/// one-CPU mask, so a daemon spawned from them would run entirely on the core
-/// reserved for presentation. Every supervised child (the idle coordinator, the
-/// trusted locker, the lock-now requester) goes through this seam.
-pub(crate) fn detach_from_frame_pin(command: &mut std::process::Command) {
+/// `[INV-ARCH-96]` A child inherits the **forking thread's** CPU affinity mask
+/// and `nice` value. Every supervised child (`tessera-shell`, `tessera-idle`,
+/// `tessera-lock`) goes through this seam so it never stays pinned to the
+/// compositor's frame core, never inherits `SCHED_FIFO`, and receives its
+/// intended `nice` level.
+pub(crate) fn configure_supervised_child(command: &mut std::process::Command, target_nice: i32) {
     use std::os::unix::process::CommandExt;
-    // SAFETY: `pre_exec` runs between fork and exec, where the only permitted
-    // calls are async-signal-safe. The closure performs exactly one
-    // `sched_setaffinity(2)` and allocates nothing.
+    // SAFETY: `pre_exec` runs between fork and exec, where only
+    // async-signal-safe calls are permitted. `prepare_supervised_child_for_global_plan`
+    // invokes only `sched_setaffinity`, `sched_setscheduler`, and `setpriority`
+    // with zero allocation.
     unsafe {
-        command.pre_exec(crate::runtime::sched::release_inherited_affinity_to_global_plan);
+        command.pre_exec(move || {
+            crate::runtime::sched::prepare_supervised_child_for_global_plan(target_nice)
+        });
     }
+}
+
+/// Release the compositor's dedicated-CPU pin and reset scheduling to ordinary
+/// `SCHED_OTHER` (`nice 0`) for non-UI supervised children.
+pub(crate) fn detach_from_frame_pin(command: &mut std::process::Command) {
+    configure_supervised_child(command, 0);
 }
 
 /// Session variables every Wayland client of this compositor needs.
@@ -599,7 +615,7 @@ impl IdleProcess {
             command
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null());
-            detach_from_frame_pin(&mut command);
+            configure_supervised_child(&mut command, SUPERVISED_UI_NICE);
             command.spawn()
         });
         if let Err(error) = fallback {

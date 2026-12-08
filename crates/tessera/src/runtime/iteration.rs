@@ -71,7 +71,7 @@ impl CompositorRuntime<'_> {
     /// own cache until the whole set exists, and the live cache is replaced
     /// only as part of the same publish that moves the catalog.
     pub(super) fn advance_icon_upload(&mut self) -> bool {
-        let Some(upload) = self.icon_upload.as_mut() else {
+        let Some(upload) = self.catalog.icon_upload.as_mut() else {
             return false;
         };
         if !upload.advance(self.device, ICONS_PER_FRAME) {
@@ -79,10 +79,10 @@ impl CompositorRuntime<'_> {
         }
         // The plan just reported completion, so it exists; taking it by value
         // avoids holding a `&mut self` field borrow across the publish below.
-        let Some(upload) = self.icon_upload.take() else {
+        let Some(upload) = self.catalog.icon_upload.take() else {
             return false;
         };
-        let Some(pending) = self.pending_catalog.take() else {
+        let Some(pending) = self.catalog.pending_catalog.take() else {
             // Defensive: a plan without its catalog would publish textures
             // nothing names. Drop it rather than install a cache that chrome
             // will never be told about.
@@ -100,14 +100,14 @@ impl CompositorRuntime<'_> {
         // Components now point only at `icons`; replacing the live cache in the
         // same step is what keeps the old textures alive for exactly as long as
         // anything can still refer to them.
-        self.icon_cache = icons;
-        self.launcher_apps = pending.apps;
-        self.icon_snapshot = pending.snapshot;
-        self.icon_theme = pending.theme;
-        self.icon_scale = pending.scale;
+        self.catalog.icon_cache = icons;
+        self.catalog.launcher_apps = pending.apps;
+        self.catalog.icon_snapshot = pending.snapshot;
+        self.catalog.icon_theme = pending.theme;
+        self.catalog.icon_scale = pending.scale;
         log::info!(
             "launcher: published catalog with {} application icon(s) after a paced upload",
-            self.icon_cache.application_count()
+            self.catalog.icon_cache.application_count()
         );
         true
     }
@@ -117,8 +117,8 @@ impl CompositorRuntime<'_> {
             self.server,
             self.host,
             self.config.as_ref(),
-            &self.app_scanner,
-            &mut self.next_app_scan,
+            &self.catalog.app_scanner,
+            &mut self.catalog.next_app_scan,
         );
     }
 
@@ -130,6 +130,7 @@ impl CompositorRuntime<'_> {
         // woke this iteration must become visible before a pending Interaction Domain or
         // desktop capture can be handed to its requester.
         self.server.dispatch();
+        self.reconcile_secure_presentation();
         // A transition is live state only until its animation deadline. The
         // animation scheduler wakes this terminal iteration even without a
         // client commit, so retire settled records before any scene,
@@ -140,7 +141,7 @@ impl CompositorRuntime<'_> {
         // server dispatch, then consume the completion channel below. This
         // preserves event-driven idle sleep without turning worker activity
         // into compositor animation.
-        self.capture_worker.drain_wakeup();
+        self.capture.capture_worker.drain_wakeup();
         self.idle_process.maintain();
         self.shell_process.maintain(&mut *self.server);
         self.execute_shell_requests();
@@ -163,15 +164,16 @@ impl CompositorRuntime<'_> {
                 }
             }
         }
-        self.capture_worker
+        self.capture
+            .capture_worker
             .set_allowed(!self.server.session_locked() && self.host.is_active());
         let agent_suspended = self.server.session_locked() || !self.host.is_active();
-        if agent_suspended && !self.previous_agent_suspended {
+        if agent_suspended && !self.interaction_domains.previous_agent_suspended {
             // `[INV-ARCH-81]` (ADR-0189): suspending presentation must also end
             // every live stream, or a mirror/cast keeps showing the last
             // delivered frame after the boundary.
             self.end_streams_for_suspension();
-            self.observations.discard_all();
+            self.interaction_domains.observations.discard_all();
             let snapshot = self.server.interaction_domain_snapshot();
             for interaction_domain in
                 snapshot
@@ -189,39 +191,49 @@ impl CompositorRuntime<'_> {
                     .pause_interaction_domain(interaction_domain.id)
                     .is_ok()
                 {
-                    self.interaction_domain_processes
+                    self.interaction_domains
+                        .interaction_domain_processes
                         .pause(interaction_domain.id);
-                    self.automatically_paused_interaction_domains
+                    self.interaction_domains
+                        .automatically_paused_interaction_domains
                         .insert(interaction_domain.id);
                 }
             }
-        } else if !agent_suspended && self.previous_agent_suspended {
-            for interaction_domain in
-                std::mem::take(&mut self.automatically_paused_interaction_domains)
-            {
+        } else if !agent_suspended && self.interaction_domains.previous_agent_suspended {
+            for interaction_domain in std::mem::take(
+                &mut self
+                    .interaction_domains
+                    .automatically_paused_interaction_domains,
+            ) {
                 if self
                     .server
                     .resume_interaction_domain(interaction_domain)
                     .is_ok()
                 {
-                    self.interaction_domain_processes.resume(interaction_domain);
+                    self.interaction_domains
+                        .interaction_domain_processes
+                        .resume(interaction_domain);
                 }
             }
         }
-        self.previous_agent_suspended = agent_suspended;
+        self.interaction_domains.previous_agent_suspended = agent_suspended;
         if self.server.session_locked() {
-            if let Some(pending) = self.pending_capture.take() {
+            if let Some(pending) = self.capture.pending_capture.take() {
                 refuse_capture_target(
-                    &self.capture_worker,
+                    &self.capture.capture_worker,
                     pending.target,
                     "session locked before capture completed".into(),
                     &self.journal,
                     &self.ipc,
                 );
             }
-            if let Some(pending) = self.pending_interaction_domain_capture.take() {
+            if let Some(pending) = self
+                .interaction_domains
+                .pending_interaction_domain_capture
+                .take()
+            {
                 refuse_capture_target(
-                    &self.capture_worker,
+                    &self.capture.capture_worker,
                     CaptureTarget::InteractionDomainReply {
                         context: pending.context,
                         reply: pending.reply,
@@ -231,9 +243,9 @@ impl CompositorRuntime<'_> {
                     &self.ipc,
                 );
             }
-            if let Some(pending) = self.pending_window_capture.take() {
+            if let Some(pending) = self.capture.pending_window_capture.take() {
                 refuse_capture_target(
-                    &self.capture_worker,
+                    &self.capture.capture_worker,
                     CaptureTarget::WindowReply {
                         context: pending.context,
                         reply: pending.reply,
@@ -253,7 +265,13 @@ impl CompositorRuntime<'_> {
                 "session locked before the capability pick completed",
             );
         }
-        while let Ok(completion) = self.capture_worker.completions.try_recv() {
+        for index in 0..super::frame_mailbox::PER_ITERATION {
+            let Ok(completion) = self.capture.capture_worker.completions.try_recv() else {
+                break;
+            };
+            if index + 1 == super::frame_mailbox::PER_ITERATION {
+                super::capture::signal_completion(&self.capture.capture_worker.wake_handle());
+            }
             let finishes_reserved_job = completion.finishes_reserved_job();
             match completion {
                 CaptureCompletion::ScreenshotEncoded {
@@ -262,7 +280,7 @@ impl CompositorRuntime<'_> {
                     security_generation,
                     encoded,
                 } => {
-                    if self.capture_worker.permits(security_generation)
+                    if self.capture.capture_worker.permits(security_generation)
                         && screenshot_updates_human_clipboard(&origin)
                     {
                         match encoded {
@@ -294,7 +312,7 @@ impl CompositorRuntime<'_> {
                     png,
                     written,
                 } => {
-                    let result = if self.capture_worker.permits(security_generation) {
+                    let result = if self.capture.capture_worker.permits(security_generation) {
                         written.map(|()| {
                             // The durable file now exists. Refresh the early
                             // image-only selection with its URI convenience,
@@ -348,7 +366,7 @@ impl CompositorRuntime<'_> {
                     security_generation,
                     encoded,
                 } => {
-                    let result = if self.capture_worker.permits(security_generation) {
+                    let result = if self.capture.capture_worker.permits(security_generation) {
                         encoded
                     } else {
                         Err("capture authority changed before delivery".into())
@@ -362,7 +380,7 @@ impl CompositorRuntime<'_> {
                     encoded,
                 } => {
                     let current_revision = self.server.interaction_domain_revision();
-                    let result = if !self.capture_worker.permits(security_generation) {
+                    let result = if !self.capture.capture_worker.permits(security_generation) {
                         Err("Interaction Domain capture authority changed before delivery".into())
                     } else {
                         encoded.and_then(|capture| {
@@ -379,6 +397,7 @@ impl CompositorRuntime<'_> {
                     };
                     let result = match result {
                         Ok(mut capture) => self
+                            .interaction_domains
                             .observations
                             .refresh_for_delivery(&observation_token)
                             .map(|observation| {
@@ -386,7 +405,9 @@ impl CompositorRuntime<'_> {
                                 capture
                             }),
                         Err(reason) => {
-                            self.observations.discard(&observation_token);
+                            self.interaction_domains
+                                .observations
+                                .discard(&observation_token);
                             Err(reason)
                         }
                     };
@@ -397,7 +418,7 @@ impl CompositorRuntime<'_> {
                     if reply.send(result).is_err()
                         && let Some(token) = delivered_token
                     {
-                        self.observations.discard(&token);
+                        self.interaction_domains.observations.discard(&token);
                     }
                 }
                 CaptureCompletion::WindowReply {
@@ -405,7 +426,7 @@ impl CompositorRuntime<'_> {
                     security_generation,
                     encoded,
                 } => {
-                    let result = if self.capture_worker.permits(security_generation) {
+                    let result = if self.capture.capture_worker.permits(security_generation) {
                         encoded
                     } else {
                         Err("capture authority changed before delivery".into())
@@ -417,7 +438,7 @@ impl CompositorRuntime<'_> {
                     security_generation,
                     picked,
                 } => {
-                    let result = if self.capture_worker.permits(security_generation) {
+                    let result = if self.capture.capture_worker.permits(security_generation) {
                         picked
                     } else {
                         Err("capture authority changed before delivery".into())
@@ -428,13 +449,13 @@ impl CompositorRuntime<'_> {
                     security_generation,
                     pixels,
                 } => {
-                    self.stream_job_in_flight = false;
-                    if self.capture_worker.permits(security_generation)
+                    self.capture.stream_job_in_flight = false;
+                    if self.capture.capture_worker.permits(security_generation)
                         && let Ok(frame) = pixels
                     {
                         self.deliver_stream_frame(frame);
                     }
-                    if self.streams.any_output_live() {
+                    if self.capture.streams.any_output_live() {
                         self.presentation.queue_redraw();
                     }
                 }
@@ -447,10 +468,10 @@ impl CompositorRuntime<'_> {
                 }
             }
             if finishes_reserved_job {
-                self.capture_worker.release();
+                self.capture.capture_worker.release();
             }
         }
-        if self.pending_capture.is_some() {
+        if self.capture.pending_capture.is_some() {
             let readiness = self.surface.read_pixels_ready().map_err(|error| {
                 format!(
                     "shot readback readiness: {error}{}",
@@ -460,7 +481,7 @@ impl CompositorRuntime<'_> {
             match readiness {
                 Ok(false) => {}
                 Ok(true) => {
-                    let pending = self.pending_capture.take().expect("checked above");
+                    let pending = self.capture.pending_capture.take().expect("checked above");
                     let is_stream = matches!(pending.target, CaptureTarget::Stream);
                     match read_captured_pixels(self.surface, pending.readback) {
                         Ok(capture) => {
@@ -468,10 +489,10 @@ impl CompositorRuntime<'_> {
                             // stream readback binds until this job's
                             // completion arrives.
                             if is_stream {
-                                self.stream_job_in_flight = true;
+                                self.capture.stream_job_in_flight = true;
                             }
                             queue_captured_pixels(
-                                &self.capture_worker,
+                                &self.capture.capture_worker,
                                 capture,
                                 pending.target,
                                 &self.journal,
@@ -479,7 +500,7 @@ impl CompositorRuntime<'_> {
                             );
                         }
                         Err(reason) => refuse_capture_target(
-                            &self.capture_worker,
+                            &self.capture.capture_worker,
                             pending.target,
                             reason,
                             &self.journal,
@@ -488,9 +509,9 @@ impl CompositorRuntime<'_> {
                     }
                 }
                 Err(reason) => {
-                    let pending = self.pending_capture.take().expect("checked above");
+                    let pending = self.capture.pending_capture.take().expect("checked above");
                     refuse_capture_target(
-                        &self.capture_worker,
+                        &self.capture.capture_worker,
                         pending.target,
                         reason,
                         &self.journal,
@@ -502,8 +523,9 @@ impl CompositorRuntime<'_> {
         // Zero-copy streams (IPC protocol 25): deliver every slot frame whose
         // acquire fence signaled since the last iteration.
         self.poll_dmabuf_stream_fences();
-        if self.pending_window_capture.is_some() {
+        if self.capture.pending_window_capture.is_some() {
             let readiness = self
+                .capture
                 .pending_window_capture
                 .as_ref()
                 .expect("checked above")
@@ -518,7 +540,11 @@ impl CompositorRuntime<'_> {
             match readiness {
                 Ok(false) => {}
                 Ok(true) => {
-                    let pending = self.pending_window_capture.take().expect("checked above");
+                    let pending = self
+                        .capture
+                        .pending_window_capture
+                        .take()
+                        .expect("checked above");
                     let reply_target = CaptureTarget::WindowReply {
                         context: pending.context,
                         reply: pending.reply,
@@ -529,14 +555,14 @@ impl CompositorRuntime<'_> {
                     // owned buffer instead of detaching it.
                     match read_captured_pixels_owned(&pending.surface, pending.readback) {
                         Ok(capture) => queue_captured_pixels(
-                            &self.capture_worker,
+                            &self.capture.capture_worker,
                             capture,
                             reply_target,
                             &self.journal,
                             &self.ipc,
                         ),
                         Err(reason) => refuse_capture_target(
-                            &self.capture_worker,
+                            &self.capture.capture_worker,
                             reply_target,
                             reason,
                             &self.journal,
@@ -545,9 +571,13 @@ impl CompositorRuntime<'_> {
                     }
                 }
                 Err(reason) => {
-                    let pending = self.pending_window_capture.take().expect("checked above");
+                    let pending = self
+                        .capture
+                        .pending_window_capture
+                        .take()
+                        .expect("checked above");
                     refuse_capture_target(
-                        &self.capture_worker,
+                        &self.capture.capture_worker,
                         CaptureTarget::WindowReply {
                             context: pending.context,
                             reply: pending.reply,
@@ -563,14 +593,20 @@ impl CompositorRuntime<'_> {
         // for the capture worker's conversion lane here; their deliveries
         // arrive as `CaptureCompletion::StreamWindow` above.
         self.poll_offscreen_stream_readbacks();
-        if self.pending_interaction_domain_capture.is_some() {
+        if self
+            .interaction_domains
+            .pending_interaction_domain_capture
+            .is_some()
+        {
             let interaction_domain = self
+                .interaction_domains
                 .pending_interaction_domain_capture
                 .as_ref()
                 .expect("checked above")
                 .context
                 .interaction_domain;
             let readiness = self
+                .interaction_domains
                 .interaction_domain_render_targets
                 .get(&interaction_domain)
                 .ok_or_else(|| {
@@ -592,10 +628,12 @@ impl CompositorRuntime<'_> {
                 Ok(false) => {}
                 Ok(true) => {
                     let pending = self
+                        .interaction_domains
                         .pending_interaction_domain_capture
                         .take()
                         .expect("checked above");
                     let target = self
+                        .interaction_domains
                         .interaction_domain_render_targets
                         .get(&interaction_domain)
                         .expect("readiness target disappeared");
@@ -609,14 +647,14 @@ impl CompositorRuntime<'_> {
                     // an owned buffer instead of detaching it.
                     match read_captured_pixels_owned(&target.surface, pending.readback) {
                         Ok(capture) => queue_captured_pixels(
-                            &self.capture_worker,
+                            &self.capture.capture_worker,
                             capture,
                             reply_target,
                             &self.journal,
                             &self.ipc,
                         ),
                         Err(reason) => refuse_capture_target(
-                            &self.capture_worker,
+                            &self.capture.capture_worker,
                             reply_target,
                             reason,
                             &self.journal,
@@ -626,11 +664,12 @@ impl CompositorRuntime<'_> {
                 }
                 Err(reason) => {
                     let pending = self
+                        .interaction_domains
                         .pending_interaction_domain_capture
                         .take()
                         .expect("checked above");
                     refuse_capture_target(
-                        &self.capture_worker,
+                        &self.capture.capture_worker,
                         CaptureTarget::InteractionDomainReply {
                             context: pending.context,
                             reply: pending.reply,
@@ -656,78 +695,83 @@ impl CompositorRuntime<'_> {
         // The backend continues dispatching seat events but no rendering or
         // client input may occur until the enable event restores ownership.
         if !self.host.is_active() {
+            self.advance_host_actions();
             self.publish_stream_status();
             return Ok(None);
         }
         let pending_status = self
+            .probes
             .pending_status
             .try_lock()
             .ok()
             .and_then(|mut slot| slot.take());
         if let Some(mut detected) = pending_status {
-            detected.do_not_disturb = self.system_status.do_not_disturb;
-            detected.idle_inhibited = self.system_status.idle_inhibited;
+            detected.do_not_disturb = self.probes.system_status.do_not_disturb;
+            detected.idle_inhibited = self.probes.system_status.idle_inhibited;
             // Compositor-owned like `idle_inhibited`: the session power mode
             // (ADR-0140) must survive a host status sample.
             detected.power_mode = self.idle_process.mode();
             // Compositor-owned like `idle_inhibited`: the live capture stream
             // count and the cast/virtual-display counts (ADR-0128, ADR-0188)
             // must survive a host status sample.
-            detected.capture_streams = self.system_status.capture_streams;
-            detected.virtual_displays = self.system_status.virtual_displays;
-            detected.cast_streams = self.system_status.cast_streams;
+            detected.capture_streams = self.probes.system_status.capture_streams;
+            detected.virtual_displays = self.probes.system_status.virtual_displays;
+            detected.cast_streams = self.probes.system_status.cast_streams;
             detected.cast = self
+                .probes
                 .casting
                 .try_snapshot()
-                .unwrap_or_else(|| self.system_status.cast.clone());
+                .unwrap_or_else(|| self.probes.system_status.cast.clone());
             let mut input_status = self.host.input_status();
             // The backend has no keyboard device model; the runtime owns the
             // persisted repeat profile.
-            input_status.keyboard = self.system_status.input.keyboard;
+            input_status.keyboard = self.probes.system_status.input.keyboard;
             detected.input = input_status;
-            detected.display = self.system_status.display.clone();
-            if let Some(network) = self.network.try_snapshot() {
+            detected.display = self.probes.system_status.display.clone();
+            if let Some(network) = self.probes.network.try_snapshot() {
                 apply_network_snapshot(&mut detected, &network);
             } else {
-                detected.wifi_enabled = self.system_status.wifi_enabled;
-                detected.wifi_state = self.system_status.wifi_state;
-                detected.wifi_ssid.clone_from(&self.system_status.wifi_ssid);
+                detected.wifi_enabled = self.probes.system_status.wifi_enabled;
+                detected.wifi_state = self.probes.system_status.wifi_state;
+                detected
+                    .wifi_ssid
+                    .clone_from(&self.probes.system_status.wifi_ssid);
                 detected
                     .wifi_networks
-                    .clone_from(&self.system_status.wifi_networks);
-                detected.network = self.system_status.network;
+                    .clone_from(&self.probes.system_status.wifi_networks);
+                detected.network = self.probes.system_status.network;
                 detected
                     .network_interface
-                    .clone_from(&self.system_status.network_interface);
+                    .clone_from(&self.probes.system_status.network_interface);
             }
             // The subsystem reports adapter power when a Bluetooth service
             // answered; when none did, the host's rfkill probe is the fallback
             // (`enabled()` is stably `None` only in that case, so the two never
             // alternate between ticks).
-            if let Some(bluetooth) = self.bluetooth.try_snapshot() {
+            if let Some(bluetooth) = self.probes.bluetooth.try_snapshot() {
                 detected.bluetooth_enabled = bluetooth.enabled.or(detected.bluetooth_enabled);
                 detected.bluetooth_state = bluetooth.state;
                 detected.bluetooth_devices = bluetooth.devices;
             } else {
-                detected.bluetooth_enabled = self.system_status.bluetooth_enabled;
-                detected.bluetooth_state = self.system_status.bluetooth_state;
+                detected.bluetooth_enabled = self.probes.system_status.bluetooth_enabled;
+                detected.bluetooth_state = self.probes.system_status.bluetooth_state;
                 detected
                     .bluetooth_devices
-                    .clone_from(&self.system_status.bluetooth_devices);
+                    .clone_from(&self.probes.system_status.bluetooth_devices);
             }
-            if detected != self.system_status {
+            if detected != self.probes.system_status {
                 // An output switch is acknowledged only here, where the server's
                 // own default marker has actually moved. The write that asked
                 // for it returned without waiting (and `pw-metadata` reports
                 // success even when it cannot resolve the name), so a reading
                 // raised at dispatch would announce a move that may never have
                 // happened (ADR-0215).
-                let moved_to = audio_output_default_change(&self.system_status, &detected);
-                let power_moved = self.system_status.power != detected.power
-                    || self.system_status.battery != detected.battery;
-                self.system_status = detected;
+                let moved_to = audio_output_default_change(&self.probes.system_status, &detected);
+                let power_moved = self.probes.system_status.power != detected.power
+                    || self.probes.system_status.battery != detected.battery;
+                self.probes.system_status = detected;
                 publish_system_status_parts(
-                    &self.system_status,
+                    &self.probes.system_status,
                     &mut self.shell,
                     &self.live,
                     &self.ipc,
@@ -767,53 +811,57 @@ impl CompositorRuntime<'_> {
         // Gate on the lock-free atomic revision and use `try_snapshot()` so the
         // frame thread never blocks on the `nice +10` background worker
         // (no priority inversion) and performs zero allocations when unchanged.
-        let net_rev = self.network.revision();
-        if net_rev != self.last_network_revision
-            && let Some(network_snapshot) = self.network.try_snapshot()
+        let net_rev = self.probes.network.revision();
+        if net_rev != self.probes.last_network_revision
+            && let Some(network_snapshot) = self.probes.network.try_snapshot()
         {
-            self.last_network_revision = net_rev;
+            self.probes.last_network_revision = net_rev;
             let mut network_changed = false;
             if network_snapshot.available {
-                if self.system_status.wifi_enabled != network_snapshot.wifi_enabled {
-                    self.system_status.wifi_enabled = network_snapshot.wifi_enabled;
+                if self.probes.system_status.wifi_enabled != network_snapshot.wifi_enabled {
+                    self.probes.system_status.wifi_enabled = network_snapshot.wifi_enabled;
                     network_changed = true;
                 }
-                if self.system_status.wifi_state != network_snapshot.wifi_state {
-                    self.system_status.wifi_state = network_snapshot.wifi_state;
+                if self.probes.system_status.wifi_state != network_snapshot.wifi_state {
+                    self.probes.system_status.wifi_state = network_snapshot.wifi_state;
                     network_changed = true;
                 }
-                if self.system_status.wifi_ssid != network_snapshot.wifi_ssid {
-                    self.system_status.wifi_ssid = network_snapshot.wifi_ssid.clone();
+                if self.probes.system_status.wifi_ssid != network_snapshot.wifi_ssid {
+                    self.probes.system_status.wifi_ssid = network_snapshot.wifi_ssid.clone();
                     network_changed = true;
                 }
-                if self.system_status.wifi_networks != network_snapshot.wifi_networks {
-                    self.system_status.wifi_networks = network_snapshot.wifi_networks.clone();
+                if self.probes.system_status.wifi_networks != network_snapshot.wifi_networks {
+                    self.probes.system_status.wifi_networks =
+                        network_snapshot.wifi_networks.clone();
                     network_changed = true;
                 }
                 if network_snapshot.network_authoritative {
-                    if self.system_status.network != network_snapshot.network {
-                        self.system_status.network = network_snapshot.network;
+                    if self.probes.system_status.network != network_snapshot.network {
+                        self.probes.system_status.network = network_snapshot.network;
                         network_changed = true;
                     }
-                    if self.system_status.network_interface != network_snapshot.network_interface {
-                        self.system_status.network_interface = network_snapshot.network_interface;
+                    if self.probes.system_status.network_interface
+                        != network_snapshot.network_interface
+                    {
+                        self.probes.system_status.network_interface =
+                            network_snapshot.network_interface;
                         network_changed = true;
                     }
                 }
-            } else if self.system_status.wifi_enabled.is_some()
-                || self.system_status.wifi_ssid.is_some()
-                || !self.system_status.wifi_networks.is_empty()
+            } else if self.probes.system_status.wifi_enabled.is_some()
+                || self.probes.system_status.wifi_ssid.is_some()
+                || !self.probes.system_status.wifi_networks.is_empty()
             {
-                self.system_status.wifi_enabled = None;
-                self.system_status.wifi_ssid = None;
-                self.system_status.wifi_state =
+                self.probes.system_status.wifi_enabled = None;
+                self.probes.system_status.wifi_ssid = None;
+                self.probes.system_status.wifi_state =
                     tessera_desktop::system::WifiLinkState::Disconnected;
-                self.system_status.wifi_networks.clear();
+                self.probes.system_status.wifi_networks.clear();
                 network_changed = true;
             }
             if network_changed {
                 publish_system_status_parts(
-                    &self.system_status,
+                    &self.probes.system_status,
                     &mut self.shell,
                     &self.live,
                     &self.ipc,
@@ -824,25 +872,25 @@ impl CompositorRuntime<'_> {
 
         // Reconcile real-time asynchronous Bluetooth state changes (ADR-0175)
         // using the same lock-free revision gate + non-blocking `try_snapshot()`.
-        let bt_rev = self.bluetooth.revision();
-        if bt_rev != self.last_bluetooth_revision
-            && let Some(bluetooth_snap) = self.bluetooth.try_snapshot()
+        let bt_rev = self.probes.bluetooth.revision();
+        if bt_rev != self.probes.last_bluetooth_revision
+            && let Some(bluetooth_snap) = self.probes.bluetooth.try_snapshot()
         {
-            self.last_bluetooth_revision = bt_rev;
+            self.probes.last_bluetooth_revision = bt_rev;
             let mut bluetooth_changed = false;
             // Only the subsystem-owned fields reconcile here; `bluetooth_enabled`
             // comes from the host probe, matching how `wifi_enabled` is owned.
-            if self.system_status.bluetooth_state != bluetooth_snap.state {
-                self.system_status.bluetooth_state = bluetooth_snap.state;
+            if self.probes.system_status.bluetooth_state != bluetooth_snap.state {
+                self.probes.system_status.bluetooth_state = bluetooth_snap.state;
                 bluetooth_changed = true;
             }
-            if self.system_status.bluetooth_devices != bluetooth_snap.devices {
-                self.system_status.bluetooth_devices = bluetooth_snap.devices;
+            if self.probes.system_status.bluetooth_devices != bluetooth_snap.devices {
+                self.probes.system_status.bluetooth_devices = bluetooth_snap.devices;
                 bluetooth_changed = true;
             }
             if bluetooth_changed {
                 publish_system_status_parts(
-                    &self.system_status,
+                    &self.probes.system_status,
                     &mut self.shell,
                     &self.live,
                     &self.ipc,
@@ -856,14 +904,14 @@ impl CompositorRuntime<'_> {
         // hotplug re-probes within the interval because the probe is due
         // whenever the last one is older than the interval; the settings
         // path below also refreshes immediately after applying a config.
-        if self.input_status_last_probe.elapsed() >= INPUT_STATUS_PROBE_INTERVAL {
-            self.input_status_last_probe = std::time::Instant::now();
+        if self.probes.input_status_last_probe.elapsed() >= INPUT_STATUS_PROBE_INTERVAL {
+            self.probes.input_status_last_probe = std::time::Instant::now();
             let mut input_status = self.host.input_status();
             // The backend has no keyboard device model; the runtime owns the
             // persisted repeat profile.
-            input_status.keyboard = self.system_status.input.keyboard;
-            if input_status != self.system_status.input {
-                self.system_status.input = input_status;
+            input_status.keyboard = self.probes.system_status.input.keyboard;
+            if input_status != self.probes.system_status.input {
+                self.probes.system_status.input = input_status;
                 self.publish_settings();
             }
         }
@@ -871,7 +919,7 @@ impl CompositorRuntime<'_> {
 
         if app_scan_due(
             std::time::Instant::now(),
-            self.next_app_scan,
+            self.catalog.next_app_scan,
             self.server.session_locked(),
         ) {
             self.queue_app_scan();
@@ -888,30 +936,30 @@ impl CompositorRuntime<'_> {
             apps: refreshed,
             snapshot: refreshed_snapshot,
             decoded: refreshed_decoded,
-        }) = self.app_scanner.try_result()
+        }) = self.catalog.app_scanner.try_result()
         {
-            let catalog_changed = refreshed != self.launcher_apps;
-            let icons_changed = refreshed_snapshot != self.icon_snapshot;
-            let theme_changed = refreshed_theme != self.icon_theme;
-            let scale_changed = refreshed_scale != self.icon_scale;
+            let catalog_changed = refreshed != self.catalog.launcher_apps;
+            let icons_changed = refreshed_snapshot != self.catalog.icon_snapshot;
+            let theme_changed = refreshed_theme != self.catalog.icon_theme;
+            let scale_changed = refreshed_scale != self.catalog.icon_scale;
             // The catalog is published with its textures, never before them:
             // chrome draws from the most recently pushed `AppCatalog`, so
             // pushing one naming a cache that is still uploading would leave
             // components pointing at a cache the next publish frees.
-            self.pending_catalog = None;
+            self.catalog.pending_catalog = None;
             if catalog_changed || icons_changed || theme_changed || scale_changed {
                 log::info!(
                     "launcher: application catalog/icons changed ({} -> {}, theme {} -> {})",
-                    self.launcher_apps.len(),
+                    self.catalog.launcher_apps.len(),
                     refreshed.len(),
-                    self.icon_theme,
+                    self.catalog.icon_theme,
                     refreshed_theme
                 );
                 // The worker already decoded every icon off the frame loop;
                 // only the GPU texture upload happens here, and it is spread
                 // across frames by `advance_icon_upload`.
-                self.icon_upload = Some(IconUpload::new(refreshed_decoded));
-                self.pending_catalog = Some(PendingCatalog {
+                self.catalog.icon_upload = Some(IconUpload::new(refreshed_decoded));
+                self.catalog.pending_catalog = Some(PendingCatalog {
                     apps: refreshed.clone(),
                     snapshot: refreshed_snapshot.clone(),
                     theme: refreshed_theme.clone(),
@@ -925,10 +973,10 @@ impl CompositorRuntime<'_> {
                 // Nothing changed: a rescan that resolved identical icons must
                 // not rebuild every texture. The decoded set is dropped here.
                 log::trace!("launcher: application scan found no change");
-                self.launcher_apps = refreshed;
-                self.icon_snapshot = refreshed_snapshot;
-                self.icon_theme = refreshed_theme;
-                self.icon_scale = refreshed_scale;
+                self.catalog.launcher_apps = refreshed;
+                self.catalog.icon_snapshot = refreshed_snapshot;
+                self.catalog.icon_theme = refreshed_theme;
+                self.catalog.icon_scale = refreshed_scale;
             }
         }
 
@@ -945,7 +993,7 @@ impl CompositorRuntime<'_> {
         // change drained in, so it paints promptly (ADR-0128).
         self.publish_stream_status();
         for index in 0.. {
-            let Some(request) = self.interaction_domain_control_rx.take(index) else {
+            let Some(request) = self.ingress.interaction_domain_control_rx.take(index) else {
                 break;
             };
             if !request.reply.admit() {
@@ -980,20 +1028,22 @@ impl CompositorRuntime<'_> {
                 // Every observation carries the global Interaction Domain authority
                 // revision. Revoke all outstanding leases at the same commit
                 // boundary instead of retaining tokens that can only fail.
-                self.observations.discard_all();
+                self.interaction_domains.observations.discard_all();
                 // This path updates the interaction domain snapshot and `last_interaction_domain_revision`
                 // ahead of the presentation fanout, so the signed revision
                 // compare cannot see the change; flag the chrome explicitly.
                 self.damage.chrome_dirty = true;
                 for interaction_domain in interaction_domains_explicitly_stopped(&committed_action)
                 {
-                    self.automatically_paused_interaction_domains
+                    self.interaction_domains
+                        .automatically_paused_interaction_domains
                         .remove(&interaction_domain);
                 }
                 let invalidated = interaction_domain_action_invalidates_capture(&committed_action);
                 if !invalidated.is_empty() {
-                    self.capture_worker.invalidate_security_context();
+                    self.capture.capture_worker.invalidate_security_context();
                     if self
+                        .interaction_domains
                         .pending_interaction_domain_capture
                         .as_ref()
                         .is_some_and(|pending| {
@@ -1001,11 +1051,12 @@ impl CompositorRuntime<'_> {
                         })
                     {
                         let pending = self
+                            .interaction_domains
                             .pending_interaction_domain_capture
                             .take()
                             .expect("capture invalidation predicate checked");
                         refuse_capture_target(
-                            &self.capture_worker,
+                            &self.capture.capture_worker,
                             CaptureTarget::InteractionDomainReply {
                                 context: pending.context,
                                 reply: pending.reply,
@@ -1021,13 +1072,15 @@ impl CompositorRuntime<'_> {
                     ..
                 } = &committed_action
                 {
-                    self.interaction_domain_render_targets
+                    self.interaction_domains
+                        .interaction_domain_render_targets
                         .remove(interaction_domain);
                 }
-                self.interaction_domain_processes
+                self.interaction_domains
+                    .interaction_domain_processes
                     .apply_committed_action(&committed_action);
                 let snapshot = self.server.interaction_domain_snapshot();
-                self.last_interaction_domain_revision = Some(snapshot.revision);
+                self.interaction_domains.last_interaction_domain_revision = Some(snapshot.revision);
                 self.live.set_interaction_domains(snapshot.clone());
                 self.shell.set_interaction_domains(snapshot.clone());
                 if let Some(ipc) = &self.ipc {
@@ -1058,7 +1111,7 @@ impl CompositorRuntime<'_> {
             request.reply.send(result);
         }
         for index in 0.. {
-            let Some(request) = self.interaction_domain_observe_rx.take(index) else {
+            let Some(request) = self.ingress.interaction_domain_observe_rx.take(index) else {
                 break;
             };
             let result = if std::time::Instant::now() >= request.deadline {
@@ -1072,7 +1125,7 @@ impl CompositorRuntime<'_> {
                     .interaction_domain_observation_snapshot(request.interaction_domain)
                     .map_err(|error| error.to_string())
                     .and_then(|snapshot| {
-                        self.observations.issue_bounded(
+                        self.interaction_domains.observations.issue_bounded(
                             request.actor,
                             snapshot,
                             request.max_observations,
@@ -1086,21 +1139,39 @@ impl CompositorRuntime<'_> {
             if request.reply.send(result).is_err()
                 && let Some(token) = issued_token
             {
-                self.observations.discard(&token);
+                self.interaction_domains.observations.discard(&token);
             }
         }
         // Drain disconnects after observations: if an observe request and
         // EOF were queued in the same iteration, the just-issued token is
         // revoked before any action request can consume it.
-        while let Ok(conn_id) = self.actor_disconnect_rx.try_recv() {
-            self.observations.discard_connection(conn_id);
+        // Expiry also produces disconnect notices on this thread. That
+        // sender must be able to enqueue while the frame loop owns the inbox.
+        let mut disconnects_drained = false;
+        for _ in 0..super::frame_mailbox::PER_ITERATION {
+            let Ok(conn_id) = self.ingress.actor_disconnect_rx.try_recv() else {
+                disconnects_drained = true;
+                break;
+            };
+            self.interaction_domains
+                .observations
+                .discard_connection(conn_id);
         }
-        while let Ok(request) = self.observation_discard_rx.try_recv() {
-            self.observations
-                .discard_for_actor(&request.actor, &request.token);
+        if !disconnects_drained {
+            super::capture::signal_completion(&self.capture.capture_worker.wake_handle());
         }
-        for index in 0.. {
-            let Some(request) = self.actor_action_rx.take(index) else {
+        let discards_drained = self
+            .ingress
+            .observation_discard_rx
+            .drain_cleanup(|request| {
+                self.interaction_domains
+                    .observations
+                    .discard_for_actor(&request.actor, &request.token);
+            });
+        // Preserve revocation ordering across partial drains. The cleanup
+        // lanes rearm the loop when full, so other frame work can still run.
+        for index in (0..).take_while(|_| disconnects_drained && discards_drained) {
+            let Some(request) = self.ingress.actor_action_rx.take(index) else {
                 break;
             };
             if !request.reply.admit() {
@@ -1111,7 +1182,9 @@ impl CompositorRuntime<'_> {
             }
             let result: Result<tessera_protocol::ActorActionReceipt, String> =
                 if self.server.session_locked() || !self.host.is_active() {
-                    self.observations.discard(&request.intent.observation);
+                    self.interaction_domains
+                        .observations
+                        .discard(&request.intent.observation);
                     Err("session is locked or inactive".into())
                 } else {
                     (|| {
@@ -1123,7 +1196,9 @@ impl CompositorRuntime<'_> {
                         ) {
                             Ok(scope) => scope,
                             Err(error) => {
-                                self.observations.discard(&request.intent.observation);
+                                self.interaction_domains
+                                    .observations
+                                    .discard(&request.intent.observation);
                                 return Err(error);
                             }
                         };
@@ -1132,11 +1207,13 @@ impl CompositorRuntime<'_> {
                         ) {
                             Ok(current) => current,
                             Err(error) => {
-                                self.observations.discard(&request.intent.observation);
+                                self.interaction_domains
+                                    .observations
+                                    .discard(&request.intent.observation);
                                 return Err(error.to_string());
                             }
                         };
-                        let validated = self.observations.consume(
+                        let validated = self.interaction_domains.observations.consume(
                             &request.actor,
                             &request.intent,
                             &current,
@@ -1182,7 +1259,7 @@ impl CompositorRuntime<'_> {
                             validated.window,
                             &request.intent.actions,
                             &events,
-                            &mut self.agent_activity_sequence,
+                            &mut self.interaction_domains.agent_activity_sequence,
                             cursor_shape,
                         ) {
                             self.shell.report_agent_activity(activity);
@@ -1242,9 +1319,10 @@ impl CompositorRuntime<'_> {
             );
         }
         self.advance_wallpaper();
+        self.advance_host_actions();
 
         for index in 0.. {
-            let Some(request) = self.system_control_rx.take(index) else {
+            let Some(request) = self.ingress.system_control_rx.take(index) else {
                 break;
             };
             if !request.reply.admit() {
@@ -1252,6 +1330,15 @@ impl CompositorRuntime<'_> {
                 continue;
             }
             let action = request.action;
+            if action_uses_host_service(&action) {
+                self.enqueue_host_action(HostActionRequest {
+                    action,
+                    origin: Some(request.origin),
+                    reply: Some(request.reply),
+                    show_osd: true,
+                });
+                continue;
+            }
             // Correlate every event produced while applying this live-system
             // control request. `debug_span` is elided at the default `info`
             // level, so it is free in production and active under RUST_LOG.
@@ -1271,19 +1358,18 @@ impl CompositorRuntime<'_> {
                     self.server,
                     self.host,
                     &self.notif_queue,
-                    &mut self.system_status,
+                    &mut self.probes.system_status,
                     &mut self.ipc_idle_inhibits,
                     &mut self.idle_process,
-                    &self.network,
-                    &self.bluetooth,
-                    &self.casting,
-                    &*self.host_system,
+                    &self.probes.network,
+                    &self.probes.bluetooth,
+                    &self.probes.casting,
                     action,
                 )
             };
             if result.is_ok() {
                 publish_system_status_parts(
-                    &self.system_status,
+                    &self.probes.system_status,
                     &mut self.shell,
                     &self.live,
                     &self.ipc,
@@ -1294,14 +1380,14 @@ impl CompositorRuntime<'_> {
                 // outcome report nothing.
                 if let Some(params) = super::system::osd_for_action(
                     &applied_action,
-                    &self.system_status,
+                    &self.probes.system_status,
                     self.shell.localizer(),
                 ) {
                     self.server
                         .send_shell_command(&tessera_wayland::ShellCommand::ShowOsd(params));
                 }
                 self.damage.chrome_dirty = true;
-                let _ = self.status_refresh_tx.try_send(());
+                let _ = self.probes.status_refresh_tx.try_send(());
             }
             let effect = match &result {
                 Ok(()) => tessera_protocol::Effect::Applied,
@@ -1322,7 +1408,7 @@ impl CompositorRuntime<'_> {
         let mut pending_synthetic_input = Vec::new();
         let mut pending_screenshots = Vec::new();
         for index in 0.. {
-            let Some(request) = self.ipc_cmd_rx.take(index) else {
+            let Some(request) = self.ingress.ipc_cmd_rx.take(index) else {
                 break;
             };
             let cmd = request.command;
@@ -1348,28 +1434,36 @@ impl CompositorRuntime<'_> {
                 continue;
             }
             if let tessera_protocol::Command::System { action } = &cmd {
+                if action_uses_host_service(action) {
+                    self.enqueue_host_action(HostActionRequest {
+                        action: action.clone(),
+                        origin: Some(origin),
+                        reply: None,
+                        show_osd: false,
+                    });
+                    continue;
+                }
                 let effect = match apply_system_action(
                     self.server,
                     self.host,
                     &self.notif_queue,
-                    &mut self.system_status,
+                    &mut self.probes.system_status,
                     &mut self.ipc_idle_inhibits,
                     &mut self.idle_process,
-                    &self.network,
-                    &self.bluetooth,
-                    &self.casting,
-                    &*self.host_system,
+                    &self.probes.network,
+                    &self.probes.bluetooth,
+                    &self.probes.casting,
                     action.clone(),
                 ) {
                     Ok(()) => {
                         publish_system_status_parts(
-                            &self.system_status,
+                            &self.probes.system_status,
                             &mut self.shell,
                             &self.live,
                             &self.ipc,
                         );
                         self.damage.chrome_dirty = true;
-                        let _ = self.status_refresh_tx.try_send(());
+                        let _ = self.probes.status_refresh_tx.try_send(());
                         tessera_protocol::Effect::Applied
                     }
                     Err(reason) => tessera_protocol::Effect::Refused { reason },
@@ -1383,6 +1477,7 @@ impl CompositorRuntime<'_> {
             } = &cmd
             {
                 let effect = match self
+                    .catalog
                     .launcher_apps
                     .iter()
                     .find(|entry| entry.id == *desktop_id)
@@ -1437,7 +1532,8 @@ impl CompositorRuntime<'_> {
                                     entry.id,
                                     launch.report().pid
                                 );
-                                self.interaction_domain_processes
+                                self.interaction_domains
+                                    .interaction_domain_processes
                                     .insert(*interaction_domain, launch);
                                 tessera_protocol::Effect::Applied
                             }
@@ -1459,6 +1555,7 @@ impl CompositorRuntime<'_> {
             } = &cmd
             {
                 let effect = match self
+                    .catalog
                     .launcher_apps
                     .iter()
                     .find(|entry| entry.id == *desktop_id)
@@ -1549,7 +1646,7 @@ impl CompositorRuntime<'_> {
         // the same chokepoint as `Do` and each returns its own journal
         // sequence number and effect as the receipt.
         for index in 0.. {
-            let Some(request) = self.transact_rx.take(index) else {
+            let Some(request) = self.ingress.transact_rx.take(index) else {
                 break;
             };
             if !request.reply.admit() {
@@ -1597,10 +1694,10 @@ impl CompositorRuntime<'_> {
     /// KMS-level channel gain — the render pipeline is untouched.
     pub(super) fn evaluate_night_light(&mut self) {
         use tessera_desktop::night_light as nl;
-        if self.night_light_last_eval.elapsed() < std::time::Duration::from_secs(1) {
+        if self.probes.night_light_last_eval.elapsed() < std::time::Duration::from_secs(1) {
             return;
         }
-        self.night_light_last_eval = std::time::Instant::now();
+        self.probes.night_light_last_eval = std::time::Instant::now();
         let config = self
             .config
             .as_ref()
@@ -1622,9 +1719,9 @@ impl CompositorRuntime<'_> {
         let target = (config.enable && scheduled).then_some(config.temperature as f32);
         let fade_seconds = config.fade_seconds.max(1) as f32;
         let step = ((nl::NEUTRAL_KELVIN - config.temperature as f32).abs() / fade_seconds).max(1.0);
-        if let Some(gains) = self.night_light.step(target, step) {
+        if let Some(gains) = self.probes.night_light.step(target, step) {
             self.host
-                .set_gamma_gains(self.night_light.active.then_some(gains));
+                .set_gamma_gains(self.probes.night_light.active.then_some(gains));
         }
     }
 }

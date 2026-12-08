@@ -654,11 +654,7 @@ fn registry_exposes_clipboard_and_host_ime_protocols() {
 
 #[test]
 fn test_inv_arch_159_per_output_buffer_retirement_isolates_sibling_outputs() {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("listener-free server");
     let mut hdmi_outputs = std::collections::BTreeSet::new();
     hdmi_outputs.insert("HDMI-A-1".to_owned());
 
@@ -674,7 +670,7 @@ fn test_inv_arch_159_per_output_buffer_retirement_isolates_sibling_outputs() {
             release_callbacks: Vec::new(),
             syncobj_release: None,
             pending_outputs: PendingReleaseOutputs::Outputs(hdmi_outputs),
-            collected_fences: Vec::new(),
+            read_completions: Vec::new(),
         });
     server
         .state
@@ -684,7 +680,7 @@ fn test_inv_arch_159_per_output_buffer_retirement_isolates_sibling_outputs() {
             release_callbacks: Vec::new(),
             syncobj_release: None,
             pending_outputs: PendingReleaseOutputs::Outputs(spanning_outputs),
-            collected_fences: Vec::new(),
+            read_completions: Vec::new(),
         });
 
     assert!(server.retired_buffers_pending_on_outputs(Some(&["eDP-1"])));
@@ -693,7 +689,7 @@ fn test_inv_arch_159_per_output_buffer_retirement_isolates_sibling_outputs() {
 
     // Presenting eDP-1 must NOT release the HDMI-A-1-only buffer, and must
     // keep the spanning buffer pending for HDMI-A-1.
-    server.release_retired_buffers_on_outputs(Some(&["eDP-1"]), None);
+    server.release_retired_buffers_on_outputs(Some(&["eDP-1"]), &[]);
     assert_eq!(server.state.retired_buffer_releases.len(), 2);
     assert!(
         !server.retired_buffers_pending_on_outputs(Some(&["eDP-1"])),
@@ -702,8 +698,109 @@ fn test_inv_arch_159_per_output_buffer_retirement_isolates_sibling_outputs() {
     assert!(server.retired_buffers_pending_on_outputs(Some(&["HDMI-A-1"])));
 
     // Once HDMI-A-1 presents, both entries drain cleanly.
-    server.release_retired_buffers_on_outputs(Some(&["HDMI-A-1"]), None);
+    server.release_retired_buffers_on_outputs(Some(&["HDMI-A-1"]), &[]);
     assert!(!server.retired_buffers_pending());
+}
+
+#[test]
+fn retired_buffer_wakes_and_releases_without_more_frames() {
+    use std::rc::Rc;
+
+    let mut server = Server::new_without_listener().unwrap();
+    let wake = server.retirement_wakeup_fd().unwrap();
+    let fence = || {
+        let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        assert!(fd >= 0);
+        Rc::new(unsafe { OwnedFd::from_raw_fd(fd) })
+    };
+    let signal = |fd: &OwnedFd| {
+        let value: u64 = 1;
+        assert_eq!(
+            unsafe { libc::write(fd.as_raw_fd(), (&raw const value).cast(), size_of::<u64>()) },
+            size_of::<u64>() as isize,
+        );
+    };
+    let first = fence();
+    let second = fence();
+    server
+        .state
+        .retired_buffer_releases
+        .push(RetiredBufferRelease {
+            buffer: std::ptr::null_mut(),
+            release_callbacks: Vec::new(),
+            syncobj_release: None,
+            pending_outputs: PendingReleaseOutputs::Outputs(
+                ["eDP-1".to_owned(), "HDMI-A-1".to_owned()]
+                    .into_iter()
+                    .collect(),
+            ),
+            read_completions: Vec::new(),
+        });
+    server.release_retired_buffers_on_outputs(
+        Some(&["eDP-1"]),
+        &[ReadCompletion::SyncFile(Rc::clone(&first))],
+    );
+    server.release_retired_buffers_on_outputs(
+        Some(&["HDMI-A-1"]),
+        &[ReadCompletion::SyncFile(Rc::clone(&second))],
+    );
+    assert!(!server.retired_buffers_pending());
+    assert!(!sync_file_is_signaled(wake));
+
+    signal(&first);
+    assert!(sync_file_is_signaled(wake));
+    server.dispatch();
+    assert_eq!(server.state.retired_buffer_releases.len(), 1);
+    assert!(!sync_file_is_signaled(wake));
+
+    // Another presentation of the same output cannot bypass the second read.
+    server.release_retired_buffers_on_outputs(None, &[]);
+    assert_eq!(server.state.retired_buffer_releases.len(), 1);
+
+    signal(&second);
+    assert!(sync_file_is_signaled(wake));
+    server.dispatch();
+    assert!(server.state.retired_buffer_releases.is_empty());
+    assert!(!sync_file_is_signaled(wake));
+}
+
+#[test]
+fn retired_buffer_waits_for_display_and_gpu_completion() {
+    use std::rc::Rc;
+    use tessera_primitives::completion::FlipSignal;
+
+    let mut server = Server::new_without_listener().unwrap();
+    let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+    assert!(fd >= 0);
+    let fence = Rc::new(unsafe { OwnedFd::from_raw_fd(fd) });
+    let (flip, receipt) = FlipSignal::pending();
+    server
+        .state
+        .retired_buffer_releases
+        .push(RetiredBufferRelease {
+            buffer: std::ptr::null_mut(),
+            release_callbacks: Vec::new(),
+            syncobj_release: None,
+            pending_outputs: PendingReleaseOutputs::All,
+            read_completions: Vec::new(),
+        });
+    server.release_retired_buffers_on_outputs(
+        None,
+        &[
+            ReadCompletion::SyncFile(Rc::clone(&fence)),
+            ReadCompletion::Flip(receipt),
+        ],
+    );
+    let signal: u64 = 1;
+    assert_eq!(
+        unsafe { libc::write(fd, (&raw const signal).cast(), size_of::<u64>()) },
+        size_of::<u64>() as isize,
+    );
+    server.dispatch();
+    assert_eq!(server.state.retired_buffer_releases.len(), 1);
+    flip.presented();
+    server.dispatch();
+    assert!(server.state.retired_buffer_releases.is_empty());
 }
 
 #[test]

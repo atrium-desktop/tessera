@@ -743,7 +743,7 @@ unsafe fn queue_request(resource: *mut ffi::wl_resource, request: ShellRequest) 
         }
         let state = (*record).state;
         if (*state).shell_requests.len() < SHELL_REQUEST_CAPACITY {
-            (*state).shell_requests.push(request);
+            (*state).shell_requests.push_back(request);
         } else {
             log::warn!("[server] shell request queue full; dropping {request:?}");
         }
@@ -1241,10 +1241,14 @@ impl crate::Server {
             .unwrap_or_default()
     }
 
-    /// Take the requests the shell made since the last call, in order. A
-    /// retired generation's unexecuted requests are discarded with it.
-    pub fn take_shell_requests(&mut self) -> Vec<ShellRequest> {
-        std::mem::take(&mut self.state.shell_requests)
+    /// Take the oldest live generation request. Unexecuted requests are
+    /// discarded when their generation retires.
+    pub fn next_shell_request(&mut self) -> Option<ShellRequest> {
+        self.state.shell_requests.pop_front()
+    }
+
+    pub fn has_shell_requests(&self) -> bool {
+        !self.state.shell_requests.is_empty()
     }
 
     /// Whether the current generation has bound its panel and can receive

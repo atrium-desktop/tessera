@@ -46,7 +46,7 @@ impl CompositorRuntime<'_> {
     /// live scene as soon as the request is accepted.
     pub(super) fn drain_confirm_pick_controls(&mut self) {
         for index in 0.. {
-            let Some(request) = self.confirm_pick_rx.take(index) else {
+            let Some(request) = self.ingress.confirm_pick_rx.take(index) else {
                 break;
             };
             match request.action {
@@ -62,17 +62,17 @@ impl CompositorRuntime<'_> {
                         let _ = reply.send(Err("prompt expired before it opened".to_owned()));
                         continue;
                     }
-                    if self.pending_confirm_pick.is_some()
-                        || self.pending_secret_prompt.is_some()
-                        || self.pending_app_pick.is_some()
-                        || self.pending_pick.is_some()
+                    if self.prompts.pending_confirm_pick.is_some()
+                        || self.prompts.pending_secret_prompt.is_some()
+                        || self.prompts.pending_app_pick.is_some()
+                        || self.prompts.pending_pick.is_some()
                     {
                         let _ =
                             reply.send(Err("another interactive pick is in progress".to_owned()));
                     } else if self.server.session_locked() || !self.host.is_active() {
                         let _ = reply.send(Err("session is locked or inactive".to_owned()));
                     } else {
-                        self.pending_confirm_pick = Some(PendingConfirmPick {
+                        self.prompts.pending_confirm_pick = Some(PendingConfirmPick {
                             conn_id: request.conn_id,
                             reply,
                         });
@@ -88,6 +88,7 @@ impl CompositorRuntime<'_> {
                 }
                 ConfirmPickControl::Cancel => {
                     if self
+                        .prompts
                         .pending_confirm_pick
                         .as_ref()
                         .is_some_and(|pick| pick.conn_id == request.conn_id)
@@ -103,7 +104,7 @@ impl CompositorRuntime<'_> {
     /// if any. Used by the timeout path, and by the session-lock path
     /// before the lock screen covers the dialog.
     pub(super) fn abandon_pending_confirm_pick(&mut self, reason: &str) {
-        if let Some(pick) = self.pending_confirm_pick.take() {
+        if let Some(pick) = self.prompts.pending_confirm_pick.take() {
             let _ = pick.reply.send(Err(reason.to_owned()));
         }
         self.shell.cancel_confirm_pick();
@@ -133,7 +134,7 @@ impl CompositorRuntime<'_> {
                 "The session ends and the computer powers off.",
             ),
         };
-        self.pending_system_action = Some(action);
+        self.prompts.pending_system_action = Some(action);
         self.shell
             .start_confirm_pick(tessera_shell::component::ConfirmPickParams {
                 title: title.to_owned(),
@@ -150,7 +151,7 @@ impl CompositorRuntime<'_> {
     /// dialog is exclusive chrome, so an open Control Center closes first —
     /// exactly like the battery alert taking over the band.
     pub(super) fn drain_system_confirm_requests(&mut self) {
-        let requests = std::mem::take(&mut self.system_confirm_requests);
+        let requests = std::mem::take(&mut self.prompts.system_confirm_requests);
         if requests.is_empty() {
             return;
         }
@@ -160,7 +161,7 @@ impl CompositorRuntime<'_> {
                 mode: tessera_wayland::ShellPresentMode::Close,
             });
         for action in requests {
-            if self.pending_system_action.is_none() {
+            if self.prompts.pending_system_action.is_none() {
                 self.request_system_action_confirmation(action);
             }
         }

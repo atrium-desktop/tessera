@@ -1,27 +1,11 @@
-//! The compositor's only seam onto short-lived host CLI tools.
+//! Run host service tools on status and mutation workers.
 //!
-//! Desktop services (PipeWire, WirePlumber, `brightnessctl`, `systemctl`,
-//! `rfkill`) are reachable through their command-line tools, and the compositor
-//! calls them in two distinct ways:
-//!
-//! - **Probe** ([`command_output`]): run, capture stdout, wait. Fork+exec on a
-//!   background helper thread only — never on the frame path.
-//! - **Mutate** ([`spawn_host_command`]): start, never wait. The compositor must
-//!   not block a frame on a D-Bus round trip, so a mutation is fire-and-forget
-//!   and its effect is confirmed by the next probe, not by an exit status.
-//!
-//! Both live here, in one module, so every subsystem that shells out shares one
-//! reaper and one environment discipline (`LC_ALL=C`, closed stdin, discarded
-//! stderr) instead of each hand-rolling `Command` plumbing.
-//!
-//! **Negative knowledge.** Do not call these from the event loop to make a
-//! decision in the same frame: the probe forms block by construction, and a
-//! stalled child (a wedged sound server) would then stall presentation. Probes
-//! belong to the status poller thread; mutations belong to a fire-and-forget
-//! spawn whose result arrives as an observed state change.
+//! Probes capture stdout. Mutations run in a FIFO worker and return the tool's
+//! exit status before the compositor publishes a receipt.
 
 use std::process::{Child, Command, Stdio};
 use std::sync::{OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 /// Run `program` with `args` and return its trimmed stdout, or `None` when it
 /// is missing, fails, or produces nothing usable.
@@ -43,23 +27,39 @@ pub(crate) fn command_output(program: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Start a host control command without blocking the caller, while still
-/// reaping the child so short-lived tools never accumulate as zombies.
-///
-/// Success means "the tool was started". It does not mean "the machine
-/// changed": `pw-metadata` exits 0 even when the name it was handed resolves to
-/// nothing (ADR-0215). Every caller must treat the next probe as the
-/// authoritative answer.
-pub(crate) fn spawn_host_command(program: &str, args: &[&str]) -> Result<(), String> {
-    let child = Command::new(program)
+/// Execute one mutation tool with a bounded wait. A successful exit means
+/// the tool accepted the operation. A fresh host observation still governs
+/// the published inventory and actual device state.
+pub(crate) fn run_host_command(program: &str, args: &[&str]) -> Result<(), String> {
+    const TIMEOUT: Duration = Duration::from_secs(5);
+    let mut child = Command::new(program)
         .args(args)
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|error| format!("failed to start {program}: {error}"))?;
-    host_command_reaper().reap(child);
-    Ok(())
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("{program} exited with {status}")),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            state => {
+                // A child stuck in an uninterruptible syscall can outlive a
+                // kill. Reap it separately so the mutation lane can recover.
+                let _ = child.kill();
+                host_command_reaper().reap(child);
+                return Err(match state {
+                    Err(error) => format!("failed to check {program}: {error}"),
+                    _ => format!("{program} timed out"),
+                });
+            }
+        }
+    }
 }
 
 struct HostCommandReaper {
@@ -87,4 +87,16 @@ fn host_command_reaper() -> &'static HostCommandReaper {
             .expect("spawn host-command reaper");
         HostCommandReaper { tx }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_mutation_reports_the_child_exit_status() {
+        assert!(run_host_command("/bin/sh", &["-c", "exit 0"]).is_ok());
+        let failure = run_host_command("/bin/sh", &["-c", "exit 17"]).unwrap_err();
+        assert!(failure.contains("17"));
+    }
 }

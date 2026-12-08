@@ -15,7 +15,7 @@ mod delegation;
 
 pub(crate) use core::{
     DeadlineWatchdog, SchedPlan, ThreadRole, arm_global_plan, mark_background, mark_frame_feeder,
-    release_inherited_affinity_to_global_plan,
+    mark_session_spawner, prepare_supervised_child_for_global_plan,
 };
 
 /// Resolve the scheduling knobs from the `[compositor]` config into a

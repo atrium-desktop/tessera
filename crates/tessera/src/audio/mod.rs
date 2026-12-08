@@ -49,7 +49,7 @@
 use serde_json::Value;
 use tessera_desktop::system::{AudioInput, AudioInputKind, AudioOutput, AudioOutputKind};
 
-use crate::host_command::{command_output, spawn_host_command};
+use crate::host_command::{command_output, run_host_command};
 
 #[cfg(test)]
 mod tests;
@@ -174,7 +174,7 @@ impl AudioBackend for PipeWireBackend {
     }
 
     fn toggle_output_mute(&self) -> Result<(), String> {
-        spawn_host_command("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+        run_host_command("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
     }
 
     fn set_input_volume(&self, level: u8) -> Result<(), String> {
@@ -182,7 +182,7 @@ impl AudioBackend for PipeWireBackend {
     }
 
     fn toggle_input_mute(&self) -> Result<(), String> {
-        spawn_host_command("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
+        run_host_command("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
     }
 }
 
@@ -221,7 +221,7 @@ impl AudioBackend for PipeWireBackend {
 fn write_default(configured_key: &str, live_key: &str, name: &str) -> Result<(), String> {
     let value = serde_json::json!({ "name": name }).to_string();
     for key in [configured_key, live_key] {
-        spawn_host_command(
+        run_host_command(
             "pw-metadata",
             &["-n", "default", "0", key, &value, "Spa:String:JSON"],
         )?;
@@ -247,8 +247,8 @@ fn write_default(configured_key: &str, live_key: &str, name: &str) -> Result<(),
 /// fader from reaching 100% after a device re-plug.
 fn set_default_volume(target: &str, level: u8) -> Result<(), String> {
     let amount = format!("{level}%");
-    spawn_host_command("wpctl", &["set-volume", target, &amount, "-l", "1.0"])?;
-    spawn_host_command("wpctl", &["set-mute", target, "0"])
+    run_host_command("wpctl", &["set-volume", target, &amount, "-l", "1.0"])?;
+    run_host_command("wpctl", &["set-mute", target, "0"])
 }
 
 /// Step the live default node's volume by a signed percentage.
@@ -268,7 +268,7 @@ fn step_default_volume(target: &str, delta: i8) -> Result<(), String> {
     } else {
         format!("{}%-", delta.unsigned_abs())
     };
-    spawn_host_command("wpctl", &["set-volume", target, &amount, "-l", "1.0"])
+    run_host_command("wpctl", &["set-volume", target, &amount, "-l", "1.0"])
 }
 
 /// Interpret a `pw-dump` document, or reject it.

@@ -1,19 +1,18 @@
 //! Chrome components built on the [`crate::Chrome`] seam.
 //!
-//! Each module is one piece of compositor chrome: it reads the shared window
-//! snapshot and input, draws itself through an `optics-ui` frame, and pushes user
-//! intents into [`crate::ChromeEvents`]. The core [`crate::Shell`] host is
-//! unaware of these; the binary registers whichever set it wants.
+//! Each module is one chrome component: it reads the shared snapshot and input,
+//! draws itself through an `optics-ui` frame, and pushes user intents into
+//! [`crate::ChromeEvents`]. The core [`crate::Shell`] host is agnostic to which
+//! process hosts which set.
 //!
-//! Current components:
-//!
-//! - [`AgentFeedback`] — trusted, non-interactive visual feedback for input
-//!   applied by an Agent Interaction Domain's independent seat.
-//!
-//! Larger components have graduated to their own crates on top of the same
-//! contract (ADR-0021): the dock lives in `tessera-dock`, Pivot in
-//! `tessera-pivot`, the HUD in `tessera-hud`, and the control center in
-//! `tessera-control-center`.
+//! Runtime ownership follows ADR-0297:
+//! - **Compositor-owned trusted / scene-dependent chrome** (`tessera`):
+//!   [`Overview`], [`WindowSwitcher`], [`AgentFeedback`],
+//!   [`ControlledWindowGuard`], [`ScreenshotSelector`], [`AppPicker`],
+//!   [`CapabilityPrompt`], [`ConfirmPrompt`], [`SecretPrompt`], [`HotZones`].
+//! - **Supervised shell-process ordinary chrome** (`tessera-shell-client`):
+//!   [`BatteryAlert`], [`GlanceHud`], [`SystemOsd`], [`Toast`], alongside
+//!   `components::{dock, pivot, control_center}` and `tray`.
 
 mod agent_feedback;
 mod app_picker;

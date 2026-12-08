@@ -60,11 +60,8 @@ pub use vrr::{CursorCommitDecision, VrrCursorThrottle, vrr_wanted};
 /// the empty string when gfx recorded none. Shared by every crate that
 /// formats gfx handle errors.
 pub fn gfx_last_error_detail() -> String {
-    let mut info: optics_gfx_sys::optics_gfx_error_info = unsafe { std::mem::zeroed() };
-    unsafe { optics_gfx_sys::optics_gfx_get_last_error(&mut info) };
-    if info.message.is_null() {
-        return String::new();
+    match optics_gfx::ErrorInfo::last().and_then(|info| info.message) {
+        Some(message) => format!(" ({message})"),
+        None => String::new(),
     }
-    let message = unsafe { std::ffi::CStr::from_ptr(info.message) };
-    format!(" ({})", message.to_string_lossy())
 }

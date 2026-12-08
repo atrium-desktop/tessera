@@ -397,7 +397,7 @@ pub(super) fn spawn() -> Option<TrayHandle> {
 
     let snapshot = Arc::new(Mutex::new(TraySnapshot::default()));
     shared.lock().unwrap_or_else(|e| e.into_inner()).snapshot = Some(Arc::clone(&snapshot));
-    let (tx, rx) = mpsc::channel::<TrayCommand>();
+    let (tx, rx) = mpsc::sync_channel::<TrayCommand>(64);
 
     let signal_conn = conn.clone();
     let signal_shared = Arc::clone(&shared);

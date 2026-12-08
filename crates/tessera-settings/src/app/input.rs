@@ -154,7 +154,7 @@ pub fn ui_key(keysym: Keysym) -> Option<i32> {
     use optics_ui::key;
     let special = match keysym {
         Keysym::Escape => key::ESCAPE,
-        Keysym::Tab | Keysym::ISO_Left_Tab => key::TAB,
+        Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::KP_Tab => key::TAB,
         Keysym::Return | Keysym::KP_Enter => key::RETURN,
         Keysym::BackSpace => key::BACKSPACE,
         Keysym::Delete | Keysym::KP_Delete => key::DELETE,
@@ -164,6 +164,24 @@ pub fn ui_key(keysym: Keysym) -> Option<i32> {
         Keysym::Down | Keysym::KP_Down => key::DOWN,
         Keysym::Home | Keysym::KP_Home => key::HOME,
         Keysym::End | Keysym::KP_End => key::END,
+        Keysym::KP_Space => i32::from(b' '),
+        Keysym::KP_Multiply => i32::from(b'*'),
+        Keysym::KP_Add => i32::from(b'+'),
+        Keysym::KP_Separator => i32::from(b','),
+        Keysym::KP_Subtract => i32::from(b'-'),
+        Keysym::KP_Decimal => i32::from(b'.'),
+        Keysym::KP_Divide => i32::from(b'/'),
+        Keysym::KP_Equal => i32::from(b'='),
+        Keysym::KP_0 => i32::from(b'0'),
+        Keysym::KP_1 => i32::from(b'1'),
+        Keysym::KP_2 => i32::from(b'2'),
+        Keysym::KP_3 => i32::from(b'3'),
+        Keysym::KP_4 => i32::from(b'4'),
+        Keysym::KP_5 => i32::from(b'5'),
+        Keysym::KP_6 => i32::from(b'6'),
+        Keysym::KP_7 => i32::from(b'7'),
+        Keysym::KP_8 => i32::from(b'8'),
+        Keysym::KP_9 => i32::from(b'9'),
         Keysym::F1 => key::F1,
         Keysym::F2 => key::F2,
         Keysym::F3 => key::F3,
@@ -195,6 +213,12 @@ mod tests {
         assert_eq!(ui_key(Keysym::Escape), Some(optics_ui::key::ESCAPE));
         assert_eq!(ui_key(Keysym::KP_Enter), Some(optics_ui::key::RETURN));
         assert_eq!(ui_key(Keysym::ISO_Left_Tab), Some(optics_ui::key::TAB));
+        assert_eq!(ui_key(Keysym::KP_Tab), Some(optics_ui::key::TAB));
+        assert_eq!(ui_key(Keysym::KP_0), Some(i32::from(b'0')));
+        assert_eq!(ui_key(Keysym::KP_9), Some(i32::from(b'9')));
+        assert_eq!(ui_key(Keysym::KP_Add), Some(i32::from(b'+')));
+        assert_eq!(ui_key(Keysym::KP_Decimal), Some(i32::from(b'.')));
+        assert_eq!(ui_key(Keysym::KP_Space), Some(i32::from(b' ')));
     }
 
     #[test]

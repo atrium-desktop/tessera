@@ -19,8 +19,7 @@ default = ["native"]
 native = [
     "dep:tessera-composite",
     "dep:tessera-shell",
-    "dep:optics-gfx-sys",
-    "dep:optics-ui-sys",
+    "dep:optics-ui",
     "dep:tessera-dbus",
     "dep:tessera-cast",
     "dep:tessera-wayland",
@@ -51,10 +50,9 @@ tessera-composite = { workspace = true, optional = true }
 tessera-shell = { workspace = true, optional = true, default-features = false, features = [
     "chrome-tray",
 ] }
-# Native `-sys` edges are not linked from the suites directly; they publish the
-# local Optics rpaths that the test harnesses must re-emit (see `build.rs`).
-optics-gfx-sys = { workspace = true, optional = true }
-optics-ui-sys = { workspace = true, optional = true }
+# Direct `optics-ui` edge publishes the local Optics rpaths (including
+# `optics-gfx`) that the test harnesses must re-emit (see `build.rs`).
+optics-ui = { workspace = true, optional = true }
 tessera-dbus = { workspace = true, optional = true }
 # The production server hosting the shell client end-to-end (ADR-0297).
 tessera-wayland = { workspace = true, optional = true }
@@ -70,7 +68,7 @@ path = "e2e/main.rs"
 [package.metadata.cargo-machete]
 # Native rpath metadata for the test harnesses, plus the shared test
 # infrastructure that only `tests/common/mod.rs` re-exports.
-ignored = ["optics-gfx-sys", "optics-ui-sys", "tessera-test-support"]
+ignored = ["optics-ui", "tessera-test-support"]
 
 [lints]
 workspace = true

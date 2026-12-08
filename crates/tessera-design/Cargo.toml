@@ -12,15 +12,9 @@ build = "build.rs"
 [dependencies]
 tessera-desktop.workspace = true
 optics-ui = { workspace = true }
-# Direct dep so this crate's test harness receives DEP_OPTICS_UI_RPATHS and can
-# resolve the selected optics-ui/gfx native libraries through build.rs.
-optics-ui-sys = { workspace = true }
 
 [dev-dependencies]
 optics-gfx = { workspace = true }
-
-[package.metadata.cargo-machete]
-ignored = ["optics-ui-sys"]
 
 [lints]
 workspace = true

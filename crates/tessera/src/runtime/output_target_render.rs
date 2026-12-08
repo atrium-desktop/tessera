@@ -8,15 +8,14 @@
 //! own gfx ring, KMS slot, and page flip.
 
 use super::output_target::{
-    RetainedSourceExport, TARGET_ACQUIRE_TIMEOUT_NS, TargetImportCache, TargetImportDesc,
-    drm_target_commit_is_transient, export_target_dmabuf, gfx_format_for_drm,
+    RetainedSourceExport, TargetImportCache, TargetImportDesc, drm_target_commit_is_transient,
+    export_target_dmabuf, frame_acquire_timeout_ns, gfx_format_for_drm,
     gfx_target_acquire_is_transient,
 };
 use super::*;
 use std::os::fd::OwnedFd;
-use std::time::Duration;
 use tessera_platform::host::RenderTargetCommit;
-use tessera_platform::sync::{CompletionFence, merge_live_sync_fences};
+use tessera_platform::sync::{CompletionFence, merge_completions};
 use tessera_wayland::PresentedSurfaces;
 
 /// Bilinear-filter pixel margin added around projected source damage on mirror
@@ -24,460 +23,68 @@ use tessera_wayland::PresentedSurfaces;
 /// (ADR-0250, `[INV-ARCH-160]`).
 const MIRROR_DAMAGE_MARGIN_PX: i32 = 2;
 
-/// Bounded wait used only when `SYNC_IOC_MERGE` fails while live fences remain
-/// unmerged (ADR-0264, `[INV-ARCH-159]`).
-const UNMERGED_FENCE_WAIT_TIMEOUT: Duration = Duration::from_secs(1);
+mod geometry;
+mod plan;
+#[cfg(test)]
+mod tests;
 
-/// Classification of the frame's completion synchronization state for pure
-/// retirement-release planning (ADR-0264, `[INV-ARCH-159]`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CompletionState {
-    /// All contributing GPU/KMS work is already signaled or waited on.
-    Signaled,
-    /// A single merged live `sync_file` is available for non-blocking handoff.
-    LiveFence,
-    /// `SYNC_IOC_MERGE` failed while multiple fences remained live; must wait
-    /// before releasing retired buffers.
-    UnmergedFences,
-}
-
-impl CompletionState {
-    fn from_fence(fence: &CompletionFence) -> Self {
-        match fence {
-            CompletionFence::Signaled => Self::Signaled,
-            CompletionFence::Live(_) => Self::LiveFence,
-            CompletionFence::Unmerged(_) => Self::UnmergedFences,
-        }
-    }
-}
-
-/// Action to release retired client buffers at a presentation boundary
-/// (ADR-0250, ADR-0264, `[INV-ARCH-159]`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RetiredReleaseAction {
-    /// No retired buffers are pending.
-    None,
-    /// Release immediately with `completion_fence = None` (GPU/KMS work is
-    /// already known complete).
-    ReleaseImmediate,
-    /// Release immediately with the merged sync_file completion fence.
-    ReleaseWithFence,
-    /// Wait for unmerged live fences (escalating to `device.wait_idle()` on
-    /// timeout/error) and then release immediately.
-    WaitUnmergedAndRelease,
-    /// Synchronize the Vulkan device (`wait_idle`) and release immediately
-    /// (nested host swapchain, which exposes no exportable completion fence).
-    WaitDeviceAndRelease,
-}
-
-/// Decide how to release retired client buffers after a composited frame or on
-/// a `NoDamage` fast-exit.
-///
-/// Frame-count deferral (`retired_defer`) is intentionally absent: deferring
-/// release across N frames starves 2–4 buffer client swapchains and deadlocks
-/// once a blocked client stops producing damage (ADR-0250, ADR-0264,
-/// `[INV-ARCH-159]`).
-pub(super) fn plan_retired_release(
-    retired_pending: bool,
-    presents_through_host_swapchain: bool,
-    completion: CompletionState,
-) -> RetiredReleaseAction {
-    if !retired_pending {
-        return RetiredReleaseAction::None;
-    }
-    if presents_through_host_swapchain {
-        return RetiredReleaseAction::WaitDeviceAndRelease;
-    }
-    match completion {
-        CompletionState::Signaled => RetiredReleaseAction::ReleaseImmediate,
-        CompletionState::LiveFence => RetiredReleaseAction::ReleaseWithFence,
-        CompletionState::UnmergedFences => RetiredReleaseAction::WaitUnmergedAndRelease,
-    }
-}
-
-struct RenderedSource {
-    connector: String,
-    target_idx: usize,
-    format: optics_gfx::Format,
-    color_pipeline: tessera_desktop::output::ColorPipeline,
-    dmabuf: optics_gfx::SurfaceDmabuf,
-    lease: std::rc::Rc<optics_gfx::DmabufLease>,
-    origin: tessera_primitives::Point,
-    scale: f32,
-    mode: (u32, u32),
-    source_damage: FrameDamage,
-}
-
-struct MirrorSourceView<'a> {
-    fd: &'a OwnedFd,
-    acquire_fence: Option<&'a OwnedFd>,
-    width: u32,
-    height: u32,
-    stride: u32,
-    modifier: u64,
-    format: optics_gfx::Format,
-    color_pipeline: tessera_desktop::output::ColorPipeline,
-    origin: tessera_primitives::Point,
-    scale: f32,
-    mode: (u32, u32),
-    lease: &'a std::rc::Rc<optics_gfx::DmabufLease>,
-    source_damage: Option<&'a FrameDamage>,
-}
-
-struct TargetMeta {
-    connector: String,
-    last_source_export: Option<RetainedSourceExport>,
-    source_lease: Option<std::rc::Rc<optics_gfx::DmabufLease>>,
-    import_cache: TargetImportCache,
-    mode: (u32, u32),
-    format: optics_gfx::Format,
-    color_pipeline: tessera_desktop::output::ColorPipeline,
-    source: String,
-    needs_present: bool,
-    last_mirror_cursor_rect: Option<tessera_primitives::Rect>,
-    upright: Option<super::state::UprightComposition>,
-}
-
-/// Temporarily splits a presentation group's targets into disjoint `meta`,
-/// `canvases`, and `surfaces` vecs so `SubmittedFrame<'_>` borrows `&surfaces[i]`
-/// across the group's entire render + KMS commit sequence while `canvases[i]`
-/// and `meta[i]` remain independently borrowable.
-///
-/// Field drop order is safety-critical: `meta` (holding `last_source_export`,
-/// `source_lease`, and `import_cache`) and `canvases` are declared before
-/// `surfaces` so all `optics_gfx::DmabufLease` handles and canvas pass states drop
-/// before the underlying `optics_gfx::Surface`s even on early exit.
-struct GroupTargets {
-    meta: Vec<TargetMeta>,
-    canvases: Vec<optics_gfx::Canvas>,
-    surfaces: Vec<optics_gfx::Surface>,
-}
-
-impl GroupTargets {
-    fn take_from(
-        targets: &mut std::collections::BTreeMap<String, OutputTarget>,
-        connectors: &[String],
-    ) -> Self {
-        let mut meta = Vec::with_capacity(connectors.len());
-        let mut canvases = Vec::with_capacity(connectors.len());
-        let mut surfaces = Vec::with_capacity(connectors.len());
-        for connector in connectors {
-            if let Some(target) = targets.remove(connector) {
-                meta.push(TargetMeta {
-                    connector: connector.clone(),
-                    last_source_export: target.last_source_export,
-                    source_lease: target.source_lease,
-                    import_cache: target.import_cache,
-                    mode: target.mode,
-                    format: target.format,
-                    color_pipeline: target.color_pipeline,
-                    source: target.source,
-                    needs_present: target.needs_present,
-                    last_mirror_cursor_rect: target.last_mirror_cursor_rect,
-                    upright: target.upright,
-                });
-                canvases.push(target.canvas);
-                surfaces.push(target.surface);
-            }
-        }
-        Self {
-            meta,
-            canvases,
-            surfaces,
-        }
-    }
-
-    fn index_of(&self, connector: &str) -> Option<usize> {
-        self.meta
-            .iter()
-            .position(|entry| entry.connector == connector)
-    }
-
-    fn return_to(
-        self,
-        targets: &mut std::collections::BTreeMap<String, OutputTarget>,
-        permanently_failed: &std::collections::BTreeSet<String>,
-    ) {
-        for ((meta, canvas), surface) in self.meta.into_iter().zip(self.canvases).zip(self.surfaces)
-        {
-            if permanently_failed.contains(&meta.connector) {
-                continue;
-            }
-            targets.insert(
-                meta.connector,
-                OutputTarget {
-                    last_source_export: meta.last_source_export,
-                    source_lease: meta.source_lease,
-                    import_cache: meta.import_cache,
-                    canvas,
-                    surface,
-                    mode: meta.mode,
-                    format: meta.format,
-                    color_pipeline: meta.color_pipeline,
-                    source: meta.source,
-                    needs_present: meta.needs_present,
-                    last_mirror_cursor_rect: meta.last_mirror_cursor_rect,
-                    upright: meta.upright,
-                },
-            );
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TargetCommitFailure {
-    CursorFallback,
-    ReconfiguredOrInactive,
-    TransientBusy,
-    Permanent,
-}
-
-fn classify_target_commit_error(error: &HostError) -> TargetCommitFailure {
-    match error {
-        HostError::Drm(DrmError::CursorFallback) => TargetCommitFailure::CursorFallback,
-        HostError::Drm(DrmError::Inactive | DrmError::Reconfigured) => {
-            TargetCommitFailure::ReconfiguredOrInactive
-        }
-        HostError::Drm(DrmError::Busy | DrmError::FlipTimeout) => {
-            TargetCommitFailure::TransientBusy
-        }
-        _ => TargetCommitFailure::Permanent,
-    }
-}
-
-/// Planned render work for one non-pending presentation group.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct GroupRenderPlan {
-    sources: Vec<(String, FrameDamage)>,
-    mirrors: Vec<String>,
-}
-
-/// Decide which outputs inside one presentation group actually need to render
-/// and flip this frame.
-///
-/// An untouched peer source in a multi-source group is simply omitted rather
-/// than treated as a failure. Mirrors render whenever their source renders,
-/// when they owe an initial presentation, or when a hardware-cursor change
-/// dirties the mirror (`mirror_cursor_dirty`). When the source already retains
-/// its last presented frame (`source_has_retained_export`), a cursor-only
-/// mirror update runs without forcing the source to re-render (ADR-0250,
-/// `[INV-ARCH-160]`).
-fn plan_group_render(
-    group_outputs: &[String],
-    outputs: &[tessera_desktop::output::OutputInfo],
-    mut source_damage: impl FnMut(&tessera_desktop::output::OutputInfo) -> Option<FrameDamage>,
-    mirror_needs_present: impl Fn(&str) -> bool,
-    mirror_cursor_dirty: bool,
-    source_has_retained_export: impl Fn(&str) -> bool,
-) -> GroupRenderPlan {
-    let mut mirror_pull_sources = std::collections::BTreeSet::new();
-    let mut cursor_or_init_mirrors = std::collections::BTreeSet::new();
-    for connector in group_outputs {
-        if let Some(output) = outputs.iter().find(|o| o.connector == *connector)
-            && let Some(source) = output.role.mirror_source()
-        {
-            let needs_init = mirror_needs_present(connector);
-            if needs_init || mirror_cursor_dirty {
-                cursor_or_init_mirrors.insert(connector.clone());
-                if needs_init || !source_has_retained_export(source) {
-                    mirror_pull_sources.insert(source.to_owned());
-                }
-            }
-        }
-    }
-
-    let mut sources = Vec::new();
-    let mut rendered_sources = std::collections::BTreeSet::new();
-    for connector in group_outputs {
-        let Some(output) = outputs.iter().find(|o| o.connector == *connector) else {
-            continue;
-        };
-        if output.role.is_mirror() {
-            continue;
-        }
-        let dmg = match source_damage(output) {
-            Some(dmg) => Some(dmg),
-            None if mirror_pull_sources.contains(connector) => Some(FrameDamage::Full),
-            None => None,
-        };
-        if let Some(dmg) = dmg {
-            rendered_sources.insert(connector.clone());
-            sources.push((connector.clone(), dmg));
-        }
-    }
-
-    let mut mirrors = Vec::new();
-    for connector in group_outputs {
-        let Some(output) = outputs.iter().find(|o| o.connector == *connector) else {
-            continue;
-        };
-        if let Some(source) = output.role.mirror_source()
-            && (rendered_sources.contains(source) || cursor_or_init_mirrors.contains(connector))
-        {
-            mirrors.push(connector.clone());
-        }
-    }
-
-    GroupRenderPlan { sources, mirrors }
-}
+use geometry::*;
+use plan::*;
 
 impl CompositorRuntime<'_> {
-    /// Synchronize both the presentation backend (KMS page-flip barrier on DRM)
-    /// and the Vulkan device when an unmerged fence wait times out or fails
-    /// (ADR-0264, `[INV-ARCH-159]`).
-    fn wait_unmerged_or_sync_all(&mut self, fence: &CompletionFence) {
-        let wait_start = std::time::Instant::now();
-        self.active_frame_profile
-            .flags
-            .insert(tessera_composite::presentation::FrameFlags::HAD_SYNC_WAIT);
-        if fence.wait_all(UNMERGED_FENCE_WAIT_TIMEOUT) {
-            self.active_frame_profile.stages.sync_wait_us = self
-                .active_frame_profile
-                .stages
-                .sync_wait_us
-                .saturating_add(tessera_composite::presentation::duration_to_us(
-                    wait_start.elapsed(),
-                ));
-            return;
-        }
-        self.active_frame_profile
-            .flags
-            .insert(tessera_composite::presentation::FrameFlags::HAD_WAIT_IDLE);
-        log::warn!(
-            "{}: unmerged completion fence wait did not finish cleanly; synchronizing backend and Vulkan device",
-            self.host.name()
-        );
-        if let Err(error) = self.host.wait_presented(self.device) {
-            log::warn!(
-                "{}: backend presentation wait failed during fence fallback: {error}",
-                self.host.name()
-            );
-        }
-        self.device.wait_idle();
-        self.active_frame_profile.stages.sync_wait_us = self
-            .active_frame_profile
-            .stages
-            .sync_wait_us
-            .saturating_add(tessera_composite::presentation::duration_to_us(
-                wait_start.elapsed(),
-            ));
-    }
-
-    /// Release retired client buffers immediately after a composited frame
-    /// for `presented_outputs` (`None` = whole desktop) using the most accurate
-    /// completion fence available (ADR-0250, ADR-0264, ADR-0265,
-    /// `[INV-ARCH-159]`).
-    ///
-    /// Retains the remaining live completion fence per output in
-    /// `self.retained_output_fences` so sibling outputs with independent pacing
-    /// are never clobbered and subsequent `NoDamage` frames release retired
-    /// buffers immediately.
+    /// Retire exactly the buffer uses covered by this successful presentation.
+    /// An unmerged completion set progresses through the server's wake source,
+    /// including when clients stop producing frames while waiting for release.
     pub(super) fn release_retired_buffers_after_composited_frame(
         &mut self,
         presented_outputs: Option<&[&str]>,
-        completion_fence: CompletionFence,
+        completion: CompletionFence,
     ) {
-        let mut completion_fence = completion_fence.prune_signaled();
-        let completion_state = CompletionState::from_fence(&completion_fence);
-        let retired_pending = self
-            .server
-            .retired_buffers_pending_on_outputs(presented_outputs);
-        match plan_retired_release(
-            retired_pending,
-            self.host.presents_through_host_swapchain(),
-            completion_state,
-        ) {
-            RetiredReleaseAction::None => {}
-            RetiredReleaseAction::ReleaseImmediate => {
-                self.server
-                    .release_retired_buffers_on_outputs(presented_outputs, None);
-            }
-            RetiredReleaseAction::ReleaseWithFence => {
-                self.server.release_retired_buffers_on_outputs(
-                    presented_outputs,
-                    completion_fence.as_raw_fd(),
-                );
-            }
-            RetiredReleaseAction::WaitUnmergedAndRelease => {
-                self.wait_unmerged_or_sync_all(&completion_fence);
-                self.server
-                    .release_retired_buffers_on_outputs(presented_outputs, None);
-                completion_fence = CompletionFence::Signaled;
-            }
-            RetiredReleaseAction::WaitDeviceAndRelease => {
-                let wait_start = std::time::Instant::now();
-                self.active_frame_profile
-                    .flags
-                    .insert(tessera_composite::presentation::FrameFlags::HAD_WAIT_IDLE);
-                self.device.wait_idle();
-                self.active_frame_profile.stages.sync_wait_us = self
-                    .active_frame_profile
-                    .stages
-                    .sync_wait_us
-                    .saturating_add(tessera_composite::presentation::duration_to_us(
-                        wait_start.elapsed(),
-                    ));
-                self.server
-                    .release_retired_buffers_on_outputs(presented_outputs, None);
-                completion_fence = CompletionFence::Signaled;
-            }
-        }
         if self.host.presents_through_host_swapchain() {
-            self.retained_output_fences.clear();
-        } else {
-            self.retained_output_fences
-                .record(presented_outputs, completion_fence);
+            if self.server.retired_buffers_pending() {
+                self.release_nested_retired_buffers();
+            }
+            return;
         }
+
+        let fences = completion.into_read_completions();
+        if self
+            .server
+            .retired_buffers_pending_on_outputs(presented_outputs)
+        {
+            self.server
+                .release_retired_buffers_on_outputs(presented_outputs, &fences);
+        }
+        self.retained_output_completions
+            .record(presented_outputs, &fences);
     }
 
-    /// Release retired client buffers after a direct-scanout commit for
-    /// `presented_outputs` using its KMS completion fence, failing safe if
-    /// multi-CRTC out-fences could not be merged (ADR-0264, ADR-0265,
-    /// `[INV-ARCH-159]`).
     pub(super) fn release_retired_buffers_after_direct_scanout(
         &mut self,
         presented_outputs: &[&str],
-        completion_fence: CompletionFence,
+        completion: CompletionFence,
     ) {
-        let mut completion_fence = completion_fence.prune_signaled();
-        if self
-            .server
-            .retired_buffers_pending_on_outputs(Some(presented_outputs))
-        {
-            match &completion_fence {
-                CompletionFence::Signaled => {
-                    self.server
-                        .release_retired_buffers_on_outputs(Some(presented_outputs), None);
-                }
-                CompletionFence::Live(_) => {
-                    self.server.release_retired_buffers_on_outputs(
-                        Some(presented_outputs),
-                        completion_fence.as_raw_fd(),
-                    );
-                }
-                CompletionFence::Unmerged(_) => {
-                    self.wait_unmerged_or_sync_all(&completion_fence);
-                    self.server
-                        .release_retired_buffers_on_outputs(Some(presented_outputs), None);
-                    completion_fence = CompletionFence::Signaled;
-                }
-            }
-        }
-        self.retained_output_fences
-            .record(Some(presented_outputs), completion_fence);
+        self.release_retired_buffers_after_composited_frame(Some(presented_outputs), completion);
     }
 
-    /// Release retired client buffers when no new composited frame was
-    /// submitted (e.g. `NoDamage` fast-exit or cursor-only mirror update).
-    ///
-    /// Collects only the retained fences for the outputs that actually have
-    /// pending retired buffers so sibling outputs remain isolated (ADR-0250,
-    /// ADR-0264, ADR-0265, `[INV-ARCH-159]`).
     pub(super) fn release_idle_retired_buffers(&mut self) {
         if !self.server.retired_buffers_pending() {
             return;
         }
         if self.host.presents_through_host_swapchain() {
+            self.release_nested_retired_buffers();
+            return;
+        }
+        let (has_unscoped, pending_outputs) = self.server.retired_buffer_pending_outputs();
+        let fences = self
+            .retained_output_completions
+            .completion_for_idle(has_unscoped, &pending_outputs);
+        self.server
+            .release_retired_buffers_on_outputs(None, &fences);
+    }
+
+    fn release_nested_retired_buffers(&mut self) {
+        if self.nested_completion.is_none() {
             let wait_start = std::time::Instant::now();
             self.active_frame_profile
                 .flags
@@ -490,43 +97,13 @@ impl CompositorRuntime<'_> {
                 .saturating_add(tessera_composite::presentation::duration_to_us(
                     wait_start.elapsed(),
                 ));
-            self.server.release_retired_buffers(None);
-            return;
+            self.nested_completion = Some(Vec::new());
         }
-        let (has_unscoped, pending_outputs) = self.server.retired_buffer_pending_outputs();
-        let retained = self
-            .retained_output_fences
-            .completion_for_idle(has_unscoped, &pending_outputs);
-        let completion_state = CompletionState::from_fence(&retained);
-        match plan_retired_release(true, false, completion_state) {
-            RetiredReleaseAction::None => {}
-            RetiredReleaseAction::ReleaseImmediate => {
-                self.server.release_retired_buffers(None);
-            }
-            RetiredReleaseAction::ReleaseWithFence => {
-                self.server.release_retired_buffers(retained.as_raw_fd());
-            }
-            RetiredReleaseAction::WaitUnmergedAndRelease => {
-                self.wait_unmerged_or_sync_all(&retained);
-                self.server.release_retired_buffers(None);
-            }
-            RetiredReleaseAction::WaitDeviceAndRelease => {
-                let wait_start = std::time::Instant::now();
-                self.active_frame_profile
-                    .flags
-                    .insert(tessera_composite::presentation::FrameFlags::HAD_WAIT_IDLE);
-                self.device.wait_idle();
-                self.active_frame_profile.stages.sync_wait_us = self
-                    .active_frame_profile
-                    .stages
-                    .sync_wait_us
-                    .saturating_add(tessera_composite::presentation::duration_to_us(
-                        wait_start.elapsed(),
-                    ));
-                self.server.release_retired_buffers(None);
-            }
+        if let Some(fences) = &self.nested_completion {
+            self.server.release_retired_buffers_on_outputs(None, fences);
         }
     }
+
     /// Whether the normal frame can use the per-output target path.
     ///
     /// Capture, screenshot freeze, streams, and session lock still compose into
@@ -537,13 +114,16 @@ impl CompositorRuntime<'_> {
             return false;
         }
         if self.server.session_locked()
-            || self.screenshot_freeze.armed
-            || self.screenshot_freeze.active()
-            || self.pending_capture.is_some()
-            || self.pending_interaction_domain_capture.is_some()
-            || self.pending_window_capture.is_some()
-            || self.pending_pick.is_some()
-            || self.streams.any_output_live()
+            || self.capture.screenshot_freeze.armed
+            || self.capture.screenshot_freeze.active()
+            || self.capture.pending_capture.is_some()
+            || self
+                .interaction_domains
+                .pending_interaction_domain_capture
+                .is_some()
+            || self.capture.pending_window_capture.is_some()
+            || self.prompts.pending_pick.is_some()
+            || self.capture.streams.any_output_live()
             || self.server.lock_confirmation_pending()
         {
             return false;
@@ -587,6 +167,7 @@ impl CompositorRuntime<'_> {
         let Some(presented) = self.host.presented_dmabuf() else {
             return Ok((Vec::new(), CompletionFence::Signaled));
         };
+        let acquire_timeout_ns = frame_acquire_timeout_ns(self.presentation_interval());
         let groups = self.presentation_groups().to_vec();
         let outputs = self.server.output_infos();
         let software_cursor = self.uses_software_cursor();
@@ -598,7 +179,7 @@ impl CompositorRuntime<'_> {
         let mut presented_sources = Vec::new();
         let mut submitted_groups = Vec::new();
         let mut blocked_groups = Vec::new();
-        let mut kms_fences: Vec<OwnedFd> = Vec::new();
+        let mut kms_fences: Vec<CompletionFence> = Vec::new();
 
         for group in &groups {
             if group
@@ -681,7 +262,7 @@ impl CompositorRuntime<'_> {
                     let full_h = presented.height.max(1) as f32;
                     let acquire_start = std::time::Instant::now();
                     let acquire_res = group_targets.surfaces[idx].begin_frame_timeout_with_damage(
-                        TARGET_ACQUIRE_TIMEOUT_NS,
+                        acquire_timeout_ns,
                         &optics_gfx::Damage::Full,
                     );
                     self.active_frame_profile.stages.acquire_us =
@@ -855,7 +436,7 @@ impl CompositorRuntime<'_> {
                         );
                     match commit_res {
                         Ok(kms_fence) => {
-                            kms_fence.append_to(&mut kms_fences);
+                            kms_fences.push(kms_fence);
                             for (idx, submitted) in submitted_frames {
                                 if let Err(error) = submitted.present() {
                                     log::warn!(
@@ -917,7 +498,7 @@ impl CompositorRuntime<'_> {
         } else {
             self.vblank_wait_groups.clear();
         }
-        Ok((presented_sources, merge_live_sync_fences(kms_fences)))
+        Ok((presented_sources, merge_completions(kms_fences)))
     }
 
     /// Whether every physical output has a compositor target.
@@ -937,7 +518,7 @@ impl CompositorRuntime<'_> {
     /// Whether a union-composed frame (capture, freeze, stream, or fallback
     /// chrome state) can present through every physical output target.
     pub(super) fn can_present_union_targets(&self) -> bool {
-        if self.host.name() != "drm" || !self.plane_state.is_empty() {
+        if self.host.name() != "drm" || !self.bypass.plane_state.is_empty() {
             return false;
         }
         self.output_targets_cover_all_physical()
@@ -954,12 +535,12 @@ impl CompositorRuntime<'_> {
             tessera_primitives::SurfaceDmabuf,
         ),
     > {
-        if self.plane_state.is_empty() {
+        if self.bypass.plane_state.is_empty() {
             return std::collections::BTreeMap::new();
         }
         let sets = self.server.desktop_frame_sets();
         let mut resolved = std::collections::BTreeMap::new();
-        for (connector, active) in self.plane_state.iter() {
+        for (connector, active) in self.bypass.plane_state.iter() {
             if let Some(frame) = sets
                 .dmabuf
                 .iter()
@@ -979,7 +560,7 @@ impl CompositorRuntime<'_> {
         tessera_composite::presentation::OverlayPlacement,
         tessera_primitives::SurfaceDmabuf,
     )> {
-        let active = self.plane_state.primary_active()?.clone();
+        let active = self.bypass.plane_state.primary_active()?.clone();
         let sets = self.server.desktop_frame_sets();
         // `sets.dmabuf` covers both toplevel surfaces (overlay above Primary)
         // and subsurfaces (video underlay below Primary, ADR-0277).
@@ -1020,15 +601,16 @@ impl CompositorRuntime<'_> {
         live_previews: &[tessera_wayland::ShellLivePreview],
     ) -> Result<PresentationOutcome, Box<dyn std::error::Error>> {
         let active_overlays = self.active_overlay_dmabufs();
-        if active_overlays.len() != self.plane_state.len() {
+        if active_overlays.len() != self.bypass.plane_state.len() {
             let missing_outputs: Vec<String> = self
+                .bypass
                 .plane_state
                 .iter()
                 .filter(|(connector, _)| !active_overlays.contains_key(*connector))
                 .map(|(connector, _)| (*connector).to_owned())
                 .collect();
             for output in missing_outputs {
-                self.plane_state.deactivate_output(&output);
+                self.bypass.plane_state.deactivate_output(&output);
             }
             self.damage.force_full_redraw = true;
             self.invalidate_all_surface_damage();
@@ -1042,6 +624,7 @@ impl CompositorRuntime<'_> {
             damage
         };
 
+        let acquire_timeout_ns = frame_acquire_timeout_ns(self.presentation_interval());
         let groups = self.presentation_groups().to_vec();
         let outputs = self.server.output_infos();
         let primary = outputs
@@ -1090,7 +673,7 @@ impl CompositorRuntime<'_> {
         let mut blocked_groups: Vec<Vec<String>> = Vec::new();
         let mut submitted_groups: Vec<Vec<String>> = Vec::new();
         let mut presented_sources: Vec<String> = Vec::new();
-        let mut committed_fences: Vec<OwnedFd> = Vec::new();
+        let mut committed_fences: Vec<CompletionFence> = Vec::new();
         let mut transient_retry: Option<RetryWait> = None;
         let mut any_permanent_failure = false;
         let mut cursor_fallback = false;
@@ -1171,7 +754,7 @@ impl CompositorRuntime<'_> {
                                 primary_zpos: active.primary_zpos,
                             }) {
                             Ok(kms_fence) => {
-                                kms_fence.append_to(&mut committed_fences);
+                                committed_fences.push(kms_fence);
                                 presented_sources.push(active.output.clone());
                                 submitted_groups.push(vec![active.output.clone()]);
                             }
@@ -1197,7 +780,7 @@ impl CompositorRuntime<'_> {
             }
 
             if !began_renderer_frame {
-                self.direct_outputs.clear();
+                self.bypass.direct_outputs.clear();
                 self.renderer.begin_frame();
                 began_renderer_frame = true;
             }
@@ -1298,7 +881,7 @@ impl CompositorRuntime<'_> {
                     };
                     let acquire_start = std::time::Instant::now();
                     let acquire_result = group_targets.surfaces[idx]
-                        .begin_frame_timeout_with_damage(TARGET_ACQUIRE_TIMEOUT_NS, &gfx_damage);
+                        .begin_frame_timeout_with_damage(acquire_timeout_ns, &gfx_damage);
                     self.active_frame_profile.stages.acquire_us =
                         self.active_frame_profile.stages.acquire_us.saturating_add(
                             tessera_composite::presentation::duration_to_us(
@@ -1861,10 +1444,8 @@ impl CompositorRuntime<'_> {
                         };
                         let mirror_gfx_damage = mirror_current_damage.to_gfx_damage();
                         let mut frame = match group_targets.surfaces[idx]
-                            .begin_frame_timeout_with_damage(
-                                TARGET_ACQUIRE_TIMEOUT_NS,
-                                &mirror_gfx_damage,
-                            ) {
+                            .begin_frame_timeout_with_damage(acquire_timeout_ns, &mirror_gfx_damage)
+                        {
                             Ok(frame) => frame,
                             Err(error) => {
                                 log::debug!(
@@ -2083,8 +1664,9 @@ impl CompositorRuntime<'_> {
                                 self.active_frame_profile.path =
                                     tessera_composite::presentation::FramePath::Overlay;
                             }
-                            kms_fence.append_to(&mut committed_fences);
-                            committed_fences.extend(group_render_fences);
+                            committed_fences.push(kms_fence);
+                            committed_fences
+                                .extend(group_render_fences.into_iter().map(CompletionFence::Live));
                             for (idx, submitted) in submitted_frames {
                                 if let Err(error) = submitted.present() {
                                     log::warn!(
@@ -2179,7 +1761,7 @@ impl CompositorRuntime<'_> {
                 if commit_refused && let Some((active, surface)) = active_overlays.get(&output) {
                     self.remember_overlay_rejection_for(active, surface);
                 }
-                self.plane_state.deactivate_output(&output);
+                self.bypass.plane_state.deactivate_output(&output);
             }
             self.damage.force_full_redraw = true;
             self.invalidate_all_surface_damage();
@@ -2271,7 +1853,7 @@ impl CompositorRuntime<'_> {
                 .iter()
                 .map(String::as_str)
                 .collect::<Vec<_>>();
-            self.primary_plane_state.commit_composited();
+            self.bypass.primary_plane_state.commit_composited();
             self.server.acknowledge_presented_surface_damage_on_outputs(
                 effective_sampled.iter(),
                 drew_preview_sources,
@@ -2279,7 +1861,7 @@ impl CompositorRuntime<'_> {
             );
             self.release_retired_buffers_after_composited_frame(
                 Some(&target_refs),
-                merge_live_sync_fences(committed_fences),
+                merge_completions(committed_fences),
             );
             self.server.send_frame_callbacks_on_outputs(
                 self.server.monotonic_ms(),
@@ -2328,812 +1910,5 @@ impl CompositorRuntime<'_> {
             );
         }
         Ok(PresentationOutcome::Submitted)
-    }
-}
-
-/// Clip union-physical damage to one target and translate it into target-local
-/// `FrameDamage`. `None` means this target has no changed pixels.
-/// The size an output's scene is drawn at: its target mode, or the upright
-/// extent for a transformed output (ADR-0273).
-fn drawing_size(output: &tessera_desktop::output::OutputInfo, mode: (u32, u32)) -> (u32, u32) {
-    if output.geometry.transform == tessera_primitives::Transform::Normal {
-        mode
-    } else {
-        let (w, h) = output.geometry.upright_size();
-        (w.max(1) as u32, h.max(1) as u32)
-    }
-}
-
-/// Map upright drawing-space damage into the scanout target (ADR-0273).
-fn rotate_frame_damage(
-    damage: &FrameDamage,
-    transform: tessera_primitives::Transform,
-    mode: (u32, u32),
-) -> FrameDamage {
-    match damage {
-        FrameDamage::Area(rects) => FrameDamage::Area(
-            rects
-                .iter()
-                .map(|rect| {
-                    transform.map_surface_rect_to_buffer(*rect, (mode.0 as i32, mode.1 as i32))
-                })
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
-/// Make subsequent drawing map upright coordinates into the framebuffer of a
-/// `mode`-sized target under `transform` (ADR-0273).
-fn apply_output_transform(
-    canvas: &optics_gfx::CanvasCommands<'_>,
-    transform: tessera_primitives::Transform,
-    mode: (u32, u32),
-) {
-    let m = transform.surface_to_buffer_matrix((mode.0 as i32, mode.1 as i32));
-    // SAFETY: `canvas` is an active pass; the matrix is finite by construction.
-    unsafe {
-        optics_gfx::sys::optics_gfx_canvas_transform(
-            canvas.as_raw(),
-            optics_gfx::sys::optics_gfx_mat3x2 {
-                m: m.map(|value| value as f32),
-            },
-        );
-    }
-}
-
-fn target_damage_frame(
-    damage: &FrameDamage,
-    source: tessera_primitives::Rect,
-    mode: (u32, u32),
-) -> Option<FrameDamage> {
-    if matches!(damage, FrameDamage::Full) {
-        return Some(FrameDamage::Full);
-    }
-    let damage_rects = damage.area_rects()?;
-    let mut local_rects = Vec::new();
-    for rect in damage_rects {
-        let Some(clipped) = rect.intersect(source) else {
-            continue;
-        };
-        let x = clipped.origin.x - source.origin.x;
-        let y = clipped.origin.y - source.origin.y;
-        let width = clipped.size.w.min(mode.0 as i32 - x);
-        let height = clipped.size.h.min(mode.1 as i32 - y);
-        if x >= 0 && y >= 0 && width > 0 && height > 0 {
-            local_rects.push(tessera_primitives::Rect::new(x, y, width, height));
-        }
-    }
-    (!local_rects.is_empty()).then_some(FrameDamage::Area(local_rects))
-}
-
-/// Project source-target pixel damage into mirror-target physical pixels using
-/// the mirror's fitted content rectangle, expanded by `MIRROR_DAMAGE_MARGIN_PX`
-/// to cover bilinear filter taps (ADR-0250, `[INV-ARCH-160]`).
-fn project_source_damage_to_mirror(
-    source_damage: &FrameDamage,
-    source_mode: (u32, u32),
-    dst: (f32, f32, f32, f32),
-    mirror_mode: (u32, u32),
-) -> FrameDamage {
-    match source_damage {
-        FrameDamage::Full => FrameDamage::Full,
-        FrameDamage::None => FrameDamage::None,
-        FrameDamage::Area(rects) => {
-            let (dst_x, dst_y, dst_w, dst_h) = dst;
-            let sx = dst_w / source_mode.0.max(1) as f32;
-            let sy = dst_h / source_mode.1.max(1) as f32;
-            let max_w = mirror_mode.0 as i32;
-            let max_h = mirror_mode.1 as i32;
-            let mut projected = Vec::with_capacity(rects.len());
-            for rect in rects {
-                let x0 = ((dst_x + rect.origin.x as f32 * sx).floor() as i32
-                    - MIRROR_DAMAGE_MARGIN_PX)
-                    .clamp(0, max_w);
-                let y0 = ((dst_y + rect.origin.y as f32 * sy).floor() as i32
-                    - MIRROR_DAMAGE_MARGIN_PX)
-                    .clamp(0, max_h);
-                let x1 = ((dst_x + (rect.origin.x + rect.size.w) as f32 * sx).ceil() as i32
-                    + MIRROR_DAMAGE_MARGIN_PX)
-                    .clamp(0, max_w);
-                let y1 = ((dst_y + (rect.origin.y + rect.size.h) as f32 * sy).ceil() as i32
-                    + MIRROR_DAMAGE_MARGIN_PX)
-                    .clamp(0, max_h);
-                if x1 > x0 && y1 > y0 {
-                    projected.push(tessera_primitives::Rect::new(x0, y0, x1 - x0, y1 - y0));
-                }
-            }
-            if projected.is_empty() {
-                FrameDamage::None
-            } else {
-                FrameDamage::from_rects(projected)
-            }
-        }
-    }
-}
-
-/// Integer bounding box for a cursor sprite drawn on a mirror target, padded
-/// by `MIRROR_DAMAGE_MARGIN_PX` and clamped to `mirror_mode`.
-fn mirror_cursor_bounds(
-    draw_x: f32,
-    draw_y: f32,
-    draw_w: f32,
-    draw_h: f32,
-    mirror_mode: (u32, u32),
-) -> Option<tessera_primitives::Rect> {
-    if draw_w <= 0.0 || draw_h <= 0.0 {
-        return None;
-    }
-    let max_w = mirror_mode.0 as i32;
-    let max_h = mirror_mode.1 as i32;
-    let x0 = (draw_x.floor() as i32 - MIRROR_DAMAGE_MARGIN_PX).clamp(0, max_w);
-    let y0 = (draw_y.floor() as i32 - MIRROR_DAMAGE_MARGIN_PX).clamp(0, max_h);
-    let x1 = ((draw_x + draw_w).ceil() as i32 + MIRROR_DAMAGE_MARGIN_PX).clamp(0, max_w);
-    let y1 = ((draw_y + draw_h).ceil() as i32 + MIRROR_DAMAGE_MARGIN_PX).clamp(0, max_h);
-    (x1 > x0 && y1 > y0).then(|| tessera_primitives::Rect::new(x0, y0, x1 - x0, y1 - y0))
-}
-
-/// Compute the mirror-local `FrameDamage` for one mirror target frame.
-#[allow(clippy::too_many_arguments)]
-fn compute_mirror_damage(
-    needs_present: bool,
-    source_damage: Option<&FrameDamage>,
-    source_mode: (u32, u32),
-    dst: (f32, f32, f32, f32),
-    mirror_mode: (u32, u32),
-    draws_mirror_cursor: bool,
-    mirror_cursor_dirty: bool,
-    previous_cursor_rect: Option<tessera_primitives::Rect>,
-    new_cursor_rect: Option<tessera_primitives::Rect>,
-) -> FrameDamage {
-    if needs_present {
-        return FrameDamage::Full;
-    }
-    let mut damage = source_damage.map_or(FrameDamage::None, |src| {
-        project_source_damage_to_mirror(src, source_mode, dst, mirror_mode)
-    });
-    if draws_mirror_cursor && (mirror_cursor_dirty || previous_cursor_rect != new_cursor_rect) {
-        let mut cursor_rects = Vec::with_capacity(2);
-        if let Some(prev) = previous_cursor_rect {
-            cursor_rects.push(prev);
-        }
-        if let Some(next) = new_cursor_rect {
-            cursor_rects.push(next);
-        }
-        if !cursor_rects.is_empty() {
-            damage = union_frame_damage(damage, FrameDamage::from_rects(cursor_rects));
-        }
-    }
-    damage
-}
-
-fn target_namespace(connector: &str) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in connector.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
-
-fn last_hotspot(
-    cache: &mut cursor::CursorCache,
-    device: &optics_gfx::Device,
-    shape: u32,
-    scale: f32,
-) -> (u32, u32) {
-    cache
-        .get(device, shape, scale)
-        .map_or((0, 0), |cursor| (cursor.xhot as u32, cursor.yhot as u32))
-}
-
-fn last_sprite(
-    cache: &mut cursor::CursorCache,
-    device: &optics_gfx::Device,
-    shape: u32,
-    scale: f32,
-) -> (u32, u32) {
-    cache
-        .get(device, shape, scale)
-        .map_or((0, 0), |cursor| (cursor.width as u32, cursor.height as u32))
-}
-
-#[cfg(test)]
-mod tests {
-    // These tests assert damage and ring ownership. Allow software Vulkan
-    // to finish earlier submissions within a bounded test deadline.
-    const TEST_ACQUIRE_TIMEOUT_NS: u64 = 2_000_000_000;
-
-    use super::*;
-    use tessera_desktop::output::{
-        OutputGeometry, OutputInfo, OutputKind, OutputMode, OutputRole, OutputRoleSource,
-    };
-
-    fn make_output(connector: &str, role: OutputRole) -> OutputInfo {
-        OutputInfo {
-            connector: connector.to_owned(),
-            geometry: OutputGeometry {
-                mode: OutputMode {
-                    width: 1920,
-                    height: 1080,
-                    refresh_mhz: 60_000,
-                },
-                logical_size_override: None,
-                ..Default::default()
-            },
-            kind: OutputKind::External,
-            available_modes: Vec::new(),
-            color_caps: Default::default(),
-            role,
-            role_source: OutputRoleSource::Auto,
-            vrr: Default::default(),
-            scanout_device: Default::default(),
-        }
-    }
-
-    #[test]
-    fn target_damage_clips_and_translates_union_pixels() {
-        let source = tessera_primitives::Rect::new(3840, 0, 2560, 1440);
-        let damage = FrameDamage::from_rects(vec![
-            tessera_primitives::Rect::new(3900, 100, 200, 300),
-            tessera_primitives::Rect::new(10, 10, 100, 100),
-        ]);
-        let local = target_damage_frame(&damage, source, (2560, 1440)).unwrap();
-        assert_eq!(
-            local,
-            FrameDamage::Area(vec![tessera_primitives::Rect::new(60, 100, 200, 300)])
-        );
-    }
-
-    #[test]
-    fn target_damage_without_intersection_skips_the_output() {
-        let source = tessera_primitives::Rect::new(3840, 0, 2560, 1440);
-        let damage = FrameDamage::from_rects(vec![tessera_primitives::Rect::new(10, 10, 100, 100)]);
-        assert!(target_damage_frame(&damage, source, (2560, 1440)).is_none());
-    }
-
-    #[test]
-    fn target_damage_full_forces_a_full_pass() {
-        let source = tessera_primitives::Rect::new(0, 0, 1920, 1080);
-        assert_eq!(
-            target_damage_frame(&FrameDamage::Full, source, (1920, 1080)),
-            Some(FrameDamage::Full)
-        );
-    }
-
-    #[test]
-    fn partial_damage_on_one_peer_in_a_multi_source_group_skips_untouched_peer() {
-        let outputs = vec![
-            make_output("DP-1", OutputRole::Extend),
-            make_output("DP-2", OutputRole::Extend),
-        ];
-        let group = vec!["DP-1".to_owned(), "DP-2".to_owned()];
-        let rect = tessera_primitives::Rect::new(10, 20, 100, 100);
-        let plan = plan_group_render(
-            &group,
-            &outputs,
-            |output| (output.connector == "DP-1").then(|| FrameDamage::Area(vec![rect])),
-            |_| false,
-            false,
-            |_| false,
-        );
-        assert_eq!(
-            plan.sources,
-            vec![("DP-1".to_owned(), FrameDamage::Area(vec![rect]))]
-        );
-        assert!(plan.mirrors.is_empty());
-    }
-
-    #[test]
-    fn mirror_needing_initial_present_pulls_its_source_into_the_group_plan() {
-        let outputs = vec![
-            make_output("eDP-1", OutputRole::Extend),
-            make_output(
-                "HDMI-A-1",
-                OutputRole::Mirror {
-                    source: "eDP-1".into(),
-                },
-            ),
-        ];
-        let group = vec!["eDP-1".to_owned(), "HDMI-A-1".to_owned()];
-        let plan = plan_group_render(
-            &group,
-            &outputs,
-            |_| None,
-            |connector| connector == "HDMI-A-1",
-            false,
-            |_| false,
-        );
-        assert_eq!(plan.sources, vec![("eDP-1".to_owned(), FrameDamage::Full)]);
-        assert_eq!(plan.mirrors, vec!["HDMI-A-1".to_owned()]);
-    }
-
-    #[test]
-    fn test_inv_arch_159_retired_release_never_defers_across_frames() {
-        assert_eq!(
-            plan_retired_release(false, false, CompletionState::LiveFence),
-            RetiredReleaseAction::None
-        );
-        assert_eq!(
-            plan_retired_release(false, true, CompletionState::Signaled),
-            RetiredReleaseAction::None
-        );
-        // Explicit-sync DRM (per-output targets, union, direct-scanout exit, or
-        // NoDamage with live retained fence) releases immediately with fence.
-        assert_eq!(
-            plan_retired_release(true, false, CompletionState::LiveFence),
-            RetiredReleaseAction::ReleaseWithFence
-        );
-        // Implicit-sync DRM (export_dmabuf waited) or signaled retained fence
-        // releases immediately without deferring 4 frames.
-        assert_eq!(
-            plan_retired_release(true, false, CompletionState::Signaled),
-            RetiredReleaseAction::ReleaseImmediate
-        );
-        // Failed SYNC_IOC_MERGE while live fences remain must never fail open
-        // into ReleaseImmediate (ADR-0264).
-        assert_eq!(
-            plan_retired_release(true, false, CompletionState::UnmergedFences),
-            RetiredReleaseAction::WaitUnmergedAndRelease
-        );
-        // Nested host swapchain synchronizes the device and releases immediately
-        // instead of deferring 4 frames and starving 2-3 buffer swapchains.
-        assert_eq!(
-            plan_retired_release(true, true, CompletionState::Signaled),
-            RetiredReleaseAction::WaitDeviceAndRelease
-        );
-        assert_eq!(
-            plan_retired_release(true, true, CompletionState::LiveFence),
-            RetiredReleaseAction::WaitDeviceAndRelease
-        );
-        assert_eq!(
-            plan_retired_release(true, true, CompletionState::UnmergedFences),
-            RetiredReleaseAction::WaitDeviceAndRelease
-        );
-    }
-
-    #[test]
-    fn test_inv_arch_159_retained_output_fences_isolate_independent_outputs() {
-        use std::os::fd::FromRawFd;
-
-        let new_live_fd = || {
-            let raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-            assert!(raw >= 0);
-            unsafe { OwnedFd::from_raw_fd(raw) }
-        };
-
-        let mut retained = RetainedOutputFences::default();
-        retained.record(Some(&["eDP-1"]), CompletionFence::Live(new_live_fd()));
-        retained.record(Some(&["HDMI-A-1"]), CompletionFence::Live(new_live_fd()));
-
-        // Clearing or overwriting eDP-1 (e.g. entering direct scanout on eDP-1)
-        // must not disturb HDMI-A-1's retained fence.
-        retained.record(Some(&["eDP-1"]), CompletionFence::Signaled);
-        let edp_idle = retained.completion_for_idle(false, &["eDP-1".to_owned()]);
-        assert!(matches!(edp_idle, CompletionFence::Signaled));
-
-        let hdmi_idle = retained.completion_for_idle(false, &["HDMI-A-1".to_owned()]);
-        assert!(matches!(hdmi_idle, CompletionFence::Live(_)));
-    }
-
-    #[test]
-    fn test_inv_arch_160_mirror_cursor_only_update_skips_source_rerender_when_retained() {
-        let outputs = vec![
-            make_output("eDP-1", OutputRole::Extend),
-            make_output(
-                "HDMI-A-1",
-                OutputRole::Mirror {
-                    source: "eDP-1".into(),
-                },
-            ),
-        ];
-        let group = vec!["eDP-1".to_owned(), "HDMI-A-1".to_owned()];
-
-        // Source already retains its last presented frame: mirror updates its
-        // cursor alone without forcing eDP-1 to re-render.
-        let plan = plan_group_render(
-            &group,
-            &outputs,
-            |_| None,
-            |_| false,
-            true,
-            |src| src == "eDP-1",
-        );
-        assert!(plan.sources.is_empty());
-        assert_eq!(plan.mirrors, vec!["HDMI-A-1".to_owned()]);
-
-        // Without a retained source export (e.g. after VT resume), pull source.
-        let fallback_plan =
-            plan_group_render(&group, &outputs, |_| None, |_| false, true, |_| false);
-        assert_eq!(
-            fallback_plan.sources,
-            vec![("eDP-1".to_owned(), FrameDamage::Full)]
-        );
-        assert_eq!(fallback_plan.mirrors, vec!["HDMI-A-1".to_owned()]);
-    }
-
-    #[test]
-    fn test_inv_arch_160_mirror_damage_projection_scales_and_localizes_with_margin() {
-        // 3072x1920 (16:10) fitted into 3840x2160 (16:9): 3456x2160 at x=192.
-        let src_rect = tessera_primitives::Rect::new(100, 200, 300, 150);
-        let projected = project_source_damage_to_mirror(
-            &FrameDamage::Area(vec![src_rect]),
-            (3072, 1920),
-            (192.0, 0.0, 3456.0, 2160.0),
-            (3840, 2160),
-        );
-        let FrameDamage::Area(rects) = projected else {
-            panic!("expected partial mirror damage, got {projected:?}");
-        };
-        assert_eq!(rects.len(), 1);
-        let r = rects[0];
-        // sx = 3456/3072 = 1.125, sy = 2160/1920 = 1.125
-        // x0 = floor(192 + 112.5) - 2 = 302, x1 = ceil(192 + 450) + 2 = 644 -> w = 342
-        // y0 = floor(225) - 2 = 223, y1 = ceil(393.75) + 2 = 396 -> h = 173
-        assert_eq!(r, tessera_primitives::Rect::new(302, 223, 342, 173));
-
-        // Cursor-only mirror damage covers only old + new cursor rects, never Full.
-        let old_cursor = tessera_primitives::Rect::new(400, 400, 48, 48);
-        let new_cursor = tessera_primitives::Rect::new(460, 420, 48, 48);
-        let cursor_only = compute_mirror_damage(
-            false,
-            None,
-            (3072, 1920),
-            (192.0, 0.0, 3456.0, 2160.0),
-            (3840, 2160),
-            true,
-            true,
-            Some(old_cursor),
-            Some(new_cursor),
-        );
-        let FrameDamage::Area(cursor_rects) = cursor_only else {
-            panic!("expected localized mirror cursor damage, got {cursor_only:?}");
-        };
-        assert!(cursor_rects.iter().all(|rect| rect.size.w < 3840));
-        assert!(cursor_rects.contains(&old_cursor));
-        assert!(cursor_rects.contains(&new_cursor));
-    }
-
-    #[test]
-    fn cursor_only_mirror_check_ignores_non_mirror_output_targets() {
-        let single = vec![make_output("eDP-1", OutputRole::Extend)];
-        assert!(!super::presentation::has_active_mirror_target(
-            &single,
-            |_| true
-        ));
-
-        let extended = vec![
-            make_output("eDP-1", OutputRole::Extend),
-            make_output("HDMI-A-1", OutputRole::Extend),
-        ];
-        assert!(!super::presentation::has_active_mirror_target(
-            &extended,
-            |_| true
-        ));
-
-        let mirrored = vec![
-            make_output("eDP-1", OutputRole::Extend),
-            make_output(
-                "HDMI-A-1",
-                OutputRole::Mirror {
-                    source: "eDP-1".into(),
-                },
-            ),
-        ];
-        assert!(super::presentation::has_active_mirror_target(
-            &mirrored,
-            |_| true
-        ));
-        assert!(!super::presentation::has_active_mirror_target(
-            &mirrored,
-            |c| c == "eDP-1"
-        ));
-    }
-
-    #[test]
-    fn transient_drm_and_gfx_errors_preserve_output_targets() {
-        assert_eq!(
-            classify_target_commit_error(&HostError::Drm(DrmError::Busy)),
-            TargetCommitFailure::TransientBusy
-        );
-        assert_eq!(
-            classify_target_commit_error(&HostError::Drm(DrmError::FlipTimeout)),
-            TargetCommitFailure::TransientBusy
-        );
-        assert_eq!(
-            classify_target_commit_error(&HostError::Drm(DrmError::CursorFallback)),
-            TargetCommitFailure::CursorFallback
-        );
-        assert_eq!(
-            classify_target_commit_error(&HostError::Drm(DrmError::Inactive)),
-            TargetCommitFailure::ReconfiguredOrInactive
-        );
-        assert_eq!(
-            classify_target_commit_error(&HostError::Drm(DrmError::Reconfigured)),
-            TargetCommitFailure::ReconfiguredOrInactive
-        );
-        assert_eq!(
-            classify_target_commit_error(&HostError::Drm(DrmError::ScanoutUnsupported)),
-            TargetCommitFailure::Permanent
-        );
-        assert!(gfx_target_acquire_is_transient(&optics_gfx::Error(
-            optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY
-        )));
-        assert!(gfx_target_acquire_is_transient(&optics_gfx::Error(
-            optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_TIMEOUT
-        )));
-        assert!(!gfx_target_acquire_is_transient(&optics_gfx::Error(
-            optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_SURFACE_LOST
-        )));
-    }
-
-    #[test]
-    fn offscreen_target_damage_ledger_tracks_initial_full_partial_and_invalidation() {
-        const RING_DEPTH: usize = 3;
-        let Ok(device) = optics_gfx::Device::new(true, &[], &[], RING_DEPTH as u32) else {
-            return;
-        };
-        let size = (64, 64);
-        let surface = optics_gfx::Surface::offscreen(&device, size.0, size.1).unwrap();
-        let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
-
-        // Frame 1 (initial Full): must report Full repaint scope.
-        {
-            let mut frame = surface
-                .begin_frame_timeout_with_damage(TEST_ACQUIRE_TIMEOUT_NS, &optics_gfx::Damage::Full)
-                .unwrap();
-            let repaint = FrameDamage::from_gfx_damage(frame.repaint_scope().unwrap());
-            assert_eq!(repaint, FrameDamage::Full);
-            let session =
-                begin_opaque_frame(&mut canvas, &mut frame, optics_gfx::rgba(0, 0, 0, 255))
-                    .unwrap();
-            session.end().unwrap();
-            frame.submit().unwrap().present().unwrap();
-        }
-
-        // Remaining uninitialized slots receive partial current-frame damage;
-        // gfx automatically forces Full repaint on each slot's first use while
-        // recording only the partial damage in the epoch ledger.
-        let rect = tessera_primitives::Rect::new(8, 12, 16, 16);
-        let local = FrameDamage::Area(vec![rect]);
-        for _ in 1..RING_DEPTH {
-            let mut frame = surface
-                .begin_frame_timeout_with_damage(TEST_ACQUIRE_TIMEOUT_NS, &local.to_gfx_damage())
-                .unwrap();
-            let repaint = FrameDamage::from_gfx_damage(frame.repaint_scope().unwrap());
-            assert_eq!(repaint, FrameDamage::Full);
-            let session =
-                begin_opaque_frame(&mut canvas, &mut frame, optics_gfx::rgba(0, 0, 0, 255))
-                    .unwrap();
-            session.end().unwrap();
-            frame.submit().unwrap().present().unwrap();
-        }
-
-        // Now every slot has been rendered at least once and every intervening
-        // epoch after slot 0 was partial: reusing slot 0 must yield a scoped
-        // Area repaint, NOT Full.
-        let mut frame = surface
-            .begin_frame_timeout_with_damage(TEST_ACQUIRE_TIMEOUT_NS, &local.to_gfx_damage())
-            .unwrap();
-        let repaint = FrameDamage::from_gfx_damage(frame.repaint_scope().unwrap());
-        assert!(
-            matches!(repaint, FrameDamage::Area(ref rects) if !rects.is_empty()),
-            "expected scoped repaint area on primed offscreen target, got {repaint:?}"
-        );
-        let areas = frame_damage_scope(&repaint, size);
-        let session = canvas
-            .begin_session(
-                &mut frame,
-                optics_gfx::CanvasPassOptions {
-                    clear: Some(optics_gfx::rgba(10, 20, 30, 255)),
-                    damage: areas,
-                },
-            )
-            .unwrap();
-        session.end().unwrap();
-        frame.submit().unwrap().present().unwrap();
-
-        // Invalidating damage (VT resume / scanout exit / cursor fallback)
-        // must force a Full repaint on the next acquire.
-        surface.invalidate_damage();
-        let mut frame = surface
-            .begin_frame_timeout_with_damage(TEST_ACQUIRE_TIMEOUT_NS, &local.to_gfx_damage())
-            .unwrap();
-        let repaint = FrameDamage::from_gfx_damage(frame.repaint_scope().unwrap());
-        assert_eq!(repaint, FrameDamage::Full);
-        let session =
-            begin_opaque_frame(&mut canvas, &mut frame, optics_gfx::rgba(0, 0, 0, 255)).unwrap();
-        session.end().unwrap();
-        frame.submit().unwrap().present().unwrap();
-    }
-
-    #[test]
-    fn abandoned_target_submission_preserves_ring_slot_on_kms_rejection() {
-        let Ok(device) = optics_gfx::Device::new(true, &[], &[], 0) else {
-            return;
-        };
-        let surface = optics_gfx::Surface::offscreen(&device, 64, 64).unwrap();
-        let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
-
-        let mut frame = surface
-            .begin_frame_timeout_with_damage(TEST_ACQUIRE_TIMEOUT_NS, &optics_gfx::Damage::Full)
-            .unwrap();
-        let slot_before = frame.index();
-        let session =
-            begin_opaque_frame(&mut canvas, &mut frame, optics_gfx::rgba(0, 0, 0, 255)).unwrap();
-        session.end().unwrap();
-        // Simulate KMS rejecting present_render_targets(Busy): drop without
-        // calling present(), so the ring slot must not advance.
-        let submitted = frame.submit().unwrap();
-        drop(submitted);
-
-        let mut retry_frame = surface
-            .begin_frame_timeout_with_damage(TEST_ACQUIRE_TIMEOUT_NS, &optics_gfx::Damage::Full)
-            .unwrap();
-        assert_eq!(
-            retry_frame.index(),
-            slot_before,
-            "abandoned submission must reuse the same ring slot on retry"
-        );
-        let session = begin_opaque_frame(
-            &mut canvas,
-            &mut retry_frame,
-            optics_gfx::rgba(0, 0, 0, 255),
-        )
-        .unwrap();
-        session.end().unwrap();
-        retry_frame.submit().unwrap().present().unwrap();
-    }
-
-    #[test]
-    fn test_inv_arch_169_rotated_target_damage_matches_the_output_mapping() {
-        use tessera_primitives::{Rect, Transform};
-        for transform in [
-            Transform::Rotate90,
-            Transform::Rotate180,
-            Transform::Rotate270,
-            Transform::FlipRotate90,
-        ] {
-            let geometry = tessera_desktop::output::OutputGeometry {
-                mode: tessera_desktop::output::OutputMode {
-                    width: 2560,
-                    height: 1440,
-                    refresh_mhz: 60_000,
-                },
-                scale: tessera_desktop::output::Scale::IDENTITY,
-                transform,
-                logical_origin: tessera_primitives::Point::default(),
-                logical_size_override: None,
-            };
-            let info = tessera_desktop::output::OutputInfo {
-                connector: "DP-1".into(),
-                geometry,
-                kind: tessera_desktop::output::OutputKind::External,
-                available_modes: Vec::new(),
-                color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
-                role: tessera_desktop::output::OutputRole::Extend,
-                role_source: tessera_desktop::output::OutputRoleSource::Auto,
-                vrr: Default::default(),
-                scanout_device: Default::default(),
-            };
-            let upright = drawing_size(&info, (2560, 1440));
-            assert_eq!(
-                upright,
-                if transform.swap_axes() {
-                    (1440, 2560)
-                } else {
-                    (2560, 1440)
-                }
-            );
-            // Upright drawing-space damage rotates to exactly the framebuffer
-            // rect the shared output mapping produces for the same pixels.
-            let rect = Rect::new(100, 300, 50, 20);
-            let rotated =
-                rotate_frame_damage(&FrameDamage::Area(vec![rect]), transform, (2560, 1440));
-            assert_eq!(
-                rotated,
-                FrameDamage::Area(vec![geometry.logical_rect_to_physical(rect).unwrap()]),
-                "{transform:?}"
-            );
-            assert_eq!(
-                rotate_frame_damage(&FrameDamage::Full, transform, (2560, 1440)),
-                FrameDamage::Full
-            );
-        }
-    }
-
-    #[test]
-    fn test_inv_arch_170_union_srgb_blit_into_hdr_target_encodes_pq_at_output_white() {
-        let Ok(device) = optics_gfx::Device::new(true, &[], &[], 0) else {
-            return;
-        };
-        let render_sdr_white_into_hdr = |sdr_white_nits: f32| -> [u8; 4] {
-            let surface = optics_gfx::Surface::offscreen_with_color_options(
-                &device,
-                8,
-                8,
-                optics_gfx::SurfaceColorOptions {
-                    color_spaces: &[optics_gfx::ColorSpace::BT2020_PQ],
-                    hdr: Some(optics_gfx::SurfaceHdr {
-                        sdr_white_nits,
-                        metadata: None,
-                    }),
-                    ..Default::default()
-                },
-            )
-            .expect("HDR offscreen surface");
-            assert_eq!(surface.info().format, optics_gfx::Format::Rgb10a2Unorm);
-            let mut canvas = optics_gfx::Canvas::new(&surface).expect("HDR canvas");
-            // Floor-SDR white union image tagged sRGB, matching TargetImportCache.
-            let pixels = vec![255u8; 8 * 8 * 4];
-            let image = optics_gfx::Image::from_bytes_with_color_space(
-                &device,
-                8,
-                8,
-                optics_gfx::Format::Rgba8Unorm,
-                &pixels,
-                optics_gfx::ImageColorSpace {
-                    space: Some(optics_gfx::ColorSpace::SRGB),
-                    icc: None,
-                },
-            )
-            .expect("sRGB union image");
-            let mut frame = surface
-                .begin_frame_timeout_with_damage(TEST_ACQUIRE_TIMEOUT_NS, &optics_gfx::Damage::Full)
-                .expect("begin HDR frame");
-            let session = canvas
-                .begin_session(
-                    &mut frame,
-                    optics_gfx::CanvasPassOptions {
-                        clear: Some(optics_gfx::rgba(0, 0, 0, 255)),
-                        damage: Vec::new(),
-                    },
-                )
-                .expect("begin HDR session");
-            session.draw_image_with(
-                &image,
-                (0.0, 0.0, 8.0, 8.0),
-                &optics_gfx::ImageDrawOpts {
-                    opaque_only: true,
-                    ..Default::default()
-                },
-            );
-            session.end().expect("end HDR session");
-            frame
-                .submit()
-                .expect("submit HDR frame")
-                .present()
-                .expect("present HDR frame");
-            let mut readback = vec![0u8; 8 * 8 * 4];
-            surface
-                .read_pixels(&mut readback)
-                .expect("read back HDR pixels");
-            [readback[0], readback[1], readback[2], readback[3]]
-        };
-
-        let p203 = render_sdr_white_into_hdr(203.0);
-        let p350 = render_sdr_white_into_hdr(350.0);
-        // `read_pixels` unpacks RGB10A2 to RGBA8:
-        // ST 2084 PQ(203/10000) ≈ 0.5807 (~148/255); PQ(350/10000) ≈ 0.6426 (~164/255).
-        // Verify conversion occurred (nowhere near 255 raw passthrough) and
-        // responds to per-output sdr_white_nits while staying neutral D65 white.
-        assert!(
-            (138..=158).contains(&p203[0])
-                && (138..=158).contains(&p203[1])
-                && (138..=158).contains(&p203[2])
-                && p203[3] == 255,
-            "expected PQ-encoded 203-nit white (~148/255), got {p203:?}"
-        );
-        assert!(
-            (154..=174).contains(&p350[0])
-                && (154..=174).contains(&p350[1])
-                && (154..=174).contains(&p350[2])
-                && p350[3] == 255,
-            "expected PQ-encoded 350-nit white (~164/255), got {p350:?}"
-        );
-        assert!(
-            p350[0] > p203[0] + 8,
-            "350 nits ({p350:?}) must exceed 203 nits ({p203:?})"
-        );
     }
 }

@@ -177,6 +177,18 @@ impl DrmBackend {
                 revents: 0,
             });
         }
+        let mut secondary_stage_polls: Vec<(usize, usize)> = Vec::new();
+        for (offset, secondary) in self.secondary_cards.iter().enumerate() {
+            if let Some(wake_fd) = secondary.staging_wake_fd() {
+                let poll_idx = self.poll_fds.len();
+                self.poll_fds.push(libc::pollfd {
+                    fd: wake_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+                secondary_stage_polls.push((offset, poll_idx));
+            }
+        }
         let ready = unsafe {
             libc::poll(
                 self.poll_fds.as_mut_ptr(),
@@ -234,6 +246,17 @@ impl DrmBackend {
                 secondary.drain_page_flips();
             }
         }
+        for (offset, poll_idx) in secondary_stage_polls {
+            if dead_secondaries.contains(&offset) {
+                continue;
+            }
+            let revents = self.poll_fds.get(poll_idx).map_or(0, |entry| entry.revents);
+            if revents & (libc::POLLIN | libc::POLLERR) != 0
+                && let Some(secondary) = self.secondary_cards.get_mut(offset)
+            {
+                secondary.drain_staged_copies(self.active);
+            }
+        }
         for idx in dead_secondaries.into_iter().rev() {
             let mut removed = self.secondary_cards.remove(idx);
             removed.cleanup_blobs();
@@ -259,7 +282,7 @@ impl DrmBackend {
                             if let Some(slot) =
                                 self.slots.iter_mut().find(|slot| slot.crtc == event.crtc)
                             {
-                                slot.pending = false;
+                                slot.mark_flip_presented(&event);
                                 retired = slot.retiring.take();
                                 retired_overlay = slot.retiring_overlay.take();
                                 self.pending_flips.remove(&event.crtc);

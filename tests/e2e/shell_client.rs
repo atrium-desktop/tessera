@@ -232,9 +232,8 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
         "the production panel must answer heartbeats",
     );
 
-    // Release builds can use a pinned Optics that predates this Vulkan
-    // extension. Opt in to the precise-damage assertion against a build
-    // and driver that advertise incremental present.
+    // Opt in to the precise-damage assertion against a Vulkan driver that
+    // advertises VK_KHR_incremental_present.
     if std::env::var_os("TESSERA_TEST_INCREMENTAL_PRESENT").is_some() {
         let panel = server.shell_panel_surface_id().unwrap();
         server.acknowledge_presented_surface_damage([&panel], false);

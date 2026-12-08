@@ -10,14 +10,10 @@ rust-version.workspace = true
 
 [dependencies]
 optics-gfx = { workspace = true }
-optics-gfx-sys = { workspace = true }
 tessera-scene = { workspace = true }
 optics-ui = { workspace = true }
 tessera-image = { workspace = true }
 log.workspace = true
-
-[package.metadata.cargo-machete]
-ignored = ["optics-gfx-sys"]
 
 [lints]
 workspace = true

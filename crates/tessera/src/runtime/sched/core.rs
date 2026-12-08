@@ -507,13 +507,41 @@ pub fn release_inherited_affinity(plan: &SchedPlan) -> std::io::Result<()> {
     Ok(())
 }
 
-/// [`release_inherited_affinity`] against the process-wide plan armed at
-/// startup.
+/// Prepare a supervised session child (`tessera-shell`, `tessera-lock`,
+/// `tessera-idle`) between `fork` and `exec`.
 ///
-/// The launch path does not thread a plan through every spawn site, so this is
-/// the entry point `pre_exec` closures use.
-pub fn release_inherited_affinity_to_global_plan() -> std::io::Result<()> {
-    release_inherited_affinity(global_plan())
+/// Releases any inherited CPU affinity mask, ensures `SCHED_OTHER`, and sets
+/// `target_nice` (e.g. `-5` for interactive shell/lock UI so compile storms in
+/// `app.slice` cannot starve the Dock/HUD, or `0` for background session
+/// daemons). If a negative `target_nice` is rejected by the kernel (missing
+/// `RLIMIT_NICE`), falls back to `nice 0`.
+///
+/// Async-signal-safe: invokes only `sched_setaffinity(2)`,
+/// `sched_setscheduler(2)`, and `setpriority(2)` with zero allocation.
+#[cfg(target_os = "linux")]
+pub fn prepare_supervised_child(plan: &SchedPlan, target_nice: i32) -> std::io::Result<()> {
+    let _ = release_inherited_affinity(plan);
+    let param = libc::sched_param { sched_priority: 0 };
+    // SAFETY: direct async-signal-safe syscalls between fork and exec.
+    unsafe {
+        let _ = libc::sched_setscheduler(0, libc::SCHED_OTHER, &param);
+        let clamped = target_nice.clamp(-20, 19);
+        if libc::setpriority(libc::PRIO_PROCESS, 0, clamped) != 0 && clamped < 0 {
+            let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 0);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn prepare_supervised_child(plan: &SchedPlan, target_nice: i32) -> std::io::Result<()> {
+    let _ = (plan, target_nice);
+    Ok(())
+}
+
+/// [`prepare_supervised_child`] against the process-wide plan armed at startup.
+pub fn prepare_supervised_child_for_global_plan(target_nice: i32) -> std::io::Result<()> {
+    prepare_supervised_child(global_plan(), target_nice)
 }
 
 /// Apply `plan` to the calling thread for `role`, logging each outcome.
@@ -552,16 +580,20 @@ fn apply_sched_policy_fallback(plan: &SchedPlan, role: ThreadRole, policy: Sched
     match policy {
         SchedPolicy::Fifo => {
             let rt = plan.rt_priority_for(role);
-            if try_set_sched(libc::SCHED_FIFO, rt) {
-                log::info!("sched[{role}]: elevated to SCHED_FIFO priority {rt}");
+            // `SCHED_RESET_ON_FORK` guarantees that applications, shells, and
+            // helper processes forked from the compositor never inherit
+            // realtime FIFO scheduling and compete at parity with the frame
+            // thread.
+            if try_set_sched(libc::SCHED_FIFO | libc::SCHED_RESET_ON_FORK, rt) {
+                log::info!("sched[{role}]: elevated to SCHED_FIFO priority {rt} (reset-on-fork)");
             } else {
                 apply_sched_policy_fallback(plan, role, SchedPolicy::RoundRobin);
             }
         }
         SchedPolicy::RoundRobin => {
             let rt = plan.rt_priority_for(role);
-            if try_set_sched(libc::SCHED_RR, rt) {
-                log::info!("sched[{role}]: elevated to SCHED_RR priority {rt}");
+            if try_set_sched(libc::SCHED_RR | libc::SCHED_RESET_ON_FORK, rt) {
+                log::info!("sched[{role}]: elevated to SCHED_RR priority {rt} (reset-on-fork)");
             } else {
                 apply_sched_policy_fallback(plan, role, SchedPolicy::Other);
             }
@@ -675,6 +707,25 @@ pub fn make_current_frame_thread(plan: &SchedPlan) {
 /// at startup.
 pub fn mark_background() {
     apply_role(global_plan(), ThreadRole::Background);
+}
+
+/// Demote the session child-spawner thread from `SCHED_FIFO` to ordinary
+/// `SCHED_OTHER` at `nice 0`, pinned off the frame core.
+///
+/// Unlike [`mark_background`], this deliberately keeps `nice 0` rather than
+/// `nice +10`: on Linux without `RLIMIT_NICE`, a `nice +10` thread cannot raise
+/// its forked children (`tessera-shell`, `tessera-lock`, `tessera-idle`) back
+/// to `nice 0`, which would trap the desktop shell below ordinary applications.
+pub fn mark_session_spawner() {
+    #[cfg(target_os = "linux")]
+    {
+        let plan = global_plan();
+        let _ = try_set_sched(libc::SCHED_OTHER, 0);
+        set_other_nice(ThreadRole::Background, 0);
+        if let Some(pin) = plan.pin_for(ThreadRole::Background) {
+            apply_pin(&pin, ThreadRole::Background);
+        }
+    }
 }
 
 /// Mark the calling thread as a `FrameFeeder` (capture/wallpaper), using the
@@ -930,7 +981,7 @@ mod tests {
         // The `pre_exec` contract: this must never fail a launch, because a
         // client that starts with an inherited pin is strictly better than one
         // that refuses to start.
-        assert!(release_inherited_affinity_to_global_plan().is_ok());
+        assert!(prepare_supervised_child_for_global_plan(0).is_ok());
     }
 
     /// `[INV-ARCH-96]` end-to-end: a child forked by a pinned thread inherits
@@ -1014,5 +1065,67 @@ mod tests {
             "expected the full CPU set {available:?}, got {released_mask:?}"
         );
         assert_ne!(released_mask, mask_of(&bare));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_realtime_policy_sets_reset_on_fork_so_children_revert_to_other() {
+        let handle = std::thread::spawn(|| {
+            if !try_set_sched(libc::SCHED_FIFO | libc::SCHED_RESET_ON_FORK, 1) {
+                // Unprivileged CI environments without RLIMIT_RTPRIO cannot
+                // acquire SCHED_FIFO; skip cleanly.
+                return None;
+            }
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg("awk '{print $41}' /proc/self/stat")
+                .output()
+                .expect("spawn child under SCHED_RESET_ON_FORK");
+            let policy: i32 = String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .parse()
+                .expect("parse child scheduling policy");
+            Some(policy)
+        });
+        if let Some(child_policy) = handle.join().expect("rt reset-on-fork test thread") {
+            assert_eq!(
+                child_policy,
+                libc::SCHED_OTHER,
+                "child forked from SCHED_FIFO|SCHED_RESET_ON_FORK must revert to SCHED_OTHER"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervised_child_from_session_spawner_is_never_trapped_at_background_nice() {
+        use std::os::unix::process::CommandExt;
+
+        let handle = std::thread::spawn(|| {
+            mark_session_spawner();
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg("-c").arg("awk '{print $19, $41}' /proc/self/stat");
+            // SAFETY: `prepare_supervised_child_for_global_plan` invokes only
+            // async-signal-safe syscalls.
+            unsafe {
+                cmd.pre_exec(|| prepare_supervised_child_for_global_plan(-5));
+            }
+            let out = cmd.output().expect("spawn supervised child");
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut parts = text.split_whitespace();
+            let nice: i32 = parts.next().expect("nice").parse().expect("parse nice");
+            let policy: i32 = parts.next().expect("policy").parse().expect("parse policy");
+            (nice, policy)
+        });
+        let (nice, policy) = handle.join().expect("spawner test thread");
+        assert_eq!(
+            policy,
+            libc::SCHED_OTHER,
+            "supervised UI child must run under SCHED_OTHER"
+        );
+        assert!(
+            nice <= 0,
+            "supervised UI child must be nice -5 (privileged) or 0 (unprivileged), never trapped at +10; got {nice}"
+        );
     }
 }

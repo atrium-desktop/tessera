@@ -21,15 +21,18 @@ impl CompositorRuntime<'_> {
     fn reconcile_presentation_state(&mut self) {
         let now = std::time::Instant::now();
         let availability = self.presentation_availability();
+        // Presentation and input epochs can invalidate queued work. Retained
+        // completions still cover reads already submitted before that change.
         match self.presentation.set_availability(availability) {
             ActivationChange::None => {}
             ActivationChange::Suspended(reason) => {
                 // Queued visual work belongs to the presentation epoch in
                 // which it was accepted. Never replay chrome edges or a
                 // screenshot across a target-availability boundary.
+                self.secure_presentation.flips.clear();
+                self.secure_presentation.nested = None;
                 self.refuse_suspended_frame();
-                self.primary_plane_state.invalidate();
-                self.retained_output_fences.clear();
+                self.bypass.primary_plane_state.invalidate();
                 self.vblank_wait_groups.clear();
                 // The hardware cursor plane is blanked when outputs go away;
                 // drop the sprite baseline so the next commit reprograms it.
@@ -43,9 +46,10 @@ impl CompositorRuntime<'_> {
                 // Presentation can already be suspended for a reason that
                 // preserves input. Losing VT/session ownership afterwards
                 // must still invalidate that older input epoch.
+                self.secure_presentation.flips.clear();
+                self.secure_presentation.nested = None;
                 self.refuse_suspended_frame();
-                self.primary_plane_state.invalidate();
-                self.retained_output_fences.clear();
+                self.bypass.primary_plane_state.invalidate();
                 self.vblank_wait_groups.clear();
                 self.damage.reset_cursor_baseline();
                 self.invalidate_input_epoch();
@@ -58,7 +62,6 @@ impl CompositorRuntime<'_> {
                 // suspend, so its presentation-side sprite baseline is void
                 // and the first cursor commit must not be skipped.
                 self.damage.force_full_redraw = true;
-                self.retained_output_fences.clear();
                 self.vblank_wait_groups.clear();
                 // The display content did not survive the VT round-trip. gfx
                 // must not let an image epoch claim otherwise.
@@ -83,7 +86,7 @@ impl CompositorRuntime<'_> {
                     self.host.name()
                 );
                 self.host.recover_lost_presentation();
-                self.direct_outputs.clear();
+                self.bypass.direct_outputs.clear();
                 self.vblank_wait_groups.clear();
                 self.damage.force_full_redraw = true;
                 self.invalidate_all_surface_damage();
@@ -112,6 +115,41 @@ impl CompositorRuntime<'_> {
                     );
                 }
             }
+        }
+    }
+
+    pub(super) fn reconcile_secure_presentation(&mut self) {
+        let epoch = self.server.pending_lock_epoch();
+        let revision = self.server.outputs_revision();
+        if epoch != self.secure_presentation.epoch
+            || revision != self.secure_presentation.outputs_revision
+        {
+            self.secure_presentation = SecurePresentation {
+                epoch,
+                outputs_revision: revision,
+                ..Default::default()
+            };
+        }
+        if epoch.is_none() || !self.host.is_active() || !self.host.outputs_powered() {
+            return;
+        }
+        let presented = match self.host {
+            Host::Drm(drm) => drm.secure_flips_presented(&self.secure_presentation.flips),
+            Host::Nested(_) => {
+                self.secure_presentation
+                    .nested
+                    .as_ref()
+                    .is_some_and(|completions| {
+                        completions.iter().all(|completion| {
+                            completion.is_complete(tessera_platform::sync::sync_file_is_signaled)
+                        })
+                    })
+            }
+        };
+        if presented {
+            self.server.presentation_complete();
+            self.secure_presentation.flips.clear();
+            self.secure_presentation.nested = None;
         }
     }
 
@@ -169,7 +207,9 @@ impl CompositorRuntime<'_> {
         // not served while the session is locked or the backend is
         // inactive, so they must not keep the loop awake then either.
         let stream_wait = if !self.server.session_locked() && self.host.is_active() {
-            self.streams.next_stream_wake_in(std::time::Instant::now())
+            self.capture
+                .streams
+                .next_stream_wake_in(std::time::Instant::now())
         } else {
             None
         };
@@ -369,14 +409,10 @@ impl CompositorRuntime<'_> {
         self.sync_output_targets();
         self.previous_render_at = std::time::Instant::now();
         while self.wait_for_work() {
-            let preparation_start = self
-                .sched_watchdog
-                .as_ref()
-                .map(|_| std::time::Instant::now());
+            let dispatch_returned_at = std::time::Instant::now();
             let preparation = self.prepare_iteration();
-            if let Some(start) = preparation_start
-                && let Some(watchdog) = self.sched_watchdog.as_ref()
-                && let Some(stall) = watchdog.check_execution_stall(start.elapsed())
+            if let Some(watchdog) = self.sched_watchdog.as_ref()
+                && let Some(stall) = watchdog.check_execution_stall(dispatch_returned_at.elapsed())
             {
                 log::warn!(
                     "compositor: iteration preparation took {stall:?} (exceeding {}ms watchdog budget)",
@@ -454,8 +490,21 @@ impl CompositorRuntime<'_> {
             let frame_interval = render_at.saturating_duration_since(self.previous_render_at);
             frame.set_dt(frame_dt);
 
-            self.last_submission_was_cursor_only = false;
+            self.bypass.last_submission_was_cursor_only = false;
             self.active_frame_profile = tessera_composite::presentation::FrameProfile::default();
+            self.active_frame_profile.stages.dispatch_to_render_us =
+                tessera_composite::presentation::duration_to_us(
+                    render_at.saturating_duration_since(dispatch_returned_at),
+                );
+            self.reconcile_secure_presentation();
+            let lock_baseline = if self.server.lock_confirmation_pending() && frame.session_locked {
+                match self.host {
+                    Host::Drm(drm) => Some(drm.flip_submission_baseline()),
+                    Host::Nested(_) => None,
+                }
+            } else {
+                None
+            };
             let outcome = match self.render_and_present(frame) {
                 Ok(outcome) => outcome,
                 Err(error) => {
@@ -466,6 +515,9 @@ impl CompositorRuntime<'_> {
                     }
                 }
             };
+            if let (Host::Drm(drm), Some(baseline)) = (&mut *self.host, lock_baseline) {
+                drm.track_flips_since(&baseline, &mut self.secure_presentation.flips);
+            }
             self.update_animation_state();
             if matches!(outcome, PresentationOutcome::Submitted)
                 || (matches!(outcome, PresentationOutcome::NoDamage { .. })
@@ -495,7 +547,7 @@ impl CompositorRuntime<'_> {
                         tessera_composite::presentation::FramePath::Retry;
                 }
                 PresentationOutcome::Submitted => {
-                    if self.last_submission_was_cursor_only {
+                    if self.bypass.last_submission_was_cursor_only {
                         self.active_frame_profile.path =
                             tessera_composite::presentation::FramePath::CursorOnly;
                     }
@@ -536,7 +588,7 @@ impl CompositorRuntime<'_> {
                     .frame_telemetry
                     .summary(refresh_budget_us, watchdog_budget_us);
                 self.live
-                    .try_set_frame_stats(frame_stats_snapshot_from_summary(&summary));
+                    .try_set_frame_stats(frame_stats_snapshot_from_summary(&summary, self.host));
             }
 
             // Observe execution time and active animation pacing stalls under
@@ -563,8 +615,8 @@ impl CompositorRuntime<'_> {
 
             match outcome {
                 PresentationOutcome::Submitted => {
-                    if !self.last_submission_was_cursor_only {
-                        self.vrr_cursor_throttle.note_content_present(now);
+                    if !self.bypass.last_submission_was_cursor_only {
+                        self.bypass.vrr_cursor_throttle.note_content_present(now);
                     }
                     let presentation_pending = self.backend_presentation_pending();
                     let pacing_anchor =
@@ -639,6 +691,7 @@ fn frame_stages_to_wire(
         submit_us: stages.submit_us,
         commit_us: stages.commit_us,
         sync_wait_us: stages.sync_wait_us,
+        dispatch_to_render_us: stages.dispatch_to_render_us,
     }
 }
 
@@ -655,8 +708,19 @@ fn frame_path_counts_to_wire(
     }
 }
 
+fn flip_window_to_wire(
+    stats: tessera_platform::drm::FlipWindowStats,
+) -> tessera_protocol::FlipWindowStats {
+    tessera_protocol::FlipWindowStats {
+        samples: stats.samples,
+        p99_us: stats.p99_us,
+        max_us: stats.max_us,
+    }
+}
+
 fn frame_stats_snapshot_from_summary(
     summary: &tessera_composite::presentation::FrameTelemetrySummary,
+    host: &Host,
 ) -> tessera_protocol::FrameStatsSnapshot {
     tessera_protocol::FrameStatsSnapshot {
         compositor_pid: std::process::id(),
@@ -676,6 +740,23 @@ fn frame_stats_snapshot_from_summary(
         max_us: summary.max_us,
         stage_avg: frame_stages_to_wire(summary.stage_avg),
         stage_max: frame_stages_to_wire(summary.stage_max),
+        output_flips: match host {
+            Host::Nested(_) => Vec::new(),
+            Host::Drm(backend) => backend
+                .flip_samples()
+                .map(
+                    |(connector, sample, commit, intervals)| tessera_protocol::OutputFlipSample {
+                        connector: connector.to_owned(),
+                        crtc: sample.crtc,
+                        sequence: sample.sequence,
+                        commit_to_flip_us: sample.commit_to_flip_us,
+                        interval_us: sample.interval_us,
+                        commit_to_flip: flip_window_to_wire(commit),
+                        intervals: flip_window_to_wire(intervals),
+                    },
+                )
+                .collect(),
+        },
         recent_slow_frames: summary
             .recent_slow_frames
             .iter()

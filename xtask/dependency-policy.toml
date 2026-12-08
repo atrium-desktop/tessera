@@ -27,12 +27,12 @@ build = []
 dev = []
 
 [tessera-avatar]
-normal = ["optics-gfx", "optics-gfx-sys", "tessera-image", "libc", "log", "tessera-launch-services", "tessera-scene"]
+normal = ["optics-gfx", "tessera-image", "libc", "log", "tessera-launch-services", "tessera-scene"]
 build = []
 dev = ["tempfile"]
 
 [tessera-platform]
-normal = ["ash", "drm", "optics-gfx", "optics-gfx-sys", "input", "libc", "libseat", "log", "tessera-desktop", "tessera-primitives", "tessera-wayland-protocols", "udev"]
+normal = ["ash", "drm", "optics-gfx", "input", "libc", "libseat", "log", "tessera-desktop", "tessera-primitives", "tessera-wayland-protocols", "udev"]
 build = ["pkg-config"]
 dev = []
 
@@ -60,7 +60,7 @@ build = []
 dev = ["tempfile"]
 
 [tessera-design]
-normal = ["optics-ui", "optics-ui-sys", "tessera-desktop"]
+normal = ["optics-ui", "tessera-desktop"]
 build = []
 dev = ["optics-gfx"]
 
@@ -123,7 +123,7 @@ dev = ["proptest", "tessera-audit"]
 [tessera-composite]
 # Structured damage diagnostics are emitted with tracing; the binary installs
 # the subscriber (ADR-0079, ADR-0230, ADR-0232).
-normal = ["optics-gfx", "optics-gfx-sys", "tessera-image", "libc", "log", "tessera-desktop", "tessera-primitives"]
+normal = ["optics-gfx", "tessera-image", "libc", "log", "tessera-desktop", "tessera-primitives"]
 build = []
 dev = ["proptest"]
 
@@ -146,19 +146,19 @@ build = ["pkg-config"]
 dev = ["tempfile"]
 
 [tessera-shell]
-normal = ["optics-gfx", "optics-gfx-sys", "optics-ui", "optics-ui-sys", "libc", "log", "tessera-assets", "tessera-authority", "tessera-avatar", "tessera-dbus", "tessera-design", "tessera-desktop", "tessera-i18n", "tessera-launch-services", "tessera-primitives", "zeroize"]
+normal = ["optics-gfx", "optics-ui", "libc", "log", "tessera-assets", "tessera-authority", "tessera-avatar", "tessera-dbus", "tessera-design", "tessera-desktop", "tessera-i18n", "tessera-launch-services", "tessera-primitives", "zeroize"]
 build = []
 dev = ["flate2"]
 
 [tessera-wallpaper]
-normal = ["optics-gfx", "optics-gfx-sys", "optics-ui", "tessera-image", "log", "tessera-scene"]
+normal = ["optics-gfx", "optics-ui", "tessera-image", "log", "tessera-scene"]
 build = []
 dev = ["tessera-composite"]
 
 [tessera-wayland]
 # Structured damage diagnostics are emitted with tracing; the binary installs
 # the subscriber (ADR-0079, ADR-0230, ADR-0232).
-normal = ["log", "serde", "serde_json", "tessera-authority", "tessera-desktop", "tessera-primitives", "tessera-wayland-protocols", "xkbcommon"]
+normal = ["libc", "log", "serde", "serde_json", "tessera-authority", "tessera-desktop", "tessera-primitives", "tessera-wayland-protocols", "xkbcommon"]
 build = ["pkg-config"]
 dev = ["proptest", "tempfile", "tessera-test-support", "wayland-client", "wayland-scanner"]
 
@@ -189,7 +189,7 @@ dev = []
 # dependencies are optional and gated by the `native` feature so native-free CI
 # can compile the logical suites with --no-default-features.
 [tessera-tests]
-normal = ["libc", "serde_json", "tempfile", "tessera-audit", "tessera-authority", "tessera-cast", "tessera-control", "tessera-composite", "tessera-config", "tessera-desktop", "tessera-env", "tessera-ipc", "tessera-launch-services", "tessera-mcp", "tessera-primitives", "tessera-protocol", "tessera-shell", "tessera-test-support", "optics-gfx-sys", "optics-ui-sys", "tessera-dbus", "tessera-wayland"]
+normal = ["libc", "serde_json", "tempfile", "tessera-audit", "tessera-authority", "tessera-cast", "tessera-control", "tessera-composite", "tessera-config", "tessera-desktop", "tessera-env", "tessera-ipc", "tessera-launch-services", "tessera-mcp", "tessera-primitives", "tessera-protocol", "tessera-shell", "tessera-test-support", "optics-ui", "tessera-dbus", "tessera-wayland"]
 build = []
 dev = []
 

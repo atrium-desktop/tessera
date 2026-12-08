@@ -12,7 +12,7 @@
 
 use std::io::{BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -166,7 +166,8 @@ impl AacCapture {
             return Err("ffmpeg did not expose its stdout".to_owned());
         };
 
-        let (sender, frames) = std::sync::mpsc::channel();
+        const AUDIO_FRAME_QUEUE_CAPACITY: usize = 64;
+        let (sender, frames) = std::sync::mpsc::sync_channel(AUDIO_FRAME_QUEUE_CAPACITY);
         let failure = Arc::new(Mutex::new(None));
         let thread_failure = Arc::clone(&failure);
         thread::Builder::new()
@@ -245,7 +246,11 @@ fn default_node_id(selector: &str) -> Result<String, String> {
         .ok_or_else(|| format!("could not parse the node id from `wpctl inspect {selector}`"))
 }
 
-fn read_adts(output: impl Read, sender: Sender<AudioFrame>, failure: Arc<Mutex<Option<String>>>) {
+fn read_adts(
+    output: impl Read,
+    sender: std::sync::mpsc::SyncSender<AudioFrame>,
+    failure: Arc<Mutex<Option<String>>>,
+) {
     let mut reader = BufReader::new(output);
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -267,14 +272,12 @@ fn read_adts(output: impl Read, sender: Sender<AudioFrame>, failure: Arc<Mutex<O
             if let Some(file) = dump.as_mut() {
                 let _ = file.write_all(&frame);
             }
-            if sender
-                .send(AudioFrame {
-                    data: frame,
-                    pts_90k,
-                })
-                .is_err()
-            {
-                return;
+            match sender.try_send(AudioFrame {
+                data: frame,
+                pts_90k,
+            }) {
+                Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => {}
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return,
             }
             pts_90k += samples * NINETY_KHZ / u64::from(rate);
         }

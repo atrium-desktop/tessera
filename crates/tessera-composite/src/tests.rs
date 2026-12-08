@@ -1,5 +1,7 @@
 use super::*;
 
+mod placement;
+
 fn painted(
     source: OrderedSurfaceSource,
     window: Option<tessera_desktop::window::WindowId>,

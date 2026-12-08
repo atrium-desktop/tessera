@@ -62,7 +62,9 @@ impl CaptureWakeMux {
                 )
             };
             if read == std::mem::size_of::<u64>() as isize {
-                continue;
+                // This eventfd is not in semaphore mode. One read drains
+                // the counter; concurrent producers can wake the next turn.
+                break;
             }
             if read < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
             {
@@ -72,13 +74,9 @@ impl CaptureWakeMux {
         }
 
         let mut events = [libc::epoll_event { events: 0, u64: 0 }; 8];
-        loop {
-            let ready =
-                unsafe { libc::epoll_wait(self.fd(), events.as_mut_ptr(), events.len() as i32, 0) };
-            if ready <= 0 || ready < events.len() as i32 {
-                break;
-            }
-        }
+        // Sources are level-triggered. Another epoll_wait can return the same
+        // still-ready sources forever without servicing any of them.
+        unsafe { libc::epoll_wait(self.fd(), events.as_mut_ptr(), events.len() as i32, 0) };
     }
 }
 
@@ -616,6 +614,24 @@ impl CaptureWorker {
         self.wake.register_source(fd)
     }
 
+    /// Wake once on a borrowed completion fd. The caller retains ownership
+    /// until it no longer needs the result.
+    pub(in crate::runtime) fn watch_completion(
+        &self,
+        fd: std::os::fd::RawFd,
+    ) -> std::io::Result<()> {
+        let mut event = libc::epoll_event {
+            events: (libc::EPOLLIN | libc::EPOLLONESHOT) as u32,
+            u64: 3,
+        };
+        // SAFETY: the epoll instance and descriptor are live through the call.
+        if unsafe { libc::epoll_ctl(self.wake.fd(), libc::EPOLL_CTL_ADD, fd, &mut event) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
     pub(in crate::runtime) fn wakeup_fd(&self) -> std::os::fd::RawFd {
         self.wake.fd()
     }
@@ -843,6 +859,27 @@ mod tests {
         assert!(poll_readable(wake.fd()));
 
         wake.drain();
+        assert!(!poll_readable(wake.fd()));
+    }
+
+    #[test]
+    fn mux_drain_returns_when_a_full_batch_stays_ready() {
+        use std::os::fd::{AsRawFd, FromRawFd};
+
+        let wake = CaptureWakeMux::new().unwrap();
+        let sources: Vec<_> = (0..8)
+            .map(|_| {
+                let fd = unsafe { libc::eventfd(1, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+                assert!(fd >= 0);
+                let source = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) };
+                wake.register_source(source.as_raw_fd()).unwrap();
+                source
+            })
+            .collect();
+
+        wake.drain();
+        assert!(poll_readable(wake.fd()));
+        drop(sources);
         assert!(!poll_readable(wake.fd()));
     }
 

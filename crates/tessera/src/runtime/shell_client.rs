@@ -368,7 +368,10 @@ impl super::CompositorRuntime<'_> {
     pub(super) fn execute_shell_requests(&mut self) {
         use tessera_desktop::system::SystemAction;
         use tessera_wayland::{ShellRequest, ShellSessionAction};
-        for request in self.server.take_shell_requests() {
+        for _ in 0..super::frame_mailbox::PER_ITERATION {
+            let Some(request) = self.server.next_shell_request() else {
+                break;
+            };
             match request {
                 ShellRequest::Session(ShellSessionAction::Lock) => self.idle_process.lock_now(),
                 ShellRequest::OpenScreenshotSelector => {
@@ -378,7 +381,7 @@ impl super::CompositorRuntime<'_> {
                         self.server,
                         &self.shell,
                     );
-                    self.screenshot_freeze.request_open(Some(cursor));
+                    self.capture.screenshot_freeze.request_open(Some(cursor));
                 }
                 ShellRequest::Session(action) => {
                     let action = match action {
@@ -387,9 +390,12 @@ impl super::CompositorRuntime<'_> {
                         ShellSessionAction::PowerOff => SystemAction::PowerOff,
                         ShellSessionAction::Lock => unreachable!("handled above"),
                     };
-                    self.system_confirm_requests.push(action);
+                    self.prompts.system_confirm_requests.push(action);
                 }
             }
+        }
+        if self.server.has_shell_requests() {
+            super::capture::signal_completion(&self.capture.capture_worker.wake_handle());
         }
     }
 
@@ -439,7 +445,7 @@ fn spawn_with_endpoint(mut command: Command, stream: UnixStream) -> std::io::Res
         // The panel endpoint is the only connection the shell may use; a
         // public `WAYLAND_DISPLAY` would give it a second, ordinary one.
         .env_remove("WAYLAND_DISPLAY");
-    super::session::detach_from_frame_pin(&mut command);
+    super::session::configure_supervised_child(&mut command, super::session::SUPERVISED_UI_NICE);
     inherit_wayland_socket(&mut command, stream.as_raw_fd());
     let child = command.spawn();
     // The parent's copy closes here; the child holds the only other end.

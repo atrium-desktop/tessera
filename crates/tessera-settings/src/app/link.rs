@@ -56,14 +56,16 @@ enum Request {
     FocusSelf,
 }
 
+const LINK_REQUEST_QUEUE_CAPACITY: usize = 128;
+
 /// Handle the window keeps to submit work to the command connection.
 pub struct Link {
-    requests: mpsc::Sender<Request>,
+    requests: mpsc::SyncSender<Request>,
 }
 
 impl Link {
     pub fn spawn(socket: PathBuf, events: LoopSender<LinkEvent>) -> io::Result<Link> {
-        let (requests, inbox) = mpsc::channel();
+        let (requests, inbox) = mpsc::sync_channel(LINK_REQUEST_QUEUE_CAPACITY);
         let command_socket = socket.clone();
         thread::Builder::new()
             .name("settings-command".into())
@@ -76,14 +78,16 @@ impl Link {
     }
 
     pub fn apply(&self, expected_revision: Option<u64>, action: SettingsAction) {
-        let _ = self.requests.send(Request::Apply {
+        if let Err(mpsc::TrySendError::Full(_)) = self.requests.try_send(Request::Apply {
             expected_revision,
             action,
-        });
+        }) {
+            log::warn!("settings: link command queue full; dropping apply");
+        }
     }
 
     pub fn focus_self(&self) {
-        let _ = self.requests.send(Request::FocusSelf);
+        let _ = self.requests.try_send(Request::FocusSelf);
     }
 }
 
@@ -292,7 +296,7 @@ fn lease_deadline(client: &Client) -> Option<Instant> {
         .map(|lease| Instant::now() + Duration::from_millis(lease.ttl_ms / 2))
 }
 
-fn watch_loop(socket: &Path, refresh: &mpsc::Sender<Request>) {
+fn watch_loop(socket: &Path, refresh: &mpsc::SyncSender<Request>) {
     let mut backoff = Backoff::new();
     loop {
         let subscribed = connect(socket, false).and_then(|mut client| {

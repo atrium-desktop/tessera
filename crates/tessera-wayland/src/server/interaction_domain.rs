@@ -1062,6 +1062,7 @@ impl Server {
         // frames nobody sees. The model keeps every size; the wire message is
         // the pass's last one.
         self.flush_pending_size_configures();
+        self.reap_retired_buffers();
         unsafe {
             ffi::wl_display_flush_clients(self.state.display);
         }
@@ -1224,6 +1225,11 @@ impl Server {
     /// the protocol lock request can be acknowledged.
     pub fn lock_confirmation_pending(&self) -> bool {
         self.state.session_lock_phase.frame_pending()
+    }
+
+    pub fn pending_lock_epoch(&self) -> Option<u64> {
+        self.lock_confirmation_pending()
+            .then_some(self.state.session_lock_epoch)
     }
 
     /// Confirm that the just-submitted secure frame reached all outputs.

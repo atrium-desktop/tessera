@@ -18,6 +18,13 @@ const LIMITS: [(&str, &str); 3] = [
     ("LimitNICE", "-15"),
     ("LimitMEMLOCK", "infinity"),
 ];
+const SESSION_GUARDRAILS: [(&str, &str); 5] = [
+    ("Slice", "session.slice"),
+    ("CPUWeight", "1000"),
+    ("IOWeight", "1000"),
+    ("MemoryLow", "256M"),
+    ("ManagedOOMPreference", "omit"),
+];
 
 fn read(relative: &str) -> String {
     let path = crate::common::workspace_root().join(relative);
@@ -77,4 +84,16 @@ fn test_inv_arch_174_the_unit_explains_that_it_only_requests_the_limits() {
         unit.contains("user@.service.d/50-tessera-compositor-limits.conf"),
         "{UNIT} must point at the drop-in that actually grants the limits"
     );
+}
+
+#[test]
+fn test_inv_arch_174_the_unit_declares_session_cgroup_guardrails() {
+    let unit = read(UNIT);
+    for (key, value) in SESSION_GUARDRAILS {
+        assert_eq!(
+            setting(&unit, key).as_deref(),
+            Some(value),
+            "{UNIT} must declare {key}={value} so app.slice workloads cannot starve the compositor"
+        );
+    }
 }

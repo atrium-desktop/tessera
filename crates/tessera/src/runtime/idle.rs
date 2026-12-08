@@ -69,7 +69,7 @@ impl CompositorRuntime<'_> {
     /// server. Drained next to the stream controls each iteration.
     pub(super) fn drain_idle_controls(&mut self) {
         for index in 0.. {
-            let Some(request) = self.idle_control_rx.take(index) else {
+            let Some(request) = self.ingress.idle_control_rx.take(index) else {
                 break;
             };
             match request.action {

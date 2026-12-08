@@ -1555,8 +1555,8 @@ fn format_frame_stats_report(report: &FrameStatsReport) -> String {
          budget: {:.2}ms (missed: {}, {:.2}%) | watchdog: {:.1}ms (stalls: {})\n\
          frame time: avg {:.2}ms | p50 {:.2}ms | p95 {:.2}ms | p99 {:.2}ms | max {:.2}ms\n\
          bypass (window): direct {:.0}% ({}) | overlay {:.0}% ({}) | underlay {:.0}% ({}) | composited {:.0}% ({}) | cursor {:.0}% ({})\n\
-         stage avg: cursor {:.2}ms | shell {:.2}ms | acquire {:.2}ms | render {:.2}ms | submit {:.2}ms | commit {:.2}ms | sync_wait {:.2}ms\n\
-         stage max: cursor {:.2}ms | shell {:.2}ms | acquire {:.2}ms | render {:.2}ms | submit {:.2}ms | commit {:.2}ms | sync_wait {:.2}ms",
+         stage avg: dispatch-to-render {:.2}ms | cursor {:.2}ms | shell {:.2}ms | acquire {:.2}ms | render {:.2}ms | submit {:.2}ms | commit {:.2}ms | sync_wait {:.2}ms\n\
+         stage max: dispatch-to-render {:.2}ms | cursor {:.2}ms | shell {:.2}ms | acquire {:.2}ms | render {:.2}ms | submit {:.2}ms | commit {:.2}ms | sync_wait {:.2}ms",
         stats.total_frames,
         stats.window_frames,
         if stats.last_path.is_empty() {
@@ -1584,6 +1584,7 @@ fn format_frame_stats_report(report: &FrameStatsReport) -> String {
         w.composited,
         (w.cursor_only as f64 * 100.0) / w_total,
         w.cursor_only,
+        stats.stage_avg.dispatch_to_render_us as f64 / 1000.0,
         stats.stage_avg.cursor_us as f64 / 1000.0,
         stats.stage_avg.shell_us as f64 / 1000.0,
         stats.stage_avg.acquire_us as f64 / 1000.0,
@@ -1591,6 +1592,7 @@ fn format_frame_stats_report(report: &FrameStatsReport) -> String {
         stats.stage_avg.submit_us as f64 / 1000.0,
         stats.stage_avg.commit_us as f64 / 1000.0,
         stats.stage_avg.sync_wait_us as f64 / 1000.0,
+        stats.stage_max.dispatch_to_render_us as f64 / 1000.0,
         stats.stage_max.cursor_us as f64 / 1000.0,
         stats.stage_max.shell_us as f64 / 1000.0,
         stats.stage_max.acquire_us as f64 / 1000.0,
@@ -1647,14 +1649,51 @@ fn format_frame_stats_report(report: &FrameStatsReport) -> String {
          memory: {mem_str} | compositor rss {rss_str}"
     ));
 
+    if let Some(frame) = host.frame_thread {
+        out.push_str(&format!(
+            "\nframe thread: {} | rt priority {} | nice {}",
+            frame.policy_name(),
+            frame.realtime_priority,
+            frame.nice,
+        ));
+        if let Some(us) = frame.runqueue_wait_delta_us {
+            out.push_str(&format!(
+                " | runnable wait since sample {:.2}ms",
+                us as f64 / 1000.0
+            ));
+        }
+    }
+    for sample in &stats.output_flips {
+        let timing = |us: Option<u64>| {
+            us.map_or_else(|| "n/a".into(), |us| format!("{:.2}ms", us as f64 / 1000.0))
+        };
+        out.push_str(&format!(
+            "\n{} (CRTC {}) | flip #{} | commit-to-flip {} | flip interval {}",
+            sample.connector,
+            sample.crtc,
+            sample.sequence,
+            timing(sample.commit_to_flip_us),
+            timing(sample.interval_us),
+        ));
+        if sample.intervals.samples > 0 {
+            out.push_str(&format!(
+                " | flip interval p99 {:.2}ms max {:.2}ms ({} samples)",
+                sample.intervals.p99_us as f64 / 1000.0,
+                sample.intervals.max_us as f64 / 1000.0,
+                sample.intervals.samples,
+            ));
+        }
+    }
+
     if !stats.recent_slow_frames.is_empty() {
         out.push_str("\nrecent slow frames:");
         for entry in &stats.recent_slow_frames {
             let s = &entry.stages;
             out.push_str(&format!(
-                "\n  +{}ms total={:.1}ms [cursor={:.1} shell={:.1} acquire={:.1} render={:.1} submit={:.1} commit={:.1} sync_wait={:.1}] path={} flags={}",
+                "\n  +{}ms total={:.1}ms dispatch-to-render={:.1}ms [cursor={:.1} shell={:.1} acquire={:.1} render={:.1} submit={:.1} commit={:.1} sync_wait={:.1}] path={} flags={}",
                 entry.since_start_ms,
                 entry.total_us as f64 / 1000.0,
+                s.dispatch_to_render_us as f64 / 1000.0,
                 s.cursor_us as f64 / 1000.0,
                 s.shell_us as f64 / 1000.0,
                 s.acquire_us as f64 / 1000.0,
@@ -2078,6 +2117,15 @@ mod tests {
                 commit_us: 130_000,
                 ..Default::default()
             },
+            output_flips: vec![tessera_protocol::OutputFlipSample {
+                connector: "DP-1".into(),
+                crtc: 42,
+                sequence: 5,
+                commit_to_flip_us: Some(2_000),
+                interval_us: Some(8_333),
+                commit_to_flip: Default::default(),
+                intervals: Default::default(),
+            }],
             recent_slow_frames: vec![tessera_protocol::SlowFrameEntry {
                 since_start_ms: 12_345,
                 budget_us: 100_000,
@@ -2115,6 +2163,7 @@ mod tests {
         assert!(rendered.contains("direct 80% (80)"));
         assert!(rendered.contains("gpu 800/2350 MHz (compositor render 12.5%)"));
         assert!(rendered.contains("recent slow frames:"));
+        assert!(rendered.contains("DP-1 (CRTC 42) | flip #5 | commit-to-flip 2.00ms"));
         assert!(rendered.contains("commit=130.0"));
     }
 }

@@ -13,6 +13,12 @@ use crate::image_draw::ImageDrawExt as _;
 /// opaque BGRA8 pixels, which is XRGB8888 on the wire.
 pub const DRM_FORMAT_XRGB8888: u32 = 0x3432_5258;
 
+/// Bounded frame-acquire timeout for per-frame screencast/offscreen stream
+/// targets (2 ms). Prevents a backed-up GPU from stalling the compositor's
+/// single-threaded event loop for up to 2 seconds when screencast is active;
+/// a timeout cleanly drops or retries the stream frame.
+const STREAM_ACQUIRE_TIMEOUT_NS: u64 = 2_000_000;
+
 /// The opaque one-sample pass configuration every capture-surface frame is
 /// recorded with (1x analytic coverage; the compositor output does not
 /// preserve destination alpha between layers).
@@ -432,12 +438,15 @@ pub fn blit_presented_frame(
             crate::presentation::gfx_last_error_detail()
         ))
     })?;
-    let mut frame = dmabuf.surface.begin_frame().map_err(|error| {
-        BlitFailure::Retryable(format!(
-            "capture begin_frame: {error}{}",
-            crate::presentation::gfx_last_error_detail()
-        ))
-    })?;
+    let mut frame = dmabuf
+        .surface
+        .begin_frame_timeout(STREAM_ACQUIRE_TIMEOUT_NS)
+        .map_err(|error| {
+            BlitFailure::Retryable(format!(
+                "capture begin_frame: {error}{}",
+                crate::presentation::gfx_last_error_detail()
+            ))
+        })?;
     let session = begin_opaque_frame(
         &mut dmabuf.canvas,
         &mut frame,
@@ -498,12 +507,15 @@ pub fn render_offscreen_stream_shm(
     cursor: Option<(u32, (f32, f32))>,
     painter: &mut dyn StreamPainter,
 ) -> Result<(), String> {
-    let mut frame = target.surface.begin_frame().map_err(|error| {
-        format!(
-            "begin offscreen stream frame: {error}{}",
-            crate::presentation::gfx_last_error_detail()
-        )
-    })?;
+    let mut frame = target
+        .surface
+        .begin_frame_timeout(STREAM_ACQUIRE_TIMEOUT_NS)
+        .map_err(|error| {
+            format!(
+                "begin offscreen stream frame: {error}{}",
+                crate::presentation::gfx_last_error_detail()
+            )
+        })?;
     let session = begin_opaque_frame(&mut target.canvas, &mut frame, clear)
         .map_err(|error| format!("begin offscreen stream pass: {error}"))?;
     painter.paint_offscreen_frame(device, &session, offscreen_target, geometry, cursor);
@@ -533,12 +545,15 @@ pub fn render_offscreen_stream_dmabuf(
     cursor: Option<(u32, (f32, f32))>,
     painter: &mut dyn StreamPainter,
 ) -> Result<(usize, OwnedFd), BlitFailure> {
-    let mut frame = dmabuf.surface.begin_frame().map_err(|error| {
-        BlitFailure::Retryable(format!(
-            "capture begin_frame: {error}{}",
-            crate::presentation::gfx_last_error_detail()
-        ))
-    })?;
+    let mut frame = dmabuf
+        .surface
+        .begin_frame_timeout(STREAM_ACQUIRE_TIMEOUT_NS)
+        .map_err(|error| {
+            BlitFailure::Retryable(format!(
+                "capture begin_frame: {error}{}",
+                crate::presentation::gfx_last_error_detail()
+            ))
+        })?;
     let session = begin_opaque_frame(&mut dmabuf.canvas, &mut frame, clear)
         .map_err(|error| BlitFailure::Retryable(format!("capture pass: {error}")))?;
     painter.paint_offscreen_frame(device, &session, offscreen_target, geometry, cursor);

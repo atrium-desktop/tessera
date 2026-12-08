@@ -152,6 +152,9 @@ impl fmt::Display for FrameFlags {
 /// Per-stage microsecond breakdown of a single frame's execution.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FrameStages {
+    /// From host dispatch return to render start in the submitting iteration.
+    /// Excluded from render execution time.
+    pub dispatch_to_render_us: u32,
     /// Hardware cursor plane preparation and commit.
     pub cursor_us: u32,
     /// Shell UI tick, layout, and draw-list submission.
@@ -209,8 +212,9 @@ impl fmt::Display for FrameProfile {
         let other_us = s.unattributed_us(self.total_us);
         write!(
             f,
-            "total={:.1}ms [cursor={:.1}ms shell={:.1}ms acquire={:.1}ms render={:.1}ms submit={:.1}ms commit={:.1}ms sync_wait={:.1}ms other={:.1}ms] path={} flags={}",
+            "total={:.1}ms dispatch_to_render={:.1}ms [cursor={:.1}ms shell={:.1}ms acquire={:.1}ms render={:.1}ms submit={:.1}ms commit={:.1}ms sync_wait={:.1}ms other={:.1}ms] path={} flags={}",
             self.total_us as f64 / 1000.0,
+            s.dispatch_to_render_us as f64 / 1000.0,
             s.cursor_us as f64 / 1000.0,
             s.shell_us as f64 / 1000.0,
             s.acquire_us as f64 / 1000.0,
@@ -351,6 +355,7 @@ impl FrameTelemetry {
                     submit_us: 0,
                     commit_us: 0,
                     sync_wait_us: 0,
+                    dispatch_to_render_us: 0,
                 },
                 path: FramePath::Composited,
                 flags: FrameFlags::NONE,
@@ -423,6 +428,7 @@ impl FrameTelemetry {
     ) -> FrameTelemetrySummary {
         let mut sorted = [0u32; FRAME_WINDOW_CAPACITY];
         let mut total_sum: u64 = 0;
+        let mut dispatch_to_render_sum: u64 = 0;
         let mut cursor_sum: u64 = 0;
         let mut shell_sum: u64 = 0;
         let mut acquire_sum: u64 = 0;
@@ -443,6 +449,7 @@ impl FrameTelemetry {
             path_counts_window.increment(profile.path);
 
             let s = &profile.stages;
+            dispatch_to_render_sum += s.dispatch_to_render_us as u64;
             cursor_sum += s.cursor_us as u64;
             shell_sum += s.shell_us as u64;
             acquire_sum += s.acquire_us as u64;
@@ -451,6 +458,8 @@ impl FrameTelemetry {
             commit_sum += s.commit_us as u64;
             sync_wait_sum += s.sync_wait_us as u64;
 
+            stage_max.dispatch_to_render_us =
+                stage_max.dispatch_to_render_us.max(s.dispatch_to_render_us);
             stage_max.cursor_us = stage_max.cursor_us.max(s.cursor_us);
             stage_max.shell_us = stage_max.shell_us.max(s.shell_us);
             stage_max.acquire_us = stage_max.acquire_us.max(s.acquire_us);
@@ -481,6 +490,7 @@ impl FrameTelemetry {
                     submit_us: (submit_sum / count_u64) as u32,
                     commit_us: (commit_sum / count_u64) as u32,
                     sync_wait_us: (sync_wait_sum / count_u64) as u32,
+                    dispatch_to_render_us: (dispatch_to_render_sum / count_u64) as u32,
                 },
             )
         };
@@ -546,6 +556,7 @@ mod tests {
                 submit_us: 500,
                 commit_us,
                 sync_wait_us: 0,
+                dispatch_to_render_us: 0,
             },
             path,
             flags: FrameFlags::DAMAGE_FULL,
@@ -570,7 +581,8 @@ mod tests {
         let mut telemetry = FrameTelemetry::new();
         // 100 frames: 1..=100 ms (in us). Refresh budget is 8.333ms, watchdog is 100ms.
         for ms in 1..=100u32 {
-            let p = sample_profile(ms * 1_000, ms * 500, FramePath::Composited);
+            let mut p = sample_profile(ms * 1_000, ms * 500, FramePath::Composited);
+            p.stages.dispatch_to_render_us = ms * 100;
             let slow = telemetry.record(p, 8_333, 100_000, ms as u64 * 10);
             assert!(slow.is_none(), "100ms is not strictly greater than 100ms");
         }
@@ -593,6 +605,8 @@ mod tests {
         assert_eq!(summary.p95_us, 96_000);
         assert_eq!(summary.p99_us, 100_000);
         assert_eq!(summary.max_us, 150_000);
+        assert_eq!(summary.stage_avg.dispatch_to_render_us, 5_000);
+        assert_eq!(summary.stage_max.dispatch_to_render_us, 10_000);
         assert_eq!(summary.recent_slow_frames.len(), 1);
         assert_eq!(summary.recent_slow_frames[0].since_start_ms, 2_000);
     }
@@ -631,6 +645,7 @@ mod tests {
                 submit_us: 1_000,
                 commit_us: 5_200,
                 sync_wait_us: 239_000,
+                dispatch_to_render_us: 0,
             },
             path: FramePath::Composited,
             flags,

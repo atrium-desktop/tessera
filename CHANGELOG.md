@@ -14,6 +14,34 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.111] - 2026-12-08
+
+### Added
+- **Frame-thread scheduling and flip-window telemetry.** `HostMetricsSnapshot`
+  now reports the compositor frame thread's scheduling policy, realtime
+  priority, nice value, and runqueue wait (`frame_thread`), and the IPC
+  protocol exports per-output flip samples (`OutputFlipSample`) and window
+  summaries (`FlipWindowStats`).
+- **Automated isolated-VT DRM verification guide.** Added
+  `docs/dev/verification/automated-isolated-vt-drm.md` documenting how to run
+  bare-metal KMS verification on a separate TTY without disturbing an active
+  desktop session.
+
+### Changed
+- **Optics v0.0.103.** Pinned all Optics workspace dependencies (`optics-gfx`,
+  `optics-gfx-sys`, `optics-ui`, `optics-ui-sys`, `optics-build`) to `v0.0.103`
+  and removed direct `-sys` dependencies from higher-level crates in favor of
+  the safe `optics-gfx` and `optics-ui` crates.
+- **Compositor resource protection and lock-screen responsiveness.**
+  `tessera.service` now configures `CPUWeight=1000`, `IOWeight=1000`,
+  `MemoryLow=256M`, and `ManagedOOMPreference=omit` to protect the compositor
+  and supervised shell under CPU, I/O, and memory pressure; `tessera-lock`
+  applies best-effort `nice -5` elevation for interactive unlock responsiveness.
+- **Host system action serialization and DRM multi-GPU hardening.** Serialized
+  host service mutations on a dedicated FIFO lane in the runtime, expanded
+  multi-GPU DRM and plane-commit handling, and decomposed large runtime,
+  Wayland, DRM, composite, config, and shell modules into focused submodules.
+
 ## [0.0.110] - 2026-12-07
 
 ### Added

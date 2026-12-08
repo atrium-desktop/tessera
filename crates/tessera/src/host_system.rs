@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::audio::{AudioBackend, AudioSnapshot, PipeWireBackend};
-use crate::host_command::spawn_host_command;
+use crate::host_command::run_host_command;
 
 pub use tessera_desktop::system::BatteryStatus;
 pub use tessera_desktop::system::NetworkState;
@@ -152,27 +152,27 @@ impl HostSystem for LiveHostSystem {
 
     fn set_brightness(&self, level: u8) -> Result<(), String> {
         let amount = format!("{level}%");
-        spawn_host_command("brightnessctl", &["--class=backlight", "set", &amount])
+        run_host_command("brightnessctl", &["--class=backlight", "set", &amount])
     }
 
     fn set_keyboard_brightness(&self, level: u8) -> Result<(), String> {
         let amount = format!("{level}%");
-        spawn_host_command(
+        run_host_command(
             "brightnessctl",
             &["--device=*::kbd_backlight", "set", &amount],
         )
     }
 
     fn suspend(&self) -> Result<(), String> {
-        spawn_host_command("systemctl", &["suspend"])
+        run_host_command("systemctl", &["--no-block", "suspend"])
     }
 
     fn reboot(&self) -> Result<(), String> {
-        spawn_host_command("systemctl", &["reboot"])
+        run_host_command("systemctl", &["--no-block", "reboot"])
     }
 
     fn power_off(&self) -> Result<(), String> {
-        spawn_host_command("systemctl", &["poweroff"])
+        run_host_command("systemctl", &["--no-block", "poweroff"])
     }
 
     fn detect_status(&self) -> SystemStatus {

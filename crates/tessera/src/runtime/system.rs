@@ -1,5 +1,10 @@
 use super::*;
 use crate::host_system::HostSystem;
+use std::collections::VecDeque;
+use std::os::fd::OwnedFd;
+use std::sync::{Arc, mpsc};
+use tessera_desktop::system::{SystemAction, SystemStatus};
+use tessera_protocol::Origin;
 
 /// Publish one normalized live-system snapshot to in-process chrome and IPC.
 pub(super) fn publish_system_status_parts(
@@ -84,10 +89,332 @@ pub(super) fn apply_network_snapshot(
     }
 }
 
+/// Host service mutations run on one FIFO lane, separate from observation
+/// probes and display state. Only the frame owner publishes results.
+pub(super) struct HostActions {
+    jobs: mpsc::SyncSender<(SystemAction, SystemStatus)>,
+    results: mpsc::Receiver<Result<HostUpdate, String>>,
+    queued: VecDeque<HostActionRequest>,
+    pending: Option<HostActionRequest>,
+    wake: Arc<OwnedFd>,
+}
+
+pub(super) struct HostActionRequest {
+    pub action: SystemAction,
+    pub origin: Option<Origin>,
+    pub reply: Option<MutationReply<()>>,
+    pub show_osd: bool,
+}
+
+const HOST_ACTION_CAPACITY: usize = 32;
+
+enum HostUpdate {
+    Volume { level: u8, unmute: bool },
+    Mute(bool),
+    MicrophoneVolume(u8),
+    MicrophoneMute(bool),
+    Brightness(u8),
+    KeyboardBrightness(u8),
+    None,
+}
+
+impl HostUpdate {
+    fn publish(self, status: &mut SystemStatus) {
+        match self {
+            Self::Volume { level, unmute } => {
+                status.volume = Some(level);
+                if unmute {
+                    status.muted = false;
+                }
+            }
+            Self::Mute(muted) => status.muted = muted,
+            Self::MicrophoneVolume(level) => {
+                status.microphone_volume = Some(level);
+                status.microphone_muted = false;
+            }
+            Self::MicrophoneMute(muted) => status.microphone_muted = muted,
+            Self::Brightness(level) => status.brightness = Some(level),
+            Self::KeyboardBrightness(level) => status.kbd_brightness = Some(level),
+            Self::None => {}
+        }
+    }
+}
+
+pub(super) fn action_uses_host_service(action: &SystemAction) -> bool {
+    matches!(
+        action,
+        SystemAction::ToggleMute
+            | SystemAction::StepVolume { .. }
+            | SystemAction::SetVolume { .. }
+            | SystemAction::SetAudioOutput { .. }
+            | SystemAction::SetAudioInput { .. }
+            | SystemAction::SetMicrophoneVolume { .. }
+            | SystemAction::ToggleMicrophoneMute
+            | SystemAction::SetBrightness { .. }
+            | SystemAction::SetKeyboardBrightness { .. }
+            | SystemAction::StepKeyboardBrightness
+            | SystemAction::Suspend
+            | SystemAction::Reboot
+            | SystemAction::PowerOff
+    )
+}
+
+fn perform_host_action(
+    host: &dyn HostSystem,
+    status: &SystemStatus,
+    action: SystemAction,
+) -> Result<HostUpdate, String> {
+    let update = match action {
+        SystemAction::ToggleMute => {
+            host.toggle_mute()?;
+            HostUpdate::Mute(!status.muted)
+        }
+        SystemAction::StepVolume { delta } => {
+            host.step_volume(delta)?;
+            let level =
+                (i16::from(status.volume.unwrap_or(0)) + i16::from(delta)).clamp(0, 100) as u8;
+            HostUpdate::Volume {
+                level,
+                unmute: false,
+            }
+        }
+        SystemAction::SetVolume { level } => {
+            if status.volume == Some(level) {
+                return Ok(HostUpdate::None);
+            }
+            host.set_volume(level)?;
+            HostUpdate::Volume {
+                level,
+                unmute: true,
+            }
+        }
+        SystemAction::SetAudioOutput { name } => {
+            if status.audio_outputs.is_empty() {
+                return Err("no audio outputs: no sound server answered".into());
+            }
+            if !audio_node_observed(&status.audio_outputs, &name) {
+                return Err(format!(
+                    "no audio output named {name}; it may have just appeared, retry after the next status probe"
+                ));
+            }
+            host.set_audio_output(&name)?;
+            HostUpdate::None
+        }
+        SystemAction::SetAudioInput { name } => {
+            if status.audio_inputs.is_empty() {
+                return Err("no audio inputs: no sound server answered".into());
+            }
+            if !audio_node_observed(&status.audio_inputs, &name) {
+                return Err(format!(
+                    "no audio input named {name}; it may have just appeared, retry after the next status probe"
+                ));
+            }
+            host.set_audio_input(&name)?;
+            HostUpdate::None
+        }
+        SystemAction::SetMicrophoneVolume { level } => {
+            if status.microphone_volume == Some(level) {
+                return Ok(HostUpdate::None);
+            }
+            host.set_microphone_volume(level)?;
+            HostUpdate::MicrophoneVolume(level)
+        }
+        SystemAction::ToggleMicrophoneMute => {
+            if status.audio_inputs.is_empty() && status.microphone_volume.is_none() {
+                return Err("no microphone: no sound server answered".into());
+            }
+            host.toggle_microphone_mute()?;
+            HostUpdate::MicrophoneMute(!status.microphone_muted)
+        }
+        SystemAction::SetBrightness { level } => {
+            if status.brightness == Some(level) {
+                return Ok(HostUpdate::None);
+            }
+            host.set_brightness(level)?;
+            HostUpdate::Brightness(level)
+        }
+        SystemAction::SetKeyboardBrightness { level } => {
+            if status.kbd_brightness == Some(level) {
+                return Ok(HostUpdate::None);
+            }
+            host.set_keyboard_brightness(level)?;
+            HostUpdate::KeyboardBrightness(level)
+        }
+        SystemAction::StepKeyboardBrightness => {
+            let level = crate::host_system::next_keyboard_brightness(
+                status.kbd_brightness,
+                status.kbd_brightness_levels,
+            );
+            host.set_keyboard_brightness(level)?;
+            HostUpdate::KeyboardBrightness(level)
+        }
+        SystemAction::Suspend => {
+            host.suspend()?;
+            HostUpdate::None
+        }
+        SystemAction::Reboot => {
+            host.reboot()?;
+            HostUpdate::None
+        }
+        SystemAction::PowerOff => {
+            host.power_off()?;
+            HostUpdate::None
+        }
+        _ => return Err("system action does not use a host service".into()),
+    };
+    Ok(update)
+}
+
+impl HostActions {
+    pub(super) fn spawn(host: Arc<dyn HostSystem>, wake: Arc<OwnedFd>) -> std::io::Result<Self> {
+        let (jobs, inbox) = mpsc::sync_channel(1);
+        let (send_result, results) = mpsc::sync_channel(1);
+        let worker_wake = Arc::clone(&wake);
+        std::thread::Builder::new()
+            .name("tessera-host-actions".into())
+            .spawn(move || {
+                super::sched::mark_background();
+                while let Ok((action, status)) = inbox.recv() {
+                    if send_result
+                        .send(perform_host_action(&*host, &status, action))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    super::capture::signal_completion(&worker_wake);
+                }
+            })?;
+        Ok(Self {
+            jobs,
+            results,
+            queued: VecDeque::new(),
+            pending: None,
+            wake,
+        })
+    }
+
+    /// Return an unqueued request when the bounded service lane is full.
+    pub(super) fn enqueue(&mut self, request: HostActionRequest) -> Option<HostActionRequest> {
+        if self.queued.len() >= HOST_ACTION_CAPACITY {
+            return Some(request);
+        }
+        self.queued.push_back(request);
+        super::capture::signal_completion(&self.wake);
+        None
+    }
+}
+
+impl CompositorRuntime<'_> {
+    pub(super) fn advance_host_actions(&mut self) {
+        if self.probes.host_actions.pending.is_some() {
+            let result = match self.probes.host_actions.results.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => Err("host service worker stopped".into()),
+            };
+            if let Some(request) = self.probes.host_actions.pending.take() {
+                self.finish_host_action(request, result);
+                // A multi-step host command may have changed the machine
+                // even when a later step failed.
+                let _ = self.probes.status_refresh_tx.try_send(());
+            }
+        }
+        for _ in 0..super::frame_mailbox::PER_ITERATION {
+            let Some(request) = self.probes.host_actions.queued.pop_front() else {
+                return;
+            };
+            let refusal = if self.server.session_locked() || !self.host.is_active() {
+                Some("session is locked or inactive".to_owned())
+            } else if request.reply.as_ref().is_some_and(MutationReply::expired) {
+                Some("host action expired before dispatch".to_owned())
+            } else {
+                request.action.validate().err().map(str::to_owned)
+            };
+            if let Some(reason) = refusal {
+                self.finish_host_action(request, Err(reason));
+                continue;
+            }
+            if self
+                .probes
+                .host_actions
+                .jobs
+                .try_send((request.action.clone(), self.probes.system_status.clone()))
+                .is_err()
+            {
+                self.finish_host_action(request, Err("host service worker unavailable".into()));
+                continue;
+            }
+            self.probes.host_actions.pending = Some(request);
+            return;
+        }
+        if !self.probes.host_actions.queued.is_empty() {
+            super::capture::signal_completion(&self.capture.capture_worker.wake_handle());
+        }
+    }
+
+    pub(super) fn enqueue_host_action(&mut self, request: HostActionRequest) {
+        if let Some(request) = self.probes.host_actions.enqueue(request) {
+            self.finish_host_action(request, Err("host action queue is full".into()));
+        }
+    }
+
+    fn finish_host_action(
+        &mut self,
+        request: HostActionRequest,
+        result: Result<HostUpdate, String>,
+    ) {
+        let result = result.map(|update| {
+            update.publish(&mut self.probes.system_status);
+            publish_system_status_parts(
+                &self.probes.system_status,
+                &mut self.shell,
+                &self.live,
+                &self.ipc,
+            );
+            if request.show_osd
+                && self.host.is_active()
+                && !self.server.session_locked()
+                && let Some(params) = osd_for_action(
+                    &request.action,
+                    &self.probes.system_status,
+                    self.shell.localizer(),
+                )
+            {
+                self.server
+                    .send_shell_command(&tessera_wayland::ShellCommand::ShowOsd(params));
+            }
+            self.damage.chrome_dirty = true;
+        });
+        if let Some(origin) = request.origin {
+            let effect = match &result {
+                Ok(()) => tessera_protocol::Effect::Applied,
+                Err(reason) => tessera_protocol::Effect::Refused {
+                    reason: reason.clone(),
+                },
+            };
+            journal_effect_and_broadcast(
+                &self.journal,
+                &self.ipc,
+                self.start.elapsed().as_millis() as u64,
+                origin,
+                tessera_protocol::Command::System {
+                    action: request.action,
+                },
+                effect,
+            );
+        } else if let Err(reason) = &result {
+            log::warn!("system control: {reason}");
+        }
+        if let Some(reply) = request.reply {
+            reply.send(result);
+        }
+    }
+}
+
 /// Apply one immediate system control through the authoritative runtime path.
 ///
-/// Host operations are delegated to [`HostSystem`], keeping the compositor main
-/// loop decoupled from platform specifics or simulation environments.
+/// Executes actions whose authority belongs to the compositor or whose
+/// service handles already provide asynchronous dispatch.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_system_action(
     server: &mut tessera_wayland::Server,
@@ -99,7 +426,6 @@ pub(super) fn apply_system_action(
     network: &crate::network::NetworkHandle,
     bluetooth: &crate::bluetooth::BluetoothHandle,
     casting: &crate::casting::CastHandle,
-    host_system: &dyn HostSystem,
     action: tessera_desktop::system::SystemAction,
 ) -> Result<(), String> {
     use tessera_desktop::system::SystemAction;
@@ -107,105 +433,6 @@ pub(super) fn apply_system_action(
     action.validate().map_err(str::to_owned)?;
     validate_session_boundary(server.session_lock_confirmed(), &action)?;
     match action {
-        SystemAction::ToggleMute => {
-            host_system.toggle_mute()?;
-            status.muted = !status.muted;
-        }
-        SystemAction::StepVolume { delta } => {
-            host_system.step_volume(delta)?;
-            let current = status.volume.unwrap_or(0) as i16;
-            status.volume = Some((current + i16::from(delta)).clamp(0, 100) as u8);
-        }
-        SystemAction::SetVolume { level } => {
-            if status.volume != Some(level) {
-                host_system.set_volume(level)?;
-                status.volume = Some(level);
-                // A level write ends the mute — on the live backend it is the
-                // second half of the same intent (`set_default_volume`), because
-                // the server does not clear it on its own (measured). The mock
-                // mirrors the whole contract, so this assignment is not an
-                // assumption about the machine: it restates what the backend
-                // just did, and the next probe would correct it if the backend
-                // had not.
-                if status.muted {
-                    status.muted = false;
-                }
-            }
-        }
-        SystemAction::SetAudioOutput { name } => {
-            // Forward the intent; the server owns routing. The default marker in
-            // `status` moves on the next probe, never here — a stream may pin
-            // its own target, so "the default moved" is the server's statement
-            // to make (ADR-0215).
-            //
-            // The name must be one the last probe observed. Not because a
-            // just-connected device is illegitimate, but because an
-            // unresolvable name is not rejected by the sound server: the write
-            // succeeds, and WirePlumber *persists* it as the stored default,
-            // evicting the user's real preference (`default-nodes` state,
-            // `[INV-AUDIO-2]`). A retryable refusal after the next probe is the
-            // honest failure; silently discarding the saved default is not.
-            if status.audio_outputs.is_empty() {
-                return Err("no audio outputs: no sound server answered".into());
-            }
-            if !audio_node_observed(&status.audio_outputs, &name) {
-                return Err(format!(
-                    "no audio output named {name}; it may have just appeared, retry after the next status probe"
-                ));
-            }
-            host_system.set_audio_output(&name)?;
-        }
-        SystemAction::SetAudioInput { name } => {
-            // The input-side counterpart of `SetAudioOutput`, and refused for
-            // exactly the same reason: the write is name-addressed and the
-            // server accepts a name it cannot resolve, which WirePlumber then
-            // persists as the stored capture default (ADR-0216).
-            if status.audio_inputs.is_empty() {
-                return Err("no audio inputs: no sound server answered".into());
-            }
-            if !audio_node_observed(&status.audio_inputs, &name) {
-                return Err(format!(
-                    "no audio input named {name}; it may have just appeared, retry after the next status probe"
-                ));
-            }
-            host_system.set_audio_input(&name)?;
-        }
-        SystemAction::SetMicrophoneVolume { level } => {
-            if status.microphone_volume != Some(level) {
-                host_system.set_microphone_volume(level)?;
-                status.microphone_volume = Some(level);
-                // The same contract as `SetVolume`: the backend clears the mute
-                // as part of the write, because the server does not (ADR-0216).
-                status.microphone_muted = false;
-            }
-        }
-        SystemAction::ToggleMicrophoneMute => {
-            if status.audio_inputs.is_empty() && status.microphone_volume.is_none() {
-                return Err("no microphone: no sound server answered".into());
-            }
-            host_system.toggle_microphone_mute()?;
-            status.microphone_muted = !status.microphone_muted;
-        }
-        SystemAction::SetBrightness { level } => {
-            if status.brightness != Some(level) {
-                host_system.set_brightness(level)?;
-                status.brightness = Some(level);
-            }
-        }
-        SystemAction::SetKeyboardBrightness { level } => {
-            if status.kbd_brightness != Some(level) {
-                host_system.set_keyboard_brightness(level)?;
-                status.kbd_brightness = Some(level);
-            }
-        }
-        SystemAction::StepKeyboardBrightness => {
-            let next = crate::host_system::next_keyboard_brightness(
-                status.kbd_brightness,
-                status.kbd_brightness_levels,
-            );
-            host_system.set_keyboard_brightness(next)?;
-            status.kbd_brightness = Some(next);
-        }
         SystemAction::SetWifi { enabled } => {
             network.set_enabled(enabled);
             status.wifi_enabled = Some(enabled);
@@ -330,15 +557,7 @@ pub(super) fn apply_system_action(
         SystemAction::SetPowerMode { mode } => {
             apply_power_mode(server, status, idle_inhibits, idle_process, mode);
         }
-        SystemAction::Suspend => {
-            host_system.suspend()?;
-        }
-        SystemAction::Reboot => {
-            host_system.reboot()?;
-        }
-        SystemAction::PowerOff => {
-            host_system.power_off()?;
-        }
+        _ => return Err("host service action requires the worker".into()),
     }
     Ok(())
 }
@@ -469,6 +688,48 @@ pub(super) fn osd_for_action(
 mod tests {
     use super::*;
     use tessera_desktop::system::SystemAction;
+
+    #[test]
+    fn host_worker_wakes_with_an_update_without_overwriting_other_observations() {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::time::Duration;
+
+        let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        assert!(fd >= 0);
+        let wake = Arc::new(unsafe { OwnedFd::from_raw_fd(fd) });
+        let host = Arc::new(crate::host_system::MockHostSystem::new());
+        let host_state = host.state();
+        let held = host_state.lock().unwrap();
+        let worker = HostActions::spawn(host, Arc::clone(&wake)).unwrap();
+        let mut status = SystemStatus::default();
+        worker
+            .jobs
+            .try_send((SystemAction::SetBrightness { level: 55 }, status.clone()))
+            .unwrap();
+
+        let mut events = libc::pollfd {
+            fd: wake.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        assert_eq!(unsafe { libc::poll(&mut events, 1, 0) }, 0);
+        assert!(matches!(
+            worker.results.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        drop(held);
+        assert_eq!(unsafe { libc::poll(&mut events, 1, 2_000) }, 1);
+        let update = worker
+            .results
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap()
+            .unwrap();
+        assert_ne!(status.brightness, Some(55));
+        status.volume = Some(27);
+        update.publish(&mut status);
+        assert_eq!(status.brightness, Some(55));
+        assert_eq!(status.volume, Some(27));
+    }
 
     #[test]
     fn output_power_requires_confirmed_secure_presentation() {

@@ -74,10 +74,12 @@ struct Completion {
     result: Result<(PreparedWallpaper, String), wallpaper::Error>,
 }
 
+const WALLPAPER_QUEUE_CAPACITY: usize = 16;
+
 /// The frame loop owns the latest pending request. Only one load can be
 /// in flight and superseded results never enter the scene.
 pub(super) struct WallpaperLoader {
-    jobs: mpsc::Sender<Work>,
+    jobs: mpsc::SyncSender<Work>,
     completions: mpsc::Receiver<Completion>,
     pending: Option<Load>,
     in_flight: Option<Arc<AtomicBool>>,
@@ -86,8 +88,8 @@ pub(super) struct WallpaperLoader {
 
 impl WallpaperLoader {
     pub(super) fn spawn(wake: Arc<OwnedFd>) -> std::io::Result<Self> {
-        let (jobs, requests) = mpsc::channel();
-        let (completed, completions) = mpsc::channel();
+        let (jobs, requests) = mpsc::sync_channel(WALLPAPER_QUEUE_CAPACITY);
+        let (completed, completions) = mpsc::sync_channel(WALLPAPER_QUEUE_CAPACITY);
         let worker = std::thread::Builder::new()
             .name("tessera-wallpaper".into())
             .spawn(move || {
@@ -183,7 +185,7 @@ impl CompositorRuntime<'_> {
     pub(super) fn advance_wallpaper(&mut self) {
         let locked = self.server.session_locked() || !self.host.is_active();
         for index in 0.. {
-            let Some(request) = self.wallpaper_control_rx.take(index) else {
+            let Some(request) = self.ingress.wallpaper_control_rx.take(index) else {
                 break;
             };
             let load = Load {

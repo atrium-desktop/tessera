@@ -8,8 +8,10 @@
 //! - [`motion`]: Motion dynamics powered by `optics_ui::motion` (slide/fade & magnification springs).
 //! - [`rendering`]: Pure presentation projection onto optics-ui Frame, Live Previews, and elevation.
 
+mod hover_preview;
+pub mod interaction;
 pub mod motion;
-pub mod rendering;
+mod rendering;
 pub mod state;
 
 #[cfg(test)]

@@ -68,7 +68,7 @@ impl CompositorRuntime<'_> {
         client_cursor_on_hw_plane: bool,
         frame_capture_pending: bool,
     ) -> OutputLayerPlans {
-        if !self.presentation_policy.allows_direct_scanout() {
+        if !self.bypass.presentation_policy.allows_direct_scanout() {
             let primary = tessera_composite::presentation::plan_scanout(
                 tessera_composite::presentation::ScanoutSceneFacts::default(),
                 physical_size,
@@ -110,9 +110,12 @@ impl CompositorRuntime<'_> {
         let blockers = tessera_composite::presentation::OutputSceneBlockers {
             session_locked: self.server.session_locked(),
             capture_pending: frame_capture_pending
-                || self.pending_capture.is_some()
-                || self.pending_interaction_domain_capture.is_some(),
-            screenshot_freeze: self.screenshot_freeze.armed,
+                || self.capture.pending_capture.is_some()
+                || self
+                    .interaction_domains
+                    .pending_interaction_domain_capture
+                    .is_some(),
+            screenshot_freeze: self.capture.screenshot_freeze.armed,
             transition_pending: self.server.transitions_pending(),
             overview_active: self.shell.overview_active(),
             window_switcher_active: self.shell.window_switcher_active(),
@@ -297,7 +300,7 @@ impl CompositorRuntime<'_> {
         }
 
         let overlays = if tessera_composite::presentation::overlay_plan_permitted(&primary)
-            && self.presentation_policy.allows_overlay()
+            && self.bypass.presentation_policy.allows_overlay()
         {
             self.plan_overlay_layers(
                 blockers,
@@ -318,10 +321,10 @@ impl CompositorRuntime<'_> {
             .filter_map(|audit| audit.output.clone())
             .collect();
         let underlays = if tessera_composite::presentation::overlay_plan_permitted(&primary)
-            && self.presentation_policy.allows_underlay()
+            && self.bypass.presentation_policy.allows_underlay()
             && !blockers.mirror_present
         {
-            let mut tracker = std::mem::take(&mut self.underlay_activity);
+            let mut tracker = std::mem::take(&mut self.bypass.underlay_activity);
             let result = self.plan_underlay_layers(
                 &mut tracker,
                 blockers,
@@ -331,7 +334,7 @@ impl CompositorRuntime<'_> {
                 scale,
                 &accepted_overlay_outputs,
             );
-            self.underlay_activity = tracker;
+            self.bypass.underlay_activity = tracker;
             result
         } else {
             Vec::new()
@@ -452,7 +455,7 @@ impl CompositorRuntime<'_> {
                 });
                 let underlay_zpos = plane.and_then(|plane| plane.underlay_zpos);
                 let primary_zpos = plane.and_then(|plane| plane.primary_zpos_for_underlay);
-                let kms_rejected = self.overlay_rejections.is_rejected(
+                let kms_rejected = self.bypass.overlay_rejections.is_rejected(
                     &tessera_composite::presentation::OverlayProofKey::new(
                         window.id,
                         frame,
@@ -658,7 +661,7 @@ impl CompositorRuntime<'_> {
         );
 
         plane_facts.kms_rejected = match (candidate, output_name.as_deref()) {
-            (Some(frame), Some(output)) => self.overlay_rejections.is_rejected(
+            (Some(frame), Some(output)) => self.bypass.overlay_rejections.is_rejected(
                 &tessera_composite::presentation::OverlayProofKey::new(
                     window.id,
                     frame,
@@ -851,6 +854,6 @@ impl CompositorRuntime<'_> {
             active.target,
             active.zpos,
         );
-        self.overlay_rejections.record(key);
+        self.bypass.overlay_rejections.record(key);
     }
 }

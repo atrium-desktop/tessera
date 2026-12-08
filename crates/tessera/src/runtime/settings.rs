@@ -4,7 +4,7 @@ impl CompositorRuntime<'_> {
     pub(super) fn publish_settings(&mut self) {
         publish_settings_parts(
             self.settings_revision,
-            &self.system_status,
+            &self.probes.system_status,
             self.config.as_ref(),
             &mut self.shell,
             &self.live,
@@ -59,7 +59,7 @@ impl CompositorRuntime<'_> {
                     .is_some_and(|config| config.ui.reduced_motion),
             );
         }
-        self.screenshot_dir = self
+        self.capture.screenshot_dir = self
             .config
             .as_ref()
             .map(|c| std::path::PathBuf::from(&c.screenshot.save_dir))
@@ -82,7 +82,7 @@ impl CompositorRuntime<'_> {
                 .map(|c| c.input.keyboard)
                 .unwrap_or_default();
             self.server.set_keyboard_repeat(input_status.keyboard);
-            self.system_status.input = input_status;
+            self.probes.system_status.input = input_status;
         }
         if display_changed {
             self.host
@@ -106,7 +106,7 @@ impl CompositorRuntime<'_> {
             {
                 self.input_acc.display_size = (logical.w.max(1) as f32, logical.h.max(1) as f32);
             }
-            self.system_status.display = tessera_desktop::settings::DisplayStatus {
+            self.probes.system_status.display = tessera_desktop::settings::DisplayStatus {
                 configurable: self.host.name() == "drm",
                 topology: configured_display_topology(self.config.as_ref()),
                 outputs: self.server.output_infos_owned(),
@@ -115,7 +115,12 @@ impl CompositorRuntime<'_> {
                 pending_revert_seconds: None,
             };
         }
-        publish_system_status_parts(&self.system_status, &mut self.shell, &self.live, &self.ipc);
+        publish_system_status_parts(
+            &self.probes.system_status,
+            &mut self.shell,
+            &self.live,
+            &self.ipc,
+        );
         self.idle_process.reconfigure(
             self.config
                 .as_ref()
@@ -124,9 +129,9 @@ impl CompositorRuntime<'_> {
         );
         self.shell
             .set_app_catalog(tessera_shell::component::AppCatalog {
-                apps: self.launcher_apps.clone(),
+                apps: self.catalog.launcher_apps.clone(),
                 pinned: Vec::new(),
-                icons: self.icon_cache.as_icon_set(),
+                icons: self.catalog.icon_cache.as_icon_set(),
                 position: tessera_desktop::dock::DockPosition::default(),
             });
         // Theme selection follows the same live-reload contract as the
@@ -148,7 +153,7 @@ impl CompositorRuntime<'_> {
             Some(ConfigCompletion::Reload(Ok(config))) => {
                 // An explicit external edit supersedes an unconfirmed live preview.
                 self.pending_display_revert = None;
-                self.system_status.display.pending_revert_seconds = None;
+                self.probes.system_status.display.pending_revert_seconds = None;
                 self.install_configuration(config);
                 self.settings_revision = self.settings_revision.saturating_add(1);
                 self.publish_settings();
@@ -175,7 +180,7 @@ impl CompositorRuntime<'_> {
             return;
         }
         for index in 0.. {
-            let Some(request) = self.settings_control_rx.take(index) else {
+            let Some(request) = self.ingress.settings_control_rx.take(index) else {
                 break;
             };
             if !request.reply.admit() {
@@ -345,7 +350,7 @@ impl CompositorRuntime<'_> {
                 _ => {}
             }
             self.install_configuration(Some(snapshot));
-            self.system_status.display.pending_revert_seconds = self
+            self.probes.system_status.display.pending_revert_seconds = self
                 .pending_display_revert
                 .as_ref()
                 .map(|_| DISPLAY_REVERT_DURATION.as_secs() as u32);
@@ -379,7 +384,7 @@ impl CompositorRuntime<'_> {
                 | SettingsAction::SetDisplayTopology { .. }
                 | SettingsAction::ConfirmDisplay
         ) {
-            self.system_status.display.error = result.as_ref().err().cloned();
+            self.probes.system_status.display.error = result.as_ref().err().cloned();
         }
         self.damage.chrome_dirty = true;
         self.publish_settings();
@@ -444,15 +449,15 @@ impl CompositorRuntime<'_> {
             .saturating_duration_since(now)
             .as_secs()
             .max(1) as u32;
-        if self.system_status.display.pending_revert_seconds != Some(remaining) {
-            self.system_status.display.pending_revert_seconds = Some(remaining);
+        if self.probes.system_status.display.pending_revert_seconds != Some(remaining) {
+            self.probes.system_status.display.pending_revert_seconds = Some(remaining);
             self.publish_settings();
         }
     }
 
     fn revert_display_preview(&mut self) {
         if let Some(preview) = self.pending_display_revert.take() {
-            self.system_status.display.pending_revert_seconds = None;
+            self.probes.system_status.display.pending_revert_seconds = None;
             self.install_configuration(preview.previous);
             self.settings_revision = self.settings_revision.saturating_add(1);
             self.publish_settings();

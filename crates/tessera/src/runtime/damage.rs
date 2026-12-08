@@ -206,7 +206,7 @@ impl CompositorRuntime<'_> {
         // the panel rate because one term never turns off.
         let first_frame = self.frame_count == 0;
         let forced = self.damage.force_full_redraw;
-        let freeze_capture = self.screenshot_freeze.needs_capture();
+        let freeze_capture = self.capture.screenshot_freeze.needs_capture();
         let lock_changed = session_locked != self.damage.last_session_locked;
         let software_cursor_changed = software_cursor
             && self.damage.last_presented_cursor != Some((cursor_shape, cursor_hidden));
@@ -291,7 +291,7 @@ impl CompositorRuntime<'_> {
                 .set_output_dmabuf_scanout(self.host.output_dmabuf_scanout());
             // A mode, scale, or topology change can change the kernel's
             // answer for an identical overlay key (ADR-0270).
-            self.overlay_rejections.clear();
+            self.bypass.overlay_rejections.clear();
             // Rebuilt outputs start from "No Data" and VRR off; resend all.
             self.output_content_types.clear();
             self.output_vrr.clear();
@@ -319,8 +319,8 @@ impl CompositorRuntime<'_> {
             self.windows = windows;
             self.server.refresh_surface_dmabuf_feedback();
         }
-        let interaction_domains_changed =
-            self.last_interaction_domain_revision != Some(interaction_domain_revision);
+        let interaction_domains_changed = self.interaction_domains.last_interaction_domain_revision
+            != Some(interaction_domain_revision);
         let chrome_mode_changed = self.damage.last_chrome_mode != Some(chrome_mode);
         // Shell mutations applied outside the signed paths (status poller,
         // config reload, app rescan, IPC settings/Interaction Domain control).
@@ -512,14 +512,15 @@ impl CompositorRuntime<'_> {
 
         self.last_ws_sig = Some(ws_sig);
         self.last_outputs_revision = Some(outputs_revision);
-        self.last_interaction_domain_revision = Some(interaction_domain_revision);
+        self.interaction_domains.last_interaction_domain_revision =
+            Some(interaction_domain_revision);
         self.damage.last_session_locked = session_locked;
         self.damage.last_chrome_mode = Some(chrome_mode);
         self.damage.chrome_dirty = false;
 
         // Always collect client damage so surface baseline generations advance
         // in lockstep with client commits across all frames.
-        let active_overlay_surfaces = self.plane_state.active_surface_ids();
+        let active_overlay_surfaces = self.bypass.plane_state.active_surface_ids();
         let (client_split, sampled_surface_ids) =
             self.client_damage(include_client_cursor_overlay, &active_overlay_surfaces);
         let overlay_buffer_changed = client_split.overlay_buffer_changed;

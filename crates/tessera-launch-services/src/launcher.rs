@@ -25,6 +25,7 @@ use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::entries::expand_exec;
 use tessera_desktop::app::Entry;
@@ -263,6 +264,9 @@ fn initialize_interaction_domain_cgroup_root() -> Result<PathBuf, String> {
             "enable delegated cpu/memory/pids controllers: {error}"
         ));
     }
+    // Give the compositor host leaf 10x default CPU weight so it dominates
+    // sibling Interaction Domain sandboxes under the same delegated service root.
+    let _ = std::fs::write(host.join("cpu.weight"), b"1000");
     Ok(root)
 }
 
@@ -327,7 +331,7 @@ impl ProcessCgroup {
         // child itself before it can exec or fork.
         unsafe {
             command.pre_exec(move || {
-                release_inherited_affinity()?;
+                reset_inherited_scheduling()?;
                 let attached = libc::write(procs, b"0".as_ptr().cast(), 1);
                 if attached == 1 {
                     Ok(())
@@ -491,63 +495,180 @@ impl From<std::io::Error> for LaunchError {
 /// precise starvation the pin exists to prevent, inverted. Every spawn path
 /// must clear the mask before `exec`.
 ///
-/// Async-signal-safe: one `sched_setaffinity(2)`, no allocation. Called from
-/// `pre_exec` closures, hence the `unsafe` at the `pre_exec` site rather than
-/// here.
+/// Async-signal-safe: invokes only `sched_setaffinity(2)`,
+/// `sched_setscheduler(2)`, and `setpriority(2)` with zero allocation. Called
+/// from `pre_exec` closures, hence the `unsafe` at the `pre_exec` site rather
+/// than here.
+///
+/// Resets both CPU affinity and scheduling policy (`SCHED_OTHER`, `nice 0`) so
+/// ordinary desktop applications never inherit the compositor's dedicated CPU
+/// pin, realtime class, or elevated/demoted `nice` value.
 #[cfg(target_os = "linux")]
-fn release_inherited_affinity() -> std::io::Result<()> {
-    // SAFETY: `set` is a fully initialised `cpu_set_t` and `sched_setaffinity(2)`
-    // is async-signal-safe, so this is safe to run in `pre_exec`. Setting all
-    // bits lets the kernel intersect with the online / cpuset-allowed CPUs.
+fn reset_inherited_scheduling() -> std::io::Result<()> {
+    // SAFETY: `set` is a fully initialised `cpu_set_t` and all three syscalls
+    // below are async-signal-safe, so this is safe to run in `pre_exec`.
+    // Setting all affinity bits lets the kernel intersect with the online /
+    // cpuset-allowed CPUs.
     let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
     unsafe { libc::CPU_ZERO(&mut set) };
     for cpu in 0..libc::CPU_SETSIZE as usize {
         unsafe { libc::CPU_SET(cpu, &mut set) };
     }
     let _ = unsafe { libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) };
+    let param = libc::sched_param { sched_priority: 0 };
+    let _ = unsafe { libc::sched_setscheduler(0, libc::SCHED_OTHER, &param) };
+    let _ = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 0) };
     Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
-fn release_inherited_affinity() -> std::io::Result<()> {
+fn reset_inherited_scheduling() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Attach the affinity release to a command about to spawn a client.
+/// Attach the affinity and scheduling reset to a command about to spawn a client.
 fn detach_from_frame_pin(command: &mut Command) {
     // SAFETY: `pre_exec` runs between fork and exec. The closure calls only
-    // `sched_setaffinity(2)`, which is async-signal-safe, and allocates
-    // nothing.
+    // async-signal-safe syscalls and allocates nothing.
     unsafe {
-        command.pre_exec(release_inherited_affinity);
+        command.pre_exec(reset_inherited_scheduling);
     }
 }
 
-/// Launch `source` detached, returning immediately.
-///
-/// Builds the effective command line (`sh -c '<expanded>'`, optionally wrapped
-/// in a terminal emulator for `Terminal=true` entries) and runs it under
-/// `setsid --fork` so the child escapes this process's session. Stdio is
-/// redirected to `/dev/null` unless [`LaunchOpts::foreground`] is set.
-pub fn launch(source: &dyn LaunchSource, opts: &LaunchOpts) -> Result<LaunchReport, LaunchError> {
-    if opts.sandbox.is_some() {
-        return Err(LaunchError::InvalidSandbox(
-            "Interaction Domain sandboxes require launch_managed so their portal and cgroup stay supervised"
-                .into(),
-        ));
-    }
-    let effective = effective_command(source, opts)?;
+/// Demote an internal launcher background thread (e.g. `tessera-launch-reaper`)
+/// off `SCHED_FIFO` and onto `SCHED_OTHER nice +10` with full CPU affinity.
+#[cfg(target_os = "linux")]
+fn demote_background_thread() {
+    let _ = reset_inherited_scheduling();
+    // SAFETY: `setpriority` on tid 0 affects only the calling thread.
+    let _ = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
+}
 
-    let mut cmd = Command::new(SETSID);
+#[cfg(not(target_os = "linux"))]
+fn demote_background_thread() {}
+
+/// Canonical `systemd-run` path used to place ordinary desktop launches into
+/// transient `app.slice` scopes (following systemd's XDG desktop application
+/// integration specification).
+pub const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
+
+static APP_SCOPE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Locate `systemd-run`, preferring the canonical `/usr/bin/systemd-run` path
+/// and falling back to `$PATH` (for NixOS/Guix and non-FHS distributions).
+#[cfg(target_os = "linux")]
+fn find_systemd_run() -> Option<PathBuf> {
+    let canonical = Path::new(SYSTEMD_RUN);
+    if canonical.is_file() {
+        return Some(canonical.to_path_buf());
+    }
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join("systemd-run");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Sanitize a desktop entry ID into a systemd unit-name component.
+fn sanitize_scope_component(app_id: &str) -> String {
+    let base = app_id.strip_suffix(".desktop").unwrap_or(app_id);
+    let mut out = String::with_capacity(base.len().min(48));
+    for ch in base.chars() {
+        if out.len() >= 48 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+            out.push(ch);
+        } else {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "app".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Build a unique `app.slice` transient scope unit name per systemd's XDG
+/// desktop naming convention (`app-tessera-<id>-<pid>-<seq>.scope`).
+fn next_app_scope_unit(app_id: &str) -> String {
+    let component = sanitize_scope_component(app_id);
+    let seq = APP_SCOPE_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("app-tessera-{component}-{}-{seq}.scope", std::process::id())
+}
+
+/// Resolve `systemd-run` when a live systemd `--user` manager is reachable to
+/// host transient `app.slice` scopes for ordinary desktop launches.
+#[cfg(target_os = "linux")]
+fn systemd_user_scope_binary() -> Option<PathBuf> {
+    let binary = find_systemd_run()?;
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    Path::new(&runtime_dir)
+        .join("systemd/private")
+        .exists()
+        .then_some(binary)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn systemd_user_scope_binary() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(test)]
+fn systemd_user_scope_available() -> bool {
+    systemd_user_scope_binary().is_some()
+}
+
+/// Build the command for an ordinary desktop launch.
+///
+/// When `systemd_run` is `Some` (detached launch under a live systemd `--user`
+/// manager), `systemd-run --user --scope --slice=app.slice` moves the launcher
+/// process into a dedicated transient scope under `app.slice` and immediately
+/// `exec`s `setsid --fork ...`. Every process spawned by the application (e.g.
+/// terminal shells, `cargo build`, `lld`) then stays in `app.slice`, isolated
+/// from `tessera.service`'s `session.slice` CPU/IO/memory guardrails.
+fn build_ordinary_launch_command(
+    source: &dyn LaunchSource,
+    effective: &str,
+    opts: &LaunchOpts,
+    systemd_run: Option<&Path>,
+) -> Result<Command, LaunchError> {
+    let mut cmd = if let Some(binary) = systemd_run {
+        let description = if source.name().trim().is_empty() {
+            source.id()
+        } else {
+            source.name()
+        };
+        let mut c = Command::new(binary);
+        c.args([
+            "--user",
+            "--scope",
+            "--slice=app.slice",
+            "--quiet",
+            "--collect",
+            &format!("--unit={}", next_app_scope_unit(source.id())),
+            &format!("--description={description}"),
+            "--",
+            SETSID,
+        ]);
+        c
+    } else {
+        Command::new(SETSID)
+    };
     detach_from_frame_pin(&mut cmd);
     cmd.arg("--fork");
     if opts.foreground {
         // `setsid --wait` reaps the child and mirrors its exit status so a
         // foreground caller can observe outcome.
         cmd.arg("--wait");
-        append_effective_command(&mut cmd, &effective, opts)?;
+        append_effective_command(&mut cmd, effective, opts)?;
     } else {
-        append_effective_command(&mut cmd, &effective, opts)?;
+        append_effective_command(&mut cmd, effective, opts)?;
         cmd.stdout(Stdio::null());
         cmd.stderr(Stdio::null());
     }
@@ -559,6 +680,39 @@ pub fn launch(source: &dyn LaunchSource, opts: &LaunchOpts) -> Result<LaunchRepo
     if let Some(dir) = source.working_dir() {
         cmd.current_dir(dir);
     }
+    Ok(cmd)
+}
+
+/// Launch `source` detached, returning immediately.
+///
+/// Builds the effective command line (`sh -c '<expanded>'`, optionally wrapped
+/// in a terminal emulator for `Terminal=true` entries) and runs it in a
+/// transient `app.slice` systemd user scope (falling back to plain
+/// `setsid --fork` when no systemd user manager is present or if scope setup
+/// exits non-zero) so ordinary user applications never share `tessera.service`'s
+/// `session.slice` cgroup. Stdio is redirected to `/dev/null` unless
+/// [`LaunchOpts::foreground`] is set.
+pub fn launch(source: &dyn LaunchSource, opts: &LaunchOpts) -> Result<LaunchReport, LaunchError> {
+    if opts.sandbox.is_some() {
+        return Err(LaunchError::InvalidSandbox(
+            "Interaction Domain sandboxes require launch_managed so their portal and cgroup stay supervised"
+                .into(),
+        ));
+    }
+    let effective = effective_command(source, opts)?;
+    let scope_binary = if opts.foreground {
+        None
+    } else {
+        systemd_user_scope_binary()
+    };
+    let mut cmd = build_ordinary_launch_command(source, &effective, opts, scope_binary.as_deref())?;
+    let fallback = if scope_binary.is_some() {
+        Some(build_ordinary_launch_command(
+            source, &effective, opts, None,
+        )?)
+    } else {
+        None
+    };
 
     let mut child = cmd.spawn()?;
     let pid = child.id();
@@ -571,17 +725,99 @@ pub fn launch(source: &dyn LaunchSource, opts: &LaunchOpts) -> Result<LaunchRepo
             });
         }
     } else {
-        std::thread::Builder::new()
-            .name("tessera-launch-reaper".into())
-            .spawn(move || {
-                let _ = child.wait();
-            })?;
+        reap_detached(child, fallback);
     }
     Ok(LaunchReport {
         pid,
         sandboxed: false,
         resource_limits_enforced: false,
     })
+}
+
+struct ReapItem {
+    child: std::process::Child,
+    /// Optional plain `setsid --fork` fallback if `systemd-run --user --scope`
+    /// fails at runtime (e.g. stale `systemd/private` socket or broken bus).
+    fallback: Option<Command>,
+}
+
+/// Reap detached launched children on one shared, on-demand background thread
+/// instead of spawning an OS thread per launched application.
+fn reap_detached(child: std::process::Child, fallback: Option<Command>) {
+    use std::sync::{OnceLock, mpsc};
+    use std::time::Duration;
+
+    const REAPER_QUEUE_CAPACITY: usize = 256;
+    const REAP_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+    static REAPER: OnceLock<Option<mpsc::SyncSender<ReapItem>>> = OnceLock::new();
+    let tx = REAPER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<ReapItem>(REAPER_QUEUE_CAPACITY);
+        match std::thread::Builder::new()
+            .name("tessera-launch-reaper".into())
+            .spawn(move || {
+                // `launch()` may be called from the compositor's SCHED_FIFO
+                // frame thread; demote this persistent reaper thread so it
+                // never inherits realtime scheduling or the frame CPU pin.
+                demote_background_thread();
+                let mut children: Vec<ReapItem> = Vec::new();
+                loop {
+                    if children.is_empty() {
+                        match rx.recv() {
+                            Ok(item) => children.push(item),
+                            Err(_) => break,
+                        }
+                    } else {
+                        match rx.recv_timeout(REAP_POLL_INTERVAL) {
+                            Ok(item) => children.push(item),
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    while let Ok(item) = rx.try_recv() {
+                        children.push(item);
+                    }
+                    let mut retries: Vec<ReapItem> = Vec::new();
+                    children.retain_mut(|item| match item.child.try_wait() {
+                        Ok(None) => true,
+                        Ok(Some(status)) => {
+                            if !status.success()
+                                && let Some(mut fb) = item.fallback.take()
+                            {
+                                log::warn!(
+                                    "launch: app.slice scope exited with {status}; retrying with plain setsid"
+                                );
+                                match fb.spawn() {
+                                    Ok(child) => retries.push(ReapItem {
+                                        child,
+                                        fallback: None,
+                                    }),
+                                    Err(error) => {
+                                        log::warn!("launch: plain setsid fallback failed: {error}");
+                                    }
+                                }
+                            }
+                            false
+                        }
+                        Err(_) => false,
+                    });
+                    children.extend(retries);
+                }
+            }) {
+            Ok(_) => Some(tx),
+            Err(error) => {
+                log::warn!("launch: could not start shared child reaper: {error}");
+                None
+            }
+        }
+    });
+
+    if let Some(tx) = tx
+        && let Err(mpsc::TrySendError::Full(mut item) | mpsc::TrySendError::Disconnected(mut item)) =
+            tx.try_send(ReapItem { child, fallback })
+    {
+        let _ = item.child.try_wait();
+    }
 }
 
 /// Launch one Interaction Domain application under a compositor-owned process supervisor.

@@ -45,7 +45,7 @@ impl CompositorRuntime<'_> {
     /// live scene as soon as the request is accepted.
     pub(super) fn drain_capability_pick_controls(&mut self) {
         for index in 0.. {
-            let Some(request) = self.capability_pick_rx.take(index) else {
+            let Some(request) = self.ingress.capability_pick_rx.take(index) else {
                 break;
             };
             match request.action {
@@ -58,18 +58,18 @@ impl CompositorRuntime<'_> {
                         let _ = reply.send(Err("prompt expired before it opened".to_owned()));
                         continue;
                     }
-                    if self.pending_capability_pick.is_some()
-                        || self.pending_confirm_pick.is_some()
-                        || self.pending_secret_prompt.is_some()
-                        || self.pending_app_pick.is_some()
-                        || self.pending_pick.is_some()
+                    if self.prompts.pending_capability_pick.is_some()
+                        || self.prompts.pending_confirm_pick.is_some()
+                        || self.prompts.pending_secret_prompt.is_some()
+                        || self.prompts.pending_app_pick.is_some()
+                        || self.prompts.pending_pick.is_some()
                     {
                         let _ =
                             reply.send(Err("another interactive pick is in progress".to_owned()));
                     } else if self.server.session_locked() || !self.host.is_active() {
                         let _ = reply.send(Err("session is locked or inactive".to_owned()));
                     } else {
-                        self.pending_capability_pick = Some(PendingCapabilityPick {
+                        self.prompts.pending_capability_pick = Some(PendingCapabilityPick {
                             conn_id: request.conn_id,
                             reply,
                         });
@@ -78,6 +78,7 @@ impl CompositorRuntime<'_> {
                 }
                 CapabilityPickControl::Cancel => {
                     if self
+                        .prompts
                         .pending_capability_pick
                         .as_ref()
                         .is_some_and(|pick| pick.conn_id == request.conn_id)
@@ -93,7 +94,7 @@ impl CompositorRuntime<'_> {
     /// chrome, if any. Used by the timeout path, and by the session-lock
     /// path before the lock screen covers the checklist.
     pub(super) fn abandon_pending_capability_pick(&mut self, reason: &str) {
-        if let Some(pick) = self.pending_capability_pick.take() {
+        if let Some(pick) = self.prompts.pending_capability_pick.take() {
             let _ = pick.reply.send(Err(reason.to_owned()));
         }
         self.shell.cancel_capability_pick();

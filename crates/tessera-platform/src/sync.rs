@@ -18,6 +18,7 @@
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::{Duration, Instant};
+use tessera_primitives::completion::{FlipReceipt, FlipState, ReadCompletion};
 
 #[repr(C)]
 struct SyncMergeData {
@@ -79,6 +80,11 @@ pub enum CompletionFence {
     /// must wait for these fences (or synchronize the device) before releasing
     /// retired client buffers.
     Unmerged(Vec<OwnedFd>),
+    /// Some dependencies require dispatching DRM page-flip events.
+    Display {
+        flips: Vec<FlipReceipt>,
+        fences: Vec<OwnedFd>,
+    },
 }
 
 impl CompletionFence {
@@ -95,7 +101,7 @@ impl CompletionFence {
     pub fn live_fd(&self) -> Option<&OwnedFd> {
         match self {
             Self::Live(fd) => Some(fd),
-            Self::Signaled | Self::Unmerged(_) => None,
+            Self::Signaled | Self::Unmerged(_) | Self::Display { .. } => None,
         }
     }
 
@@ -112,6 +118,12 @@ impl CompletionFence {
             Self::Unmerged(fds) => fds
                 .iter()
                 .all(|fence| sync_file_is_signaled(fence.as_raw_fd())),
+            Self::Display { flips, fences } => {
+                flips.iter().all(|flip| flip.state() != FlipState::Pending)
+                    && fences
+                        .iter()
+                        .all(|fence| sync_file_is_signaled(fence.as_raw_fd()))
+            }
         }
     }
 
@@ -140,16 +152,33 @@ impl CompletionFence {
                     _ => Self::Unmerged(live),
                 }
             }
+            Self::Display {
+                mut flips,
+                mut fences,
+            } => {
+                flips.retain(|flip| flip.state() == FlipState::Pending);
+                if flips.is_empty() {
+                    return merge_live_sync_fences(fences);
+                }
+                fences.retain(|fence| !sync_file_is_signaled(fence.as_raw_fd()));
+                Self::Display { flips, fences }
+            }
         }
     }
 
-    /// Move all owned fences into `out` for a subsequent merge.
-    pub fn append_to(self, out: &mut Vec<OwnedFd>) {
-        match self {
-            Self::Signaled => {}
-            Self::Live(fd) => out.push(fd),
-            Self::Unmerged(fds) => out.extend(fds),
-        }
+    pub fn into_read_completions(self) -> Vec<ReadCompletion> {
+        use std::rc::Rc;
+        let (fences, flips) = match self.prune_signaled() {
+            Self::Signaled => return Vec::new(),
+            Self::Live(fd) => return vec![ReadCompletion::SyncFile(Rc::new(fd))],
+            Self::Unmerged(fences) => (fences, Vec::new()),
+            Self::Display { fences, flips } => (fences, flips),
+        };
+        fences
+            .into_iter()
+            .map(|fd| ReadCompletion::SyncFile(Rc::new(fd)))
+            .chain(flips.into_iter().map(ReadCompletion::Flip))
+            .collect()
     }
 
     /// Duplicate the live descriptor(s) held by this completion state.
@@ -177,6 +206,17 @@ impl CompletionFence {
                     _ => Some(Self::Unmerged(cloned)),
                 }
             }
+            Self::Display { flips, fences } => Some(
+                Self::Display {
+                    flips: flips.clone(),
+                    fences: fences
+                        .iter()
+                        .map(OwnedFd::try_clone)
+                        .collect::<Result<_, _>>()
+                        .ok()?,
+                }
+                .prune_signaled(),
+            ),
         }
     }
 
@@ -193,6 +233,9 @@ impl CompletionFence {
                 let raw: Vec<RawFd> = fds.iter().map(AsRawFd::as_raw_fd).collect();
                 wait_raw_fences(&raw, timeout)
             }
+            // Blocking this thread would also block the DRM event dispatch
+            // needed to observe a flip.
+            Self::Display { .. } => self.is_signaled(),
         }
     }
 }
@@ -214,7 +257,7 @@ pub fn sync_file_is_signaled(fd: RawFd) -> bool {
     rc > 0 && (pfd.revents & libc::POLLIN) != 0
 }
 
-fn wait_raw_fences(raw_fds: &[RawFd], timeout: Duration) -> bool {
+pub(crate) fn wait_raw_fences(raw_fds: &[RawFd], timeout: Duration) -> bool {
     let mut pending: Vec<libc::pollfd> = Vec::with_capacity(raw_fds.len());
     for &fd in raw_fds {
         if fd < 0 {
@@ -344,11 +387,23 @@ pub fn merge_live_sync_fences(fences: Vec<OwnedFd>) -> CompletionFence {
 pub fn merge_completions(
     completions: impl IntoIterator<Item = CompletionFence>,
 ) -> CompletionFence {
-    let mut all = Vec::new();
+    let mut fences = Vec::new();
+    let mut flips = Vec::new();
     for completion in completions {
-        completion.append_to(&mut all);
+        match completion {
+            CompletionFence::Signaled => {}
+            CompletionFence::Live(fd) => fences.push(fd),
+            CompletionFence::Unmerged(fds) => fences.extend(fds),
+            CompletionFence::Display {
+                flips: page_flips,
+                fences: sync_files,
+            } => {
+                flips.extend(page_flips);
+                fences.extend(sync_files);
+            }
+        }
     }
-    merge_live_sync_fences(all)
+    CompletionFence::Display { flips, fences }.prune_signaled()
 }
 
 #[cfg(test)]
@@ -398,6 +453,28 @@ mod tests {
             sync_file_is_signaled(fd.as_raw_fd()),
             "signaled eventfd must report signaled"
         );
+    }
+
+    #[test]
+    fn a_display_receipt_is_never_exported_as_a_sync_file() {
+        use tessera_primitives::completion::FlipSignal;
+
+        let (signal, flip) = FlipSignal::pending();
+        let merged = merge_completions([
+            CompletionFence::Display {
+                flips: vec![flip],
+                fences: Vec::new(),
+            },
+            CompletionFence::Live(new_eventfd(0)),
+        ]);
+        assert!(merged.as_raw_fd().is_none());
+        assert!(!merged.is_signaled());
+        signal.presented();
+        let gpu = merged.prune_signaled();
+        let fd = gpu.as_raw_fd().expect("remaining GPU fence");
+        assert!(!gpu.is_signaled());
+        signal_eventfd(fd);
+        assert!(gpu.is_signaled());
     }
 
     #[test]
