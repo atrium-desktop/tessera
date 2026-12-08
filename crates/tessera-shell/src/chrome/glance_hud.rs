@@ -89,7 +89,8 @@ impl GlanceHud {
         } else if self.reduced_motion {
             1.0
         } else {
-            (GLANCE_TTL_MS - age_ms) as f32 / GLANCE_FADE_MS as f32
+            let t = (age_ms - GLANCE_HOLD_MS) as f32 / GLANCE_FADE_MS as f32;
+            1.0 - crate::widgets::motion::smoothstep(t)
         }
     }
 
@@ -297,7 +298,7 @@ impl Chrome for GlanceHud {
     }
 
     fn anim_pending(&self) -> bool {
-        if !self.active {
+        if !self.active || self.reduced_motion {
             return false;
         }
         let age = self.now_ms.saturating_sub(self.raised_ms);

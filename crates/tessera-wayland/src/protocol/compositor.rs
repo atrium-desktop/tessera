@@ -551,8 +551,12 @@ pub(crate) unsafe extern "C" fn surface_commit(
         }
         (*rec).commit_timestamp_ns = (*rec).pending_commit_timestamp_ns.take();
         let old_window_size = (*rec).window.size;
-        if let Some(region) = (*rec).pending_input_region.take() {
+        let mut input_region_changed = false;
+        if let Some(region) = (*rec).pending_input_region.take()
+            && (*rec).input_region != region
+        {
             (*rec).input_region = region;
+            input_region_changed = true;
         }
         if let Some(region) = (*rec).pending_opaque_region.take() {
             (*rec).opaque_region = region;
@@ -803,15 +807,14 @@ pub(crate) unsafe extern "C" fn surface_commit(
             );
         }
         update_surface_enter_leave_events(rec, was_mapped);
-        // A surface appearing or disappearing changes what is under a
-        // stationary cursor. Defer a pointer re-hit to dispatch (protocol
-        // callbacks cannot re-enter the Server here): without it a popup
-        // that maps under the cursor — a Qt menu, a Chrome bubble — never
-        // receives wl_pointer.enter until the next motion, so the client's
-        // pointer tracking stays on the owning toplevel and the first click
-        // after the menu opens is misrouted. Cursor and drag-icon surfaces
+        // A surface appearing, disappearing, or changing its input region while
+        // mapped changes what is under a stationary cursor. Defer a pointer
+        // re-hit to dispatch (protocol callbacks cannot re-enter the Server
+        // here): without it a popup or expanding shell panel (e.g. an autohide
+        // dock sliding out under a resting pointer) never receives
+        // wl_pointer.enter until the next motion. Cursor and drag-icon surfaces
         // track the pointer by design and are excluded.
-        if was_mapped != (*rec).mapped
+        if (was_mapped != (*rec).mapped || (input_region_changed && (*rec).mapped))
             && !(*rec).cursor_role
             && !(*rec).drag_icon_role
             && !(*rec).state.is_null()

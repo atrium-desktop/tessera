@@ -202,8 +202,9 @@ pub enum HotZoneTarget {
     ControlCenter,
     /// Pivot application launcher / intent surface.
     Pivot,
-    /// Toggle Show Desktop (minimize all visible windows, or restore the
-    /// previous layout if unchanged).
+    /// Toggle macOS-style Show Desktop (glide visible windows semi-transparently
+    /// toward the four screen corners to reveal the desktop, or smoothly restore
+    /// them).
     ShowDesktop,
 }
 

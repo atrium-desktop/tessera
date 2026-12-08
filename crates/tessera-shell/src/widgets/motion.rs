@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn spring_critical_damping_has_no_overshoot() {
         let mut spring = Spring::new(0.0);
-        let params = SpringParams::new(360.0, 1.0);
+        let params = SpringParams::critically_damped(360.0);
         let mut overshot = false;
         for _ in 0..2000 {
             spring.advance(100.0, params, 1.0 / 120.0, false);

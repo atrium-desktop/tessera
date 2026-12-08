@@ -59,6 +59,8 @@ const OSD_W: f32 = 260.0;
 const OSD_H: f32 = 68.0;
 const OSD_PAD: f32 = 14.0;
 const GAUGE_H: f32 = 6.0;
+/// Swapchain retirement drain frames after the OSD fades to zero (ADR-0227).
+const RETIRE_DRAIN_FRAMES: u8 = 4;
 
 /// The OSD surface. Holds the current reading and its remaining life; carries no
 /// history, because a reading that has left is not a reading any more.
@@ -70,6 +72,8 @@ pub struct SystemOsd {
     /// Last clock reading seen, so the component can age itself without asking
     /// the host for a second time source.
     now_ms: u64,
+    reduced_motion: bool,
+    retire_frames: u8,
     design: Design,
 }
 
@@ -85,6 +89,8 @@ impl SystemOsd {
             current: None,
             raised_ms: 0,
             now_ms: 0,
+            reduced_motion: false,
+            retire_frames: 0,
             design: Design::dark(),
         }
     }
@@ -93,6 +99,7 @@ impl SystemOsd {
     pub fn show(&mut self, params: OsdParams) {
         self.current = Some(Reading { params });
         self.raised_ms = self.now_ms;
+        self.retire_frames = 0;
     }
 
     /// The current reading, if it is still inside its window.
@@ -103,15 +110,16 @@ impl SystemOsd {
     }
 
     /// Surface opacity for the current age: solid through the hold, then a
-    /// linear drain. Pure, so the curve is testable without a frame.
+    /// smoothstep drain so the exit dissolves instead of stepping linearly.
+    /// Pure, so the curve is testable without a frame.
     fn opacity_at(age_ms: u64) -> f32 {
         if age_ms <= OSD_HOLD_MS {
             1.0
         } else if age_ms >= OSD_TTL_MS {
             0.0
         } else {
-            let remaining = OSD_TTL_MS - age_ms;
-            remaining as f32 / OSD_FADE_MS as f32
+            let t = (age_ms - OSD_HOLD_MS) as f32 / OSD_FADE_MS as f32;
+            1.0 - crate::widgets::motion::smoothstep(t)
         }
     }
 
@@ -148,13 +156,23 @@ impl Chrome for SystemOsd {
             .now_ms
             .saturating_add((raw.dt_seconds.max(0.0) * 1000.0) as u64);
         let Some(reading) = self.live() else {
-            self.current = None;
+            if self.current.is_some() {
+                self.current = None;
+                self.retire_frames = RETIRE_DRAIN_FRAMES;
+            } else if self.retire_frames > 0 {
+                self.retire_frames -= 1;
+            }
             return;
         };
         let age = self.now_ms.saturating_sub(self.raised_ms);
-        let opacity = Self::opacity_at(age);
+        let opacity = if self.reduced_motion {
+            if age < OSD_TTL_MS { 1.0 } else { 0.0 }
+        } else {
+            Self::opacity_at(age)
+        };
         if opacity <= 0.001 {
             self.current = None;
+            self.retire_frames = RETIRE_DRAIN_FRAMES;
             return;
         }
 
@@ -303,8 +321,10 @@ impl Chrome for SystemOsd {
     }
 
     fn update(&mut self, update: ChromeUpdate<'_>) {
-        if let ChromeUpdate::Appearance(design) = update {
-            self.design = *design;
+        match update {
+            ChromeUpdate::Appearance(design) => self.design = *design,
+            ChromeUpdate::ReducedMotion(flag) => self.reduced_motion = flag,
+            _ => {}
         }
     }
 
@@ -319,11 +339,22 @@ impl Chrome for SystemOsd {
     }
 
     fn requires_composition(&self) -> bool {
-        self.live().is_some()
+        self.live().is_some() || self.retire_frames > 0
+    }
+
+    fn damage_pending(&self) -> bool {
+        self.retire_frames > 0
     }
 
     fn anim_pending(&self) -> bool {
-        self.live().is_some()
+        if self.reduced_motion {
+            return false;
+        }
+        let Some(_) = self.live() else {
+            return false;
+        };
+        let age = self.now_ms.saturating_sub(self.raised_ms);
+        (OSD_HOLD_MS..OSD_TTL_MS).contains(&age)
     }
 
     /// The exact instant the reading crosses its window, so the host schedules
@@ -336,7 +367,9 @@ impl Chrome for SystemOsd {
     }
 
     fn damage_regions(&self, _windows: &[Window], display: (f32, f32)) -> Option<Vec<Rect>> {
-        self.live()?;
+        if self.live().is_none() && self.retire_frames == 0 {
+            return None;
+        }
         let rect = Self::rect_for(display);
         // The painted halo reaches past the body; repaint the whole envelope.
         let style = self.design.surfaces.for_role(SurfaceRole::Chip);

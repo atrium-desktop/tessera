@@ -299,6 +299,20 @@ impl Shell {
             .fold(0.0_f32, f32::max)
     }
 
+    /// Per-window hover/selection emphasis from the overview component, shared
+    /// with the compositor's thumbnail pass for synchronized micro-lift and shadow.
+    pub fn overview_emphasis(
+        &self,
+    ) -> std::collections::HashMap<tessera_desktop::window::WindowId, f32> {
+        let mut out = std::collections::HashMap::new();
+        for c in &self.components {
+            for (id, w) in c.overview_emphasis() {
+                out.insert(id, w);
+            }
+        }
+        out
+    }
+
     /// Drain a Hot Zone summon emitted this frame (ADR-0254).
     pub fn take_hot_zone_summon(
         &mut self,

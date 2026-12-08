@@ -2616,8 +2616,18 @@ fn test_inv_arch_110_tearing_control_double_buffering_and_inert_lifecycle() {
 }
 
 #[test]
-fn show_desktop_minimizes_all_visible_windows_and_restores_when_layout_unchanged() {
+fn show_desktop_glides_visible_windows_to_corners_translucent_without_minimizing() {
     let mut server = Server::new().expect("Server::new");
+    server.state.output_geometry = tessera_desktop::output::OutputGeometry {
+        mode: tessera_desktop::output::OutputMode {
+            width: 1920,
+            height: 1080,
+            refresh_mhz: 60_000,
+        },
+        logical_size_override: None,
+        ..Default::default()
+    };
+    server.state.reduced_motion = true;
     let id1 = tessera_desktop::window::WindowId(10);
     let id2 = tessera_desktop::window::WindowId(11);
     let id_already_min = tessera_desktop::window::WindowId(12);
@@ -2630,9 +2640,8 @@ fn show_desktop_minimizes_all_visible_windows_and_restores_when_layout_unchanged
     s1.state = &mut *server.state;
 
     let mut s2 = mapped_toplevel_fixture(id2, 0x1020);
-    s2.position = tessera_primitives::Point { x: 200, y: 120 };
-    s2.window.size = tessera_primitives::Size { w: 800, h: 600 };
-    s2.window.state.maximized = true;
+    s2.position = tessera_primitives::Point { x: 1100, y: 520 };
+    s2.window.size = tessera_primitives::Size { w: 700, h: 500 };
     s2.state = &mut *server.state;
 
     let mut s3 = mapped_toplevel_fixture(id_already_min, 0x1030);
@@ -2643,70 +2652,98 @@ fn show_desktop_minimizes_all_visible_windows_and_restores_when_layout_unchanged
     server.state.surfaces.push(s2.as_mut());
     server.state.surfaces.push(s3.as_mut());
 
-    // First click: minimizes all currently visible windows.
+    // First toggle: activates macOS-style Show Desktop without minimizing.
     assert!(server.toggle_show_desktop());
-    assert!(s1.window.minimized);
-    assert!(s2.window.minimized);
+    assert!(server.show_desktop_active());
+    assert!(!s1.window.minimized);
+    assert!(!s2.window.minimized);
     assert!(s3.window.minimized);
 
-    // Second click with unchanged layout: restores exact previous geometry
-    // and leaves previously minimized windows minimized.
-    assert!(server.toggle_show_desktop());
-    assert!(!s1.window.minimized);
+    // Model positions stay intact while render rects are displaced toward
+    // opposite corners and opacity drops to translucent.
     assert_eq!(s1.position, tessera_primitives::Point { x: 40, y: 60 });
-    assert_eq!(s1.window.size, tessera_primitives::Size { w: 640, h: 480 });
+    assert_eq!(s2.position, tessera_primitives::Point { x: 1100, y: 520 });
+    let r1 = server
+        .transition_render_rect(&s1)
+        .expect("s1 displaced to corner");
+    let r2 = server
+        .transition_render_rect(&s2)
+        .expect("s2 displaced to corner");
+    assert!(r1.origin.x < s1.position.x && r1.origin.y < s1.position.y);
+    assert!(r2.origin.x > s2.position.x && r2.origin.y > s2.position.y);
+    assert!(
+        server
+            .root_render_opacity(&s1)
+            .is_some_and(|a| (a - tessera_desktop::transition::SHOW_DESKTOP_OPACITY).abs() < 1e-5)
+    );
+    assert!(
+        server
+            .root_render_opacity(&s2)
+            .is_some_and(|a| (a - tessera_desktop::transition::SHOW_DESKTOP_OPACITY).abs() < 1e-5)
+    );
+    // Already-minimized windows are not affected.
+    assert!(server.transition_render_rect(&s3).is_none());
 
-    assert!(!s2.window.minimized);
-    assert_eq!(s2.position, tessera_primitives::Point { x: 200, y: 120 });
-    assert_eq!(s2.window.size, tessera_primitives::Size { w: 800, h: 600 });
-    assert!(s2.window.state.maximized);
-
+    // Second toggle: restores all windows cleanly.
+    assert!(server.toggle_show_desktop());
+    assert!(!server.show_desktop_active());
+    assert!(server.transition_render_rect(&s1).is_none());
+    assert!(server.transition_render_rect(&s2).is_none());
+    assert_eq!(server.root_render_opacity(&s1), None);
     assert!(s3.window.minimized);
 
     server.state.surfaces.clear();
 }
 
 #[test]
-fn show_desktop_does_not_restore_stale_layout_after_intermediate_change() {
+fn show_desktop_animates_smoothly_and_reverses_mid_flight() {
     let mut server = Server::new().expect("Server::new");
+    server.state.output_geometry = tessera_desktop::output::OutputGeometry {
+        mode: tessera_desktop::output::OutputMode {
+            width: 1920,
+            height: 1080,
+            refresh_mhz: 60_000,
+        },
+        logical_size_override: None,
+        ..Default::default()
+    };
+    server.epoch = std::time::Instant::now() - std::time::Duration::from_millis(500);
     let id1 = tessera_desktop::window::WindowId(20);
-    let id2 = tessera_desktop::window::WindowId(21);
 
-    enroll_windows_on_current_workspace(&mut server.state, &[id1, id2]);
+    enroll_windows_on_current_workspace(&mut server.state, &[id1]);
 
     let mut s1 = mapped_toplevel_fixture(id1, 0x2010);
-    s1.position = tessera_primitives::Point { x: 50, y: 50 };
+    s1.position = tessera_primitives::Point { x: 100, y: 100 };
     s1.window.size = tessera_primitives::Size { w: 500, h: 400 };
     s1.state = &mut *server.state;
 
-    let mut s2 = mapped_toplevel_fixture(id2, 0x2020);
-    s2.position = tessera_primitives::Point { x: 300, y: 200 };
-    s2.window.size = tessera_primitives::Size { w: 600, h: 500 };
-    s2.state = &mut *server.state;
-
     server.state.surfaces.push(s1.as_mut());
-    server.state.surfaces.push(s2.as_mut());
 
-    // Minimize both windows via Show Desktop.
+    // Entering Show Desktop starts an active animation.
     assert!(server.toggle_show_desktop());
-    assert!(s1.window.minimized);
-    assert!(s2.window.minimized);
+    assert!(server.show_desktop_active());
+    assert!(server.show_desktop_animating());
+    assert!(server.live_transitions_pending());
 
-    // User restores one window manually in between -> layout changed!
-    s1.window.minimized = false;
-    s1.position = tessera_primitives::Point { x: 50, y: 50 };
-    s1.window.size = tessera_primitives::Size { w: 500, h: 400 };
-
-    // Clicking Show Desktop again must NOT restore s2; instead it minimizes s1.
+    // Simulate halfway through the enter flight and toggle to reverse back.
+    let now = server.now_ms();
+    if let Some(sd) = server.state.show_desktop.as_mut() {
+        sd.spring.started_ms = now.saturating_sub(120);
+    }
     assert!(server.toggle_show_desktop());
-    assert!(s1.window.minimized);
-    assert!(s2.window.minimized);
+    assert!(!server.show_desktop_active());
+    assert!(server.show_desktop_animating());
+    let sd = server.state.show_desktop.as_ref().expect("exit flight");
+    assert!(sd.spring.initial_value > 0.0 && sd.spring.initial_value < 1.0);
+    // C¹ continuity: reversing mid-flight preserves non-zero velocity.
+    assert!(sd.spring.initial_velocity > 0.0);
+    assert_eq!(sd.spring.target, 0.0);
 
-    // Clicking Show Desktop once more (now with unchanged layout since the
-    // second minimize) restores only s1, not s2.
+    // Re-toggling during exit flight reverses back toward revealed.
     assert!(server.toggle_show_desktop());
-    assert!(!s1.window.minimized);
-    assert!(s2.window.minimized);
+    assert!(server.show_desktop_active());
+    let sd = server.state.show_desktop.as_ref().expect("re-enter flight");
+    assert_eq!(sd.spring.target, 1.0);
 
     server.state.surfaces.clear();
 }

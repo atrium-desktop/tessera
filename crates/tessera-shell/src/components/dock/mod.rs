@@ -608,6 +608,64 @@ impl Dock {
         Self::revealed_panel_rect(self.position, display, bar_len, self.autohide_reveal())
     }
 
+    /// Single authoritative interactive rectangle for the live Dock bar
+    /// (ADR-0298): covers the live (potentially magnified/widened) panel, any
+    /// inward tile magnification overshoot above the bar, the anchored edge
+    /// bezel gap, and — while expanding — the resting destination corridor so
+    /// moving into the incoming Dock never triggers a premature pointer leave.
+    #[must_use]
+    pub fn live_interactive_bounds(&self, display: (f32, f32)) -> Rect {
+        let tiles = Self::frame_tiles(
+            &self.tile_cache,
+            &self.apps,
+            &self.all_apps,
+            &self.icons,
+            self.catalog_revision,
+            &self.all_windows,
+            None,
+        );
+        let n = tiles.len();
+        let pinned_count = tiles.iter().filter(|tile| tile.pinned).count();
+        let mut max_tile = DOCK_TILE;
+        let widths = tiles.iter().map(|tile| {
+            let size = self
+                .sizes
+                .get(&tile.key)
+                .map_or(DOCK_TILE, |state| state.value.max(DOCK_TILE));
+            max_tile = max_tile.max(size);
+            size
+        });
+        let bar_len = DockState::strip_length(widths, DOCK_TILE_GAP, DOCK_PAD)
+            + Self::section_extra(pinned_count, n);
+        let effective_autohide = self.effective_autohide();
+        let reveal = self.autohide_reveal();
+        let live_panel = if effective_autohide {
+            Self::revealed_panel_rect(self.position, display, bar_len, reveal)
+        } else {
+            Self::panel_rect_for(self.position, bar_len, display)
+        };
+        let overshoot = (max_tile - (DOCK_PANEL_HEIGHT - DOCK_BASELINE_INSET)).max(0.0);
+        let mut interactive =
+            extend_panel_with_overshoot(self.position, live_panel, overshoot, display);
+
+        let idle_timeout = if self.dock_interacted || self.live_preview.is_some() {
+            self.autohide_timeout
+        } else {
+            AUTOHIDE_QUICK_DISMISS_TIMEOUT
+        };
+        let expanding = effective_autohide
+            && reveal > 0.001
+            && self.autohide_idle < idle_timeout
+            && !self.collapse_pending
+            && !self.dismiss_latched;
+        if expanding {
+            let rest = Self::rest_bounds(n, pinned_count, self.position, display);
+            let rest_region = DockState::live_panel_region(self.position, rest, display);
+            interactive = union_rect(interactive, rest_region);
+        }
+        interactive
+    }
+
     /// Animation-stable damage envelope of the panel's painted body.
     #[must_use]
     pub fn capture_footprint(&self, display: (f32, f32)) -> Rect {
@@ -1343,6 +1401,65 @@ fn in_trapezoid_corridor(
             p.1 >= top && p.1 <= bot
         }
     }
+}
+
+/// Extend a panel rectangle to its anchored screen edge and inward by
+/// `overshoot` to cover magnified tile protrusion.
+fn extend_panel_with_overshoot(
+    position: DockPosition,
+    panel: Rect,
+    overshoot: f32,
+    display: (f32, f32),
+) -> Rect {
+    match position {
+        DockPosition::Top => Rect {
+            x: panel.x,
+            y: 0.0,
+            w: panel.w,
+            h: (panel.y + panel.h + overshoot).min(display.1).max(0.0),
+        },
+        DockPosition::Bottom => {
+            let y = (panel.y - overshoot).max(0.0);
+            Rect {
+                x: panel.x,
+                y,
+                w: panel.w,
+                h: (display.1 - y).max(0.0),
+            }
+        }
+        DockPosition::Left => Rect {
+            x: 0.0,
+            y: panel.y,
+            w: (panel.x + panel.w + overshoot).min(display.0).max(0.0),
+            h: panel.h,
+        },
+        DockPosition::Right => {
+            let x = (panel.x - overshoot).max(0.0);
+            Rect {
+                x,
+                y: panel.y,
+                w: (display.0 - x).max(0.0),
+                h: panel.h,
+            }
+        }
+    }
+}
+
+fn union_rect(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x.min(b.x);
+    let y0 = a.y.min(b.y);
+    let x1 = (a.x + a.w).max(b.x + b.w);
+    let y1 = (a.y + a.h).max(b.y + b.h);
+    Rect {
+        x: x0,
+        y: y0,
+        w: (x1 - x0).max(0.0),
+        h: (y1 - y0).max(0.0),
+    }
+}
+
+pub(crate) fn rect_contains_half_open(rect: Rect, point: (f32, f32)) -> bool {
+    point.0 >= rect.x && point.1 >= rect.y && point.0 < rect.x + rect.w && point.1 < rect.y + rect.h
 }
 
 /// 2D point-in-triangle test using signed cross products.

@@ -34,7 +34,7 @@ pub(super) use tessera_composite::presentation::begin_opaque_frame;
 /// Begin an opaque output pass clipped to the accumulated damage for this
 /// ring slot. The full scene may still be submitted, but rasterization,
 /// texture sampling, blending and framebuffer writes stay inside the scissor.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) fn begin_opaque_frame_repaint<'c, 'surface>(
     canvas: &'c mut optics_gfx::Canvas,
     frame: &'c mut optics_gfx::Frame<'surface>,
@@ -174,16 +174,6 @@ impl ScreenshotFreeze {
         }
         self.captures
             .get(self.active_slot?)?
-            .as_ref()
-            .map(|capture| &capture.image)
-    }
-
-    /// This frame's snapshot target, after [`ensure_target`](Self::ensure_target)
-    /// succeeded.
-    #[allow(dead_code)]
-    pub(super) fn target(&self, slot: usize) -> Option<&optics_gfx::Image> {
-        self.captures
-            .get(slot)?
             .as_ref()
             .map(|capture| &capture.image)
     }
@@ -552,9 +542,14 @@ pub(super) fn draw_overview_scene(
     scale: f32,
     scheme: tessera_desktop::settings::ColorScheme,
     progress: f32,
+    emphasis: Option<&std::collections::HashMap<tessera_desktop::window::WindowId, f32>>,
 ) {
+    // Coalesce every SHM upload across rail miniatures and main thumbnails into
+    // one Vulkan upload batch (`vkQueueSubmit`) per frame.
+    let _uploads = device.uploads_begin();
+
     let t = progress.clamp(0.0, 1.0);
-    let scrim_alpha = (200.0 * t).round() as u8;
+    let scrim_alpha = (135.0 * t).round() as u8;
     let (scrim_r, scrim_g, scrim_b) = overview_scrim(scheme);
     canvas.save();
     canvas.fill_rect(
@@ -584,10 +579,40 @@ pub(super) fn draw_overview_scene(
         });
     let display = tessera_primitives::Rect::new(0, 0, logical_size.0 as i32, logical_size.1 as i32);
 
-    // Workspace rail miniatures along the top edge: every workspace on the
-    // output drawn live into its tile, independent of the main grid — an
-    // empty current workspace must not starve the rail.
+    // Top Spaces shelf + workspace rail miniatures: the translucent shelf and
+    // per-tile outer shadows paint *beneath* the live workspace miniatures so
+    // the previews stay crisp and unclouded.
     if rail {
+        let shelf_h = tessera_shell::layout::overview::RAIL_HEIGHT as f32;
+        let (shelf_bg, divider_col) = super::scheme::overview_rail_shelf(scheme, t);
+        canvas.save();
+        if scale != 1.0 {
+            canvas.scale(scale, scale);
+        }
+        canvas.fill_rect(0.0, 0.0, display.size.w as f32, shelf_h, shelf_bg);
+        canvas.fill_rect(0.0, shelf_h - 1.0, display.size.w as f32, 1.0, divider_col);
+        if let Some(output) = snapshot.outputs.first() {
+            let tiles = tessera_shell::layout::overview::rail(display, output.workspaces.len());
+            let tile_shadow =
+                super::scheme::overview_shadow_color(scheme, (72.0 * t).round() as u8);
+            for tile in &tiles {
+                canvas.draw_rrect_shadow(
+                    tile.origin.x as f32,
+                    tile.origin.y as f32,
+                    tile.size.w as f32,
+                    tile.size.h as f32,
+                    10.0,
+                    0.0,
+                    0.0,
+                    4.0,
+                    14.0,
+                    0.0,
+                    tile_shadow,
+                );
+            }
+        }
+        canvas.restore();
+
         draw_workspace_rail_tiles(
             canvas,
             device,
@@ -621,61 +646,120 @@ pub(super) fn draw_overview_scene(
             )
         })
         .collect();
-    // Closest-slot assignment pairs each window with the slot nearest its
-    // real position, in input order; the chrome's hit-testing pairs the same
-    // list the same way, so cells agree.
-    let slots: Vec<tessera_primitives::Rect> =
-        tessera_shell::layout::overview::assign_slots(area, &window_rects)
+    // Mission Control proportional packed layout: pairs each window with its
+    // natural-aspect, centered target rect in input order; the chrome's frames,
+    // labels, and hit-testing compute the exact same layout so cells agree.
+    let targets: Vec<tessera_primitives::Rect> =
+        tessera_shell::layout::overview::mission_control_layout(area, &window_rects)
             .into_iter()
-            .map(|(_, slot)| slot)
+            .map(|(_, target)| target)
             .collect();
-    let cells: std::collections::HashMap<
-        tessera_desktop::window::WindowId,
-        (
-            tessera_primitives::Rect,
-            tessera_primitives::Point,
-            tessera_primitives::Size,
-        ),
-    > = windows
-        .iter()
-        .zip(slots.iter())
-        .map(|(w, slot)| {
-            // Fly-in: the cell starts at the window's real geometry and
-            // lands on its aspect-fitted grid slot as `t` reaches 1.
-            let cell = tessera_shell::layout::overview::animated_cell(
-                *slot,
-                tessera_primitives::Rect {
-                    origin: w.position,
-                    size: w.size,
-                },
-                t,
-            );
-            (w.id, (cell, w.position, w.size))
-        })
-        .collect();
-    let map = move |window: Option<tessera_desktop::window::WindowId>,
-                    natural: tessera_primitives::Rect| {
-        let Some((cell, base, win_size)) = window.and_then(|id| cells.get(&id)) else {
-            return natural;
-        };
-        let k = cell.size.w as f32 / win_size.w.max(1) as f32;
-        let remap = |v: i32, b: i32| (v - b) as f32 * k;
-        tessera_primitives::Rect::new(
-            cell.origin.x + remap(natural.origin.x, base.x).round() as i32,
-            cell.origin.y + remap(natural.origin.y, base.y).round() as i32,
-            (natural.size.w as f32 * k).round().max(1.0) as i32,
-            (natural.size.h as f32 * k).round().max(1.0) as i32,
-        )
-    };
+
+    // Collect the workspace's live preview surfaces once for all windows.
+    let shm = server.client_preview_surface_frames();
+    let dmabuf = server.client_preview_surface_dmabuf_frames();
+    let surface_order = server.client_preview_surface_frame_order();
 
     canvas.save();
     if scale != 1.0 {
         canvas.scale(scale, scale);
     }
-    let shm = server.client_preview_surface_frames();
-    let dmabuf = server.client_preview_surface_dmabuf_frames();
-    let surface_order = server.client_preview_surface_frame_order();
-    renderer.draw_surfaces_ordered_mapped(device, canvas, &surface_order, &shm, &dmabuf, &map);
+    // Paint in window Z-order, raising any emphasized (hovered/selected) window
+    // to the top so its 2% micro-lift and deeper drop shadow never tuck behind
+    // neighboring thumbnails during fly-in or tight packing.
+    let mut draw_order: Vec<usize> = (0..windows.len()).collect();
+    draw_order.sort_by(|&a, &b| {
+        let ea = emphasis
+            .and_then(|map| map.get(&windows[a].id).copied())
+            .unwrap_or(0.0);
+        let eb = emphasis
+            .and_then(|map| map.get(&windows[b].id).copied())
+            .unwrap_or(0.0);
+        ea.total_cmp(&eb).then_with(|| a.cmp(&b))
+    });
+    let corner_radius = tessera_shell::layout::overview::CELL_CORNER_RADIUS * t;
+    for idx in draw_order {
+        let window = &windows[idx];
+        let target = &targets[idx];
+        let w_emph = emphasis
+            .and_then(|map| map.get(&window.id).copied())
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        // Fly-in + synchronized 2% hover/selection micro-lift.
+        let cell = tessera_shell::layout::overview::lifted_cell(
+            tessera_shell::layout::overview::animated_target(
+                *target,
+                tessera_primitives::Rect {
+                    origin: window.position,
+                    size: window.size,
+                },
+                t,
+            ),
+            w_emph,
+        );
+
+        // Analytic outer-only Gaussian drop shadow drawn *beneath* this window
+        // thumbnail in a single batched SDF call — physically accurate Z-order
+        // and strictly transparent inside the thumbnail silhouette.
+        let shadow_alpha = ((92.0 + 46.0 * w_emph) * t).round() as u8;
+        let shadow_blur = 20.0 + 10.0 * w_emph;
+        let shadow_oy = 8.0 + 4.0 * w_emph;
+        canvas.draw_rrect_shadow(
+            cell.origin.x as f32,
+            cell.origin.y as f32,
+            cell.size.w as f32,
+            cell.size.h as f32,
+            corner_radius,
+            0.0,
+            0.0,
+            shadow_oy,
+            shadow_blur,
+            0.0,
+            super::scheme::overview_shadow_color(scheme, shadow_alpha),
+        );
+
+        let target_id = window.id;
+        let base = window.position;
+        let win_size = window.size;
+        let map = move |wid: Option<tessera_desktop::window::WindowId>,
+                        natural: tessera_primitives::Rect| {
+            if wid != Some(target_id) {
+                return tessera_primitives::Rect::new(-100_000, -100_000, 1, 1);
+            }
+            let k = (cell.size.w as f32 / win_size.w.max(1) as f32)
+                .min(cell.size.h as f32 / win_size.h.max(1) as f32);
+            let remap = |v: i32, b: i32| (v - b) as f32 * k;
+            tessera_primitives::Rect::new(
+                cell.origin.x + remap(natural.origin.x, base.x).round() as i32,
+                cell.origin.y + remap(natural.origin.y, base.y).round() as i32,
+                (natural.size.w as f32 * k).round().max(1.0) as i32,
+                (natural.size.h as f32 * k).round().max(1.0) as i32,
+            )
+        };
+        canvas.save();
+        canvas.clip_rect(
+            cell.origin.x as f32,
+            cell.origin.y as f32,
+            cell.size.w as f32,
+            cell.size.h as f32,
+        );
+        renderer.draw_surfaces_ordered_mapped_window_with_style(
+            device,
+            canvas,
+            &surface_order,
+            &shm,
+            &dmabuf,
+            target_id,
+            &map,
+            tessera_composite::MappedSurfaceStyle {
+                opacity: 1.0,
+                brightness: 1.0,
+                rounded_clip: cell,
+                corner_radius,
+            },
+        );
+        canvas.restore();
+    }
     canvas.restore();
 }
 
@@ -1088,6 +1172,9 @@ impl WindowShadowRenderer {
         device: &optics_gfx::Device,
         canvas: &mut optics_gfx::Canvas,
         frame: &mut optics_gfx::Frame<'_>,
+        window_render_rect: impl Fn(
+            tessera_desktop::window::WindowId,
+        ) -> Option<tessera_primitives::Rect>,
         windows: &[tessera_desktop::window::Window],
         scale: f32,
         style: tessera_desktop::window::WindowShadowStyle,
@@ -1159,13 +1246,31 @@ impl WindowShadowRenderer {
             if let Some(Some(cached)) = entry.cached.get(&slot)
                 && cached.key == key
             {
+                let (x, y, w, h) = match window_render_rect(window.id) {
+                    Some(render_rect) => {
+                        let sx = render_rect.size.w as f32 / window.size.w.max(1) as f32;
+                        let sy = render_rect.size.h as f32 / window.size.h.max(1) as f32;
+                        (
+                            render_rect.origin.x as f32 * scale - margin * sx,
+                            render_rect.origin.y as f32 * scale - margin * sy,
+                            cached.w * sx,
+                            cached.h * sy,
+                        )
+                    }
+                    None => (
+                        window.position.x as f32 * scale - margin,
+                        window.position.y as f32 * scale - margin,
+                        cached.w,
+                        cached.h,
+                    ),
+                };
                 out.push(RenderedShadow {
                     window: window.id,
                     raw: cached.raw,
-                    x: window.position.x as f32 * scale - margin,
-                    y: window.position.y as f32 * scale - margin,
-                    w: cached.w,
-                    h: cached.h,
+                    x,
+                    y,
+                    w,
+                    h,
                 });
                 continue;
             }
@@ -1267,16 +1372,40 @@ impl WindowShadowRenderer {
                         continue;
                     }
                     let raw = shadow.as_raw();
-                    let w = mask.size().0 as f32;
-                    let h = mask.size().1 as f32;
-                    entry
-                        .cached
-                        .insert(slot, Some(ShadowSlotCache { key, raw, w, h }));
+                    let base_w = mask.size().0 as f32;
+                    let base_h = mask.size().1 as f32;
+                    entry.cached.insert(
+                        slot,
+                        Some(ShadowSlotCache {
+                            key,
+                            raw,
+                            w: base_w,
+                            h: base_h,
+                        }),
+                    );
+                    let (x, y, w, h) = match window_render_rect(window.id) {
+                        Some(render_rect) => {
+                            let sx = render_rect.size.w as f32 / window.size.w.max(1) as f32;
+                            let sy = render_rect.size.h as f32 / window.size.h.max(1) as f32;
+                            (
+                                render_rect.origin.x as f32 * scale - margin * sx,
+                                render_rect.origin.y as f32 * scale - margin * sy,
+                                base_w * sx,
+                                base_h * sy,
+                            )
+                        }
+                        None => (
+                            window.position.x as f32 * scale - margin,
+                            window.position.y as f32 * scale - margin,
+                            base_w,
+                            base_h,
+                        ),
+                    };
                     out.push(RenderedShadow {
                         window: window.id,
                         raw,
-                        x: window.position.x as f32 * scale - margin,
-                        y: window.position.y as f32 * scale - margin,
+                        x,
+                        y,
                         w,
                         h,
                     });

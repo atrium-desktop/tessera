@@ -13,7 +13,7 @@
 //! - `[INV-HOTZONE-04]` Fullscreen silence: under `SpaceUse::Fullscreen`, all
 //!   eight slots remain hidden and non-interactive.
 
-use optics_ui::{Color, CornerRadii, Frame, Input, LayoutOpts, Rect};
+use optics_ui::{CornerRadii, Frame, Input, LayoutOpts, Rect};
 use tessera_design::{Design, materials};
 use tessera_desktop::hot_zone::{
     HotZoneBinding, HotZonePolicy, HotZoneSlot, HotZoneTarget, HotZoneTrigger,
@@ -376,7 +376,7 @@ impl HotZones {
         display: (f32, f32),
         reveal: f32,
     ) -> (Rect, CornerRadii) {
-        let t = (EDGE_TAB_THICKNESS * reveal).max(1.0);
+        let t = (EDGE_TAB_THICKNESS * reveal).max(0.0);
         let r_edge = t.min(EDGE_TAB_INNER_RADIUS);
         match slot {
             HotZoneSlot::Top => {
@@ -428,7 +428,7 @@ impl HotZones {
                 )
             }
             HotZoneSlot::TopLeft => {
-                let r = (CORNER_ARC_RADIUS * reveal).max(2.0);
+                let r = (CORNER_ARC_RADIUS * reveal).max(0.0);
                 (
                     Rect {
                         x: 0.0,
@@ -440,7 +440,7 @@ impl HotZones {
                 )
             }
             HotZoneSlot::TopRight => {
-                let r = (CORNER_ARC_RADIUS * reveal).max(2.0);
+                let r = (CORNER_ARC_RADIUS * reveal).max(0.0);
                 (
                     Rect {
                         x: (display.0 - r).max(0.0),
@@ -452,7 +452,7 @@ impl HotZones {
                 )
             }
             HotZoneSlot::BottomLeft => {
-                let r = (CORNER_ARC_RADIUS * reveal).max(2.0);
+                let r = (CORNER_ARC_RADIUS * reveal).max(0.0);
                 (
                     Rect {
                         x: 0.0,
@@ -464,7 +464,7 @@ impl HotZones {
                 )
             }
             HotZoneSlot::BottomRight => {
-                let r = (CORNER_ARC_RADIUS * reveal).max(2.0);
+                let r = (CORNER_ARC_RADIUS * reveal).max(0.0);
                 (
                     Rect {
                         x: (display.0 - r).max(0.0),
@@ -734,15 +734,15 @@ impl Chrome for HotZones {
                 continue;
             }
 
-            let dwell_boost = Self::dwell_boost_for(binding, runtime, dwell_threshold);
-            let base = if dwell_boost > 0.01 {
-                self.design.colors.application_accent
-            } else {
-                self.design.colors.menu_text
-            };
-            let (r, g, b, _) = base.components();
+            let dwell_boost =
+                Self::dwell_boost_for(binding, runtime, dwell_threshold).clamp(0.0, 1.0);
             let alpha = ((0.42 + 0.48 * dwell_boost) * reveal * 255.0).round() as u8;
-            let fill = Color::rgba(r, g, b, alpha);
+            let fill = self
+                .design
+                .colors
+                .menu_text
+                .lerp(self.design.colors.application_accent, dwell_boost)
+                .with_alpha(alpha);
 
             frame.place(
                 &format!("tessera-hot-zone-{}", binding.slot.name()),

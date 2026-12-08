@@ -433,6 +433,7 @@ impl Server {
         incoming: tessera_desktop::workspace::WorkspaceId,
         direction: i32,
     ) {
+        self.state.show_desktop = None;
         if self.state.reduced_motion {
             self.state.workspace_slide = None;
             return;
@@ -551,6 +552,34 @@ impl Server {
             self.state.workspace_slide = None;
             settled += 1;
         }
+        let show_desktop_settle = self
+            .state
+            .show_desktop
+            .as_ref()
+            .is_some_and(|sd| !sd.is_animating_at(now) && !sd.settled_notified);
+        if show_desktop_settle {
+            let (window_ids, retire) = if let Some(sd) = self.state.show_desktop.as_mut() {
+                sd.settled_notified = true;
+                (
+                    sd.windows.iter().map(|w| w.id).collect::<Vec<_>>(),
+                    !sd.active,
+                )
+            } else {
+                (Vec::new(), false)
+            };
+            let mut damage_rects = Vec::new();
+            for id in window_ids {
+                let output = self.state.output_rect_for_window(id);
+                if !damage_rects.contains(&output) {
+                    damage_rects.push(output);
+                }
+            }
+            self.state.note_retired_ghost_damage(&damage_rects);
+            if retire {
+                self.state.show_desktop = None;
+            }
+            settled += 1;
+        }
         // A retired ghost's last painted pixels are still on the output. The
         // desktop beneath them must be recomposited exactly once, on a frame
         // that reports the ghost's rect as damage and keeps the loop ticking —
@@ -644,18 +673,44 @@ impl Server {
     }
 
     /// The rect a surface renders at this frame: `Some(interpolated)` while
-    /// its transition is in flight, `None` at the model target (ADR-0029).
+    /// its transition or Show Desktop corner offset is active, `None` at the
+    /// model target (ADR-0029).
     pub(crate) fn transition_render_rect(
         &self,
         s: &SurfaceRec,
     ) -> Option<tessera_primitives::Rect> {
+        let now = self.now_ms();
         let target = tessera_primitives::Rect {
             origin: s.position,
             size: s.window.size,
         };
-        s.window
-            .transition
-            .and_then(|t| t.rect_at(target, self.now_ms()))
+        let mut rect = s.window.transition.and_then(|t| t.rect_at(target, now));
+        if !s.xdg_toplevel.is_null()
+            && let Some((dx, dy)) = self.state.show_desktop.as_ref().and_then(|sd| {
+                let output_rect = self.state.output_rect_for_window(s.window.id);
+                sd.offset_for(s.window.id, target, output_rect, now)
+            })
+        {
+            let mut base = rect.unwrap_or(target);
+            base.origin.x += dx;
+            base.origin.y += dy;
+            rect = Some(base);
+        }
+        rect
+    }
+
+    /// Current presentation rect for a toplevel window when displaced by an
+    /// active geometry transition or macOS-style Show Desktop, or `None` when
+    /// rendering at its model rect.
+    pub fn window_render_rect(
+        &self,
+        id: tessera_desktop::window::WindowId,
+    ) -> Option<tessera_primitives::Rect> {
+        let rec = self.find_surface_by_window_id(id);
+        if rec.is_null() {
+            return None;
+        }
+        unsafe { self.transition_render_rect(&*rec) }
     }
 
     /// Whether any animation record is still in flight *or* a settled ghost
@@ -676,14 +731,17 @@ impl Server {
     /// repaint would make the recorded hand-off damage dead on arrival
     /// (ADR-0220).
     pub fn live_transitions_pending(&self) -> bool {
+        let now = self.now_ms();
         self.workspace_slide_pending()
+            || self.show_desktop_animating()
             || self
                 .state
                 .closing_frames
                 .iter()
-                .any(|frame| frame.transition.is_active_at(self.now_ms()))
+                .any(|frame| frame.transition.is_active_at(now))
             || self.state.live_surfaces().any(|p| unsafe {
-                !(*p).xdg_toplevel.is_null() && self.transition_render_rect(&*p).is_some()
+                !(*p).xdg_toplevel.is_null()
+                    && (*p).window.transition.is_some_and(|t| t.is_active_at(now))
             })
     }
 

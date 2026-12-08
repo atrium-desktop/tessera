@@ -431,6 +431,30 @@ impl Server {
             }
         }
 
+        // While macOS-style Show Desktop is active, clicking a peeking window
+        // in one of the four corners smoothly restores all windows and focuses
+        // that window (without leaking the click into its content).
+        if self.state.active_seat == HUMAN_SEAT && state.is_pressed() && self.show_desktop_active()
+        {
+            let focus = self.hit_test_focus(self.state.pointer_x, self.state.pointer_y);
+            if !focus.is_null() {
+                let is_shell_panel = extensions::shell_panel_presented(&self.state)
+                    .is_some_and(|panel| panel.resource == focus);
+                if !is_shell_panel {
+                    let focused =
+                        unsafe { ffi::wl_resource_get_user_data(focus) as *mut SurfaceRec };
+                    let root = unsafe { surface_root_toplevel(focused) };
+                    if !root.is_null() && unsafe { !(*root).xdg_toplevel.is_null() } {
+                        let window_id = unsafe { (*root).window.id };
+                        let resource = unsafe { (*root).resource };
+                        self.raise_toplevel(resource);
+                        self.dismiss_show_desktop(Some(window_id));
+                        return;
+                    }
+                }
+            }
+        }
+
         // Floating windows expose a compositor-owned outer margin for direct
         // resize. This runs before client button delivery, so the resize halo
         // never activates content in this window or one behind it. Tiled,
@@ -885,7 +909,30 @@ impl Server {
                 }
                 continue;
             }
-            Self::hit_test_tree(s, x, y, &mut hit, 0);
+            let (hit_x, hit_y) = if physical {
+                let (dx, dy) = self
+                    .state
+                    .show_desktop
+                    .as_ref()
+                    .and_then(|sd| {
+                        let root_ref = unsafe { &*root };
+                        let win_rect = tessera_primitives::Rect {
+                            origin: root_ref.position,
+                            size: if root_ref.window.size.w > 0 && root_ref.window.size.h > 0 {
+                                root_ref.window.size
+                            } else {
+                                surface_logical_size(root_ref)
+                            },
+                        };
+                        let output_rect = self.state.output_rect_for_window(window);
+                        sd.offset_for(window, win_rect, output_rect, self.now_ms())
+                    })
+                    .unwrap_or((0, 0));
+                (x - dx as f32, y - dy as f32)
+            } else {
+                (x, y)
+            };
+            Self::hit_test_tree(s, hit_x, hit_y, &mut hit, 0);
         }
         // The shell panel stacks above every client window (ADR-0297). It
         // takes the physical pointer only inside its committed input region.
@@ -950,6 +997,9 @@ impl Server {
         y: f32,
         margin: f32,
     ) -> Option<(*mut SurfaceRec, tessera_desktop::window::ResizeEdges)> {
+        if self.show_desktop_in_effect() {
+            return None;
+        }
         let visible = self.visible();
         let mut layers = Vec::new();
         for p in self.state.live_surfaces() {

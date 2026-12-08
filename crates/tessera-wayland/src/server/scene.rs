@@ -178,6 +178,47 @@ impl Server {
             .unwrap_or((0, 0))
     }
 
+    /// Presentation-only opacity multiplier for a root toplevel (and its
+    /// subsurfaces/popups), combining drag translucency, in-flight window
+    /// transitions (open/close fade), and macOS-style Show Desktop translucency.
+    /// Logical output clip rect for a root toplevel when displaced beyond its
+    /// owning output (Show Desktop corner flight), preventing cross-monitor bleed.
+    pub(crate) fn root_output_clip(&self, root: &SurfaceRec) -> Option<tessera_primitives::Rect> {
+        let now = self.now_ms();
+        let displaced = self
+            .state
+            .show_desktop
+            .as_ref()
+            .is_some_and(|sd| sd.contains(root.window.id, now));
+        displaced.then(|| self.state.output_rect_for_window(root.window.id))
+    }
+
+    pub(crate) fn root_render_opacity(&self, root: &SurfaceRec) -> Option<f32> {
+        let now = self.now_ms();
+        let mut opacity: Option<f32> = None;
+        let multiply = |acc: &mut Option<f32>, factor: f32| {
+            let f = factor.clamp(0.0, 1.0);
+            *acc = Some(acc.map_or(f, |prev| (prev * f).clamp(0.0, 1.0)));
+        };
+        if let Some(drag) = self.state.drag
+            && !drag.attached_toplevel.is_null()
+            && root.xdg_toplevel == drag.attached_toplevel
+        {
+            multiply(&mut opacity, 0.92);
+        } else if let Some(t_alpha) = root.window.transition.and_then(|t| t.opacity_at(now)) {
+            multiply(&mut opacity, t_alpha);
+        }
+        if let Some(sd_alpha) = self
+            .state
+            .show_desktop
+            .as_ref()
+            .and_then(|sd| sd.opacity_for(root.window.id, now))
+        {
+            multiply(&mut opacity, sd_alpha);
+        }
+        opacity
+    }
+
     /// Toplevel ids whose complete surface tree is covered by opaque pixels in
     /// windows stacked above it. Opacity comes from committed Wayland opaque
     /// regions, alpha-free XRGB/XBGR DMA-BUF formats, or the existing
@@ -200,7 +241,10 @@ impl Server {
         // Occlusion is a physical-desktop optimization. While the session lock
         // or overview is active the renderer draws a different scene, and
         // excluding windows here would starve lock-screen compositing.
-        if self.state.session_lock_phase.is_active() || self.workspace_slide_pending() {
+        if self.state.session_lock_phase.is_active()
+            || self.workspace_slide_pending()
+            || self.show_desktop_in_effect()
+        {
             return std::collections::HashSet::new();
         }
         let live = self.state.live_surfaces().collect::<Vec<_>>();
@@ -494,33 +538,25 @@ impl Server {
                 let mut origin = surface_draw_origin(s);
                 origin.x += delta.0;
                 origin.y += delta.1;
-                // ADR-0029 open/close fade: the same transition that drives
-                // the interpolated size also drives an opacity multiplier.
-                // Subsurfaces inherit it from their root through the shared
-                // root delta path; popups below reuse their root's fade.
-                let is_attached_to_drag = if root.is_null() {
-                    false
-                } else if let Some(drag) = self.state.drag
-                    && !drag.attached_toplevel.is_null()
-                {
-                    unsafe { (*root).xdg_toplevel == drag.attached_toplevel }
-                } else {
-                    false
-                };
-                let transition_opacity = if is_attached_to_drag {
-                    Some(0.92)
-                } else if root.is_null() {
+                // ADR-0029 open/close fade & macOS Show Desktop translucency:
+                // subsurfaces and popups inherit the root's presentation opacity.
+                let root_opacity = if root.is_null() {
                     None
                 } else {
-                    unsafe { &*root }
-                        .window
-                        .transition
-                        .and_then(|t| t.opacity_at(self.state.now_ms()))
+                    self.root_render_opacity(unsafe { &*root })
                 };
                 let transition_opacity =
-                    effective_surface_opacity(transition_opacity, s.alpha_multiplier);
-                let opaque_region =
-                    effective_opaque_region(s.opaque_region.as_deref(), s.alpha_multiplier);
+                    effective_surface_opacity(root_opacity, s.alpha_multiplier);
+                let opaque_region = if transition_opacity.is_some() {
+                    None
+                } else {
+                    effective_opaque_region(s.opaque_region.as_deref(), s.alpha_multiplier)
+                };
+                let output_clip = if root.is_null() {
+                    None
+                } else {
+                    self.root_output_clip(unsafe { &*root })
+                };
                 SurfacePixels {
                     id: s.resource as usize,
                     window: if s.xdg_toplevel.is_null() {
@@ -547,6 +583,7 @@ impl Server {
                         transition_size: render_rect.map(|r| r.size),
                         transition_opacity,
                         minimize_warp,
+                        output_clip,
                         ..Default::default()
                     },
                     damage: &s.committed_damage,
@@ -616,31 +653,25 @@ impl Server {
                 let mut origin = surface_draw_origin(s);
                 origin.x += delta.0;
                 origin.y += delta.1;
-                // ADR-0029 open/close fade (see the shm path).
-                let is_attached_to_drag = if root.is_null() {
-                    false
-                } else if let Some(drag) = self.state.drag
-                    && !drag.attached_toplevel.is_null()
-                {
-                    unsafe { (*root).xdg_toplevel == drag.attached_toplevel }
-                } else {
-                    false
-                };
-                let transition_opacity = if is_attached_to_drag {
-                    Some(0.92)
-                } else if root.is_null() {
+                // ADR-0029 open/close fade & macOS Show Desktop translucency (see shm path).
+                let root_opacity = if root.is_null() {
                     None
                 } else {
-                    unsafe { &*root }
-                        .window
-                        .transition
-                        .and_then(|t| t.opacity_at(self.state.now_ms()))
+                    self.root_render_opacity(unsafe { &*root })
                 };
                 let transition_opacity =
-                    effective_surface_opacity(transition_opacity, s.alpha_multiplier);
-                let opaque_region =
+                    effective_surface_opacity(root_opacity, s.alpha_multiplier);
+                let opaque_region = if transition_opacity.is_some() {
+                    None
+                } else {
                     effective_opaque_region(s.opaque_region.as_deref(), s.alpha_multiplier)
-                        .map(|r| r.to_vec());
+                        .map(|r| r.to_vec())
+                };
+                let output_clip = if root.is_null() {
+                    None
+                } else {
+                    self.root_output_clip(unsafe { &*root })
+                };
                 Some(SurfaceDmabuf {
                     id: s.resource as usize,
                     window: if s.xdg_toplevel.is_null() {
@@ -676,6 +707,7 @@ impl Server {
                         transition_size: render_rect.map(|r| r.size),
                         transition_opacity,
                         minimize_warp,
+                        output_clip,
                         ..Default::default()
                     },
                     opaque_region,
@@ -1207,7 +1239,7 @@ impl Server {
                 if child.subsurface_above_parent != want_above {
                     continue;
                 }
-                Self::collect_subtree_shm(child, &mut out, (0, 0), window, 0);
+                Self::collect_subtree_shm(child, &mut out, (0, 0), None, None, window, 0);
             }
         }
         out
@@ -1242,7 +1274,7 @@ impl Server {
                 if child.subsurface_above_parent != want_above {
                     continue;
                 }
-                Self::collect_subtree_dmabuf(child, &mut out, (0, 0), window, 0);
+                Self::collect_subtree_dmabuf(child, &mut out, (0, 0), None, None, window, 0);
             }
         }
         out

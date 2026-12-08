@@ -15,6 +15,7 @@ negative_knowledge: true
 - Deciders: Tessera Maintainers
 - Extends: [ADR-0294](0294-compositor-authority-and-restartable-desktop-shell.md)
   (the concrete shell protocol, supervisor, component inventory and cutover order)
+- Extended by: [ADR-0298](0298-dock-shell-thread-unified-interactive-bounds-and-global-window-sync.md)
 
 ---
 

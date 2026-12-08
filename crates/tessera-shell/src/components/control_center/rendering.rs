@@ -10,7 +10,6 @@ pub(super) enum MenuRowAction {
 
 pub(super) use crate::widgets::geom::contains;
 pub(super) use crate::widgets::icons::keyboard_backlight as kbd_backlight_icon;
-pub(super) use crate::widgets::motion::ease_out_cubic;
 pub(super) use crate::widgets::shapes::render_disc;
 pub(super) use crate::widgets::shapes::render_ring;
 pub(super) use crate::widgets::tiered::{Tier, TieredIndicator, TieredOutcome, tiered_control};

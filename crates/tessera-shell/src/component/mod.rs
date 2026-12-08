@@ -912,6 +912,13 @@ pub trait Chrome {
         0.0
     }
 
+    /// Per-window hover/selection emphasis (`0.0` calm .. `1.0` emphasized)
+    /// sampled at frame start so the compositor's thumbnail micro-lift and
+    /// drop shadow stay in lockstep with the chrome's focus ring.
+    fn overview_emphasis(&self) -> Vec<(tessera_desktop::window::WindowId, f32)> {
+        Vec::new()
+    }
+
     /// Advance and cache the switcher's shared live-preview layout.
     ///
     /// Only the switcher component returns a presentation. The shell calls

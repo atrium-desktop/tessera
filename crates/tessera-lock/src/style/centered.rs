@@ -88,7 +88,10 @@ impl StylePainter for CenteredPainter {
         // A hairline frames both real avatars and the flat initial fallback.
         // It must remain a stroke: filling this shape is what washed the old
         // blue fallback toward white.
-        let (ring_red, ring_green, ring_blue, ring_alpha) = avatar_style.ring.components();
+        let ring_color = avatar_style
+            .ring
+            .with_alpha((f32::from(avatar_style.ring.a()) * progress).round() as u8)
+            .raw();
         canvas.stroke_rrect(
             avatar_x,
             avatar_y,
@@ -96,12 +99,7 @@ impl StylePainter for CenteredPainter {
             avatar_size,
             avatar_size * 0.5,
             0.0,
-            optics_gfx::rgba(
-                ring_red,
-                ring_green,
-                ring_blue,
-                (ring_alpha as f32 * progress).round() as u8,
-            ),
+            ring_color,
             avatar_style.ring_width * frame.scale,
         );
 
@@ -110,8 +108,6 @@ impl StylePainter for CenteredPainter {
         let field_y = (layout.field_y + (1.0 - progress) * 22.0) * frame.scale;
         let field_w = layout.field_width * frame.scale;
         let field_h = layout.field_height * frame.scale;
-        let (error_red, error_green, error_blue, _) =
-            self.visual.design.colors.critical.components();
         canvas.fill_rrect(
             field_x,
             field_y,
@@ -133,10 +129,19 @@ impl StylePainter for CenteredPainter {
             10.0 * frame.scale,
             0.0,
             if frame.state.rejected() {
-                optics_gfx::rgba(error_red, error_green, error_blue, (238.0 * progress) as u8)
+                self.visual
+                    .design
+                    .colors
+                    .critical
+                    .with_alpha((238.0 * progress) as u8)
+                    .raw()
             } else if frame.state.validation_pending() {
-                let (red, green, blue, _) = self.visual.design.colors.validation.components();
-                optics_gfx::rgba(red, green, blue, (168.0 * progress) as u8)
+                self.visual
+                    .design
+                    .colors
+                    .validation
+                    .with_alpha((168.0 * progress) as u8)
+                    .raw()
             } else {
                 optics_gfx::rgba(255, 255, 255, (62.0 * progress) as u8)
             },

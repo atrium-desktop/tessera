@@ -315,9 +315,20 @@ impl WindowSwitcher {
                         if !intersects(panel, card.outer) {
                             continue;
                         }
-                        let is_selected = Some(id) == selected && slot.abs() < 0.5;
-                        let geometry = if is_selected {
-                            preview::selected_geometry(card, PreviewSelectionStyle::Staged, &design)
+                        let focus_t = if Some(id) == selected {
+                            crate::widgets::motion::smoothstep((1.0 - slot.abs()).clamp(0.0, 1.0))
+                        } else {
+                            0.0
+                        };
+                        let geometry = if focus_t > 0.001 {
+                            let staged = preview::selected_geometry(
+                                card,
+                                PreviewSelectionStyle::Staged,
+                                &design,
+                            );
+                            AnimCard::from_card(card)
+                                .lerp(AnimCard::from_card(staged), focus_t)
+                                .to_card()
                         } else {
                             card
                         };

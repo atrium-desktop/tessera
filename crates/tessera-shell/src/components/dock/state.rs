@@ -14,7 +14,6 @@ use tessera_desktop::window::{SpaceUse, Window};
 use super::motion::{
     AUTOHIDE_IDLE_TIMEOUT, DOCK_EDGE_MARGIN, DOCK_PAD, DOCK_PANEL_HEIGHT, DOCK_REVEAL_SLIDE_OFFSET,
     DOCK_SECTION_GAP, DOCK_TILE, DOCK_TILE_GAP, DRAG_THRESHOLD, EDGE_DRAG_PROXIMITY,
-    smoothstep_progress,
 };
 
 /// One application pinned to the dock: the launchable entry plus the lowercased
@@ -238,7 +237,7 @@ impl DockState {
         reveal: f32,
     ) -> Rect {
         let mut rect = Self::panel_rect_for(position, bar_len, display);
-        let offset = DOCK_REVEAL_SLIDE_OFFSET * (1.0 - smoothstep_progress(reveal));
+        let offset = DOCK_REVEAL_SLIDE_OFFSET * (1.0 - reveal.clamp(0.0, 1.0));
         match position {
             DockPosition::Top => rect.y -= offset,
             DockPosition::Bottom => rect.y += offset,

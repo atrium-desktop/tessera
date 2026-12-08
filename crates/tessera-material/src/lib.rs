@@ -369,53 +369,6 @@ pub struct LiquidGlassImage<'filter> {
     _filter: PhantomData<&'filter mut LiquidGlassFilter>,
 }
 
-fn draw_image_rect(
-    canvas: &optics_gfx::CanvasCommands<'_>,
-    image: *mut optics_gfx_sys::optics_gfx_image,
-    dst: sys::optics_gfx_rect,
-) {
-    let geom = optics_gfx_sys::optics_gfx_geometry {
-        kind: optics_gfx_sys::optics_gfx_geom_kind::OPTICS_GFX_GEOM_RECT,
-        _pad: [0; 3],
-        stroke: Default::default(),
-        __bindgen_anon_1: optics_gfx_sys::optics_gfx_geometry__bindgen_ty_1 {
-            rect: optics_gfx_sys::optics_gfx_geom_rect_data { rect: dst },
-        },
-    };
-    let brush = optics_gfx_sys::optics_gfx_brush {
-        kind: optics_gfx_sys::optics_gfx_brush_kind::OPTICS_GFX_BRUSH_IMAGE_PATTERN,
-        blend: optics_gfx_sys::optics_gfx_blend_mode::OPTICS_GFX_BLEND_SRC_OVER,
-        opacity: 1.0,
-        __bindgen_anon_1: optics_gfx_sys::optics_gfx_brush__bindgen_ty_1 {
-            image: optics_gfx_sys::optics_gfx_brush_image_data {
-                image,
-                sampler: std::ptr::null_mut(),
-                src_rect: optics_gfx_sys::optics_gfx_rect {
-                    x: 0.0,
-                    y: 0.0,
-                    w: 0.0,
-                    h: 0.0,
-                },
-                opaque_only: false,
-                tint: 0xFFFFFFFF,
-                clip_rect: optics_gfx_sys::optics_gfx_rect {
-                    x: 0.0,
-                    y: 0.0,
-                    w: 0.0,
-                    h: 0.0,
-                },
-                clip_radii: optics_gfx::CornerRadii::ZERO.to_raw(),
-                clip_curvature: 0.0,
-            },
-        },
-    };
-    let opts = optics_gfx_sys::optics_gfx_canvas_draw_geometry_opts {
-        geom: &geom,
-        brush: &brush,
-    };
-    unsafe { optics_gfx_sys::optics_gfx_canvas_draw_geometry(canvas.as_raw(), &opts) };
-}
-
 impl LiquidGlassImage<'_> {
     /// Where the slab belongs in capture pixels.
     pub fn origin(&self) -> (f32, f32) {
@@ -430,13 +383,29 @@ impl LiquidGlassImage<'_> {
     /// Draw the material at its placement. This is the only correct way to
     /// composite it: the slab's origin is part of the output contract.
     pub fn draw(&self, canvas: &optics_gfx::CanvasCommands<'_>) {
-        let destination = sys::optics_gfx_rect {
-            x: self.origin_x,
-            y: self.origin_y,
-            w: self.width as f32,
-            h: self.height as f32,
-        };
-        draw_image_rect(canvas, self.raw, destination);
+        self.draw_with(canvas, &optics_gfx::ImageDrawOpts::default());
+    }
+
+    /// Draw the material at its placement with orthogonal [`optics_gfx::ImageDrawOpts`].
+    pub fn draw_with(
+        &self,
+        canvas: &optics_gfx::CanvasCommands<'_>,
+        opts: &optics_gfx::ImageDrawOpts<'_>,
+    ) {
+        // SAFETY: `self.raw` is a valid borrowed filter slot image kept alive
+        // by `'filter` for the duration of this frame.
+        unsafe {
+            canvas.draw_raw_image_with(
+                self.raw,
+                (
+                    self.origin_x,
+                    self.origin_y,
+                    self.width as f32,
+                    self.height as f32,
+                ),
+                opts,
+            );
+        }
     }
 }
 
@@ -614,12 +583,28 @@ impl FrostedImage<'_> {
 
     /// Draw the material at its placement.
     pub fn draw(&self, canvas: &optics_gfx::CanvasCommands<'_>) {
-        let destination = sys::optics_gfx_rect {
-            x: self.origin_x,
-            y: self.origin_y,
-            w: self.width as f32,
-            h: self.height as f32,
-        };
-        draw_image_rect(canvas, self.raw, destination);
+        self.draw_with(canvas, &optics_gfx::ImageDrawOpts::default());
+    }
+
+    /// Draw the material at its placement with orthogonal [`optics_gfx::ImageDrawOpts`].
+    pub fn draw_with(
+        &self,
+        canvas: &optics_gfx::CanvasCommands<'_>,
+        opts: &optics_gfx::ImageDrawOpts<'_>,
+    ) {
+        // SAFETY: `self.raw` is a valid borrowed filter slot image kept alive
+        // by `'filter` for the duration of this frame.
+        unsafe {
+            canvas.draw_raw_image_with(
+                self.raw,
+                (
+                    self.origin_x,
+                    self.origin_y,
+                    self.width as f32,
+                    self.height as f32,
+                ),
+                opts,
+            );
+        }
     }
 }

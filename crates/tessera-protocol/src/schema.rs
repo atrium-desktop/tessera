@@ -1647,8 +1647,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<AgentHello>,
     },
-    /// Fetch the live toplevel snapshot, in z-order. Requires `query`.
+    /// Fetch the live toplevel snapshot on the visible workspace, in z-order. Requires `query`.
     GetWindows,
+    /// Fetch the workspace-global live toplevel snapshot across all workspaces,
+    /// in z-order. Replies with [`Response::Windows`]. Requires `query`.
+    GetAllWindows,
     /// Fetch the live workspace/output snapshot. Requires `query`.
     GetWorkspaces,
     /// Fetch the live notification queue. Requires `query`.

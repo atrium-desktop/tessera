@@ -116,7 +116,8 @@ impl CompositorRuntime<'_> {
                     .pending_interaction_domain_capture
                     .is_some(),
             screenshot_freeze: self.capture.screenshot_freeze.armed,
-            transition_pending: self.server.transitions_pending(),
+            transition_pending: self.server.transitions_pending()
+                || self.server.show_desktop_in_effect(),
             overview_active: self.shell.overview_active(),
             window_switcher_active: self.shell.window_switcher_active(),
             mirror_present,
@@ -703,7 +704,8 @@ impl CompositorRuntime<'_> {
                 source,
                 // The outer shadow stays in Primary around the opaque overlay
                 // rect (ADR-0269); only pixel-modulating feedback blocks.
-                scene_feedback: tessera_composite::window_modulates_own_pixels(window),
+                scene_feedback: tessera_composite::window_modulates_own_pixels(window)
+                    || self.server.show_desktop_in_effect(),
                 color_managed,
             }),
             candidate,

@@ -425,9 +425,22 @@ impl Client {
         }
     }
 
-    /// Fetch the live toplevel snapshot.
+    /// Fetch the live toplevel snapshot on the visible workspace.
     pub fn windows(&mut self) -> io::Result<Vec<tessera_desktop::window::Window>> {
         write_msg(&mut self.stream, &Request::GetWindows)?;
+        match read_msg::<_, Response>(&mut self.stream)? {
+            Response::Windows { windows } => Ok(windows),
+            Response::Error { message } => Err(io::Error::other(message)),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("expected Windows, got {other:?}"),
+            )),
+        }
+    }
+
+    /// Fetch the workspace-global live toplevel snapshot across all workspaces.
+    pub fn all_windows(&mut self) -> io::Result<Vec<tessera_desktop::window::Window>> {
+        write_msg(&mut self.stream, &Request::GetAllWindows)?;
         match read_msg::<_, Response>(&mut self.stream)? {
             Response::Windows { windows } => Ok(windows),
             Response::Error { message } => Err(io::Error::other(message)),

@@ -293,3 +293,83 @@ fn a_hidden_or_silenced_dock_takes_no_input() {
     fullscreen.apply_space_use(SpaceUse::Fullscreen);
     assert!(fullscreen.input_region(display, &[], &ws).is_empty());
 }
+
+#[test]
+fn magnified_tile_overshoot_stays_in_input_region_and_keeps_autohide_revealed() {
+    let display = (1920.0, 1080.0);
+    let ws = tessera_desktop::workspace::WorkspaceSnapshot {
+        outputs: Vec::new(),
+    };
+    let catalog = crate::component::AppCatalog {
+        apps: vec![sample_entry("a", "A"), sample_entry("b", "B")],
+        pinned: vec![sample_entry("a", "A"), sample_entry("b", "B")],
+        ..Default::default()
+    };
+    let mut dock = Dock::new();
+    dock.update(ChromeUpdate::AppCatalog(&catalog));
+    dock.set_autohide(true);
+    dock.summon(Some(DockPosition::Bottom));
+    dock.motion.reveal = SpringState::new(1.0);
+    dock.sizes
+        .insert("app:a".to_string(), SpringState::new(DOCK_TILE_MAX));
+
+    // A magnified icon rises ~23px above the 74px resting bar (y = 1080 - 78 = 1002).
+    // Hovering at y = 988 (inside the magnified icon top, above rest_bounds) must
+    // stay captured, stay inside input_region, and keep autohide_idle at 0.
+    let rest = dock.pointer_bounds(display);
+    let above_rest_in_magnified = (rest.x + rest.w * 0.5, rest.y - 14.0);
+    assert!(dock.captures_pointer(
+        above_rest_in_magnified.0,
+        above_rest_in_magnified.1,
+        display,
+        &[],
+        &ws,
+    ));
+    crate::tests::assert_input_region_covers_capture(&dock, display);
+
+    dock.step_autohide_motion(0.016, above_rest_in_magnified, display, false);
+    assert_eq!(dock.autohide_idle, 0.0);
+    assert!(!dock.dismiss_latched);
+
+    // Tile hit-testing must also accept the magnified icon's upper protrusion.
+    let live = dock.live_interactive_bounds(display);
+    let icon_rects = vec![
+        Rect {
+            x: rest.x + DOCK_PAD,
+            y: rest.y + DOCK_PANEL_HEIGHT - DOCK_BASELINE_INSET - DOCK_TILE,
+            w: DOCK_TILE,
+            h: DOCK_TILE,
+        },
+        Rect {
+            x: above_rest_in_magnified.0 - DOCK_TILE_MAX * 0.5,
+            y: rest.y + DOCK_PANEL_HEIGHT - DOCK_BASELINE_INSET - DOCK_TILE_MAX,
+            w: DOCK_TILE_MAX,
+            h: DOCK_TILE_MAX,
+        },
+    ];
+    assert_eq!(
+        rendering::hit_test_tiles(above_rest_in_magnified, live, 1.0, &icon_rects, false, None),
+        Some(1)
+    );
+}
+
+#[test]
+fn out_of_display_pointer_leave_does_not_latch_retreat_during_reveal() {
+    let display = (1920.0, 1080.0);
+    let mut dock = Dock::new();
+    dock.set_autohide(true);
+    dock.summon(Some(DockPosition::Bottom));
+    dock.motion.reveal = SpringState::new(0.5);
+    dock.last_cursor = Some((960.0, 1060.0));
+
+    // Simulate `wl_pointer.leave` sentinel (`AWAY = (-10_000, -10_000)`).
+    dock.step_autohide_motion(0.016, (-10_000.0, -10_000.0), display, false);
+    assert!(
+        !dock.dismiss_latched,
+        "pointer absence must not be misclassified as a directional retreat swipe"
+    );
+    assert_eq!(
+        dock.last_cursor, None,
+        "last_cursor must not be poisoned by out-of-display sentinel coordinates"
+    );
+}

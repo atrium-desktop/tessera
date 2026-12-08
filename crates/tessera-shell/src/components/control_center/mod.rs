@@ -134,7 +134,7 @@ const MENU_SEPARATOR_HEIGHT: f32 = MENU_SEP_GAP * 2.0 + 1.0;
 
 /// Reveal spring (ADR-0176, ADR-0178): critically damped, so the fade and the
 /// slide approach their endpoint from one side only.
-const REVEAL_SPRING: SpringParams = SpringParams::new(480.0, 1.0);
+const REVEAL_SPRING: SpringParams = SpringParams::critically_damped(480.0);
 const REVEAL_SETTLE_VALUE_EPS: f32 = 0.004;
 const REVEAL_SETTLE_VELOCITY_EPS: f32 = 0.04;
 /// Frames the sheet keeps reporting its footprint after its reveal settles
@@ -821,7 +821,10 @@ impl Chrome for ControlCenter {
         }
         let pressed = pressed && self.open;
 
-        let reveal = ease_out_cubic(self.reveal());
+        // Drive slide and opacity directly from the critically damped reveal
+        // spring; layering `ease_out_cubic` on top double-eased enters and
+        // inverted exits into a sluggish-start slam-shut.
+        let reveal = self.reveal().clamp(0.0, 1.0);
         let slide = (1.0 - reveal) * layout::REVEAL_SLIDE;
         let shift = |rect: Rect| Rect {
             x: rect.x + slide,

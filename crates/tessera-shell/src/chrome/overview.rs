@@ -6,13 +6,15 @@
 //! and dismissal. It is a view mode over the same snapshots every other
 //! component reads — it never mutates the window model itself.
 
-use optics_ui::{Align, Color, Frame, Input, LayoutOpts, Rect};
-use tessera_design::Design;
-use tessera_design::materials::{chrome_place, surface_layout};
+use std::collections::HashMap;
+
+use optics_ui::{Align, Color, CornerRadii, Frame, Input, Insets, LayoutOpts, Rect};
+use tessera_design::materials::{chrome_place, place_floating, surface_layout};
+use tessera_design::{Design, SurfaceRole};
 
 use crate::component::{
-    Chrome, ChromeCommand, ChromeEvents, ChromeUpdate, CursorShape, InteractionDomainIntent,
-    Localizer, Message,
+    Chrome, ChromeCommand, ChromeEvents, ChromeUpdate, CursorShape, IconSet,
+    InteractionDomainIntent, Localizer, Message, ellipsize,
 };
 use crate::layout::overview as geom;
 use tessera_authority::interaction_domain::InteractionDomain;
@@ -22,14 +24,22 @@ use tessera_authority::interaction_domain::InteractionDomainSnapshot;
 use tessera_authority::interaction_domain::InteractionDomainState;
 use tessera_desktop::window::Window;
 use tessera_desktop::workspace::WorkspaceSnapshot;
-use tessera_primitives::input::KeyAction;
-use tessera_primitives::input::KeyChar;
-use tessera_primitives::input::key_action;
+use tessera_primitives::input::{KeyAction, KeyChar, Mods, XKB_KEY_ISO_Left_Tab, key_action};
 
 /// Reveal/fade speed (per second, exponential approach).
 const FADE_RATE: f32 = 14.0;
-/// Label strip height under a thumbnail, in logical pixels.
-const LABEL_H: i32 = 22;
+/// Hover/selection emphasis transition speed (per second).
+const EMPHASIS_RATE: f32 = 18.0;
+/// Floating title pill height under a thumbnail, in logical pixels.
+const LABEL_PILL_H: i32 = 26;
+/// Gap between thumbnail bottom edge and its floating title pill.
+const LABEL_PILL_GAP: i32 = 8;
+/// App icon size inside the floating title pill.
+const LABEL_ICON_SIZE: f32 = 16.0;
+/// Horizontal padding inside the floating title pill.
+const LABEL_PILL_PAD_X: f32 = 10.0;
+/// Gap between app icon and title text inside the pill.
+const LABEL_ICON_GAP: f32 = 6.0;
 /// Pointer travel before a press becomes a drag instead of a click.
 const DRAG_THRESHOLD: f32 = 8.0;
 
@@ -41,6 +51,25 @@ pub struct Overview {
     anim_active: bool,
     /// Grid cell index under the cursor this frame.
     hovered: Option<usize>,
+    /// Keyboard-selected window id (arrow keys / Tab), synced cleanly with pointer moves.
+    selected: Option<tessera_desktop::window::WindowId>,
+    /// Selectable target cells from the latest frame, used by `key_char` for
+    /// 2D spatial navigation and `Tab` cycling.
+    nav_cells: Vec<(tessera_desktop::window::WindowId, tessera_primitives::Rect)>,
+    /// Focused window from the latest frame, used as the starting anchor when
+    /// keyboard navigation begins with no active selection.
+    focused_window: Option<tessera_desktop::window::WindowId>,
+    /// Last pointer position so a stationary cursor does not override keyboard
+    /// navigation.
+    last_cursor: Option<(f32, f32)>,
+    /// Per-window animated emphasis (`0.0` calm -> `1.0` hovered/selected),
+    /// driving smooth ring transitions and waking quiescent frames on keyboard nav.
+    emphasis: HashMap<tessera_desktop::window::WindowId, f32>,
+    /// Set when keyboard selection changes so the next frame always repaints
+    /// even if the compositor was quiescent.
+    selection_dirty: bool,
+    /// Decoded application icons for floating window title pills.
+    icons: IconSet,
     /// Workspace rail tile index under the cursor this frame.
     rail_hovered: Option<usize>,
     /// Left button level last frame, so a click fires once on the press edge.
@@ -73,6 +102,13 @@ impl Overview {
             visibility: 0.0,
             anim_active: false,
             hovered: None,
+            selected: None,
+            nav_cells: Vec::new(),
+            focused_window: None,
+            last_cursor: None,
+            emphasis: HashMap::new(),
+            selection_dirty: false,
+            icons: IconSet::default(),
             rail_hovered: None,
             prev_down: false,
             interaction_domains:
@@ -138,6 +174,93 @@ impl Overview {
         self.dragging = false;
         self.interaction_domain_hovered = None;
     }
+
+    fn select_step(&mut self, dir: Option<geom::NavDirection>, reverse_tab: bool) {
+        if self.nav_cells.is_empty() {
+            self.selected = None;
+            return;
+        }
+        let order = geom::reading_order(&self.nav_cells);
+        if order.is_empty() {
+            self.selected = None;
+            return;
+        }
+
+        // If nothing is selected yet, start from the currently focused window
+        // (when present in the selectable set) or the first/last cell in reading order.
+        let Some(current) = self
+            .selected
+            .filter(|id| self.nav_cells.iter().any(|(cid, _)| cid == id))
+        else {
+            let anchor = self
+                .focused_window
+                .filter(|id| self.nav_cells.iter().any(|(cid, _)| cid == id));
+            self.selected = match (dir, anchor) {
+                (Some(d), Some(cur)) => {
+                    geom::navigate_spatial(&self.nav_cells, cur, d).or(Some(cur))
+                }
+                (None, Some(cur)) => {
+                    let pos = order.iter().position(|id| *id == cur).unwrap_or(0);
+                    let next = if reverse_tab {
+                        (pos + order.len() - 1) % order.len()
+                    } else {
+                        (pos + 1) % order.len()
+                    };
+                    Some(order[next])
+                }
+                (_, None) => {
+                    if reverse_tab {
+                        order.last().copied()
+                    } else {
+                        order.first().copied()
+                    }
+                }
+            };
+            self.selection_dirty = true;
+            return;
+        };
+
+        if let Some(d) = dir {
+            if let Some(next) = geom::navigate_spatial(&self.nav_cells, current, d) {
+                self.selected = Some(next);
+            }
+        } else if let Some(pos) = order.iter().position(|id| *id == current) {
+            let next = if reverse_tab {
+                (pos + order.len() - 1) % order.len()
+            } else {
+                (pos + 1) % order.len()
+            };
+            self.selected = Some(order[next]);
+        }
+        self.selection_dirty = true;
+    }
+
+    fn advance_emphasis(&mut self, windows: &[Window], dt: f32) {
+        self.emphasis
+            .retain(|id, _| windows.iter().any(|w| w.id == *id));
+        let mut any_moving = false;
+        for (i, w) in windows.iter().enumerate() {
+            let active = self.hovered == Some(i) || self.selected == Some(w.id);
+            let target = if active { 1.0 } else { 0.0 };
+            let entry = self.emphasis.entry(w.id).or_insert(0.0);
+            *entry = crate::widgets::motion::approach(
+                *entry,
+                target,
+                EMPHASIS_RATE,
+                dt,
+                self.reduced_motion,
+            );
+            if (*entry - target).abs() > 0.005 {
+                any_moving = true;
+            } else {
+                *entry = target;
+            }
+        }
+        if any_moving {
+            self.anim_active = true;
+        }
+        self.selection_dirty = false;
+    }
 }
 
 impl Chrome for Overview {
@@ -176,6 +299,12 @@ impl Chrome for Overview {
         self.prev_down = down;
         if self.visibility <= 0.001 && !self.open {
             self.hovered = None;
+            self.selected = None;
+            self.nav_cells.clear();
+            self.focused_window = None;
+            self.last_cursor = None;
+            self.emphasis.clear();
+            self.selection_dirty = false;
             self.rail_hovered = None;
             self.reset_drag();
             return;
@@ -203,9 +332,9 @@ impl Chrome for Overview {
             has_rail,
             has_interaction_domain_shelf,
         );
-        // Closest-slot assignment: the same pairing the compositor's
-        // thumbnail pass computes, so hover and click land on the cell the
-        // user actually sees under the cursor.
+        // Mission Control proportional packed layout: the same geometry the
+        // compositor's thumbnail pass computes, so hover, keyboard navigation,
+        // and clicks land on the exact cell the user sees.
         let window_rects: Vec<(tessera_desktop::window::WindowId, tessera_primitives::Rect)> =
             windows
                 .iter()
@@ -219,10 +348,28 @@ impl Chrome for Overview {
                     )
                 })
                 .collect();
-        let slots: Vec<tessera_primitives::Rect> = geom::assign_slots(area, &window_rects)
-            .into_iter()
-            .map(|(_, slot)| slot)
+        let targets: Vec<tessera_primitives::Rect> =
+            geom::mission_control_layout(area, &window_rects)
+                .into_iter()
+                .map(|(_, target)| target)
+                .collect();
+        self.nav_cells = windows
+            .iter()
+            .zip(targets.iter())
+            .filter(|(w, _)| !w.read_only)
+            .map(|(w, target)| (w.id, *target))
             .collect();
+        self.focused_window = windows.iter().find(|w| w.state.activated).map(|w| w.id);
+        if let Some(sel) = self.selected
+            && !self.nav_cells.iter().any(|(id, _)| *id == sel)
+        {
+            self.selected = None;
+        }
+        let cursor_moved = self
+            .last_cursor
+            .is_none_or(|(lx, ly)| (cursor.x - lx).abs() > 0.5 || (cursor.y - ly).abs() > 0.5);
+        self.last_cursor = Some((cursor.x, cursor.y));
+
         let tiles = geom::rail(display, rail_tiles.len());
         let interaction_domain_tiles = if has_interaction_domain_shelf {
             geom::interaction_domain_shelf(display, live_interaction_domains.len())
@@ -230,16 +377,24 @@ impl Chrome for Overview {
             Vec::new()
         };
 
-        // Hover and drag-source resolution over the exact cells the texture
-        // pass uses. A click focuses; crossing the threshold starts an
+        // Capture pre-advance emphasis so hit-testing, focus rings, and pills
+        // stay glued to the compositor's micro-lifted thumbnails this frame.
+        let frame_emphasis = self.emphasis.clone();
+
+        // Hover and drag-source resolution over the exact lifted cells the
+        // texture pass draws. A click focuses; crossing the threshold starts an
         // authority drag.
         self.hovered = None;
         self.rail_hovered = None;
         self.interaction_domain_hovered = None;
-        for (i, (slot, window)) in slots.iter().zip(windows.iter()).enumerate() {
-            let cell = animated_cell(*slot, window, frame_t);
+        for (i, (target, window)) in targets.iter().zip(windows.iter()).enumerate() {
+            let w_emph = frame_emphasis.get(&window.id).copied().unwrap_or(0.0);
+            let cell = geom::lifted_cell(animated_cell(*target, window, frame_t), w_emph);
             if contains_rect(cell, cursor.x, cursor.y) {
                 self.hovered = Some(i);
+                if cursor_moved && !window.read_only {
+                    self.selected = Some(window.id);
+                }
                 if pressed {
                     self.drag_candidate = Some(window.id);
                     self.drag_origin = Some((cursor.x, cursor.y));
@@ -298,13 +453,14 @@ impl Chrome for Overview {
                 {
                     out.overview_pick = Some(window);
                     self.open = false;
+                    self.anim_active = true;
                 }
             }
             self.reset_drag();
-            return;
         }
         // A press that lands on neither a cell nor the rail dismisses the
-        // overview (GNOME-style click-away).
+        // overview (GNOME-style click-away). Keep painting this frame so the
+        // exit fade begins without a 1-frame blank flash.
         if pressed
             && self.hovered.is_none()
             && self.rail_hovered.is_none()
@@ -313,9 +469,12 @@ impl Chrome for Overview {
                 .any(|tile| contains_rect(*tile, cursor.x, cursor.y))
         {
             self.open = false;
+            self.anim_active = true;
             self.reset_drag();
-            return;
         }
+
+        // Advance per-window hover/selection emphasis for the next frame.
+        self.advance_emphasis(windows, raw.dt_seconds.max(0.0));
 
         // One frame-scoped switch fades the whole overview uniformly —
         // frames, labels, and any future imagery — stamped per node at
@@ -323,41 +482,48 @@ impl Chrome for Overview {
         // every frame begin.
         frame.set_opacity(self.visibility);
 
-        // Workspace rail: one tile per workspace along the top edge, current
-        // highlighted. The compositor draws each workspace's live miniature
-        // inside the tile; chrome adds only a translucent tint, the frame,
-        // and the caption so the thumbnails stay visible. Token hues keep
-        // the fade-driven alphas below scheme-aware.
-        let colors = self.design.colors;
-        let radii = self.design.radii;
-        let typography = self.design.typography;
+        // Workspace rail ("Spaces" bar): the translucent top shelf and outer
+        // tile shadows are drawn by the compositor *beneath* the live workspace
+        // miniatures; chrome adds only the crisp frame, active accent ring, and
+        // centered workspace number caption.
+        let design = self.design;
+        let colors = design.colors;
+        let radii = design.radii;
+        let typography = design.typography;
+        let panel_style = design.surfaces.for_role(SurfaceRole::FloatingPanel);
         if has_rail {
             for (i, tile) in tiles.iter().enumerate() {
                 let (_, current) = rail_tiles[i];
                 let hovered = self.rail_hovered == Some(i);
                 let bg = if current {
-                    colors.application_accent.with_alpha(70)
+                    colors.application_accent.with_alpha(38)
                 } else if hovered {
-                    colors.application_surface.with_alpha(110)
+                    design.selection.hover_tint
                 } else {
-                    colors.application_surface.with_alpha(60)
+                    Color::TRANSPARENT
                 };
                 let border = if current {
                     colors.application_accent.with_alpha(255)
                 } else if hovered {
                     colors.application_accent.with_alpha(190)
                 } else {
-                    colors.application_border.with_alpha(160)
+                    panel_style.border
                 };
+                let tile_ui = to_ui(*tile);
                 frame.place(
                     &format!("tessera-overview-ws-{i}"),
                     &chrome_place(
-                        to_ui(*tile),
+                        tile_ui,
                         LayoutOpts {
                             bg,
                             border,
-                            border_width: if current { 2.0 } else { 1.0 },
-                            corner_radii: optics_ui::CornerRadii::uniform(radii.control),
+                            border_width: if current {
+                                2.0
+                            } else {
+                                design.strokes.hairline
+                            },
+                            corner_radii: CornerRadii::uniform(radii.control),
+                            padding: Insets::ZERO,
                             ..surface_layout()
                         },
                     ),
@@ -377,7 +543,7 @@ impl Chrome for Overview {
                             frame.label_with(
                                 &format!("{}", i + 1),
                                 &optics_ui::LabelOpts {
-                                    size: typography.label,
+                                    size: typography.caption,
                                     ..Default::default()
                                 },
                             );
@@ -467,65 +633,209 @@ impl Chrome for Overview {
             }
         }
 
-        // Cell frames + labels over the thumbnails the main loop drew. Each
-        // cell resolves through the same fly-in interpolation as the
-        // thumbnail pass, so the border rides its thumbnail through the
-        // reveal instead of waiting at the final grid position.
-        for (i, (slot, window)) in slots.iter().zip(windows.iter()).enumerate() {
-            let cell = animated_cell(*slot, window, frame_t);
-            let hovered = self.hovered == Some(i);
-            let border = if window.read_only {
+        // Empty workspace state: render a calm, centered floating workspace
+        // capsule so opening Overview on an empty workspace feels intentional.
+        if windows.is_empty() && !rail_tiles.is_empty() {
+            let current_idx = rail_tiles
+                .iter()
+                .position(|(_, current)| *current)
+                .map(|i| i + 1)
+                .unwrap_or(1);
+            let hint = i18n.glance_workspace_position(current_idx, rail_tiles.len());
+            let text_w = frame.measure_text(&hint, typography.label).width;
+            let pill_w = (text_w + 28.0).clamp(110.0, (area.size.w - 32).max(110) as f32);
+            let pill_h = 34.0_f32;
+            let pill_rect = Rect {
+                x: area.origin.x as f32 + (area.size.w as f32 - pill_w) * 0.5,
+                y: area.origin.y as f32 + (area.size.h as f32 - pill_h) * 0.5,
+                w: pill_w,
+                h: pill_h,
+            };
+            place_floating(
+                frame,
+                "tessera-overview-empty-state",
+                SurfaceRole::FloatingPanel,
+                &design,
+                pill_rect,
+                self.visibility,
+                LayoutOpts {
+                    bg: panel_style
+                        .body
+                        .with_alpha((f32::from(panel_style.body.a()) * 0.88).round() as u8),
+                    border: panel_style.border,
+                    border_width: design.strokes.hairline,
+                    corner_radii: CornerRadii::uniform(radii.chip),
+                    padding: Insets::ZERO,
+                    ..surface_layout()
+                },
+                move |frame| {
+                    frame.centered(pill_rect.w, pill_rect.h, move |frame| {
+                        frame.label_with(
+                            &hint,
+                            &optics_ui::LabelOpts {
+                                size: typography.label,
+                                ..Default::default()
+                            },
+                        );
+                    });
+                },
+            );
+        }
+
+        // Cell focus rings + floating capsule title pills over the compositor's
+        // shadowed, rounded-clipped live thumbnails. Paint emphasized cells
+        // last to match the compositor's Z-order.
+        let fallback_title = i18n.text(Message::UntitledWindow);
+        let cell_radius = (geom::CELL_CORNER_RADIUS * frame_t).max(radii.menu_item * frame_t);
+        let mut draw_order: Vec<usize> = (0..windows.len()).collect();
+        draw_order.sort_by(|&a, &b| {
+            let ea = frame_emphasis.get(&windows[a].id).copied().unwrap_or(0.0);
+            let eb = frame_emphasis.get(&windows[b].id).copied().unwrap_or(0.0);
+            ea.total_cmp(&eb).then_with(|| a.cmp(&b))
+        });
+        for i in draw_order {
+            let target = &targets[i];
+            let window = &windows[i];
+            let w_emph = frame_emphasis.get(&window.id).copied().unwrap_or(0.0);
+            let cell = geom::lifted_cell(animated_cell(*target, window, frame_t), w_emph);
+            let cell_ui = to_ui(cell);
+            let is_active = w_emph > 0.5;
+            let calm_border = if window.read_only {
                 // Intentional content color: the amber read-only warning is
                 // content styling, not a scheme-token role.
-                Color::rgba(192, 157, 86, if hovered { 255 } else { 190 })
-            } else if hovered {
-                colors.application_accent.with_alpha(255)
+                Color::rgba(192, 157, 86, 190)
             } else {
-                colors.application_border.with_alpha(160)
+                panel_style.border
             };
+            let active_border = if window.read_only {
+                Color::rgba(192, 157, 86, 255)
+            } else {
+                colors.application_accent.with_alpha(255)
+            };
+            let border = calm_border.lerp(active_border, w_emph);
+            let border_width = design.strokes.hairline + (2.5 - design.strokes.hairline) * w_emph;
             frame.place(
                 &format!("tessera-overview-cell-{i}"),
                 &chrome_place(
-                    to_ui(cell),
+                    cell_ui,
                     LayoutOpts {
+                        bg: Color::TRANSPARENT,
                         border,
-                        border_width: if hovered { 2.0 } else { 1.0 },
-                        corner_radii: optics_ui::CornerRadii::uniform(radii.menu_item),
+                        border_width,
+                        corner_radii: CornerRadii::uniform(cell_radius),
+                        padding: Insets::ZERO,
                         ..surface_layout()
                     },
                 ),
                 |_| {},
             );
-            let mut label = resolve_overview_hierarchy_title(window, windows);
+
+            let mut full_title = resolve_overview_hierarchy_title(window, windows);
+            if full_title.is_empty() {
+                full_title.push_str(fallback_title);
+            }
             if window.read_only {
-                if !label.is_empty() {
-                    label.push_str(" · ");
-                }
-                label.push_str(i18n.text(Message::ReadOnlyMirror));
+                full_title.push_str(" · ");
+                full_title.push_str(i18n.text(Message::ReadOnlyMirror));
             }
-            if !label.is_empty() {
-                let label_rect = Rect {
-                    x: cell.origin.x as f32,
-                    y: (cell.origin.y + cell.size.h + 2) as f32,
-                    w: cell.size.w as f32,
-                    h: LABEL_H as f32,
-                };
-                frame.place(
-                    &format!("tessera-overview-label-{i}"),
-                    &chrome_place(label_rect, surface_layout()),
-                    move |frame| {
-                        frame.centered(label_rect.w, label_rect.h, move |frame| {
-                            frame.label_with(
-                                &label,
-                                &optics_ui::LabelOpts {
-                                    size: typography.label,
-                                    ..Default::default()
-                                },
-                            );
+
+            let icon = window
+                .app_id
+                .as_deref()
+                .and_then(|app_id| self.icons.get(&app_id.to_ascii_lowercase()))
+                .or_else(|| self.icons.default_icon());
+            let icon_footprint = if icon.is_some() {
+                LABEL_ICON_SIZE + LABEL_ICON_GAP
+            } else {
+                0.0
+            };
+            let max_pill_w = (cell.size.w as f32)
+                .max(168.0)
+                .min((display.size.w - 32).max(80) as f32);
+            let max_text_w = (max_pill_w - 2.0 * LABEL_PILL_PAD_X - icon_footprint).max(0.0);
+            let fitted_label = ellipsize(frame, &full_title, typography.label, max_text_w);
+            let text_w = if fitted_label.is_empty() {
+                0.0
+            } else {
+                frame.measure_text(&fitted_label, typography.label).width
+            };
+            let pill_w = (2.0 * LABEL_PILL_PAD_X + icon_footprint + text_w)
+                .min(max_pill_w)
+                .max(36.0);
+            let pill_x = (cell.origin.x as f32 + (cell.size.w as f32 - pill_w) * 0.5)
+                .clamp(16.0, (display.size.w as f32 - pill_w - 16.0).max(16.0));
+            let pill_rect = Rect {
+                x: pill_x,
+                y: (cell.origin.y + cell.size.h + LABEL_PILL_GAP) as f32,
+                w: pill_w,
+                h: LABEL_PILL_H as f32,
+            };
+            let pill_bg = panel_style
+                .body
+                .with_alpha((f32::from(panel_style.body.a()) * 0.88).round() as u8)
+                .lerp(colors.application_accent.with_alpha(230), w_emph);
+            let pill_border = panel_style
+                .border
+                .lerp(colors.application_accent.with_alpha(255), w_emph);
+            let icon_tint = if is_active {
+                colors.application_text
+            } else {
+                colors.application_text.with_alpha(230)
+            };
+            place_floating(
+                frame,
+                &format!("tessera-overview-label-{i}"),
+                SurfaceRole::FloatingPanel,
+                &design,
+                pill_rect,
+                self.visibility,
+                LayoutOpts {
+                    bg: pill_bg,
+                    border: pill_border,
+                    border_width: design.strokes.hairline,
+                    corner_radii: CornerRadii::uniform(radii.chip),
+                    padding: Insets::ZERO,
+                    ..surface_layout()
+                },
+                move |frame| {
+                    frame
+                        .row()
+                        .with_opts(&LayoutOpts {
+                            width: pill_rect.w,
+                            height: pill_rect.h,
+                            gap: LABEL_ICON_GAP,
+                            padding: Insets {
+                                top: 0.0,
+                                right: LABEL_PILL_PAD_X,
+                                bottom: 0.0,
+                                left: LABEL_PILL_PAD_X,
+                            },
+                            cross: Align::Center,
+                            ..Default::default()
+                        })
+                        .show(move |frame| {
+                            if let Some(icon) = icon {
+                                unsafe {
+                                    frame.image_tinted(
+                                        icon as *mut optics_ui::sys::optics_gfx_image,
+                                        LABEL_ICON_SIZE,
+                                        LABEL_ICON_SIZE,
+                                        icon_tint,
+                                    );
+                                }
+                            }
+                            if !fitted_label.is_empty() {
+                                frame.label_with(
+                                    &fitted_label,
+                                    &optics_ui::LabelOpts {
+                                        size: typography.label,
+                                        ..Default::default()
+                                    },
+                                );
+                            }
                         });
-                    },
-                );
-            }
+                },
+            );
         }
 
         if self.dragging {
@@ -609,10 +919,43 @@ impl Chrome for Overview {
         })
     }
 
-    fn key_char(&mut self, key: &KeyChar, _out: &mut ChromeEvents) {
-        if matches!(key_action(key.keysym, key.ch), KeyAction::Escape) {
-            self.open = false;
-            self.reset_drag();
+    fn key_char(&mut self, key: &KeyChar, out: &mut ChromeEvents) {
+        if key.keysym == XKB_KEY_ISO_Left_Tab {
+            self.select_step(None, true);
+            return;
+        }
+        match key_action(key.keysym, key.ch) {
+            KeyAction::Escape => {
+                self.open = false;
+                self.anim_active = true;
+                self.selected = None;
+                self.reset_drag();
+            }
+            KeyAction::Left => self.select_step(Some(geom::NavDirection::Left), false),
+            KeyAction::Right => self.select_step(Some(geom::NavDirection::Right), false),
+            KeyAction::Up => self.select_step(Some(geom::NavDirection::Up), false),
+            KeyAction::Down => self.select_step(Some(geom::NavDirection::Down), false),
+            KeyAction::Tab => {
+                self.select_step(None, key.mods.has(Mods::SHIFT));
+            }
+            KeyAction::Enter => {
+                let pick = self
+                    .selected
+                    .filter(|id| self.nav_cells.iter().any(|(cid, _)| cid == id))
+                    .or_else(|| {
+                        self.focused_window
+                            .filter(|id| self.nav_cells.iter().any(|(cid, _)| cid == id))
+                    })
+                    .or_else(|| self.nav_cells.first().map(|(id, _)| *id));
+                if let Some(wid) = pick {
+                    out.overview_pick = Some(wid);
+                    self.open = false;
+                    self.anim_active = true;
+                    self.selected = None;
+                    self.reset_drag();
+                }
+            }
+            _ => {}
         }
     }
 
@@ -620,12 +963,15 @@ impl Chrome for Overview {
         match command {
             ChromeCommand::ToggleOverview => {
                 self.open = !self.open;
+                self.selected = None;
+                self.last_cursor = None;
                 if self.open {
                     self.anim_active = true;
                 }
             }
             ChromeCommand::CloseOverview | ChromeCommand::DismissModal if self.open => {
                 self.open = false;
+                self.selected = None;
                 self.anim_active = true;
             }
             _ => {}
@@ -640,13 +986,18 @@ impl Chrome for Overview {
         self.visibility
     }
 
+    fn overview_emphasis(&self) -> Vec<(tessera_desktop::window::WindowId, f32)> {
+        self.emphasis.iter().map(|(&id, &w)| (id, w)).collect()
+    }
+
     fn anim_pending(&self) -> bool {
-        self.anim_active
+        self.anim_active || self.selection_dirty
     }
 
     fn update(&mut self, update: ChromeUpdate<'_>) {
         match update {
             ChromeUpdate::ReducedMotion(reduced) => self.reduced_motion = reduced,
+            ChromeUpdate::AppCatalog(catalog) => self.icons = catalog.icons.clone(),
             ChromeUpdate::InteractionDomains(snapshot) => {
                 self.interaction_domains = snapshot.clone();
             }
@@ -664,15 +1015,15 @@ fn contains_rect(rect: tessera_primitives::Rect, x: f32, y: f32) -> bool {
 }
 
 /// The cell a window's thumbnail occupies this frame: the shared fly-in
-/// interpolation from the window's real geometry to its aspect-fitted grid
-/// slot, keyed on the same progress the compositor's thumbnail pass used.
+/// interpolation from the window's real geometry to its Mission Control target
+/// rect, keyed on the same progress the compositor's thumbnail pass used.
 fn animated_cell(
-    slot: tessera_primitives::Rect,
+    target: tessera_primitives::Rect,
     window: &Window,
     t: f32,
 ) -> tessera_primitives::Rect {
-    geom::animated_cell(
-        slot,
+    geom::animated_target(
+        target,
         tessera_primitives::Rect {
             origin: window.position,
             size: window.size,
@@ -766,5 +1117,104 @@ mod tests {
             resolve_overview_hierarchy_title(&dialog, &windows),
             "Editor › Find & Replace"
         );
+    }
+
+    #[test]
+    fn keyboard_navigation_selects_and_confirms_window() {
+        use tessera_primitives::input::{
+            XKB_KEY_Down, XKB_KEY_Escape, XKB_KEY_Return, XKB_KEY_Right, XKB_KEY_Tab,
+        };
+
+        let mut ov = Overview::new();
+        ov.open = true;
+        ov.nav_cells = vec![
+            (
+                WindowId(1),
+                tessera_primitives::Rect::new(100, 100, 300, 200),
+            ),
+            (
+                WindowId(2),
+                tessera_primitives::Rect::new(450, 100, 300, 200),
+            ),
+            (
+                WindowId(3),
+                tessera_primitives::Rect::new(100, 360, 300, 200),
+            ),
+        ];
+        ov.focused_window = Some(WindowId(1));
+
+        let mut out = ChromeEvents::default();
+        // Right from focused window 1 moves to window 2.
+        ov.key_char(
+            &KeyChar {
+                keysym: XKB_KEY_Right,
+                ch: None,
+                mods: Mods::NONE,
+            },
+            &mut out,
+        );
+        assert_eq!(ov.selected, Some(WindowId(2)));
+        assert!(ov.anim_pending());
+
+        // Shift+Tab steps back to window 1.
+        ov.key_char(
+            &KeyChar {
+                keysym: XKB_KEY_ISO_Left_Tab,
+                ch: None,
+                mods: Mods::SHIFT,
+            },
+            &mut out,
+        );
+        assert_eq!(ov.selected, Some(WindowId(1)));
+
+        // Down from window 1 moves to window 3.
+        ov.key_char(
+            &KeyChar {
+                keysym: XKB_KEY_Down,
+                ch: None,
+                mods: Mods::NONE,
+            },
+            &mut out,
+        );
+        assert_eq!(ov.selected, Some(WindowId(3)));
+
+        // Tab wraps around from window 3 to window 1.
+        ov.key_char(
+            &KeyChar {
+                keysym: XKB_KEY_Tab,
+                ch: None,
+                mods: Mods::NONE,
+            },
+            &mut out,
+        );
+        assert_eq!(ov.selected, Some(WindowId(1)));
+
+        // Enter confirms window 1 and closes overview.
+        ov.key_char(
+            &KeyChar {
+                keysym: XKB_KEY_Return,
+                ch: None,
+                mods: Mods::NONE,
+            },
+            &mut out,
+        );
+        assert_eq!(out.overview_pick, Some(WindowId(1)));
+        assert!(!ov.open);
+
+        // Escape dismisses without picking.
+        ov.open = true;
+        ov.selected = Some(WindowId(2));
+        let mut out2 = ChromeEvents::default();
+        ov.key_char(
+            &KeyChar {
+                keysym: XKB_KEY_Escape,
+                ch: None,
+                mods: Mods::NONE,
+            },
+            &mut out2,
+        );
+        assert_eq!(out2.overview_pick, None);
+        assert!(!ov.open);
+        assert_eq!(ov.selected, None);
     }
 }

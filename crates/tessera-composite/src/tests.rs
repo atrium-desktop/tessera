@@ -50,6 +50,7 @@ fn window_feedback_follows_complete_mixed_backing_tree_before_modal() {
         },
         None,
         None,
+        None,
     );
     assert_eq!(
         surfaces,
@@ -83,6 +84,7 @@ fn workspace_feedback_excludes_filtered_and_unordered_windows() {
         },
         Some(&filter),
         None,
+        None,
     );
     assert_eq!(
         surfaces,
@@ -108,6 +110,7 @@ fn excluded_window_tree_and_feedback_leave_the_primary_pass_but_keep_shadow() {
                 _ => unreachable!(),
             }))
         },
+        None,
         None,
         Some(&excluded),
     );
@@ -137,6 +140,7 @@ fn excluded_overlay_window_keeps_its_shadow_anchor_in_z_order() {
             _ => unreachable!(),
         },
         None,
+        None,
         Some(&excluded),
     );
     assert_eq!(
@@ -156,6 +160,7 @@ fn unowned_surfaces_do_not_receive_window_feedback() {
     let surfaces = ordered_window_surfaces(
         vec![Shm(0), Shm(1)],
         |source| (source == Shm(0)).then_some(WindowId(1)),
+        None,
         None,
         None,
     );

@@ -12,6 +12,12 @@ pub trait Handler: Send + Sync {
     /// Snapshot of live toplevels, in z-order — the same `Window` the
     /// renderer and chrome read.
     fn windows(&self) -> Vec<tessera_desktop::window::Window>;
+    /// Workspace-global snapshot of all mapped toplevels across every
+    /// workspace, in z-order. Defaults to [`Handler::windows`] for hosts
+    /// without multi-workspace separation.
+    fn all_windows(&self) -> Vec<tessera_desktop::window::Window> {
+        self.windows()
+    }
     /// Snapshot of the workspace/output model. Same shape the chrome and the
     /// agent read.
     fn workspaces(&self) -> tessera_desktop::workspace::WorkspaceSnapshot;

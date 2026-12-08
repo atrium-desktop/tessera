@@ -1881,3 +1881,119 @@ fn the_shell_scope_requires_the_shell_executable() {
         drop(client);
     });
 }
+
+#[test]
+fn get_all_windows_returns_workspace_global_set() {
+    use tessera_desktop::window::{Window, WindowId};
+
+    struct MultiWorkspaceHandler {
+        visible: Vec<Window>,
+        all: Vec<Window>,
+    }
+    impl Handler for MultiWorkspaceHandler {
+        fn windows(&self) -> Vec<Window> {
+            self.visible.clone()
+        }
+        fn all_windows(&self) -> Vec<Window> {
+            self.all.clone()
+        }
+        fn workspaces(&self) -> tessera_desktop::workspace::WorkspaceSnapshot {
+            tessera_desktop::workspace::WorkspaceSnapshot {
+                outputs: Vec::new(),
+            }
+        }
+        fn notifications(&self) -> Vec<tessera_desktop::notify::Notification> {
+            Vec::new()
+        }
+        fn outputs(&self) -> Vec<tessera_desktop::output::OutputInfo> {
+            Vec::new()
+        }
+        fn journal_since(&self, _since: u64) -> tessera_protocol::journal::JournalSnapshot {
+            tessera_protocol::journal::JournalSnapshot {
+                entries: Vec::new(),
+                oldest_seq: 0,
+                latest_seq: 0,
+            }
+        }
+        fn command(
+            &self,
+            _conn_id: u64,
+            _subject: Option<&str>,
+            _cmd: Command,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let make_win = |id: u64, app_id: &str| {
+        let mut w = Window::new(WindowId(id));
+        w.app_id = Some(app_id.to_owned());
+        w
+    };
+    let handler = MultiWorkspaceHandler {
+        visible: vec![make_win(1, "foot")],
+        all: vec![make_win(1, "foot"), make_win(2, "firefox")],
+    };
+
+    std::thread::scope(|scope| {
+        let (server_end, mut client) = UnixStream::pair().unwrap();
+        let (tx, rx) = mpsc::sync_channel(OUTBOUND_QUEUE_DEPTH);
+        let handler = &handler;
+        scope.spawn(move || {
+            let subs = Mutex::new(HashMap::new());
+            let journal_subs = Mutex::new(HashMap::new());
+            let streams = Mutex::new(HashMap::new());
+            let next_sub = AtomicU64::new(0);
+            let next_lease = AtomicU64::new(1);
+            let mut read = server_end.try_clone().unwrap();
+            let shutdown = Arc::new(server_end);
+            let wake = RequestWake::default();
+            drive_read_loop(
+                &mut read,
+                &tx,
+                handler,
+                &subs,
+                &journal_subs,
+                &streams,
+                &next_sub,
+                &next_lease,
+                &shutdown,
+                &wake,
+                11,
+                std::process::id(),
+            )
+        });
+        write_msg(
+            &mut client,
+            &Request::Hello {
+                version: PROTOCOL_VERSION,
+                caps: ConnectionCapabilities::QUERY,
+                scope: None,
+                lease: None,
+                agent: None,
+            },
+        )
+        .unwrap();
+        let _ = recv_response(&rx);
+
+        write_msg(&mut client, &Request::GetWindows).unwrap();
+        match recv_response(&rx) {
+            Response::Windows { windows } => {
+                assert_eq!(windows.len(), 1);
+                assert_eq!(windows[0].id, WindowId(1));
+            }
+            other => panic!("expected visible Windows, got {other:?}"),
+        }
+
+        write_msg(&mut client, &Request::GetAllWindows).unwrap();
+        match recv_response(&rx) {
+            Response::Windows { windows } => {
+                assert_eq!(windows.len(), 2);
+                assert_eq!(windows[0].id, WindowId(1));
+                assert_eq!(windows[1].id, WindowId(2));
+            }
+            other => panic!("expected global Windows, got {other:?}"),
+        }
+        drop(client);
+    });
+}

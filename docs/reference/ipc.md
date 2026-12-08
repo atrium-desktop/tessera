@@ -81,7 +81,8 @@ survive; its execution session cannot.
 
 | Request | Response | Capability |
 |---------|----------|------------|
-| `GetWindows` | `Windows` | `query`; Actor: `ObserveWindows` |
+| `GetWindows` | `Windows` (visible workspace) | `query`; Actor: `ObserveWindows` |
+| `GetAllWindows` | `Windows` (all workspaces, scope-filtered; ADR-0298) | `query`; Actor: `ObserveWindows` |
 | `GetWorkspaces` | `Workspaces` | `query`; Actor: `ObserveWorkspaces` |
 | `GetNotifications` | `Notifications` | `query`; Actor: `ObserveNotifications` |
 | `GetOutputs` | `Outputs` | `query`; Actor: `ObserveOutputs` |

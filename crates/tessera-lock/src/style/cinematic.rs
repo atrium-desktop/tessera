@@ -53,25 +53,31 @@ impl StylePainter for CinematicPainter {
         let field_h = layout.field_height * frame.scale;
         let state = frame.state;
 
-        let (critical_red, critical_green, critical_blue, _) =
-            self.visual.design.colors.critical.components();
-        let (validation_red, validation_green, validation_blue, _) =
-            self.visual.design.colors.validation.components();
-        let ([red, green, blue], rail_alpha) = if state.rejected() {
-            ([critical_red, critical_green, critical_blue], 218.0)
+        let rail_color = if state.rejected() {
+            self.visual
+                .design
+                .colors
+                .critical
+                .with_alpha((218.0 * progress) as u8)
+                .raw()
         } else if state.validation_pending() {
-            ([validation_red, validation_green, validation_blue], 132.0)
+            self.visual
+                .design
+                .colors
+                .validation
+                .with_alpha((132.0 * progress) as u8)
+                .raw()
         } else if state.password_len() > 0 {
-            ([245, 247, 252], 132.0)
+            optics_gfx::rgba(245, 247, 252, (132.0 * progress) as u8)
         } else {
-            ([245, 247, 252], 82.0)
+            optics_gfx::rgba(245, 247, 252, (82.0 * progress) as u8)
         };
         canvas.fill_rect(
             field_x,
             field_y + field_h - 1.5 * frame.scale,
             field_w,
             1.5 * frame.scale,
-            optics_gfx::rgba(red, green, blue, (rail_alpha * progress) as u8),
+            rail_color,
         );
         if state.validation_pending()
             && !self.visual.reduced_motion
@@ -337,7 +343,6 @@ fn draw_validation_sweep(
     let sweep_w = (field_w * 0.28).clamp(72.0 * scale, 144.0 * scale);
     let sweep_x = field_x - sweep_w + (field_w + sweep_w) * progress.clamp(0.0, 1.0);
     let rail_y = field_y + field_h - 1.5 * scale;
-    let (validation_red, validation_green, validation_blue, _) = validation.components();
     canvas.save();
     canvas.clip_rect(field_x, rail_y - 5.0 * scale, field_w, 10.0 * scale);
     canvas.fill_rect_linear_gradient(
@@ -346,15 +351,7 @@ fn draw_validation_sweep(
         (sweep_x + sweep_w, rail_y),
         &[
             GradientStop::new(0.0, optics_gfx::rgba(150, 210, 255, 0)),
-            GradientStop::new(
-                0.5,
-                optics_gfx::rgba(
-                    validation_red,
-                    validation_green,
-                    validation_blue,
-                    (112.0 * alpha) as u8,
-                ),
-            ),
+            GradientStop::new(0.5, validation.with_alpha((112.0 * alpha) as u8).raw()),
             GradientStop::new(1.0, optics_gfx::rgba(150, 210, 255, 0)),
         ],
     );

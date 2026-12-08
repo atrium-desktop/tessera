@@ -651,6 +651,7 @@ impl CompositorRuntime<'_> {
             .unwrap_or_default();
         let overview_progress = self.shell.overview_progress();
         let overview_active = self.shell.overview_active() || overview_progress > 0.001;
+        let overview_emphasis = overview_active.then(|| self.shell.overview_emphasis());
         let wallpaper_occluded = !overview_active
             && !self.server.workspace_slide_pending()
             && !self.server.transitions_pending()
@@ -950,6 +951,7 @@ impl CompositorRuntime<'_> {
                                 self.device,
                                 &mut group_targets.canvases[idx],
                                 &mut frame,
+                                |id| self.server.window_render_rect(id),
                                 &windows,
                                 scale,
                                 shadow_style,
@@ -1031,6 +1033,7 @@ impl CompositorRuntime<'_> {
                                             },
                                             overview_active,
                                             overview_progress,
+                                            overview_emphasis.as_ref(),
                                             window_switcher,
                                             color_scheme,
                                             soft_shadow_layer.as_ref(),
@@ -1079,6 +1082,7 @@ impl CompositorRuntime<'_> {
                                     },
                                     overview_active,
                                     overview_progress,
+                                    overview_emphasis.as_ref(),
                                     window_switcher,
                                     color_scheme,
                                     soft_shadow_layer.as_ref(),

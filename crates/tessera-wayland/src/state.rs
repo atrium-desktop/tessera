@@ -15,6 +15,15 @@ impl State {
     /// rect to its full mapped rect. No-op under reduced motion, for
     /// non-toplevel roles, or when the window is already mid-transition.
     pub(super) fn note_open_transition(&mut self, rec: *mut SurfaceRec) {
+        // Opening a new window smoothly dismisses Show Desktop so the new
+        // window doesn't appear amid corner-pushed windows.
+        let now = self.now_ms();
+        let reduced_motion = self.reduced_motion;
+        if let Some(sd) = self.show_desktop.as_mut()
+            && sd.active
+        {
+            sd.retarget(false, now, reduced_motion);
+        }
         if self.reduced_motion || rec.is_null() {
             return;
         }

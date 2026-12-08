@@ -304,3 +304,4 @@ fit together, see [Architecture](../explanation/architecture.md).
 | [0295](0295-settings-design-kit-and-host-owned-apply-bar.md) | Settings Design Kit and Host-Owned Apply Bar | Accepted |
 | [0296](0296-config-commits-and-stream-control-off-the-frame-path.md) | Asynchronous Configuration and Bounded Stream Control (amends [0294](0294-compositor-authority-and-restartable-desktop-shell.md)) | Accepted |
 | [0297](0297-shell-client-panel-role-and-supervision.md) | The Desktop Shell Client: One Panel Role, Supervised Generations, and IPC-Carried State (extends [0294](0294-compositor-authority-and-restartable-desktop-shell.md)) | Accepted |
+| [0298](0298-dock-shell-thread-unified-interactive-bounds-and-global-window-sync.md) | Dock Shell-Thread Ownership, Unified Interactive Bounds, Input-Region Re-Hit, and Workspace-Global Window Sync (extends [0297](0297-shell-client-panel-role-and-supervision.md)) | Accepted |

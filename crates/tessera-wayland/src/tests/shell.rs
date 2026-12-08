@@ -447,6 +447,35 @@ fn shell_panel_takes_the_pointer_only_inside_its_input_region() {
 }
 
 #[test]
+fn shell_panel_input_region_commit_rehits_stationary_pointer() {
+    let mut server = shell_server();
+    let stream = server.connect_shell_client().unwrap();
+    let mut client = Client::new(&mut server, stream);
+    let mut panel = bind_panel(&mut server, &mut client);
+    panel.input_region(&client, &[]);
+    panel.map(&mut server, &mut client);
+    let id = server.shell_panel_surface_id().unwrap();
+
+    // Park the physical pointer where the panel will expand into.
+    server.pointer_motion(50.0, 25.0, 0.0, 0.0, 0.0, 0.0);
+    assert!(server.state.pointer_focus.is_null());
+
+    // Expanding the committed input region under the stationary pointer must
+    // transfer pointer focus to the panel without waiting for mouse motion.
+    panel.input_region(&client, &[(0, 0, 100, 50)]);
+    panel.surface.commit();
+    assert!(client.roundtrip(&mut server));
+    assert_eq!(server.state.pointer_focus as usize, id);
+
+    // Shrinking the input region away from the stationary pointer must drop
+    // focus immediately.
+    panel.input_region(&client, &[]);
+    panel.surface.commit();
+    assert!(client.roundtrip(&mut server));
+    assert!(server.state.pointer_focus.is_null());
+}
+
+#[test]
 fn exclusive_keyboard_interactivity_moves_focus_and_returns_it() {
     let mut server = shell_server();
     let stream = server.connect_shell_client().unwrap();

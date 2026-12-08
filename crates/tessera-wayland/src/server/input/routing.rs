@@ -820,124 +820,104 @@ impl Server {
         unsafe { minimize_toplevel_record(rec) };
     }
 
-    /// Layout fingerprint for Show Desktop restore checks. Covers workspace
-    /// topology, active workspaces, z-order, tiling mode, and each visible
-    /// seat-controlled toplevel's minimized/maximized/fullscreen state and live
-    /// geometry (for non-minimized windows), while ignoring transient fields
-    /// such as window titles or in-flight animations.
-    fn show_desktop_layout_signature(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        self.state.workspaces.signature().hash(&mut hasher);
-        self.state.layout_params.gaps.hash(&mut hasher);
+    /// Whether macOS-style Show Desktop is currently active (windows pushed
+    /// toward the four corners or animating outward).
+    pub fn show_desktop_active(&self) -> bool {
+        self.state.show_desktop.as_ref().is_some_and(|sd| sd.active)
+    }
+
+    /// Whether Show Desktop currently has any active displacement (either
+    /// revealed, animating outward, or animating back to normal).
+    pub fn show_desktop_in_effect(&self) -> bool {
+        let now = self.now_ms();
         self.state
-            .layout_params
-            .master_ratio
-            .to_bits()
-            .hash(&mut hasher);
-        let visible = self.state.workspaces.visible_toplevels();
-        for s in self
-            .state
-            .live_surfaces()
-            .map(|p| unsafe { &*p })
-            .filter(|s| {
-                s.mapped
-                    && !s.xdg_toplevel.is_null()
-                    && visible.contains(&s.window.id)
-                    && self.human_controls_window(s.window.id)
-            })
-        {
-            s.window.id.hash(&mut hasher);
-            s.window.minimized.hash(&mut hasher);
-            s.window.state.maximized.hash(&mut hasher);
-            s.window.state.fullscreen.hash(&mut hasher);
-            s.window.always_on_top.hash(&mut hasher);
-            (s.window.layout_role as u8).hash(&mut hasher);
-            if !s.window.minimized {
-                s.position.x.hash(&mut hasher);
-                s.position.y.hash(&mut hasher);
-                s.window.size.w.hash(&mut hasher);
-                s.window.size.h.hash(&mut hasher);
-            }
-        }
-        hasher.finish()
+            .show_desktop
+            .as_ref()
+            .is_some_and(|sd| sd.active || sd.is_animating_at(now))
     }
 
-    /// Restore a minimized toplevel directly to an explicit pre-minimize rect
-    /// (preserving maximized/tiled geometry without touching `saved_floating_rect`).
-    unsafe fn restore_toplevel_to_rect(
+    /// Whether the Show Desktop corner-flight animation is currently in motion.
+    pub fn show_desktop_animating(&self) -> bool {
+        let now = self.now_ms();
+        self.state
+            .show_desktop
+            .as_ref()
+            .is_some_and(|sd| sd.is_animating_at(now))
+    }
+
+    /// Smoothly dismiss Show Desktop (gliding windows back from the four
+    /// corners to their normal positions), optionally focusing `focus_override`
+    /// instead of the previously focused window.
+    ///
+    /// Returns `true` if Show Desktop was active and began dismissing.
+    pub fn dismiss_show_desktop(
         &mut self,
-        rec: *mut SurfaceRec,
-        rect: tessera_primitives::Rect,
-    ) {
-        unsafe {
-            if rec.is_null() || !(*rec).window.minimized {
-                return;
+        focus_override: Option<tessera_desktop::window::WindowId>,
+    ) -> bool {
+        let now = self.now_ms();
+        let reduced_motion = self.state.reduced_motion;
+        let restore_focus = {
+            let Some(sd) = self.state.show_desktop.as_mut() else {
+                return false;
+            };
+            if !sd.active {
+                return false;
             }
-            let window_id = (*rec).window.id;
-            let from = minimize_flight_target(&self.state, window_id, rect);
-            let styled = self.state.minimize_targets.contains_key(&window_id);
-            reposition_toplevel_with_popups(rec, rect.origin);
-            (*rec).window.size = rect.size;
-            (*rec).window.minimized = false;
-            if styled && !self.state.reduced_motion {
-                (*rec).window.transition = Some(minimize_transition(&self.state, window_id, from));
-            } else {
-                self.note_transition(rec, from);
+            sd.retarget(false, now, reduced_motion);
+            focus_override.or(sd.focused)
+        };
+
+        if let Some(target_id) = restore_focus
+            && self.human_controls_window(target_id)
+        {
+            let rec = self.find_surface_by_window_id(target_id);
+            if !rec.is_null()
+                && unsafe {
+                    !(*rec).xdg_toplevel.is_null() && (*rec).mapped && !(*rec).window.minimized
+                }
+            {
+                let resource = unsafe { (*rec).resource };
+                self.change_keyboard_focus(resource);
             }
         }
+        if reduced_motion {
+            self.state.show_desktop = None;
+        }
+        self.rehit_pointer_after_stack_change();
+        unsafe { ffi::wl_display_flush_clients(self.state.display) };
+        true
     }
 
-    /// Toggle Show Desktop (triggered by the bottom-right hot corner):
+    /// Toggle macOS-style Show Desktop (triggered by the bottom-right hot
+    /// corner):
     ///
-    /// - If a prior Show Desktop snapshot exists and the layout has not changed
-    ///   since it was taken, restore every window in that snapshot to its exact
-    ///   previous geometry and restore keyboard focus.
-    /// - Otherwise, discard any stale snapshot and minimize all currently
-    ///   visible, seat-controlled toplevels on active workspaces, recording a
-    ///   fresh snapshot for a subsequent restore.
+    /// - When inactive (or animating closed), glide all currently visible,
+    ///   seat-controlled toplevels semi-transparently toward the four screen
+    ///   corners to clear the desktop without minimizing them.
+    /// - When active, smoothly glide them back from the corners to their exact
+    ///   positions and restore keyboard focus.
+    /// - Re-triggering mid-flight reverses smoothly from the current progress.
     ///
-    /// Returns `true` if any window state changed.
+    /// Returns `true` if Show Desktop state changed.
     pub fn toggle_show_desktop(&mut self) -> bool {
-        // `take` claims the snapshot for this call: a matching layout restores it,
-        // and a changed one is discarded here rather than lingering into the
-        // minimize path below.
-        if let Some(saved) = self.state.show_desktop.take()
-            && self.show_desktop_layout_signature() == saved.post_minimize_signature
-        {
-            let mut restored_any = false;
-            for entry in &saved.windows {
-                if !self.human_controls_window(entry.id) {
-                    continue;
-                }
-                let rec = self.find_surface_by_window_id(entry.id);
-                if rec.is_null()
-                    || unsafe {
-                        (*rec).xdg_toplevel.is_null() || !(*rec).mapped || !(*rec).window.minimized
-                    }
-                {
-                    continue;
-                }
-                unsafe { self.restore_toplevel_to_rect(rec, entry.rect) };
-                restored_any = true;
+        let now = self.now_ms();
+        let reduced_motion = self.state.reduced_motion;
+
+        if let Some(sd) = self.state.show_desktop.as_mut() {
+            if sd.active {
+                return self.dismiss_show_desktop(None);
             }
-            if let Some(focused_id) = saved.focused
-                && self.human_controls_window(focused_id)
-            {
-                let rec = self.find_surface_by_window_id(focused_id);
-                if !rec.is_null()
-                    && unsafe {
-                        !(*rec).xdg_toplevel.is_null() && (*rec).mapped && !(*rec).window.minimized
-                    }
-                {
-                    let resource = unsafe { (*rec).resource };
-                    self.change_keyboard_focus(resource);
-                }
-            }
-            if restored_any {
+            // Currently animating back to normal: seamlessly reverse back to
+            // the revealed corners with C¹ velocity continuity.
+            if sd.is_animating_at(now) {
+                sd.retarget(true, now, reduced_motion);
+                self.change_keyboard_focus(std::ptr::null_mut());
+                self.rehit_pointer_after_stack_change();
                 unsafe { ffi::wl_display_flush_clients(self.state.display) };
+                return true;
             }
-            return restored_any;
+            // Settled closed: fall through to start a fresh reveal.
+            self.state.show_desktop = None;
         }
 
         let visible = self.state.workspaces.visible_toplevels();
@@ -953,12 +933,27 @@ impl Server {
                     && visible.contains(&s.window.id)
                     && self.human_controls_window(s.window.id)
             })
-            .map(|s| ShowDesktopWindow {
-                id: s.window.id,
-                rect: tessera_primitives::Rect {
+            .enumerate()
+            .map(|(index, s)| {
+                let win_size = if s.window.size.w > 0 && s.window.size.h > 0 {
+                    s.window.size
+                } else {
+                    surface_logical_size(s)
+                };
+                let win_rect = tessera_primitives::Rect {
                     origin: s.position,
-                    size: s.window.size,
-                },
+                    size: win_size,
+                };
+                let output_rect = self.state.output_rect_for_window(s.window.id);
+                let quadrant = tessera_desktop::transition::show_desktop_quadrant(
+                    win_rect,
+                    output_rect,
+                    index,
+                );
+                ShowDesktopWindow {
+                    id: s.window.id,
+                    quadrant,
+                }
             })
             .collect();
 
@@ -966,19 +961,23 @@ impl Server {
             return false;
         }
 
-        for entry in &entries {
-            let rec = self.find_surface_by_window_id(entry.id);
-            if !rec.is_null() && unsafe { !(*rec).window.minimized } {
-                unsafe { minimize_toplevel_record(rec) };
-            }
-        }
-        unsafe { ffi::wl_display_flush_clients(self.state.display) };
-        let post_minimize_signature = self.show_desktop_layout_signature();
         self.state.show_desktop = Some(ShowDesktopState {
             windows: entries,
             focused,
-            post_minimize_signature,
+            active: true,
+            spring: tessera_desktop::transition::AnalyticSpring::new(
+                0.0,
+                0.0,
+                1.0,
+                tessera_desktop::transition::SHOW_DESKTOP_SPRING_STIFFNESS,
+                now,
+                reduced_motion,
+            ),
+            settled_notified: false,
         });
+        self.change_keyboard_focus(std::ptr::null_mut());
+        self.rehit_pointer_after_stack_change();
+        unsafe { ffi::wl_display_flush_clients(self.state.display) };
         true
     }
 
@@ -1355,6 +1354,9 @@ impl Server {
         surface_id: tessera_desktop::window::WindowId,
         reveal: bool,
     ) {
+        if reveal && self.show_desktop_active() {
+            self.dismiss_show_desktop(Some(surface_id));
+        }
         let rec = self.find_surface_by_window_id(surface_id);
         if rec.is_null() {
             return;

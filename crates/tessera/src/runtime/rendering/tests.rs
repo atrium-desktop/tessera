@@ -363,6 +363,7 @@ fn window_shadows_are_materialized_before_they_are_composited() {
         &device,
         &mut canvas,
         &mut frame,
+        |_| None,
         std::slice::from_ref(&window),
         1.0,
         WindowShadowStyle::Soft,
@@ -379,10 +380,6 @@ fn window_shadows_are_materialized_before_they_are_composited() {
 
     // The pointer is now sampleable: drawing it inside a pass is accepted, and
     // that is the real assertion — a pending output would be rejected here.
-    // The raw handle is read before the session borrows the canvas mutably:
-    // the FFI draw needs it for the duration of the pass, and `begin_session`
-    // holds an exclusive borrow.
-    let canvas_raw = canvas.as_raw();
     let session = canvas
         .begin_session(
             &mut frame,
@@ -397,57 +394,13 @@ fn window_shadows_are_materialized_before_they_are_composited() {
         )
         .unwrap();
     let shadow = &shadows[0];
-    let geometry = optics_gfx::sys::optics_gfx_geometry {
-        kind: optics_gfx::sys::optics_gfx_geom_kind::OPTICS_GFX_GEOM_RECT,
-        _pad: [0; 3],
-        stroke: optics_gfx::sys::optics_gfx_stroke_style::default(),
-        __bindgen_anon_1: optics_gfx::sys::optics_gfx_geometry__bindgen_ty_1 {
-            rect: optics_gfx::sys::optics_gfx_geom_rect_data {
-                rect: optics_gfx::sys::optics_gfx_rect {
-                    x: shadow.x,
-                    y: shadow.y,
-                    w: shadow.w,
-                    h: shadow.h,
-                },
-            },
-        },
-    };
-    let brush = optics_gfx::sys::optics_gfx_brush {
-        kind: optics_gfx::sys::optics_gfx_brush_kind::OPTICS_GFX_BRUSH_IMAGE_PATTERN,
-        blend: optics_gfx::sys::optics_gfx_blend_mode::OPTICS_GFX_BLEND_SRC_OVER,
-        opacity: 1.0,
-        __bindgen_anon_1: optics_gfx::sys::optics_gfx_brush__bindgen_ty_1 {
-            image: optics_gfx::sys::optics_gfx_brush_image_data {
-                image: shadow.raw,
-                sampler: std::ptr::null_mut(),
-                src_rect: optics_gfx::sys::optics_gfx_rect {
-                    x: 0.0,
-                    y: 0.0,
-                    w: 0.0,
-                    h: 0.0,
-                },
-                opaque_only: false,
-                tint: 0xFFFFFFFF,
-                clip_rect: optics_gfx::sys::optics_gfx_rect {
-                    x: 0.0,
-                    y: 0.0,
-                    w: 0.0,
-                    h: 0.0,
-                },
-                clip_radii: optics_gfx::CornerRadii::ZERO.to_raw(),
-                clip_curvature: 0.0,
-            },
-        },
-    };
     unsafe {
-        optics_gfx::sys::optics_gfx_canvas_draw_geometry(
-            canvas_raw,
-            &optics_gfx::sys::optics_gfx_canvas_draw_geometry_opts {
-                geom: &geometry,
-                brush: &brush,
-            },
-        )
-    };
+        session.draw_raw_image_with(
+            shadow.raw,
+            (shadow.x, shadow.y, shadow.w, shadow.h),
+            &optics_gfx::ImageDrawOpts::default(),
+        );
+    }
     session.end().unwrap();
     assert!(
         optics_gfx::ErrorInfo::last().is_none_or(|info| {
@@ -501,6 +454,7 @@ fn two_shadows_rebuilt_in_one_frame_both_reach_the_output() {
         &device,
         &mut canvas,
         &mut frame,
+        |_| None,
         &windows,
         1.0,
         WindowShadowStyle::Soft,

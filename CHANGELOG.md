@@ -14,6 +14,34 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.112] - 2026-12-08
+
+### Added
+- **Workspace-global window sync and Dock interactive-bounds architecture (ADR-0298).**
+  Added IPC `Request::GetAllWindows` (reusing `Response::Windows`) and expanded
+  `Event::WindowsChanged` to fire on both visible-workspace and global toplevel
+  changes so `tessera-shell` keeps `Shell::set_windows` and
+  `Shell::set_all_windows` synchronized in lockstep.
+- **Overview keyboard navigation and Show-Desktop corner transitions.**
+  Added keyboard navigation and spatial emphasis animation to the window
+  overview, analytic springs (`AnalyticSpring`) and `ease_out_quint` easing in
+  `tessera-desktop`, and corner-peek Show-Desktop window transitions.
+
+### Changed
+- **Optics v0.0.104.** Pinned all Optics workspace dependencies (`optics-gfx`,
+  `optics-gfx-sys`, `optics-ui`, `optics-ui-sys`, `optics-build`) to `v0.0.104`,
+  adopting analytic shadows, motion presets, and `draw_with` material effects in
+  `tessera-composite` and `tessera-material`.
+- **Dock hover stability and Wayland stationary-pointer re-hit (ADR-0298).**
+  Unified Dock pointer capture, Wayland `input_region`, autohide keep-alive, and
+  tile hit-testing around `Dock::live_interactive_bounds`, stopped treating
+  out-of-display pointer-leave sentinels as directional retreat, and updated
+  `tessera-wayland` to re-evaluate stationary pointer focus when a mapped
+  surface commits a changed `input_region`.
+- **Toast and subsurface presentation polish.** Added entrance/exit opacity
+  animation and damage/animation tracking to notification toasts, and refined
+  subsurface output clipping and render opacity in `tessera-wayland`.
+
 ## [0.0.111] - 2026-12-08
 
 ### Added

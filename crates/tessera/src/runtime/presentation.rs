@@ -1185,6 +1185,7 @@ impl CompositorRuntime<'_> {
                 // stranding the chrome's cell frames mid-flight.
                 let overview_progress = self.shell.overview_progress();
                 let overview_active = self.shell.overview_active() || overview_progress > 0.001;
+                let overview_emphasis = overview_active.then(|| self.shell.overview_emphasis());
                 // A screenshot freeze session replaces the whole frame with
                 // the trigger-frame snapshot: the capture frame renders the
                 // desktop scene *and* the chrome into an offscreen target
@@ -1218,6 +1219,7 @@ impl CompositorRuntime<'_> {
                             self.device,
                             self.canvas,
                             &mut frame,
+                            |id| self.server.window_render_rect(id),
                             &windows,
                             scale,
                             shadow_style,
@@ -1318,6 +1320,7 @@ impl CompositorRuntime<'_> {
                                                 render_geometry,
                                                 overview_active,
                                                 overview_progress,
+                                                overview_emphasis.as_ref(),
                                                 window_switcher.as_ref(),
                                                 color_scheme,
                                                 soft_shadow_layer.as_ref(),
@@ -1387,6 +1390,7 @@ impl CompositorRuntime<'_> {
                                 render_geometry,
                                 overview_active,
                                 overview_progress,
+                                overview_emphasis.as_ref(),
                                 window_switcher.as_ref(),
                                 color_scheme,
                                 soft_shadow_layer.as_ref(),
@@ -1606,6 +1610,7 @@ impl CompositorRuntime<'_> {
                                             render_geometry,
                                             overview_active,
                                             overview_progress,
+                                            overview_emphasis.as_ref(),
                                             window_switcher.as_ref(),
                                             color_scheme,
                                             soft_shadow_layer.as_ref(),
@@ -1668,6 +1673,7 @@ impl CompositorRuntime<'_> {
                             render_geometry,
                             overview_active,
                             overview_progress,
+                            overview_emphasis.as_ref(),
                             window_switcher.as_ref(),
                             color_scheme,
                             soft_shadow_layer.as_ref(),

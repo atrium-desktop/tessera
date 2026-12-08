@@ -52,7 +52,7 @@ pub const DOCK_DOT_STADIUM: f32 = 12.0;
 
 /// Reveal spring tuning: critically damped (ζ = 1.0) so the panel slides in/out
 /// cleanly without overshoot.
-pub const DOCK_REVEAL_SPRING: SpringParams = SpringParams::new(320.0, 1.0);
+pub const DOCK_REVEAL_SPRING: SpringParams = SpringParams::critically_damped(320.0);
 /// Value/velocity tolerances at which the reveal spring is considered at rest.
 pub const REVEAL_SETTLE_VALUE_EPS: f32 = 0.002;
 pub const REVEAL_SETTLE_VELOCITY_EPS: f32 = 0.02;
@@ -147,9 +147,6 @@ impl DockMotion {
         let was_animating = self.reveal_animating(target);
         self.reveal
             .advance_substep(target, DOCK_REVEAL_SPRING, dt, 1.0 / 60.0, reduced_motion);
-        if (self.reveal.value - target).abs() <= REVEAL_SETTLE_VALUE_EPS {
-            self.reveal.snap_to(target);
-        }
         let is_settled = !self.reveal_animating(target);
 
         if !is_settled {

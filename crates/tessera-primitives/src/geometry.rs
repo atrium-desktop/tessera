@@ -407,6 +407,10 @@ pub struct SurfaceGeometry {
     /// The renderer draws the root texture as horizontal strips pinched
     /// toward `target` by `progress`. `None` for every other draw.
     pub minimize_warp: Option<MinimizeWarp>,
+    /// Optional logical clip rectangle in output space (e.g. the window's
+    /// owning output during Show Desktop corner flight so displaced windows
+    /// never bleed into adjacent physical monitors).
+    pub output_clip: Option<Rect>,
 }
 
 /// A genie-style minimize deformation: horizontal slices of the window are
@@ -437,6 +441,7 @@ impl Default for SurfaceGeometry {
             transition_size: None,
             transition_opacity: None,
             minimize_warp: None,
+            output_clip: None,
         }
     }
 }

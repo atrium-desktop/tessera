@@ -3,7 +3,7 @@
 # Poisonable-lock panics are a hard zero and are not listed here.
 
 [counts]
-tessera = 35
+tessera = 33
 tessera-assets = 1
 tessera-audit = 0
 tessera-authority = 11
@@ -31,7 +31,8 @@ tessera-primitives = 0
 tessera-protocol = 11
 tessera-scene = 0
 tessera-settings = 0
-tessera-shell = 1
+tessera-shell = 0
+tessera-shell-client = 0
 tessera-wallpaper = 1
 tessera-wayland = 28
 tessera-wayland-protocols = 0

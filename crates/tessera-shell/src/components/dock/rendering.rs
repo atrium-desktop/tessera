@@ -81,7 +81,6 @@ impl Chrome for Dock {
         // All tile layout runs along this axis and maps to x/y at the end.
         let axis_disp = if vertical { disp.y } else { disp.x };
         let cursor_axis = if vertical { cursor.y } else { cursor.x };
-        let rest_bounds = Self::rest_bounds(n, pinned_count, position, (disp.x, disp.y));
 
         // Drop eased sizes for tiles no longer present so the map does not
         // grow unbounded across long sessions.
@@ -118,25 +117,15 @@ impl Chrome for Dock {
 
         let effective_autohide = self.effective_autohide();
 
-        let rest_len = if vertical {
-            rest_bounds.h
-        } else {
-            rest_bounds.w
-        };
-        let current_panel = if effective_autohide {
-            Self::revealed_panel_rect(position, (disp.x, disp.y), rest_len, self.autohide_reveal())
-        } else {
-            rest_bounds
-        };
-
-        let over_hover_surface = self.hover_surface_contains(cursor.x, cursor.y);
+        let live_interactive = self.live_interactive_bounds((disp.x, disp.y));
+        let cursor_in_display =
+            cursor.x >= 0.0 && cursor.y >= 0.0 && cursor.x <= disp.x && cursor.y <= disp.y;
+        let over_hover_surface =
+            cursor_in_display && self.hover_surface_contains(cursor.x, cursor.y);
 
         // Click outside an expanded autohiding dock dismisses it immediately (Escape hatch).
         if effective_autohide && self.autohide_reveal() > 0.05 && pressed_edge {
-            let inside_panel = cursor.x >= current_panel.x
-                && cursor.y >= current_panel.y
-                && cursor.x < current_panel.x + current_panel.w
-                && cursor.y < current_panel.y + current_panel.h;
+            let inside_panel = rect_contains_half_open(live_interactive, (cursor.x, cursor.y));
             let inside_menu = self.app_menu.contains(cursor.x, cursor.y, (disp.x, disp.y));
             if !inside_panel && !over_hover_surface && !inside_menu {
                 out.scene_changed |= self.dismiss_expanded_autohide();
@@ -146,11 +135,9 @@ impl Chrome for Dock {
         // Pointer activation band for magnification. A visible hover surface
         // independently keeps autohide revealed and preserves magnification
         // while the pointer travels from the icon into a live preview card.
-        let over_hover_surface = self.hover_surface_contains(cursor.x, cursor.y);
-        let over_rest_bounds = cursor.x >= rest_bounds.x
-            && cursor.y >= rest_bounds.y
-            && cursor.x < rest_bounds.x + rest_bounds.w
-            && cursor.y < rest_bounds.y + rest_bounds.h;
+        let over_hover_surface =
+            cursor_in_display && self.hover_surface_contains(cursor.x, cursor.y);
+        let over_rest_bounds = rect_contains_half_open(live_interactive, (cursor.x, cursor.y));
         // The resting rectangle must stay inert while hidden. It is
         // enabled for magnification only after the Dock has begun revealing
         // (ADR-0254). An active drag freezes the wave: the drop preview and the
@@ -248,8 +235,7 @@ impl Chrome for Dock {
         } else {
             hit_test_tiles(
                 (cursor.x, cursor.y),
-                rest_bounds,
-                panel_rect,
+                live_interactive,
                 content_progress,
                 &icon_rects,
                 vertical,
@@ -762,22 +748,11 @@ impl Chrome for Dock {
         if self.hover_surface_contains(x, y) {
             return true;
         }
-        let rest = self.pointer_bounds(display);
         let effective_autohide = self.effective_autohide();
         if effective_autohide && self.autohide_reveal() <= 0.001 {
             return false;
         }
-        let rest_len = if self.position.is_vertical() {
-            rest.h
-        } else {
-            rest.w
-        };
-        let current_panel = if effective_autohide {
-            Self::revealed_panel_rect(self.position, display, rest_len, self.autohide_reveal())
-        } else {
-            rest
-        };
-        Self::live_panel_contains(self.position, (x, y), current_panel, display)
+        rect_contains_half_open(self.live_interactive_bounds(display), (x, y))
     }
 
     /// The same decision as [`Chrome::captures_pointer`], as rectangles.
@@ -795,28 +770,11 @@ impl Chrome for Dock {
         }
         let mut region: Vec<Rect> = self.app_menu.bounds(display).into_iter().collect();
         region.extend(self.hover_surface_region());
-        let rest = self.pointer_bounds(display);
         let effective_autohide = self.effective_autohide();
         if effective_autohide && self.autohide_reveal() <= 0.001 {
             return region;
         }
-        let rest_len = if self.position.is_vertical() {
-            rest.h
-        } else {
-            rest.w
-        };
-        let current_panel = if effective_autohide {
-            Self::revealed_panel_rect(self.position, display, rest_len, self.autohide_reveal())
-        } else {
-            rest
-        };
-        region.push(
-            crate::components::dock::state::DockState::live_panel_region(
-                self.position,
-                current_panel,
-                display,
-            ),
-        );
+        region.push(self.live_interactive_bounds(display));
         region
     }
 
@@ -898,7 +856,7 @@ impl Dock {
         let bar_axis_origin = (axis_disp - bar_len) * 0.5;
         let centres = strip_centres(eased, order, bar_axis_origin, section_slot, section_gap);
         let surface_progress = if effective_autohide {
-            Self::smoothstep(self.autohide_reveal())
+            self.autohide_reveal().clamp(0.0, 1.0)
         } else {
             1.0
         };
@@ -996,18 +954,16 @@ impl Dock {
             };
             (n, pinned_count, rest_bounds, owner_centre, keys)
         };
-        let rest_len = if vertical {
-            rest_bounds.h
-        } else {
-            rest_bounds.w
-        };
-        let current_panel = if effective_autohide {
-            Self::revealed_panel_rect(position, display, rest_len, self.autohide_reveal())
-        } else {
-            rest_bounds
-        };
-        let over_hover_surface = self.hover_surface_contains(cursor.0, cursor.1);
-        let aiming_at_preview = self.pointer_aiming_at_preview(cursor);
+        let live_interactive = self.live_interactive_bounds(display);
+        // Out-of-display sentinel coordinates (e.g. `wl_pointer.leave` -> AWAY)
+        // represent pointer absence rather than a directional retreat swipe
+        // (ADR-0298). Never feed them into hover/retreat checks or poison
+        // `last_cursor` with them.
+        let cursor_in_display =
+            cursor.0 >= 0.0 && cursor.1 >= 0.0 && cursor.0 <= display.0 && cursor.1 <= display.1;
+        let over_hover_surface =
+            cursor_in_display && self.hover_surface_contains(cursor.0, cursor.1);
+        let aiming_at_preview = cursor_in_display && self.pointer_aiming_at_preview(cursor);
 
         let idle_timeout = if self.dock_interacted || self.live_preview.is_some() {
             self.autohide_timeout
@@ -1015,35 +971,22 @@ impl Dock {
             AUTOHIDE_QUICK_DISMISS_TIMEOUT
         };
 
-        let expanding = effective_autohide
-            && self.autohide_reveal() > 0.001
-            && self.autohide_idle < idle_timeout
-            && !self.collapse_pending
-            && !self.dismiss_latched;
-
         let over_dock_trigger = !self.collapse_pending
             && !self.dismiss_latched
-            && (Self::pointer_keeps_revealed(
-                effective_autohide,
-                self.autohide_reveal(),
-                cursor,
-                current_panel,
-                rest_bounds,
-                position,
-                display,
-            ) || (expanding
-                && Self::expanded_trigger_contains(position, cursor, rest_bounds, display)));
+            && (!effective_autohide || self.autohide_reveal() > 0.001)
+            && rect_contains_half_open(live_interactive, cursor);
 
         // ADR-0256: Never misclassify pointer movement toward an active Live
         // Preview (or inside the preview Safe Corridor) as retreating from Dock.
         let retreating = effective_autohide
+            && cursor_in_display
             && !over_hover_surface
             && !aiming_at_preview
             && self.live_preview.is_none()
             && self.autohide_reveal() > 0.001
             && self.autohide_reveal() < 0.999
             && detect_cursor_retreat(position, cursor, self.last_cursor, rest_bounds);
-        self.last_cursor = Some(cursor);
+        self.last_cursor = cursor_in_display.then_some(cursor);
 
         let keeps_revealed =
             (over_dock_trigger || over_hover_surface || aiming_at_preview) && !retreating;
@@ -1102,10 +1045,8 @@ impl Dock {
         // and `damage_regions` observe the exact same frame-T geometry as `render`.
         let mut unsettled = false;
         if !tile_keys.is_empty() {
-            let over_rest_bounds = cursor.0 >= rest_bounds.x
-                && cursor.1 >= rest_bounds.y
-                && cursor.0 < rest_bounds.x + rest_bounds.w
-                && cursor.1 < rest_bounds.y + rest_bounds.h;
+            let over_rest_bounds =
+                rect_contains_half_open(self.live_interactive_bounds(display), cursor);
             let in_band = !self.launcher_active
                 && !self.collapse_pending
                 && !drag_active
@@ -1341,20 +1282,13 @@ pub(super) fn snapped_hairline(center: f32, scale: f32) -> (f32, f32) {
 /// not merely closer.
 pub(super) fn hit_test_tiles(
     cursor: (f32, f32),
-    rest_bounds: Rect,
-    panel_rect: Rect,
+    live_interactive: Rect,
     content_progress: f32,
     icon_rects: &[Rect],
     vertical: bool,
     previous: Option<usize>,
 ) -> Option<usize> {
-    let contains = |rect: Rect| {
-        cursor.0 >= rect.x
-            && cursor.1 >= rect.y
-            && cursor.0 < rect.x + rect.w
-            && cursor.1 < rect.y + rect.h
-    };
-    if content_progress <= 0.01 || !contains(rest_bounds) || !contains(panel_rect) {
+    if content_progress <= 0.01 || !rect_contains_half_open(live_interactive, cursor) {
         return None;
     }
 

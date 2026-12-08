@@ -4,6 +4,10 @@ use super::*;
 fn request_getwindows_serializes_as_tagged_unit() {
     let json = serde_json::to_string(&Request::GetWindows).unwrap();
     assert_eq!(json, r#"{"type":"GetWindows"}"#);
+    let all_json = serde_json::to_string(&Request::GetAllWindows).unwrap();
+    assert_eq!(all_json, r#"{"type":"GetAllWindows"}"#);
+    let back: Request = serde_json::from_str(&all_json).unwrap();
+    assert_eq!(back, Request::GetAllWindows);
 }
 
 #[test]

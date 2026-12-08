@@ -37,6 +37,14 @@ const TOAST_ROLE: SurfaceRole = SurfaceRole::Chip;
 const MAX_VISIBLE: usize = 5;
 /// How long a toast stays on screen after it was posted.
 pub const TOAST_TTL: Duration = Duration::from_secs(3);
+/// Enter fade/slide-in duration.
+const TOAST_ENTER: Duration = Duration::from_millis(180);
+/// Exit fade/slide-out duration.
+const TOAST_FADE: Duration = Duration::from_millis(360);
+/// Elapsed instant when the exit fade begins.
+const TOAST_HOLD: Duration = Duration::from_millis(2_640);
+/// Swapchain retirement drain frames after the last toast expires (ADR-0227).
+const RETIRE_DRAIN_FRAMES: u8 = 4;
 
 /// One presented notification and the shell-local instant it arrived.
 #[derive(Debug, Clone)]
@@ -50,6 +58,9 @@ struct Posted {
 pub struct Toast {
     posted: Vec<Posted>,
     do_not_disturb: bool,
+    reduced_motion: bool,
+    retire_frames: u8,
+    last_band: Option<Rect>,
     /// The design snapshot the toast paints from, from
     /// [`ChromeUpdate::Appearance`].
     design: Design,
@@ -66,7 +77,28 @@ impl Toast {
         Toast {
             posted: Vec::new(),
             do_not_disturb: false,
+            reduced_motion: false,
+            retire_frames: 0,
+            last_band: None,
             design: Design::dark(),
+        }
+    }
+
+    fn opacity_for(age: Duration, reduced_motion: bool) -> f32 {
+        if age >= TOAST_TTL {
+            return 0.0;
+        }
+        if reduced_motion {
+            return 1.0;
+        }
+        if age < TOAST_ENTER {
+            let t = age.as_secs_f32() / TOAST_ENTER.as_secs_f32();
+            crate::widgets::motion::ease_out_cubic(t)
+        } else if age >= TOAST_HOLD {
+            let t = age.saturating_sub(TOAST_HOLD).as_secs_f32() / TOAST_FADE.as_secs_f32();
+            1.0 - crate::widgets::motion::smoothstep(t)
+        } else {
+            1.0
         }
     }
 
@@ -128,10 +160,35 @@ impl Chrome for Toast {
         let disp = input.as_raw().display_size;
         let design = self.design;
         let now = Instant::now();
+        let visible_count = self.presentable(now).count();
+        if visible_count > 0 {
+            self.last_band = Self::band((disp.x, disp.y), visible_count, Self::halo_reach(&design));
+            self.retire_frames = 0;
+        } else if self.last_band.is_some() {
+            if self.retire_frames == 0 {
+                self.retire_frames = RETIRE_DRAIN_FRAMES;
+            } else {
+                self.retire_frames -= 1;
+                if self.retire_frames == 0 {
+                    self.last_band = None;
+                }
+            }
+            return;
+        }
         for (slot, posted) in self.presentable(now).enumerate() {
             let n = &posted.notification;
+            let age = now.saturating_duration_since(posted.at);
+            let opacity = Self::opacity_for(age, self.reduced_motion);
+            if opacity <= 0.001 {
+                continue;
+            }
+            let slide_x = if self.reduced_motion {
+                0.0
+            } else {
+                (1.0 - opacity) * 14.0
+            };
             let rect = Rect {
-                x: disp.x - TOAST_W - TOAST_RIGHT_MARGIN,
+                x: disp.x - TOAST_W - TOAST_RIGHT_MARGIN + slide_x,
                 y: TOAST_TOP_MARGIN + slot as f32 * (TOAST_H + TOAST_GAP),
                 w: TOAST_W,
                 h: TOAST_H,
@@ -139,49 +196,61 @@ impl Chrome for Toast {
             let mut body = materials::panel(&design);
             body.corner_radii = optics_ui::CornerRadii::uniform(design.radii.card);
             let overlay_id = format!("tessera-toast-{}", n.id);
-            materials::place_floating(f, &overlay_id, TOAST_ROLE, &design, rect, 1.0, body, |f| {
-                let title = match &n.app_id {
-                    Some(app) => format!("{} · {app}", n.summary),
-                    None => n.summary.clone(),
-                };
-                f.column()
-                    .with_opts(&LayoutOpts {
-                        width: rect.w,
-                        height: rect.h,
-                        gap: 3.0,
-                        padding: optics_ui::Insets::all(9.0),
-                        cross: Align::Start,
-                        ..Default::default()
-                    })
-                    .show(|f| {
-                        let text_width = (rect.w - 18.0).max(0.0);
-                        let title = ellipsize(f, &title, design.typography.label, text_width);
-                        f.label_with(
-                            &title,
-                            &optics_ui::LabelOpts {
-                                size: design.typography.label,
-                                ..Default::default()
-                            },
-                        );
-                        if !n.body.is_empty() {
-                            let body =
-                                ellipsize(f, &n.body, design.typography.footnote, text_width);
+            f.set_opacity(opacity);
+            materials::place_floating(
+                f,
+                &overlay_id,
+                TOAST_ROLE,
+                &design,
+                rect,
+                opacity,
+                body,
+                |f| {
+                    let title = match &n.app_id {
+                        Some(app) => format!("{} · {app}", n.summary),
+                        None => n.summary.clone(),
+                    };
+                    f.column()
+                        .with_opts(&LayoutOpts {
+                            width: rect.w,
+                            height: rect.h,
+                            gap: 3.0,
+                            padding: optics_ui::Insets::all(9.0),
+                            cross: Align::Start,
+                            ..Default::default()
+                        })
+                        .show(|f| {
+                            let text_width = (rect.w - 18.0).max(0.0);
+                            let title = ellipsize(f, &title, design.typography.label, text_width);
                             f.label_with(
-                                &body,
+                                &title,
                                 &optics_ui::LabelOpts {
-                                    size: design.typography.footnote,
+                                    size: design.typography.label,
                                     ..Default::default()
                                 },
                             );
-                        }
-                    });
-            });
+                            if !n.body.is_empty() {
+                                let body =
+                                    ellipsize(f, &n.body, design.typography.footnote, text_width);
+                                f.label_with(
+                                    &body,
+                                    &optics_ui::LabelOpts {
+                                        size: design.typography.footnote,
+                                        ..Default::default()
+                                    },
+                                );
+                            }
+                        });
+                },
+            );
+            f.set_opacity(1.0);
         }
     }
 
     fn update(&mut self, update: ChromeUpdate<'_>) {
         match update {
             ChromeUpdate::Appearance(design) => self.design = *design,
+            ChromeUpdate::ReducedMotion(flag) => self.reduced_motion = flag,
             ChromeUpdate::SystemStatus(status) => self.do_not_disturb = status.do_not_disturb,
             ChromeUpdate::Notification(notification) => {
                 self.post(notification.clone(), Instant::now());
@@ -190,22 +259,48 @@ impl Chrome for Toast {
         }
     }
 
+    fn anim_pending(&self) -> bool {
+        if self.reduced_motion {
+            return false;
+        }
+        let now = Instant::now();
+        self.presentable(now).any(|posted| {
+            let age = now.saturating_duration_since(posted.at);
+            age < TOAST_ENTER || age >= TOAST_HOLD
+        })
+    }
+
     fn animation_deadline_in(&self) -> Option<Duration> {
-        // Wake exactly when the oldest presented toast leaves its window; the
-        // host rebuilds on that deadline.
         let now = Instant::now();
         self.presentable(now)
-            .map(|posted| TOAST_TTL.saturating_sub(now.saturating_duration_since(posted.at)))
+            .map(|posted| {
+                let age = now.saturating_duration_since(posted.at);
+                if self.reduced_motion || age >= TOAST_HOLD {
+                    TOAST_TTL.saturating_sub(age)
+                } else {
+                    TOAST_HOLD.saturating_sub(age)
+                }
+            })
             .min()
+    }
+
+    fn damage_pending(&self) -> bool {
+        self.retire_frames > 0
     }
 
     fn damage_regions(&self, _windows: &[Window], display: (f32, f32)) -> Option<Vec<Rect>> {
         let count = self.presentable(Instant::now()).count();
-        Self::band(display, count, Self::halo_reach(&self.design)).map(|band| vec![band])
+        if count > 0 {
+            Self::band(display, count, Self::halo_reach(&self.design)).map(|band| vec![band])
+        } else if self.retire_frames > 0 {
+            self.last_band.map(|band| vec![band])
+        } else {
+            None
+        }
     }
 
     fn requires_composition(&self) -> bool {
-        self.presentable(Instant::now()).next().is_some()
+        self.presentable(Instant::now()).next().is_some() || self.retire_frames > 0
     }
 }
 

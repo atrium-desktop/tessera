@@ -1088,6 +1088,22 @@ impl CompositorRuntime<'_> {
                         }
                     }
                     Key { code, state } => {
+                        // Pressing bare Escape while Show Desktop is active
+                        // smoothly glides all windows back from the corners.
+                        if state.is_pressed()
+                            && self.server.show_desktop_active()
+                            && prepared_key_events[event_index]
+                                .and_then(|prepared| prepared.key_char())
+                                .is_some_and(|key| {
+                                    key.keysym == tessera_primitives::input::XKB_KEY_Escape
+                                        && key.mods == tessera_primitives::input::Mods::NONE
+                                })
+                        {
+                            if self.server.dismiss_show_desktop(None) {
+                                self.damage.chrome_dirty = true;
+                            }
+                            continue;
+                        }
                         forwarded.push(ev);
                         forwarded_keys.push(prepared_key_events[event_index]);
                         if let Some(candidate) = client_action_candidates[event_index] {

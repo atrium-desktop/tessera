@@ -74,7 +74,7 @@ impl CompositorRuntime<'_> {
                 all_scope.membership,
             );
         }
-        if window_scope.ipc_event()
+        if (window_scope.ipc_event() || all_scope.ipc_event())
             && let Some(s) = self.ipc.as_ref()
         {
             s.broadcast(tessera_protocol::Event::WindowsChanged);

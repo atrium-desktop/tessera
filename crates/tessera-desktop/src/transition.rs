@@ -10,22 +10,40 @@
 use crate::dock::MinimizeAnimationStyle;
 use tessera_primitives::{Point, Rect, Size};
 
-/// Default transition length. Short enough to feel instant, long enough to
-/// read as motion.
-pub const DEFAULT_DURATION_MS: u64 = 180;
+/// Default transition length. Long enough to read as smooth motion, short
+/// enough to feel responsive.
+pub const DEFAULT_DURATION_MS: u64 = 240;
 
 /// Minimize/restore transition lengths per style. Genie runs longest so the
 /// funnel deformation stays readable; scale and suck stay snappy.
 pub const MINIMIZE_GENIE_DURATION_MS: u64 = 360;
-pub const MINIMIZE_SCALE_DURATION_MS: u64 = 200;
+pub const MINIMIZE_SCALE_DURATION_MS: u64 = 220;
 pub const MINIMIZE_SUCK_DURATION_MS: u64 = 240;
 
-/// Duration of the window open (map) transition: a quick grow that reads as
-/// "appearing" without delaying interaction.
-pub const OPEN_DURATION_MS: u64 = 200;
+/// Duration of the window open (map) transition: a smooth grow-and-fade that
+/// reads as "appearing" without delaying interaction.
+pub const OPEN_DURATION_MS: u64 = 240;
 
 /// Duration of the window close (unmap) transition.
-pub const CLOSE_DURATION_MS: u64 = 180;
+pub const CLOSE_DURATION_MS: u64 = 190;
+
+/// Natural angular frequency squared (`ω₀²`, in (rad/s)²) for the critically
+/// damped Show Desktop corner-flight spring (~320 ms visual settle, zero
+/// overshoot, C¹ velocity-continuous on mid-flight reversal).
+pub const SHOW_DESKTOP_SPRING_STIFFNESS: f32 = 260.0;
+
+/// Settling tolerances for [`AnalyticSpring`] (normalized `[0, 1]` progress).
+pub const SHOW_DESKTOP_VALUE_EPS: f32 = 0.001;
+pub const SHOW_DESKTOP_VELOCITY_EPS: f32 = 0.01;
+
+/// Target opacity for windows pushed toward the four corners during Show Desktop.
+pub const SHOW_DESKTOP_OPACITY: f32 = 0.48;
+
+/// Minimum and maximum visible edge peek (logical pixels) kept inside the
+/// screen corner when a window is pushed aside by Show Desktop.
+pub const SHOW_DESKTOP_MIN_PEEK_PX: i32 = 56;
+pub const SHOW_DESKTOP_MAX_PEEK_PX: i32 = 108;
+pub const SHOW_DESKTOP_PEEK_FRACTION: f32 = 0.22;
 
 /// Fraction of the close flight over which the geometry shrink happens.
 ///
@@ -46,9 +64,12 @@ pub const CLOSE_GEOMETRY_FRACTION: f32 = 0.8;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Easing {
     /// `1 - (1 - t)³`: fast start, gentle settle — the standard compositor
-    /// curve.
+    /// curve for short geometry/open transitions.
     #[default]
     EaseOutCubic,
+    /// `1 - (1 - t)⁵`: crisp launch with a long, silky settle — suited for
+    /// long screen-spanning flights (Show Desktop, workspace slides).
+    EaseOutQuint,
     /// `t³`: slow start, accelerating finish — the "sucked in" feel.
     EaseInCubic,
 }
@@ -58,6 +79,7 @@ impl Easing {
     pub fn apply(self, t: f32) -> f32 {
         match self {
             Easing::EaseOutCubic => ease_out_cubic(t),
+            Easing::EaseOutQuint => ease_out_quint(t),
             Easing::EaseInCubic => ease_in_cubic(t),
         }
     }
@@ -267,10 +289,213 @@ pub fn minimize_target_rect(style: MinimizeAnimationStyle, icon_rect: Rect) -> R
     }
 }
 
-/// `1 - (1 - t)³`: fast start, gentle settle — the standard compositor curve.
+/// `1 - (1 - t)³`: fast start, gentle settle.
 pub fn ease_out_cubic(t: f32) -> f32 {
     let u = (1.0 - t.clamp(0.0, 1.0)).powi(3);
     1.0 - u
+}
+
+/// `1 - (1 - t)⁵`: crisp launch with a long, silky deceleration tail.
+pub fn ease_out_quint(t: f32) -> f32 {
+    let u = (1.0 - t.clamp(0.0, 1.0)).powi(5);
+    1.0 - u
+}
+
+/// Which screen corner a window is assigned to during macOS-style Show Desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CornerQuadrant {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// Closed-form critically damped harmonic oscillator (`ζ = 1.0`) evaluated
+/// analytically at any millisecond timestamp `now_ms`.
+///
+/// Unlike stateful per-frame integration, evaluating the exact closed-form
+/// solution `x(t) = target + e^(-ω₀t) · (dx + (v₀ + ω₀·dx)·t)` works cleanly
+/// from immutable `&self` render queries, is 100% frame-rate independent, and
+/// preserves C¹ velocity continuity when retargeted mid-flight.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnalyticSpring {
+    pub initial_value: f32,
+    pub initial_velocity: f32,
+    pub target: f32,
+    pub started_ms: u64,
+    /// `ω₀` (rad/s) = `sqrt(stiffness)`. `0.0` means instant snap (reduced motion).
+    pub omega0: f32,
+}
+
+impl AnalyticSpring {
+    /// Start a critically damped spring from `(initial_value, initial_velocity)`
+    /// toward `target` at `now_ms`. Pass `reduced_motion = true` for an instant
+    /// zero-duration snap.
+    #[must_use]
+    pub fn new(
+        initial_value: f32,
+        initial_velocity: f32,
+        target: f32,
+        stiffness: f32,
+        now_ms: u64,
+        reduced_motion: bool,
+    ) -> Self {
+        let omega0 = if reduced_motion || stiffness <= 0.0 || !stiffness.is_finite() {
+            0.0
+        } else {
+            stiffness.sqrt()
+        };
+        Self {
+            initial_value: if omega0 == 0.0 { target } else { initial_value },
+            initial_velocity: if omega0 == 0.0 { 0.0 } else { initial_velocity },
+            target,
+            started_ms: now_ms,
+            omega0,
+        }
+    }
+
+    /// Evaluate `(value, velocity)` analytically at `now_ms`.
+    #[must_use]
+    pub fn sample(&self, now_ms: u64) -> (f32, f32) {
+        if self.omega0 <= 0.0 {
+            return (self.target, 0.0);
+        }
+        let dt = now_ms.saturating_sub(self.started_ms) as f32 / 1000.0;
+        if dt <= 0.0 {
+            return (self.initial_value, self.initial_velocity);
+        }
+        let dx = self.initial_value - self.target;
+        let decay = (-self.omega0 * dt).exp();
+        let vterm = self.initial_velocity + self.omega0 * dx;
+        let value = self.target + decay * (dx + vterm * dt);
+        let velocity = decay * (self.initial_velocity - self.omega0 * vterm * dt);
+        (value, velocity)
+    }
+
+    /// True once both position and velocity are within settling tolerances.
+    #[must_use]
+    pub fn is_settled_at(&self, now_ms: u64, value_eps: f32, velocity_eps: f32) -> bool {
+        if self.omega0 <= 0.0 {
+            return true;
+        }
+        let (value, velocity) = self.sample(now_ms);
+        (value - self.target).abs() <= value_eps && velocity.abs() <= velocity_eps
+    }
+
+    /// Seamlessly retarget the spring mid-flight, preserving current position
+    /// and velocity for C¹ continuity.
+    pub fn retarget(&mut self, new_target: f32, stiffness: f32, now_ms: u64, reduced_motion: bool) {
+        let (value, velocity) = self.sample(now_ms);
+        *self = Self::new(
+            value,
+            velocity,
+            new_target,
+            stiffness,
+            now_ms,
+            reduced_motion,
+        );
+    }
+}
+
+/// Assign a window to its nearest corner quadrant of `output_rect`.
+///
+/// Windows whose center lies near the output center (e.g. maximized or centered
+/// windows) are distributed across the four corners using `tie_breaker_index`
+/// so they fan out evenly rather than stacking in a single corner.
+#[must_use]
+pub fn show_desktop_quadrant(
+    window_rect: Rect,
+    output_rect: Rect,
+    tie_breaker_index: usize,
+) -> CornerQuadrant {
+    let win_cx = window_rect.origin.x as f32 + window_rect.size.w as f32 * 0.5;
+    let win_cy = window_rect.origin.y as f32 + window_rect.size.h as f32 * 0.5;
+    let out_cx = output_rect.origin.x as f32 + output_rect.size.w as f32 * 0.5;
+    let out_cy = output_rect.origin.y as f32 + output_rect.size.h as f32 * 0.5;
+
+    let dx = win_cx - out_cx;
+    let dy = win_cy - out_cy;
+    let center_deadzone_x = (output_rect.size.w as f32 * 0.04).max(1.0);
+    let center_deadzone_y = (output_rect.size.h as f32 * 0.04).max(1.0);
+
+    let (go_right, go_bottom) = if dx.abs() <= center_deadzone_x && dy.abs() <= center_deadzone_y {
+        match tie_breaker_index % 4 {
+            0 => (false, false),
+            1 => (true, false),
+            2 => (false, true),
+            _ => (true, true),
+        }
+    } else {
+        let right = if dx.abs() <= 1.0 {
+            (tie_breaker_index % 2) == 1
+        } else {
+            dx > 0.0
+        };
+        let bottom = if dy.abs() <= 1.0 {
+            ((tie_breaker_index / 2) % 2) == 1
+        } else {
+            dy > 0.0
+        };
+        (right, bottom)
+    };
+
+    match (go_right, go_bottom) {
+        (false, false) => CornerQuadrant::TopLeft,
+        (true, false) => CornerQuadrant::TopRight,
+        (false, true) => CornerQuadrant::BottomLeft,
+        (true, true) => CornerQuadrant::BottomRight,
+    }
+}
+
+/// Compute the target top-left origin for `window_rect` pushed into `quadrant`
+/// of `output_rect`, keeping a proportional edge peek inside the corner.
+#[must_use]
+pub fn show_desktop_corner_target_for_quadrant(
+    window_rect: Rect,
+    output_rect: Rect,
+    quadrant: CornerQuadrant,
+) -> Point {
+    let (go_right, go_bottom) = match quadrant {
+        CornerQuadrant::TopLeft => (false, false),
+        CornerQuadrant::TopRight => (true, false),
+        CornerQuadrant::BottomLeft => (false, true),
+        CornerQuadrant::BottomRight => (true, true),
+    };
+
+    let peek_x = ((window_rect.size.w as f32 * SHOW_DESKTOP_PEEK_FRACTION).round() as i32)
+        .clamp(SHOW_DESKTOP_MIN_PEEK_PX, SHOW_DESKTOP_MAX_PEEK_PX)
+        .min(window_rect.size.w.max(1));
+    let peek_y = ((window_rect.size.h as f32 * SHOW_DESKTOP_PEEK_FRACTION).round() as i32)
+        .clamp(SHOW_DESKTOP_MIN_PEEK_PX, SHOW_DESKTOP_MAX_PEEK_PX)
+        .min(window_rect.size.h.max(1));
+
+    let target_x = if go_right {
+        output_rect.origin.x + output_rect.size.w - peek_x
+    } else {
+        output_rect.origin.x - window_rect.size.w + peek_x
+    };
+    let target_y = if go_bottom {
+        output_rect.origin.y + output_rect.size.h - peek_y
+    } else {
+        output_rect.origin.y - window_rect.size.h + peek_y
+    };
+
+    Point {
+        x: target_x,
+        y: target_y,
+    }
+}
+
+/// Compute the target top-left origin for a window pushed toward the nearest
+/// corner of `output_rect` during macOS-style Show Desktop.
+#[must_use]
+pub fn show_desktop_corner_target(
+    window_rect: Rect,
+    output_rect: Rect,
+    tie_breaker_index: usize,
+) -> Point {
+    let quadrant = show_desktop_quadrant(window_rect, output_rect, tie_breaker_index);
+    show_desktop_corner_target_for_quadrant(window_rect, output_rect, quadrant)
 }
 
 /// `t³`: slow start, accelerating finish.
@@ -334,7 +559,10 @@ mod tests {
         assert!(mid.origin.x > 0 && mid.origin.x < 100, "mid x: {mid:?}");
         assert!(mid.size.w > 100 && mid.size.w < 200, "mid w: {mid:?}");
 
-        assert!(tr.rect_at(target, 1180).is_none(), "settled at duration");
+        assert!(
+            tr.rect_at(target, 1000 + DEFAULT_DURATION_MS).is_none(),
+            "settled at duration"
+        );
         assert!(tr.rect_at(target, 5000).is_none(), "settled long after");
         // A zero-duration transition resolves immediately (reduced motion).
         let instant = WindowTransition {
@@ -565,5 +793,55 @@ mod tests {
         // Clamped outside the unit interval, never extrapolated.
         assert_eq!(smoothstep(-1.0), 0.0);
         assert_eq!(smoothstep(2.0), 1.0);
+    }
+
+    #[test]
+    fn ease_out_quint_endpoints_and_shape() {
+        assert_eq!(ease_out_quint(0.0), 0.0);
+        assert_eq!(ease_out_quint(1.0), 1.0);
+        assert!(ease_out_quint(0.25) > ease_out_cubic(0.25));
+        assert!(ease_out_quint(0.3) < ease_out_quint(0.6));
+        assert_eq!(ease_out_quint(-0.5), 0.0);
+        assert_eq!(ease_out_quint(1.5), 1.0);
+    }
+
+    #[test]
+    fn show_desktop_corner_target_pushes_each_quadrant_to_its_nearest_corner() {
+        let output = Rect::new(0, 0, 1920, 1080);
+
+        // Top-left window -> pushes toward top-left, bottom-right peeks in.
+        let tl = Rect::new(100, 80, 600, 400);
+        let tl_target = show_desktop_corner_target(tl, output, 0);
+        assert!(tl_target.x < 0 && tl_target.x + tl.size.w > 0);
+        assert!(tl_target.y < 0 && tl_target.y + tl.size.h > 0);
+
+        // Top-right window -> pushes toward top-right.
+        let tr = Rect::new(1200, 80, 600, 400);
+        let tr_target = show_desktop_corner_target(tr, output, 1);
+        assert!(tr_target.x < output.size.w && tr_target.x + tr.size.w > output.size.w);
+        assert!(tr_target.y < 0 && tr_target.y + tr.size.h > 0);
+
+        // Bottom-left window -> pushes toward bottom-left.
+        let bl = Rect::new(100, 600, 600, 400);
+        let bl_target = show_desktop_corner_target(bl, output, 2);
+        assert!(bl_target.x < 0 && bl_target.x + bl.size.w > 0);
+        assert!(bl_target.y < output.size.h && bl_target.y + bl.size.h > output.size.h);
+
+        // Bottom-right window -> pushes toward bottom-right.
+        let br = Rect::new(1200, 600, 600, 400);
+        let br_target = show_desktop_corner_target(br, output, 3);
+        assert!(br_target.x < output.size.w && br_target.x + br.size.w > output.size.w);
+        assert!(br_target.y < output.size.h && br_target.y + br.size.h > output.size.h);
+
+        // Maximized / centered windows fan out across all 4 corners via tie-breaker.
+        let max_win = Rect::new(0, 0, 1920, 1080);
+        let c0 = show_desktop_corner_target(max_win, output, 0);
+        let c1 = show_desktop_corner_target(max_win, output, 1);
+        let c2 = show_desktop_corner_target(max_win, output, 2);
+        let c3 = show_desktop_corner_target(max_win, output, 3);
+        assert!(c0.x < 0 && c0.y < 0);
+        assert!(c1.x > 0 && c1.y < 0);
+        assert!(c2.x < 0 && c2.y > 0);
+        assert!(c3.x > 0 && c3.y > 0);
     }
 }

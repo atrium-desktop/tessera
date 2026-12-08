@@ -401,7 +401,10 @@ impl App {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .replace(entries),
-            LinkEvent::Windows(windows) => self.shell.set_windows(windows, true, true),
+            LinkEvent::Windows { visible, all } => {
+                self.shell.set_windows(visible, true, true);
+                self.shell.set_all_windows(all, true, true);
+            }
             LinkEvent::SpaceUse(space_use) => self.shell.set_space_use(space_use),
             LinkEvent::Refused(reason) => log::debug!("shell: refused: {reason}"),
             LinkEvent::Notified(notification) => self.shell.post_notification(&notification),

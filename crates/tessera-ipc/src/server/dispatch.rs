@@ -475,7 +475,8 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
                 response
             }
-            Request::GetWindows => {
+            req @ (Request::GetWindows | Request::GetAllWindows) => {
+                let all = matches!(req, Request::GetAllWindows);
                 let scope = effective_scope(
                     handler,
                     scope_name.as_deref(),
@@ -490,15 +491,18 @@ pub(super) fn drive_read_loop<H: Handler>(
                         )
                     })
                 {
+                    let windows = if all {
+                        handler.all_windows()
+                    } else {
+                        handler.windows()
+                    };
                     Response::Windows {
-                        windows: filter_windows(
-                            handler.windows(),
-                            scope.as_ref().expect("scope checked"),
-                        ),
+                        windows: filter_windows(windows, scope.as_ref().expect("scope checked")),
                     }
                 } else {
+                    let name = if all { "GetAllWindows" } else { "GetWindows" };
                     Response::Error {
-                        message: "GetWindows requires query and a live scope".into(),
+                        message: format!("{name} requires query and a live scope"),
                     }
                 }
             }

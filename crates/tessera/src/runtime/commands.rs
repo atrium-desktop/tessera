@@ -41,6 +41,7 @@ pub(super) fn draw_direct_desktop_scene(
     geometry: RenderGeometry,
     overview: bool,
     overview_progress: f32,
+    overview_emphasis: Option<&std::collections::HashMap<tessera_desktop::window::WindowId, f32>>,
     window_switcher: Option<&tessera_shell::component::WindowSwitcherPresentation>,
     scheme: tessera_desktop::settings::ColorScheme,
     soft_shadows: Option<&tessera_composite::SoftShadowLayer<'_>>,
@@ -64,6 +65,7 @@ pub(super) fn draw_direct_desktop_scene(
             scale,
             scheme,
             overview_progress,
+            overview_emphasis,
         );
     } else {
         draw_client_scene(

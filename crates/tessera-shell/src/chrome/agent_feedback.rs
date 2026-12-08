@@ -803,7 +803,7 @@ fn render_keycast_hud(
         } else {
             let fade =
                 age.saturating_sub(KEYCAST_HOLD_FOR).as_secs_f32() / KEYCAST_FADE_FOR.as_secs_f32();
-            ((alpha as f32) * (1.0 - fade.clamp(0.0, 1.0))).round() as u8
+            ((alpha as f32) * (1.0 - crate::widgets::motion::smoothstep(fade))).round() as u8
         };
 
         let badge_rect = Rect {
@@ -902,8 +902,9 @@ fn render_click_ripple(
     let elapsed = now.saturating_duration_since(pulse_at).as_secs_f32();
     let total = CLICK_PULSE_FOR.as_secs_f32();
     let t = (elapsed / total).clamp(0.0, 1.0);
-    let radius = 6.0 + 16.0 * t;
-    let ripple_alpha = ((1.0 - t) * (alpha as f32 / 255.0) * 200.0) as u8;
+    let radius = 6.0 + 16.0 * crate::widgets::motion::ease_out_cubic(t);
+    let ripple_alpha =
+        ((1.0 - crate::widgets::motion::smoothstep(t)) * (alpha as f32 / 255.0) * 200.0) as u8;
     let rect = Rect {
         x: position.x as f32 - radius,
         y: position.y as f32 - radius,
@@ -1070,7 +1071,7 @@ fn activity_alpha(age: Duration, state: InteractionDomainState) -> u8 {
         return state_alpha as u8;
     }
     let fade = age.saturating_sub(HOLD_FOR).as_secs_f32() / FADE_FOR.as_secs_f32();
-    (state_alpha * (1.0 - fade.clamp(0.0, 1.0))).round() as u8
+    (state_alpha * (1.0 - crate::widgets::motion::smoothstep(fade))).round() as u8
 }
 
 fn scaled_alpha(alpha: u8, numerator: u16, denominator: u16) -> u8 {

@@ -128,8 +128,7 @@ pub fn cinematic_password_marks(password_len: usize) -> String {
 /// A transparent theme tinted toward one foreground color. The alpha is
 /// modulated by the reveal progress so identity chrome fades in ambient.
 pub fn lock_theme(design: &tessera_design::Design, foreground: Color, alpha: u8) -> Theme {
-    let (red, green, blue, source_alpha) = foreground.components();
-    let alpha = ((u16::from(source_alpha) * u16::from(alpha)) / 255) as u8;
+    let alpha = ((u16::from(foreground.a()) * u16::from(alpha)) / 255) as u8;
     // The hairline edges the field against the background: pale on the dark
     // appearance, a dark wash once the scheme turns light.
     let border = if design.is_light() {
@@ -139,7 +138,7 @@ pub fn lock_theme(design: &tessera_design::Design, foreground: Color, alpha: u8)
     };
     tessera_design::themes::application(design)
         .with_bg(Color::TRANSPARENT)
-        .with_fg(Color::rgba(red, green, blue, alpha))
+        .with_fg(foreground.with_alpha(alpha))
         .with_border(border)
 }
 

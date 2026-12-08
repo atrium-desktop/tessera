@@ -150,6 +150,9 @@ struct OrderedSurfaceOptions<'a> {
     map: Option<&'a WindowMap<'a>>,
     windows: Option<&'a [tessera_desktop::window::Window]>,
     window_filter: Option<&'a HashSet<tessera_desktop::window::WindowId>>,
+    /// Zero-allocation fast path when drawing exactly one window from a
+    /// pre-collected surface snapshot (e.g. per-window Overview thumbnails).
+    single_window: Option<tessera_desktop::window::WindowId>,
     /// Windows whose client surface trees are painted by another output
     /// layer (today: a validated overlay candidate). Their surfaces and
     /// window feedback contribute no pixels to this pass, but their
@@ -286,13 +289,16 @@ fn ordered_window_surfaces(
     sources: Vec<OrderedSurfaceSource>,
     owner: impl Fn(OrderedSurfaceSource) -> Option<tessera_desktop::window::WindowId>,
     filter: Option<&HashSet<tessera_desktop::window::WindowId>>,
+    single_window: Option<tessera_desktop::window::WindowId>,
     exclude: Option<&HashSet<tessera_desktop::window::WindowId>>,
 ) -> Vec<OrderedWindowSurface> {
     let mut surfaces = sources
         .into_iter()
         .filter_map(|source| {
             let window = owner(source);
-            surface_passes_window_filter(window, filter).then_some(OrderedWindowSurface {
+            let passes = single_window.is_none_or(|id| window == Some(id))
+                && surface_passes_window_filter(window, filter);
+            passes.then_some(OrderedWindowSurface {
                 source,
                 window,
                 feedback: false,
@@ -380,22 +386,32 @@ fn window_casts_resize_shadow(window: &tessera_desktop::window::Window) -> bool 
 fn draw_window_resize_shadow(
     canvas: &optics_gfx::CanvasCommands<'_>,
     window: &tessera_desktop::window::Window,
+    rect: tessera_primitives::Rect,
+    opacity: f32,
 ) {
     const SHADOW_MARGIN: u32 = 4;
+    let opacity = opacity.clamp(0.0, 1.0);
+    if opacity <= 0.001 {
+        return;
+    }
 
-    let x = window.position.x as f32;
-    let y = window.position.y as f32;
-    let w = window.size.w as f32;
-    let h = window.size.h as f32;
+    let x = rect.origin.x as f32;
+    let y = rect.origin.y as f32;
+    let w = rect.size.w as f32;
+    let h = rect.size.h as f32;
     let margin = SHADOW_MARGIN;
     for extent in (1..=margin).rev() {
         let inset = extent as f32 - 0.5;
         let distance_from_outer = margin - extent;
-        let alpha = if window.state.activated {
+        let base_alpha = if window.state.activated {
             20 + distance_from_outer * 15
         } else {
             13 + distance_from_outer * 11
         };
+        let alpha = (base_alpha as f32 * opacity).round() as u32;
+        if alpha == 0 {
+            continue;
+        }
         canvas.stroke_rrect(
             x - inset,
             y - inset,
@@ -847,6 +863,39 @@ impl Renderer {
         );
     }
 
+    /// Draw a single window's surface tree from pre-collected frame slices,
+    /// mapped with `map` and clipped/styled by `style`. Avoids per-window
+    /// snapshot allocations when rendering a multi-window overview grid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_surfaces_ordered_mapped_window_with_style(
+        &mut self,
+        device: &optics_gfx::Device,
+        canvas: &optics_gfx::CanvasCommands<'_>,
+        order: &[usize],
+        shm: &[SurfacePixels<'_>],
+        dmabuf: &[SurfaceDmabuf],
+        window: tessera_desktop::window::WindowId,
+        map: &dyn Fn(
+            Option<tessera_desktop::window::WindowId>,
+            tessera_primitives::Rect,
+        ) -> tessera_primitives::Rect,
+        style: MappedSurfaceStyle,
+    ) {
+        self.draw_surfaces_ordered_impl(
+            device,
+            canvas,
+            order,
+            shm,
+            dmabuf,
+            OrderedSurfaceOptions {
+                map: Some(map),
+                single_window: Some(window),
+                mapped_style: Some(style),
+                ..Default::default()
+            },
+        );
+    }
+
     /// Compatibility entry point for callers that only supply xdg-role
     /// surfaces. New scene composition should use
     /// [`draw_surfaces_ordered`](Self::draw_surfaces_ordered).
@@ -909,6 +958,7 @@ impl Renderer {
                 OrderedSurfaceSource::Dmabuf(index) => dmabuf[index].window,
             },
             options.window_filter,
+            options.single_window,
             options.window_exclude,
         );
         for OrderedWindowSurface {
@@ -922,81 +972,82 @@ impl Renderer {
                 && shadowed.insert(window_id)
                 && let Some(window) = windows.as_ref().and_then(|windows| windows.get(&window_id))
             {
-                match options.shadow_style {
-                    tessera_desktop::window::WindowShadowStyle::None => {}
-                    tessera_desktop::window::WindowShadowStyle::Resize => {
-                        if window_casts_resize_shadow(window) {
-                            draw_window_resize_shadow(canvas, window);
+                let surf_geom = match source {
+                    OrderedSurfaceSource::Shm(index) => &shm[index].geometry,
+                    OrderedSurfaceSource::Dmabuf(index) => &dmabuf[index].geometry,
+                };
+                let shadow_opacity = surf_geom.transition_opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+                // Suppress static rectangular shadows while a window is genie-warping
+                // into the dock or fully faded out.
+                if surf_geom.minimize_warp.is_none() && shadow_opacity > 0.001 {
+                    let shadow_clip = surf_geom.output_clip.map(|r| {
+                        (
+                            r.origin.x as f32,
+                            r.origin.y as f32,
+                            r.size.w as f32,
+                            r.size.h as f32,
+                        )
+                    });
+                    match options.shadow_style {
+                        tessera_desktop::window::WindowShadowStyle::None => {}
+                        tessera_desktop::window::WindowShadowStyle::Resize => {
+                            if window_casts_resize_shadow(window) {
+                                // Use live transition/Show-Desktop geometry when active;
+                                // fall back to `window.position` so below-parent subsurfaces
+                                // never shift a steady-state window's border shadow.
+                                let shadow_origin = if surf_geom.transition_size.is_some()
+                                    || surf_geom.output_clip.is_some()
+                                {
+                                    surf_geom.position
+                                } else {
+                                    window.position
+                                };
+                                let shadow_rect = tessera_primitives::Rect {
+                                    origin: shadow_origin,
+                                    size: surf_geom.transition_size.unwrap_or(window.size),
+                                };
+                                if let Some((cx, cy, cw, ch)) = shadow_clip {
+                                    canvas.save();
+                                    canvas.clip_rect(cx, cy, cw, ch);
+                                    draw_window_resize_shadow(
+                                        canvas,
+                                        window,
+                                        shadow_rect,
+                                        shadow_opacity,
+                                    );
+                                    canvas.restore();
+                                } else {
+                                    draw_window_resize_shadow(
+                                        canvas,
+                                        window,
+                                        shadow_rect,
+                                        shadow_opacity,
+                                    );
+                                }
+                            }
                         }
-                    }
-                    tessera_desktop::window::WindowShadowStyle::Soft => {
-                        if window_casts_resize_shadow(window)
-                            && let Some(entry) = options.soft_shadows.and_then(|layer| {
-                                layer.entries.iter().find(|entry| entry.window == window_id)
-                            })
-                        {
-                            // SAFETY: the entry's raw pointer is the shadow
-                            // filter's slot output for this frame; the
-                            // composition root guarantees it stays valid
-                            // through this frame's passes (ADR-0074
-                            // frame-slot lifetime). One draw call, read-only,
-                            // inside this canvas pass.
-                            let destination = optics_gfx::sys::optics_gfx_rect {
-                                x: entry.x,
-                                y: entry.y,
-                                w: entry.w,
-                                h: entry.h,
-                            };
-                            let geom = optics_gfx::sys::optics_gfx_geometry {
-                                kind: optics_gfx::sys::optics_gfx_geom_kind::OPTICS_GFX_GEOM_RECT,
-                                _pad: [0; 3],
-                                stroke: optics_gfx::sys::optics_gfx_stroke_style {
-                                    width: 0.0,
-                                    ..Default::default()
-                                },
-                                __bindgen_anon_1:
-                                    optics_gfx::sys::optics_gfx_geometry__bindgen_ty_1 {
-                                        rect: optics_gfx::sys::optics_gfx_geom_rect_data {
-                                            rect: destination,
+                        tessera_desktop::window::WindowShadowStyle::Soft => {
+                            if window_casts_resize_shadow(window)
+                                && let Some(entry) = options.soft_shadows.and_then(|layer| {
+                                    layer.entries.iter().find(|entry| entry.window == window_id)
+                                })
+                            {
+                                // SAFETY: the entry's raw pointer is the shadow
+                                // filter's slot output for this frame; the
+                                // composition root guarantees it stays valid
+                                // through this frame's passes (ADR-0074).
+                                unsafe {
+                                    canvas.draw_raw_image_with(
+                                        entry.raw,
+                                        (entry.x, entry.y, entry.w, entry.h),
+                                        &optics_gfx::ImageDrawOpts {
+                                            clip: shadow_clip,
+                                            opacity: shadow_opacity,
+                                            ..optics_gfx::ImageDrawOpts::default()
                                         },
-                                    },
-                            };
-                            let brush = optics_gfx::sys::optics_gfx_brush {
-                                kind: optics_gfx::sys::optics_gfx_brush_kind::OPTICS_GFX_BRUSH_IMAGE_PATTERN,
-                                blend: optics_gfx::sys::optics_gfx_blend_mode::OPTICS_GFX_BLEND_SRC_OVER,
-                                opacity: 1.0,
-                                __bindgen_anon_1: optics_gfx::sys::optics_gfx_brush__bindgen_ty_1 {
-                                    image: optics_gfx::sys::optics_gfx_brush_image_data {
-                                        image: entry.raw,
-                                        sampler: std::ptr::null_mut(),
-                                        src_rect: optics_gfx::sys::optics_gfx_rect {
-                                            x: 0.0,
-                                            y: 0.0,
-                                            w: 0.0,
-                                            h: 0.0,
-                                        },
-                                        opaque_only: false,
-                                        tint: 0xFFFFFFFF,
-                                        clip_rect: optics_gfx::sys::optics_gfx_rect {
-                                            x: 0.0,
-                                            y: 0.0,
-                                            w: 0.0,
-                                            h: 0.0,
-                                        },
-                                        clip_radii: optics_gfx::CornerRadii::ZERO.to_raw(),
-                                        clip_curvature: 0.0,
-                                    },
-                                },
-                            };
-                            unsafe {
-                                optics_gfx::sys::optics_gfx_canvas_draw_geometry(
-                                    canvas.as_raw(),
-                                    &optics_gfx::sys::optics_gfx_canvas_draw_geometry_opts {
-                                        geom: &geom,
-                                        brush: &brush,
-                                    },
-                                )
-                            };
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -1452,21 +1503,6 @@ impl Renderer {
                     dst_w = size.w as f32;
                     dst_h = size.h as f32;
                 }
-                // ADR-0029 open/close fade: modulate the whole blit through a
-                // translucent solid paint. The opaque-region split is skipped
-                // while fading — SRC-replace ignores paint alpha and would
-                // punch opaque holes in the fade.
-                let fade_style = if map.is_none() {
-                    f.geometry.transition_opacity.map(|opacity| {
-                        let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-                        optics_gfx::ImageStyle {
-                            tint: optics_gfx::rgba(255, 255, 255, alpha),
-                            blend: optics_gfx::BlendMode::SrcOver,
-                        }
-                    })
-                } else {
-                    None
-                };
                 if let Some(map) = map {
                     let natural = tessera_primitives::Rect::new(
                         x as i32,
@@ -1506,12 +1542,33 @@ impl Renderer {
                     }
                     continue;
                 }
-                if let Some(style) = &fade_style {
-                    // Fading (open/close): one translucent blit of the whole
-                    // surface. draw_image_with_style source-overs the tinted
-                    // texture, so a white tint with the fade alpha both fades
-                    // the window and keeps per-pixel alpha intact.
-                    canvas.draw_image_with_style(img, x, y, dst_w, dst_h, style);
+                if f.geometry.transition_opacity.is_some() || f.geometry.output_clip.is_some() {
+                    // Unified translucent / output-clipped blit: preserves
+                    // `viewport_src` UV cropping and applies `output_clip` so
+                    // Show Desktop corner flights never bleed across monitors.
+                    let src = f
+                        .geometry
+                        .viewport_src
+                        .map(|s| viewport_uv(s, (tw, th), f.geometry.buffer_scale));
+                    let clip = f.geometry.output_clip.map(|r| {
+                        (
+                            r.origin.x as f32,
+                            r.origin.y as f32,
+                            r.size.w as f32,
+                            r.size.h as f32,
+                        )
+                    });
+                    let opacity = f.geometry.transition_opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+                    canvas.draw_image_with(
+                        img,
+                        (x, y, dst_w, dst_h),
+                        &optics_gfx::ImageDrawOpts {
+                            src,
+                            clip,
+                            opacity,
+                            ..optics_gfx::ImageDrawOpts::default()
+                        },
+                    );
                     continue;
                 }
                 match f.geometry.viewport_src {
@@ -1859,18 +1916,6 @@ impl Renderer {
                     dst_w = size.w as f32;
                     dst_h = size.h as f32;
                 }
-                // ADR-0029 open/close fade (see the shm path).
-                let fade_style = if map.is_none() {
-                    f.geometry.transition_opacity.map(|opacity| {
-                        let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-                        optics_gfx::ImageStyle {
-                            tint: optics_gfx::rgba(255, 255, 255, alpha),
-                            blend: optics_gfx::BlendMode::SrcOver,
-                        }
-                    })
-                } else {
-                    None
-                };
                 if let Some(map) = map {
                     let natural = tessera_primitives::Rect::new(
                         x as i32,
@@ -1920,9 +1965,31 @@ impl Renderer {
                     }
                     continue;
                 }
-                if let Some(style) = &fade_style {
-                    // Fading (open/close), mirroring the shm path.
-                    canvas.draw_image_with_style(img, x, y, dst_w, dst_h, style);
+                if f.geometry.transition_opacity.is_some() || f.geometry.output_clip.is_some() {
+                    // Unified translucent / output-clipped blit (mirroring shm).
+                    let src = f
+                        .geometry
+                        .viewport_src
+                        .map(|s| viewport_uv(s, (f.width, f.height), f.geometry.buffer_scale));
+                    let clip = f.geometry.output_clip.map(|r| {
+                        (
+                            r.origin.x as f32,
+                            r.origin.y as f32,
+                            r.size.w as f32,
+                            r.size.h as f32,
+                        )
+                    });
+                    let opacity = f.geometry.transition_opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+                    canvas.draw_image_with(
+                        img,
+                        (x, y, dst_w, dst_h),
+                        &optics_gfx::ImageDrawOpts {
+                            src,
+                            clip,
+                            opacity,
+                            ..optics_gfx::ImageDrawOpts::default()
+                        },
+                    );
                     continue;
                 }
                 match f.geometry.viewport_src {

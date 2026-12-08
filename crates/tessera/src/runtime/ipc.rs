@@ -550,6 +550,13 @@ impl tessera_ipc::Handler for LiveState {
             .clone()
     }
 
+    fn all_windows(&self) -> Vec<tessera_desktop::window::Window> {
+        self.all_windows
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     fn workspaces(&self) -> tessera_desktop::workspace::WorkspaceSnapshot {
         self.workspaces
             .read()

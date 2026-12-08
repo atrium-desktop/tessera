@@ -350,9 +350,11 @@ impl Server {
             {
                 continue;
             }
-            // ADR-0029: the toplevel's in-flight transition shifts its whole
-            // subsurface tree by the same delta.
+            // ADR-0029: the toplevel's in-flight transition (and Show Desktop)
+            // shifts and fades its whole subsurface tree together.
             let delta = self.root_render_delta(root_surface);
+            let root_opacity = self.root_render_opacity(root_surface);
+            let output_clip = self.root_output_clip(root_surface);
             for &child_ptr in &role_surface.children {
                 if child_ptr.is_null() {
                     continue;
@@ -361,7 +363,15 @@ impl Server {
                 if child.subsurface_above_parent != want_above {
                     continue;
                 }
-                Self::collect_subtree_shm(child, &mut out, delta, root_surface.window.id, 0);
+                Self::collect_subtree_shm(
+                    child,
+                    &mut out,
+                    delta,
+                    root_opacity,
+                    output_clip,
+                    root_surface.window.id,
+                    0,
+                );
             }
         }
         out
@@ -379,6 +389,8 @@ impl Server {
         s: &'a SurfaceRec,
         out: &mut Vec<SurfacePixels<'a>>,
         delta: (i32, i32),
+        root_opacity: Option<f32>,
+        output_clip: Option<tessera_primitives::Rect>,
         window: tessera_desktop::window::WindowId,
         depth: u32,
     ) {
@@ -393,11 +405,25 @@ impl Server {
             }
             let child = unsafe { &*child_ptr };
             if !child.subsurface_above_parent {
-                Self::collect_subtree_shm(child, out, delta, window, depth + 1);
+                Self::collect_subtree_shm(
+                    child,
+                    out,
+                    delta,
+                    root_opacity,
+                    output_clip,
+                    window,
+                    depth + 1,
+                );
             }
         }
         if !s.content_is_dmabuf && !s.pixels.is_empty() {
             let origin = surface_draw_origin(s);
+            let transition_opacity = effective_surface_opacity(root_opacity, s.alpha_multiplier);
+            let opaque_region = if transition_opacity.is_some() {
+                None
+            } else {
+                effective_opaque_region(s.opaque_region.as_deref(), s.alpha_multiplier)
+            };
             out.push(SurfacePixels {
                 window: Some(window),
                 id: s.resource as usize,
@@ -414,15 +440,13 @@ impl Server {
                     buffer_scale: s.buffer_scale,
                     viewport_src: s.viewport_src,
                     viewport_dst: s.viewport_dst,
-                    transition_opacity: effective_surface_opacity(None, s.alpha_multiplier),
+                    transition_opacity,
+                    output_clip,
                     ..Default::default()
                 },
                 damage: &s.committed_damage,
                 damage_full: s.committed_damage_full,
-                opaque_region: effective_opaque_region(
-                    s.opaque_region.as_deref(),
-                    s.alpha_multiplier,
-                ),
+                opaque_region,
                 color: s.image_description.clone(),
             });
         }
@@ -432,7 +456,15 @@ impl Server {
             }
             let child = unsafe { &*child_ptr };
             if child.subsurface_above_parent {
-                Self::collect_subtree_shm(child, out, delta, window, depth + 1);
+                Self::collect_subtree_shm(
+                    child,
+                    out,
+                    delta,
+                    root_opacity,
+                    output_clip,
+                    window,
+                    depth + 1,
+                );
             }
         }
     }
@@ -474,6 +506,8 @@ impl Server {
                 continue;
             }
             let delta = self.root_render_delta(root_surface);
+            let root_opacity = self.root_render_opacity(root_surface);
+            let output_clip = self.root_output_clip(root_surface);
             for &child_ptr in &role_surface.children {
                 if child_ptr.is_null() {
                     continue;
@@ -482,7 +516,15 @@ impl Server {
                 if child.subsurface_above_parent != want_above {
                     continue;
                 }
-                Self::collect_subtree_dmabuf(child, &mut out, delta, root_surface.window.id, 0);
+                Self::collect_subtree_dmabuf(
+                    child,
+                    &mut out,
+                    delta,
+                    root_opacity,
+                    output_clip,
+                    root_surface.window.id,
+                    0,
+                );
             }
         }
         out
@@ -494,6 +536,8 @@ impl Server {
         s: &SurfaceRec,
         out: &mut Vec<SurfaceDmabuf>,
         delta: (i32, i32),
+        root_opacity: Option<f32>,
+        output_clip: Option<tessera_primitives::Rect>,
         window: tessera_desktop::window::WindowId,
         depth: u32,
     ) {
@@ -506,13 +550,28 @@ impl Server {
             }
             let child = unsafe { &*child_ptr };
             if !child.subsurface_above_parent {
-                Self::collect_subtree_dmabuf(child, out, delta, window, depth + 1);
+                Self::collect_subtree_dmabuf(
+                    child,
+                    out,
+                    delta,
+                    root_opacity,
+                    output_clip,
+                    window,
+                    depth + 1,
+                );
             }
         }
         if s.content_is_dmabuf
             && let Some(db) = s.dmabuf.as_ref()
         {
             let origin = surface_draw_origin(s);
+            let transition_opacity = effective_surface_opacity(root_opacity, s.alpha_multiplier);
+            let opaque_region = if transition_opacity.is_some() {
+                None
+            } else {
+                effective_opaque_region(s.opaque_region.as_deref(), s.alpha_multiplier)
+                    .map(|r| r.to_vec())
+            };
             out.push(SurfaceDmabuf {
                 window: Some(window),
                 id: s.resource as usize,
@@ -521,11 +580,7 @@ impl Server {
                 generation: s.generation,
                 damage: s.committed_damage.clone(),
                 damage_full: s.committed_damage_full,
-                opaque_region: effective_opaque_region(
-                    s.opaque_region.as_deref(),
-                    s.alpha_multiplier,
-                )
-                .map(|r| r.to_vec()),
+                opaque_region,
                 color: s.image_description.clone(),
                 buffer_id: db.buffer_id,
                 fd: db.fd,
@@ -544,7 +599,8 @@ impl Server {
                     buffer_scale: s.buffer_scale,
                     viewport_src: s.viewport_src,
                     viewport_dst: s.viewport_dst,
-                    transition_opacity: effective_surface_opacity(None, s.alpha_multiplier),
+                    transition_opacity,
+                    output_clip,
                     ..Default::default()
                 },
                 presentation_hint: s.presentation_hint,
@@ -556,7 +612,15 @@ impl Server {
             }
             let child = unsafe { &*child_ptr };
             if child.subsurface_above_parent {
-                Self::collect_subtree_dmabuf(child, out, delta, window, depth + 1);
+                Self::collect_subtree_dmabuf(
+                    child,
+                    out,
+                    delta,
+                    root_opacity,
+                    output_clip,
+                    window,
+                    depth + 1,
+                );
             }
         }
     }

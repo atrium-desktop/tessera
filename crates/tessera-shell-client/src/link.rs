@@ -45,7 +45,10 @@ pub enum LinkEvent {
     Notified(Box<Notification>),
     Notifications(Vec<Notification>),
     Workspaces(Box<WorkspaceSnapshot>),
-    Windows(Vec<Window>),
+    Windows {
+        visible: Vec<Window>,
+        all: Vec<Window>,
+    },
     SpaceUse(SpaceUse),
     /// The compositor refused an action; the snapshot that follows restores
     /// the authoritative state.
@@ -300,7 +303,12 @@ fn fetch(
         Refresh::Workspaces => client
             .workspaces()
             .map(|w| LinkEvent::Workspaces(Box::new(w))),
-        Refresh::Windows => client.windows().map(LinkEvent::Windows),
+        Refresh::Windows => client.windows().and_then(|visible| {
+            Ok(LinkEvent::Windows {
+                visible,
+                all: client.all_windows()?,
+            })
+        }),
         Refresh::Notifications => client.notifications().map(LinkEvent::Notifications),
     };
     match event {

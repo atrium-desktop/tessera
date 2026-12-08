@@ -1548,7 +1548,7 @@ struct WindowSwitcherSession {
     last_forward: bool,
 }
 
-const WORKSPACE_SLIDE_DURATION_MS: u64 = 220;
+const WORKSPACE_SLIDE_DURATION_MS: u64 = 280;
 
 #[derive(Debug, Clone, Copy)]
 struct WorkspaceSlideLayer {
@@ -1603,7 +1603,7 @@ impl WorkspaceSlide {
             .find(|layer| layer.workspace == workspace)?;
         let elapsed = now_ms.saturating_sub(self.started_ms);
         let progress =
-            tessera_desktop::transition::ease_out_cubic(elapsed as f32 / self.duration_ms as f32);
+            tessera_desktop::transition::ease_out_quint(elapsed as f32 / self.duration_ms as f32);
         Some(layer.from_x + (layer.to_x - layer.from_x) * progress)
     }
 }
@@ -1752,20 +1752,116 @@ pub(crate) struct VirtualOutputRecord {
     pub(crate) info: tessera_desktop::output::OutputInfo,
 }
 
-/// Saved window geometry for restoring a Show Desktop batch.
+/// Per-window corner assignment for macOS-style Show Desktop.
+///
+/// Stores only the assigned quadrant so corner displacement adapts live if the
+/// window resizes or moves while Show Desktop is active.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ShowDesktopWindow {
     pub(crate) id: tessera_desktop::window::WindowId,
-    pub(crate) rect: tessera_primitives::Rect,
+    pub(crate) quadrant: tessera_desktop::transition::CornerQuadrant,
 }
 
-/// Snapshot captured on Show Desktop minimization so a repeat trigger can
-/// restore the exact prior layout if nothing changed in between.
+/// Presentation-only state for macOS-style Show Desktop (Reveal Desktop):
+/// windows remain un-minimized in the model and glide outward toward the four
+/// screen corners on an analytic critically-damped spring while fading to
+/// semi-transparent.
 #[derive(Debug, Clone)]
 pub(crate) struct ShowDesktopState {
     pub(crate) windows: Vec<ShowDesktopWindow>,
     pub(crate) focused: Option<tessera_desktop::window::WindowId>,
-    pub(crate) post_minimize_signature: u64,
+    /// `true` while revealing / holding windows at the corners; `false` while
+    /// smoothly returning them to their normal positions.
+    pub(crate) active: bool,
+    /// Closed-form critically damped spring (`0.0` = normal desktop, `1.0` =
+    /// corners), giving C¹ velocity-continuous reversal when interrupted
+    /// mid-flight.
+    pub(crate) spring: tessera_desktop::transition::AnalyticSpring,
+    /// Whether the terminal hand-off repaint has been queued once the spring
+    /// settled (preventing stale near-final pixels on idle desktops).
+    pub(crate) settled_notified: bool,
+}
+
+impl ShowDesktopState {
+    /// Current reveal progress in `0.0..=1.0` at `now_ms`.
+    pub(crate) fn progress_at(&self, now_ms: u64) -> f32 {
+        if !self.is_animating_at(now_ms) {
+            return self.spring.target.clamp(0.0, 1.0);
+        }
+        self.spring.sample(now_ms).0.clamp(0.0, 1.0)
+    }
+
+    /// Whether the corner-flight spring is currently in motion.
+    pub(crate) fn is_animating_at(&self, now_ms: u64) -> bool {
+        !self.spring.is_settled_at(
+            now_ms,
+            tessera_desktop::transition::SHOW_DESKTOP_VALUE_EPS,
+            tessera_desktop::transition::SHOW_DESKTOP_VELOCITY_EPS,
+        )
+    }
+
+    /// Seamlessly retarget the spring (`active = true` -> `1.0`, `false` -> `0.0`),
+    /// preserving current position and velocity.
+    pub(crate) fn retarget(&mut self, active: bool, now_ms: u64, reduced_motion: bool) {
+        self.active = active;
+        self.settled_notified = false;
+        let target = if active { 1.0 } else { 0.0 };
+        self.spring.retarget(
+            target,
+            tessera_desktop::transition::SHOW_DESKTOP_SPRING_STIFFNESS,
+            now_ms,
+            reduced_motion,
+        );
+    }
+
+    /// Presentation-only translation delta `(dx, dy)` for `id` at `now_ms`,
+    /// computed live from its current geometry and owning output.
+    pub(crate) fn offset_for(
+        &self,
+        id: tessera_desktop::window::WindowId,
+        win_rect: tessera_primitives::Rect,
+        output_rect: tessera_primitives::Rect,
+        now_ms: u64,
+    ) -> Option<(i32, i32)> {
+        let entry = self.windows.iter().find(|w| w.id == id)?;
+        let p = self.progress_at(now_ms);
+        if p <= 0.0 {
+            return None;
+        }
+        let corner = tessera_desktop::transition::show_desktop_corner_target_for_quadrant(
+            win_rect,
+            output_rect,
+            entry.quadrant,
+        );
+        let dx = corner.x - win_rect.origin.x;
+        let dy = corner.y - win_rect.origin.y;
+        Some((
+            (dx as f32 * p).round() as i32,
+            (dy as f32 * p).round() as i32,
+        ))
+    }
+
+    /// Presentation-only opacity multiplier for `id` at `now_ms`.
+    pub(crate) fn opacity_for(
+        &self,
+        id: tessera_desktop::window::WindowId,
+        now_ms: u64,
+    ) -> Option<f32> {
+        if !self.windows.iter().any(|w| w.id == id) {
+            return None;
+        }
+        let p = self.progress_at(now_ms);
+        if p <= 0.0 {
+            return None;
+        }
+        let target = tessera_desktop::transition::SHOW_DESKTOP_OPACITY;
+        Some((1.0 - (1.0 - target) * p).clamp(0.0, 1.0))
+    }
+
+    /// Whether `id` is currently participating in Show Desktop displacement.
+    pub(crate) fn contains(&self, id: tessera_desktop::window::WindowId, now_ms: u64) -> bool {
+        self.progress_at(now_ms) > 0.0 && self.windows.iter().any(|w| w.id == id)
+    }
 }
 
 pub(crate) struct State {
