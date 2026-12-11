@@ -14,8 +14,8 @@ use crate::lock_layout_for;
 use crate::profile::Profile;
 use crate::render::{LockBackground, LockVisual};
 use crate::style::common::{
-    FramePresentation, StylePainter, aligned_layer, centered_layer, credential_label,
-    keyboard_status, localized, localized_ref, lock_theme, palette_foreground, palette_muted,
+    FramePresentation, StylePainter, aligned_layer, centered_layer, credential_id, keyboard_status,
+    localized, localized_ref, lock_theme, palette_foreground, palette_muted,
 };
 
 pub struct CenteredPainter {
@@ -309,7 +309,7 @@ impl StylePainter for CenteredPainter {
                 }
             )
         };
-        let credential = credential_label(&dots, state.credential_revision());
+        let credential_id = credential_id(state.credential_revision());
         let muted = state.password_len() == 0 && !state.rejected() && !state.validation_pending();
         let credential_color = if state.rejected() {
             self.visual.design.colors.critical
@@ -346,13 +346,7 @@ impl StylePainter for CenteredPainter {
                         ..Default::default()
                     })
                     .show(|ui| {
-                        ui.label_with(
-                            &credential,
-                            &optics_ui::LabelOpts {
-                                size: 14.0,
-                                ..Default::default()
-                            },
-                        );
+                        ui.text(&dots).id(&credential_id).size(14.0).show();
                     });
             },
         );

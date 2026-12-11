@@ -250,6 +250,33 @@ impl App {
         self.scale_120 as f32 / 120.0
     }
 
+    fn icon_scale(&self) -> u32 {
+        self.scale_120.div_ceil(120).max(1)
+    }
+
+    fn set_scale_120(&mut self, scale_120: u32) {
+        let scale_120 = scale_120.max(1);
+        if scale_120 == self.scale_120 {
+            return;
+        }
+        let previous_icon_scale = self.icon_scale();
+        self.scale_120 = scale_120;
+        self.dirty = true;
+        let icon_scale = self.icon_scale();
+        if !self.catalog_loaded && icon_scale != previous_icon_scale {
+            // Re-rasterize the preloaded built-in icons at the real display
+            // scale if PreferredScale arrives before the first XDG scan lands.
+            let icons = tessera_shell::catalog::build_builtin_icon_cache(
+                self.graphics.device(),
+                icon_scale,
+            );
+            self.shell
+                .set_app_catalog(self.dock.builtin_catalog(&icons));
+            self.icons = icons;
+        }
+        self.want_scan(None);
+    }
+
     fn fail(&mut self, message: String) {
         log::error!("shell: {message}");
         self.fatal = Some(message);
@@ -397,7 +424,7 @@ impl App {
         };
         let request = ScanRequest {
             icon_theme,
-            scale: (self.scale_120.div_ceil(120)).max(1),
+            scale: self.icon_scale(),
         };
         if self.scan.as_ref() != Some(&request) {
             self.scan = Some(request);
@@ -669,11 +696,8 @@ impl Dispatch<WpFractionalScaleV1, ()> for App {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
-            && scale != app.scale_120
-        {
-            app.scale_120 = scale.max(1);
-            app.dirty = true;
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            app.set_scale_120(scale);
         }
     }
 }
@@ -691,11 +715,7 @@ impl Dispatch<WlSurface, ()> for App {
         if let wl_surface::Event::PreferredBufferScale { factor } = event
             && app.viewport.is_none()
         {
-            let scale_120 = (factor.max(1) as u32) * 120;
-            if scale_120 != app.scale_120 {
-                app.scale_120 = scale_120;
-                app.dirty = true;
-            }
+            app.set_scale_120((factor.max(1) as u32) * 120);
         }
     }
 }

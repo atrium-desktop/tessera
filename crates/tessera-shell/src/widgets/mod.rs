@@ -12,7 +12,6 @@
 
 pub mod dialog;
 pub mod geom;
-pub mod icons;
 pub mod menu;
 pub mod motion;
 pub mod picker;

@@ -18,9 +18,8 @@ mod glyphs;
 
 use std::sync::OnceLock;
 
-use optics_ui::Ui;
 use optics_ui::sys::optics_ui_icon_id;
-use optics_ui::{IconPath, VectorIcon};
+use optics_ui::{IconId, IconPath, Ui, VectorIcon};
 
 /// A Tessera chrome glyph. Declaration order is registration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -36,7 +35,6 @@ pub enum Glyph {
     Crop,
     Edit,
     Eye,
-    FileText,
     Grid,
     Headphones,
     Image,
@@ -77,7 +75,7 @@ pub enum Glyph {
 
 impl Glyph {
     /// Every glyph, in registration order.
-    pub const ALL: [Glyph; 45] = [
+    pub const ALL: [Glyph; 44] = [
         Glyph::AlertTriangle,
         Glyph::BatteryCharging,
         Glyph::Bell,
@@ -88,7 +86,6 @@ impl Glyph {
         Glyph::Crop,
         Glyph::Edit,
         Glyph::Eye,
-        Glyph::FileText,
         Glyph::Grid,
         Glyph::Headphones,
         Glyph::Image,
@@ -136,13 +133,10 @@ impl Glyph {
     }
 
     /// The optics-ui icon id this glyph was registered under, or
-    /// `OPTICS_UI_ICON_NONE` (draws nothing) before [`install`] ran.
+    /// [`IconId::NONE`] (draws nothing) before [`install`] ran.
     #[must_use]
-    pub fn id(self) -> optics_ui_icon_id {
-        IDS.get()
-            .map_or(optics_ui_icon_id::OPTICS_UI_ICON_NONE, |ids| {
-                ids[self as usize]
-            })
+    pub fn id(self) -> IconId {
+        IDS.get().map_or(IconId::NONE, |ids| ids[self as usize])
     }
 
     fn commands(self) -> &'static [glyphs::Cmd] {
@@ -157,7 +151,6 @@ impl Glyph {
             Glyph::Crop => glyphs::CROP,
             Glyph::Edit => glyphs::EDIT,
             Glyph::Eye => glyphs::EYE,
-            Glyph::FileText => glyphs::FILE_TEXT,
             Glyph::Grid => glyphs::GRID,
             Glyph::Headphones => glyphs::HEADPHONES,
             Glyph::Image => glyphs::IMAGE,
@@ -196,14 +189,20 @@ impl Glyph {
     }
 }
 
-impl From<Glyph> for optics_ui_icon_id {
+impl From<Glyph> for IconId {
     fn from(glyph: Glyph) -> Self {
         glyph.id()
     }
 }
 
+impl From<Glyph> for optics_ui_icon_id {
+    fn from(glyph: Glyph) -> Self {
+        glyph.id().raw()
+    }
+}
+
 /// Ids assigned by the first context [`install`] registered into.
-static IDS: OnceLock<[optics_ui_icon_id; Glyph::ALL.len()]> = OnceLock::new();
+static IDS: OnceLock<[IconId; Glyph::ALL.len()]> = OnceLock::new();
 
 /// Why [`install`] could not make [`Glyph::id`] valid for a context.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,12 +258,11 @@ fn vector_icon(cmds: &[glyphs::Cmd]) -> VectorIcon {
 ///
 /// Call it once per context, before anything else registers an icon there.
 pub fn install(ui: &mut Ui) -> Result<(), InstallError> {
-    let mut ids = [optics_ui_icon_id::OPTICS_UI_ICON_NONE; Glyph::ALL.len()];
+    let mut ids = [IconId::NONE; Glyph::ALL.len()];
     for glyph in Glyph::ALL {
         ids[glyph as usize] = ui
             .register_icon(&vector_icon(glyph.commands()))
-            .ok_or(InstallError::Rejected(glyph))?
-            .raw();
+            .ok_or(InstallError::Rejected(glyph))?;
     }
     let expected = IDS.get_or_init(|| ids);
     for glyph in Glyph::ALL {
@@ -272,8 +270,8 @@ pub fn install(ui: &mut Ui) -> Result<(), InstallError> {
         if want != got {
             return Err(InstallError::Diverged {
                 glyph,
-                expected: want.0,
-                actual: got.0,
+                expected: want.raw().0,
+                actual: got.raw().0,
             });
         }
     }

@@ -120,9 +120,11 @@ extract_dropin_exec() {
 # (escape `%` as `%%`, quote if whitespace is present, refuse newlines/quotes).
 format_systemd_exec() {
     raw=$1
+    nl=$(printf '\n_')
+    nl=${nl%_}
     case "$raw" in
-        *'"'*|*"\\"*)
-            die "executable path contains unsupported quote or backslash: $raw"
+        *'"'*|*"'"*|*"\\"*|*"$nl"*)
+            die "executable path contains unsupported quote, backslash, or newline: $raw"
             ;;
     esac
     escaped=$(printf '%s' "$raw" | sed 's/%/%%/g')
@@ -170,21 +172,21 @@ do_status() {
     if [ "$has_runtime" -eq 0 ] && [ "$has_persistent" -eq 0 ]; then
         printf 'Override: inactive (using system tessera.service)\n'
     else
-        if [ "$has_runtime" -eq 1 ]; then
-            runtime_bin=$(extract_dropin_exec "$runtime_file")
-            printf 'Override: ACTIVE (runtime, cleared on reboot): %s\n' "$runtime_file"
-            printf 'Target:   %s\n' "${runtime_bin:-<unparsed>}"
-            check_override_freshness "$runtime_bin"
-        fi
         if [ "$has_persistent" -eq 1 ]; then
             persistent_bin=$(extract_dropin_exec "$persistent_file")
-            if [ "$has_runtime" -eq 1 ]; then
-                printf 'Shadowed: persistent drop-in also exists (takes precedence over runtime): %s\n' "$persistent_file"
-            else
-                printf 'Override: ACTIVE (persistent): %s\n' "$persistent_file"
-            fi
+            printf 'Override: ACTIVE (persistent): %s\n' "$persistent_file"
             printf 'Target:   %s\n' "${persistent_bin:-<unparsed>}"
             check_override_freshness "$persistent_bin"
+        fi
+        if [ "$has_runtime" -eq 1 ]; then
+            runtime_bin=$(extract_dropin_exec "$runtime_file")
+            if [ "$has_persistent" -eq 1 ]; then
+                printf 'Shadowed: runtime drop-in also exists (persistent drop-in takes precedence): %s\n' "$runtime_file"
+            else
+                printf 'Override: ACTIVE (runtime, cleared on reboot): %s\n' "$runtime_file"
+            fi
+            printf 'Target:   %s\n' "${runtime_bin:-<unparsed>}"
+            check_override_freshness "$runtime_bin"
         fi
     fi
 
@@ -285,7 +287,8 @@ do_enable() {
         )
     fi
 
-    bin_path="$repo_root/target/$target_subdir/tessera"
+    target_root="${CARGO_TARGET_DIR:-$repo_root/target}"
+    bin_path="$target_root/$target_subdir/tessera"
     [ -x "$bin_path" ] || die "built binary not found or not executable: $bin_path"
     formatted_exec=$(format_systemd_exec "$bin_path")
 

@@ -22,8 +22,8 @@ use crate::module::{
 
 /// Below this window width the sidebar becomes a top bar with a page menu.
 pub const COMPACT_BREAKPOINT: f32 = metrics().compact_breakpoint;
-/// Label of the search field, also used by the host to focus it (Ctrl+F).
-pub const SEARCH_FIELD_LABEL: &str = "##settings-search";
+/// Explicit widget id of the search field, also used by the host to focus it (Ctrl+F).
+pub const SEARCH_FIELD_LABEL: &str = "settings-search";
 
 /// Whether the compositor link is usable.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -424,23 +424,15 @@ impl SettingsHost {
                 ..Default::default()
             })
             .show(|f| {
-                f.push_style(Style::new().with_bg(p.card));
-                f.size_next(inner_w, kit.control_height() + 2.0);
-                let submitted = f
-                    .textedit(
-                        SEARCH_FIELD_LABEL,
-                        &mut self.search,
-                        &optics_ui::TextEditOpts {
-                            placeholder: Some(i18n.text(Message::SearchSettings)),
-                            leading_icon: Some(Glyph::Search.id()),
-                            leading_icon_size: 14.0,
-                            ..Default::default()
-                        },
-                    )
-                    .changed
-                    && f.response().submitted;
+                let response = f
+                    .field(SEARCH_FIELD_LABEL, &mut self.search)
+                    .placeholder(i18n.text(Message::SearchSettings))
+                    .leading(Glyph::Search, 14.0)
+                    .size(inner_w, kit.control_height() + 2.0)
+                    .style(Style::new().with_bg(p.card))
+                    .show();
+                let submitted = response.changed && response.submitted;
                 kit::describe(f, i18n.text(Message::SearchSettings), None, None);
-                f.pop_style();
                 if submitted {
                     self.activate_first_result(i18n);
                 }

@@ -14,6 +14,8 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.113] - 2026-12-11
+
 ### Added
 - **Computer-use contract and IPC protocol 38 (ADR-0299, ADR-0300, ADR-0301).**
   Added delegating interaction groups, scene-bound image-pixel input
@@ -36,14 +38,22 @@ project cuts a tagged release.
 - **Non-sudo live-session development override (`scripts/use-dev-session.sh`).**
   Added a pure user-level systemd drop-in helper (`--status`, `--revert`,
   `--runtime`, `--profile`) for testing workspace builds inside a real user
-  session without touching `/usr` or using `sudo`, and admitted build-tree
-  sibling `tessera-settings` binaries under `LOCAL_SETTINGS_SCOPE`.
+  session without touching `/usr` or using `sudo`, with `CARGO_TARGET_DIR`
+  support, `ExecStart` escaping, persistent-over-runtime status reporting, and
+  build-tree sibling `tessera-settings` admission under `LOCAL_SETTINGS_SCOPE`.
 
 ### Changed
-- **Optics v0.0.106 and `VectorIcon` API.** Pinned all Optics workspace
-  dependencies (`optics-gfx`, `optics-gfx-sys`, `optics-ui`, `optics-ui-sys`,
-  `optics-build`) to `v0.0.106`. `tessera-design` registers its glyphs
-  through `optics_ui::VectorIcon`/`IconPath`; the shell re-exports `PopupMenu`.
+- **Optics v0.0.106 and safe Rust UI/graphics API adoption.** Pinned all Optics
+  workspace dependencies (`optics-gfx`, `optics-gfx-sys`, `optics-ui`,
+  `optics-ui-sys`, `optics-build`) to `v0.0.106`. Migrated `tessera-design`,
+  `tessera-settings`, `tessera-shell`, `tessera-shell-client`, `tessera-lock`,
+  `tessera-composite`, and `tessera-material` to safe Optics v0.0.106 builders
+  and helpers (`VectorIcon`/`IconPath`, typed `IconId`, `PopupMenu`, `field`,
+  `switch`, `slider`, `ComboBox`, `CanvasCommands::draw_image_with`,
+  `Error::check_raw`, and `optics_gfx_bindless_sample_level`), retiring the
+  local `tessera-composite::image_draw` and `tessera-shell::widgets::icons`
+  shims and removing unused fallback icon assets (`unknown.png`,
+  `Glyph::FileText`, `generic_icon_surface`).
 - **Fail-closed `Request::Subscribe` and per-event lane filtering (ADR-0304).**
   `Request::Subscribe` now requires `query` and a live scope pregranting at
   least one coarse `Observe*` capability; every coarse and journal
@@ -77,11 +87,13 @@ project cuts a tagged release.
 - **The Print-key screenshot is journaled again** as
   `JournalMutation::Screenshot`, now that screenshots are no longer an IPC
   command.
-- **Atomic JSON log emission and isolated Wayland clipboard tests.**
+- **Atomic JSON log emission, isolated Wayland e2e tests, and panic hygiene.**
   `tessera-env` now formats and writes each newline-delimited JSON log record
-  in a single `write_all` call, and `tessera-wayland`'s clipboard e2e suite
-  binds each test server inside an isolated temporary runtime directory so
-  parallel test processes never collide on shared `XDG_RUNTIME_DIR` sockets.
+  in a single `write_all` call, `tessera-wayland`'s clipboard and drag e2e
+  suites bind each test server inside an isolated temporary runtime directory
+  so parallel test processes never collide on shared `XDG_RUNTIME_DIR` sockets,
+  and redundant panic sites in `tessera-ipc` dispatch and `tessera-idle` were
+  removed (lowering `xtask/panic-baseline.toml`).
 - **Updated locked `serde` crates** off yanked `1.0.229` to `1.0.230`.
 
 ## [0.0.112] - 2026-12-08

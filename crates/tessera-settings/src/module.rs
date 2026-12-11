@@ -11,8 +11,7 @@
 //! in-process `.so`; the metadata and state model here are what such a
 //! protocol would carry.
 
-use optics_ui::Frame;
-use optics_ui::sys::optics_ui_icon_id;
+use optics_ui::{Frame, IconId};
 use tessera_desktop::settings::{SettingsAction, SettingsSnapshot};
 use tessera_i18n::{Localizer, Message};
 
@@ -94,7 +93,7 @@ pub struct ModuleMetadata {
     pub title: Message,
     /// One sentence under the page title saying what the page governs.
     pub summary: Message,
-    pub icon: optics_ui_icon_id,
+    pub icon: IconId,
     /// Identity hue of the page's icon tile.
     pub tint: PageTint,
     pub category: ModuleCategory,

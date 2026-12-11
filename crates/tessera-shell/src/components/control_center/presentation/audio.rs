@@ -167,10 +167,7 @@ impl ControlCenter {
                     })
                     .id_label("tessera-audio-back-btn", i18n.text(Message::Back))
                     .show(|f| {
-                        f.icon(
-                            optics_ui::sys::optics_ui_icon_id::OPTICS_UI_ICON_CHEVRON_LEFT,
-                            16.0,
-                        );
+                        f.icon(Icon::ChevronLeft, 16.0);
                         display_label(f, i18n.text(Message::Back), type_scale.body);
                     });
                 if back_resp.clicked {
@@ -210,7 +207,7 @@ impl ControlCenter {
             f,
             "tessera-hud-audio-mic",
             &default_name,
-            super::super::rendering::microphone_icon_raw(status),
+            super::super::rendering::microphone_icon(status),
             true,
             status.microphone_volume,
             (0, 100),
@@ -451,7 +448,7 @@ fn render_empty_note(
 /// The glyph for one output transport. Purely presentational: the transport is
 /// already decided in `tessera-desktop`, and an unrecognized one still gets a
 /// speaker rather than no icon at all.
-fn audio_output_icon(kind: AudioOutputKind) -> optics_ui::sys::optics_ui_icon_id {
+fn audio_output_icon(kind: AudioOutputKind) -> IconId {
     match kind {
         AudioOutputKind::Bluetooth => Glyph::Bluetooth.id(),
         AudioOutputKind::Wired => Glyph::Headphones.id(),
@@ -465,7 +462,7 @@ fn audio_output_icon(kind: AudioOutputKind) -> optics_ui::sys::optics_ui_icon_id
 /// The glyph for one input transport, by the same discipline as
 /// [`audio_output_icon`]: the transport is already decided, and an
 /// unrecognized one still reads as a microphone.
-fn audio_input_icon(kind: AudioInputKind) -> optics_ui::sys::optics_ui_icon_id {
+fn audio_input_icon(kind: AudioInputKind) -> IconId {
     match kind {
         AudioInputKind::Bluetooth => Glyph::Bluetooth.id(),
         AudioInputKind::Headset => Glyph::Headphones.id(),

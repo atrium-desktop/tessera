@@ -9,21 +9,13 @@ use std::time::{Duration, Instant};
 use tessera_primitives::accessibility::KeyboardAccessibilityConfig;
 
 /// EVDEV Linux keycodes for common modifier keys.
-#[allow(dead_code)]
 pub const KEY_LEFTSHIFT: u32 = 42;
-#[allow(dead_code)]
 pub const KEY_RIGHTSHIFT: u32 = 54;
-#[allow(dead_code)]
 pub const KEY_LEFTCTRL: u32 = 29;
-#[allow(dead_code)]
 pub const KEY_RIGHTCTRL: u32 = 97;
-#[allow(dead_code)]
 pub const KEY_LEFTALT: u32 = 56;
-#[allow(dead_code)]
 pub const KEY_RIGHTALT: u32 = 100;
-#[allow(dead_code)]
 pub const KEY_LEFTMETA: u32 = 125;
-#[allow(dead_code)]
 pub const KEY_RIGHTMETA: u32 = 126;
 
 /// Filtering outcome for an incoming raw key event.

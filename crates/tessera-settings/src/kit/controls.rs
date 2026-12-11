@@ -14,8 +14,9 @@
 use std::ffi::CString;
 
 use optics_ui::patterns::SegmentedControl;
+use optics_ui::patterns::combobox::{ComboBox, ComboBoxItem};
 use optics_ui::sys;
-use optics_ui::{ButtonVariant, Frame, Style, TextBuf, TextEditOpts};
+use optics_ui::{ButtonVariant, Frame, Style, TextBuf};
 
 use super::Kit;
 
@@ -25,11 +26,6 @@ use super::Kit;
 fn c_string(text: &str) -> CString {
     let end = text.find('\0').unwrap_or(text.len());
     CString::new(&text[..end]).unwrap_or_default()
-}
-
-/// A label that is only an id: nothing visible, a stable identity.
-fn hidden_label(id: &str) -> CString {
-    c_string(&format!("##{id}"))
 }
 
 /// Name (and describe) the widget that was just built for assistive
@@ -83,21 +79,13 @@ pub(crate) fn switch(
             .with_bg(p.switch_track)
             .with_bg_hover(p.switch_track_hover),
     );
-    let label = hidden_label(id);
+    let label = format!("##{id}");
     let before = *value;
-    let opts = sys::optics_ui_checkbox_opts {
-        box_: sys::optics_ui_box {
-            disabled,
-            ..Default::default()
-        },
-        label: label.as_ptr(),
-        value: std::ptr::from_mut(value),
-        appearance: sys::optics_ui_checkbox_appearance::OPTICS_UI_CHECKBOX_SWITCH,
-    };
-    // SAFETY: the frame's ui is live for the build, `label` outlives the
-    // call, and `value` is a valid exclusive pointer for its duration.
-    let changed = unsafe { sys::optics_ui_checkbox(f.as_raw(), &opts).changed };
-    describe(f, name.title, name.description, None);
+    let (_, changed) = f.row().disabled(disabled).show(|f| {
+        let changed = f.switch(&label, value);
+        describe(f, name.title, name.description, None);
+        changed
+    });
     f.pop_style();
     if disabled {
         *value = before;
@@ -116,24 +104,14 @@ pub(crate) fn slider(
     range: (f32, f32),
     disabled: bool,
 ) -> bool {
-    let label = hidden_label(id);
+    let label = format!("##{id}");
     let before = *value;
-    let opts = sys::optics_ui_slider_opts {
-        box_: sys::optics_ui_box {
-            disabled,
-            ..Default::default()
-        },
-        label: label.as_ptr(),
-        value: std::ptr::from_mut(value),
-        min: range.0,
-        max: range.1,
-        step: 0.0,
-        axis: sys::optics_ui_axis::OPTICS_UI_ROW,
-        format: std::ptr::null(),
-    };
-    // SAFETY: as for `switch`.
-    let changed = unsafe { sys::optics_ui_slider(f.as_raw(), &opts).changed };
-    describe(f, name.title, name.description, Some(value_text));
+    let (_, changed) = f.row().flex(1.0).disabled(disabled).show(|f| {
+        f.flex(1.0);
+        let changed = f.slider(&label, value, range.0, range.1);
+        describe(f, name.title, name.description, Some(value_text));
+        changed
+    });
     if disabled {
         *value = before;
         return false;
@@ -163,32 +141,14 @@ pub(crate) fn choice(
         return false;
     }
     let p = kit.palette;
-    let labels: Vec<CString> = items.iter().map(|item| c_string(item)).collect();
-    let c_items: Vec<sys::optics_ui_combobox_item> = labels
-        .iter()
-        .map(|label| sys::optics_ui_combobox_item {
-            label: label.as_ptr(),
-            icon: sys::optics_ui_icon_id::OPTICS_UI_ICON_NONE,
-            disabled: false,
-        })
-        .collect();
-    let id_c = c_string(id);
+    let combo_items: Vec<ComboBoxItem> =
+        items.iter().map(|&item| ComboBoxItem::new(item)).collect();
     let mut index = i32::try_from((*selected).min(items.len() - 1)).unwrap_or(0);
-    let opts = sys::optics_ui_combobox_opts {
-        id: id_c.as_ptr(),
-        items: c_items.as_ptr(),
-        item_count: u32::try_from(c_items.len()).unwrap_or(u32::MAX),
-        selected: &mut index,
-        placeholder: std::ptr::null(),
-        box_: sys::optics_ui_box {
-            width,
-            height: kit.control_height(),
-            disabled,
-            ..Default::default()
-        },
-        item_height: kit.scaled(28.0),
-        popup_width: width,
-    };
+    let combo = ComboBox::new(id)
+        .width(width)
+        .height(kit.control_height())
+        .item_height(kit.scaled(28.0))
+        .popup_width(width);
     let original = f.theme();
     f.set_theme(
         original
@@ -198,9 +158,10 @@ pub(crate) fn choice(
             .with_hover(p.control_hover)
             .with_fg(if disabled { p.text_tertiary } else { p.text }),
     );
-    // SAFETY: the frame's ui is live for the build; `id_c`, `labels`,
-    // `c_items`, and `index` all outlive the call.
-    let result = unsafe { sys::optics_ui_combobox(f.as_raw(), &opts) };
+    let (_, result) = f
+        .row()
+        .disabled(disabled)
+        .show(|f| combo.show(f, &combo_items, &mut index));
     f.set_theme(original);
     if disabled || !result.changed {
         return false;
@@ -273,17 +234,15 @@ pub(crate) fn field(
     placeholder: Option<&str>,
     width: f32,
 ) -> bool {
-    f.size_next(width, kit.control_height());
-    let response = f.textedit(
-        &format!("##{id}"),
-        buffer,
-        &TextEditOpts {
-            placeholder,
-            accept_tab: true,
-            select_all_on_focus: true,
-            ..Default::default()
-        },
-    );
+    let mut builder = f
+        .field(id, buffer)
+        .size(width, kit.control_height())
+        .accept_tab(true)
+        .select_all_on_focus(true);
+    if let Some(placeholder) = placeholder {
+        builder = builder.placeholder(placeholder);
+    }
+    let response = builder.show();
     describe(f, name.title, name.description, None);
     response.changed
 }

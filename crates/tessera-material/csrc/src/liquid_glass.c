@@ -637,10 +637,6 @@ optics_gfx_result tessera_material_liquid_glass_filter_apply(
         .stats_address = slot->stats ? optics_gfx_buffer_device_address(slot->stats) : 0u,
         .stats_buffer = slot->stats ? optics_gfx_buffer_vk_buffer(slot->stats) : VK_NULL_HANDLE,
     };
-    /* The slab was not necessarily initialised before this call, so the reuse
-     * barrier is decided here rather than in the replay. */
-    bool needed_reuse_barrier = slot->initialized;
-    (void)needed_reuse_barrier;
     memcpy(plan.clear_regions, clear_regions, clear_count * sizeof(clear_regions[0]));
     memcpy(plan.batches, batches, batch_count * sizeof(batches[0]));
     for (uint32_t i = 0; i < desc->group_count; ++i)
@@ -685,21 +681,6 @@ optics_gfx_result tessera_material_liquid_glass_filter_apply(
      * and the pass must run. A downstream pass would name the token instead. */
     (void)tessera_material_deferred_require(frame, token);
 
-    if (current_count > 0u)
-        memcpy(slot->previous, current, current_count * sizeof(current[0]));
-    slot->previous_count = current_count;
-    slot->initialized = true;
-    slot->stats_submitted = true;
-    /* A zero-group apply submits no stats; the frame-lagged read then
-     * honestly reports zero groups for this slot's last submission. */
-    slot->stats_group_count = desc->group_count;
-    *out = (tessera_material_output){
-        .image = slot->slab.image,
-        .origin_x = (float)slab_x,
-        .origin_y = (float)slab_y,
-        .width = slot->slab.width,
-        .height = slot->slab.height,
-    };
     OPTICS_GFX_PROFILE_ZONE_END(z_glass);
     return OPTICS_GFX_OK;
 }

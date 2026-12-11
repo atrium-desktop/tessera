@@ -5,8 +5,8 @@
 //! slot table with unzeroed `malloc` on that path, so growing it past 16
 //! slots corrupts the registry.
 
-use optics_ui::Ui;
 use optics_ui::sys::optics_ui_icon_id;
+use optics_ui::{IconId, Ui};
 use tessera_design::icons::{self, Glyph};
 
 fn device_ui(device: &optics_gfx::Device) -> Ui {
@@ -25,8 +25,8 @@ fn install_assigns_the_same_ids_in_every_fresh_context() {
     let mut first = device_ui(&device);
     icons::install(&mut first).expect("glyphs install into a fresh context");
     let wifi = Glyph::Wifi.id();
-    assert_ne!(wifi, optics_ui_icon_id::OPTICS_UI_ICON_NONE);
-    assert!(wifi.0 >= optics_ui_icon_id::OPTICS_UI_ICON_BUILTIN_COUNT.0);
+    assert_ne!(wifi, IconId::NONE);
+    assert!(wifi.raw().0 >= optics_ui_icon_id::OPTICS_UI_ICON_BUILTIN_COUNT.0);
 
     let mut second = device_ui(&device);
     icons::install(&mut second).expect("a second fresh context assigns identical ids");

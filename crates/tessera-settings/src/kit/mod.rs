@@ -33,7 +33,7 @@ pub(crate) use controls::{
 pub use tessera_design::PageTint;
 pub(crate) use tessera_design::SettingsColors as Palette;
 
-use optics_ui::sys::optics_ui_icon_id;
+use optics_ui::IconId;
 use optics_ui::{Align, Color, CornerRadii, Frame, Insets, LayoutOpts, Style, TextBuf};
 use tessera_design::{Design, SettingsMetrics};
 use tessera_i18n::{Localizer, Message};
@@ -274,16 +274,10 @@ impl<'a> Kit<'a> {
     }
 
     /// A glyph in `color`.
-    pub(crate) fn glyph(
-        &self,
-        f: &mut Frame,
-        icon: impl Into<optics_ui_icon_id>,
-        size: f32,
-        color: Color,
-    ) {
+    pub(crate) fn glyph(&self, f: &mut Frame, icon: impl Into<IconId>, size: f32, color: Color) {
         let original = f.theme();
         f.set_theme(original.with_fg(color));
-        f.icon(icon, size);
+        f.icon(icon.into(), size);
         f.set_theme(original);
     }
 
@@ -292,7 +286,7 @@ impl<'a> Kit<'a> {
     pub(crate) fn tile(
         &self,
         f: &mut Frame,
-        icon: optics_ui_icon_id,
+        icon: IconId,
         fill: Color,
         glyph_color: Color,
         size: f32,
@@ -321,7 +315,7 @@ impl<'a> Kit<'a> {
     pub(crate) fn page_header(
         &self,
         f: &mut Frame,
-        icon: optics_ui_icon_id,
+        icon: IconId,
         tint: PageTint,
         title: &str,
         summary: &str,
@@ -505,13 +499,7 @@ impl<'a> Kit<'a> {
     }
 
     /// A centered, quiet placeholder for a page with nothing to edit.
-    pub(crate) fn empty_state(
-        &self,
-        f: &mut Frame,
-        icon: optics_ui_icon_id,
-        title: &str,
-        detail: &str,
-    ) {
+    pub(crate) fn empty_state(&self, f: &mut Frame, icon: IconId, title: &str, detail: &str) {
         let m = metrics();
         let p = self.palette;
         let text_w = (self.width - 2.0 * m.space_xxl).min(self.scaled(420.0));
@@ -906,7 +894,6 @@ impl<'k> Group<'_, '_, 'k> {
                             .width(end_w)
                             .show();
                     }
-                    f.flex(1.0);
                     let name = Name {
                         title: spec.title,
                         description: None,

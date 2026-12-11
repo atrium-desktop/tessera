@@ -750,7 +750,94 @@ fn lock_palette(
 
 #[cfg(test)]
 mod tests {
-    // Composition-specific behavior (counter math, stop-code copy, QR
-    // matrices, layout geometry) lives with its module:
-    // `style::bsod`, `style::common`, `style::qr`, and `crate::ui`.
+    use super::*;
+    use std::ffi::CStr;
+
+    #[test]
+    fn lock_painters_render_credential_marks_without_hash_suffix_and_clean_stats() {
+        unsafe extern "C" fn collect(
+            sem: *const optics_ui::sys::optics_ui_semantics,
+            _rect: optics_ui::sys::optics_gfx_rect,
+            _id: u64,
+            _parent: u64,
+            user: *mut std::ffi::c_void,
+        ) {
+            // SAFETY: Optics passes a valid semantics record and our Vec<String>.
+            unsafe {
+                let names = &mut *user.cast::<Vec<String>>();
+                let sem = &*sem;
+                if !sem.name.is_null() {
+                    names.push(CStr::from_ptr(sem.name).to_string_lossy().into_owned());
+                }
+            }
+        }
+
+        let now = Instant::now();
+        let mut state = LockState::new(now);
+        assert!(state.type_text("secret", now));
+        let profile = Profile {
+            username: "tester".to_owned(),
+            display_name: "Tester".to_owned(),
+            initials: "TE".to_owned(),
+            groups: Vec::new(),
+            hostname: "testhost".to_owned(),
+        };
+
+        for (style, expected_marks) in [
+            (LockScreenStyle::Centered, "••••••"),
+            (LockScreenStyle::Cinematic, "◆  ◆  ◆  ◆  ◆  ◆"),
+        ] {
+            let mut ui = optics_ui::Ui::headless().unwrap();
+            let painter = crate::style::painter_for(LockVisual {
+                style,
+                design: Design::dark(),
+                palette: lock_palette(ColorScheme::Dark, None, LockScreenBackgroundMode::Solid),
+                dim: 0.0,
+                reduced_motion: false,
+            });
+            let frame = FramePresentation {
+                logical: (1280, 720),
+                avatar: None,
+                avatar_status: AvatarStatus::Fallback,
+                state: &state,
+                profile: &profile,
+                progress: 1.0,
+                feedback_offset: 0.0,
+                now,
+                scale: 1.0,
+            };
+            let input = optics_ui::Input::new((1280.0, 720.0), 0.016);
+            ui.frame(&input, |ui_frame| {
+                painter.paint_clock(ui_frame, &frame, "12:00", "Friday");
+                painter.paint_identity(ui_frame, &frame);
+            });
+            let snapshot = ui.snapshot().unwrap();
+            ui.activate(&snapshot).unwrap();
+            let stats = ui.stats();
+            assert!(
+                stats.overflow.is_empty(),
+                "{style:?} overflowed: {:?}",
+                stats.overflow
+            );
+            assert_eq!(stats.duplicate_count, 0, "{style:?} had duplicate ids");
+
+            let mut names = Vec::<String>::new();
+            // SAFETY: `ui` is live and `names` outlives the walk.
+            unsafe {
+                optics_ui::sys::optics_ui_accessibility_walk(
+                    ui.as_raw(),
+                    Some(collect),
+                    std::ptr::from_mut(&mut names).cast(),
+                );
+            }
+            assert!(
+                names.iter().any(|name| name == expected_marks),
+                "{style:?} missing expected marks {expected_marks:?} in {names:?}"
+            );
+            assert!(
+                names.iter().all(|name| !name.contains("##")),
+                "{style:?} leaked raw ## suffix into labels: {names:?}"
+            );
+        }
+    }
 }

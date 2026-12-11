@@ -1978,3 +1978,21 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
         assert_converges_to_idle("ControlCenter", &mut shell, display, center, dt, 180);
     }
 }
+
+#[test]
+fn set_app_catalog_invalidates_retained_scenes() {
+    let mut shell = Shell::headless().unwrap();
+    shell.prepare_frame(&Input::new((1280.0, 720.0), 0.016));
+    assert!(shell.pending_scene.is_some());
+    assert!(shell.last_good_scene.is_some());
+
+    shell.set_app_catalog(crate::component::AppCatalog::default());
+    assert!(
+        shell.pending_scene.is_none(),
+        "catalog replacement must drop pending_scene before old icon textures are freed"
+    );
+    assert!(
+        shell.last_good_scene.is_none(),
+        "catalog replacement must drop last_good_scene before old icon textures are freed"
+    );
+}

@@ -5,7 +5,7 @@
 use std::ffi::c_void;
 use tessera_design::icons::Glyph;
 
-use optics_ui::{Align, Color, Frame, Icon, LayoutOpts, Rect};
+use optics_ui::{Align, Color, Frame, IconId, LayoutOpts, Rect};
 use tessera_design::materials::{chrome_place, surface_layout};
 use tessera_design::{Design, materials};
 use tessera_desktop::app::Entry;
@@ -35,9 +35,7 @@ pub const BROWSE_COLS: usize = 6;
 /// Icon presentation representation.
 pub enum ItemIcon {
     App(Option<*mut c_void>),
-    System(Icon),
-    /// A built-in optics-ui glyph the Rust [`Icon`] enum does not bind.
-    Raw(optics_ui::sys::optics_ui_icon_id),
+    Glyph(IconId),
     Math,
     Agent,
 }
@@ -91,17 +89,13 @@ pub fn panel_rect(
 }
 
 /// The glyph for a system command in the Pivot surface.
-///
-/// Uses the raw optics-ui ids for the padlock and power symbols because the Rust
-/// [`Icon`] enum binds only a subset of the built-in table; `Shield` (security
-/// posture) and `X` (dismiss) misrepresent "lock session" and "power off".
 pub fn cmd_to_icon(cmd: SystemCmd) -> ItemIcon {
     match cmd {
-        SystemCmd::Lock => ItemIcon::Raw(Glyph::Lock.id()),
-        SystemCmd::Screenshot => ItemIcon::Raw(Glyph::Crop.id()),
-        SystemCmd::Suspend => ItemIcon::Raw(Glyph::Moon.id()),
-        SystemCmd::Restart => ItemIcon::Raw(Glyph::RefreshCw.id()),
-        SystemCmd::PowerOff => ItemIcon::Raw(Glyph::Power.id()),
+        SystemCmd::Lock => ItemIcon::Glyph(Glyph::Lock.id()),
+        SystemCmd::Screenshot => ItemIcon::Glyph(Glyph::Crop.id()),
+        SystemCmd::Suspend => ItemIcon::Glyph(Glyph::Moon.id()),
+        SystemCmd::Restart => ItemIcon::Glyph(Glyph::RefreshCw.id()),
+        SystemCmd::PowerOff => ItemIcon::Glyph(Glyph::Power.id()),
     }
 }
 
@@ -412,10 +406,7 @@ pub fn render_pivot(
                             .show(|frame| {
                                 match &item.icon {
                                     ItemIcon::App(ptr) => render_icon(frame, *ptr, progress),
-                                    ItemIcon::System(ic) => {
-                                        frame.icon(*ic, 22.0);
-                                    }
-                                    ItemIcon::Raw(id) => {
+                                    ItemIcon::Glyph(id) => {
                                         frame.icon(*id, 22.0);
                                     }
                                     ItemIcon::Math => {
@@ -608,20 +599,7 @@ pub fn render_icon(frame: &mut Frame, icon: Option<*mut c_void>, progress: f32) 
             frame.image(pointer as *mut optics_ui::sys::optics_gfx_image, size, size);
         },
         None => {
-            frame
-                .column()
-                .with_opts(&LayoutOpts {
-                    width: size,
-                    height: size,
-                    bg: Color::rgba(78, 88, 120, 230),
-                    corner_radii: optics_ui::CornerRadii::uniform(9.0),
-                    ..Default::default()
-                })
-                .show(|frame| {
-                    frame.centered(size, size, |frame| {
-                        frame.icon(Glyph::FileText.id(), 20.0);
-                    });
-                });
+            frame.spacer(0.0);
         }
     });
 }

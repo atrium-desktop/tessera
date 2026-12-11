@@ -10,7 +10,7 @@ use crate::lock_layout_for;
 use crate::profile::Profile;
 use crate::render::{LockBackground, LockVisual};
 use crate::style::common::{
-    FramePresentation, StylePainter, aligned_layer, cinematic_password_marks, credential_label,
+    FramePresentation, StylePainter, aligned_layer, cinematic_password_marks, credential_id,
     keyboard_status, localized, localized_ref, lock_theme, palette_foreground, palette_muted,
 };
 
@@ -238,7 +238,7 @@ impl StylePainter for CinematicPainter {
         let field_y = layout.field_y + (1.0 - frame.progress) * 22.0;
         let field_x = layout.field_x + frame.feedback_offset;
         let dots = cinematic_password_marks(state.password_len());
-        let credential = credential_label(&dots, state.credential_revision());
+        let credential_id = credential_id(state.credential_revision());
         let muted = state.password_len() == 0 && !state.rejected() && !state.validation_pending();
         let credential_color = if state.rejected() {
             self.visual.design.colors.critical
@@ -275,13 +275,7 @@ impl StylePainter for CinematicPainter {
                         ..Default::default()
                     })
                     .show(|ui| {
-                        ui.label_with(
-                            &credential,
-                            &optics_ui::LabelOpts {
-                                size: 12.0,
-                                ..Default::default()
-                            },
-                        );
+                        ui.text(&dots).id(&credential_id).size(12.0).show();
                     });
             },
         );

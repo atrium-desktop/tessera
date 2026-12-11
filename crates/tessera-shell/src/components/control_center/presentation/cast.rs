@@ -58,7 +58,7 @@ impl ControlCenter {
                                         cross: Align::Center,
                                         ..Default::default()
                                     }).id_label("tessera-cast-back-btn", i18n.text(Message::Back)).show(|f| {
-                                        f.icon(optics_ui::sys::optics_ui_icon_id::OPTICS_UI_ICON_CHEVRON_LEFT, 16.0);
+                                        f.icon(Icon::ChevronLeft, 16.0);
                                         display_label(f, i18n.text(Message::Back), type_scale.body);
                                     });
                                 if back_resp.clicked {

@@ -1,4 +1,5 @@
 use super::*;
+use optics_ui::{Icon, IconId};
 use tessera_design::icons::Glyph;
 
 /// A deferred row click captured during the menu frame's column closure.
@@ -9,12 +10,11 @@ pub(super) enum MenuRowAction {
 }
 
 pub(super) use crate::widgets::geom::contains;
-pub(super) use crate::widgets::icons::keyboard_backlight as kbd_backlight_icon;
 pub(super) use crate::widgets::shapes::render_disc;
 pub(super) use crate::widgets::shapes::render_ring;
 pub(super) use crate::widgets::tiered::{Tier, TieredIndicator, TieredOutcome, tiered_control};
 
-pub(super) fn volume_icon_raw(status: &SystemStatus) -> optics_ui::sys::optics_ui_icon_id {
+pub(super) fn volume_icon(status: &SystemStatus) -> IconId {
     if status.muted || status.volume.unwrap_or(0) == 0 {
         Glyph::VolumeX.id()
     } else if status.volume.unwrap_or(0) < 55 {
@@ -29,7 +29,7 @@ pub(super) fn volume_icon_raw(status: &SystemStatus) -> optics_ui::sys::optics_u
 /// Two states, not three: a capture device is either being listened to or it is
 /// not. There is no "quiet microphone" the way there is a quiet speaker, and a
 /// graduated glyph would imply one.
-pub(super) fn microphone_icon_raw(status: &SystemStatus) -> optics_ui::sys::optics_ui_icon_id {
+pub(super) fn microphone_icon(status: &SystemStatus) -> IconId {
     if status.microphone_muted || status.microphone_volume == Some(0) {
         Glyph::MicOff.id()
     } else {
@@ -46,7 +46,7 @@ pub(super) fn render_compact_quick_toggle_tile(
     id: &str,
     title: &str,
     subtitle: Option<&str>,
-    icon: optics_ui::sys::optics_ui_icon_id,
+    icon: IconId,
     active: bool,
     size: (f32, f32),
     hud: ControlCenterColors,
@@ -156,7 +156,7 @@ pub(super) fn render_expandable_quick_toggle_tile(
     id: &str,
     title: &str,
     subtitle: &str,
-    icon: optics_ui::sys::optics_ui_icon_id,
+    icon: IconId,
     active: bool,
     size: (f32, f32),
     hud: ControlCenterColors,
@@ -260,10 +260,7 @@ pub(super) fn render_expandable_quick_toggle_tile(
                     f.flex(1.0);
                     f.spacer(0.0);
                     f.set_theme(themes::hud(&hud).with_fg(sub_fg));
-                    f.icon(
-                        optics_ui::sys::optics_ui_icon_id::OPTICS_UI_ICON_CHEVRON_RIGHT,
-                        16.0,
-                    );
+                    f.icon(Icon::ChevronRight, 16.0);
                     f.flex(1.0);
                     f.spacer(0.0);
                 });
@@ -292,7 +289,7 @@ pub(super) fn render_horizontal_fader(
     f: &mut Frame,
     id: &str,
     label: &str,
-    icon: optics_ui::sys::optics_ui_icon_id,
+    icon: IconId,
     icon_clickable: bool,
     value: Option<u8>,
     range: (u8, u8),
@@ -407,10 +404,7 @@ pub(super) fn render_horizontal_fader(
                             .show(|f| {
                                 f.flex(1.0);
                                 f.spacer(0.0);
-                                f.icon(
-                                    optics_ui::sys::optics_ui_icon_id::OPTICS_UI_ICON_CHEVRON_RIGHT,
-                                    16.0,
-                                );
+                                f.icon(Icon::ChevronRight, 16.0);
                                 f.flex(1.0);
                                 f.spacer(0.0);
                             });
@@ -486,11 +480,7 @@ pub(super) fn render_kbd_backlight_tiers(
                     ..Default::default()
                 })
                 .show(|f| {
-                    // The keyboard-backlight glyph (keyboard outline with three
-                    // illumination rays); falls back to the built-in key icon if
-                    // runtime SVG registration is unavailable.
-                    let icon = kbd_backlight_icon().unwrap_or(Glyph::Key.id());
-                    f.icon(icon, 18.0);
+                    f.icon(Glyph::KeyboardBacklight.id(), 18.0);
                     display_label(f, label, type_scale.body);
                     f.flex(1.0);
                     f.spacer(0.0);

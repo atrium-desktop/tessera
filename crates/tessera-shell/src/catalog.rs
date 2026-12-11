@@ -99,8 +99,8 @@ impl IconCache {
     }
 }
 
-/// Fallback icon used for applications and windows without a desktop icon (ADR-0207).
-pub const DEFAULT_APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/unknown.png");
+/// Fallback icon used for applications and windows without a desktop icon.
+pub const DEFAULT_APP_ICON_SVG: &[u8] = include_bytes!("../../../assets/icons/unknown.svg");
 pub const DEFAULT_ICON_KEY: &str = "__tessera_default_app_icon__";
 
 /// Dock application-launcher icon variants for dark and light appearances.
@@ -329,21 +329,27 @@ pub fn decode_builtin_icons(icon_scale: u32) -> Vec<DecodedIcon> {
     let mut decoded = Vec::with_capacity(3);
     let extent = icon_raster_extent(icon_scale);
 
-    // Default application fallback icon decoded from the embedded PNG (ADR-0207).
-    if let Ok(default) = tessera_assets::decode_bytes(DEFAULT_APP_ICON_PNG, extent) {
-        decoded.push(DecodedIcon {
-            keys: vec![
-                DEFAULT_ICON_KEY.to_string(),
-                "application-x-executable".to_string(),
-                "unknown".to_string(),
-            ],
-            width: default.width(),
-            height: default.height(),
-            bgra: default.into_bgra(),
-            overwrite: false,
-        });
-    } else {
-        log::warn!("icon: the embedded default icon did not decode");
+    // Default application fallback icon rasterized from the embedded vector asset
+    // at the target extent so HiDPI and magnified Dock tiles stay crisp.
+    match tessera_assets::VectorDocument::parse(DEFAULT_APP_ICON_SVG)
+        .and_then(|document| document.rasterize(extent))
+    {
+        Ok(default) => {
+            decoded.push(DecodedIcon {
+                keys: vec![
+                    DEFAULT_ICON_KEY.to_string(),
+                    "application-x-executable".to_string(),
+                    "unknown".to_string(),
+                ],
+                width: default.width(),
+                height: default.height(),
+                bgra: default.into_bgra(),
+                overwrite: false,
+            });
+        }
+        Err(error) => {
+            log::warn!("icon: the embedded default icon did not decode: {error}");
+        }
     }
 
     // Dock application-launcher icons for dark and light appearances.
@@ -639,11 +645,22 @@ mod tests {
     }
 
     #[test]
-    fn default_app_icon_png_decodes_successfully() {
-        let raster =
-            tessera_assets::decode_bytes(DEFAULT_APP_ICON_PNG, 48).expect("default icon decodes");
-        assert_eq!((raster.width(), raster.height()), (48, 48));
-        assert_eq!(raster.as_bgra().len(), 48 * 48 * 4);
+    fn default_app_icon_svg_rasterizes_cleanly_at_any_scale() {
+        for extent in [48, 128, 256] {
+            let raster = tessera_assets::VectorDocument::parse(DEFAULT_APP_ICON_SVG)
+                .expect("default icon SVG parses")
+                .rasterize(extent)
+                .expect("default icon SVG rasterizes");
+            assert_eq!((raster.width(), raster.height()), (extent, extent));
+            assert_eq!(raster.as_bgra().len(), (extent * extent * 4) as usize);
+            assert_eq!(raster.as_bgra()[3], 0, "outer corner must stay transparent");
+            let center = ((extent / 2) * extent + (extent / 2)) as usize * 4;
+            assert_eq!(
+                raster.as_bgra()[center + 3],
+                255,
+                "cube center must be opaque at {extent}px"
+            );
+        }
     }
 
     #[test]

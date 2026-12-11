@@ -838,7 +838,7 @@ impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, IdleStage> for Da
         match event {
             ext_idle_notification_v1::Event::Idled => state.stage_idled(*stage),
             ext_idle_notification_v1::Event::Resumed => state.resumed(),
-            _ => unreachable!(),
+            _ => {}
         }
     }
 }

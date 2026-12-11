@@ -61,7 +61,7 @@ cp .cargo/optics-local.toml .cargo/config.toml
 git config core.hooksPath .githooks
 meson compile -C ../optics/build
 cargo check -p tessera
-cargo run --locked -p tessera
+cargo run -p tessera
 ```
 
 The repository [Quick Start](../../README.md#quick-start) contains the full

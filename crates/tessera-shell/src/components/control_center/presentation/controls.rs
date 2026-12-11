@@ -356,7 +356,7 @@ impl ControlCenter {
                         } else {
                             Message::Sound
                         }),
-                        volume_icon_raw(&status),
+                        volume_icon(&status),
                         true,
                         status.volume,
                         (0, 100),
@@ -416,7 +416,7 @@ impl ControlCenter {
                         f,
                         "control-center-microphone",
                         label,
-                        microphone_icon_raw(&status),
+                        microphone_icon(&status),
                         true,
                         status.microphone_volume,
                         (0, 100),
@@ -478,7 +478,7 @@ impl ControlCenter {
                             f,
                             "control-center-kbd-backlight",
                             i18n.text(Message::Keyboard),
-                            kbd_backlight_icon().unwrap_or(Glyph::Key.id()),
+                            Glyph::KeyboardBacklight.id(),
                             false,
                             Some(level),
                             (0, 100),

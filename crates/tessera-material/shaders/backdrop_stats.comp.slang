@@ -31,8 +31,9 @@ float luminance_rec709(float3 colour)
 
 float3 sample_rgb(uint handle, float2 uv)
 {
-    return optics_gfx_bindless_sampled[NonUniformResourceIndex(optics_gfx_bindless_slot(handle))].SampleLevel(
-        optics_gfx_bindless_samplers[NonUniformResourceIndex(optics_gfx_bindless_slot(pc.sampler_handle))],
+    return optics_gfx_bindless_sample_level(
+        handle,
+        pc.sampler_handle,
         clamp(uv, float2(0.0), float2(1.0)),
         0.0
     ).rgb;

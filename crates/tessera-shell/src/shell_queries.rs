@@ -186,8 +186,16 @@ impl Shell {
 
     /// Replace the host application catalog and push it to every registered
     /// component. The shell keeps a copy to seed components added later.
+    ///
+    /// Invalidates any retained snapshots before the caller drops the previous
+    /// icon cache: compiled display lists carry raw `optics_gfx_image*` pointers
+    /// from the prior catalog, so replaying `last_good_scene` after an icon
+    /// swap would dereference freed textures.
     pub fn set_app_catalog(&mut self, catalog: AppCatalog) {
         self.catalog = catalog;
+        self.pending_scene = None;
+        self.last_good_scene = None;
+        self.backdrop_bodies.clear();
         self.dirty = true;
         for component in self.components.iter_mut() {
             component.update(ChromeUpdate::AppCatalog(&self.catalog));

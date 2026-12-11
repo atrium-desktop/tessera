@@ -421,3 +421,41 @@ fn dock_cursor_shape_is_default_on_hover_and_grabbing_on_drag() {
         Some(CursorShape::Grabbing)
     );
 }
+
+#[test]
+fn dock_tiles_use_preloaded_default_icon_without_glyph_fallback() {
+    let default_ptr = std::ptr::dangling_mut::<std::ffi::c_void>();
+    let mut map = HashMap::new();
+    map.insert(
+        crate::component::LAUNCHER_ICON_DARK_KEY.to_string(),
+        default_ptr,
+    );
+    map.insert(
+        crate::component::LAUNCHER_ICON_LIGHT_KEY.to_string(),
+        default_ptr,
+    );
+    let icons = IconSet::from_raw_with_default(map, Some(default_ptr));
+
+    let mut dock = Dock::new();
+    dock.update_app_catalog(&AppCatalog {
+        apps: Vec::new(),
+        pinned: Vec::new(),
+        icons,
+        position: DockPosition::Bottom,
+    });
+
+    // Before the XDG scan completes, a running window resolves straight to the
+    // preloaded canonical unknown-app texture instead of None.
+    let unknown_win = sample_window(42, "org.example.Unscanned", "Unscanned");
+    let tiles = dock.tiles(&[unknown_win]);
+    assert_eq!(tiles.len(), 1);
+    assert_eq!(tiles[0].icon, Some(default_ptr));
+    assert_eq!(
+        dock.icons.get(crate::component::LAUNCHER_ICON_DARK_KEY),
+        Some(default_ptr)
+    );
+    assert_eq!(
+        dock.icons.get(crate::component::LAUNCHER_ICON_LIGHT_KEY),
+        Some(default_ptr)
+    );
+}

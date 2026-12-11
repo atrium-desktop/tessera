@@ -34,15 +34,6 @@ pub mod sys {
 /// material call returns `optics_gfx_result`, so the error type is gfx's own.
 pub use optics_gfx::Error;
 
-/// Map a raw result to `Ok(())` on `OPTICS_GFX_OK`, else `Err`.
-fn check(rc: sys::optics_gfx_result) -> Result<(), Error> {
-    if rc == sys::optics_gfx_result::OPTICS_GFX_OK {
-        Ok(())
-    } else {
-        Err(Error(rc))
-    }
-}
-
 /// Material filter compute pipeline pre-warming configuration (ADR-0141, ADR-0142).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WarmupOpts {
@@ -246,7 +237,7 @@ pub struct LiquidGlassFilter {
 impl LiquidGlassFilter {
     pub fn new(device: &optics_gfx::Device) -> Result<Self, Error> {
         let mut raw = std::ptr::null_mut();
-        check(unsafe {
+        Error::check_raw(unsafe {
             sys::tessera_material_liquid_glass_filter_create(device.as_raw(), &mut raw)
         })?;
         Ok(Self { raw })
@@ -258,7 +249,7 @@ impl LiquidGlassFilter {
             format: o.format.as_raw(),
             stats: o.stats,
         });
-        check(unsafe {
+        Error::check_raw(unsafe {
             sys::tessera_material_liquid_glass_filter_warmup(
                 self.raw,
                 raw_opts.as_ref().map_or(std::ptr::null(), |r| r),
@@ -318,7 +309,9 @@ impl LiquidGlassFilter {
             desc: &desc,
             out: &mut out,
         };
-        check(unsafe { sys::tessera_material_liquid_glass_filter_apply(self.raw, &opts) })?;
+        Error::check_raw(unsafe {
+            sys::tessera_material_liquid_glass_filter_apply(self.raw, &opts)
+        })?;
         Ok(LiquidGlassImage {
             raw: out.image,
             origin_x: out.origin_x,
@@ -343,7 +336,9 @@ impl LiquidGlassFilter {
             max_groups: u32::try_from(out.len()).unwrap_or(u32::MAX),
             out_count: &mut count,
         };
-        check(unsafe { sys::tessera_material_liquid_glass_filter_stats(self.raw, &opts) })?;
+        Error::check_raw(unsafe {
+            sys::tessera_material_liquid_glass_filter_stats(self.raw, &opts)
+        })?;
         Ok(count as usize)
     }
 }
@@ -490,7 +485,9 @@ impl FrostedFilter {
     /// Create the frosted-glass filter.
     pub fn new(device: &optics_gfx::Device) -> Result<Self, Error> {
         let mut raw = std::ptr::null_mut();
-        check(unsafe { sys::tessera_material_frosted_filter_create(device.as_raw(), &mut raw) })?;
+        Error::check_raw(unsafe {
+            sys::tessera_material_frosted_filter_create(device.as_raw(), &mut raw)
+        })?;
         Ok(Self { raw })
     }
 
@@ -499,7 +496,7 @@ impl FrostedFilter {
         let raw_opts = opts.map(|o| sys::tessera_material_frosted_warmup_opts {
             format: o.format.as_raw(),
         });
-        check(unsafe {
+        Error::check_raw(unsafe {
             sys::tessera_material_frosted_filter_warmup(
                 self.raw,
                 raw_opts.as_ref().map_or(std::ptr::null(), |r| r),
@@ -541,7 +538,7 @@ impl FrostedFilter {
             desc: &desc,
             out: &mut out,
         };
-        check(unsafe { sys::tessera_material_frosted_filter_apply(self.raw, &opts) })?;
+        Error::check_raw(unsafe { sys::tessera_material_frosted_filter_apply(self.raw, &opts) })?;
         Ok(FrostedImage {
             raw: out.image,
             origin_x: out.origin_x,

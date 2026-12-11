@@ -1,7 +1,7 @@
 //! Deferred effect outputs and the boundary that makes them sampleable.
 //!
 //! Optics applies a reusable effect (`optics_gfx::ShadowFilter`, `optics_gfx::BlurFilter`,
-//! and the `optics-material` surfaces) by *registering* a pass (Optics ADR-0147): the
+//! and the `tessera-material` surfaces) by *registering* a pass (Optics ADR-0147): the
 //! output handle is valid the moment `apply` returns, but its pixels are not
 //! written until something requires them. Two consequences reach this
 //! workspace and they point in opposite directions:

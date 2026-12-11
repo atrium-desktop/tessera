@@ -12,7 +12,6 @@
 //! paints and dispatches.
 
 use super::*;
-use tessera_design::icons::Glyph;
 
 /// A pressable's drawn box when optics-ui resolved it, else the pure layout's
 /// declared slot.
@@ -82,7 +81,9 @@ impl ControlCenter {
 
         // Distill the per-cell visuals before the layout closures: those
         // capture disjoint borrows, so `self` method calls happen here.
-        let fallback_themed = self.themed_icon("application-x-executable-symbolic");
+        let fallback_icon = self
+            .themed_icon("application-x-executable-symbolic")
+            .or_else(|| self.icons.default_icon());
         let visuals: Vec<TrayCellVisual> = cells
             .iter()
             .map(|cell| TrayCellVisual {
@@ -97,7 +98,7 @@ impl ControlCenter {
                 } else {
                     None
                 },
-                fallback: fallback_themed.map(|icon| icon as *mut optics_ui::sys::optics_gfx_image),
+                fallback: fallback_icon.map(|icon| icon as *mut optics_ui::sys::optics_gfx_image),
             })
             .collect();
 
@@ -193,16 +194,12 @@ impl ControlCenter {
                                         })
                                         .id_label(&format!("tessera-hud-tray-item-{key}"), &title)
                                         .show(|f| {
-                                            f.centered(cell_w, TRAY_CELL, |f| match texture {
-                                                Some(texture) => unsafe {
-                                                    f.image(texture, TRAY_ICON, TRAY_ICON)
-                                                },
-                                                None => match fallback {
-                                                    Some(icon) => unsafe {
-                                                        f.image(icon, TRAY_ICON, TRAY_ICON)
-                                                    },
-                                                    None => f.icon(Glyph::FileText.id(), TRAY_ICON),
-                                                },
+                                            f.centered(cell_w, TRAY_CELL, |f| {
+                                                if let Some(icon) = texture.or(fallback) {
+                                                    unsafe { f.image(icon, TRAY_ICON, TRAY_ICON) }
+                                                } else {
+                                                    f.spacer(0.0);
+                                                }
                                             });
                                         });
                                     // Trust the drawn box when optics-ui resolved

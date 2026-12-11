@@ -105,28 +105,17 @@ fn frame_state_merge_preserves_edges_until_redraw() {
     merged.merge(frame(second, true));
 
     let raw = merged.input.as_raw();
-    assert_eq!((raw.cursor.x, raw.cursor.y), (30.0, 40.0));
-    assert_eq!((raw.display_size.x, raw.display_size.y), (120.0, 90.0));
-    assert!(!raw.mouse_down[optics_ui_sys::optics_ui_mouse_button::OPTICS_UI_MOUSE_LEFT as usize]);
-    assert!(
-        raw.mouse_pressed[optics_ui_sys::optics_ui_mouse_button::OPTICS_UI_MOUSE_LEFT as usize]
-    );
-    assert!(
-        raw.mouse_released[optics_ui_sys::optics_ui_mouse_button::OPTICS_UI_MOUSE_LEFT as usize]
-    );
-    assert_eq!((raw.scroll_x, raw.scroll_y), (4.0, 6.0));
-    assert_eq!(raw.key_count, 2);
-    assert_eq!(raw.keys[0].key, optics_ui::key::LEFT);
-    assert_eq!(raw.keys[1].key, optics_ui::key::RIGHT);
+    assert_eq!(merged.input.cursor(), (30.0, 40.0));
+    assert_eq!(merged.input.display_size(), (120.0, 90.0));
+    assert!(!merged.input.mouse_down(optics_ui::MouseButton::Left));
+    assert!(merged.input.mouse_pressed(optics_ui::MouseButton::Left));
+    assert!(merged.input.mouse_released(optics_ui::MouseButton::Left));
+    assert_eq!(merged.input.scroll(), (4.0, 6.0));
+    let keys: Vec<i32> = merged.input.pressed_keys().map(|ev| ev.key).collect();
+    assert_eq!(keys, vec![optics_ui::key::LEFT, optics_ui::key::RIGHT]);
     assert_eq!(raw.ime_delete_before, 5);
     assert_eq!(raw.ime_delete_after, 4);
-    let text = raw
-        .text_utf8
-        .iter()
-        .take_while(|value| **value != 0)
-        .map(|value| *value as u8)
-        .collect::<Vec<_>>();
-    assert_eq!(text, b"ab");
+    assert_eq!(merged.input.text(), "ab");
 }
 
 #[test]

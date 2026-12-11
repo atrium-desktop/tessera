@@ -7,7 +7,6 @@ use tessera_primitives::Point;
 use tessera_primitives::Size;
 
 use super::ring::{STREAM_SLOT_COUNT, SlotRing};
-use crate::image_draw::ImageDrawExt as _;
 
 /// DRM fourcc announced for dmabuf stream frames: the capture surfaces hold
 /// opaque BGRA8 pixels, which is XRGB8888 on the wire.
@@ -460,24 +459,28 @@ pub fn blit_presented_frame(
         Some(rect) => {
             let full_w = presented.width as f32;
             let full_h = presented.height as f32;
-            session.draw_image_opaque_sub(
+            session.draw_image_with(
                 &source,
-                0.0,
-                0.0,
-                dst_w as f32,
-                dst_h as f32,
-                rect.origin.x as f32 / full_w,
-                rect.origin.y as f32 / full_h,
-                rect.size.w as f32 / full_w,
-                rect.size.h as f32 / full_h,
+                (0.0, 0.0, dst_w as f32, dst_h as f32),
+                &optics_gfx::ImageDrawOpts {
+                    src: Some((
+                        rect.origin.x as f32 / full_w,
+                        rect.origin.y as f32 / full_h,
+                        rect.size.w as f32 / full_w,
+                        rect.size.h as f32 / full_h,
+                    )),
+                    opaque_only: true,
+                    ..optics_gfx::ImageDrawOpts::default()
+                },
             );
         }
-        None => session.draw_image_opaque(
+        None => session.draw_image_with(
             &source,
-            0.0,
-            0.0,
-            presented.width as f32,
-            presented.height as f32,
+            (0.0, 0.0, presented.width as f32, presented.height as f32),
+            &optics_gfx::ImageDrawOpts {
+                opaque_only: true,
+                ..optics_gfx::ImageDrawOpts::default()
+            },
         ),
     }
     // Embedded cursor mode (ADR-0127): the theme cursor composites above the

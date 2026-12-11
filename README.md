@@ -51,18 +51,21 @@ ThinLTO relinks and keeps symbol names and line tables, so backtraces and
 `opt-level = 1` cannot hold a 120 Hz 5 MP frame budget.
 
 ```bash
-cargo build --locked -p tessera-idle -p tessera-lock \
-  -p tessera-network-system -p tessera-cast
+cargo build --locked --profile release-fast \
+  -p tessera -p tessera-idle -p tessera-lock -p tessera-settings \
+  -p tessera-shell-client -p tessera-mcp -p tessera-network-system -p tessera-cast
 cargo run --locked --profile release-fast -p tessera
 ```
 
 The additional packages build the supervised companion binaries
-(`tessera-networkd` and `tessera-castd`); the compositor locates them as
-trusted siblings. Without `tessera-networkd` the Control Center reports the
-network service as unavailable instead of showing stale state. The companion
-binaries are separate packages: to debug or test one, build just that package
-(for example `cargo build --locked --profile release-fast -p tessera-idle`) in
-the profile you run.
+(`tessera-shell`, `tessera-settings`, `tessera-lock`, `tessera-idle`,
+`tessera-mcp`, `tessera-networkd`, and `tessera-castd`); the compositor locates
+them as trusted siblings in the same target directory. Without
+`tessera-networkd` the Control Center reports the network service as
+unavailable instead of showing stale state. The companion binaries are separate
+packages: to debug or test one, build just that package (for example
+`cargo build --locked --profile release-fast -p tessera-idle`) in the profile
+you run.
 
 For a debug session, prefer `./scripts/run-nested-dev.sh` (it defaults to
 `release-fast`) and set `TESSERA_DEV_PROFILE=debug` only when a debugger is
@@ -126,7 +129,7 @@ lifecycle.
 
 | Action | Shortcut or command |
 |--------|---------------------|
-| Open Applications | Click Launchpad or press `Super` |
+| Open Applications | Click Applications or press `Super` |
 | Open Settings | Press `Super+S`, then ⚙, or run `tessera-settings` |
 | Lock the session | Press `Super+L` |
 | Inspect compositor state | Run `tessera window` |

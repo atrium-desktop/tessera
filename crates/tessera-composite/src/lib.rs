@@ -7,13 +7,10 @@
 /// Deferred effect outputs: one materialization boundary for every consumer
 /// (Optics ADR-0147).
 pub mod effects;
-mod image_draw;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::os::fd::BorrowedFd;
-
-use image_draw::ImageDrawExt as _;
 
 use tessera_primitives::SurfaceDmabuf;
 use tessera_primitives::SurfacePixels;
@@ -1105,13 +1102,13 @@ impl Renderer {
         // `draw_surfaces_ordered_impl`.
         let _uploads = device.uploads_begin();
         for ghost in ghosts {
-            let alpha = (ghost.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-            if alpha == 0 {
+            let opacity = ghost.opacity.clamp(0.0, 1.0);
+            if (opacity * 255.0).round() as u8 == 0 {
                 continue;
             }
-            let style = optics_gfx::ImageStyle {
-                tint: optics_gfx::rgba(255, 255, 255, alpha),
-                blend: optics_gfx::BlendMode::SrcOver,
+            let draw_opts = optics_gfx::ImageDrawOpts {
+                opacity,
+                ..optics_gfx::ImageDrawOpts::default()
             };
             if ghost.dmabuf_fd >= 0
                 && let Some(fmt) = drm_format_to_gfx(ghost.drm_format)
@@ -1195,13 +1192,15 @@ impl Renderer {
                     // Scale the whole buffer into the interpolated ghost
                     // rect: the logical draw origin plus the scale factor
                     // from logical size to rect keeps CSD insets intact.
-                    canvas.draw_image_with_style(
+                    canvas.draw_image_with(
                         img,
-                        ghost.rect.origin.x as f32,
-                        ghost.rect.origin.y as f32,
-                        ghost.rect.size.w as f32,
-                        ghost.rect.size.h as f32,
-                        &style,
+                        (
+                            ghost.rect.origin.x as f32,
+                            ghost.rect.origin.y as f32,
+                            ghost.rect.size.w as f32,
+                            ghost.rect.size.h as f32,
+                        ),
+                        &draw_opts,
                     );
                 }
             } else if !ghost.pixels.is_empty() && !self.cache.contains_key(&ghost.id) {
@@ -1233,13 +1232,15 @@ impl Renderer {
             }
             if let Some(entry) = self.cache.get(&ghost.id) {
                 let img = &entry.image;
-                canvas.draw_image_with_style(
+                canvas.draw_image_with(
                     img,
-                    ghost.rect.origin.x as f32,
-                    ghost.rect.origin.y as f32,
-                    ghost.rect.size.w as f32,
-                    ghost.rect.size.h as f32,
-                    &style,
+                    (
+                        ghost.rect.origin.x as f32,
+                        ghost.rect.origin.y as f32,
+                        ghost.rect.size.w as f32,
+                        ghost.rect.size.h as f32,
+                    ),
+                    &draw_opts,
                 );
             }
         }
@@ -1571,23 +1572,26 @@ impl Renderer {
                     let mapped = map(f.window, natural);
                     if let Some(style) = mapped_style {
                         let (brightness, alpha) = mapped_surface_modulation(style);
-                        let image_style = optics_gfx::ImageStyle {
-                            tint: optics_gfx::rgba(brightness, brightness, brightness, alpha),
-                            blend: optics_gfx::BlendMode::SrcOver,
-                        };
                         let clip = style.rounded_clip;
-                        canvas.draw_image_clipped_rrect_with_style(
+                        canvas.draw_image_with(
                             img,
-                            mapped.origin.x as f32,
-                            mapped.origin.y as f32,
-                            mapped.size.w as f32,
-                            mapped.size.h as f32,
-                            clip.origin.x as f32,
-                            clip.origin.y as f32,
-                            clip.size.w as f32,
-                            clip.size.h as f32,
-                            style.corner_radius,
-                            &image_style,
+                            (
+                                mapped.origin.x as f32,
+                                mapped.origin.y as f32,
+                                mapped.size.w as f32,
+                                mapped.size.h as f32,
+                            ),
+                            &optics_gfx::ImageDrawOpts {
+                                clip: Some((
+                                    clip.origin.x as f32,
+                                    clip.origin.y as f32,
+                                    clip.size.w as f32,
+                                    clip.size.h as f32,
+                                )),
+                                clip_radii: optics_gfx::CornerRadii::uniform(style.corner_radius),
+                                tint: optics_gfx::rgba(brightness, brightness, brightness, alpha),
+                                ..optics_gfx::ImageDrawOpts::default()
+                            },
                         );
                     } else {
                         canvas.draw_image(
@@ -1641,16 +1645,18 @@ impl Renderer {
                             None => (0.0, 0.0, 1.0, 1.0),
                         };
                         for strip in genie_strips(x, y, dst_w, dst_h, warp.target, warp.progress) {
-                            canvas.draw_image_sub(
+                            canvas.draw_image_with(
                                 img,
-                                strip.dst_x,
-                                strip.dst_y,
-                                strip.dst_w,
-                                strip.dst_h,
-                                su + sw * strip.src_u,
-                                sv + sh * strip.src_v,
-                                sw * strip.src_du,
-                                sh * strip.src_dv,
+                                (strip.dst_x, strip.dst_y, strip.dst_w, strip.dst_h),
+                                &optics_gfx::ImageDrawOpts {
+                                    src: Some((
+                                        su + sw * strip.src_u,
+                                        sv + sh * strip.src_v,
+                                        sw * strip.src_du,
+                                        sh * strip.src_dv,
+                                    )),
+                                    ..optics_gfx::ImageDrawOpts::default()
+                                },
                             );
                         }
                     }
@@ -1665,29 +1671,34 @@ impl Renderer {
                             can_split,
                         );
                         for b in &opaque {
-                            canvas.draw_image_opaque_sub(
+                            canvas.draw_image_with(
                                 img,
-                                b.dst_x,
-                                b.dst_y,
-                                b.dst_w,
-                                b.dst_h,
-                                su + sw * b.src_u,
-                                sv + sh * b.src_v,
-                                sw * b.src_du,
-                                sh * b.src_dv,
+                                (b.dst_x, b.dst_y, b.dst_w, b.dst_h),
+                                &optics_gfx::ImageDrawOpts {
+                                    src: Some((
+                                        su + sw * b.src_u,
+                                        sv + sh * b.src_v,
+                                        sw * b.src_du,
+                                        sh * b.src_dv,
+                                    )),
+                                    opaque_only: true,
+                                    ..optics_gfx::ImageDrawOpts::default()
+                                },
                             );
                         }
                         for b in &blended {
-                            canvas.draw_image_sub(
+                            canvas.draw_image_with(
                                 img,
-                                b.dst_x,
-                                b.dst_y,
-                                b.dst_w,
-                                b.dst_h,
-                                su + sw * b.src_u,
-                                sv + sh * b.src_v,
-                                sw * b.src_du,
-                                sh * b.src_dv,
+                                (b.dst_x, b.dst_y, b.dst_w, b.dst_h),
+                                &optics_gfx::ImageDrawOpts {
+                                    src: Some((
+                                        su + sw * b.src_u,
+                                        sv + sh * b.src_v,
+                                        sw * b.src_du,
+                                        sh * b.src_dv,
+                                    )),
+                                    ..optics_gfx::ImageDrawOpts::default()
+                                },
                             );
                         }
                     }
@@ -1708,15 +1719,24 @@ impl Renderer {
                             can_split,
                         );
                         for b in &opaque {
-                            canvas.draw_image_opaque_sub(
-                                img, b.dst_x, b.dst_y, b.dst_w, b.dst_h, b.src_u, b.src_v,
-                                b.src_du, b.src_dv,
+                            canvas.draw_image_with(
+                                img,
+                                (b.dst_x, b.dst_y, b.dst_w, b.dst_h),
+                                &optics_gfx::ImageDrawOpts {
+                                    src: Some((b.src_u, b.src_v, b.src_du, b.src_dv)),
+                                    opaque_only: true,
+                                    ..optics_gfx::ImageDrawOpts::default()
+                                },
                             );
                         }
                         for b in &blended {
-                            canvas.draw_image_sub(
-                                img, b.dst_x, b.dst_y, b.dst_w, b.dst_h, b.src_u, b.src_v,
-                                b.src_du, b.src_dv,
+                            canvas.draw_image_with(
+                                img,
+                                (b.dst_x, b.dst_y, b.dst_w, b.dst_h),
+                                &optics_gfx::ImageDrawOpts {
+                                    src: Some((b.src_u, b.src_v, b.src_du, b.src_dv)),
+                                    ..optics_gfx::ImageDrawOpts::default()
+                                },
                             );
                         }
                     }
@@ -1984,33 +2004,42 @@ impl Renderer {
                     let mapped = map(f.window, natural);
                     if let Some(style) = mapped_style {
                         let (brightness, alpha) = mapped_surface_modulation(style);
-                        let image_style = optics_gfx::ImageStyle {
-                            tint: optics_gfx::rgba(brightness, brightness, brightness, alpha),
-                            blend: optics_gfx::BlendMode::SrcOver,
-                        };
                         let clip = style.rounded_clip;
-                        canvas.draw_image_clipped_rrect_with_style(
+                        canvas.draw_image_with(
                             img,
-                            mapped.origin.x as f32,
-                            mapped.origin.y as f32,
-                            mapped.size.w as f32,
-                            mapped.size.h as f32,
-                            clip.origin.x as f32,
-                            clip.origin.y as f32,
-                            clip.size.w as f32,
-                            clip.size.h as f32,
-                            style.corner_radius,
-                            &image_style,
+                            (
+                                mapped.origin.x as f32,
+                                mapped.origin.y as f32,
+                                mapped.size.w as f32,
+                                mapped.size.h as f32,
+                            ),
+                            &optics_gfx::ImageDrawOpts {
+                                clip: Some((
+                                    clip.origin.x as f32,
+                                    clip.origin.y as f32,
+                                    clip.size.w as f32,
+                                    clip.size.h as f32,
+                                )),
+                                clip_radii: optics_gfx::CornerRadii::uniform(style.corner_radius),
+                                tint: optics_gfx::rgba(brightness, brightness, brightness, alpha),
+                                ..optics_gfx::ImageDrawOpts::default()
+                            },
                         );
                     } else if drm_fmt::is_format_opaque(f.drm_format)
                         && f.geometry.viewport_src.is_none()
                     {
-                        canvas.draw_image_opaque(
+                        canvas.draw_image_with(
                             img,
-                            mapped.origin.x as f32,
-                            mapped.origin.y as f32,
-                            mapped.size.w as f32,
-                            mapped.size.h as f32,
+                            (
+                                mapped.origin.x as f32,
+                                mapped.origin.y as f32,
+                                mapped.size.w as f32,
+                                mapped.size.h as f32,
+                            ),
+                            &optics_gfx::ImageDrawOpts {
+                                opaque_only: true,
+                                ..optics_gfx::ImageDrawOpts::default()
+                            },
                         );
                     } else {
                         canvas.draw_image(
@@ -2061,16 +2090,18 @@ impl Renderer {
                             None => (0.0, 0.0, 1.0, 1.0),
                         };
                         for strip in genie_strips(x, y, dst_w, dst_h, warp.target, warp.progress) {
-                            canvas.draw_image_sub(
+                            canvas.draw_image_with(
                                 img,
-                                strip.dst_x,
-                                strip.dst_y,
-                                strip.dst_w,
-                                strip.dst_h,
-                                su + sw * strip.src_u,
-                                sv + sh * strip.src_v,
-                                sw * strip.src_du,
-                                sh * strip.src_dv,
+                                (strip.dst_x, strip.dst_y, strip.dst_w, strip.dst_h),
+                                &optics_gfx::ImageDrawOpts {
+                                    src: Some((
+                                        su + sw * strip.src_u,
+                                        sv + sh * strip.src_v,
+                                        sw * strip.src_du,
+                                        sh * strip.src_dv,
+                                    )),
+                                    ..optics_gfx::ImageDrawOpts::default()
+                                },
                             );
                         }
                     }
@@ -2081,7 +2112,15 @@ impl Renderer {
                             // Alpha-free buffer with source-crop: still SRC-replace
                             // and alpha-forced-opaque, so the undefined X bits are
                             // never read as alpha and no framebuffer readback occurs.
-                            canvas.draw_image_opaque_sub(img, x, y, dst_w, dst_h, su, sv, sw, sh);
+                            canvas.draw_image_with(
+                                img,
+                                (x, y, dst_w, dst_h),
+                                &optics_gfx::ImageDrawOpts {
+                                    src: Some((su, sv, sw, sh)),
+                                    opaque_only: true,
+                                    ..optics_gfx::ImageDrawOpts::default()
+                                },
+                            );
                         } else {
                             let can_split =
                                 f.geometry.transform == tessera_primitives::Transform::Normal;
@@ -2092,29 +2131,34 @@ impl Renderer {
                                 can_split,
                             );
                             for b in &opaque {
-                                canvas.draw_image_opaque_sub(
+                                canvas.draw_image_with(
                                     img,
-                                    b.dst_x,
-                                    b.dst_y,
-                                    b.dst_w,
-                                    b.dst_h,
-                                    su + sw * b.src_u,
-                                    sv + sh * b.src_v,
-                                    sw * b.src_du,
-                                    sh * b.src_dv,
+                                    (b.dst_x, b.dst_y, b.dst_w, b.dst_h),
+                                    &optics_gfx::ImageDrawOpts {
+                                        src: Some((
+                                            su + sw * b.src_u,
+                                            sv + sh * b.src_v,
+                                            sw * b.src_du,
+                                            sh * b.src_dv,
+                                        )),
+                                        opaque_only: true,
+                                        ..optics_gfx::ImageDrawOpts::default()
+                                    },
                                 );
                             }
                             for b in &blended {
-                                canvas.draw_image_sub(
+                                canvas.draw_image_with(
                                     img,
-                                    b.dst_x,
-                                    b.dst_y,
-                                    b.dst_w,
-                                    b.dst_h,
-                                    su + sw * b.src_u,
-                                    sv + sh * b.src_v,
-                                    sw * b.src_du,
-                                    sh * b.src_dv,
+                                    (b.dst_x, b.dst_y, b.dst_w, b.dst_h),
+                                    &optics_gfx::ImageDrawOpts {
+                                        src: Some((
+                                            su + sw * b.src_u,
+                                            sv + sh * b.src_v,
+                                            sw * b.src_du,
+                                            sh * b.src_dv,
+                                        )),
+                                        ..optics_gfx::ImageDrawOpts::default()
+                                    },
                                 );
                             }
                         }
@@ -2124,7 +2168,14 @@ impl Renderer {
                             // Alpha-free buffer: the whole surface is SRC-replace and
                             // alpha-forced-opaque, so the undefined X bits are never
                             // read as alpha and no framebuffer readback occurs.
-                            canvas.draw_image_opaque(img, x, y, dst_w, dst_h);
+                            canvas.draw_image_with(
+                                img,
+                                (x, y, dst_w, dst_h),
+                                &optics_gfx::ImageDrawOpts {
+                                    opaque_only: true,
+                                    ..optics_gfx::ImageDrawOpts::default()
+                                },
+                            );
                         } else {
                             // ARGB buffer: split on the client's opaque_region so the
                             // pixels it declares opaque use SRC-replace (no
@@ -2140,15 +2191,24 @@ impl Renderer {
                                 can_split,
                             );
                             for b in &opaque {
-                                canvas.draw_image_opaque_sub(
-                                    img, b.dst_x, b.dst_y, b.dst_w, b.dst_h, b.src_u, b.src_v,
-                                    b.src_du, b.src_dv,
+                                canvas.draw_image_with(
+                                    img,
+                                    (b.dst_x, b.dst_y, b.dst_w, b.dst_h),
+                                    &optics_gfx::ImageDrawOpts {
+                                        src: Some((b.src_u, b.src_v, b.src_du, b.src_dv)),
+                                        opaque_only: true,
+                                        ..optics_gfx::ImageDrawOpts::default()
+                                    },
                                 );
                             }
                             for b in &blended {
-                                canvas.draw_image_sub(
-                                    img, b.dst_x, b.dst_y, b.dst_w, b.dst_h, b.src_u, b.src_v,
-                                    b.src_du, b.src_dv,
+                                canvas.draw_image_with(
+                                    img,
+                                    (b.dst_x, b.dst_y, b.dst_w, b.dst_h),
+                                    &optics_gfx::ImageDrawOpts {
+                                        src: Some((b.src_u, b.src_v, b.src_du, b.src_dv)),
+                                        ..optics_gfx::ImageDrawOpts::default()
+                                    },
                                 );
                             }
                         }

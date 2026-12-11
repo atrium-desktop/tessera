@@ -48,9 +48,6 @@ pub struct ProductColors {
     pub slider_fill: Color,
     pub slider_knob: Color,
     pub card_surface: Color,
-    /// Neutral slate of the generic app-icon chip drawn when an entry ships
-    /// no icon. This identity fallback is scheme-invariant.
-    pub generic_icon_surface: Color,
     /// Full-screen veil behind modal chrome.
     pub modal_scrim: Color,
     /// Foreground for content drawn directly on [`Self::modal_scrim`].
@@ -97,7 +94,6 @@ impl ProductColors {
             slider_fill: Color::rgba(102, 156, 255, 255),
             slider_knob: Color::rgba(255, 255, 255, 255),
             card_surface: Color::rgba(255, 255, 255, 14),
-            generic_icon_surface: Color::rgba(76, 85, 116, 224),
             modal_scrim: Color::rgba(8, 10, 18, 118),
             modal_scrim_text: Color::rgba(248, 250, 253, 255),
             parent_modal_scrim: Color::rgba(10, 12, 22, 140),
@@ -133,7 +129,6 @@ impl ProductColors {
             slider_fill: Color::rgba(43, 101, 232, 255),
             slider_knob: Color::rgba(255, 255, 255, 255),
             card_surface: Color::rgba(255, 255, 255, 96),
-            generic_icon_surface: Color::rgba(76, 85, 116, 224),
             modal_scrim: Color::rgba(28, 32, 44, 104),
             modal_scrim_text: Color::rgba(248, 250, 253, 255),
             parent_modal_scrim: Color::rgba(30, 36, 52, 110),

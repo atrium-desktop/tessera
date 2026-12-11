@@ -749,17 +749,6 @@ mod tests {
     }
 
     #[test]
-    fn generic_icon_surface_is_scheme_invariant() {
-        // The no-icon app chip is a mid-tone slate in both appearances.
-        assert_eq!(
-            Design::light().colors.generic_icon_surface,
-            Design::dark().colors.generic_icon_surface
-        );
-        let (r, g, b, a) = Design::dark().colors.generic_icon_surface.components();
-        assert!(r > 40 && r < 130 && g > 50 && g < 140 && b > 90 && b < 190 && a > 200);
-    }
-
-    #[test]
     fn launcher_field_body_follows_the_scheme() {
         // Dark appearance: a dark body following the scheme.
         // (Colors store premultiplied bytes, so the assertions divide back out the alpha.)

@@ -103,11 +103,12 @@ pub fn keyboard_status(state: &LockState) -> Option<String> {
     }
 }
 
-/// optics-ui hides the `##` suffix while hashing the complete label as widget
-/// profile. A monotonically changing suffix prevents deletion from reviving
-/// an older retained node for the same shorter text.
-pub fn credential_label(visible: &str, revision: u64) -> String {
-    format!("{visible}##lock-credential-{revision}")
+/// Explicit widget id for the lock-screen credential label (Optics ADR-0203).
+///
+/// Labels treat their text literally (never stripping `##`), so identity travels
+/// through `LabelBuilder::id` instead of a suffix on the visible text.
+pub fn credential_id(revision: u64) -> String {
+    format!("lock-credential-{revision}")
 }
 
 /// Normalized offset of the brief rejection shake.
@@ -177,7 +178,7 @@ pub fn localized_ref<'a>(en: &'a str, zh: &'a str) -> &'a str {
 
 #[cfg(test)]
 mod tests {
-    use super::{credential_label, rejection_shake_offset};
+    use super::{credential_id, rejection_shake_offset};
 
     #[test]
     fn rejection_shake_crosses_both_sides_and_settles_at_origin() {
@@ -187,11 +188,11 @@ mod tests {
     }
 
     #[test]
-    fn credential_edits_receive_unique_hidden_widget_identity() {
-        let before = credential_label("◆  ◆", 7);
-        let after_delete = credential_label("◆", 8);
-        assert_eq!(before.split("##").next(), Some("◆  ◆"));
-        assert_eq!(after_delete.split("##").next(), Some("◆"));
+    fn credential_edits_receive_unique_explicit_widget_ids() {
+        let before = credential_id(7);
+        let after_delete = credential_id(8);
+        assert!(!before.contains("##"));
+        assert!(!after_delete.contains("##"));
         assert_ne!(before, after_delete);
     }
 
