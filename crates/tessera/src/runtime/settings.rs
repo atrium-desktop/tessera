@@ -1,6 +1,60 @@
 use super::*;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct ConfigReloadImpact {
+    pub(super) display_changed: bool,
+    pub(super) input_changed: bool,
+    /// Changes that affect compositor-drawn window frames/shadows/layout even
+    /// when compositor-owned chrome is idle.
+    pub(super) compositor_scene_changed: bool,
+    /// Changes that affect compositor-owned chrome (`self.shell`) only while it
+    /// is actively composing pixels.
+    pub(super) compositor_chrome_changed: bool,
+}
+
+pub(super) fn classify_config_reload(
+    before: Option<&tessera_config::Config>,
+    after: Option<&tessera_config::Config>,
+) -> ConfigReloadImpact {
+    let display_changed = before.map(|config| (&config.display, &config.outputs))
+        != after.map(|config| (&config.display, &config.outputs));
+    let input_changed = before.map(|config| &config.input) != after.map(|config| &config.input);
+    let compositor_scene_changed = before.map(|config| {
+        (
+            config.ui.window_decorations,
+            config.ui.window_shadow,
+            &config.layout,
+        )
+    }) != after.map(|config| {
+        (
+            config.ui.window_decorations,
+            config.ui.window_shadow,
+            &config.layout,
+        )
+    });
+    let compositor_chrome_changed = effective_desktop_preferences(before)
+        != effective_desktop_preferences(after)
+        || before.map(|config| (&config.ui, &config.hot_zones, &config.accessibility))
+            != after.map(|config| (&config.ui, &config.hot_zones, &config.accessibility));
+    ConfigReloadImpact {
+        display_changed,
+        input_changed,
+        compositor_scene_changed,
+        compositor_chrome_changed,
+    }
+}
+
 impl CompositorRuntime<'_> {
+    /// Flag compositor-owned chrome damage only when compositor chrome
+    /// currently contributes pixels. Out-of-process `tessera-shell` panels
+    /// (Dock, OSD, Glance HUD, Control Center, Toast, BatteryAlert, Pivot)
+    /// carry their own Wayland surface damage (ADR-0297).
+    pub(super) fn mark_compositor_chrome_dirty(&mut self) {
+        if self.shell.requires_composition() {
+            self.damage.mark_chrome_dirty();
+        }
+    }
+
     pub(super) fn publish_settings(&mut self) {
         publish_settings_parts(
             self.settings_revision,
@@ -21,11 +75,7 @@ impl CompositorRuntime<'_> {
             .map(|config| config.wallpaper.clone())
             .unwrap_or_default();
         let previous = std::mem::replace(&mut self.config, snapshot);
-        let before = previous.as_ref();
-        let after = self.config.as_ref();
-        let display_changed = before.map(|config| (&config.display, &config.outputs))
-            != after.map(|config| (&config.display, &config.outputs));
-        let input_changed = before.map(|config| &config.input) != after.map(|config| &config.input);
+        let impact = classify_config_reload(previous.as_ref(), self.config.as_ref());
         apply_config_snapshot(
             self.config.as_ref(),
             &mut self.keymap,
@@ -34,7 +84,14 @@ impl CompositorRuntime<'_> {
             &mut self.shell,
             &mut self.cursor_cache,
         );
-        self.damage.chrome_dirty = true;
+        if impact.display_changed {
+            self.damage.mark_output_policy_dirty();
+            self.damage.mark_chrome_dirty();
+        } else if impact.compositor_scene_changed {
+            self.damage.mark_chrome_dirty();
+        } else if impact.compositor_chrome_changed {
+            self.mark_compositor_chrome_dirty();
+        }
         // Built-in scope executable allowlists follow the reload
         // (ADR-0128): the next connection handshake resolves against
         // the fresh table.
@@ -69,7 +126,7 @@ impl CompositorRuntime<'_> {
         // *removed* from the file reverts to the backend-reported value
         // instead of lingering in the live output set. Direct DRM queues
         // a live re-modeset after its in-flight page flip retires.
-        if input_changed {
+        if impact.input_changed {
             let mut input_status = self.host.set_input_config(
                 self.config
                     .as_ref()
@@ -84,7 +141,7 @@ impl CompositorRuntime<'_> {
             self.server.set_keyboard_repeat(input_status.keyboard);
             self.probes.system_status.input = input_status;
         }
-        if display_changed {
+        if impact.display_changed {
             self.host
                 .set_configured_modes(configured_output_modes(self.config.as_ref()));
             self.host.set_configured_topology(
@@ -127,13 +184,6 @@ impl CompositorRuntime<'_> {
                 .map(|config| config.idle)
                 .unwrap_or_default(),
         );
-        self.shell
-            .set_app_catalog(tessera_shell::component::AppCatalog {
-                apps: self.catalog.launcher_apps.clone(),
-                pinned: Vec::new(),
-                icons: self.catalog.icon_cache.as_icon_set(),
-                position: tessera_desktop::dock::DockPosition::default(),
-            });
         // Theme selection follows the same live-reload contract as the
         // rest of the effective desktop-preferences snapshot.
         if icon_theme != effective_desktop_preferences(self.config.as_ref()).icon_theme {
@@ -386,7 +436,6 @@ impl CompositorRuntime<'_> {
         ) {
             self.probes.system_status.display.error = result.as_ref().err().cloned();
         }
-        self.damage.chrome_dirty = true;
         self.publish_settings();
         let effect = match &result {
             Err(reason) if self.settings_revision == before_revision => Effect::Refused {

@@ -437,9 +437,6 @@ pub struct SceneColors {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct DockColors {
-    pub launchpad_tile_bg: Color,
-    pub launchpad_tile_border: Color,
-    pub launchpad_grid: Color,
     pub running_dot_active: Color,
     pub running_dot_inactive: Color,
     pub section_divider: Color,
@@ -554,9 +551,6 @@ pub(crate) fn light_appearance() -> AppearanceColors {
 
 fn dark_dock_colors() -> DockColors {
     DockColors {
-        launchpad_tile_bg: Color::rgba(70, 78, 110, 240),
-        launchpad_tile_border: Color::rgba(150, 160, 195, 180),
-        launchpad_grid: Color::rgba(236, 238, 248, 245),
         running_dot_active: Color::rgba(236, 238, 245, 255),
         running_dot_inactive: Color::rgba(200, 204, 220, 170),
         section_divider: Color::rgba(255, 255, 255, 80),
@@ -567,9 +561,6 @@ fn dark_dock_colors() -> DockColors {
 
 fn light_dock_colors() -> DockColors {
     DockColors {
-        launchpad_tile_bg: Color::rgba(180, 192, 220, 230),
-        launchpad_tile_border: Color::rgba(130, 142, 175, 180),
-        launchpad_grid: Color::rgba(32, 36, 52, 245),
         running_dot_active: Color::rgba(24, 28, 42, 235),
         running_dot_inactive: Color::rgba(110, 118, 140, 160),
         section_divider: Color::rgba(0, 0, 0, 48),

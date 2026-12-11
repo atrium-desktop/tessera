@@ -30,6 +30,51 @@ pub(super) struct LiveChannels {
     pub(super) capability_pick_controls: FrameSender<CapabilityPickControlRequest>,
 }
 
+const MAX_ACTOR_WAITERS_TOTAL: usize = 64;
+const MAX_ACTOR_WAITERS_PER_ACTOR: usize = 8;
+const MAX_ACTOR_WAIT_TIMEOUT_MS: u64 = 30_000;
+
+struct PendingActorWaiter {
+    id: u64,
+    conn_id: u64,
+    principal: Option<tessera_authority::authority::ActorPrincipal>,
+    interaction_domain: tessera_authority::interaction_domain::InteractionDomainId,
+    scope: tessera_protocol::Scope,
+    predicate: tessera_protocol::ActorWaitPredicate,
+    reply: std::sync::mpsc::Sender<tessera_protocol::ActorWaitOutcome>,
+}
+
+struct ActorControlPlane {
+    compositor_lifetime: u64,
+    next_waiter_id: u64,
+    dispositions: tessera_authority::authority::ActionDispositionRegistry,
+    change_log: tessera_authority::authority::ActorChangeLog,
+    waiters: Vec<PendingActorWaiter>,
+}
+
+impl ActorControlPlane {
+    fn new() -> Self {
+        let mut bytes = [0u8; 8];
+        let compositor_lifetime = if let Ok(mut f) = std::fs::File::open("/dev/urandom")
+            && std::io::Read::read_exact(&mut f, &mut bytes).is_ok()
+        {
+            let v = u64::from_le_bytes(bytes);
+            if v == 0 { 1 } else { v }
+        } else {
+            1
+        };
+        Self {
+            compositor_lifetime,
+            next_waiter_id: 0,
+            dispositions: tessera_authority::authority::ActionDispositionRegistry::new(
+                compositor_lifetime,
+            ),
+            change_log: tessera_authority::authority::ActorChangeLog::new(compositor_lifetime),
+            waiters: Vec::new(),
+        }
+    }
+}
+
 pub(super) struct LiveState {
     windows: std::sync::RwLock<Vec<tessera_desktop::window::Window>>,
     /// Workspace-global toplevel set (background, minimized, and
@@ -78,6 +123,14 @@ pub(super) struct LiveState {
     /// next connection handshake.
     scope_executables:
         std::sync::RwLock<std::collections::HashMap<String, Vec<std::path::PathBuf>>>,
+    /// Kernel-verified owning PID for every live mapped toplevel, used to
+    /// evaluate `ActorCapability::FocusOwnWindow` (`Owner::SelfOwned`) without
+    /// hardcoded `app_id` exceptions. Never serialized to IPC clients.
+    window_owner_pids:
+        std::sync::RwLock<std::collections::HashMap<tessera_desktop::window::WindowId, u32>>,
+    /// Unified Policy Decision Point for delegated broker attenuation
+    /// (`Principal::Delegated { broker, subject }`).
+    policy_engine: std::sync::RwLock<tessera_authority::authority::PolicyEngine>,
     /// Pairing registry for capability-borrowing agents (ADR-0088).
     agent_auth: std::sync::RwLock<PrincipalRegistry>,
     /// Runtime-grant decisions for paired agents (ADR-0088).
@@ -87,6 +140,8 @@ pub(super) struct LiveState {
     actor_sessions: std::sync::Mutex<tessera_authority::authority::ActorSessionRegistry>,
     /// Exact, session-bound filesystem/network/secret/payment authorities.
     resource_grants: std::sync::Mutex<tessera_authority::authority::ResourceGrantRegistry>,
+    /// Transient receipt dispositions, scoped change log, and bounded wait queue (ADR-0301).
+    actor_control_plane: std::sync::Mutex<ActorControlPlane>,
     audit_start: std::time::Instant,
     /// `[agent] lockdown`: strip privileged capabilities from connections
     /// that neither present a built-in scope nor pair as an agent.
@@ -177,6 +232,10 @@ impl LiveState {
         LiveState {
             windows: std::sync::RwLock::new(Vec::new()),
             all_windows: std::sync::RwLock::new(Vec::new()),
+            window_owner_pids: std::sync::RwLock::new(std::collections::HashMap::new()),
+            policy_engine: std::sync::RwLock::new(
+                tessera_authority::authority::PolicyEngine::default(),
+            ),
             workspaces: std::sync::RwLock::new(
                 tessera_desktop::workspace::WorkspaceModel::new().snapshot(),
             ),
@@ -222,9 +281,177 @@ impl LiveState {
             resource_grants: std::sync::Mutex::new(
                 tessera_authority::authority::ResourceGrantRegistry::default(),
             ),
+            actor_control_plane: std::sync::Mutex::new(ActorControlPlane::new()),
             audit_start,
             lockdown,
         }
+    }
+
+    pub(super) fn compositor_lifetime(&self) -> u64 {
+        self.actor_control_plane
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .compositor_lifetime
+    }
+
+    pub(super) fn actor_view_cursor(
+        &self,
+        principal: Option<&tessera_authority::authority::ActorPrincipal>,
+        domain: tessera_authority::interaction_domain::InteractionDomainId,
+    ) -> String {
+        self.actor_control_plane
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .change_log
+            .current_cursor(principal, domain)
+    }
+
+    pub(super) fn mark_actor_action_pending(
+        &self,
+        action_id: u64,
+        principal: Option<tessera_authority::authority::ActorPrincipal>,
+        domain: tessera_authority::interaction_domain::InteractionDomainId,
+        target_window: tessera_primitives::WindowId,
+    ) -> Result<(), tessera_protocol::ActorActionRefusal> {
+        self.actor_control_plane
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dispositions
+            .mark_pending(action_id, principal, domain, target_window)
+    }
+
+    pub(super) fn record_actor_action_refused(
+        &self,
+        action_id: u64,
+        principal: Option<tessera_authority::authority::ActorPrincipal>,
+        domain: tessera_authority::interaction_domain::InteractionDomainId,
+        target_window: Option<tessera_primitives::WindowId>,
+        refusal: tessera_protocol::ActorActionRefusal,
+    ) {
+        self.actor_control_plane
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dispositions
+            .record_refused(action_id, principal, domain, target_window, refusal);
+    }
+
+    pub(super) fn record_actor_action_dispatched(
+        &self,
+        receipt: tessera_protocol::ActorActionReceipt,
+    ) {
+        self.actor_control_plane
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dispositions
+            .record_dispatched(receipt);
+    }
+
+    pub(super) fn record_actor_action_uncertain(
+        &self,
+        action_id: u64,
+        applied_count: u32,
+        reason: String,
+    ) {
+        self.actor_control_plane
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dispositions
+            .record_uncertain(action_id, applied_count, reason);
+    }
+
+    /// Record a compositor-ordered change fact and wake any matching waiters under
+    /// the same lock (ADR-0301).
+    pub(super) fn record_actor_change(
+        &self,
+        domain: tessera_authority::interaction_domain::InteractionDomainId,
+        fact: tessera_protocol::ActorChangeFact,
+    ) {
+        let mut plane = self
+            .actor_control_plane
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        plane.change_log.record(domain, fact.clone());
+        let mut remaining = Vec::with_capacity(plane.waiters.len());
+        for waiter in std::mem::take(&mut plane.waiters) {
+            if waiter.interaction_domain == domain
+                && tessera_authority::authority::fact_matches_predicate(
+                    &fact,
+                    &waiter.predicate,
+                    &|w| waiter.scope.permits_window(w),
+                )
+            {
+                let cursor = plane
+                    .change_log
+                    .current_cursor(waiter.principal.as_ref(), domain);
+                let _ = waiter
+                    .reply
+                    .send(tessera_protocol::ActorWaitOutcome::Matched {
+                        fact: fact.clone(),
+                        view_cursor: cursor,
+                    });
+            } else {
+                remaining.push(waiter);
+            }
+        }
+        plane.waiters = remaining;
+    }
+
+    pub(super) fn cancel_actor_waiters_for_domain(
+        &self,
+        domain: tessera_authority::interaction_domain::InteractionDomainId,
+        reason: &str,
+    ) {
+        let mut plane = self
+            .actor_control_plane
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut remaining = Vec::with_capacity(plane.waiters.len());
+        for waiter in std::mem::take(&mut plane.waiters) {
+            if waiter.interaction_domain == domain {
+                let _ = waiter
+                    .reply
+                    .send(tessera_protocol::ActorWaitOutcome::Cancelled {
+                        reason: reason.to_owned(),
+                    });
+            } else {
+                remaining.push(waiter);
+            }
+        }
+        plane.waiters = remaining;
+    }
+
+    pub(super) fn cancel_all_actor_waiters(&self, reason: &str) {
+        let mut plane = self
+            .actor_control_plane
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for waiter in std::mem::take(&mut plane.waiters) {
+            let _ = waiter
+                .reply
+                .send(tessera_protocol::ActorWaitOutcome::Cancelled {
+                    reason: reason.to_owned(),
+                });
+        }
+    }
+
+    fn cancel_actor_waiters_for_connection(&self, conn_id: u64, reason: &str) {
+        let mut plane = self
+            .actor_control_plane
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut remaining = Vec::with_capacity(plane.waiters.len());
+        for waiter in std::mem::take(&mut plane.waiters) {
+            if waiter.conn_id == conn_id {
+                let _ = waiter
+                    .reply
+                    .send(tessera_protocol::ActorWaitOutcome::Cancelled {
+                        reason: reason.to_owned(),
+                    });
+            } else {
+                remaining.push(waiter);
+            }
+        }
+        plane.waiters = remaining;
     }
 
     fn actor_binding(
@@ -475,6 +702,16 @@ impl LiveState {
         *self.all_windows.write().unwrap_or_else(|e| e.into_inner()) = windows;
     }
 
+    pub(super) fn set_window_owner_pids(
+        &self,
+        pids: std::collections::HashMap<tessera_desktop::window::WindowId, u32>,
+    ) {
+        *self
+            .window_owner_pids
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = pids;
+    }
+
     pub(super) fn set_workspaces(&self, snapshot: tessera_desktop::workspace::WorkspaceSnapshot) {
         *self.workspaces.write().unwrap_or_else(|e| e.into_inner()) = snapshot;
     }
@@ -491,10 +728,62 @@ impl LiveState {
         &self,
         snapshot: tessera_authority::interaction_domain::InteractionDomainSnapshot,
     ) {
-        *self
-            .interaction_domains
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = snapshot;
+        let previous = {
+            let mut guard = self
+                .interaction_domains
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *guard, snapshot.clone())
+        };
+        if previous.revision == snapshot.revision {
+            return;
+        }
+        // ADR-0301: Record scoped ToplevelJoinedGroup and WindowClosed facts
+        // and cancel waiters for paused/revoked domains at the authority boundary.
+        let mut all_new_windows = std::collections::BTreeSet::new();
+        for new_group in &snapshot.interaction_groups {
+            let prev_windows = previous
+                .interaction_groups
+                .iter()
+                .find(|g| g.id == new_group.id)
+                .map(|g| &g.windows);
+            for &window in &new_group.windows {
+                all_new_windows.insert(window);
+                if prev_windows.is_none_or(|prev| !prev.contains(&window)) {
+                    let fact = tessera_protocol::ActorChangeFact::ToplevelJoinedGroup {
+                        group: new_group.id,
+                        window,
+                    };
+                    self.record_actor_change(new_group.control_interaction_domain, fact.clone());
+                    for &observer in &new_group.observer_interaction_domains {
+                        self.record_actor_change(observer, fact.clone());
+                    }
+                }
+            }
+        }
+        for prev_group in &previous.interaction_groups {
+            for &window in &prev_group.windows {
+                if !all_new_windows.contains(&window) {
+                    let fact = tessera_protocol::ActorChangeFact::WindowClosed { window };
+                    self.record_actor_change(prev_group.control_interaction_domain, fact.clone());
+                    for &observer in &prev_group.observer_interaction_domains {
+                        self.record_actor_change(observer, fact.clone());
+                    }
+                }
+            }
+        }
+        for domain in &snapshot.interaction_domains {
+            if matches!(
+                domain.state,
+                tessera_authority::interaction_domain::InteractionDomainState::Paused
+                    | tessera_authority::interaction_domain::InteractionDomainState::Revoked
+            ) {
+                self.cancel_actor_waiters_for_domain(
+                    domain.id,
+                    "interaction domain paused or revoked",
+                );
+            }
+        }
     }
 
     pub(super) fn set_settings(&self, snapshot: tessera_protocol::SettingsSnapshot) {
@@ -802,6 +1091,75 @@ impl tessera_ipc::Handler for LiveState {
             );
         }
         permitted
+    }
+
+    fn window_owned_by_peer(
+        &self,
+        peer_pid: u32,
+        window: tessera_desktop::window::WindowId,
+    ) -> bool {
+        self.window_owner_pids
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&window)
+            .copied()
+            == Some(peer_pid)
+    }
+
+    fn attenuate_delegated_scope(
+        &self,
+        broker: tessera_protocol::Scope,
+        subject: &tessera_protocol::AppIdentity,
+    ) -> tessera_protocol::Scope {
+        let engine = self.policy_engine.read().unwrap_or_else(|e| e.into_inner());
+        let subject_principal = tessera_authority::authority::Principal::App {
+            identity: subject.clone(),
+        };
+        let ctx = tessera_authority::authority::AuthorizationContext {
+            locked: !self
+                .capture_delivery_gate
+                .load(std::sync::atomic::Ordering::Acquire),
+            vt_active: true,
+            ..tessera_authority::authority::AuthorizationContext::default()
+        };
+        let mut attenuated_ops = Vec::new();
+        let mut attenuated_ask_ops = Vec::new();
+        if let Some(broker_ops) = broker.ops {
+            for cap in broker_ops {
+                if let Some((action, resource)) = cap.to_action_resource() {
+                    match engine.authorize(&subject_principal, action, &resource, &ctx) {
+                        tessera_authority::authority::PolicyDecision::Permit { .. } => {
+                            attenuated_ops.push(cap);
+                        }
+                        tessera_authority::authority::PolicyDecision::Ask { .. } => {
+                            attenuated_ask_ops.push(cap);
+                        }
+                        tessera_authority::authority::PolicyDecision::Deny { .. } => {}
+                    }
+                }
+            }
+        }
+        if let Some(broker_ask) = broker.ask_ops {
+            for cap in broker_ask {
+                if attenuated_ask_ops.contains(&cap) || attenuated_ops.contains(&cap) {
+                    continue;
+                }
+                if let Some((action, resource)) = cap.to_action_resource() {
+                    match engine.authorize(&subject_principal, action, &resource, &ctx) {
+                        tessera_authority::authority::PolicyDecision::Permit { .. }
+                        | tessera_authority::authority::PolicyDecision::Ask { .. } => {
+                            attenuated_ask_ops.push(cap);
+                        }
+                        tessera_authority::authority::PolicyDecision::Deny { .. } => {}
+                    }
+                }
+            }
+        }
+        tessera_protocol::Scope {
+            ops: Some(attenuated_ops),
+            ask_ops: (!attenuated_ask_ops.is_empty()).then_some(attenuated_ask_ops),
+            ..broker
+        }
     }
 
     fn agent_lookup(
@@ -1501,11 +1859,15 @@ impl tessera_ipc::Handler for LiveState {
         scope_name: Option<&str>,
         scope: tessera_protocol::Scope,
         intent: tessera_protocol::ActorActionIntent,
-    ) -> Result<tessera_protocol::ActorActionReceipt, String> {
-        let (actor, _) = self.actor_binding(conn_id, subject)?;
+    ) -> tessera_ipc::ActInInteractionDomainOutcome {
+        let (actor, _) = match self.actor_binding(conn_id, subject) {
+            Ok(binding) => binding,
+            Err(error) => return tessera_ipc::ActInInteractionDomainOutcome::Error(error),
+        };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(7);
         let (reply, receipt) = mutation_receipt(deadline);
-        self.actor_actions
+        if let Err(error) = self
+            .actor_actions
             .submit(InteractionDomainActorActionRequest {
                 actor,
                 scope_name: scope_name.map(str::to_owned),
@@ -1513,8 +1875,123 @@ impl tessera_ipc::Handler for LiveState {
                 origin: tessera_protocol::Origin::ipc(conn_id, subject),
                 intent,
                 reply,
-            })?;
-        receipt.wait("Actor action")
+            })
+        {
+            return tessera_ipc::ActInInteractionDomainOutcome::Error(error);
+        }
+        match receipt.wait("Actor action") {
+            Ok(outcome) => outcome,
+            Err(error) => tessera_ipc::ActInInteractionDomainOutcome::Error(error),
+        }
+    }
+
+    fn lookup_actor_action(
+        &self,
+        conn_id: u64,
+        subject: Option<&str>,
+        _scope_name: Option<&str>,
+        scope: tessera_protocol::Scope,
+        interaction_domain: tessera_authority::interaction_domain::InteractionDomainId,
+        action_id: u64,
+    ) -> Result<tessera_protocol::ActionDisposition, String> {
+        let (actor, _) = self.actor_binding(conn_id, subject)?;
+        let plane = self
+            .actor_control_plane
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        plane
+            .dispositions
+            .lookup(
+                actor.principal.as_ref(),
+                interaction_domain,
+                action_id,
+                |d| scope.permits_interaction_domain(d),
+                |w| scope.permits_window(w),
+            )
+            .map_err(str::to_owned)
+    }
+
+    fn wait_for_interaction_domain_change(
+        &self,
+        conn_id: u64,
+        subject: Option<&str>,
+        _scope_name: Option<&str>,
+        scope: tessera_protocol::Scope,
+        interaction_domain: tessera_authority::interaction_domain::InteractionDomainId,
+        after_cursor: String,
+        predicate: tessera_protocol::ActorWaitPredicate,
+        timeout_ms: u64,
+    ) -> Result<tessera_protocol::ActorWaitOutcome, String> {
+        let (actor, _) = self.actor_binding(conn_id, subject)?;
+        let bounded_timeout =
+            std::time::Duration::from_millis(timeout_ms.min(MAX_ACTOR_WAIT_TIMEOUT_MS));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter_id = {
+            let mut plane = self
+                .actor_control_plane
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // ADR-0301: Serialize retained-change check and waiter registration
+            // under the same boundary so immediate commits are never missed.
+            match plane.change_log.check_retained(
+                actor.principal.as_ref(),
+                interaction_domain,
+                &after_cursor,
+                &predicate,
+                |w| scope.permits_window(w),
+            ) {
+                Ok(Some((fact, view_cursor))) => {
+                    return Ok(tessera_protocol::ActorWaitOutcome::Matched { fact, view_cursor });
+                }
+                Err(reason) => {
+                    return Ok(tessera_protocol::ActorWaitOutcome::Gap { reason });
+                }
+                Ok(None) => {}
+            }
+            if bounded_timeout.is_zero() {
+                let view_cursor = plane
+                    .change_log
+                    .current_cursor(actor.principal.as_ref(), interaction_domain);
+                return Ok(tessera_protocol::ActorWaitOutcome::Timeout { view_cursor });
+            }
+            if plane.waiters.len() >= MAX_ACTOR_WAITERS_TOTAL {
+                return Err("global Actor waiter budget exhausted".into());
+            }
+            let actor_count = plane
+                .waiters
+                .iter()
+                .filter(|w| w.principal == actor.principal)
+                .count();
+            if actor_count >= MAX_ACTOR_WAITERS_PER_ACTOR {
+                return Err("per-Actor waiter budget exhausted".into());
+            }
+            plane.next_waiter_id = plane.next_waiter_id.wrapping_add(1);
+            let id = plane.next_waiter_id;
+            plane.waiters.push(PendingActorWaiter {
+                id,
+                conn_id,
+                principal: actor.principal.clone(),
+                interaction_domain,
+                scope,
+                predicate,
+                reply: tx,
+            });
+            id
+        };
+        match rx.recv_timeout(bounded_timeout) {
+            Ok(outcome) => Ok(outcome),
+            Err(_) => {
+                let mut plane = self
+                    .actor_control_plane
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                plane.waiters.retain(|w| w.id != waiter_id);
+                let view_cursor = plane
+                    .change_log
+                    .current_cursor(actor.principal.as_ref(), interaction_domain);
+                Ok(tessera_protocol::ActorWaitOutcome::Timeout { view_cursor })
+            }
+        }
     }
 
     fn connection_disconnected(&self, conn_id: u64) {
@@ -1561,6 +2038,7 @@ impl tessera_ipc::Handler for LiveState {
                 origin,
             );
         }
+        self.cancel_actor_waiters_for_connection(conn_id, "client disconnected");
         self.stream_controls.deliver_cleanup(StreamControlRequest {
             conn_id,
             action: StreamControl::Disconnect,
@@ -1688,6 +2166,7 @@ impl tessera_ipc::Handler for LiveState {
     }
 
     fn streams_disconnected(&self, conn_id: u64) {
+        self.cancel_actor_waiters_for_connection(conn_id, "client disconnected");
         self.stream_controls.deliver_cleanup(StreamControlRequest {
             conn_id,
             action: StreamControl::Disconnect,

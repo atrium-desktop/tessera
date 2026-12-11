@@ -11,9 +11,15 @@
 use std::path::PathBuf;
 
 pub use tessera_authority::authority::{
-    ActorActionIntent, ActorActionReceipt, ActorCapability, ActorResource, AuthorizationDecision,
-    InteractionDomainObservation, ObservationSnapshot, ObservationToken, ObservedWindow,
-    ResourceGrant, ResourceGrantId,
+    Action, ActionDisposition, ActorActionIntent, ActorActionReceipt, ActorActionRefusal,
+    ActorCapability, ActorChangeFact, ActorCoordinateSpace, ActorInputAction, ActorResource,
+    ActorWaitOutcome, ActorWaitPredicate, AppIdentity, AuthorizationContext, AuthorizationDecision,
+    CaptureImageMapping, ComponentId, DenyReason, DeviceClass, DirectedSceneSnapshot,
+    DomainSelector, GrantLifecycle, InteractionDomainObservation, NotificationSelector,
+    ObservationSnapshot, ObservationToken, ObservedSurfaceRecord, ObservedWindow, OutputSelector,
+    Owner, PolicyDecision, PolicyEffect, PolicyEngine, PolicyRule, PolicySet, Principal,
+    PromptKind, ResolvedActorAction, Resource, ResourceGrant, ResourceGrantId, SettingNamespace,
+    WindowSelector, WindowStateKind, WorkspaceSelector,
 };
 use tessera_authority::interaction_domain::InteractionDomainBundle;
 use tessera_authority::interaction_domain::InteractionDomainId;
@@ -147,7 +153,17 @@ use crate::journal::{JournalEntry, JournalSnapshot};
 /// Version 37 (ADR-0297) adds `Event::NotificationsChanged`, delivered only to
 /// subscriptions that negotiated version 37 or later, and the built-in
 /// `tessera-shell` scope of the supervised shell process.
-pub const PROTOCOL_VERSION: u32 = 37;
+/// Version 38 (ADR-0299, ADR-0300, ADR-0301, RFC-0001) cuts over the native
+/// computer-use Actor contract: pre-reserved action IDs, compositor lifetime
+/// identifiers, opaque view cursors, capture-pixel scene-bound input, typed
+/// action refusals, `Request::LookupActorAction`,
+/// `Request::WaitForInteractionDomainChange`, and domain-seat `CommitText`.
+pub const PROTOCOL_VERSION: u32 = 38;
+/// Minimum negotiated protocol revision required for the v38 computer-use
+/// Actor operations (`ObserveInteractionDomain`, `CaptureInteractionDomain`,
+/// `ActInInteractionDomain`, `LookupActorAction`,
+/// `WaitForInteractionDomainChange`, RFC-0001).
+pub const COMPUTER_USE_MIN_PROTOCOL_VERSION: u32 = 38;
 /// Built-in owner-only scope used by native `tessera` commands for Interaction Domain
 /// recovery and administration. The Unix socket remains user-private; naming
 /// this scope opts the connection into the high-risk Interaction Domain operation allowlist
@@ -159,10 +175,10 @@ pub const LOCAL_INTERACTION_DOMAIN_ADMIN_SCOPE: &str = "tessera-interaction-doma
 /// metadata or changing capability ceilings.
 pub const LOCAL_AGENT_ADMIN_SCOPE: &str = "tessera-agent-admin";
 /// Built-in scope for explicitly trusted owner tools such as native `tessera`
-/// domain commands.
-/// Anonymous connections are query-only when agent lockdown is enabled;
-/// naming this scope opts a local owner tool into the ordinary desktop and
-/// session capability surface.
+/// domain commands. Anonymous connections hold no observation or command
+/// capability (fail-closed, ADR-0304); naming this scope opts a local owner
+/// tool into the observation, desktop and session capability surface
+/// ([`crate::Scope::owner_admin`]).
 pub const LOCAL_OWNER_ADMIN_SCOPE: &str = "tessera-owner-admin";
 /// Built-in owner-only scope used by the xdg-desktop-portal backend
 /// (`xdg-desktop-portal-atrium`, ADR-0095). It resolves to an explicit
@@ -330,8 +346,15 @@ impl CommandScopePolicy for Scope {
                     };
                     self.permits_interaction_domain(interaction_domain)
                         && match mutation {
-                            InteractionDomainMutation::TransferWindow { window, .. } => {
+                            InteractionDomainMutation::TransferWindow {
+                                window,
+                                expected_members,
+                                ..
+                            } => {
                                 self.permits_window(*window)
+                                    && expected_members.as_ref().is_none_or(|members| {
+                                        members.iter().all(|member| self.permits_window(*member))
+                                    })
                             }
                             _ => true,
                         }
@@ -348,34 +371,20 @@ impl CommandScopePolicy for Scope {
         }
     }
 
-    /// Whether this scope permits the given command (ADR-0034). Session
-    /// commands bypass scope; control commands check ops + resources.
+    /// Whether this scope permits the given command. Strictly fail-closed:
+    /// every command — including session commands (`Quit`) and device controls —
+    /// must be explicitly pregranted in `ops` and pass resource allowlists.
     fn permits(&self, cmd: &Command) -> bool {
-        let need = cmd.required_cap();
-        if need.session {
-            return true;
-        }
-        if need.input || need.interaction_domain {
-            // Input and Interaction Domain lifecycle are high-risk capabilities with no
-            // compatibility caller: a named scope must opt in explicitly.
-            let op_ok = self.ops.as_ref().is_some_and(|ops| {
-                ops.contains(&cmd.op_class())
-                    || matches!(
-                        cmd,
-                        Command::InjectOutputInput { connector, .. }
-                            if tessera_desktop::output::valid_virtual_connector_name(connector)
-                                && ops.contains(&ActorCapability::ManageVirtualOutput)
-                    )
-            });
-            if !op_ok {
-                return false;
-            }
-        } else if let Some(ops) = &self.ops
-            && !ops.contains(&cmd.op_class())
-        {
-            return false;
-        }
-        self.permits_resources(cmd)
+        let op = cmd.op_class();
+        let op_ok = self.pregrants(op)
+            || matches!(
+                cmd,
+                Command::InjectOutputInput { connector, .. }
+                    if tessera_desktop::output::valid_virtual_connector_name(connector)
+                        && (self.pregrants(ActorCapability::ManageVirtualOutput)
+                            || self.pregrants(ActorCapability::PersistVirtualOutput))
+            );
+        op_ok && self.permits_resources(cmd)
     }
 
     /// The resource-allowlist half of [`Self::permits`], separated so the
@@ -409,14 +418,14 @@ impl CommandScopePolicy for Scope {
         }
     }
 
-    /// Three-way command decision (ADR-0088): a pre-granted command wins; a
-    /// command named in `ask_ops` whose resource allowlists pass is
-    /// requestable through an interactive grant; anything else is refused.
+    /// Three-way command decision: a pre-granted command wins; a command named
+    /// in `ask_ops` whose resource allowlists pass is requestable through an
+    /// interactive grant; anything else is refused (fail-closed).
     fn decide_command(&self, cmd: &Command) -> AuthorizationDecision {
         if self.permits(cmd) {
             return AuthorizationDecision::Permit;
         }
-        if !cmd.required_cap().session && self.asks(cmd.op_class()) && self.permits_resources(cmd) {
+        if self.asks(cmd.op_class()) && self.permits_resources(cmd) {
             AuthorizationDecision::Ask(cmd.op_class())
         } else {
             AuthorizationDecision::Deny
@@ -630,14 +639,6 @@ pub enum Command {
     },
     /// Dismiss a notification by id before its TTL elapses. `control`.
     DismissNotification { id: u64 },
-    /// Capture the focused output and write it as a PNG file (M9 screenshot
-    /// path). The compositor refuses while the session is locked. `control`.
-    /// When `region` is present, only that logical-pixel rectangle is captured.
-    Screenshot {
-        path: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        region: Option<Rect>,
-    },
     /// Toggle the window/workspace overview (M9). `control`.
     ToggleOverview,
     /// Quit the compositor. `session`.
@@ -714,23 +715,11 @@ impl Command {
             {
                 Err("notification fields are empty, oversized, or contain NUL")
             }
-            Command::Screenshot { path, .. }
-                if tessera_authority::authority::ActorResource::FilesystemPath {
-                    path: PathBuf::from(path),
-                    access: tessera_authority::authority::FilesystemAccess::Write,
-                }
-                .validate()
-                .is_err() =>
-            {
-                Err("screenshot path must be bounded, absolute, and lexically normalized")
-            }
             Command::SetWindowGeometry { rect, .. }
-            | Command::Screenshot {
-                region: Some(rect), ..
-            } if !(1..=MAX_GEOMETRY_EXTENT).contains(&rect.size.w)
-                || !(1..=MAX_GEOMETRY_EXTENT).contains(&rect.size.h)
-                || rect.origin.x.checked_add(rect.size.w).is_none()
-                || rect.origin.y.checked_add(rect.size.h).is_none() =>
+                if !(1..=MAX_GEOMETRY_EXTENT).contains(&rect.size.w)
+                    || !(1..=MAX_GEOMETRY_EXTENT).contains(&rect.size.h)
+                    || rect.origin.x.checked_add(rect.size.w).is_none()
+                    || rect.origin.y.checked_add(rect.size.h).is_none() =>
             {
                 Err("geometry size is out of range")
             }
@@ -793,15 +782,14 @@ impl Command {
         }
     }
 
-    /// The [`ActorCapability`] this command belongs to, for scope checks (ADR-0034).
-    /// Session commands (Quit) have no ActorCapability; scope does not apply to them.
+    /// The atomic, orthogonal [`ActorCapability`] this command requires.
     pub fn op_class(&self) -> ActorCapability {
         match self {
             Command::Focus { .. } => ActorCapability::Focus,
             Command::Minimize { .. } => ActorCapability::Minimize,
-            Command::SetMaximized { .. } => ActorCapability::SetWindowGeometry,
-            Command::SetFullscreen { .. } => ActorCapability::SetWindowGeometry,
-            Command::SetAlwaysOnTop { .. } => ActorCapability::SetWindowGeometry,
+            Command::SetMaximized { .. } => ActorCapability::SetWindowMaximized,
+            Command::SetFullscreen { .. } => ActorCapability::SetWindowFullscreen,
+            Command::SetAlwaysOnTop { .. } => ActorCapability::SetWindowAlwaysOnTop,
             Command::Close { .. } => ActorCapability::Close,
             Command::Move { .. } => ActorCapability::Move,
             Command::SetWindowGeometry { .. } => ActorCapability::SetWindowGeometry,
@@ -811,19 +799,72 @@ impl Command {
             Command::LaunchInInteractionDomain { .. } => ActorCapability::LaunchInInteractionDomain,
             Command::LaunchApp { .. } => ActorCapability::LaunchApp,
             Command::Cycle { .. } => ActorCapability::Cycle,
-            Command::SwitchWorkspace { .. } => ActorCapability::SwitchWorkspace,
-            Command::SwitchWorkspaceTo { .. } => ActorCapability::SwitchWorkspaceTo,
+            Command::SwitchWorkspace { .. } | Command::SwitchWorkspaceTo { .. } => {
+                ActorCapability::SwitchWorkspace
+            }
             Command::MoveToWorkspace { .. } => ActorCapability::MoveToWorkspace,
-            Command::System { .. } => ActorCapability::SystemControl,
+            Command::System { action } => system_action_capability(action),
             Command::Notify { .. } => ActorCapability::Notify,
             Command::DismissNotification { .. } => ActorCapability::DismissNotification,
-            Command::Screenshot {
-                region: Some(_), ..
-            } => ActorCapability::ScreenshotRegion,
-            Command::Screenshot { region: None, .. } => ActorCapability::Screenshot,
             Command::ToggleOverview => ActorCapability::ToggleOverview,
-            Command::Quit => ActorCapability::SystemControl, // unreachable: scope skips session cmds
+            Command::Quit => ActorCapability::QuitSession,
         }
+    }
+}
+
+/// Map a live [`SystemAction`] onto its exact orthogonal [`ActorCapability`].
+pub fn system_action_capability(action: &SystemAction) -> ActorCapability {
+    match action {
+        SystemAction::ToggleMute
+        | SystemAction::StepVolume { .. }
+        | SystemAction::SetVolume { .. }
+        | SystemAction::SetAudioOutput { .. } => ActorCapability::ControlAudioOutput,
+        SystemAction::SetAudioInput { .. }
+        | SystemAction::SetMicrophoneVolume { .. }
+        | SystemAction::ToggleMicrophoneMute => ActorCapability::ControlAudioInput,
+        SystemAction::SetBrightness { .. } | SystemAction::SetOutputPower { .. } => {
+            ActorCapability::ControlBacklight
+        }
+        SystemAction::SetKeyboardBrightness { .. } | SystemAction::StepKeyboardBrightness => {
+            ActorCapability::ControlKeyboardBacklight
+        }
+        SystemAction::SetWifi { .. }
+        | SystemAction::ScanWifi
+        | SystemAction::ConnectWifi { .. }
+        | SystemAction::DisconnectWifi
+        | SystemAction::ForgetWifi { .. }
+        | SystemAction::SetWifiAutoConnect { .. } => ActorCapability::ControlWifi,
+        SystemAction::SetBluetooth { .. }
+        | SystemAction::ScanBluetooth
+        | SystemAction::ConnectBluetooth { .. }
+        | SystemAction::DisconnectBluetooth { .. }
+        | SystemAction::PairBluetooth { .. }
+        | SystemAction::ForgetBluetooth { .. } => ActorCapability::ControlBluetooth,
+        SystemAction::ScanCast
+        | SystemAction::StopCastDiscovery
+        | SystemAction::ConnectCast { .. }
+        | SystemAction::DisconnectCast { .. } => ActorCapability::ControlCast,
+        SystemAction::SetDoNotDisturb { .. } => ActorCapability::ControlDoNotDisturb,
+        SystemAction::SetIdleInhibit { .. } | SystemAction::SetPowerMode { .. } => {
+            ActorCapability::ControlPowerMode
+        }
+        SystemAction::Suspend | SystemAction::Reboot | SystemAction::PowerOff => {
+            ActorCapability::ControlHostPower
+        }
+    }
+}
+
+/// Map a [`SettingsAction`] onto its exact orthogonal [`ActorCapability`].
+pub fn settings_action_capability(action: &SettingsAction) -> ActorCapability {
+    match action {
+        SettingsAction::SetInput { .. } => ActorCapability::WriteSettingsInput,
+        SettingsAction::SetDisplay { .. }
+        | SettingsAction::SetDisplayTopology { .. }
+        | SettingsAction::ConfirmDisplay => ActorCapability::WriteSettingsDisplay,
+        SettingsAction::SetDesktopPreferences { .. } => ActorCapability::WriteSettingsPreferences,
+        SettingsAction::SetIdle { .. } => ActorCapability::WriteSettingsIdle,
+        SettingsAction::SetDock { .. } => ActorCapability::WriteSettingsDock,
+        SettingsAction::SetWallpaper { .. } => ActorCapability::WriteSettingsWallpaper,
     }
 }
 
@@ -1646,6 +1687,11 @@ pub enum Request {
         /// classes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<AgentHello>,
+        /// Optional downstream subject identity when a trusted broker (such as
+        /// `xdg-desktop-portal`) acts on behalf of an application. Effective
+        /// privileges are strictly attenuated to `Policy(broker) ∩ Policy(subject)`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delegated_subject: Option<AppIdentity>,
     },
     /// Fetch the live toplevel snapshot on the visible workspace, in z-order. Requires `query`.
     GetWindows,
@@ -1806,8 +1852,23 @@ pub enum Request {
     },
     /// Commit one observation-bound input intent. Unlike [`Request::Do`],
     /// this waits for main-loop validation and returns an authoritative
-    /// receipt or a refusal; the observation token is single-use.
+    /// receipt or a typed refusal; the observation token is single-use.
     ActInInteractionDomain { intent: ActorActionIntent },
+    /// Look up the retained disposition of a pre-reserved Actor action ID
+    /// within the current compositor lifetime (ADR-0301). Re-checks live
+    /// domain/window read grants and never leaks other principals' records.
+    LookupActorAction {
+        interaction_domain: InteractionDomainId,
+        action_id: u64,
+    },
+    /// Wait after an opaque Actor view cursor for one scoped compositor change
+    /// predicate with a bounded deadline (ADR-0301).
+    WaitForInteractionDomainChange {
+        interaction_domain: InteractionDomainId,
+        after_cursor: String,
+        predicate: ActorWaitPredicate,
+        timeout_ms: u64,
+    },
     /// Start a continuous frame stream of the focused output (ADR-0052).
     /// Authorization mirrors [`Request::CaptureOutput`]: `control`, a live
     /// lease, and an explicit [`ActorCapability::StreamOutput`] entry in the
@@ -2118,9 +2179,32 @@ pub enum Response {
     InteractionDomainObserved {
         observation: InteractionDomainObservation,
     },
-    /// Reply to [`Request::ActInInteractionDomain`].
+    /// Reply to [`Request::ActInInteractionDomain`] when admitted and dispatched.
     ActorActionCommitted {
         receipt: ActorActionReceipt,
+    },
+    /// Reply to [`Request::ActInInteractionDomain`] when refused before
+    /// producing any outbound input (ADR-0300, ADR-0301).
+    ActorActionRefused {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action_id: Option<u64>,
+        refusal: ActorActionRefusal,
+    },
+    /// Reply to [`Request::ActInInteractionDomain`] when a failure occurred
+    /// after partial outbound delivery; callers must not auto-retry and must
+    /// re-observe or verify application state first (ADR-0301).
+    ActorActionUncertain {
+        action_id: u64,
+        applied_count: u32,
+        reason: String,
+    },
+    /// Reply to [`Request::LookupActorAction`] (ADR-0301).
+    ActorActionDisposition {
+        disposition: ActionDisposition,
+    },
+    /// Reply to [`Request::WaitForInteractionDomainChange`] (ADR-0301).
+    InteractionDomainChangeWaited {
+        outcome: ActorWaitOutcome,
     },
     /// Reply to [`Request::StreamOutputStart`]: the stream id and the
     /// output's physical size and pixel format at start time. When `format`
@@ -2239,6 +2323,10 @@ impl std::fmt::Debug for Response {
             Self::CaptureWindow { .. } => "CaptureWindow",
             Self::InteractionDomainObserved { .. } => "InteractionDomainObserved",
             Self::ActorActionCommitted { .. } => "ActorActionCommitted",
+            Self::ActorActionRefused { .. } => "ActorActionRefused",
+            Self::ActorActionUncertain { .. } => "ActorActionUncertain",
+            Self::ActorActionDisposition { .. } => "ActorActionDisposition",
+            Self::InteractionDomainChangeWaited { .. } => "InteractionDomainChangeWaited",
             Self::StreamOutputStarted { .. } => "StreamOutputStarted",
             Self::StreamBufferReleased { .. } => "StreamBufferReleased",
             Self::StreamOutputStopped { .. } => "StreamOutputStopped",
@@ -2361,10 +2449,25 @@ pub struct OutputFlipSample {
     pub commit_to_flip_us: Option<u64>,
     /// Time since the previous observed flip on this CRTC, including idle time.
     pub interval_us: Option<u64>,
+    /// Kernel flip timestamp on CLOCK_MONOTONIC when the device supports it.
+    #[serde(default)]
+    pub flip_mono_us: Option<u64>,
+    /// Most recent multi-vblank interval in this output's current history.
+    /// Includes idle time between submissions.
+    #[serde(default)]
+    pub last_vblank_gap: Option<OutputVblankGap>,
     #[serde(default)]
     pub commit_to_flip: FlipWindowStats,
     #[serde(default)]
     pub intervals: FlipWindowStats,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OutputVblankGap {
+    pub sequence: u32,
+    pub vblanks: u32,
+    pub interval_us: u64,
+    pub flip_mono_us: Option<u64>,
 }
 
 /// Point-in-time rolling compositor frame-timing telemetry snapshot.

@@ -32,6 +32,130 @@ impl ActorScope {
         Self::default()
     }
 
+    /// The built-in owner-admin scope (`LOCAL_OWNER_ADMIN_SCOPE`): the
+    /// observation and desktop/session surface native owner tools such as the
+    /// `tessera` CLI use. Anonymous connections hold no observation
+    /// capability (fail-closed), so an owner tool names this scope. This is
+    /// the single definition: the compositor resolves the scope to it and
+    /// test fakes reuse it, so the two cannot drift.
+    /// The built-in agent-administration scope (`LOCAL_AGENT_ADMIN_SCOPE`):
+    /// principal and grant management only. Single definition, as for
+    /// [`Self::owner_admin`].
+    pub fn agent_admin() -> Self {
+        use ActorCapability as Cap;
+        Self {
+            ops: Some(vec![
+                Cap::ObserveInteractionDomains,
+                Cap::ObserveJournal,
+                Cap::ReadPolicy,
+                Cap::WritePolicy,
+            ]),
+            ..Self::default()
+        }
+    }
+
+    /// The built-in Interaction Domain administration scope
+    /// (`LOCAL_INTERACTION_DOMAIN_ADMIN_SCOPE`). Single definition, as for
+    /// [`Self::owner_admin`].
+    pub fn interaction_domain_admin() -> Self {
+        use ActorCapability as Cap;
+        Self {
+            ops: Some(vec![
+                Cap::ObserveWindows,
+                Cap::ObserveWorkspaces,
+                Cap::ObserveOutputs,
+                Cap::ObserveInteractionDomains,
+                Cap::ObserveJournal,
+                Cap::InjectInteractionDomainInput,
+                Cap::CreateInteractionDomain,
+                Cap::TransactInteractionDomain,
+                Cap::RevokeInteractionDomain,
+                Cap::CaptureInteractionDomain,
+                Cap::ObserveInteractionDomain,
+                Cap::LaunchInInteractionDomain,
+            ]),
+            ..Self::default()
+        }
+    }
+
+    /// The built-in Settings application scope (`LOCAL_SETTINGS_SCOPE`):
+    /// observe and write desktop settings, observe windows, outputs and
+    /// system status, and raise only windows the peer owns
+    /// (`FocusOwnWindow`). Single definition, as for [`Self::owner_admin`].
+    pub fn settings_app() -> Self {
+        use ActorCapability as Cap;
+        let mut ops = vec![
+            Cap::ObserveWindows,
+            Cap::ObserveOutputs,
+            Cap::ObserveSettings,
+            Cap::ObserveSystem,
+            Cap::FocusOwnWindow,
+        ];
+        ops.extend(Cap::ALL_SETTINGS_WRITE);
+        Self {
+            ops: Some(ops),
+            ..Self::default()
+        }
+    }
+
+    /// The built-in supervised shell scope (`LOCAL_SHELL_SCOPE`, ADR-0297):
+    /// observation, live device controls, settings writes, and the window,
+    /// workspace, launch and notification operations its components emit.
+    /// Session commands are closed. Single definition, as for
+    /// [`Self::owner_admin`].
+    pub fn shell() -> Self {
+        use ActorCapability as Cap;
+        let mut ops = Vec::from(Cap::ALL_OBSERVE);
+        ops.extend(Cap::ALL_LIVE_DEVICE_CONTROLS);
+        ops.extend(Cap::ALL_SETTINGS_WRITE);
+        ops.extend([
+            Cap::Focus,
+            Cap::Minimize,
+            Cap::SetWindowGeometry,
+            Cap::SetWindowMaximized,
+            Cap::SetWindowFullscreen,
+            Cap::SetWindowAlwaysOnTop,
+            Cap::Close,
+            Cap::SwitchWorkspace,
+            Cap::LaunchApp,
+            Cap::DismissNotification,
+        ]);
+        Self {
+            ops: Some(ops),
+            ..Self::default()
+        }
+    }
+
+    pub fn owner_admin() -> Self {
+        use ActorCapability as Cap;
+        let mut ops = Vec::from(Cap::ALL_OBSERVE);
+        ops.extend(Cap::ALL_LIVE_DEVICE_CONTROLS);
+        ops.extend(Cap::ALL_SETTINGS_WRITE);
+        ops.extend([
+            Cap::Focus,
+            Cap::Minimize,
+            Cap::Close,
+            Cap::SetWindowGeometry,
+            Cap::SetWindowMaximized,
+            Cap::SetWindowFullscreen,
+            Cap::SetWindowAlwaysOnTop,
+            Cap::SwitchWorkspace,
+            Cap::MoveToWorkspace,
+            Cap::ControlHostPower,
+            Cap::Notify,
+            Cap::DismissNotification,
+            Cap::ToggleOverview,
+            Cap::CaptureOutput,
+            Cap::ManageVirtualOutput,
+            Cap::PersistVirtualOutput,
+            Cap::QuitSession,
+        ]);
+        Self {
+            ops: Some(ops),
+            ..Self::default()
+        }
+    }
+
     pub fn permits_window(&self, window: WindowId) -> bool {
         allows(&self.windows, window)
     }
@@ -48,8 +172,42 @@ impl ActorScope {
         allows(&self.interaction_domains, interaction_domain)
     }
 
-    pub fn permits_actor_observation(&self, actor_scoped: bool, op: ActorCapability) -> bool {
-        !actor_scoped || self.pregrants(op)
+    /// Strict fail-closed observation check: every caller (component, paired
+    /// agent, app, or anonymous) must explicitly hold the `Observe*` capability.
+    /// There is no anonymous or ambient query bypass.
+    pub fn permits_observation(&self, op: ActorCapability) -> bool {
+        self.pregrants(op)
+    }
+
+    /// Decide any capability without an extra resource axis.
+    pub fn decide_capability(&self, capability: ActorCapability) -> AuthorizationDecision {
+        if self.pregrants(capability) {
+            AuthorizationDecision::Permit
+        } else if self.asks(capability) {
+            AuthorizationDecision::Ask(capability)
+        } else {
+            AuthorizationDecision::Deny
+        }
+    }
+
+    /// Compile this scope into a declarative [`super::PolicySet`] for the unified PDP.
+    pub fn to_policy_set(&self, lifecycle: super::GrantLifecycle) -> super::PolicySet {
+        let mut policy = super::PolicySet::default();
+        if let Some(ops) = &self.ops {
+            for &cap in ops {
+                if let Some((action, resource)) = cap.to_action_resource() {
+                    policy = policy.permit(action, resource, lifecycle);
+                }
+            }
+        }
+        if let Some(ask_ops) = &self.ask_ops {
+            for &cap in ask_ops {
+                if let Some((action, resource)) = cap.to_action_resource() {
+                    policy = policy.ask(action, resource, lifecycle);
+                }
+            }
+        }
+        policy
     }
 
     pub fn permits_interaction_domain_capture(

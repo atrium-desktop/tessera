@@ -24,10 +24,10 @@ pub(crate) unsafe extern "C" fn subcompositor_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::wl_subcompositor_interface,
-            version as c_int,
+            version,
             id,
         );
         if res.is_null() {
@@ -66,8 +66,12 @@ unsafe extern "C" fn subcompositor_get_subsurface(
             );
             return;
         }
-        let ver = ffi::wl_resource_get_version(parent_res);
-        let sub = ffi::checked_resource_create(client, &ffi::wl_subsurface_interface, ver, id);
+        let sub = ffi::checked_child_resource_create(
+            client,
+            parent_res,
+            &ffi::wl_subsurface_interface,
+            id,
+        );
         if sub.is_null() {
             return;
         }
@@ -110,7 +114,11 @@ unsafe extern "C" fn subsurface_set_position(
     unsafe {
         let rec = ffi::wl_resource_get_user_data(resource) as *mut SurfaceRec;
         if !rec.is_null() {
-            (*rec).subsurface_offset = tessera_primitives::Point { x, y };
+            let next = tessera_primitives::Point { x, y };
+            if (*rec).subsurface_offset != next {
+                (*rec).subsurface_offset = next;
+                (*rec).state_generation = (*rec).state_generation.wrapping_add(1);
+            }
         }
     }
 }

@@ -15,7 +15,13 @@ fn named_scope_is_reported_and_enforced() {
 
     let mut client = Client::connect_scoped(&path, requested, "focus-first").expect("connect");
     assert_eq!(client.scope().windows, Some(vec![WindowId(1)]));
-    assert_eq!(client.scope().ops, Some(vec![ActorCapability::Focus]));
+    assert_eq!(
+        client.scope().ops,
+        Some(vec![
+            ActorCapability::ObserveWindows,
+            ActorCapability::Focus
+        ])
+    );
     client
         .command(Command::Focus {
             id: WindowId(1),

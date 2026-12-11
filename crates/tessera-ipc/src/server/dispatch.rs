@@ -16,32 +16,15 @@ fn is_builtin_scope_name(name: &str) -> bool {
     )
 }
 
-/// The Settings scope's one permitted command: focus a window that Settings
-/// itself owns. A second `tessera-settings` invocation forwards its page over
-/// the per-session instance socket, and the running app then raises its own
-/// window through the ordinary IPC focus command. Targeting any other app is
-/// refused before it reaches the command handler.
-fn settings_self_focus<H: Handler>(handler: &H, cmd: &Command) -> bool {
-    let Command::Focus { id, .. } = cmd else {
-        return false;
-    };
-    handler.windows().iter().any(|window| {
-        window.id == *id
-            && window.app_id.as_deref() == Some(tessera_desktop::app::settings_app::APP_ID)
-    })
-}
-
 /// The query-gated, scope-filtered output list shared by `GetOutputs`,
 /// `EnumerateOutputs`, and the `Observe` outputs class (ADR-0126). `None`
 /// means the connection may not observe outputs.
 fn permitted_outputs<H: Handler>(
     handler: &H,
-    scope_name: Option<&str>,
-    granted_scope: &Scope,
-    principal: Option<&str>,
+    live_scope: &LiveScopeBinding,
 ) -> Option<Vec<tessera_protocol::schema::OutputInfo>> {
-    let scope = effective_scope(handler, scope_name, granted_scope, principal)?;
-    if !scope.permits_actor_observation(principal.is_some(), ActorCapability::ObserveOutputs) {
+    let scope = live_scope.resolve(handler)?;
+    if !scope.permits_observation(ActorCapability::ObserveOutputs) {
         return None;
     }
     let mut outputs = handler.enumerate_outputs();
@@ -80,190 +63,214 @@ pub(super) fn drive_read_loop<H: Handler>(
 ) -> (Option<SubId>, Option<SubId>, bool) {
     const MIN_LEASE_MS: u64 = 1_000;
     const MAX_LEASE_MS: u64 = 86_400_000;
-    let (granted, granted_scope, scope_name, mut active_lease, principal, agent_reply, version) =
-        match read_msg::<_, Request>(read) {
-            Ok(Request::Hello {
-                version,
-                caps,
-                scope,
-                lease,
-                agent,
-            }) => {
-                if version > PROTOCOL_VERSION {
-                    let _ = tx.send(Outbound::Response(Response::Error {
+    let (
+        granted,
+        granted_scope,
+        scope_name,
+        mut active_lease,
+        principal,
+        delegated_subject,
+        agent_reply,
+        version,
+    ) = match read_msg::<_, Request>(read) {
+        Ok(Request::Hello {
+            version,
+            caps,
+            scope,
+            lease,
+            agent,
+            delegated_subject,
+        }) => {
+            if version > PROTOCOL_VERSION {
+                let _ = tx.send(Outbound::Response(Response::Error {
                     message: format!(
                         "unsupported protocol version {version} (server supports {PROTOCOL_VERSION})"
                     ),
                 }));
-                    return (None, None, false);
-                }
-                if scope
-                    .as_deref()
-                    .is_some_and(|name| !bounded_identifier_text(name, 256))
-                    || agent
-                        .as_ref()
-                        .is_some_and(|agent| !valid_agent_hello(agent))
-                {
-                    let _ = tx.send(Outbound::Response(Response::Error {
-                        message: "invalid scope name or Agent declaration".into(),
-                    }));
-                    return (None, None, false);
-                }
-                // Resolve a declared scope first: an explicitly named but
-                // unknown scope is refused before any pairing happens. A
-                // built-in scope additionally binds to the peer's
-                // kernel-verified process identity (ADR-0128): the name
-                // alone grants nothing, an unidentifiable peer fails
-                // closed, and the check runs before resolution so a refused
-                // claim never reaches a session — the refusal is journaled
-                // like every other security decision.
-                let declared = match scope.as_deref() {
-                    Some(name) => {
-                        if is_builtin_scope_name(name) {
-                            let peer_exe = handler.peer_executable(peer_pid);
-                            if !handler.builtin_scope_permitted(name, peer_exe.as_deref()) {
-                                handler.audit_refusal(
-                                    conn_id,
-                                    None,
-                                    JournalMutation::ScopeClaim {
-                                        scope: name.to_owned(),
-                                    },
-                                    format!("scope '{name}' is not available to this process"),
-                                );
-                                let _ = tx.send(Outbound::Response(Response::Error {
-                                    message: format!(
-                                        "scope '{name}' is not available to this process"
-                                    ),
-                                }));
-                                return (None, None, false);
-                            }
-                        }
-                        match handler.resolve_scope(name) {
-                            Some(scope) => Some(scope),
-                            None => {
-                                let _ = tx.send(Outbound::Response(Response::Error {
-                                    message: format!("unknown scope '{name}'"),
-                                }));
-                                return (None, None, false);
-                            }
-                        }
-                    }
-                    None => None,
-                };
-                // Pairing (ADR-0088): an agent self-declaration is bound to a
-                // principal before any request runs. Built-in scopes are
-                // platform components and never pair. `builtin` doubles as
-                // the lockdown exemption below; the identity gate above
-                // already refused the connection when the claim did not
-                // match the peer's verified executable, so a true value here
-                // always means name *and* identity matched (ADR-0128).
-                let builtin = scope.as_deref().is_some_and(is_builtin_scope_name);
-                let mut principal = None;
-                let mut agent_reply = None;
-                let mut registry_ceiling = None;
-                if let Some(agent_hello) = agent
-                    && !builtin
-                {
-                    let identity = agent_hello
-                        .credential
-                        .as_deref()
-                        .and_then(|credential| handler.agent_lookup(credential));
-                    match identity {
-                        Some(identity) => {
-                            principal = Some(identity.principal.clone());
-                            registry_ceiling = Some((identity.pregranted, identity.gated));
-                            agent_reply = Some(AgentIssued {
-                                principal: identity.principal.to_string(),
-                                credential: None,
-                            });
-                        }
-                        None => {
-                            match handler.pair_agent(
-                                conn_id,
-                                agent_hello.label.as_deref(),
-                                &agent_hello.requested,
-                            ) {
-                                Ok(mut paired) => {
-                                    agent_reply = Some(AgentIssued {
-                                        principal: paired.principal.to_string(),
-                                        credential: Some(std::mem::take(&mut paired.credential)),
-                                    });
-                                    principal = Some(paired.principal.clone());
-                                    registry_ceiling =
-                                        Some((paired.pregranted.clone(), paired.gated.clone()));
-                                }
-                                Err(message) => {
-                                    let _ =
-                                        tx.send(Outbound::Response(Response::Error { message }));
-                                    return (None, None, false);
-                                }
-                            }
-                        }
-                    }
-                }
-                // A declared scope is the ceiling when present; a paired
-                // self-declared agent gets a synthetic scope from its approved
-                // ceiling; anything else is the anonymous compatibility scope.
-                let gs = declared.unwrap_or_else(|| match registry_ceiling {
-                    Some((pregranted, gated)) => Scope {
-                        ops: Some(pregranted),
-                        ask_ops: Some(gated),
-                        ..Scope::default()
-                    },
-                    None => Scope::unscoped(),
-                });
-                let mut gc = handler.policy_caps().intersect(caps).with_query_always();
-                // Synthetic input is intentionally unavailable to unscoped
-                // compatibility clients. A caller must name a compositor-owned
-                // scope so every injected action has a revocable resource and
-                // operation bound (ADR-0035). Paired agents are treated like
-                // scoped callers here: their approved ceiling, not the
-                // capability class, decides what input they may inject.
-                let anonymous = principal.is_none();
-                if scope.is_none() && anonymous {
-                    gc.input = false;
-                }
-                // Lockdown strips privileges from connections that neither
-                // present a built-in scope nor pair; platform components are
-                // exempt (ADR-0088).
-                if lease.is_none() || (anonymous && !builtin && handler.lockdown()) {
-                    gc.control = false;
-                    gc.input = false;
-                    gc.session = false;
-                    gc.interaction_domain = false;
-                }
-                let active_lease = if gc.privileged() {
-                    let requested = lease.expect("privileged capabilities require a lease");
-                    if !(MIN_LEASE_MS..=MAX_LEASE_MS).contains(&requested.ttl_ms) {
-                        let _ = tx.send(Outbound::Response(Response::Error {
-                            message: format!(
-                                "lease ttl must be between {MIN_LEASE_MS} and {MAX_LEASE_MS} ms"
-                            ),
-                        }));
-                        return (None, None, false);
-                    }
-                    let grant = LeaseGrant {
-                        id: next_lease.fetch_add(1, Ordering::Relaxed),
-                        ttl_ms: requested.ttl_ms,
-                        renewable: true,
-                    };
-                    let deadline = std::time::Instant::now()
-                        .checked_add(std::time::Duration::from_millis(grant.ttl_ms))
-                        .expect("bounded lease duration overflowed");
-                    Some((grant, deadline))
-                } else {
-                    None
-                };
-                (gc, gs, scope, active_lease, principal, agent_reply, version)
+                return (None, None, false);
             }
-            Ok(_) => {
+            if scope
+                .as_deref()
+                .is_some_and(|name| !bounded_identifier_text(name, 256))
+                || agent
+                    .as_ref()
+                    .is_some_and(|agent| !valid_agent_hello(agent))
+                || delegated_subject
+                    .as_ref()
+                    .is_some_and(|subject| subject.validate().is_err())
+            {
                 let _ = tx.send(Outbound::Response(Response::Error {
-                    message: "expected Hello first".into(),
+                    message: "invalid scope name, Agent declaration, or delegated subject".into(),
                 }));
                 return (None, None, false);
             }
-            Err(_) => return (None, None, false),
-        };
+            // Resolve a declared scope first: an explicitly named but
+            // unknown scope is refused before any pairing happens. A
+            // built-in scope additionally binds to the peer's
+            // kernel-verified process identity (ADR-0128): the name
+            // alone grants nothing, an unidentifiable peer fails
+            // closed, and the check runs before resolution so a refused
+            // claim never reaches a session — the refusal is journaled
+            // like every other security decision.
+            let declared = match scope.as_deref() {
+                Some(name) => {
+                    if is_builtin_scope_name(name) {
+                        let peer_exe = handler.peer_executable(peer_pid);
+                        if !handler.builtin_scope_permitted(name, peer_exe.as_deref()) {
+                            handler.audit_refusal(
+                                conn_id,
+                                None,
+                                JournalMutation::ScopeClaim {
+                                    scope: name.to_owned(),
+                                },
+                                format!("scope '{name}' is not available to this process"),
+                            );
+                            let _ = tx.send(Outbound::Response(Response::Error {
+                                message: format!("scope '{name}' is not available to this process"),
+                            }));
+                            return (None, None, false);
+                        }
+                    }
+                    match handler.resolve_scope(name) {
+                        Some(scope) => Some(scope),
+                        None => {
+                            let _ = tx.send(Outbound::Response(Response::Error {
+                                message: format!("unknown scope '{name}'"),
+                            }));
+                            return (None, None, false);
+                        }
+                    }
+                }
+                None => None,
+            };
+            // Pairing (ADR-0088): an agent self-declaration is bound to a
+            // principal before any request runs. Built-in scopes are
+            // platform components and never pair. `builtin` doubles as
+            // the lockdown exemption below; the identity gate above
+            // already refused the connection when the claim did not
+            // match the peer's verified executable, so a true value here
+            // always means name *and* identity matched (ADR-0128).
+            let builtin = scope.as_deref().is_some_and(is_builtin_scope_name);
+            let mut principal = None;
+            let mut agent_reply = None;
+            let mut registry_ceiling = None;
+            if let Some(agent_hello) = agent
+                && !builtin
+            {
+                let identity = agent_hello
+                    .credential
+                    .as_deref()
+                    .and_then(|credential| handler.agent_lookup(credential));
+                match identity {
+                    Some(identity) => {
+                        principal = Some(identity.principal.clone());
+                        registry_ceiling = Some((identity.pregranted, identity.gated));
+                        agent_reply = Some(AgentIssued {
+                            principal: identity.principal.to_string(),
+                            credential: None,
+                        });
+                    }
+                    None => {
+                        match handler.pair_agent(
+                            conn_id,
+                            agent_hello.label.as_deref(),
+                            &agent_hello.requested,
+                        ) {
+                            Ok(mut paired) => {
+                                agent_reply = Some(AgentIssued {
+                                    principal: paired.principal.to_string(),
+                                    credential: Some(std::mem::take(&mut paired.credential)),
+                                });
+                                principal = Some(paired.principal.clone());
+                                registry_ceiling =
+                                    Some((paired.pregranted.clone(), paired.gated.clone()));
+                            }
+                            Err(message) => {
+                                let _ = tx.send(Outbound::Response(Response::Error { message }));
+                                return (None, None, false);
+                            }
+                        }
+                    }
+                }
+            }
+            // A declared scope is the ceiling when present; a paired
+            // self-declared agent gets a synthetic scope from its approved
+            // ceiling; anything else is an anonymous empty scope (default-deny).
+            let base_scope = declared.unwrap_or_else(|| match registry_ceiling {
+                Some((pregranted, gated)) => Scope {
+                    ops: Some(pregranted),
+                    ask_ops: Some(gated),
+                    ..Scope::default()
+                },
+                None => Scope::unscoped(),
+            });
+            // Delegated brokers (e.g. xdg-desktop-portal acting for an app)
+            // are strictly attenuated to `Policy(broker) ∩ Policy(subject)`.
+            let gs = match delegated_subject.as_ref() {
+                Some(subject) => handler.attenuate_delegated_scope(base_scope, subject),
+                None => base_scope,
+            };
+            let mut gc = handler.policy_caps().intersect(caps).with_query_always();
+            // Synthetic input is intentionally unavailable to unscoped
+            // compatibility clients. A caller must name a compositor-owned
+            // scope so every injected action has a revocable resource and
+            // operation bound (ADR-0035). Paired agents are treated like
+            // scoped callers here: their approved ceiling, not the
+            // capability class, decides what input they may inject.
+            let anonymous = principal.is_none();
+            if scope.is_none() && anonymous {
+                gc.input = false;
+            }
+            // Lockdown strips privileges from connections that neither
+            // present a built-in scope nor pair; platform components are
+            // exempt (ADR-0088).
+            if lease.is_none() || (anonymous && !builtin && handler.lockdown()) {
+                gc.control = false;
+                gc.input = false;
+                gc.session = false;
+                gc.interaction_domain = false;
+            }
+            let active_lease = if gc.privileged() {
+                let requested = lease.expect("privileged capabilities require a lease");
+                if !(MIN_LEASE_MS..=MAX_LEASE_MS).contains(&requested.ttl_ms) {
+                    let _ = tx.send(Outbound::Response(Response::Error {
+                        message: format!(
+                            "lease ttl must be between {MIN_LEASE_MS} and {MAX_LEASE_MS} ms"
+                        ),
+                    }));
+                    return (None, None, false);
+                }
+                let grant = LeaseGrant {
+                    id: next_lease.fetch_add(1, Ordering::Relaxed),
+                    ttl_ms: requested.ttl_ms,
+                    renewable: true,
+                };
+                let deadline = std::time::Instant::now()
+                    .checked_add(std::time::Duration::from_millis(grant.ttl_ms))
+                    .expect("bounded lease duration overflowed");
+                Some((grant, deadline))
+            } else {
+                None
+            };
+            (
+                gc,
+                gs,
+                scope,
+                active_lease,
+                principal,
+                delegated_subject,
+                agent_reply,
+                version,
+            )
+        }
+        Ok(_) => {
+            let _ = tx.send(Outbound::Response(Response::Error {
+                message: "expected Hello first".into(),
+            }));
+            return (None, None, false);
+        }
+        Err(_) => return (None, None, false),
+    };
     let session_ttl = active_lease
         .as_ref()
         .map(|(grant, _)| std::time::Duration::from_millis(grant.ttl_ms))
@@ -289,10 +296,12 @@ pub(super) fn drive_read_loop<H: Handler>(
         return (None, None, false);
     }
     // Older clients are answered at their own version; version-gated
-    // behavior (such as dmabuf streams) keys off the negotiated version.
+    // behavior (such as dmabuf streams and v38 computer-use operations)
+    // keys off the negotiated version.
+    let negotiated_version = version.min(PROTOCOL_VERSION);
     if tx
         .send(Outbound::Response(Response::Hello {
-            version: version.min(PROTOCOL_VERSION),
+            version: negotiated_version,
             caps: granted,
             scope: granted_scope.clone(),
             lease: active_lease.as_ref().map(|(grant, _)| *grant),
@@ -317,7 +326,8 @@ pub(super) fn drive_read_loop<H: Handler>(
         session: session.id,
         name: scope_name.clone(),
         principal: principal.clone(),
-        fallback: granted_scope.clone(),
+        delegated_subject,
+        fallback: granted_scope,
     };
 
     let mut sub_id: Option<SubId> = None;
@@ -340,8 +350,13 @@ pub(super) fn drive_read_loop<H: Handler>(
         let lease_alive = active_lease
             .as_ref()
             .is_some_and(|(_, deadline)| std::time::Instant::now() < *deadline);
-        let agent_admin = scope_name.as_deref() == Some(LOCAL_AGENT_ADMIN_SCOPE)
-            && handler.resolve_scope(LOCAL_AGENT_ADMIN_SCOPE).is_some();
+        let policy_scope = live_scope.resolve(handler);
+        let can_read_policy = policy_scope
+            .as_ref()
+            .is_some_and(|scope| scope.pregrants(ActorCapability::ReadPolicy));
+        let can_write_policy = policy_scope
+            .as_ref()
+            .is_some_and(|scope| scope.pregrants(ActorCapability::WritePolicy));
         // Set by the StreamOutputStart arm when a zero-copy stream began:
         // the reply then carries the slot table's descriptors on the blob
         // channel right after the JSON (protocol 25).
@@ -477,18 +492,10 @@ pub(super) fn drive_read_loop<H: Handler>(
             }
             req @ (Request::GetWindows | Request::GetAllWindows) => {
                 let all = matches!(req, Request::GetAllWindows);
-                let scope = effective_scope(
-                    handler,
-                    scope_name.as_deref(),
-                    &granted_scope,
-                    principal.as_deref(),
-                );
+                let scope = live_scope.resolve(handler);
                 if granted.query
                     && scope.as_ref().is_some_and(|scope| {
-                        scope.permits_actor_observation(
-                            principal.is_some(),
-                            ActorCapability::ObserveWindows,
-                        )
+                        scope.permits_observation(ActorCapability::ObserveWindows)
                     })
                 {
                     let windows = if all {
@@ -507,18 +514,10 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::GetWorkspaces => {
-                let scope = effective_scope(
-                    handler,
-                    scope_name.as_deref(),
-                    &granted_scope,
-                    principal.as_deref(),
-                );
+                let scope = live_scope.resolve(handler);
                 if granted.query
                     && scope.as_ref().is_some_and(|scope| {
-                        scope.permits_actor_observation(
-                            principal.is_some(),
-                            ActorCapability::ObserveWorkspaces,
-                        )
+                        scope.permits_observation(ActorCapability::ObserveWorkspaces)
                     })
                 {
                     Response::Workspaces {
@@ -534,18 +533,10 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::GetNotifications => {
-                let scope = effective_scope(
-                    handler,
-                    scope_name.as_deref(),
-                    &granted_scope,
-                    principal.as_deref(),
-                );
+                let scope = live_scope.resolve(handler);
                 if granted.query
                     && scope.as_ref().is_some_and(|scope| {
-                        scope.permits_actor_observation(
-                            principal.is_some(),
-                            ActorCapability::ObserveNotifications,
-                        )
+                        scope.permits_observation(ActorCapability::ObserveNotifications)
                     })
                 {
                     Response::Notifications {
@@ -560,14 +551,7 @@ pub(super) fn drive_read_loop<H: Handler>(
             Request::GetOutputs => {
                 let outputs = granted
                     .query
-                    .then(|| {
-                        permitted_outputs(
-                            handler,
-                            scope_name.as_deref(),
-                            &granted_scope,
-                            principal.as_deref(),
-                        )
-                    })
+                    .then(|| permitted_outputs(handler, &live_scope))
                     .flatten();
                 match outputs {
                     Some(outputs) => Response::Outputs { outputs },
@@ -582,14 +566,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                 // connector/primary/physical-rect fields.
                 let outputs = granted
                     .query
-                    .then(|| {
-                        permitted_outputs(
-                            handler,
-                            scope_name.as_deref(),
-                            &granted_scope,
-                            principal.as_deref(),
-                        )
-                    })
+                    .then(|| permitted_outputs(handler, &live_scope))
                     .flatten();
                 match outputs {
                     Some(mut outputs) => {
@@ -605,18 +582,10 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::GetJournal { since, topics } => {
-                let scope = effective_scope(
-                    handler,
-                    scope_name.as_deref(),
-                    &granted_scope,
-                    principal.as_deref(),
-                );
+                let scope = live_scope.resolve(handler);
                 if granted.query
                     && scope.as_ref().is_some_and(|scope| {
-                        scope.permits_actor_observation(
-                            principal.is_some(),
-                            ActorCapability::ObserveJournal,
-                        )
+                        scope.permits_observation(ActorCapability::ObserveJournal)
                     })
                 {
                     let mut snapshot = filter_journal(
@@ -637,18 +606,10 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::GetInteractionDomains => {
-                let scope = effective_scope(
-                    handler,
-                    scope_name.as_deref(),
-                    &granted_scope,
-                    principal.as_deref(),
-                );
+                let scope = live_scope.resolve(handler);
                 if granted.query
                     && scope.as_ref().is_some_and(|scope| {
-                        scope.permits_actor_observation(
-                            principal.is_some(),
-                            ActorCapability::ObserveInteractionDomains,
-                        )
+                        scope.permits_observation(ActorCapability::ObserveInteractionDomains)
                     })
                 {
                     Response::InteractionDomains {
@@ -665,43 +626,30 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::GetAgentPrincipals => {
-                if granted.query && agent_admin {
+                if can_read_policy {
                     Response::AgentPrincipals {
                         principals: handler.agent_principals(),
                     }
                 } else {
                     Response::Error {
-                        message: "GetAgentPrincipals requires the agent-admin scope".into(),
+                        message: "GetAgentPrincipals requires the ReadPolicy capability".into(),
                     }
                 }
             }
             Request::Observe => {
-                let scope = effective_scope(
-                    handler,
-                    scope_name.as_deref(),
-                    &granted_scope,
-                    principal.as_deref(),
-                );
+                let scope = live_scope.resolve(handler);
                 if !granted.query {
                     Response::Error {
                         message: "Observe requires the query capability".into(),
                     }
                 } else if let Some(scope) = scope.as_ref() {
-                    let actor = principal.is_some();
-                    let observe = |op| scope.permits_actor_observation(actor, op);
+                    let observe = |op| scope.permits_observation(op);
                     let windows = observe(ActorCapability::ObserveWindows)
                         .then(|| filter_windows(handler.windows(), scope));
                     let workspaces = observe(ActorCapability::ObserveWorkspaces)
                         .then(|| filter_workspaces(handler.workspaces(), scope));
                     let outputs = observe(ActorCapability::ObserveOutputs)
-                        .then(|| {
-                            permitted_outputs(
-                                handler,
-                                scope_name.as_deref(),
-                                &granted_scope,
-                                principal.as_deref(),
-                            )
-                        })
+                        .then(|| permitted_outputs(handler, &live_scope))
                         .flatten();
                     let notifications = observe(ActorCapability::ObserveNotifications)
                         .then(|| handler.notifications());
@@ -742,13 +690,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                 // are visible without reconnecting (ADR-0125).
                 Response::ConnectionState {
                     caps: granted,
-                    scope: effective_scope(
-                        handler,
-                        scope_name.as_deref(),
-                        &granted_scope,
-                        principal.as_deref(),
-                    )
-                    .unwrap_or_default(),
+                    scope: live_scope.resolve(handler).unwrap_or_default(),
                     lease: active_lease.as_ref().map(|(grant, _)| *grant),
                     session: Some(session.clone()),
                 }
@@ -761,13 +703,13 @@ pub(super) fn drive_read_loop<H: Handler>(
                     Response::Error {
                         message: "invalid Actor principal".into(),
                     }
-                } else if granted.query && agent_admin {
+                } else if can_read_policy {
                     Response::AgentGrants {
                         grants: handler.agent_grants(filter.as_deref()),
                     }
                 } else {
                     Response::Error {
-                        message: "GetAgentGrants requires the agent-admin scope".into(),
+                        message: "GetAgentGrants requires the ReadPolicy capability".into(),
                     }
                 }
             }
@@ -775,13 +717,13 @@ pub(super) fn drive_read_loop<H: Handler>(
                 principal: id,
                 label,
             } => {
-                if !agent_admin {
-                    Response::Error {
-                        message: "RenameAgentPrincipal requires the agent-admin scope".into(),
-                    }
-                } else if !granted.control {
+                if !granted.control {
                     Response::Error {
                         message: "RenameAgentPrincipal requires the control capability".into(),
+                    }
+                } else if !can_write_policy {
+                    Response::Error {
+                        message: "RenameAgentPrincipal requires the WritePolicy capability".into(),
                     }
                 } else if !lease_alive {
                     Response::Error {
@@ -803,13 +745,13 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::ForgetAgentPrincipal { principal: id } => {
-                if !agent_admin {
-                    Response::Error {
-                        message: "ForgetAgentPrincipal requires the agent-admin scope".into(),
-                    }
-                } else if !granted.control {
+                if !granted.control {
                     Response::Error {
                         message: "ForgetAgentPrincipal requires the control capability".into(),
+                    }
+                } else if !can_write_policy {
+                    Response::Error {
+                        message: "ForgetAgentPrincipal requires the WritePolicy capability".into(),
                     }
                 } else if !lease_alive {
                     Response::Error {
@@ -831,13 +773,13 @@ pub(super) fn drive_read_loop<H: Handler>(
                 pregranted,
                 gated,
             } => {
-                if !agent_admin {
-                    Response::Error {
-                        message: "SetAgentCeiling requires the agent-admin scope".into(),
-                    }
-                } else if !granted.control {
+                if !granted.control {
                     Response::Error {
                         message: "SetAgentCeiling requires the control capability".into(),
+                    }
+                } else if !can_write_policy {
+                    Response::Error {
+                        message: "SetAgentCeiling requires the WritePolicy capability".into(),
                     }
                 } else if !lease_alive {
                     Response::Error {
@@ -862,13 +804,13 @@ pub(super) fn drive_read_loop<H: Handler>(
                 pregranted,
                 gated,
             } => {
-                if !agent_admin {
-                    Response::Error {
-                        message: "RegisterAgent requires the agent-admin scope".into(),
-                    }
-                } else if !granted.control {
+                if !granted.control {
                     Response::Error {
                         message: "RegisterAgent requires the control capability".into(),
+                    }
+                } else if !can_write_policy {
+                    Response::Error {
+                        message: "RegisterAgent requires the WritePolicy capability".into(),
                     }
                 } else if !lease_alive {
                     Response::Error {
@@ -894,13 +836,13 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::RevokeAgentGrant { principal: id, op } => {
-                if !agent_admin {
-                    Response::Error {
-                        message: "RevokeAgentGrant requires the agent-admin scope".into(),
-                    }
-                } else if !granted.control {
+                if !granted.control {
                     Response::Error {
                         message: "RevokeAgentGrant requires the control capability".into(),
+                    }
+                } else if !can_write_policy {
+                    Response::Error {
+                        message: "RevokeAgentGrant requires the WritePolicy capability".into(),
                     }
                 } else if !lease_alive {
                     Response::Error {
@@ -918,18 +860,10 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::GetSettings => {
-                let scope = effective_scope(
-                    handler,
-                    scope_name.as_deref(),
-                    &granted_scope,
-                    principal.as_deref(),
-                );
+                let scope = live_scope.resolve(handler);
                 if granted.query
                     && scope.as_ref().is_some_and(|scope| {
-                        scope.permits_actor_observation(
-                            principal.is_some(),
-                            ActorCapability::ObserveSettings,
-                        )
+                        scope.permits_observation(ActorCapability::ObserveSettings)
                     })
                 {
                     Response::Settings {
@@ -942,18 +876,10 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::GetSystemStatus => {
-                let scope = effective_scope(
-                    handler,
-                    scope_name.as_deref(),
-                    &granted_scope,
-                    principal.as_deref(),
-                );
+                let scope = live_scope.resolve(handler);
                 if granted.query
                     && scope.as_ref().is_some_and(|scope| {
-                        scope.permits_actor_observation(
-                            principal.is_some(),
-                            ActorCapability::ObserveSystem,
-                        )
+                        scope.permits_observation(ActorCapability::ObserveSystem)
                     })
                 {
                     Response::SystemStatus {
@@ -966,18 +892,10 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::GetFrameStats => {
-                let scope = effective_scope(
-                    handler,
-                    scope_name.as_deref(),
-                    &granted_scope,
-                    principal.as_deref(),
-                );
+                let scope = live_scope.resolve(handler);
                 if granted.query
                     && scope.as_ref().is_some_and(|scope| {
-                        scope.permits_actor_observation(
-                            principal.is_some(),
-                            ActorCapability::ObserveSystem,
-                        )
+                        scope.permits_observation(ActorCapability::ObserveSystem)
                     })
                 {
                     Response::FrameStats {
@@ -994,12 +912,36 @@ pub(super) fn drive_read_loop<H: Handler>(
                 action,
             } => {
                 let before_revision = handler.settings().revision;
+                let required_cap = tessera_protocol::settings_action_capability(&action);
+                let current_scope = live_scope.resolve(handler);
+                // Two independent layers: the connection must hold the
+                // `session` capability class (ADR-0027), and its scope must
+                // permit the specific settings capability.
                 let rejection = if !granted.session {
                     Some("Settings requires the session capability".to_owned())
                 } else if !lease_alive {
                     Some("privileged capability lease expired".to_owned())
                 } else {
-                    action.validate().err().map(str::to_owned)
+                    match current_scope.as_ref() {
+                        None => Some("out of scope: named scope was revoked".to_owned()),
+                        Some(scope) => match scope.decide_capability(required_cap) {
+                            AuthorizationDecision::Permit => {
+                                action.validate().err().map(str::to_owned)
+                            }
+                            AuthorizationDecision::Deny => {
+                                Some("out of scope: missing WriteSettings capability".to_owned())
+                            }
+                            AuthorizationDecision::Ask(op) => {
+                                match grant_authorize(handler, conn_id, principal.as_deref(), op) {
+                                    Ok(true) => action.validate().err().map(str::to_owned),
+                                    Ok(false) => {
+                                        Some("out of scope: the user denied this operation".into())
+                                    }
+                                    Err(message) => Some(message),
+                                }
+                            }
+                        },
+                    }
                 };
                 if let Some(message) = rejection {
                     handler.audit_refusal(
@@ -1026,12 +968,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::InteractionDomain { action } => {
-                let current_scope = effective_scope(
-                    handler,
-                    scope_name.as_deref(),
-                    &granted_scope,
-                    principal.as_deref(),
-                );
+                let current_scope = live_scope.resolve(handler);
                 let mut rejection = if !granted.interaction_domain {
                     Some("InteractionDomain requires the interaction_domain capability".to_owned())
                 } else if !lease_alive {
@@ -1092,66 +1029,79 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::Do { cmd } => {
+                // Two independent layers: the connection must hold the
+                // command's capability class (ADR-0027), and its scope must
+                // permit the specific operation and resources.
                 let need = cmd.required_cap();
-                let allowed = (need.control && granted.control)
+                let current_scope = live_scope.resolve(handler);
+                // A scope holding only `FocusOwnWindow` raises windows its
+                // peer owns without the `control` class: the Settings
+                // application holds only `session`, and a second invocation
+                // must bring its running window forward. Its Focus commands
+                // are therefore decided by the scope alone (own window
+                // permitted, any other refused as out of scope).
+                let focus_by_ownership = matches!(&cmd, Command::Focus { .. })
+                    && current_scope.as_ref().is_some_and(|scope| {
+                        !scope.pregrants(ActorCapability::Focus)
+                            && scope.pregrants(ActorCapability::FocusOwnWindow)
+                    });
+                let allowed = focus_by_ownership
+                    || (need.control && granted.control)
                     || (need.input && granted.input)
                     || (need.session && granted.session)
                     || (need.interaction_domain && granted.interaction_domain);
-                let current_scope = effective_scope(
-                    handler,
-                    scope_name.as_deref(),
-                    &granted_scope,
-                    principal.as_deref(),
-                );
-                let mut rejection = if scope_name.as_deref() == Some(LOCAL_SETTINGS_SCOPE) {
-                    // The Settings scope holds `session` only to commit
-                    // settings transactions. Scopes do not gate session
-                    // commands (Quit), so its command surface is closed here,
-                    // by name, before any capability check. The one exception
-                    // is raising a window this application owns: a second
-                    // invocation hands its page to the running instance and
-                    // must be able to bring that window forward.
-                    if settings_self_focus(handler, &cmd) {
-                        if !lease_alive {
-                            Some("privileged capability lease expired".to_owned())
-                        } else {
-                            cmd.validate().err().map(str::to_owned)
-                        }
-                    } else {
-                        Some("out of scope: the Settings scope permits no such command".to_owned())
-                    }
-                } else if scope_name.as_deref() == Some(LOCAL_SHELL_SCOPE) && need.session {
-                    // The shell holds `session` only to commit settings
-                    // transactions (ADR-0297); session commands stay closed.
-                    Some("out of scope: the shell scope permits no session command".to_owned())
-                } else if !allowed {
+                let mut rejection = if !allowed {
                     Some("command requires a capability not granted".to_owned())
                 } else if !lease_alive {
                     Some("privileged capability lease expired".to_owned())
                 } else {
                     match current_scope.as_ref() {
                         None => Some("out of scope: named scope was revoked".into()),
-                        Some(scope) => match scope.decide_command(&cmd) {
-                            AuthorizationDecision::Permit => {
-                                cmd.validate().err().map(str::to_owned)
-                            }
-                            AuthorizationDecision::Deny => Some("out of scope".to_owned()),
-                            AuthorizationDecision::Ask(op) => {
-                                match grant_authorize(handler, conn_id, principal.as_deref(), op) {
-                                    Ok(true) => {
-                                        if scope.permits_resources(&cmd) {
-                                            cmd.validate().err().map(str::to_owned)
-                                        } else {
-                                            Some("out of scope".to_owned())
+                        Some(scope) => {
+                            let decision = match &cmd {
+                                Command::Focus { id, .. }
+                                    if !scope.pregrants(ActorCapability::Focus)
+                                        && scope.pregrants(ActorCapability::FocusOwnWindow)
+                                        && handler.window_owned_by_peer(peer_pid, *id) =>
+                                {
+                                    AuthorizationDecision::Permit
+                                }
+                                Command::InjectOutputInput { connector, .. }
+                                    if !scope_permits_output_connector(
+                                        handler, scope, connector,
+                                    ) =>
+                                {
+                                    AuthorizationDecision::Deny
+                                }
+                                _ => scope.decide_command(&cmd),
+                            };
+                            match decision {
+                                AuthorizationDecision::Permit => {
+                                    cmd.validate().err().map(str::to_owned)
+                                }
+                                AuthorizationDecision::Deny => Some("out of scope".to_owned()),
+                                AuthorizationDecision::Ask(op) => {
+                                    match grant_authorize(
+                                        handler,
+                                        conn_id,
+                                        principal.as_deref(),
+                                        op,
+                                    ) {
+                                        Ok(true) => {
+                                            if scope.permits_resources(&cmd) {
+                                                cmd.validate().err().map(str::to_owned)
+                                            } else {
+                                                Some("out of scope".to_owned())
+                                            }
                                         }
+                                        Ok(false) => Some(
+                                            "out of scope: the user denied this operation".into(),
+                                        ),
+                                        Err(message) => Some(message),
                                     }
-                                    Ok(false) => {
-                                        Some("out of scope: the user denied this operation".into())
-                                    }
-                                    Err(message) => Some(message),
                                 }
                             }
-                        },
+                        }
                     }
                 };
                 if rejection.is_none() {
@@ -1187,15 +1137,8 @@ pub(super) fn drive_read_loop<H: Handler>(
                 ops,
             } => {
                 let commands: Vec<Command> = ops.iter().map(TransactOp::command).collect();
-                let current_scope = effective_scope(
-                    handler,
-                    scope_name.as_deref(),
-                    &granted_scope,
-                    principal.as_deref(),
-                );
-                let mut rejection = if !granted.control {
-                    Some("Transact requires the control capability".to_owned())
-                } else if !lease_alive {
+                let current_scope = live_scope.resolve(handler);
+                let mut rejection = if !lease_alive {
                     Some("privileged capability lease expired".to_owned())
                 } else if ops.is_empty() || ops.len() > MAX_TRANSACT_OPS {
                     Some(format!(
@@ -1213,7 +1156,17 @@ pub(super) fn drive_read_loop<H: Handler>(
                         None => rejection = Some("out of scope: named scope was revoked".into()),
                         Some(scope) => {
                             for cmd in &commands {
-                                let mut op_rejection = match scope.decide_command(cmd) {
+                                let decision = match cmd {
+                                    Command::Focus { id, .. }
+                                        if !scope.pregrants(ActorCapability::Focus)
+                                            && scope.pregrants(ActorCapability::FocusOwnWindow)
+                                            && handler.window_owned_by_peer(peer_pid, *id) =>
+                                    {
+                                        AuthorizationDecision::Permit
+                                    }
+                                    _ => scope.decide_command(cmd),
+                                };
+                                let mut op_rejection = match decision {
                                     AuthorizationDecision::Permit => {
                                         cmd.validate().err().map(str::to_owned)
                                     }
@@ -1282,38 +1235,40 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::Subscribe => {
-                if sub_id.is_none() {
-                    let id = next_sub.fetch_add(1, Ordering::Relaxed);
-                    subs.lock().unwrap_or_else(|e| e.into_inner()).insert(
-                        id,
-                        SubscriptionLane {
-                            tx: tx.clone(),
-                            shutdown: Some(Arc::clone(shutdown)),
-                            // Principal-bound lanes receive only events their
-                            // live scope may observe; anonymous lanes keep
-                            // their handshake-time ceiling (ADR-0125).
-                            filter: principal.is_some().then(|| live_scope.clone()),
-                            topics: None,
-                            version,
-                        },
-                    );
-                    sub_id = Some(id);
+                let scope = live_scope.resolve(handler);
+                if !(granted.query
+                    && scope
+                        .as_ref()
+                        .is_some_and(super::scope_permits_any_coarse_event))
+                {
+                    Response::Error {
+                        message: "Subscribe requires the query capability".into(),
+                    }
+                } else {
+                    if sub_id.is_none() {
+                        let id = next_sub.fetch_add(1, Ordering::Relaxed);
+                        subs.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                            id,
+                            SubscriptionLane {
+                                tx: tx.clone(),
+                                shutdown: Some(Arc::clone(shutdown)),
+                                // Every subscribed lane is filtered per event
+                                // against its live scope (ADR-0125, ADR-0304).
+                                filter: Some(live_scope.clone()),
+                                topics: None,
+                                version,
+                            },
+                        );
+                        sub_id = Some(id);
+                    }
+                    Response::Subscribed
                 }
-                Response::Subscribed
             }
             Request::SubscribeJournal { topics } => {
-                let scope = effective_scope(
-                    handler,
-                    scope_name.as_deref(),
-                    &granted_scope,
-                    principal.as_deref(),
-                );
+                let scope = live_scope.resolve(handler);
                 if !(granted.query
                     && scope.as_ref().is_some_and(|scope| {
-                        scope.permits_actor_observation(
-                            principal.is_some(),
-                            ActorCapability::ObserveJournal,
-                        )
+                        scope.permits_observation(ActorCapability::ObserveJournal)
                     }))
                 {
                     Response::Error {
@@ -1333,8 +1288,9 @@ pub(super) fn drive_read_loop<H: Handler>(
                                 tx: tx.clone(),
                                 shutdown: Some(Arc::clone(shutdown)),
                                 // Journal entries pass through the same subject
-                                // and scope filter as `GetJournal` (ADR-0125).
-                                filter: principal.is_some().then(|| live_scope.clone()),
+                                // and scope filter as `GetJournal` for every
+                                // lane (ADR-0125, ADR-0304).
+                                filter: Some(live_scope.clone()),
                                 topics,
                                 version,
                             },
@@ -1352,12 +1308,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                 detail,
             } => {
                 const MAX_EVENT_DETAIL_BYTES: usize = 16 * 1024;
-                let scope = effective_scope(
-                    handler,
-                    scope_name.as_deref(),
-                    &granted_scope,
-                    principal.as_deref(),
-                );
+                let scope = live_scope.resolve(handler);
                 let detail_too_large = detail.as_ref().is_some_and(|value| {
                     serde_json::to_vec(value)
                         .map(|bytes| bytes.len() > MAX_EVENT_DETAIL_BYTES)
@@ -1495,6 +1446,18 @@ pub(super) fn drive_read_loop<H: Handler>(
                     &response,
                 );
                 response
+            }
+            Request::CaptureInteractionDomain {
+                interaction_domain,
+                region,
+            } if negotiated_version < tessera_protocol::COMPUTER_USE_MIN_PROTOCOL_VERSION => {
+                let _ = (interaction_domain, region);
+                Response::Error {
+                    message: format!(
+                        "unsupported computer-use contract: negotiated protocol v{negotiated_version}, require v{}",
+                        tessera_protocol::COMPUTER_USE_MIN_PROTOCOL_VERSION
+                    ),
+                }
             }
             Request::CaptureInteractionDomain {
                 interaction_domain,
@@ -1666,13 +1629,18 @@ pub(super) fn drive_read_loop<H: Handler>(
                 );
                 response
             }
+            Request::ObserveInteractionDomain { .. }
+                if negotiated_version < tessera_protocol::COMPUTER_USE_MIN_PROTOCOL_VERSION =>
+            {
+                Response::Error {
+                    message: format!(
+                        "unsupported computer-use contract: negotiated protocol v{negotiated_version}, require v{}",
+                        tessera_protocol::COMPUTER_USE_MIN_PROTOCOL_VERSION
+                    ),
+                }
+            }
             Request::ObserveInteractionDomain { interaction_domain } => {
-                let current_scope = effective_scope(
-                    handler,
-                    scope_name.as_deref(),
-                    &granted_scope,
-                    principal.as_deref(),
-                );
+                let current_scope = live_scope.resolve(handler);
                 let authorized = match current_scope
                     .as_ref()
                     .map(|scope| scope.decide_interaction_domain_observation(interaction_domain))
@@ -1723,14 +1691,19 @@ pub(super) fn drive_read_loop<H: Handler>(
                 );
                 response
             }
+            Request::ActInInteractionDomain { .. }
+                if negotiated_version < tessera_protocol::COMPUTER_USE_MIN_PROTOCOL_VERSION =>
+            {
+                Response::Error {
+                    message: format!(
+                        "unsupported computer-use contract: negotiated protocol v{negotiated_version}, require v{}",
+                        tessera_protocol::COMPUTER_USE_MIN_PROTOCOL_VERSION
+                    ),
+                }
+            }
             Request::ActInInteractionDomain { intent } => {
                 let validation = intent.validate().map_err(str::to_owned);
-                let current_scope = effective_scope(
-                    handler,
-                    scope_name.as_deref(),
-                    &granted_scope,
-                    principal.as_deref(),
-                );
+                let current_scope = live_scope.resolve(handler);
                 let mut rejection = validation.err();
                 if rejection.is_none() && !granted.input {
                     rejection = Some("ActInInteractionDomain requires the input capability".into());
@@ -1779,7 +1752,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                             action_id: None,
                             interaction_domain: intent.interaction_domain,
                             target_window: intent.target_window,
-                            input: tessera_protocol::journal::audit_input_actions(
+                            input: tessera_protocol::journal::audit_actor_input_actions(
                                 &intent.actions.iter().take(64).cloned().collect::<Vec<_>>(),
                             ),
                             actions_truncated,
@@ -1788,7 +1761,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                         message.clone(),
                     );
                     Response::Error { message }
-                } else {
+                } else if let Some(scope) = current_scope {
                     let expected_interaction_domain = intent.interaction_domain;
                     let expected_target = intent.target_window;
                     let expected_actions = intent.actions.len() as u32;
@@ -1796,10 +1769,10 @@ pub(super) fn drive_read_loop<H: Handler>(
                         conn_id,
                         principal.as_deref(),
                         scope_name.as_deref(),
-                        current_scope.expect("authorized action has a live scope"),
+                        scope,
                         intent,
                     ) {
-                        Ok(receipt)
+                        super::handler::ActInInteractionDomainOutcome::Committed(receipt)
                             if receipt.action_id != 0
                                 && receipt.interaction_domain == expected_interaction_domain
                                 && receipt.target_window == expected_target
@@ -1807,10 +1780,163 @@ pub(super) fn drive_read_loop<H: Handler>(
                         {
                             Response::ActorActionCommitted { receipt }
                         }
-                        Ok(_) => Response::Error {
-                            message: "action handler returned an inconsistent receipt".into(),
+                        super::handler::ActInInteractionDomainOutcome::Committed(_) => {
+                            Response::Error {
+                                message: "action handler returned an inconsistent receipt".into(),
+                            }
+                        }
+                        super::handler::ActInInteractionDomainOutcome::Refused {
+                            action_id,
+                            refusal,
+                        } => Response::ActorActionRefused { action_id, refusal },
+                        super::handler::ActInInteractionDomainOutcome::Uncertain {
+                            action_id,
+                            applied_count,
+                            reason,
+                        } => Response::ActorActionUncertain {
+                            action_id,
+                            applied_count,
+                            reason,
                         },
+                        super::handler::ActInInteractionDomainOutcome::Error(message) => {
+                            Response::Error { message }
+                        }
+                    }
+                } else {
+                    Response::Error {
+                        message: "out of scope: named scope was revoked".into(),
+                    }
+                }
+            }
+            Request::LookupActorAction { .. }
+                if negotiated_version < tessera_protocol::COMPUTER_USE_MIN_PROTOCOL_VERSION =>
+            {
+                Response::Error {
+                    message: format!(
+                        "unsupported computer-use contract: negotiated protocol v{negotiated_version}, require v{}",
+                        tessera_protocol::COMPUTER_USE_MIN_PROTOCOL_VERSION
+                    ),
+                }
+            }
+            Request::LookupActorAction {
+                interaction_domain,
+                action_id,
+            } => {
+                let current_scope = live_scope.resolve(handler);
+                let authorized = match current_scope
+                    .as_ref()
+                    .map(|scope| scope.decide_interaction_domain_observation(interaction_domain))
+                {
+                    Some(AuthorizationDecision::Permit) => true,
+                    Some(AuthorizationDecision::Ask(op)) => {
+                        grant_authorize(handler, conn_id, principal.as_deref(), op).unwrap_or(false)
+                    }
+                    _ => false,
+                };
+                if !granted.query {
+                    Response::Error {
+                        message: "LookupActorAction requires the query capability".into(),
+                    }
+                } else if !authorized {
+                    Response::Error {
+                        message: "out of scope".into(),
+                    }
+                } else if let Err(message) = handler.authorize_agent_interaction_domain_capture(
+                    principal.as_deref(),
+                    interaction_domain,
+                ) {
+                    Response::Error { message }
+                } else if let Some(scope) = current_scope {
+                    match handler.lookup_actor_action(
+                        conn_id,
+                        principal.as_deref(),
+                        scope_name.as_deref(),
+                        scope,
+                        interaction_domain,
+                        action_id,
+                    ) {
+                        Ok(disposition) => Response::ActorActionDisposition { disposition },
                         Err(message) => Response::Error { message },
+                    }
+                } else {
+                    Response::Error {
+                        message: "out of scope: named scope was revoked".into(),
+                    }
+                }
+            }
+            Request::WaitForInteractionDomainChange { .. }
+                if negotiated_version < tessera_protocol::COMPUTER_USE_MIN_PROTOCOL_VERSION =>
+            {
+                Response::Error {
+                    message: format!(
+                        "unsupported computer-use contract: negotiated protocol v{negotiated_version}, require v{}",
+                        tessera_protocol::COMPUTER_USE_MIN_PROTOCOL_VERSION
+                    ),
+                }
+            }
+            Request::WaitForInteractionDomainChange {
+                interaction_domain,
+                after_cursor,
+                predicate,
+                timeout_ms,
+            } => {
+                let current_scope = live_scope.resolve(handler);
+                let obs_authorized = match current_scope
+                    .as_ref()
+                    .map(|scope| scope.decide_interaction_domain_observation(interaction_domain))
+                {
+                    Some(AuthorizationDecision::Permit) => true,
+                    Some(AuthorizationDecision::Ask(op)) => {
+                        grant_authorize(handler, conn_id, principal.as_deref(), op).unwrap_or(false)
+                    }
+                    _ => false,
+                };
+                let pixel_authorized = if predicate.requires_pixel_grant() {
+                    match current_scope
+                        .as_ref()
+                        .map(|scope| scope.decide_interaction_domain_capture(interaction_domain))
+                    {
+                        Some(AuthorizationDecision::Permit) => true,
+                        Some(AuthorizationDecision::Ask(op)) => {
+                            grant_authorize(handler, conn_id, principal.as_deref(), op)
+                                .unwrap_or(false)
+                        }
+                        _ => false,
+                    }
+                } else {
+                    true
+                };
+                if !granted.query {
+                    Response::Error {
+                        message: "WaitForInteractionDomainChange requires the query capability"
+                            .into(),
+                    }
+                } else if !obs_authorized || !pixel_authorized {
+                    Response::Error {
+                        message: "out of scope".into(),
+                    }
+                } else if let Err(message) = handler.authorize_agent_interaction_domain_capture(
+                    principal.as_deref(),
+                    interaction_domain,
+                ) {
+                    Response::Error { message }
+                } else if let Some(scope) = current_scope {
+                    match handler.wait_for_interaction_domain_change(
+                        conn_id,
+                        principal.as_deref(),
+                        scope_name.as_deref(),
+                        scope,
+                        interaction_domain,
+                        after_cursor,
+                        predicate,
+                        timeout_ms,
+                    ) {
+                        Ok(outcome) => Response::InteractionDomainChangeWaited { outcome },
+                        Err(message) => Response::Error { message },
+                    }
+                } else {
+                    Response::Error {
+                        message: "out of scope: named scope was revoked".into(),
                     }
                 }
             }
@@ -1826,7 +1952,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                 let current_scope = live_scope.resolve(handler);
                 let op_allowed = current_scope
                     .as_ref()
-                    .is_some_and(|scope| scope_permits_stream(scope, &target));
+                    .is_some_and(|scope| scope_permits_stream(handler, scope, &target));
                 let response = if !granted.control {
                     Response::Error {
                         message: "StreamOutputStart requires the control capability".into(),
@@ -1971,7 +2097,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                 let op_allowed = target.as_ref().is_some_and(|target| {
                     current_scope
                         .as_ref()
-                        .is_some_and(|scope| scope_permits_stream(scope, target))
+                        .is_some_and(|scope| scope_permits_stream(handler, scope, target))
                 });
                 let response = if !granted.control {
                     Response::Error {
@@ -2048,22 +2174,19 @@ pub(super) fn drive_read_loop<H: Handler>(
                 );
                 response
             }
-            Request::CreateVirtualOutput { mut spec } => {
+            Request::CreateVirtualOutput { spec } => {
                 let current_scope = live_scope.resolve(handler);
+                let required_cap = if spec.persistent {
+                    ActorCapability::PersistVirtualOutput
+                } else {
+                    ActorCapability::ManageVirtualOutput
+                };
                 let op_allowed = current_scope.as_ref().is_some_and(|scope| {
-                    scope
-                        .ops
-                        .as_ref()
-                        .is_some_and(|ops| ops.contains(&ActorCapability::ManageVirtualOutput))
+                    scope.pregrants(required_cap)
+                        || (!spec.persistent
+                            && scope.pregrants(ActorCapability::PersistVirtualOutput))
                 });
-                if scope_name.as_deref() == Some(LOCAL_PORTAL_SCOPE) {
-                    spec.persistent = false;
-                }
-                let response = if !granted.control {
-                    Response::Error {
-                        message: "CreateVirtualOutput requires the control capability".into(),
-                    }
-                } else if !lease_alive {
+                let response = if !lease_alive {
                     Response::Error {
                         message: "privileged capability lease expired".into(),
                     }
@@ -2088,7 +2211,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                 audit_capability_response(
                     handler,
                     &live_scope,
-                    ActorCapability::ManageVirtualOutput,
+                    required_cap,
                     tessera_protocol::journal::CapabilityUseAction::Apply,
                     &response,
                 );
@@ -2102,10 +2225,8 @@ pub(super) fn drive_read_loop<H: Handler>(
             } => {
                 let current_scope = live_scope.resolve(handler);
                 let op_allowed = current_scope.as_ref().is_some_and(|scope| {
-                    scope
-                        .ops
-                        .as_ref()
-                        .is_some_and(|ops| ops.contains(&ActorCapability::ManageVirtualOutput))
+                    scope.pregrants(ActorCapability::ManageVirtualOutput)
+                        || scope.pregrants(ActorCapability::PersistVirtualOutput)
                 });
                 let check_scale = scale.unwrap_or(tessera_desktop::output::Scale::IDENTITY);
                 let response = if !granted.control {
@@ -2161,10 +2282,8 @@ pub(super) fn drive_read_loop<H: Handler>(
             Request::DestroyVirtualOutput { connector } => {
                 let current_scope = live_scope.resolve(handler);
                 let op_allowed = current_scope.as_ref().is_some_and(|scope| {
-                    scope
-                        .ops
-                        .as_ref()
-                        .is_some_and(|ops| ops.contains(&ActorCapability::ManageVirtualOutput))
+                    scope.pregrants(ActorCapability::ManageVirtualOutput)
+                        || scope.pregrants(ActorCapability::PersistVirtualOutput)
                 });
                 let response = if !granted.control {
                     Response::Error {

@@ -45,18 +45,9 @@ fn install_reports_a_context_that_already_registered_icons() {
     icons::install(&mut reference).expect("reference install");
 
     let mut dirty = device_ui(&device);
-    let stray = [optics_ui::sys::optics_ui_icon_cmd {
-        kind: optics_ui::sys::optics_ui_icon_cmd_kind::OPTICS_UI_ICON_CMD_CIRCLE,
-        _pad: [0; 3],
-        params: [12.0, 12.0, 4.0, 0.0, 0.0, 0.0],
-    }];
-    dirty
-        .register_icon(
-            &stray,
-            &[],
-            optics_ui::sys::optics_ui_icon_paint::OPTICS_UI_ICON_PAINT_STROKE,
-        )
-        .expect("stray icon");
+    let stray =
+        optics_ui::VectorIcon::new().stroke(optics_ui::IconPath::new().circle(12.0, 12.0, 4.0));
+    dirty.register_icon(&stray).expect("stray icon");
     assert!(matches!(
         icons::install(&mut dirty),
         Err(icons::InstallError::Diverged { .. })

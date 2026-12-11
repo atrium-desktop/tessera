@@ -17,11 +17,7 @@ impl CompositorRuntime<'_> {
     /// The readback copy is recorded after every scene and cursor draw, so it
     /// captures exactly the pixels submitted rather than a later re-render of
     /// mutable state.
-    pub(super) fn prepare_frame_capture(
-        &mut self,
-        session_locked: bool,
-        pending_screenshots: &mut Vec<PendingScreenshot>,
-    ) -> Option<FrameCapture> {
+    pub(super) fn prepare_frame_capture(&mut self, session_locked: bool) -> Option<FrameCapture> {
         let mut frame_capture = None;
         for index in 0.. {
             let Some(req) = self.ingress.capture_rx.take(index) else {
@@ -46,51 +42,6 @@ impl CompositorRuntime<'_> {
                     crop: req.region,
                     target: CaptureTarget::Reply { reply: req.reply },
                     cursor: None,
-                });
-            }
-        }
-        for request in pending_screenshots.drain(..) {
-            let PendingScreenshot {
-                command: cmd,
-                ts_mono_ms: ts,
-                origin,
-                cursor,
-            } = request;
-            let tessera_protocol::Command::Screenshot { path, region } = &cmd else {
-                continue;
-            };
-            if session_locked || !self.host.is_active() {
-                journal_effect_and_broadcast(
-                    &self.journal,
-                    &self.ipc,
-                    ts,
-                    origin,
-                    cmd,
-                    tessera_protocol::Effect::Refused {
-                        reason: "session is locked or inactive".into(),
-                    },
-                );
-            } else if !self.capture.capture_worker.reserve() {
-                journal_effect_and_broadcast(
-                    &self.journal,
-                    &self.ipc,
-                    ts,
-                    origin,
-                    cmd,
-                    tessera_protocol::Effect::Refused {
-                        reason: "another capture is still being processed".into(),
-                    },
-                );
-            } else {
-                frame_capture = Some(FrameCapture {
-                    crop: *region,
-                    target: CaptureTarget::Screenshot {
-                        path: path.clone(),
-                        command: cmd,
-                        ts_mono_ms: ts,
-                        origin,
-                    },
-                    cursor: Some(cursor),
                 });
             }
         }

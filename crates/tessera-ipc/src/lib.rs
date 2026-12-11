@@ -44,7 +44,8 @@ pub use state::{SessionError, scope_key};
 
 pub mod client;
 pub use client::{
-    CapturedInteractionDomain, CapturedWindow, Client, StreamFrame, StreamMessage, StreamStarted,
+    CapturedInteractionDomain, CapturedWindow, Client, ClientActorActionOutcome, StreamFrame,
+    StreamMessage, StreamStarted,
 };
 
 pub mod blob;
@@ -52,6 +53,6 @@ pub mod codec;
 pub mod server;
 pub mod socket_paths;
 pub use server::{
-    CaptureInteractionDomainPayload, CaptureOutputPayload, CaptureWindowPayload, Handler,
-    JournalBroadcaster, Server,
+    ActInInteractionDomainOutcome, CaptureInteractionDomainPayload, CaptureOutputPayload,
+    CaptureWindowPayload, Handler, JournalBroadcaster, Server,
 };

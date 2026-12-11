@@ -17,6 +17,7 @@ negative_knowledge: true
 - Related: [ADR-0204](0204-frame-scheduling-reserves-a-runqueue-the-desktop-does-not-use.md), [ADR-0210](0210-performance-core-affinity-allocation-zero-copy-strided-uploads-and-quiescent-lens-lifecycle.md)
 - Amended by: [ADR-0289](0289-frame-loop-lock-freedom-quiescent-chrome-and-underlay-fallthrough.md) — *Frame-loop lock freedom, quiescent chrome retention, and single-surface underlay fallthrough*
 
+- Amended by: [ADR-0302](0302-end-to-end-high-priority-presentation-and-slow-client-isolation.md) — *End-to-end high-priority presentation and slow-client isolation*: a `SIGXCPU` watchdog demotes a runaway realtime frame thread
 ---
 
 ## Context and Problem Statement

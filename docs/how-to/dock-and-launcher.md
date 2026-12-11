@@ -16,9 +16,8 @@ using this hover label.
 
 ## Reveal a Hidden Dock
 
-When `[dock] autohide` is on, or a maximized window covers the Dock's edge,
-the Dock hides completely and leaves nothing on screen. Its edge Hot Zone
-brings it back:
+When a maximized or overlapping window covers the Dock's edge, the Dock hides
+automatically and leaves nothing on screen. Its edge Hot Zone brings it back:
 
 1. Move the pointer toward the middle of the Dock's screen edge. A thin tab
    flush with the edge fades in as you approach.
@@ -28,7 +27,6 @@ brings it back:
 4. To dismiss, move the cursor away (the Dock hides after a brief delay),
    click anywhere outside the Dock, or press `Escape`.
 
-A maximized window forces this hidden mode regardless of `[dock] autohide`.
 Moving the pointer back off the edge during the reveal cancels it. Only a
 narrow strip against the screen edge triggers, so a window's own buttons near
 that edge stay clickable.

@@ -25,10 +25,14 @@ impl TesseraPlatform {
             post_timeout: config.io_timeout,
         })
         .map_err(connect_error)?;
-        let (capabilities, scope, _, _) = run(&mut conn, config.io_timeout, |client| {
-            client.connection_state().map_err(PlatformError::from)
-        })?;
+        let (protocol_version, capabilities, scope) =
+            run(&mut conn, config.io_timeout, |client| {
+                let (capabilities, scope, _, _) =
+                    client.connection_state().map_err(PlatformError::from)?;
+                Ok((client.protocol_version(), capabilities, scope))
+            })?;
         let grant = ToolGrant {
+            protocol_version,
             capabilities,
             scope,
         };
@@ -89,7 +93,7 @@ impl TesseraPlatform {
             required.extend([
                 ToolKind::InteractionDomainTransferWindow,
                 ToolKind::InteractionDomainObserve,
-                ToolKind::InteractionDomainInput,
+                ToolKind::InteractionDomainAct,
             ]);
         }
         for kind in required {
@@ -325,6 +329,7 @@ impl TesseraPlatform {
                 window,
                 target: interaction_domain,
                 retain_source_as_observer: true,
+                expected_members: None,
             }],
         })?;
         if !matches!(
@@ -401,6 +406,7 @@ impl TesseraPlatform {
                 window,
                 target: HUMAN_INTERACTION_DOMAIN,
                 retain_source_as_observer: false,
+                expected_members: None,
             }],
         })?;
         if !matches!(
@@ -438,10 +444,14 @@ impl TesseraPlatform {
     /// ceiling changes are visible on the next `tools/list` instead of
     /// retaining the process-start snapshot.
     pub(crate) fn refreshed_definitions(&mut self) -> Result<Vec<ToolDefinition>, PlatformError> {
-        let (capabilities, scope, _, _) = run(&mut self.conn, self.config.io_timeout, |client| {
-            client.connection_state().map_err(PlatformError::from)
-        })?;
+        let (protocol_version, capabilities, scope) =
+            run(&mut self.conn, self.config.io_timeout, |client| {
+                let (capabilities, scope, _, _) =
+                    client.connection_state().map_err(PlatformError::from)?;
+                Ok((client.protocol_version(), capabilities, scope))
+            })?;
         self.grant = ToolGrant {
+            protocol_version,
             capabilities,
             scope,
         };
@@ -608,7 +618,9 @@ impl TesseraPlatform {
             ToolKind::InteractionDomainSetState => self.interaction_domain_set_state(arguments),
             ToolKind::InteractionDomainObserve => self.interaction_domain_observe(arguments),
             ToolKind::InteractionDomainCapture => self.interaction_domain_capture(arguments),
-            ToolKind::InteractionDomainInput => self.interaction_domain_input(arguments),
+            ToolKind::InteractionDomainAct => self.interaction_domain_act(arguments),
+            ToolKind::InteractionDomainLookup => self.interaction_domain_lookup(arguments),
+            ToolKind::InteractionDomainWait => self.interaction_domain_wait(arguments),
             ToolKind::InteractionDomainReset => self.interaction_domain_reset(arguments),
             ToolKind::WindowCapture => self.window_capture(arguments),
         }
@@ -841,6 +853,18 @@ impl TesseraPlatform {
     ) -> Result<ToolCallResult, PlatformError> {
         let args: TransferArgs = parse(arguments)?;
         let window = window_id(args.window_id)?;
+        let expected_members = args
+            .expected_members
+            .map(|members| {
+                if members.is_empty() || members.len() > 256 {
+                    return Err(invalid("expected_members must contain 1..=256 window ids"));
+                }
+                members
+                    .into_iter()
+                    .map(window_id)
+                    .collect::<Result<std::collections::BTreeSet<_>, _>>()
+            })
+            .transpose()?;
         let receipt = run(&mut self.conn, GRANT_TIMEOUT, |client| {
             let (target, retain_source_as_observer) = match args.target.as_str() {
                 "agent" => {
@@ -870,6 +894,7 @@ impl TesseraPlatform {
                     window,
                     target,
                     retain_source_as_observer,
+                    expected_members: expected_members.clone(),
                 }],
             })?;
             let InteractionDomainActionResult::TransactionCommitted { receipt } = result else {
@@ -931,6 +956,9 @@ impl TesseraPlatform {
         let image_png = (image_bytes <= MAX_INLINE_MCP_IMAGE_BYTES).then_some(capture.png);
         let observation_token = capture.observation.token.clone();
         let observation_ttl_ms = capture.observation.ttl_ms;
+        let action_id = capture.observation.action_id;
+        let compositor_lifetime = capture.observation.compositor_lifetime;
+        let view_cursor = capture.observation.view_cursor;
         let snapshot = capture.observation.snapshot;
         Ok(ToolCallResult {
             value: json!({
@@ -943,6 +971,9 @@ impl TesseraPlatform {
                 "revision": capture.revision,
                 "observation_token": observation_token.0,
                 "observation_ttl_ms": observation_ttl_ms,
+                "action_id": action_id,
+                "compositor_lifetime": compositor_lifetime,
+                "view_cursor": view_cursor,
                 "windows": snapshot.windows,
                 "image_bytes": image_bytes,
                 "image_attached": image_png.is_some(),
@@ -989,16 +1020,22 @@ impl TesseraPlatform {
         })?;
         let token = observation.token.clone();
         let ttl_ms = observation.ttl_ms;
+        let action_id = observation.action_id;
+        let compositor_lifetime = observation.compositor_lifetime;
+        let view_cursor = observation.view_cursor;
         let snapshot = observation.snapshot;
         Ok(ToolCallResult::json(json!({
             "interaction_domain_id": managed.id.0,
             "observation_token": token.0,
             "observation_ttl_ms": ttl_ms,
+            "action_id": action_id,
+            "compositor_lifetime": compositor_lifetime,
+            "view_cursor": view_cursor,
             "windows": snapshot.windows,
         })))
     }
 
-    fn interaction_domain_input(
+    fn interaction_domain_act(
         &mut self,
         arguments: Value,
     ) -> Result<ToolCallResult, PlatformError> {
@@ -1011,27 +1048,113 @@ impl TesseraPlatform {
         let actions = args
             .actions
             .into_iter()
-            .map(SyntheticInputAction::try_from)
+            .map(tessera_protocol::ActorInputAction::try_from)
             .collect::<Result<Vec<_>, PlatformError>>()?;
         let target_window = window_id(args.target_window_id)?;
-        let (managed_id, receipt) = run(&mut self.conn, GRANT_TIMEOUT, |client| {
+        let (managed_id, outcome) = run(&mut self.conn, GRANT_TIMEOUT, |client| {
             let managed = existing_interaction_domain(&mut self.interaction_domain, client)?;
-            let receipt =
-                client.act_in_interaction_domain(tessera_protocol::ActorActionIntent {
+            let outcome =
+                client.act_in_interaction_domain_typed(tessera_protocol::ActorActionIntent {
                     interaction_domain: managed.id,
                     target_window,
                     observation: ObservationToken(args.observation_token),
+                    coordinate_space: args.coordinate_space,
                     actions,
                 })?;
-            Ok((managed.id, receipt))
+            Ok((managed.id, outcome))
+        })?;
+        match outcome {
+            tessera_ipc::ClientActorActionOutcome::Committed(receipt) => {
+                Ok(ToolCallResult::json(json!({
+                    "disposition": "dispatched",
+                    "scene_change_observed": false,
+                    "application_confirmed": false,
+                    "operation": "interaction_domain_act",
+                    "interaction_domain_id": managed_id.0,
+                    "target_window_id": target_window.0,
+                    "receipt": receipt
+                })))
+            }
+            tessera_ipc::ClientActorActionOutcome::Refused { action_id, refusal } => {
+                Ok(ToolCallResult::json(json!({
+                    "disposition": "refused",
+                    "scene_change_observed": false,
+                    "application_confirmed": false,
+                    "operation": "interaction_domain_act",
+                    "interaction_domain_id": managed_id.0,
+                    "target_window_id": target_window.0,
+                    "action_id": action_id,
+                    "refusal": refusal
+                })))
+            }
+            tessera_ipc::ClientActorActionOutcome::Uncertain {
+                action_id,
+                applied_count,
+                reason,
+            } => Ok(ToolCallResult::json(json!({
+                "disposition": "uncertain",
+                "scene_change_observed": false,
+                "application_confirmed": false,
+                "must_reobserve": true,
+                "operation": "interaction_domain_act",
+                "interaction_domain_id": managed_id.0,
+                "target_window_id": target_window.0,
+                "action_id": action_id,
+                "applied_count": applied_count,
+                "reason": reason
+            }))),
+        }
+    }
+
+    fn interaction_domain_lookup(
+        &mut self,
+        arguments: Value,
+    ) -> Result<ToolCallResult, PlatformError> {
+        let args: LookupArgs = parse(arguments)?;
+        if args.action_id == 0 {
+            return Err(invalid("action_id must be at least 1"));
+        }
+        let (managed_id, disposition) = run(&mut self.conn, self.config.io_timeout, |client| {
+            let managed = existing_interaction_domain(&mut self.interaction_domain, client)?;
+            let disposition = client.lookup_actor_action(managed.id, args.action_id)?;
+            Ok((managed.id, disposition))
         })?;
         Ok(ToolCallResult::json(json!({
-            "status": "committed",
-            "operation": "interaction_domain_input",
             "interaction_domain_id": managed_id.0,
-            "target_window_id": target_window.0,
-            "verified": true,
-            "receipt": receipt
+            "action_id": args.action_id,
+            "disposition": disposition,
+        })))
+    }
+
+    fn interaction_domain_wait(
+        &mut self,
+        arguments: Value,
+    ) -> Result<ToolCallResult, PlatformError> {
+        let args: WaitArgs = parse(arguments)?;
+        if args.after_cursor.is_empty() {
+            return Err(invalid("after_cursor must not be empty"));
+        }
+        if args.timeout_ms > 30_000 {
+            return Err(invalid("timeout_ms must be at most 30000"));
+        }
+        let predicate: tessera_protocol::ActorWaitPredicate = args.predicate.try_into()?;
+        let wait_timeout = self
+            .config
+            .io_timeout
+            .max(Duration::from_millis(args.timeout_ms.saturating_add(5_000)));
+        let (managed_id, outcome) = run(&mut self.conn, wait_timeout, |client| {
+            let managed = existing_interaction_domain(&mut self.interaction_domain, client)?;
+            let outcome = client.wait_for_interaction_domain_change(
+                managed.id,
+                args.after_cursor,
+                predicate,
+                args.timeout_ms,
+            )?;
+            Ok((managed.id, outcome))
+        })?;
+        Ok(ToolCallResult::json(json!({
+            "interaction_domain_id": managed_id.0,
+            "outcome": outcome,
         })))
     }
 

@@ -41,10 +41,10 @@ pub(crate) unsafe extern "C" fn tablet_manager_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::zwp_tablet_manager_v2_interface,
-            version.min(1) as c_int,
+            version,
             id,
         );
         if !res.is_null() {
@@ -82,8 +82,8 @@ unsafe extern "C" fn tablet_manager_get_tablet_seat(
             return;
         };
         let seat_id = (*state).active_seat;
-        let ver = ffi::wl_resource_get_version(mgr);
-        let res = ffi::checked_resource_create(client, &ffi::zwp_tablet_seat_v2_interface, ver, id);
+        let res =
+            ffi::checked_child_resource_create(client, mgr, &ffi::zwp_tablet_seat_v2_interface, id);
         if res.is_null() {
             return;
         }
@@ -178,8 +178,8 @@ pub(crate) unsafe fn announce_tablets(state: *mut State, seat: *mut ffi::wl_reso
 pub(crate) unsafe fn announce_tablet(state: *mut State, seat: *mut ffi::wl_resource) {
     unsafe {
         let client = ffi::wl_resource_get_client(seat);
-        let ver = ffi::wl_resource_get_version(seat);
-        let res = ffi::checked_resource_create(client, &ffi::zwp_tablet_v2_interface, ver, 0);
+        let res =
+            ffi::checked_child_resource_create(client, seat, &ffi::zwp_tablet_v2_interface, 0);
         if res.is_null() {
             return;
         }
@@ -209,8 +209,8 @@ pub(crate) unsafe fn tablet_tool_resource(
 ) -> *mut ffi::wl_resource {
     unsafe {
         let client = ffi::wl_resource_get_client(seat);
-        let ver = ffi::wl_resource_get_version(seat);
-        let res = ffi::checked_resource_create(client, &ffi::zwp_tablet_tool_v2_interface, ver, 0);
+        let res =
+            ffi::checked_child_resource_create(client, seat, &ffi::zwp_tablet_tool_v2_interface, 0);
         if res.is_null() {
             return std::ptr::null_mut();
         }

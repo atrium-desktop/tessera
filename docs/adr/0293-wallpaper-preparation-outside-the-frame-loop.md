@@ -25,13 +25,17 @@ these operations.
 
 One session worker prepares wallpapers for startup, live configuration, and
 the Wallpaper portal. It owns file access, still and parallax decoding, glTF
-parsing, video startup, and retired media cleanup. Prepared content has no
-device handles. The worker wakes the compositor through the existing eventfd
-after publishing each result.
+parsing, video startup, initial media texture preparation and retired media
+cleanup. The worker holds a reference to the rendering device and transfers
+exclusive ownership of the sampled images with the prepared scene. On a DRM
+device that supports linear BGRA sampling, it writes the initial pixels into
+a mapped DMA-BUF, completes the CPU write and imports it for sampling. The
+managed texture upload remains available on other devices. The worker wakes
+the compositor through the existing eventfd after publishing each result.
 
 The compositor admits requests, checks live session state, and owns GPU
-activation. It keeps the current scene until it has created the replacement's
-initial textures and model resources. Failed activation or preparation leaves
+activation. It keeps the current scene until the replacement's sampled
+images and surface-dependent model resources are ready. Failed activation or preparation leaves
 the current scene in place. Startup uses the desktop's configured clear color
 until the first wallpaper can be installed.
 
@@ -51,9 +55,12 @@ and hands CPU media and the decoder to the worker for retirement.
 ## Consequences
 
 The wall-clock cost of file I/O, CPU parsing, decode, and decoder shutdown is
-outside the running frame loop. GPU activation still has a render-thread cost
-for staging textures, meshes, and materials. Debug timings distinguish this
-cost from preparation. The compositor watchdog also reports stalls in the
+outside the running frame loop. Initial managed Vulkan allocations can still
+delay another submission on the same GPU. The CPU-populated linear import
+avoids that first-use allocation stall on the tested i915 device. Model
+meshes and materials still have a render-thread activation cost. The
+`tessera::wallpaper` trace records both worker upload and frame-thread
+installation on the monotonic clock. The compositor watchdog reports stalls in the
 pre-render iteration. Video publication and playback share GPU bandwidth
 with the rest of the desktop.
 

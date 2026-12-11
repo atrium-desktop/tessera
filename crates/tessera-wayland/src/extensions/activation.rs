@@ -67,10 +67,10 @@ pub(crate) unsafe extern "C" fn xdg_activation_bind(
     id: u32,
 ) {
     unsafe {
-        let resource = ffi::checked_resource_create(
+        let resource = ffi::checked_bound_resource_create(
             client,
             &ffi::xdg_activation_v1_interface,
-            version.min(1) as c_int,
+            version,
             id,
         );
         if !resource.is_null() {
@@ -91,8 +91,12 @@ unsafe extern "C" fn xdg_activation_get_token(
 ) {
     unsafe {
         let state = ffi::wl_resource_get_user_data(activation) as *mut State;
-        let resource =
-            ffi::checked_resource_create(client, &ffi::xdg_activation_token_v1_interface, 1, id);
+        let resource = ffi::checked_child_resource_create(
+            client,
+            activation,
+            &ffi::xdg_activation_token_v1_interface,
+            id,
+        );
         if resource.is_null() {
             return;
         }

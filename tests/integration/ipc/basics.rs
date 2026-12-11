@@ -68,7 +68,7 @@ fn second_server_cannot_steal_an_active_socket() {
         .expect("active socket must not be replaced");
     assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
 
-    let mut client = Client::connect(&path).expect("first server remains reachable");
+    let mut client = connect_owner(&path, ConnectionCapabilities::QUERY);
     assert_eq!(client.windows().expect("query first server").len(), 2);
 }
 
@@ -77,15 +77,14 @@ fn settings_query_and_confirmed_transaction_round_trip() {
     let path = scratch();
     let handler = Arc::new(TestHandler::permissive(sample_windows()));
     let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
-    let mut client = Client::connect_with(
+    let mut client = connect_owner(
         &path,
         ConnectionCapabilities {
             query: true,
             session: true,
             ..ConnectionCapabilities::default()
         },
-    )
-    .expect("connect");
+    );
 
     let before = client.settings().expect("settings snapshot");
     assert_eq!(before.revision, 7);
@@ -172,7 +171,10 @@ fn system_status_query_and_control_round_trip() {
     let mut client = Client::connect_scoped(&path, requested, "system").expect("connect");
     assert_eq!(
         client.scope().ops,
-        Some(vec![ActorCapability::SystemControl])
+        Some(vec![
+            ActorCapability::ObserveSystem,
+            ActorCapability::ControlBacklight
+        ])
     );
 
     let status = client.system_status().expect("system status");
@@ -200,15 +202,14 @@ fn system_control_returns_the_authoritative_apply_error() {
     let handler = Arc::new(TestHandler::permissive(vec![]));
     *handler.system_result.lock().unwrap() = Err("backend refused output power".into());
     let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
-    let mut client = Client::connect_with(
+    let mut client = connect_owner(
         &path,
         ConnectionCapabilities {
             query: true,
             control: true,
             ..ConnectionCapabilities::default()
         },
-    )
-    .expect("connect");
+    );
 
     let error = client
         .apply_system_action(SystemAction::ToggleMute)
@@ -228,15 +229,14 @@ fn invalid_system_control_is_refused_before_dispatch() {
     let path = scratch();
     let handler = Arc::new(TestHandler::permissive(vec![]));
     let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
-    let mut client = Client::connect_with(
+    let mut client = connect_owner(
         &path,
         ConnectionCapabilities {
             query: true,
             control: true,
             ..ConnectionCapabilities::default()
         },
-    )
-    .expect("connect");
+    );
 
     let error = client
         .apply_system_action(SystemAction::SetVolume { level: 101 })
@@ -251,15 +251,14 @@ fn settings_transaction_rejects_stale_revision() {
     let path = scratch();
     let handler = Arc::new(TestHandler::permissive(vec![]));
     let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
-    let mut client = Client::connect_with(
+    let mut client = connect_owner(
         &path,
         ConnectionCapabilities {
             query: true,
             session: true,
             ..ConnectionCapabilities::default()
         },
-    )
-    .expect("connect");
+    );
     let error = client
         .apply_settings(
             Some(6),
@@ -277,7 +276,7 @@ fn settings_mutation_requires_session_capability_and_is_audited() {
     let path = scratch();
     let handler = Arc::new(TestHandler::query(vec![]));
     let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
-    let mut client = Client::connect(&path).expect("connect");
+    let mut client = connect_owner(&path, ConnectionCapabilities::QUERY);
     let error = client
         .apply_settings(
             None,

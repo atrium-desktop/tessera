@@ -1345,7 +1345,7 @@ mod tests {
                         ui.frame(&input, |f| host.render(f, size, &i18n));
                     }
                     assert!(
-                        !ui.has_duplicate_ids(),
+                        ui.stats().duplicate_count == 0,
                         "{} at {size:?} in {scheme:?} built duplicate widget ids",
                         page.as_str()
                     );

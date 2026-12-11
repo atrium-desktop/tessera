@@ -1,12 +1,19 @@
 use crate::Server;
 
-/// The clipboard e2e tests spawn real children that outlive their test
-/// (`wl-copy` daemonizes by design), and every `Server::new` picks a
-/// `wayland-N` name in the one shared `XDG_RUNTIME_DIR`. Running them in
-/// parallel lets one test's server drop (and name free) while another test's
-/// children are still connecting, so the socket names cross. Serialise the
-/// family: each test holds this lock for its whole lifetime.
-static CLIPBOARD_E2E: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Bind each clipboard e2e server inside its own private runtime directory so
+/// parallel nextest processes and daemonized `wl-copy` children can never
+/// collide on `wayland-N` socket names in the user's shared `XDG_RUNTIME_DIR`.
+fn isolated_clipboard_server() -> (tempfile::TempDir, Server) {
+    let dir = tempfile::tempdir().expect("create private Wayland runtime dir");
+    let socket_path = dir.path().join("wayland-0");
+    let server = Server::new_with_socket(
+        socket_path
+            .to_str()
+            .expect("tempdir path must be valid UTF-8"),
+    )
+    .expect("Server::new_with_socket");
+    (dir, server)
+}
 
 /// wl-clipboard prefers ext-data-control when the compositor offers it and
 /// then never creates its invisible 1x1 focus-helper toplevel (ADR-0133).
@@ -16,13 +23,6 @@ static CLIPBOARD_E2E: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// the window switcher nor the first-map focus policy can see it.
 #[test]
 fn wl_clipboard_roundtrips_without_creating_a_window() {
-    let _serial = CLIPBOARD_E2E
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
     for binary in ["wl-copy", "wl-paste"] {
         if which(binary).is_none() {
             eprintln!("skipping: {binary} not installed");
@@ -30,14 +30,14 @@ fn wl_clipboard_roundtrips_without_creating_a_window() {
         }
     }
 
-    let mut server = Server::new().expect("Server::new");
-    let socket = server.socket().to_owned();
+    let (runtime_dir, mut server) = isolated_clipboard_server();
 
     // wl-copy forks into the background after setting the selection; wait for
     // the foreground parent to exit, then keep dispatching so the background
     // child's connection settles.
     let copy = std::process::Command::new("wl-copy")
-        .env("WAYLAND_DISPLAY", &socket)
+        .env("XDG_RUNTIME_DIR", runtime_dir.path())
+        .env("WAYLAND_DISPLAY", "wayland-0")
         .arg("tessera-ext-data-control-probe")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -77,7 +77,8 @@ fn wl_clipboard_roundtrips_without_creating_a_window() {
 
     // Paste the selection back through the same seat.
     let mut paste = std::process::Command::new("wl-paste")
-        .env("WAYLAND_DISPLAY", &socket)
+        .env("XDG_RUNTIME_DIR", runtime_dir.path())
+        .env("WAYLAND_DISPLAY", "wayland-0")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -170,13 +171,6 @@ fn clipboard_probe_binary() -> Option<std::path::PathBuf> {
 /// received a well-formed send.
 #[test]
 fn wl_paste_reads_a_wl_data_device_selection() {
-    let _serial = CLIPBOARD_E2E
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
     let Some(bin) = clipboard_probe_binary() else {
         eprintln!("skipping: probe build failed");
         return;
@@ -186,11 +180,11 @@ fn wl_paste_reads_a_wl_data_device_selection() {
         return;
     }
 
-    let mut server = Server::new().expect("Server::new");
-    let socket = server.socket().to_owned();
+    let (runtime_dir, mut server) = isolated_clipboard_server();
 
     let mut probe = std::process::Command::new(&bin)
-        .env("WAYLAND_DISPLAY", &socket)
+        .env("XDG_RUNTIME_DIR", runtime_dir.path())
+        .env("WAYLAND_DISPLAY", "wayland-0")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -234,7 +228,8 @@ fn wl_paste_reads_a_wl_data_device_selection() {
 
     // A clipboard manager reads it back through ext-data-control.
     let mut paste = std::process::Command::new("wl-paste")
-        .env("WAYLAND_DISPLAY", &socket)
+        .env("XDG_RUNTIME_DIR", runtime_dir.path())
+        .env("WAYLAND_DISPLAY", "wayland-0")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -277,13 +272,6 @@ fn wl_paste_reads_a_wl_data_device_selection() {
 /// *ext_data_control_source*, the mirror image of the opcode pitfall above.
 #[test]
 fn focused_client_reads_a_wl_copy_selection() {
-    let _serial = CLIPBOARD_E2E
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
     let Some(bin) = clipboard_probe_binary() else {
         eprintln!("skipping: probe build failed");
         return;
@@ -293,12 +281,12 @@ fn focused_client_reads_a_wl_copy_selection() {
         return;
     }
 
-    let mut server = Server::new().expect("Server::new");
-    let socket = server.socket().to_owned();
+    let (runtime_dir, mut server) = isolated_clipboard_server();
 
     // 1. The GUI client maps, takes focus, and listens on its data device.
     let mut probe = std::process::Command::new(&bin)
-        .env("WAYLAND_DISPLAY", &socket)
+        .env("XDG_RUNTIME_DIR", runtime_dir.path())
+        .env("WAYLAND_DISPLAY", "wayland-0")
         .arg("paste")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -342,7 +330,8 @@ fn focused_client_reads_a_wl_copy_selection() {
     // 2. wl-copy sets the selection through ext-data-control while the GUI
     //    client is the focused one.
     let mut copy = std::process::Command::new("wl-copy")
-        .env("WAYLAND_DISPLAY", &socket)
+        .env("XDG_RUNTIME_DIR", runtime_dir.path())
+        .env("WAYLAND_DISPLAY", "wayland-0")
         .arg("data-control-side payload")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -393,13 +382,6 @@ fn focused_client_reads_a_wl_copy_selection() {
 /// and copying to primary must not replace it either.
 #[test]
 fn primary_selection_clear_does_not_touch_the_regular_clipboard() {
-    let _serial = CLIPBOARD_E2E
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
     for binary in ["wl-copy", "wl-paste"] {
         if which(binary).is_none() {
             eprintln!("skipping: {binary} not installed");
@@ -407,12 +389,12 @@ fn primary_selection_clear_does_not_touch_the_regular_clipboard() {
         }
     }
 
-    let mut server = Server::new().expect("Server::new");
-    let socket = server.socket().to_owned();
+    let (runtime_dir, mut server) = isolated_clipboard_server();
 
     let run = |server: &mut Server, args: &[&str]| {
         let mut child = std::process::Command::new("wl-copy")
-            .env("WAYLAND_DISPLAY", server.socket())
+            .env("XDG_RUNTIME_DIR", runtime_dir.path())
+            .env("WAYLAND_DISPLAY", "wayland-0")
             .args(args)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
@@ -436,7 +418,8 @@ fn primary_selection_clear_does_not_touch_the_regular_clipboard() {
 
     // 3. The regular clipboard still holds the first payload.
     let mut paste = std::process::Command::new("wl-paste")
-        .env("WAYLAND_DISPLAY", &socket)
+        .env("XDG_RUNTIME_DIR", runtime_dir.path())
+        .env("WAYLAND_DISPLAY", "wayland-0")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()

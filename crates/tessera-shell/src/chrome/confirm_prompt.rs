@@ -13,7 +13,7 @@ use optics_ui::{Frame, Input, Rect};
 
 use crate::component::{
     Chrome, ChromeCommand, ChromeEvents, ChromeUpdate, ConfirmAnswer, ConfirmPickParams,
-    ConfirmPickStyle, CursorShape, Localizer, Reserved, ellipsize,
+    ConfirmPickStyle, Localizer, Reserved, ellipsize,
 };
 use crate::widgets::dialog::ActionButtonStyle;
 use crate::widgets::dialog::DEFAULT_BUTTON_HEIGHT;
@@ -363,31 +363,6 @@ impl Chrome for ConfirmPrompt {
 
     fn requires_composition(&self) -> bool {
         self.active
-    }
-
-    fn cursor_shape_at(
-        &self,
-        x: f32,
-        y: f32,
-        display: (f32, f32),
-        _windows: &[Window],
-        _workspaces: &crate::WorkspaceSnapshot,
-    ) -> Option<CursorShape> {
-        if !self.active {
-            return None;
-        }
-        let layout = self.layout(display);
-        let over_button = match self.style {
-            ConfirmPickStyle::YesNo => {
-                contains(layout.accept, x, y) || contains(layout.cancel, x, y)
-            }
-            ConfirmPickStyle::Grant => layout.grant.iter().any(|rect| contains(*rect, x, y)),
-        };
-        Some(if over_button {
-            CursorShape::Pointer
-        } else {
-            CursorShape::Default
-        })
     }
 
     fn update(&mut self, update: ChromeUpdate<'_>) {

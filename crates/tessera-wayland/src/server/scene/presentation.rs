@@ -40,10 +40,9 @@ impl Server {
             .unwrap_or_else(|| self.presentation_refresh_ns())
     }
 
-    /// Complete every `wp_presentation_feedback` queued on a surface whose frame
-    /// just reached the display (ADR-0122). Feedback for surfaces the presented
-    /// frame did not sample stays queued until it is presented or the surface is
-    /// destroyed: a client must never be told about a frame it did not see.
+    /// Complete feedback for surfaces sampled by the accepted submission.
+    /// The timestamp marks software submission. DRM reports the physical flip
+    /// separately. Unsampled feedback stays queued until sampled or discarded.
     ///
     /// [`PresentedSurfaces::Nothing`] completes nothing. A cursor-plane-only
     /// commit or a no-damage cycle drives no frame that samples client
@@ -56,6 +55,7 @@ impl Server {
         session_locked: bool,
         presented: PresentedSurfaces<'_>,
         outputs: Option<&[&str]>,
+        output_sample: &dyn Fn(&str) -> Option<std::num::NonZeroU64>,
     ) -> usize {
         if matches!(presented, PresentedSurfaces::Nothing) {
             return 0;
@@ -96,11 +96,10 @@ impl Server {
                 && !drew_preview_sources
                 && !ids.contains(&(rec.resource as usize))
             {
-                // This frame reached the display but did not sample this
-                // surface, so its first content frame is still ahead of it.
+                // The submission did not sample this surface.
                 continue;
             }
-            let connector = human_output_connector_for_window(&self.state, rec.window.id);
+            let connector = self.presentation_connector(rec);
             let refresh_ns = self.presentation_refresh_ns_for(connector);
             let pending = std::mem::take(&mut rec.presentation_feedback);
             for fb in pending {
@@ -114,6 +113,21 @@ impl Server {
                         std::ptr::null_mut(),
                         None,
                     );
+                    log::trace!(target: "tessera::scanout",
+                        "feedback={} sequence={seq} feedback_ns={now_ns} frame={} output={connector:?} surface={} shell_panel={}",
+                        ffi::wl_resource_get_id(fb), connector.and_then(output_sample).map_or(0, |id| id.get()),
+                        ffi::wl_resource_get_id(rec.resource), !rec.shell_panel.is_null());
+                    if log::log_enabled!(target: crate::app_frame::TARGET, log::Level::Trace) {
+                        let frame = connector.and_then(output_sample).map_or(0, |id| id.get());
+                        let feedback = ffi::wl_resource_get_id(fb);
+                        crate::app_frame::event(
+                            p,
+                            now_ns,
+                            format_args!(
+                                "event=feedback feedback={feedback} sequence={seq} output={connector:?} frame={frame}"
+                            ),
+                        );
+                    }
                     post_presentation_presented(fb, now_ns, refresh_ns, seq);
                     ffi::wl_resource_destroy(fb);
                 }
@@ -147,8 +161,15 @@ impl Server {
         let Some(outputs) = outputs else {
             return true;
         };
-        human_output_connector_for_window(&self.state, rec.window.id)
+        self.presentation_connector(rec)
             .is_none_or(|connector| outputs.contains(&connector))
+    }
+
+    fn presentation_connector(&self, rec: &SurfaceRec) -> Option<&str> {
+        // Children inherit their toplevel's output. Their own WindowId has no
+        // workspace placement and would otherwise fall back to the primary.
+        let root = unsafe { surface_root_toplevel(std::ptr::from_ref(rec).cast_mut()).as_ref() };
+        human_output_connector_for_window(&self.state, root.unwrap_or(rec).window.id)
     }
 
     /// Fire pending frame callbacks for surfaces that are actually visible on
@@ -177,17 +198,29 @@ impl Server {
         presented: PresentedSurfaces<'_>,
         outputs: Option<&[&str]>,
     ) -> usize {
+        self.send_frame_callbacks_with_output_samples(time_ms, presented, outputs, &|_| None)
+    }
+
+    /// As above, with a diagnostic frame ID for each accepted output-target
+    /// submission. The resolver is consulted only for traced feedback.
+    pub fn send_frame_callbacks_with_output_samples(
+        &mut self,
+        time_ms: u32,
+        presented: PresentedSurfaces<'_>,
+        outputs: Option<&[&str]>,
+        output_sample: &dyn Fn(&str) -> Option<std::num::NonZeroU64>,
+    ) -> usize {
         let visible = self.visible();
         let occluded = self.occluded_window_ids();
         let session_locked = self.state.session_lock_phase.is_active();
-        // Presentation feedback shares the frame-callback completion point: both
-        // report the frame that just reached the display (ADR-0122).
+        // Feedback and frame callbacks share the software completion point.
         self.complete_presentation_feedback(
             &visible,
             &occluded,
             session_locked,
             presented,
             outputs,
+            output_sample,
         );
         let transition_now_ms = self.now_ms();
         let background_due =
@@ -216,6 +249,20 @@ impl Server {
             }
             let before = sent;
             let pending_cb = std::mem::take(&mut rec.frame_callbacks);
+            if !pending_cb.is_empty()
+                && log::log_enabled!(target: crate::app_frame::TARGET, log::Level::Trace)
+            {
+                unsafe {
+                    crate::app_frame::event(
+                        p,
+                        crate::monotonic_ns(),
+                        format_args!(
+                            "event=callback count={} visible={physically_visible}",
+                            pending_cb.len(),
+                        ),
+                    );
+                }
+            }
             for cb in pending_cb {
                 unsafe {
                     ffi::wl_resource_set_implementation(
@@ -306,7 +353,7 @@ impl Server {
             }
             marked_any = true;
             if let Some(presented) = outputs {
-                if let Some(owner) = human_output_connector_for_window(&self.state, rec.window.id)
+                if let Some(owner) = self.presentation_connector(rec)
                     && presented.contains(&owner)
                 {
                     let owner = owner.to_owned();
@@ -695,8 +742,8 @@ unsafe fn post_presentation_presented(
         tv_sec_lo,
         tv_nsec,
         refresh,
-        seq_lo,
         seq_hi,
+        seq_lo,
         flags,
     ] = presented_fields(now_ns, refresh_ns, seq);
     unsafe {
@@ -707,8 +754,8 @@ unsafe fn post_presentation_presented(
             tv_sec_lo,
             tv_nsec,
             refresh,
-            seq_lo,
             seq_hi,
+            seq_lo,
             flags,
         );
     }
@@ -726,8 +773,8 @@ pub(super) fn presented_fields(now_ns: u64, refresh_ns: u32, seq: u64) -> [u32; 
         (secs & 0xffff_ffff) as u32,
         nsec,
         refresh_ns,
-        (seq & 0xffff_ffff) as u32,
         (seq >> 32) as u32,
+        seq as u32,
         0,
     ]
 }

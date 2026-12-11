@@ -1,4 +1,4 @@
-use crate::runtime::commands::journal_effect_and_broadcast;
+use crate::runtime::commands::journal_mutation_effect_and_broadcast;
 use crate::runtime::interaction_domain::InteractionDomainCaptureContext;
 use crate::runtime::window_capture::WindowCaptureContext;
 use tessera_composite::capture::{CapturedPixels, PendingReadback, StreamPixels, encode_capture};
@@ -140,7 +140,7 @@ fn send_completion(
 pub(in crate::runtime) enum CaptureTarget {
     Screenshot {
         path: String,
-        command: tessera_protocol::Command,
+        mutation: tessera_protocol::JournalMutation,
         ts_mono_ms: u64,
         origin: tessera_protocol::Origin,
     },
@@ -183,7 +183,7 @@ enum CaptureJob {
     Screenshot {
         capture: CapturedPixels,
         path: String,
-        command: tessera_protocol::Command,
+        mutation: tessera_protocol::JournalMutation,
         ts_mono_ms: u64,
         origin: tessera_protocol::Origin,
     },
@@ -231,7 +231,7 @@ pub(in crate::runtime) enum CaptureCompletion {
     /// `Applied` means the destination file was durably committed.
     ScreenshotSaved {
         path: String,
-        command: tessera_protocol::Command,
+        mutation: tessera_protocol::JournalMutation,
         ts_mono_ms: u64,
         origin: tessera_protocol::Origin,
         security_generation: u64,
@@ -325,7 +325,7 @@ impl CaptureWorker {
                         CaptureJob::Screenshot {
                             capture,
                             path,
-                            command,
+                            mutation,
                             ts_mono_ms,
                             origin,
                         } => {
@@ -374,7 +374,7 @@ impl CaptureWorker {
                                 worker_wake.as_ref(),
                                 CaptureCompletion::ScreenshotSaved {
                                     path,
-                                    command,
+                                    mutation,
                                     ts_mono_ms,
                                     origin,
                                     security_generation: generation,
@@ -722,17 +722,17 @@ pub(in crate::runtime) fn refuse_capture_target(
     }
     match target {
         CaptureTarget::Screenshot {
-            command,
+            mutation,
             ts_mono_ms,
             origin,
             ..
         } => {
-            journal_effect_and_broadcast(
+            journal_mutation_effect_and_broadcast(
                 journal,
                 ipc,
                 ts_mono_ms,
                 origin,
-                command,
+                mutation,
                 tessera_protocol::Effect::Refused { reason },
             );
         }
@@ -768,13 +768,13 @@ pub(in crate::runtime) fn queue_captured_pixels(
     let job = match target {
         CaptureTarget::Screenshot {
             path,
-            command,
+            mutation,
             ts_mono_ms,
             origin,
         } => CaptureJob::Screenshot {
             capture,
             path,
-            command,
+            mutation,
             ts_mono_ms,
             origin,
         },
@@ -805,13 +805,13 @@ pub(in crate::runtime) fn queue_captured_pixels(
         let target = match *job {
             CaptureJob::Screenshot {
                 path,
-                command,
+                mutation,
                 ts_mono_ms,
                 origin,
                 ..
             } => CaptureTarget::Screenshot {
                 path,
-                command,
+                mutation,
                 ts_mono_ms,
                 origin,
             },

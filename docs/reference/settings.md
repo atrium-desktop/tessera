@@ -57,16 +57,19 @@ counter, and one mutation journal.
 
 ## Permission
 
-Under the default agent lockdown an anonymous IPC connection is query-only.
-Settings claims the built-in `tessera-settings` scope, which the compositor
+An anonymous IPC connection holds no observation or command capability
+(fail-closed, [ADR-0304](../adr/0304-fail-closed-authorization-reaches-every-first-party-client.md)).
+Every Settings connection claims the built-in `tessera-settings` scope, which the compositor
 grants to `/usr/bin/tessera-settings`, `/usr/local/bin/tessera-settings`, and
 — in a debug build — the `tessera-settings` binary beside the running
 `tessera` executable (see `[ipc.scope_executables]` in the
-[Configuration Reference](config.md)). The scope permits settings
-transactions and focuses only a window whose app id is Settings, so a later
-invocation can raise the running window. A copy of Settings the compositor
-does not recognize opens **read-only**: it shows live settings, labels itself
-read-only, and refuses each edit with the reason.
+[Configuration Reference](config.md)). The scope observes settings, windows,
+outputs and system status, permits settings transactions, and focuses only a
+window Settings owns, so a later invocation can raise the running window.
+When the compositor grants the scope but withholds the `session` capability,
+Settings opens **read-only**: it shows live settings, labels itself
+read-only, and refuses each edit with the reason. A copy of Settings whose
+scope claim is refused has nothing it may observe and reports the refusal.
 
 ## Live Controls
 

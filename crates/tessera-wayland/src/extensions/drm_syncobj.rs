@@ -108,10 +108,61 @@ const SURFACE_ERR_NO_ACQUIRE_POINT: u32 = 4;
 const SURFACE_ERR_NO_RELEASE_POINT: u32 = 5;
 const SURFACE_ERR_CONFLICTING_POINTS: u32 = 6;
 
-/// Bounded sample-time wait when a client committed a future acquire timeline
-/// point whose GPU batch still had not arrived by render time (2 ms, never
-/// called during `wl_surface.commit`).
-const SAMPLE_ACQUIRE_AVAILABLE_WAIT_NS: u64 = 2_000_000;
+// Linux <linux/dma-buf.h> UAPI for exporting implicit writer fences as a sync_file
+// (Linux >= 6.0): `_IOWR('b', 2, struct dma_buf_export_sync_file)`.
+const DMA_BUF_SYNC_READ: u32 = 1 << 0;
+const DMA_BUF_IOCTL_EXPORT_SYNC_FILE: c_ulong = 0xC008_6202;
+
+#[repr(C)]
+struct DmaBufExportSyncFile {
+    flags: u32,
+    fd: i32,
+}
+
+const _: () = assert!(std::mem::size_of::<DmaBufExportSyncFile>() == 8);
+
+/// Snapshot any implicit writer fences attached to `dmabuf_fd` as a Linux
+/// `sync_file` (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE` with `DMA_BUF_SYNC_READ`,
+/// Linux >= 6.0, ADR-0302 `[INV-ARCH-103]`). Returns `None` on older kernels
+/// or non-dmabuf descriptors so callers degrade cleanly.
+pub(crate) fn export_dmabuf_read_sync_file(dmabuf_fd: RawFd) -> Option<OwnedFd> {
+    if dmabuf_fd < 0 {
+        return None;
+    }
+    let mut req = DmaBufExportSyncFile {
+        flags: DMA_BUF_SYNC_READ,
+        fd: -1,
+    };
+    // SAFETY: `req` matches kernel `struct dma_buf_export_sync_file` layout.
+    let rc = unsafe { crate::ioctl(dmabuf_fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &mut req) };
+    if rc == 0 && req.fd >= 0 {
+        // SAFETY: kernel returned a newly created owned sync_file fd.
+        Some(unsafe { OwnedFd::from_raw_fd(req.fd) })
+    } else {
+        None
+    }
+}
+
+/// Non-blocking check whether a Linux `sync_file` fd has already signaled
+/// (ADR-0302 `[INV-ARCH-103]`). Returns `true` when signaled or when no valid
+/// fd is attached; `false` while the GPU fence is still pending.
+pub(crate) fn sync_file_is_signaled(fd: i32) -> bool {
+    if fd < 0 {
+        return true;
+    }
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `pfd` is a valid stack-allocated `pollfd` for a single descriptor.
+    let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+    if rc > 0 {
+        (pfd.revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0
+    } else {
+        false
+    }
+}
 
 /// Open DRM render node supporting `DRM_CAP_SYNCOBJ_TIMELINE`.
 pub(crate) struct SyncobjDevice {
@@ -207,11 +258,11 @@ impl SyncobjTimeline {
         self.export_point_sync_file_inner(point, 0)
     }
 
-    /// Materialize a timeline point at sample time, allowing a brief bounded
-    /// `DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE` wait if the client submitted a
-    /// future point slightly after `wl_surface.commit`.
+    /// Strictly non-blocking attempt to materialize a timeline point at sample
+    /// time (ADR-0302 `[INV-ARCH-102]`: the frame thread must never block in
+    /// `DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT`).
     pub(crate) fn export_point_sync_file(&self, point: u64) -> Option<OwnedFd> {
-        self.export_point_sync_file_inner(point, SAMPLE_ACQUIRE_AVAILABLE_WAIT_NS)
+        self.export_point_sync_file_inner(point, 0)
     }
 
     fn export_point_sync_file_inner(&self, point: u64, wait_available_ns: u64) -> Option<OwnedFd> {
@@ -545,10 +596,10 @@ pub(crate) unsafe extern "C" fn drm_syncobj_manager_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::wp_linux_drm_syncobj_manager_v1_interface,
-            version.min(1) as c_int,
+            version,
             id,
         );
         if res.is_null() {
@@ -582,10 +633,10 @@ unsafe extern "C" fn syncobj_manager_get_surface(
             );
             return;
         }
-        let obj = ffi::checked_resource_create(
+        let obj = ffi::checked_child_resource_create(
             client,
+            resource,
             &ffi::wp_linux_drm_syncobj_surface_v1_interface,
-            1,
             id,
         );
         if obj.is_null() {
@@ -633,10 +684,10 @@ unsafe extern "C" fn syncobj_manager_import_timeline(
             );
             return;
         };
-        let obj = ffi::checked_resource_create(
+        let obj = ffi::checked_child_resource_create(
             client,
+            resource,
             &ffi::wp_linux_drm_syncobj_timeline_v1_interface,
-            1,
             id,
         );
         if obj.is_null() {
@@ -935,5 +986,35 @@ mod tests {
             5,
             "dropping an unsignaled SyncobjRelease must signal its release point"
         );
+    }
+
+    #[test]
+    fn sync_file_is_signaled_tracks_fd_readiness_non_blockingly() {
+        assert!(sync_file_is_signaled(-1));
+
+        let efd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        assert!(efd >= 0, "eventfd failed");
+        assert!(
+            !sync_file_is_signaled(efd),
+            "unsignaled fd must report not ready without blocking"
+        );
+
+        let val: u64 = 1;
+        let written = unsafe {
+            libc::write(
+                efd,
+                (&val as *const u64).cast::<std::ffi::c_void>(),
+                std::mem::size_of::<u64>(),
+            )
+        };
+        assert_eq!(written, 8);
+        assert!(
+            sync_file_is_signaled(efd),
+            "signaled fd must immediately report ready"
+        );
+        // Non-dmabuf fds must fail cleanly with None rather than panicking or leaking.
+        assert!(export_dmabuf_read_sync_file(-1).is_none());
+        assert!(export_dmabuf_read_sync_file(efd).is_none());
+        unsafe { crate::libc_close(efd) };
     }
 }

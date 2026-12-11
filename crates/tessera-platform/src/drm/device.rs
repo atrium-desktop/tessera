@@ -1347,7 +1347,11 @@ impl DrmBackend {
         let mut scanouts = (0..self.displays.outputs.len())
             .map(|_| None)
             .collect::<Vec<_>>();
+        let mut gpu_samples = Vec::new();
         for (&index, target) in indices.iter().zip(targets) {
+            if let Some(sample) = target.gpu_sample {
+                gpu_samples.push((index, sample));
+            }
             let epoch = target_composite_epoch(&target.connector);
             let output_underlay = overlays
                 .iter()
@@ -1396,6 +1400,9 @@ impl DrmBackend {
             false,
             overlays,
         )?;
+        for (index, sample) in gpu_samples {
+            self.slots[index].flip_timing.gpu_sample = Some(sample);
+        }
         merged_fences.push(local_fence);
         Ok(crate::sync::merge_completions(merged_fences))
     }
@@ -1530,8 +1537,9 @@ impl DrmBackend {
         if self.cursor_plane_active {
             self.hardware_cursor_failures = 0;
         }
-        overlay_scanout.acquire_fence = None;
         let slot = &mut self.slots[output_index];
+        slot.flip_timing
+            .submitted(commit_started, None, overlay_scanout.acquire_fence.take());
         if let Some(unretired) = slot.retiring_overlay.take() {
             log::warn!(
                 "drm: leaking retired overlay scanout on {} (plane {:?}) after a lost page-flip event",
@@ -1543,7 +1551,6 @@ impl DrmBackend {
         slot.current_overlay = Some(overlay_scanout);
         slot.pending = true;
         slot.submission_serial = slot.submission_serial.wrapping_add(1);
-        slot.flip_timing.commit_started = commit_started;
         self.pending_flips
             .insert(self.displays.outputs[output_index].crtc);
 

@@ -586,6 +586,27 @@ impl Server {
         self.windows_filtered(|_| true)
     }
 
+    /// Map every live mapped toplevel to its kernel-verified owning process id
+    /// (`wl_client_get_credentials`). Internal compositor authority metadata
+    /// only — never exposed on public IPC window snapshots.
+    pub fn window_owner_pids(
+        &self,
+    ) -> std::collections::HashMap<tessera_desktop::window::WindowId, u32> {
+        let mut map = std::collections::HashMap::new();
+        for pointer in self.state.live_surfaces() {
+            let surface = unsafe { &*pointer };
+            if !surface.mapped || surface.xdg_toplevel.is_null() {
+                continue;
+            }
+            if let Some(&pid) = self.state.client_process_ids.get(&surface.client_id)
+                && pid > 0
+            {
+                map.insert(surface.window.id, pid);
+            }
+        }
+        map
+    }
+
     fn windows_filtered(
         &self,
         in_set: impl Fn(&SurfaceRec) -> bool,
@@ -1557,6 +1578,27 @@ impl Server {
     /// the keyboard-focused inner client.
     pub fn text_input_event(&mut self, event: &tessera_primitives::input::TextInputEvent) {
         unsafe { extensions::forward_text_input_event(self.state.as_mut(), event) };
+    }
+
+    /// Commit a bounded UTF-8 string directly via `seat`'s live `text-input-v3`
+    /// session focused on `window`, without touching any other seat's IME
+    /// composition or selection (Stage 4 / ADR-0299).
+    pub fn commit_agent_text(
+        &mut self,
+        seat: tessera_authority::interaction_domain::SeatId,
+        window: tessera_desktop::window::WindowId,
+        text: &str,
+    ) -> Result<(), String> {
+        if self.session_locked() {
+            return Err("session is locked".into());
+        }
+        if !self.state.authority.seat_controls_window(seat, window) {
+            return Err("seat does not control target window".into());
+        }
+        let Some(_guard) = ActiveSeatGuard::enter_existing(self.state.as_mut(), seat) else {
+            return Err("domain seat is unavailable".into());
+        };
+        unsafe { extensions::commit_agent_text_on_seat(self.state.as_mut(), window, text) }
     }
 
     /// Forward a host touchpad gesture to gesture objects belonging to the

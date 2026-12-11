@@ -18,6 +18,7 @@ negative_knowledge: true
   [ADR-0207](0207-compositor-dbus-isolation-and-prebaked-cursor-strategy.md)
   (the session-bus `org.freedesktop.ScreenSaver` service lives in the idle
   daemon; the compositor stays D-Bus-free)
+- Amended by: [ADR-0304](0304-fail-closed-authorization-reaches-every-first-party-client.md) — *Fail-closed IPC authorization reaches every first-party client*: the idle scope also holds `ControlBacklight` to power the displays
 
 ---
 

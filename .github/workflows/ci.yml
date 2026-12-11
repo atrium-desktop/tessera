@@ -96,6 +96,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Test window pacing analysis
+        run: python3 -B -m unittest discover -s scripts -p test_window_pace.py
       - uses: dtolnay/rust-toolchain@1.97.1
       - name: Set up sccache
         uses: mozilla-actions/sccache-action@v0.0.9
@@ -117,6 +119,8 @@ jobs:
           -p tessera-wayland
       - name: Test native-free root suites
         run: cargo nextest run --profile ci --locked -p tessera-tests --no-default-features
+      - name: Test the Tessera reference window on a private Wayland display
+        run: cargo test --locked -p tessera-tests --no-default-features --features window-pacing --test e2e reference_window_pace::
       - name: Build tessera-wayland-protocols
         run: cargo build --locked -p tessera-wayland-protocols
 
@@ -169,6 +173,10 @@ jobs:
           sudo meson install -C optics/build
           sudo ldconfig
           pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders
+      - name: Test the locked Optics application's window pacing
+        run: >-
+          cargo test --locked -p tessera-tests --no-default-features --features optics-window-pacing
+          --test e2e window_pace::
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest

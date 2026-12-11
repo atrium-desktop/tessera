@@ -17,6 +17,7 @@ mod confirm_pick;
 mod damage;
 mod event_loop;
 mod frame_mailbox;
+mod gpu_timing;
 mod icon_upload;
 mod idle;
 mod input;
@@ -218,6 +219,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // PNG compression and file writes run here instead of pausing the
     // compositor frame thread after GPU readback.
     let capture_worker = CaptureWorker::spawn()?;
+    let linear_images = match &*host {
+        tessera_platform::host::Host::Drm(drm) => drm.linear_image_allocator(device),
+        _ => None,
+    };
+    let mut wallpaper_loader = WallpaperLoader::spawn(
+        capture_worker.wake_handle(),
+        std::sync::Arc::clone(device),
+        linear_images,
+    )?;
+    wallpaper_loader.configure(
+        config.as_ref(),
+        config_path.as_deref(),
+        host.physical_size(),
+    );
+    wallpaper_loader.start(false);
     // XDG cursor theme cache for the software cursor on direct KMS.
     let mut cursor_cache = cursor::CursorCache::default();
     cursor_cache.set_preferences(
@@ -374,14 +390,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let interaction_domain_damage_sequence = 0u64;
     let start = std::time::Instant::now();
 
-    let mut wallpaper_loader = WallpaperLoader::spawn(capture_worker.wake_handle())?;
-    wallpaper_loader.configure(
-        config.as_ref(),
-        config_path.as_deref(),
-        host.physical_size(),
-    );
-    wallpaper_loader.start(false);
-
     let clear = clear_color(desktop_preferences.color_scheme);
     let frame_count: u64 = 0;
 
@@ -445,9 +453,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         icons: icon_cache.as_icon_set(),
         position: tessera_desktop::dock::DockPosition::default(),
     });
-    if let Some(config) = config.as_ref() {
-        config::warn_deprecated_keys(config);
-    }
     // Unified eight-zone perimeter Hot Zones (ADR-0254): owns edge/corner
     // proximity reveal and Hover/Click summoning for mounted chrome surfaces.
     // Until the shell reports its dock edge, the configured edge places the
@@ -916,6 +921,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         sched_watchdog,
         frame_telemetry: tessera_composite::presentation::FrameTelemetry::new(),
         active_frame_profile: tessera_composite::presentation::FrameProfile::default(),
+        gpu_timing: gpu_timing::GpuTiming::default(),
         device,
         host,
         surface,
@@ -957,7 +963,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             pending_interaction_domain_capture,
             interaction_domain_damage_sequence,
             agent_activity_sequence,
-            observations: ObservationRegistry::default(),
+            observations: ObservationRegistry::with_lifetime(live.compositor_lifetime()),
             previous_agent_suspended,
             automatically_paused_interaction_domains,
             last_interaction_domain_revision,

@@ -13,6 +13,7 @@ superseded_by: null
 - Amended by: [ADR-0188](0188-out-of-process-casting-and-discovery-service.md) — *Out-of-Process Casting and Discovery Service, and the Control-Center Cast Surface*
 - Amended by: [ADR-0238](0238-settings-is-a-standalone-application-behind-its-own-scope.md) — a fifth   built-in scope
 - Amended by: [ADR-0271](0271-content-type-hints-connector-content-type-and-screensaver-inhibit-bridge.md) — a sixth built-in scope, `tessera-idle`, holding only `IdleInhibit`
+- Amended by: [ADR-0304](0304-fail-closed-authorization-reaches-every-first-party-client.md) — *Fail-closed IPC authorization reaches every first-party client*: the CLI scopes also admit the compositor's own executable
 
 ## Context
 

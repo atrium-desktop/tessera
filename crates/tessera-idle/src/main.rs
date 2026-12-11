@@ -646,9 +646,12 @@ impl Daemon {
             session: false,
             interaction_domain: false,
         };
-        let result = tessera_ipc::Client::connect_with_timeout(
+        // Display power is granted to the idle scope; an anonymous
+        // connection holds no command capability (fail-closed).
+        let result = tessera_ipc::Client::connect_scoped_with_timeout(
             &self.ipc_socket,
             requested,
+            tessera_protocol::LOCAL_IDLE_SCOPE,
             // The compositor bounds the authoritative main-loop receipt at
             // two seconds. Leave transport headroom so that timeout can be
             // returned as a real refusal rather than racing the socket timer.

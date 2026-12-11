@@ -15,4 +15,5 @@ history.
 | [Vision and Scope](vision.md) | Product direction, principles, and non-goals |
 | [Roadmap](roadmap.md) | The milestone sequence from nested bring-up to the agent phase |
 | [The Agent Phase](agent-phase.md) | The M10 blueprint: where the compositor stops and how the AI ecosystem attaches |
+| [Computer-use Roadmap](computer-use-roadmap.md) | Implementation stages and acceptance gates for simultaneous human and Agent use |
 | [Comparative Survey](comparative-survey.md) | What tessera borrows from GNOME, KDE, sway, river, niri, macOS, and Xfce, and what it rejects |

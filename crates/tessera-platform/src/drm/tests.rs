@@ -621,37 +621,35 @@ fn flip_timing_uses_the_kernel_event_and_is_scoped_to_the_slot() {
     use std::time::Duration;
 
     let crtc = |raw| crtc::Handle::from(std::num::NonZeroU32::new(raw).unwrap());
-    let mut first = FlipTiming {
-        commit_started: Some(Duration::from_millis(10)),
-        ..Default::default()
+    let mut first = FlipTiming::default();
+    let mut other = FlipTiming::default();
+    let event = |frame, ms, id| control::PageFlipEvent {
+        frame,
+        duration: Duration::from_millis(ms),
+        crtc: crtc(id),
     };
-    let mut second = FlipTiming::default();
-    first.complete(&control::PageFlipEvent {
-        frame: 40,
-        duration: Duration::from_millis(12),
-        crtc: crtc(1),
-    });
-    second.complete(&control::PageFlipEvent {
-        frame: 60,
-        duration: Duration::from_millis(15),
-        crtc: crtc(2),
-    });
+    first.submitted(Some(Duration::from_millis(10)), None, None);
+    first.complete(&event(u32::MAX, 12, 1), "eDP-1", true);
+    other.complete(&event(60, 15, 2), "DP-1", false);
     assert_eq!(first.latest.unwrap().commit_to_flip_us, Some(2_000));
     assert_eq!(first.latest.unwrap().interval_us, None);
-    assert_eq!(second.latest.unwrap().commit_to_flip_us, None);
+    assert_eq!(other.latest.unwrap().flip_mono_us, None);
 
-    first.complete(&control::PageFlipEvent {
-        frame: 41,
-        duration: Duration::from_millis(20),
-        crtc: crtc(1),
-    });
-    assert_eq!(first.latest.unwrap().interval_us, Some(8_000));
-    assert_eq!(second.latest.unwrap().sequence, 60);
+    first.complete(&event(1, 28, 1), "eDP-1", true);
+    first.complete(&event(2, 36, 1), "eDP-1", true);
+    let gap = first.latest.unwrap().last_vblank_gap.unwrap();
+    assert_eq!(
+        (gap.sequence, gap.vblanks, gap.interval_us, gap.flip_mono_us),
+        (1, 2, 16_000, Some(28_000))
+    );
+    assert_eq!(first.latest.unwrap().flip_mono_us, Some(36_000));
+    assert_eq!(first.intervals.stats().max_us, 16_000);
     assert_eq!(first.commit_to_flip.stats().samples, 1);
-    assert_eq!(first.commit_to_flip.stats().max_us, 2_000);
-    assert_eq!(first.intervals.stats().samples, 1);
-    assert_eq!(first.intervals.stats().p99_us, 8_000);
-    assert_eq!(second.intervals.stats().samples, 0);
+    assert!(other.latest.unwrap().last_vblank_gap.is_none());
+    assert_eq!(other.intervals.stats().samples, 0);
+
+    first.complete(&event(0, 44, 1), "eDP-1", true);
+    assert!(first.latest.unwrap().last_vblank_gap.is_none());
 }
 
 #[test]
@@ -703,17 +701,25 @@ fn per_crtc_modeset_tracks_each_slot_independently() {
         receipt: receipt.clone(),
     };
     assert!(!lock.presented_on(&slots[0]));
-    slots[1].mark_flip_presented(&control::PageFlipEvent {
-        frame: 1,
-        duration: Duration::ZERO,
-        crtc: crtc::Handle::from(raw(2)),
-    });
+    slots[1].mark_flip_presented(
+        &control::PageFlipEvent {
+            frame: 1,
+            duration: Duration::ZERO,
+            crtc: crtc::Handle::from(raw(2)),
+        },
+        "DP-2",
+        true,
+    );
     assert_eq!(receipt.state(), FlipState::Pending);
-    slots[0].mark_flip_presented(&control::PageFlipEvent {
-        frame: 2,
-        duration: Duration::ZERO,
-        crtc: crtc::Handle::from(raw(1)),
-    });
+    slots[0].mark_flip_presented(
+        &control::PageFlipEvent {
+            frame: 2,
+            duration: Duration::ZERO,
+            crtc: crtc::Handle::from(raw(1)),
+        },
+        "DP-1",
+        true,
+    );
     assert!(lock.presented_on(&slots[0]));
     slots[0].mark_scanout_disabled();
     assert!(!lock.presented_on(&slots[0]));

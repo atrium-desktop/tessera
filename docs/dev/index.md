@@ -7,6 +7,7 @@ the other `docs/` sections; see the [documentation index](../index.md).
 
 | Page | Purpose |
 |------|---------|
+| [Computer-use contract RFC](rfc/rfc-0001-computer-use-contract.md) | Draft native IPC and MCP cutover, mixed-version behavior and open review questions |
 | [Setup](setup.md) | Toolchain, dependencies, and environment preparation |
 | [Local Verification](local-verification.md) | Starting a source-tree session, checking changes by hand, debugging, and hot reload |
 | [Verification](verification/index.md) | Running Tessera during development and checking changes by hand: the manual verification playbook, surface and VT/DRM procedures, and hardware acceptance gates |

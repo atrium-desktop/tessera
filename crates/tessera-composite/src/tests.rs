@@ -449,6 +449,74 @@ fn shm_upload_plan_distinguishes_full_empty_and_region() {
     );
 }
 
+#[test]
+fn pending_flip_upload_reuses_the_texture_and_draw_reads_the_new_region() {
+    use tessera_primitives::{Rect, SurfaceGeometry};
+    let device = optics_gfx::Device::new(true, &[], &[], 2).unwrap();
+    let surface = optics_gfx::Surface::offscreen_readback(&device, 4, 2).unwrap();
+    let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
+    let mut renderer = Renderer::new();
+    let mut pixels = [0u8; 32];
+    for p in pixels.chunks_exact_mut(4) {
+        p[3] = 255;
+    }
+    let damage = [Rect::new(1, 1, 1, 1)];
+    let mut source = shm_frame(4, 2, SurfaceGeometry::default(), &damage, true);
+    source.pixels = &pixels;
+    let mut draw = |renderer: &mut Renderer, source: &SurfacePixels<'_>| {
+        let mut frame = surface.begin_frame().unwrap();
+        let session = canvas
+            .begin_session(
+                &mut frame,
+                optics_gfx::CanvasPassOptions {
+                    clear: Some(0xff00_0000),
+                    damage: vec![],
+                },
+            )
+            .unwrap();
+        renderer.draw_toplevels(&device, &session, std::slice::from_ref(source), (0.0, 0.0));
+        session.end().unwrap();
+        frame.submit().unwrap().present().unwrap();
+    };
+    renderer.prepare_pending_shm(&device, std::slice::from_ref(&source));
+    assert!(renderer.cache.is_empty());
+    draw(&mut renderer, &source);
+    let handle = renderer.cache[&source.id].image.as_raw();
+    let mut updated = pixels;
+    updated[22] = 255;
+    source.pixels = &updated;
+    source.damage_full = false;
+    source.generation += 1;
+    renderer.prepare_pending_shm(&device, std::slice::from_ref(&source));
+    assert_eq!(renderer.cache[&source.id].generation, source.generation);
+    assert_eq!(renderer.cache[&source.id].image.as_raw(), handle);
+    draw(&mut renderer, &source);
+    let mut rgba = [0u8; 32];
+    surface.read_pixels(&mut rgba).unwrap();
+    assert!(rgba[20] >= 253);
+    assert!(rgba[16] <= 2 && rgba[24] <= 2);
+
+    // A clipped panel may reuse a slot containing arbitrary old pixels
+    // outside its committed footprint. They must never reach the output.
+    source.geometry.output_clip = Some(Rect::new(1, 1, 1, 1));
+    let opaque_white = [255u8; 32];
+    source.pixels = &opaque_white;
+    source.damage_full = true;
+    source.generation += 1;
+    draw(&mut renderer, &source);
+    surface.read_pixels(&mut rgba).unwrap();
+    for (index, pixel) in rgba.chunks_exact(4).enumerate() {
+        assert!(
+            if index == 5 {
+                pixel[0] >= 253
+            } else {
+                pixel[0] <= 2
+            },
+            "{index}: {pixel:?}"
+        );
+    }
+}
+
 /// `destination_size` covers the four viewport/scale combinations.
 #[test]
 fn destination_size_handles_viewport_and_scale() {

@@ -49,10 +49,10 @@ pub(crate) unsafe extern "C" fn pointer_constraints_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::zwp_pointer_constraints_v1_interface,
-            version as c_int,
+            version,
             id,
         );
         if res.is_null() {
@@ -135,13 +135,12 @@ unsafe fn create_pointer_constraint(
             );
             return;
         }
-        let ver = ffi::wl_resource_get_version(manager);
         let interface = if locked {
             &ffi::zwp_locked_pointer_v1_interface
         } else {
             &ffi::zwp_confined_pointer_v1_interface
         };
-        let res = ffi::checked_resource_create(client, interface, ver, id);
+        let res = ffi::checked_child_resource_create(client, manager, interface, id);
         if res.is_null() {
             return;
         }

@@ -120,6 +120,12 @@ impl Dispatch<TesseraShellPanelV1, ()> for Peer {
     }
 }
 
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
+    zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+};
+wayland_client::delegate_noop!(Peer: ignore ZwpLinuxDmabufV1);
+wayland_client::delegate_noop!(Peer: ignore ZwpLinuxBufferParamsV1);
 wayland_client::delegate_noop!(Peer: ignore wl_compositor::WlCompositor);
 wayland_client::delegate_noop!(Peer: ignore wl_surface::WlSurface);
 wayland_client::delegate_noop!(Peer: ignore wl_shm::WlShm);
@@ -231,7 +237,7 @@ impl Client {
     }
 }
 
-/// A bound shell panel with its surface and an attached full-size buffer.
+/// A bound shell panel with its surface and current buffer.
 struct Panel {
     surface: wl_surface::WlSurface,
     panel: TesseraShellPanelV1,
@@ -260,6 +266,10 @@ impl Panel {
     fn map(&mut self, server: &mut Server, client: &mut Client) {
         let (serial, width, height) = *client.peer.configures.last().expect("configure");
         self.panel.ack_configure(serial);
+        self.attach(server, client, width, height);
+    }
+
+    fn attach(&mut self, server: &mut Server, client: &mut Client, width: u32, height: u32) {
         let shm: wl_shm::WlShm = client.bind("wl_shm");
         let stride = width as i32 * 4;
         let len = stride as u64 * u64::from(height);
@@ -294,7 +304,16 @@ impl Panel {
 }
 
 fn shell_server() -> Server {
-    let mut server = Server::new_without_listener().unwrap();
+    let mut server = Server::create_display(
+        crate::server::SocketSpec::None,
+        true,
+        false,
+        Vec::new(),
+        None,
+        Vec::new(),
+        None,
+    )
+    .unwrap();
     server.set_output_geometry(tessera_desktop::output::OutputGeometry {
         mode: tessera_desktop::output::OutputMode {
             width: 640,
@@ -344,6 +363,55 @@ fn a_new_generation_disconnects_the_previous_one() {
     assert!(first.disconnected(&mut server));
     assert!(second.global("tessera_shell_v1").is_some());
     assert!(server.shell_client_connected());
+}
+
+#[test]
+fn shell_panel_paint_bounds_follow_the_commit_and_preserve_input_coordinates() {
+    let mut server = shell_server();
+    let stream = server.connect_shell_client().unwrap();
+    let mut client = Client::new(&mut server, stream);
+    let mut panel = bind_panel(&mut server, &mut client);
+    use tessera_primitives::{Point, Rect, Size};
+    panel.input_region(&client, &[(580, 10, 40, 30)]);
+    panel.map(&mut server, &mut client);
+    let origin = server.output_logical_rect().origin;
+    let configures = client.peer.configures.len();
+    panel.panel.set_buffer_rect(120, 80, 64, 48);
+    panel.panel.set_paint_bounds(130, 85, 40, 25);
+    assert!(client.roundtrip(&mut server));
+    let original = &server.shell_panel_frames()[0];
+    assert_eq!(original.geometry.position, origin);
+    assert!(original.geometry.output_clip.is_none());
+
+    panel.attach(&mut server, &mut client, 64, 48);
+    let cropped = &server.shell_panel_frames()[0];
+    assert_eq!((cropped.width, cropped.height), (64, 48));
+    assert_eq!(
+        cropped.geometry.position,
+        Point {
+            x: origin.x + 120,
+            y: origin.y + 80
+        }
+    );
+    assert_eq!(cropped.geometry.viewport_dst, Some(Size { w: 64, h: 48 }));
+    assert_eq!(
+        cropped.geometry.output_clip,
+        Some(Rect::new(origin.x + 130, origin.y + 85, 40, 25))
+    );
+    assert_eq!(client.peer.configures.len(), configures);
+    let id = server.shell_panel_surface_id().unwrap();
+    server.pointer_motion(590.0, 20.0, 0.0, 0.0, 0.0, 0.0);
+    assert_eq!(server.state.pointer_focus as usize, id);
+    server.pointer_motion(135.0, 90.0, 0.0, 0.0, 0.0, 0.0);
+    assert_ne!(server.state.pointer_focus as usize, id);
+
+    panel.panel.set_paint_bounds(0, 0, 0, 0);
+    panel.panel.set_buffer_rect(0, 0, 0, 0);
+    panel.attach(&mut server, &mut client, 640, 400);
+    let restored = &server.shell_panel_frames()[0];
+    assert_eq!(restored.geometry.position, origin);
+    assert!(restored.geometry.output_clip.is_none());
+    assert!(restored.geometry.viewport_dst.is_none());
 }
 
 #[test]
@@ -536,6 +604,83 @@ fn backdrop_bodies_follow_the_presented_panel_commit() {
     panel.surface.commit();
     assert!(client.roundtrip(&mut server));
     assert!(server.shell_backdrop_bodies().is_empty());
+}
+
+#[test]
+fn a_late_panel_buffer_waits_for_its_fence_without_blocking_the_desktop() {
+    use std::io::Write;
+    use std::os::fd::{FromRawFd, IntoRawFd};
+    let mut server = shell_server();
+    let stream = server.connect_shell_client().unwrap();
+    let mut client = Client::new(&mut server, stream);
+    let panel = bind_panel(&mut server, &mut client);
+    panel
+        .panel
+        .ack_configure(client.peer.configures.last().unwrap().0);
+    let dmabuf: ZwpLinuxDmabufV1 = client.bind("zwp_linux_dmabuf_v1");
+    let [rec] = server.state.surfaces[..] else {
+        panic!("expected a single panel")
+    };
+    let mut buffers = Vec::new();
+
+    for (index, x) in [120, 240].into_iter().enumerate() {
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(64 * 48 * 4).unwrap();
+        let params = dmabuf.create_params(&client.queue.handle(), ());
+        params.add(file.as_fd(), 0, 0, 64 * 4, 0, 0);
+        let buffer = params.create_immed(
+            64,
+            48,
+            u32::from_le_bytes(*b"AR24"),
+            Flags::empty(),
+            &client.queue.handle(),
+            (),
+        );
+        params.destroy();
+        // Stand in for the exported kernel acquire point with a pollable FD.
+        // Buffer creation, attachment, fence dispatch and visibility run through
+        // the real protocol/server without requiring a render device in CI.
+        let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        assert!(fd >= 0);
+        let mut signal = unsafe { std::fs::File::from_raw_fd(fd) };
+        unsafe {
+            (*rec).committed_acquire_fence = signal.try_clone().unwrap().into_raw_fd();
+        }
+        panel.panel.set_buffer_rect(x, 0, 64, 48);
+        panel.panel.set_paint_bounds(x, 0, 64, 48);
+        panel.panel.set_backdrop_bodies(
+            [x as f32, 0.0, 64.0, 48.0, 4.0, 1.0]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+        );
+        panel.surface.attach(Some(&buffer), 0, 0);
+        panel.surface.commit();
+        assert!(client.roundtrip(&mut server));
+        // Advancing well past the generic hold deadline must never put a
+        // stalled shell fence into the compositor's GPU queue.
+        assert!(!unsafe { crate::protocol::promote_staged_dmabuf(rec, u64::MAX) });
+        assert!(server.next_staged_dmabuf_wake_in().is_none());
+        let before = server.shell_panel_dmabuf_frames();
+        assert_eq!(before.len(), index);
+        if let Some(old) = before.first() {
+            assert_eq!(old.geometry.position.x, 120);
+            assert_eq!(server.shell_backdrop_bodies()[0].bounds[0], 120.0);
+        }
+        assert!(server.ping_shell_client());
+        assert!(client.roundtrip(&mut server));
+        panel.panel.pong(*client.peer.pings.last().unwrap());
+        // This request belongs to a later surface commit.
+        panel.panel.set_buffer_rect(0, 0, 0, 0);
+        assert!(client.roundtrip(&mut server));
+        signal.write_all(&1u64.to_ne_bytes()).unwrap();
+        assert!(client.roundtrip(&mut server));
+        let frame = &server.shell_panel_dmabuf_frames()[0];
+        assert_eq!(frame.geometry.position.x, x);
+        assert_eq!(frame.geometry.output_clip.unwrap().origin.x, x);
+        assert_eq!(server.shell_backdrop_bodies()[0].bounds[0], x as f32);
+        buffers.push(buffer);
+    }
 }
 
 #[test]

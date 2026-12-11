@@ -6,7 +6,7 @@ fn get_windows_returns_the_live_snapshot() {
     let handler = Arc::new(TestHandler::query(sample_windows()));
     let _server = Server::start(&path, handler).expect("bind");
 
-    let mut client = Client::connect(&path).expect("connect");
+    let mut client = connect_owner(&path, ConnectionCapabilities::QUERY);
     let windows = client.windows().expect("get_windows");
     assert_eq!(windows.len(), 2);
     assert_eq!(windows[0].id, WindowId(1));
@@ -22,7 +22,7 @@ fn repeated_requests_on_one_connection() {
     let handler = Arc::new(TestHandler::query(sample_windows()));
     let _server = Server::start(&path, handler).expect("bind");
 
-    let mut client = Client::connect(&path).expect("connect");
+    let mut client = connect_owner(&path, ConnectionCapabilities::QUERY);
     let first = client.windows().expect("first get");
     let second = client.windows().expect("second get");
     assert_eq!(first.len(), second.len());
@@ -197,6 +197,7 @@ fn wrong_protocol_version_is_refused_at_handshake() {
         scope: None,
         lease: None,
         agent: None,
+        delegated_subject: None,
     };
     tessera_ipc::codec::write_msg(&mut s, &bad).unwrap();
     let resp: tessera_protocol::Response = tessera_ipc::codec::read_msg(&mut s).unwrap();
@@ -219,14 +220,13 @@ fn rejected_command_admission_does_not_acknowledge_queueing() {
         .reject_command_admission
         .store(true, Ordering::Relaxed);
     let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
-    let mut client = Client::connect_with(
+    let mut client = connect_owner(
         &path,
         ConnectionCapabilities {
             control: true,
             ..ConnectionCapabilities::QUERY
         },
-    )
-    .expect("connect");
+    );
     let result = client.command(Command::Close { id: WindowId(2) });
     assert_eq!(
         result.unwrap_err().to_string(),
@@ -241,7 +241,7 @@ fn control_command_is_queued_and_acked() {
     let handler = Arc::new(TestHandler::permissive(sample_windows()));
     let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
 
-    let mut client = Client::connect_with(
+    let mut client = Client::connect_scoped(
         &path,
         ConnectionCapabilities {
             query: true,
@@ -250,6 +250,7 @@ fn control_command_is_queued_and_acked() {
             session: false,
             interaction_domain: false,
         },
+        "window-control",
     )
     .expect("connect");
     client
@@ -288,8 +289,8 @@ fn ipc_origins_are_unique_and_pre_dispatch_refusals_are_audited() {
         session: false,
         interaction_domain: false,
     };
-    let mut first = Client::connect_with(&path, requested).expect("first connection");
-    let mut second = Client::connect_with(&path, requested).expect("second connection");
+    let mut first = connect_owner(&path, requested);
+    let mut second = connect_owner(&path, requested);
     first
         .command(Command::Focus {
             id: WindowId(1),
@@ -393,7 +394,7 @@ fn session_command_quit_is_accepted() {
             session: true,
             interaction_domain: false,
         },
-        tessera_protocol::LOCAL_AGENT_ADMIN_SCOPE,
+        tessera_protocol::LOCAL_OWNER_ADMIN_SCOPE,
     )
     .expect("connect");
     client.command(Command::Quit).expect("quit command");
@@ -420,7 +421,7 @@ fn subscriber_receives_broadcast_events() {
     let handler = Arc::new(TestHandler::query(vec![]));
     let server = Server::start(&path, handler).expect("bind");
 
-    let mut client = Client::connect(&path).expect("connect");
+    let mut client = connect_owner(&path, ConnectionCapabilities::QUERY);
     client.subscribe().expect("subscribe");
     // The handler/registry insert happened before Subscribed was sent, so the
     // subscriber is registered by the time we broadcast.
@@ -430,12 +431,95 @@ fn subscriber_receives_broadcast_events() {
 }
 
 #[test]
+fn anonymous_and_non_observing_subscribe_is_refused() {
+    let path = scratch();
+    let handler = Arc::new(TestHandler::permissive(vec![]));
+    handler.scopes.lock().unwrap().insert(
+        tessera_protocol::LOCAL_IDLE_SCOPE.to_string(),
+        Scope {
+            ops: Some(vec![
+                ActorCapability::IdleInhibit,
+                ActorCapability::ControlBacklight,
+            ]),
+            ..Scope::default()
+        },
+    );
+    let _server = Server::start(&path, handler).expect("bind");
+
+    // Anonymous connections hold an empty scope and observe nothing (ADR-0304).
+    let mut anon = Client::connect(&path).expect("connect");
+    let err = anon
+        .subscribe()
+        .expect_err("anonymous subscribe must be refused");
+    assert!(err.to_string().contains("query"), "{err}");
+
+    // A built-in scope with no `Observe*` ops (such as `tessera-idle`) cannot
+    // subscribe to coarse events either.
+    let mut idle = Client::connect_scoped(
+        &path,
+        ConnectionCapabilities::QUERY,
+        tessera_protocol::LOCAL_IDLE_SCOPE,
+    )
+    .expect("connect idle scope");
+    let err = idle
+        .subscribe()
+        .expect_err("scope without Observe* ops must be refused on subscribe");
+    assert!(err.to_string().contains("query"), "{err}");
+}
+
+#[test]
+fn builtin_scoped_subscription_filters_events_per_observation_capability() {
+    let path = scratch();
+    let handler = Arc::new(TestHandler::permissive(vec![]));
+    handler.scopes.lock().unwrap().insert(
+        tessera_protocol::LOCAL_SETTINGS_SCOPE.to_string(),
+        Scope::settings_app(),
+    );
+    let server = Server::start(&path, handler).expect("bind");
+
+    // Settings holds `ObserveSettings` (and windows/outputs/system), never
+    // `ObserveNotifications` or `ObserveWorkspaces`.
+    let mut settings = Client::connect_scoped(
+        &path,
+        ConnectionCapabilities::QUERY,
+        tessera_protocol::LOCAL_SETTINGS_SCOPE,
+    )
+    .expect("connect settings scope");
+    settings.subscribe().expect("subscribe");
+    settings
+        .set_io_timeout(Some(std::time::Duration::from_millis(300)))
+        .unwrap();
+
+    server.broadcast(Event::WorkspaceChanged);
+    server.broadcast(Event::Notified {
+        notification: tessera_desktop::notify::Notification {
+            id: 1,
+            summary: "secret".into(),
+            body: "body".into(),
+            app_id: None,
+            external_id: None,
+            at_ms: 0,
+        },
+    });
+    server.broadcast(Event::SettingsChanged { revision: 3 });
+
+    assert_eq!(
+        settings.next_event().expect("permitted settings event"),
+        Event::SettingsChanged { revision: 3 }
+    );
+    let err = settings
+        .next_event()
+        .expect_err("unpermitted workspace and notification events must be filtered");
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock, "{err}");
+}
+
+#[test]
 fn get_workspaces_returns_snapshot() {
     let path = scratch();
     let handler = Arc::new(TestHandler::permissive(sample_windows()));
     let _server = Server::start(&path, handler).expect("bind");
 
-    let mut client = Client::connect(&path).expect("connect");
+    let mut client = connect_owner(&path, ConnectionCapabilities::QUERY);
     let snap = client.workspaces().expect("get_workspaces");
     assert_eq!(snap.outputs.len(), 1);
     let o = &snap.outputs[0];
@@ -450,7 +534,7 @@ fn switch_workspace_command_is_queued() {
     let handler = Arc::new(TestHandler::permissive(vec![]));
     let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
 
-    let mut client = Client::connect_with(
+    let mut client = connect_owner(
         &path,
         ConnectionCapabilities {
             query: true,
@@ -459,8 +543,7 @@ fn switch_workspace_command_is_queued() {
             session: false,
             interaction_domain: false,
         },
-    )
-    .expect("connect");
+    );
     client
         .switch_workspace(tessera_desktop::workspace::Switch::Next)
         .expect("switch");
@@ -479,7 +562,7 @@ fn workspace_changed_event_is_broadcast() {
     let handler = Arc::new(TestHandler::query(vec![]));
     let server = Server::start(&path, handler).expect("bind");
 
-    let mut client = Client::connect(&path).expect("connect");
+    let mut client = connect_owner(&path, ConnectionCapabilities::QUERY);
     client.subscribe().expect("subscribe");
     server.broadcast(Event::WorkspaceChanged);
     let ev = client.next_event().expect("event");
@@ -492,7 +575,7 @@ fn notify_command_is_queued_and_acked() {
     let handler = Arc::new(TestHandler::permissive(vec![]));
     let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
 
-    let mut client = Client::connect_with(
+    let mut client = connect_owner(
         &path,
         ConnectionCapabilities {
             query: true,
@@ -501,8 +584,7 @@ fn notify_command_is_queued_and_acked() {
             session: false,
             interaction_domain: false,
         },
-    )
-    .expect("connect");
+    );
     client
         .notify("Hello", "world", Some("app".into()))
         .expect("notify");
@@ -521,7 +603,7 @@ fn notified_event_carries_the_notification() {
     let handler = Arc::new(TestHandler::query(vec![]));
     let server = Server::start(&path, handler).expect("bind");
 
-    let mut client = Client::connect(&path).expect("connect");
+    let mut client = connect_owner(&path, ConnectionCapabilities::QUERY);
     client.subscribe().expect("subscribe");
     let n = tessera_desktop::notify::Notification {
         id: 7,

@@ -21,6 +21,9 @@ fn scratch() -> PathBuf {
     crate::common::net::unique_path("tessera-mcp-bridge", "dir")
 }
 
+/// Compositor lifetime the fake handler reports in observations and receipts.
+const TEST_COMPOSITOR_LIFETIME: u64 = 0x7e55_e7a0;
+
 struct TestHandler {
     interaction_domains: Mutex<InteractionDomainModel>,
     journal: Mutex<Journal>,
@@ -304,6 +307,9 @@ impl Handler for TestHandler {
                 observation: tessera_protocol::InteractionDomainObservation {
                     token: tessera_protocol::ObservationToken("a".repeat(64)),
                     ttl_ms: 15_000,
+                    action_id: 2,
+                    compositor_lifetime: TEST_COMPOSITOR_LIFETIME,
+                    view_cursor: "view-a".into(),
                     snapshot: tessera_protocol::ObservationSnapshot {
                         interaction_domain,
                         authority_revision: revision,
@@ -356,6 +362,9 @@ impl Handler for TestHandler {
         Ok(tessera_protocol::InteractionDomainObservation {
             token: tessera_protocol::ObservationToken("b".repeat(64)),
             ttl_ms: 15_000,
+            action_id: 1,
+            compositor_lifetime: TEST_COMPOSITOR_LIFETIME,
+            view_cursor: "view-b".into(),
             snapshot: tessera_protocol::ObservationSnapshot {
                 interaction_domain,
                 authority_revision: revision,
@@ -383,14 +392,26 @@ impl Handler for TestHandler {
         _scope_name: Option<&str>,
         _scope: tessera_protocol::Scope,
         intent: tessera_protocol::ActorActionIntent,
-    ) -> Result<tessera_protocol::ActorActionReceipt, String> {
+    ) -> tessera_ipc::ActInInteractionDomainOutcome {
         let owner = self
             .observations
             .lock()
             .expect("observation lock")
             .remove(&intent.observation.0);
-        if owner != Some(conn_id) {
-            return Err("observation belongs to another connection".into());
+        match owner {
+            Some(owner) if owner == conn_id => {}
+            Some(_) => {
+                return tessera_ipc::ActInInteractionDomainOutcome::Refused {
+                    action_id: None,
+                    refusal: tessera_protocol::ActorActionRefusal::DifferentActorConnection,
+                };
+            }
+            None => {
+                return tessera_ipc::ActInInteractionDomainOutcome::Refused {
+                    action_id: None,
+                    refusal: tessera_protocol::ActorActionRefusal::UnknownOrConsumedObservation,
+                };
+            }
         }
         let revision = self
             .interaction_domains
@@ -399,11 +420,13 @@ impl Handler for TestHandler {
             .revision();
         let receipt = tessera_protocol::ActorActionReceipt {
             action_id: 1,
+            compositor_lifetime: TEST_COMPOSITOR_LIFETIME,
             interaction_domain: intent.interaction_domain,
             target_window: intent.target_window,
             authority_revision: revision,
             actions_applied: intent.actions.len() as u32,
             committed_mono_ms: 0,
+            view_cursor: "view-b-1".into(),
         };
         self.journal.lock().expect("journal lock").append(
             0,
@@ -412,13 +435,13 @@ impl Handler for TestHandler {
                 action_id: Some(receipt.action_id),
                 interaction_domain: intent.interaction_domain,
                 target_window: intent.target_window,
-                input: tessera_protocol::audit_input_actions(&intent.actions),
+                input: tessera_protocol::audit_actor_input_actions(&intent.actions),
                 actions_truncated: false,
                 authority_revision: Some(revision),
             },
             Effect::Applied,
         );
-        Ok(receipt)
+        tessera_ipc::ActInInteractionDomainOutcome::Committed(receipt)
     }
 
     fn connection_disconnected(&self, conn_id: u64) {
@@ -471,7 +494,7 @@ fn stdio_discovers_manages_captures_and_revokes_interaction_domain() {
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta": &meta}}),
         json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"interaction_domain_ensure","arguments":{},"_meta": &meta}}),
         json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"interaction_domain_observe","arguments":{},"_meta": &meta}}),
-        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"interaction_domain_input","arguments":{"target_window_id":7,"observation_token":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","actions":[{"type":"pointer_move","x":160,"y":90}]},"_meta": &meta}}),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"interaction_domain_act","arguments":{"target_window_id":7,"observation_token":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","coordinate_space":"window_local","actions":[{"type":"pointer_move","x":160,"y":90}]},"_meta": &meta}}),
         json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"interaction_domain_capture","arguments":{},"_meta": &meta}}),
         json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"window_capture","arguments":{"window_id":7},"_meta": &meta}}),
         json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"launch_app","arguments":{"desktop_id":"visual-smoke.test.desktop","new_workspace":true,"workspace_label":"smoke run"},"_meta": &meta}}),
@@ -508,7 +531,8 @@ fn stdio_discovers_manages_captures_and_revokes_interaction_domain() {
         .collect::<Vec<_>>();
     assert!(names.contains(&"interaction_domain_capture"));
     assert!(names.contains(&"interaction_domain_observe"));
-    assert!(names.contains(&"interaction_domain_input"));
+    assert!(names.contains(&"interaction_domain_act"));
+    assert!(!names.contains(&"interaction_domain_input"));
     assert!(names.contains(&"window_capture"));
     assert!(names.contains(&"launch_app"));
     assert_eq!(responses[2]["result"]["isError"], false);
@@ -516,8 +540,10 @@ fn stdio_discovers_manages_captures_and_revokes_interaction_domain() {
     assert_eq!(responses[4]["result"]["isError"], false);
     let input_result = responses[4]["result"]["content"][0]["text"]
         .as_str()
-        .expect("interaction_domain_input JSON text");
-    assert!(input_result.contains(r#""status":"committed""#));
+        .expect("interaction_domain_act JSON text");
+    // A commit proves dispatch, not effect (ADR-0301).
+    assert!(input_result.contains(r#""disposition":"dispatched""#));
+    assert!(input_result.contains(r#""scene_change_observed":false"#));
     assert!(input_result.contains(r#""target_window_id":7"#));
     assert_eq!(responses[5]["result"]["content"][1]["type"], "image");
     assert_eq!(responses[6]["result"]["isError"], false);

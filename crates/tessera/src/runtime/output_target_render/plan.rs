@@ -11,6 +11,7 @@ pub(super) struct RenderedSource {
     pub(super) scale: f32,
     pub(super) mode: (u32, u32),
     pub(super) source_damage: FrameDamage,
+    pub(super) gpu_sample: Option<std::num::NonZeroU64>,
 }
 
 pub(super) struct MirrorSourceView<'a> {
@@ -34,6 +35,7 @@ pub(super) struct TargetMeta {
     pub(super) last_source_export: Option<RetainedSourceExport>,
     pub(super) source_lease: Option<std::rc::Rc<optics_gfx::DmabufLease>>,
     pub(super) import_cache: TargetImportCache,
+    pub(super) gpu_timing: gpu_timing::GpuTiming,
     pub(super) mode: (u32, u32),
     pub(super) format: optics_gfx::Format,
     pub(super) color_pipeline: tessera_desktop::output::ColorPipeline,
@@ -73,6 +75,7 @@ impl GroupTargets {
                     last_source_export: target.last_source_export,
                     source_lease: target.source_lease,
                     import_cache: target.import_cache,
+                    gpu_timing: target.gpu_timing,
                     mode: target.mode,
                     format: target.format,
                     color_pipeline: target.color_pipeline,
@@ -114,6 +117,7 @@ impl GroupTargets {
                     last_source_export: meta.last_source_export,
                     source_lease: meta.source_lease,
                     import_cache: meta.import_cache,
+                    gpu_timing: meta.gpu_timing,
                     canvas,
                     surface,
                     mode: meta.mode,

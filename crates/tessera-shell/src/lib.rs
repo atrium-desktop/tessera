@@ -26,6 +26,7 @@ pub use chrome::{
 };
 
 pub mod accessibility;
+mod scene;
 
 /// Upper bound on the rectangles [`Shell::chrome_damage_regions`] collects from a
 /// single optics-ui frame. Matches `OPTICS_UI_DAMAGE_RECTS_CAPACITY`; fixing it at compile
@@ -100,6 +101,8 @@ fn participates_in_shell_pass(
 pub enum ShellError {
     Create(optics_ui::Error),
     Render(optics_ui::Error),
+    Scene(String),
+    Graphics(optics_gfx::Error),
 }
 
 impl std::fmt::Display for ShellError {
@@ -107,6 +110,8 @@ impl std::fmt::Display for ShellError {
         match self {
             Self::Create(err) => write!(f, "shell create: {err}"),
             Self::Render(err) => write!(f, "shell render: {err}"),
+            Self::Scene(message) => f.write_str(message),
+            Self::Graphics(err) => err.fmt(f),
         }
     }
 }
@@ -115,6 +120,8 @@ impl std::error::Error for ShellError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Create(err) | Self::Render(err) => Some(err),
+            Self::Graphics(err) => Some(err),
+            Self::Scene(_) => None,
         }
     }
 }
@@ -174,7 +181,7 @@ pub struct Shell {
     /// cannot run between a canvas pass's begin and its draws. Holding the
     /// built scene here lets `prepare_frame` (before damage assessment) do the
     /// building and `submit` (inside the pass) do only the drawing.
-    pending_scene: Option<optics_ui::Snapshot>,
+    pending_scene: Option<std::rc::Rc<scene::Scene>>,
     /// The last scene that was successfully built, retained so a failed build
     /// degrades to the previous chrome instead of to no chrome at all.
     ///
@@ -185,7 +192,7 @@ pub struct Shell {
     /// the last good snapshot keeps the desktop usable while the defect exists,
     /// and — together with the retry backoff below — stops the failure from
     /// becoming a per-frame rebuild loop.
-    last_good_scene: Option<optics_ui::Snapshot>,
+    last_good_scene: Option<std::rc::Rc<scene::Scene>>,
     /// The backdrop-sampling bodies of the scene in `last_good_scene`, in
     /// logical output pixels and paint order (ADR-0253). Replaced only by a
     /// successful build, so it always describes the scene `submit` draws.
@@ -856,6 +863,18 @@ impl Shell {
     /// whose pass is currently open for drawing and whose target outlives the
     /// call. It must outlive every `Snapshot` this `Shell` has produced.
     pub unsafe fn submit(&mut self, canvas: *mut c_void) -> Result<(), ShellError> {
+        unsafe { self.submit_at(canvas, (0.0, 0.0)) }
+    }
+
+    /// Draw the scene into a buffer starting at the given output pixel.
+    ///
+    /// # Safety
+    /// The canvas must satisfy the same open-pass requirements as [`Self::submit`].
+    pub unsafe fn submit_at(
+        &mut self,
+        canvas: *mut c_void,
+        offset: (f32, f32),
+    ) -> Result<(), ShellError> {
         // The scene to draw: this frame's build when there is one, else the
         // last scene that built successfully (ADR-0223). A failed build leaves
         // `pending_scene` empty, and drawing nothing would take the dock — the
@@ -872,12 +891,20 @@ impl Shell {
         };
         // SAFETY: `canvas` is the caller's live `optics_gfx_canvas`, open for
         // drawing; the snapshot borrows only its own display list.
-        unsafe { scene.submit(canvas as *mut optics_ui::sys::optics_gfx_canvas) }
-            .map_err(ShellError::Render)?;
-        self.ui.activate(scene).map_err(ShellError::Render)?;
-        // Present exactly once: the scene has been drawn and activated. Only a
-        // *built* scene is consumed; a fallback to `last_good_scene` keeps the
-        // reference so it can be drawn again on the next frame.
+        unsafe { scene.draw(canvas, offset) }?;
+        self.activate_scene()
+    }
+
+    /// Publish the built scene for input. A host that has verified an empty
+    /// repaint can keep its presented pixels and still adopt new hit regions.
+    pub fn activate_scene(&mut self) -> Result<(), ShellError> {
+        if let Some(scene) = self
+            .pending_scene
+            .as_ref()
+            .or(self.last_good_scene.as_ref())
+        {
+            scene.activate(&mut self.ui)?;
+        }
         self.pending_scene = None;
         Ok(())
     }
@@ -957,12 +984,12 @@ impl Shell {
                     }
                 });
             });
-            let snapshot = self.ui.snapshot().map_err(ShellError::Render)?;
+            let snapshot = std::rc::Rc::new(scene::Scene::capture(&mut self.ui)?);
             self.backdrop_bodies = backdrop_bodies;
             // Retain the scene that is about to be presented so a later failed
             // build can fall back to it (ADR-0223). `Snapshot` is refcounted,
             // so this is a retain, not a copy of the display list.
-            self.last_good_scene = Some(snapshot.retain());
+            self.last_good_scene = Some(std::rc::Rc::clone(&snapshot));
             self.build_retry_at = None;
             self.pending_scene = Some(snapshot);
             self.dirty = false;

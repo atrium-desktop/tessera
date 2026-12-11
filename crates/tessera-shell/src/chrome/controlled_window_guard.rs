@@ -274,7 +274,7 @@ impl Chrome for ControlledWindowGuard {
         // A plain click is still barred, but once the stroke becomes a move
         // drag the mirror follows the pointer like any grabbed window.
         if self.drag_emitted {
-            Some(CursorShape::Default)
+            Some(CursorShape::Grabbing)
         } else {
             Some(CursorShape::NotAllowed)
         }
@@ -388,9 +388,20 @@ mod tests {
                 cursor: (60.0, 60.0)
             })
         );
+        let workspaces = WorkspaceSnapshot {
+            outputs: Vec::new(),
+        };
+        assert_eq!(
+            guard.cursor_shape_at(60.0, 60.0, (800.0, 600.0), &windows, &workspaces),
+            Some(CursorShape::Grabbing)
+        );
         assert_eq!(guard.track_mirror_drag(&windows, (80.0, 80.0), true), None);
         // Release resets the stroke; the next press re-arms.
         assert_eq!(guard.track_mirror_drag(&windows, (80.0, 80.0), false), None);
+        assert_eq!(
+            guard.cursor_shape_at(25.0, 35.0, (800.0, 600.0), &windows, &workspaces),
+            Some(CursorShape::NotAllowed)
+        );
         assert_eq!(guard.track_mirror_drag(&windows, (25.0, 35.0), true), None);
         assert!(
             guard

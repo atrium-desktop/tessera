@@ -26,7 +26,7 @@ impl Chrome for Dock {
             self.menu_retire_frames = 0;
             self.menu_damage_rect = None;
             self.motion.reveal = SpringState::new(0.0);
-            self.autohide_idle = self.autohide_timeout;
+            self.autohide_idle = AUTOHIDE_IDLE_TIMEOUT;
             self.anim_active = false;
             self.prev_down = down;
             return;
@@ -459,7 +459,7 @@ impl Chrome for Dock {
         }
         let effective_autohide = self.effective_autohide();
         let idle_timeout = if self.dock_interacted || self.live_preview.is_some() {
-            self.autohide_timeout
+            AUTOHIDE_IDLE_TIMEOUT
         } else {
             AUTOHIDE_QUICK_DISMISS_TIMEOUT
         };
@@ -483,6 +483,8 @@ impl Chrome for Dock {
 
     fn damage_pending(&self) -> bool {
         self.menu_retire_frames > 0
+            || self.motion.settled_drain_frames > 0
+            || self.hover_drain_frames > 0
     }
 
     /// The dock answers for its own hover reaction with the footprint it already
@@ -668,6 +670,16 @@ impl Chrome for Dock {
         Some(regions)
     }
 
+    fn painted_regions(&self, windows: &[Window], display: (f32, f32)) -> Option<Vec<Rect>> {
+        if self.press.as_ref().is_some_and(|press| press.dragging) {
+            // The dragged tile follows the pointer beyond the dock strip.
+            return None;
+        }
+        // The retained strip, tooltip, menu and preview are included even
+        // while stationary, together with their shadow and magnification reach.
+        self.damage_regions(windows, display)
+    }
+
     fn requires_composition(&self) -> bool {
         if self.fullscreen_locked() {
             return false;
@@ -798,7 +810,11 @@ impl Chrome for Dock {
         _windows: &[Window],
         _workspaces: &WorkspaceSnapshot,
     ) -> Option<CursorShape> {
-        Some(CursorShape::Pointer)
+        Some(if self.press.as_ref().is_some_and(|press| press.dragging) {
+            CursorShape::Grabbing
+        } else {
+            CursorShape::Default
+        })
     }
 }
 
@@ -966,7 +982,7 @@ impl Dock {
         let aiming_at_preview = cursor_in_display && self.pointer_aiming_at_preview(cursor);
 
         let idle_timeout = if self.dock_interacted || self.live_preview.is_some() {
-            self.autohide_timeout
+            AUTOHIDE_IDLE_TIMEOUT
         } else {
             AUTOHIDE_QUICK_DISMISS_TIMEOUT
         };
@@ -997,7 +1013,7 @@ impl Dock {
             if keeps_revealed || locked {
                 self.autohide_idle = 0.0;
             } else if retreating {
-                self.autohide_idle = self.autohide_timeout;
+                self.autohide_idle = AUTOHIDE_IDLE_TIMEOUT;
                 self.dismiss_latched = true;
             } else if self.autohide_reveal() > 0.001 {
                 self.autohide_idle += dt;
@@ -1382,17 +1398,7 @@ pub(super) fn sized_fill(w: f32, h: f32, bg: Color, radius: f32) -> LayoutOpts {
     }
 }
 
-/// A centred grid row/column with the given gap, for the Launchpad glyph.
-pub(super) fn grid(gap: f32) -> LayoutOpts {
-    LayoutOpts {
-        gap,
-        cross: Align::Center,
-        ..Default::default()
-    }
-}
-
-/// A single icon tile: no fill, no border, no padding — just the raster icon
-/// (or glyph fallback), centred so a glyph smaller than the cell is centred.
+/// A single icon tile: no fill, no border, no padding — just the raster icon.
 pub(super) fn tile_opts() -> LayoutOpts {
     LayoutOpts {
         bg: Color::TRANSPARENT,

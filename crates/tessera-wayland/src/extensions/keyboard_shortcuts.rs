@@ -26,10 +26,10 @@ pub(crate) unsafe extern "C" fn keyboard_shortcuts_inhibit_bind(
     id: u32,
 ) {
     unsafe {
-        let resource = ffi::checked_resource_create(
+        let resource = ffi::checked_bound_resource_create(
             client,
             &ffi::zwp_keyboard_shortcuts_inhibit_manager_v1_interface,
-            version.min(1) as c_int,
+            version,
             id,
         );
         if !resource.is_null() {
@@ -90,10 +90,10 @@ unsafe extern "C" fn keyboard_shortcuts_inhibit(
             );
             return;
         }
-        let resource = ffi::checked_resource_create(
+        let resource = ffi::checked_child_resource_create(
             client,
+            manager,
             &ffi::zwp_keyboard_shortcuts_inhibitor_v1_interface,
-            1,
             id,
         );
         if resource.is_null() {

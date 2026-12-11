@@ -20,6 +20,7 @@ negative_knowledge: true
   (extends per-output retired buffer dispatch to signal
   `wp_linux_drm_syncobj_v1` timeline release points)
 
+- Amended by: [ADR-0302](0302-end-to-end-high-priority-presentation-and-slow-client-isolation.md) — *End-to-end high-priority presentation and slow-client isolation*: an unsignaled acquire fence on a mapped surface is staged, never sampled
 ---
 
 ## Context and Problem Statement

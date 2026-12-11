@@ -28,10 +28,10 @@ pub(crate) unsafe extern "C" fn alpha_modifier_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::wp_alpha_modifier_v1_interface,
-            version as c_int,
+            version,
             id,
         );
         if res.is_null() {
@@ -65,11 +65,10 @@ unsafe extern "C" fn alpha_modifier_get_surface(
             );
             return;
         }
-        let ver = ffi::wl_resource_get_version(mgr);
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_child_resource_create(
             client,
+            mgr,
             &ffi::wp_alpha_modifier_surface_v1_interface,
-            ver,
             id,
         );
         if res.is_null() {

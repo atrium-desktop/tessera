@@ -1,7 +1,6 @@
 use super::hover_preview::*;
 use super::rendering::*;
 use super::*;
-use tessera_design::icons::Glyph;
 
 #[derive(Clone, Copy)]
 pub(super) struct Point2D {
@@ -84,7 +83,7 @@ impl Dock {
         self.hover_owner_bounds = None;
         self.hovered_preview = None;
         self.dismiss_latched = true;
-        self.autohide_idle = self.autohide_timeout;
+        self.autohide_idle = AUTOHIDE_IDLE_TIMEOUT;
         self.anim_active = true;
         self.motion.anim_active = true;
         had_menu
@@ -470,61 +469,22 @@ impl Dock {
                 let cx = icon_rects[i].x + s * 0.5;
                 let cy = icon_rects[i].y + s * 0.5;
                 let rect = icon_rects[i];
-                let icon_id = format!("tessera-dock-icon-{}", t.key);
-                if t.launchpad {
-                    // A rounded "app tile" with a 3×3 grid, so it reads as macOS's
-                    // Launchpad button. The grid (real content) sizes the surface;
-                    // the surface paints the rounded background behind it.
-                    let bg = LayoutOpts {
-                        bg: dock_colors.launchpad_tile_bg,
-                        border: dock_colors.launchpad_tile_border,
-                        border_width: 1.0,
-                        corner_radii: optics_ui::CornerRadii::uniform(s * 0.22),
-                        padding: optics_ui::Insets::all(s * 0.2),
-                        cross: Align::Center,
-                        ..surface_layout()
+                let icon = if t.launchpad {
+                    let key = if self.design.is_light() {
+                        crate::component::LAUNCHER_ICON_LIGHT_KEY
+                    } else {
+                        crate::component::LAUNCHER_ICON_DARK_KEY
                     };
-                    let gap = s * 0.1;
-                    let d = (s - 2.0 * (s * 0.2) - 2.0 * gap) / 3.0;
-                    // The grid is a subdivided tile: each cell is `d` logical
-                    // pixels. While the Dock slides out of view its scale
-                    // `s` approaches zero and `d` becomes a sub-pixel sliver.
-                    // Snapping such a cell to the device grid can move its
-                    // leading edge past its trailing edge, which gfx rejects
-                    // as a negative rect — and a rejected encoder discards the
-                    // whole chrome scene. A cell below one device pixel paints
-                    // nothing visible, so do not emit it at all.
-                    let cells_visible = d * self.scale >= 1.0;
-                    f.place(&icon_id, &chrome_place(rect, bg), |f| {
-                        if cells_visible {
-                            f.column().with_opts(&grid(gap)).show(|f| {
-                                for _ in 0..3 {
-                                    f.row().with_opts(&grid(gap)).show(|f| {
-                                        for _ in 0..3 {
-                                            f.column()
-                                                .with_opts(&sized_fill(
-                                                    d,
-                                                    d,
-                                                    dock_colors.launchpad_grid,
-                                                    d * 0.3,
-                                                ))
-                                                .show(|_| {});
-                                        }
-                                    });
-                                }
-                            });
-                        }
-                    });
+                    self.icons.get(key)
                 } else {
+                    t.icon.or_else(|| self.icons.default_icon())
+                };
+                if let Some(ptr) = icon {
+                    let icon_id = format!("tessera-dock-icon-{}", t.key);
                     f.place(&icon_id, &chrome_place(rect, tile_opts()), |f| {
-                        match t.icon.or_else(|| self.icons.default_icon()) {
-                            // The pointer crosses from the binary's gfx binding type to
-                            // optics-ui's ABI-identical optics_gfx_image.
-                            Some(ptr) => unsafe {
-                                f.image(ptr as *mut optics_ui::sys::optics_gfx_image, s, s)
-                            },
-                            None => f.icon(Glyph::FileText.id(), s * 0.6),
-                        }
+                        // The pointer crosses from the binary's gfx binding type to
+                        // optics-ui's ABI-identical optics_gfx_image.
+                        unsafe { f.image(ptr as *mut optics_ui::sys::optics_gfx_image, s, s) }
                     });
                 }
 

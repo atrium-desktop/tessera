@@ -26,33 +26,69 @@ pub(super) fn effective_scope<H: Handler>(
     scope_name: Option<&str>,
     granted_scope: &Scope,
     principal: Option<&str>,
+    delegated_subject: Option<&tessera_protocol::AppIdentity>,
 ) -> Option<Scope> {
-    if let Some(name) = scope_name {
-        return handler.resolve_scope(name);
-    }
-    let Some(principal) = principal else {
-        return Some(granted_scope.clone());
+    let base = if let Some(name) = scope_name {
+        handler.resolve_scope(name)?
+    } else if let Some(principal) = principal {
+        match handler.refresh_agent_identity(principal) {
+            Ok(Some(identity)) => Scope {
+                ops: Some(identity.pregranted),
+                ask_ops: Some(identity.gated),
+                ..Scope::default()
+            },
+            Ok(None) => granted_scope.clone(),
+            Err(_) => return None,
+        }
+    } else {
+        granted_scope.clone()
     };
-    match handler.refresh_agent_identity(principal) {
-        Ok(Some(identity)) => Some(Scope {
-            ops: Some(identity.pregranted),
-            ask_ops: Some(identity.gated),
-            ..Scope::default()
-        }),
-        Ok(None) => Some(granted_scope.clone()),
-        Err(_) => None,
-    }
+    Some(match delegated_subject {
+        Some(subject) => handler.attenuate_delegated_scope(base, subject),
+        None => base,
+    })
 }
 
-pub(super) fn scope_permits_stream(
+pub(super) fn scope_permits_output_connector<H: Handler>(
+    handler: &H,
+    scope: &Scope,
+    connector: &str,
+) -> bool {
+    if scope.outputs.is_none() {
+        return true;
+    }
+    handler
+        .workspaces()
+        .outputs
+        .iter()
+        .find(|candidate| candidate.connector == connector)
+        .is_some_and(|candidate| scope.permits_output(candidate.id))
+}
+
+pub(super) fn scope_permits_stream<H: Handler>(
+    handler: &H,
     scope: &Scope,
     target: &tessera_protocol::schema::StreamTarget,
 ) -> bool {
     scope.pregrants(ActorCapability::StreamOutput)
         && match target {
-            // An output selector names a connector, not a scoped resource:
-            // its existence is checked at stream start on the main loop.
-            tessera_protocol::schema::StreamTarget::Output { .. } => true,
+            tessera_protocol::schema::StreamTarget::Output { output } => {
+                if scope.outputs.is_none() {
+                    return true;
+                }
+                let workspaces = handler.workspaces();
+                match output.as_deref() {
+                    Some(connector) => workspaces
+                        .outputs
+                        .iter()
+                        .find(|candidate| candidate.connector == connector)
+                        .is_some_and(|candidate| scope.permits_output(candidate.id)),
+                    None => workspaces
+                        .outputs
+                        .iter()
+                        .any(|candidate| scope.permits_output(candidate.id)),
+                }
+            }
             tessera_protocol::schema::StreamTarget::Window { window } => {
                 scope.permits_window(*window)
             }
@@ -274,7 +310,7 @@ pub(super) fn journal_entry_permitted(
             scope.permits_interaction_domain(*interaction_domain)
                 && scope.permits_window(*target_window)
         }
-        JournalMutation::Settings { .. } => true,
+        JournalMutation::Settings { .. } | JournalMutation::Screenshot { .. } => true,
         JournalMutation::AgentAuth { principal, .. } => {
             subject.is_none_or(|subject| principal == subject)
         }

@@ -1,5 +1,21 @@
 use super::*;
 
+/// Outcome of [`Handler::act_in_interaction_domain`] (ADR-0300, ADR-0301).
+#[derive(Debug, Clone)]
+pub enum ActInInteractionDomainOutcome {
+    Committed(ActorActionReceipt),
+    Refused {
+        action_id: Option<u64>,
+        refusal: tessera_protocol::ActorActionRefusal,
+    },
+    Uncertain {
+        action_id: u64,
+        applied_count: u32,
+        reason: String,
+    },
+    Error(String),
+}
+
 /// Live compositor state the IPC serves. The main loop updates the snapshot
 /// each frame; connection threads read it. `Send + Sync + 'static` so it can
 /// live behind an `Arc` shared across threads.
@@ -107,6 +123,30 @@ pub trait Handler: Send + Sync {
     fn builtin_scope_permitted(&self, name: &str, peer_exe: Option<&std::path::Path>) -> bool {
         let _ = (name, peer_exe);
         true
+    }
+    /// Whether `window` is owned by the peer process behind this IPC connection.
+    /// Used to evaluate `ActorCapability::FocusOwnWindow` (`Owner::SelfOwned`)
+    /// without hardcoded scope-name exceptions.
+    fn window_owned_by_peer(
+        &self,
+        _peer_pid: u32,
+        _window: tessera_desktop::window::WindowId,
+    ) -> bool {
+        false
+    }
+    /// Attenuate a broker's scope when it acts on behalf of a delegated
+    /// downstream application (`Principal::Delegated { broker, subject }`).
+    /// Effective authority is strictly bounded to `Policy(broker) ∩ Policy(subject)`;
+    /// the default fails closed to no pregranted ops.
+    fn attenuate_delegated_scope(
+        &self,
+        broker: Scope,
+        _subject: &tessera_protocol::AppIdentity,
+    ) -> Scope {
+        Scope {
+            ops: Some(Vec::new()),
+            ..broker
+        }
     }
     /// Look up a previously paired agent by the credential it presents
     /// (ADR-0088). The default recognizes nothing, so every agenting
@@ -483,8 +523,37 @@ pub trait Handler: Send + Sync {
         _scope_name: Option<&str>,
         _scope: Scope,
         _intent: ActorActionIntent,
-    ) -> Result<ActorActionReceipt, String> {
-        Err("observation-bound Interaction Domain actions unsupported".into())
+    ) -> ActInInteractionDomainOutcome {
+        ActInInteractionDomainOutcome::Error(
+            "observation-bound Interaction Domain actions unsupported".into(),
+        )
+    }
+    /// Look up the retained disposition of a pre-reserved Actor action ID (ADR-0301).
+    fn lookup_actor_action(
+        &self,
+        _conn_id: u64,
+        _subject: Option<&str>,
+        _scope_name: Option<&str>,
+        _scope: Scope,
+        _interaction_domain: tessera_authority::interaction_domain::InteractionDomainId,
+        _action_id: u64,
+    ) -> Result<tessera_protocol::ActionDisposition, String> {
+        Err("Actor action receipt lookup unsupported".into())
+    }
+    /// Wait after an opaque Actor view cursor for a scoped compositor change (ADR-0301).
+    #[allow(clippy::too_many_arguments)]
+    fn wait_for_interaction_domain_change(
+        &self,
+        _conn_id: u64,
+        _subject: Option<&str>,
+        _scope_name: Option<&str>,
+        _scope: Scope,
+        _interaction_domain: tessera_authority::interaction_domain::InteractionDomainId,
+        _after_cursor: String,
+        _predicate: tessera_protocol::ActorWaitPredicate,
+        _timeout_ms: u64,
+    ) -> Result<tessera_protocol::ActorWaitOutcome, String> {
+        Err("Interaction Domain change wait unsupported".into())
     }
     /// Whether a window is still live for a pending window-capture delivery.
     /// The default consults the published window snapshot; compositors that

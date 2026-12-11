@@ -7,7 +7,7 @@ use crate::tools::{PlatformError, TesseraPlatform, ToolCallResult, ToolDefinitio
 
 const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
-const SERVER_INSTRUCTIONS: &str = "Use desktop_snapshot before desktop ids. The Agent Interaction Domain handle is bridge-managed: never ask for or invent a raw Interaction Domain id. Capture before Interaction Domain input and verify queued effects with a fresh capture or journal. Use window_capture with a window_id from desktop_snapshot to read one human-desktop window's real content; first use asks the user.";
+const SERVER_INSTRUCTIONS: &str = "Use desktop_snapshot before desktop ids. The Agent Interaction Domain handle is bridge-managed: never ask for or invent a raw Interaction Domain id. Call interaction_domain_observe or interaction_domain_capture before interaction_domain_act; save the pre-reserved action_id and view_cursor. Use interaction_domain_lookup after reply loss and interaction_domain_wait to observe subsequent compositor changes; never automatically retry an uncertain outcome. Use window_capture with a window_id from desktop_snapshot to read one human-desktop window's real content; first use asks the user.";
 
 trait ToolHost {
     fn definitions(&mut self) -> Result<Vec<ToolDefinition>, PlatformError>;

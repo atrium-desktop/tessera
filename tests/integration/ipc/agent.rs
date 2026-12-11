@@ -219,7 +219,13 @@ fn declared_scope_pairs_but_keeps_the_configured_ceiling() {
     )
     .expect("declared scope connects");
     // The ceiling stays the configured scope, not the registry split.
-    assert_eq!(client.scope().ops, Some(vec![ActorCapability::Focus]));
+    assert_eq!(
+        client.scope().ops,
+        Some(vec![
+            ActorCapability::ObserveWindows,
+            ActorCapability::Focus
+        ])
+    );
     assert_eq!(client.scope().windows, Some(vec![WindowId(1)]));
     assert!(client.agent_issued().is_some());
     assert_eq!(handler.pair_calls.lock().unwrap().len(), 1);

@@ -911,9 +911,7 @@ impl Chrome for Overview {
         _workspaces: &WorkspaceSnapshot,
     ) -> Option<CursorShape> {
         Some(if self.dragging {
-            CursorShape::Crosshair
-        } else if self.hovered.is_some() || self.rail_hovered.is_some() {
-            CursorShape::Pointer
+            CursorShape::Grabbing
         } else {
             CursorShape::Default
         })

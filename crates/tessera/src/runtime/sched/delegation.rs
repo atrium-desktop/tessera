@@ -61,27 +61,56 @@ macro_rules! soft_limit {
     }};
 }
 
-/// The three limits that gate the frame-loop schedule, as the kernel reports
-/// them for this process.
+/// The four privileges that gate frame-loop CPU scheduling, memory lockdown,
+/// and hardware GPU queue preemption (ADR-0280, ADR-0302).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Privilege {
     rtprio: u64,
     nice: u64,
     memlock: u64,
+    /// Effective `CAP_SYS_NICE` (Linux capability bit 23), required by DRM
+    /// Vulkan drivers to grant `VK_QUEUE_GLOBAL_PRIORITY_HIGH/REALTIME`.
+    cap_sys_nice: bool,
+}
+
+/// Linux `CAP_SYS_NICE` capability bit index (`<linux/capability.h>`).
+const CAP_SYS_NICE_BIT: u32 = 23;
+
+/// Parse effective `CAP_SYS_NICE` from `/proc/self/status` contents.
+/// Returns `None` if the line is missing or malformed.
+fn parse_cap_sys_nice_from_proc_status(status: &str) -> Option<bool> {
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("CapEff:") {
+            let mask = u64::from_str_radix(rest.trim(), 16).ok()?;
+            return Some((mask & (1u64 << CAP_SYS_NICE_BIT)) != 0);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn effective_cap_sys_nice() -> bool {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| parse_cap_sys_nice_from_proc_status(&s))
+        // Treat unreadable procfs as granted so we never invent unactionable warnings.
+        .unwrap_or(true)
 }
 
 impl Privilege {
-    /// Read the *effective* (soft) limits of the calling process.
+    /// Read the *effective* (soft) limits and capabilities of the calling process.
     ///
-    /// A failing `getrlimit` is treated as "granted" rather than "missing":
-    /// this diagnostic must never invent a remediation the operator cannot
-    /// act on, and the syscalls it predicts are still attempted and logged.
+    /// A failing `getrlimit` or unreadable `/proc/self/status` is treated as
+    /// "granted" rather than "missing": this diagnostic must never invent a
+    /// remediation the operator cannot act on, and the syscalls it predicts
+    /// are still attempted and logged.
     #[cfg(target_os = "linux")]
     pub(crate) fn effective() -> Self {
         Self {
             rtprio: soft_limit!(libc::RLIMIT_RTPRIO),
             nice: soft_limit!(libc::RLIMIT_NICE),
             memlock: soft_limit!(libc::RLIMIT_MEMLOCK),
+            cap_sys_nice: effective_cap_sys_nice(),
         }
     }
 
@@ -92,6 +121,7 @@ impl Privilege {
             rtprio: UNLIMITED,
             nice: UNLIMITED,
             memlock: UNLIMITED,
+            cap_sys_nice: true,
         }
     }
 
@@ -121,11 +151,11 @@ impl Privilege {
 /// Pure so the wording that operators depend on is unit-tested rather than
 /// discovered in the field.
 pub(crate) fn diagnosis(privilege: Privilege, plan: &SchedPlan) -> Option<String> {
-    let mut missing: Vec<String> = Vec::new();
+    let mut missing_limits: Vec<String> = Vec::new();
     if plan.realtime_enabled() {
         let rt_priority = plan.rt_priority_for(ThreadRole::Frame);
         if !privilege.allows_rtprio(rt_priority) {
-            missing.push(format!(
+            missing_limits.push(format!(
                 "RLIMIT_RTPRIO={} (needs {rt_priority})",
                 privilege.rtprio
             ));
@@ -137,27 +167,42 @@ pub(crate) fn diagnosis(privilege: Privilege, plan: &SchedPlan) -> Option<String
     // "not".
     let frame_nice = plan.nice_for(ThreadRole::Frame);
     if !privilege.allows_nice(frame_nice) {
-        missing.push(format!(
+        missing_limits.push(format!(
             "RLIMIT_NICE={} (needs {})",
             privilege.nice,
             20 - frame_nice
         ));
     }
     if plan.memory_lock() != MemoryLock::Off && !privilege.allows_mlockall() {
-        missing.push(format!("RLIMIT_MEMLOCK={}", privilege.memlock));
+        missing_limits.push(format!("RLIMIT_MEMLOCK={}", privilege.memlock));
     }
-    if missing.is_empty() {
+    let missing_gpu_cap = plan.realtime_enabled() && !privilege.cap_sys_nice;
+
+    if missing_limits.is_empty() && !missing_gpu_cap {
         return None;
     }
-    Some(format!(
-        "sched: the kernel denies the frame-loop privileges this session asks for ({}); \
-         the frame loop keeps its inherited priority and can stall the whole desktop under \
-         CPU or swap pressure. A per-unit limit cannot exceed the user manager's hard limits, \
-         so install {DROP_IN_SOURCE} as {DROP_IN_TARGET} \
-         (LimitRTPRIO=50, LimitNICE=-15, LimitMEMLOCK=infinity), run \
-         `systemctl daemon-reload`, and open a new session.",
-        missing.join(", "),
-    ))
+    let mut parts: Vec<String> = Vec::new();
+    if !missing_limits.is_empty() {
+        parts.push(format!(
+            "the kernel denies the frame-loop limits this session asks for ({}); \
+             the frame loop keeps its inherited priority and can stall the whole desktop under \
+             CPU or swap pressure. A per-unit limit cannot exceed the user manager's hard limits, \
+             so install {DROP_IN_SOURCE} as {DROP_IN_TARGET} \
+             (LimitRTPRIO=50, LimitNICE=-15, LimitMEMLOCK=infinity), run \
+             `systemctl daemon-reload`, and open a new session.",
+            missing_limits.join(", "),
+        ));
+    }
+    if missing_gpu_cap {
+        parts.push(
+            "effective CAP_SYS_NICE is absent; Vulkan DRM drivers require CAP_SYS_NICE to grant \
+             VK_QUEUE_GLOBAL_PRIORITY_HIGH/REALTIME for GPU preemption under 3D load. Grant it \
+             with `sudo setcap cap_sys_nice+ep /usr/bin/tessera` (and optionally `/usr/bin/tessera-shell` \
+             for shell-side GPU preemption)."
+                .to_string(),
+        );
+    }
+    Some(format!("sched: {}", parts.join(" Also, ")))
 }
 
 /// Verify the delegation once, at startup, and report a shortfall exactly once.
@@ -179,6 +224,7 @@ mod tests {
         rtprio: UNLIMITED,
         nice: UNLIMITED,
         memlock: UNLIMITED,
+        cap_sys_nice: true,
     };
 
     /// The PAM defaults every `user@UID.service` starts with.
@@ -186,6 +232,7 @@ mod tests {
         rtprio: 0,
         nice: 0,
         memlock: 8 * 1024 * 1024,
+        cap_sys_nice: false,
     };
 
     /// A bare-metal session: realtime, no pin, nice -10, resident memory
@@ -301,5 +348,32 @@ mod tests {
             ..GRANTED
         };
         assert_eq!(diagnosis(privilege, &plan), None);
+    }
+
+    #[test]
+    fn missing_cap_sys_nice_is_reported_for_realtime_sessions_only() {
+        let no_cap = Privilege {
+            cap_sys_nice: false,
+            ..GRANTED
+        };
+        let message =
+            diagnosis(no_cap, &full_plan()).expect("missing CAP_SYS_NICE must be diagnosed");
+        assert!(message.contains("CAP_SYS_NICE"), "{message}");
+        assert!(message.contains("setcap cap_sys_nice+ep"), "{message}");
+        // A nested session does not request realtime/GPU preemption and stays silent.
+        assert_eq!(diagnosis(no_cap, &nested_plan()), None);
+    }
+
+    #[test]
+    fn proc_status_cap_eff_parser_detects_cap_sys_nice_bit_23() {
+        let with_cap = "Name:\ttessera\nCapEff:\t0000000000800000\n";
+        let without_cap = "Name:\ttessera\nCapEff:\t0000000000000000\n";
+        let missing = "Name:\ttessera\n";
+        assert_eq!(parse_cap_sys_nice_from_proc_status(with_cap), Some(true));
+        assert_eq!(
+            parse_cap_sys_nice_from_proc_status(without_cap),
+            Some(false)
+        );
+        assert_eq!(parse_cap_sys_nice_from_proc_status(missing), None);
     }
 }

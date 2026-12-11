@@ -1012,7 +1012,7 @@ impl Default for ScreenshotConfig {
 /// dock anchors to (top, bottom, left, or right); it defaults to `bottom`.
 /// `minimize_animation` selects the effect played when a window minimizes
 /// into its dock tile (`genie`, `scale`, or `suck`); it defaults to `genie`.
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DockConfig {
     #[serde(default)]
@@ -1020,37 +1020,9 @@ pub struct DockConfig {
     #[serde(default)]
     pub autopopulate: bool,
     #[serde(default)]
-    pub autohide: bool,
-    #[serde(default = "default_dock_autohide_timeout")]
-    pub autohide_timeout: f32,
-    /// Deprecated and ignored since ADR-0254: the Dock's reveal dwell is now
-    /// `[hot_zones] hover_dwell_ms`. Still accepted so existing files keep
-    /// loading; `Some` means the key is present, and the compositor logs a
-    /// deprecation warning naming its replacement.
-    #[serde(default)]
-    pub autohide_dwell: Option<f32>,
-    #[serde(default)]
     pub position: tessera_desktop::dock::DockPosition,
     #[serde(default)]
     pub minimize_animation: tessera_desktop::dock::MinimizeAnimationStyle,
-}
-
-impl Default for DockConfig {
-    fn default() -> Self {
-        Self {
-            pinned: Vec::new(),
-            autopopulate: false,
-            autohide: false,
-            autohide_timeout: default_dock_autohide_timeout(),
-            autohide_dwell: None,
-            position: tessera_desktop::dock::DockPosition::default(),
-            minimize_animation: tessera_desktop::dock::MinimizeAnimationStyle::default(),
-        }
-    }
-}
-
-fn default_dock_autohide_timeout() -> f32 {
-    0.50
 }
 
 /// One user-configured Hot Zone binding entry under `[[hot_zones.binding]]` (ADR-0254).

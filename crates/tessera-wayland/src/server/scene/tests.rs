@@ -15,10 +15,38 @@ fn presented_event_splits_timestamp_and_sequence() {
     let seq = 0x3_0000_0004u64;
     assert_eq!(
         presented_fields(now_ns, 16_666_666, seq),
-        [1, 2, 123_456_789, 16_666_666, 4, 3, 0],
+        [1, 2, 123_456_789, 16_666_666, 3, 4, 0],
     );
     // The unknown-refresh and zero-sequence case stays a well-formed event.
     assert_eq!(presented_fields(0, 0, 0), [0, 0, 0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn popup_and_subsurface_follow_the_toplevel_to_its_presented_output() {
+    let mut server = crate::Server::new_without_listener().unwrap();
+    let secondary = server.state.workspaces.add_output("SECOND");
+    let workspace = server
+        .state
+        .workspaces
+        .current_workspace(secondary)
+        .unwrap();
+    let resource = std::ptr::dangling_mut::<crate::ffi::wl_resource>();
+    let mut root = Box::new(crate::SurfaceRec::new(resource));
+    root.xdg_toplevel = resource;
+    root.window.id = WindowId(7);
+    server
+        .state
+        .workspaces
+        .place_toplevel(workspace, root.window.id);
+    let mut popup = Box::new(crate::SurfaceRec::new(resource));
+    popup.popup_parent = root.as_mut();
+    let mut child = Box::new(crate::SurfaceRec::new(resource));
+    child.parent = popup.as_mut();
+    for surface in [root.as_ref(), popup.as_ref(), child.as_ref()] {
+        assert!(server.surface_in_presented_outputs(surface, Some(&["SECOND"])));
+        assert!(!server.surface_in_presented_outputs(surface, Some(&["OTHER"])));
+        assert!(server.surface_in_presented_outputs(surface, None));
+    }
 }
 
 #[test]

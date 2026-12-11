@@ -13,18 +13,9 @@ use tessera_shell::component::{AppCatalog, PinAction};
 
 use crate::dock_state::DockStateStore;
 
-/// The `[dock]` settings the shell presents with.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DockPreferences {
-    pub autohide: bool,
-    pub autohide_timeout: f32,
-}
-
 pub struct DockHost {
     store: DockStateStore,
     path: PathBuf,
-    #[cfg_attr(not(feature = "chrome-dock"), allow(dead_code))]
-    preferences: DockPreferences,
 }
 
 impl DockHost {
@@ -55,23 +46,23 @@ impl DockHost {
             config.autopopulate,
             config.position,
         );
-        DockHost {
-            store,
-            path,
-            preferences: DockPreferences {
-                autohide: config.autohide,
-                autohide_timeout: config.autohide_timeout,
-            },
-        }
-    }
-
-    #[cfg_attr(not(feature = "chrome-dock"), allow(dead_code))]
-    pub fn preferences(&self) -> DockPreferences {
-        self.preferences
+        DockHost { store, path }
     }
 
     pub fn position(&self) -> DockPosition {
         self.store.position
+    }
+
+    /// The initial catalog pushed before the first asynchronous XDG scan
+    /// completes: carries the preloaded built-in textures and the saved dock
+    /// edge without resolving configured pins against an empty app list.
+    pub fn builtin_catalog(&self, icons: &IconCache) -> AppCatalog {
+        AppCatalog {
+            apps: Vec::new(),
+            pinned: Vec::new(),
+            icons: icons.as_icon_set(),
+            position: self.store.position,
+        }
     }
 
     /// The catalog the components read, with the dock's pins resolved
@@ -151,10 +142,6 @@ mod tests {
         DockHost {
             store: DockStateStore::default(),
             path: dir.join("dock_state.json"),
-            preferences: DockPreferences {
-                autohide: false,
-                autohide_timeout: 0.5,
-            },
         }
     }
 
@@ -195,5 +182,17 @@ mod tests {
         let saved = DockStateStore::load_from_path(&dir.path().join("dock_state.json")).unwrap();
         assert_eq!(saved.position, DockPosition::Left);
         assert_eq!(saved.pinned, vec!["a.desktop", "b.desktop"]);
+    }
+
+    #[test]
+    fn builtin_catalog_carries_position_without_apps_or_pins() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut dock = host(dir.path());
+        assert!(dock.move_to(DockPosition::Right));
+        let icons = IconCache::empty();
+        let catalog = dock.builtin_catalog(&icons);
+        assert!(catalog.apps.is_empty());
+        assert!(catalog.pinned.is_empty());
+        assert_eq!(catalog.position, DockPosition::Right);
     }
 }

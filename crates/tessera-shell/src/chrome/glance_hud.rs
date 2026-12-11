@@ -318,11 +318,15 @@ impl Chrome for GlanceHud {
             return None;
         }
         let age = self.now_ms.saturating_sub(self.raised_ms);
-        if age < GLANCE_HOLD_MS {
-            Some(std::time::Duration::from_millis(GLANCE_HOLD_MS - age))
-        } else {
-            None
+        if age >= GLANCE_TTL_MS {
+            return None;
         }
+        let next_ms = if self.reduced_motion || age >= GLANCE_HOLD_MS {
+            GLANCE_TTL_MS - age
+        } else {
+            GLANCE_HOLD_MS - age
+        };
+        Some(std::time::Duration::from_millis(next_ms.max(1)))
     }
 
     fn damage_regions(&self, _windows: &[Window], display: (f32, f32)) -> Option<Vec<Rect>> {

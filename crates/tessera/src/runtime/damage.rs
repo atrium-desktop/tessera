@@ -12,16 +12,6 @@ pub(super) use tessera_composite::presentation::{
     SurfaceDamageFrame, logical_rects_to_frame, union_frame_damage,
 };
 
-/// Wall-clock minute, used to keep the status-bar clock honest: chrome draws
-/// `HH:MM` from the system clock, so at least one frame must be presented
-/// after each minute rollover even when nothing else changed.
-pub(super) fn wall_clock_minute() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() / 60)
-        .unwrap_or(0)
-}
-
 fn as_damage_frame<F: SurfaceDamageFrame>(frame: &F) -> &dyn SurfaceDamageFrame {
     frame
 }
@@ -32,6 +22,28 @@ fn as_damage_frame<F: SurfaceDamageFrame>(frame: &F) -> &dyn SurfaceDamageFrame 
 /// own pixels are scanned out on an overlay plane, whose in-place buffer
 /// commits leave Primary undamaged (ADR-0269).
 const FOCUS_CHANGE_DAMAGE_MARGIN: i32 = 48;
+
+pub(super) fn decorated_window_bounds(
+    rect: tessera_primitives::Rect,
+    style: tessera_desktop::window::WindowShadowStyle,
+) -> tessera_primitives::Rect {
+    inflate_damage_rect(rect, style.reach().max(FOCUS_CHANGE_DAMAGE_MARGIN))
+}
+
+pub(super) fn isolated_window_bounds(
+    previous: &[tessera_desktop::window::Window],
+    current: &[tessera_desktop::window::Window],
+) -> Option<tessera_primitives::Rect> {
+    let window = match (previous, current) {
+        ([], [window]) | ([window], []) => window,
+        _ => return None,
+    };
+    (!window.read_only && !window.modal && !window.suspended_by_modal && window.parent_id.is_none())
+        .then_some(tessera_primitives::Rect {
+            origin: window.position,
+            size: window.size,
+        })
+}
 
 /// Primary damage for a focus change: the newly and previously activated
 /// windows' rects inflated by [`FOCUS_CHANGE_DAMAGE_MARGIN`]. Returns the
@@ -301,16 +313,15 @@ impl CompositorRuntime<'_> {
             self.damage.reset_cursor_baseline();
         }
         // Window changes move fullscreen ownership and the scanout candidate's
-        // output assignment; a config reload (`chrome_dirty`) can change
-        // `[[output]] vrr`. Both are per-frame derivations, so ask the frame's
-        // own window scope instead of comparing hashes.
+        // output assignment; a display config reload (`output_policy_dirty`)
+        // can change `[[output]] vrr` without forcing a full-output repaint.
         //
         // `metadata` is included because a content-type change (`wp_content_type`)
         // re-derives each output's presentation policy — a video window becoming
         // fullscreen-owned switches the output to a video content type, and that
         // is a metadata fact with no geometry behind it.
         if outputs_changed
-            || self.damage.chrome_dirty
+            || self.damage.take_output_policy_dirty()
             || self.windows.scope.scene_topology()
             || self.windows.scope.metadata
         {
@@ -322,18 +333,29 @@ impl CompositorRuntime<'_> {
         let interaction_domains_changed = self.interaction_domains.last_interaction_domain_revision
             != Some(interaction_domain_revision);
         let chrome_mode_changed = self.damage.last_chrome_mode != Some(chrome_mode);
-        // Shell mutations applied outside the signed paths (status poller,
-        // config reload, app rescan, IPC settings/Interaction Domain control).
-        let chrome_dirty = self.damage.chrome_dirty;
+        // Compositor-owned chrome or window-decoration/layout mutations applied
+        // outside the signed revision paths.
+        let chrome_dirty = self.damage.chrome_dirty();
+        let map_bounds = self
+            .damage
+            .isolated_window_change
+            .take()
+            .filter(|_| !session_locked && self.damage.human_only_domains)
+            .and_then(|(bounds, mut old)| {
+                old.extend(self.shell.painted_regions(self.input_acc.display_size)?);
+                Some((bounds, old))
+            });
+        let map_is_scoped = map_bounds.is_some();
+        let model_requires_full =
+            (workspace_changed || interaction_domains_changed) && !map_is_scoped;
         let base_full = first_frame
             || forced
             || freeze_capture
             || lock_changed
             || wallpaper_full
             || workspace_slide
-            || workspace_changed
+            || model_requires_full
             || outputs_changed
-            || interaction_domains_changed
             || chrome_mode_changed
             || chrome_dirty;
         log::trace!(
@@ -357,6 +379,10 @@ impl CompositorRuntime<'_> {
 
         // Localized extra damage rects for chrome and server state changes:
         let mut chrome_extra_rects = Vec::new();
+        if let Some((bounds, chrome)) = map_bounds {
+            chrome_extra_rects.extend(chrome);
+            chrome_extra_rects.push(decorated_window_bounds(bounds, shadow_style));
+        }
 
         // 1. The Dock's window strip is drawn by the shell client (ADR-0297);
         // its changes arrive as panel surface damage.
@@ -410,7 +436,8 @@ impl CompositorRuntime<'_> {
         } else {
             None
         };
-        let base_full = base_full || (chrome_repaint && chrome_anim_region.is_none());
+        let base_full =
+            base_full || (chrome_repaint && chrome_anim_region.is_none() && !map_is_scoped);
 
         // Pointer-only input repaints the cursor sprite's swept area plus
         // the chrome region that reacts to the pointer (hover highlights,
@@ -516,7 +543,7 @@ impl CompositorRuntime<'_> {
             Some(interaction_domain_revision);
         self.damage.last_session_locked = session_locked;
         self.damage.last_chrome_mode = Some(chrome_mode);
-        self.damage.chrome_dirty = false;
+        self.damage.clear_chrome_dirty();
 
         // Always collect client damage so surface baseline generations advance
         // in lockstep with client commits across all frames.
@@ -566,6 +593,13 @@ impl CompositorRuntime<'_> {
         // surface loss before recording) has no epoch entry. Carry its damage
         // forward instead of collapsing to Full: the next successful submit is
         // the transaction that commits it.
+        if log::log_enabled!(target: "tessera::cpu_frame", log::Level::Trace) {
+            self.damage.assessment_sequence = self.damage.assessment_sequence.wrapping_add(1);
+            log::trace!(target: "tessera::cpu_frame",
+                "assessment={} assessed={} primary={} pending={} first={first_frame} forced={forced} freeze={freeze_capture} lock={lock_changed} wallpaper={wallpaper_full} workspace={workspace_changed} slide={workspace_slide} outputs={outputs_changed} domains={interaction_domains_changed} model_full={model_requires_full} chrome_mode={chrome_mode_changed} chrome_dirty={chrome_dirty} unbounded_input={}",
+                self.damage.assessment_sequence, gpu_timing::damage_kind(&output),
+                gpu_timing::damage_kind(&primary_output), self.damage.pending_damage.as_ref().map_or("none", gpu_timing::damage_kind), !base_full && output_full);
+        }
         let (output, primary_output) = match self.damage.pending_damage.take() {
             Some(pending) => (
                 union_frame_damage(pending.clone(), output),
@@ -598,6 +632,25 @@ impl CompositorRuntime<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolated_ordinary_map_and_unmap_cover_the_focused_window_and_shadow() {
+        use std::slice::from_ref;
+        let mut w = floating(1, 120, 60, true);
+        let rect = tessera_primitives::Rect::new(120, 60, 640, 480);
+        assert_eq!(isolated_window_bounds(&[], from_ref(&w)), Some(rect));
+        assert_eq!(isolated_window_bounds(from_ref(&w), &[]), Some(rect));
+        assert_eq!(isolated_window_bounds(from_ref(&w), from_ref(&w)), None);
+        let shadow =
+            decorated_window_bounds(rect, tessera_desktop::window::WindowShadowStyle::Soft);
+        assert_eq!(shadow.intersect(rect), Some(rect));
+        assert!(shadow.size.w > rect.size.w && shadow.size.h > rect.size.h);
+        w.modal = true;
+        assert_eq!(isolated_window_bounds(&[], from_ref(&w)), None);
+        w.modal = false;
+        w.read_only = true;
+        assert_eq!(isolated_window_bounds(from_ref(&w), &[]), None);
+    }
 
     #[test]
     fn test_inv_arch_160_software_cursor_shape_change_stays_localized() {

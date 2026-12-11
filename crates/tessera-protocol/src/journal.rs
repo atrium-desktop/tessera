@@ -42,6 +42,39 @@ pub struct AuditedInputAction {
     pub clicks: u32,
     pub scrolls: u32,
     pub key_presses: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub text_commits: u32,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+pub fn audit_actor_input_actions(
+    actions: &[tessera_authority::authority::ActorInputAction],
+) -> AuditedInputAction {
+    use tessera_authority::authority::ActorInputAction;
+    let mut audited = AuditedInputAction::default();
+    for action in actions {
+        match action {
+            ActorInputAction::PointerMove { .. } => {
+                audited.pointer_moves = audited.pointer_moves.saturating_add(1);
+            }
+            ActorInputAction::Click { .. } | ActorInputAction::PointerButton { .. } => {
+                audited.clicks = audited.clicks.saturating_add(1);
+            }
+            ActorInputAction::Scroll { .. } => {
+                audited.scrolls = audited.scrolls.saturating_add(1);
+            }
+            ActorInputAction::KeyPress { .. } | ActorInputAction::Key { .. } => {
+                audited.key_presses = audited.key_presses.saturating_add(1);
+            }
+            ActorInputAction::CommitText { .. } => {
+                audited.text_commits = audited.text_commits.saturating_add(1);
+            }
+        }
+    }
+    audited
 }
 
 pub fn audit_input_actions(actions: &[SyntheticInputAction]) -> AuditedInputAction {
@@ -145,9 +178,6 @@ pub enum AuditedCommand {
     DismissNotification {
         id: u64,
     },
-    Screenshot {
-        region: bool,
-    },
     ToggleOverview,
     Quit,
 }
@@ -180,7 +210,6 @@ impl AuditedCommand {
             | Self::System { .. }
             | Self::Notify { .. }
             | Self::DismissNotification { .. }
-            | Self::Screenshot { .. }
             | Self::ToggleOverview
             | Self::Quit => true,
         }
@@ -287,9 +316,6 @@ impl From<&Command> for AuditedCommand {
                 app_id: app_id.clone(),
             },
             Command::DismissNotification { id } => Self::DismissNotification { id: *id },
-            Command::Screenshot { region, .. } => Self::Screenshot {
-                region: region.is_some(),
-            },
             Command::ToggleOverview => Self::ToggleOverview,
             Command::Quit => Self::Quit,
         }
@@ -426,6 +452,13 @@ pub enum JournalMutation {
         capability: ActorCapability,
         action: CapabilityUseAction,
     },
+    /// A screenshot the human took through the desktop chrome (Print key or
+    /// the region selector). Screenshots are not an IPC command; this records
+    /// the chrome-local capture and its outcome. Only whether a region was
+    /// selected is retained, never the path or the rectangle.
+    Screenshot {
+        region: bool,
+    },
     /// A built-in scope claim decided at the connection handshake
     /// (ADR-0128). Only the claimed scope name is retained — never the
     /// peer's executable path or pid — so the journal proves the decision
@@ -472,13 +505,13 @@ impl JournalMutation {
                 | AuditedCommand::System { .. }
                 | AuditedCommand::Notify { .. }
                 | AuditedCommand::DismissNotification { .. }
-                | AuditedCommand::Screenshot { .. }
                 | AuditedCommand::Quit => EventTopic::System,
             },
             Self::InteractionDomain { .. } | Self::ActorAction { .. } => {
                 EventTopic::InteractionDomain
             }
             Self::Settings { .. } => EventTopic::Settings,
+            Self::Screenshot { .. } => EventTopic::System,
             Self::AgentAuth { .. }
             | Self::ActorSession { .. }
             | Self::ResourceGrant { .. }
@@ -510,6 +543,7 @@ impl JournalMutation {
                 "resource grant operation refused"
             }
             Self::CapabilityUse { .. } => "capability use refused",
+            Self::Screenshot { .. } => "screenshot refused",
             Self::ScopeClaim { .. } => "scope claim refused",
             Self::External { .. } => "external event refused",
         }
@@ -908,6 +942,7 @@ mod tests {
                 clicks: 1,
                 scrolls: 0,
                 key_presses: 0,
+                text_commits: 0,
             },
             actions_truncated: false,
             authority_revision: Some(22),
@@ -956,10 +991,6 @@ mod tests {
                 app_id: Some("org.example.SafeId".into()),
                 external_id: Some("private-external-id".into()),
             },
-            Command::Screenshot {
-                path: "/private/customer/screenshot.png".into(),
-                region: Some(tessera_primitives::Rect::new(123_456, 234_567, 10, 20)),
-            },
             Command::InjectInput {
                 id: tessera_desktop::window::WindowId(4),
                 actions: vec![
@@ -1002,7 +1033,7 @@ mod tests {
     #[test]
     fn refusal_effects_are_reduced_to_payload_free_categories() {
         let mutation = JournalMutation::Command {
-            cmd: AuditedCommand::Screenshot { region: false },
+            cmd: AuditedCommand::ToggleOverview,
         };
         let effect = mutation.privacy_minimize_effect(Effect::Refused {
             reason: "write /home/alice/private/customer.png: secret failure".into(),

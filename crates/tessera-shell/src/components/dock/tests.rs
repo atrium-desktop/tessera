@@ -30,6 +30,16 @@ fn sample_window(id: u64, app_id: &str, title: &str) -> Window {
     w
 }
 
+fn collapse_dock_for_maximized(dock: &mut Dock, display: (f32, f32)) {
+    dock.set_space_use(SpaceUse::Maximized);
+    let was_reduced = dock.reduced_motion;
+    dock.reduced_motion = true;
+    for _ in 0..=super::motion::SETTLED_DRAIN_FRAMES {
+        dock.step_autohide_motion(0.016, (display.0 * 0.5, display.1 * 0.5), display, false);
+    }
+    dock.reduced_motion = was_reduced;
+}
+
 #[test]
 fn dock_declares_edge_only_hot_zone_capability() {
     let dock = Dock::new();
@@ -79,8 +89,8 @@ fn popup_side_opens_inward_for_all_four_edges() {
 #[test]
 fn hidden_autohide_dock_has_zero_footprint_and_summons_via_hot_zone_command() {
     let mut dock = Dock::new();
-    dock.set_autohide(true);
     let display = (1920.0, 1080.0);
+    collapse_dock_for_maximized(&mut dock, display);
     let ws = tessera_desktop::workspace::WorkspaceSnapshot {
         outputs: Vec::new(),
     };
@@ -287,7 +297,7 @@ fn a_hidden_or_silenced_dock_takes_no_input() {
         outputs: Vec::new(),
     };
     let mut hidden = Dock::new();
-    hidden.set_autohide(true);
+    collapse_dock_for_maximized(&mut hidden, display);
     assert!(hidden.input_region(display, &[], &ws).is_empty());
     let mut fullscreen = Dock::new();
     fullscreen.apply_space_use(SpaceUse::Fullscreen);
@@ -307,7 +317,7 @@ fn magnified_tile_overshoot_stays_in_input_region_and_keeps_autohide_revealed() 
     };
     let mut dock = Dock::new();
     dock.update(ChromeUpdate::AppCatalog(&catalog));
-    dock.set_autohide(true);
+    dock.set_space_use(SpaceUse::Maximized);
     dock.summon(Some(DockPosition::Bottom));
     dock.motion.reveal = SpringState::new(1.0);
     dock.sizes
@@ -357,7 +367,7 @@ fn magnified_tile_overshoot_stays_in_input_region_and_keeps_autohide_revealed() 
 fn out_of_display_pointer_leave_does_not_latch_retreat_during_reveal() {
     let display = (1920.0, 1080.0);
     let mut dock = Dock::new();
-    dock.set_autohide(true);
+    dock.set_space_use(SpaceUse::Maximized);
     dock.summon(Some(DockPosition::Bottom));
     dock.motion.reveal = SpringState::new(0.5);
     dock.last_cursor = Some((960.0, 1060.0));
@@ -371,5 +381,43 @@ fn out_of_display_pointer_leave_does_not_latch_retreat_during_reveal() {
     assert_eq!(
         dock.last_cursor, None,
         "last_cursor must not be poisoned by out-of-display sentinel coordinates"
+    );
+}
+
+#[test]
+fn dock_cursor_shape_is_default_on_hover_and_grabbing_on_drag() {
+    let display = (1920.0, 1080.0);
+    let ws = tessera_desktop::workspace::WorkspaceSnapshot {
+        outputs: Vec::new(),
+    };
+    let mut dock = Dock::new();
+
+    // Normal hover over the Dock (tiles, gaps, panel, safe corridor) stays Default.
+    assert_eq!(
+        dock.cursor_shape_at(960.0, 1040.0, display, &[], &ws),
+        Some(CursorShape::Default)
+    );
+
+    // Pressing without crossing the drag threshold still stays Default.
+    dock.press = Some(PressState {
+        origin: (960.0, 1040.0),
+        target: PressTarget::Panel,
+        dragging: false,
+        section: DropSection::Pinned,
+        insert: None,
+        start_position: DockPosition::Bottom,
+    });
+    assert_eq!(
+        dock.cursor_shape_at(960.0, 1040.0, display, &[], &ws),
+        Some(CursorShape::Default)
+    );
+
+    // Once a drag is active (reordering a tile or repositioning the Dock),
+    // the cursor switches to Grabbing.
+    dock.press.as_mut().unwrap().dragging = true;
+    assert!(dock.painted_regions(&[], display).is_none());
+    assert_eq!(
+        dock.cursor_shape_at(960.0, 900.0, display, &[], &ws),
+        Some(CursorShape::Grabbing)
     );
 }

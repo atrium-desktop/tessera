@@ -127,6 +127,72 @@ enum SourceKind {
     Video(VideoSource),
 }
 
+impl SourceKind {
+    fn poll(&mut self, now: Instant) -> (&[u8], u64) {
+        match self {
+            Self::Still(source) => source.poll(now),
+            Self::Video(source) => source.poll(now),
+        }
+    }
+}
+
+/// An exclusively owned sampled image. Its first upload can be produced by
+/// the wallpaper worker and handed off through the completion channel.
+struct MediaTexture {
+    image: optics_gfx::Image,
+    generation: u64,
+}
+
+// SAFETY: Optics permits image creation and release on any thread and
+// serializes queue submission on the device. Ownership, including the sole
+// Rust handle, moves through the channel. No frame or canvas crosses it.
+unsafe impl Send for MediaTexture {}
+
+impl MediaTexture {
+    fn belongs_to(&self, device: &optics_gfx::Device) -> bool {
+        // SAFETY: the image retains its creating device for its lifetime.
+        unsafe { optics_gfx::sys::optics_gfx_image_device(self.image.as_raw()) == device.as_raw() }
+    }
+}
+
+fn upload_bgra(
+    device: &optics_gfx::Device,
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+) -> Result<optics_gfx::Image, optics_gfx::Error> {
+    optics_gfx::Image::from_bytes(
+        device,
+        width,
+        height,
+        optics_gfx::Format::Bgra8Unorm,
+        pixels,
+    )
+}
+
+fn update_texture(
+    texture: &mut Option<MediaTexture>,
+    device: &optics_gfx::Device,
+    width: u32,
+    height: u32,
+    (pixels, generation): (&[u8], u64),
+    upload: impl FnOnce(
+        &optics_gfx::Device,
+        u32,
+        u32,
+        &[u8],
+    ) -> Result<optics_gfx::Image, optics_gfx::Error>,
+) -> Result<(), optics_gfx::Error> {
+    if texture
+        .as_ref()
+        .is_none_or(|t| t.generation != generation || !t.belongs_to(device))
+    {
+        let image = upload(device, width, height, pixels)?;
+        *texture = Some(MediaTexture { image, generation });
+    }
+    Ok(())
+}
+
 /// A compositor wallpaper. Owns decode state (and, for video, the ffmpeg
 /// child) and the most recently uploaded gfx texture.
 ///
@@ -137,12 +203,7 @@ pub struct Wallpaper {
     source: SourceKind,
     width: u32,
     height: u32,
-    /// Cached gfx texture; re-created only when the source's generation
-    /// advances.
-    optics_gfx_image: Option<optics_gfx::Image>,
-    /// Generation last uploaded to `optics_gfx_image`. Initial value forces a
-    /// first-frame upload.
-    last_uploaded_gen: u64,
+    texture: Option<MediaTexture>,
     /// Optional depth-tested model layer drawn between the media background
     /// and compositor client surfaces.
     model: Option<ModelLayer>,
@@ -159,12 +220,13 @@ pub struct VideoOptions<'a> {
     pub cancelled: Option<&'a AtomicBool>,
 }
 
-/// CPU-side wallpaper content. Load on a worker, then activate on the
-/// compositor's GPU owner. Dropping video content can reap its decoder.
+/// Decoded wallpaper content, optionally with its sampled images uploaded.
+/// Surface-dependent model resources are activated by the frame owner.
 pub struct PreparedWallpaper {
     source: SourceKind,
     width: u32,
     height: u32,
+    texture: Option<MediaTexture>,
     model: Option<(tessera_scene::ParsedScene, PathBuf)>,
     parallax: Option<PreparedParallax>,
 }
@@ -216,6 +278,7 @@ impl PreparedWallpaper {
                 source: SourceKind::Still(still),
                 width: w,
                 height: h,
+                texture: None,
                 model: None,
                 parallax: None,
             });
@@ -229,6 +292,7 @@ impl PreparedWallpaper {
             source: SourceKind::Video(video),
             width: w,
             height: h,
+            texture: None,
             model: None,
             parallax: None,
         })
@@ -246,6 +310,7 @@ impl PreparedWallpaper {
             source: SourceKind::Still(still),
             width,
             height,
+            texture: None,
             model: None,
             parallax: None,
         })
@@ -277,6 +342,7 @@ impl PreparedWallpaper {
             source: SourceKind::Video(video),
             width,
             height,
+            texture: None,
             model: None,
             parallax: None,
         })
@@ -293,6 +359,7 @@ impl PreparedWallpaper {
             source: SourceKind::Still(still),
             width: w,
             height: h,
+            texture: None,
             model: None,
             parallax: None,
         })
@@ -303,6 +370,7 @@ impl PreparedWallpaper {
             source: SourceKind::Still(StillSource::transparent_pixel()),
             width: 1,
             height: 1,
+            texture: None,
             model: None,
             parallax: None,
         }
@@ -339,6 +407,35 @@ impl PreparedWallpaper {
         Ok(())
     }
 
+    /// Upload initial pixels without borrowing a surface or recording a frame.
+    /// The creating call orders the managed copy before subsequent draws on
+    /// the same device. Leave render-thread consumers only an ownership swap.
+    pub fn upload_images(
+        &mut self,
+        device: &optics_gfx::Device,
+        mut upload: impl FnMut(
+            &optics_gfx::Device,
+            u32,
+            u32,
+            &[u8],
+        ) -> Result<optics_gfx::Image, optics_gfx::Error>,
+    ) -> Result<(), optics_gfx::Error> {
+        if let Some(parallax) = &mut self.parallax {
+            return parallax.upload_initial(device, &mut upload);
+        }
+        if self.texture.as_ref().is_none_or(|t| !t.belongs_to(device)) {
+            update_texture(
+                &mut self.texture,
+                device,
+                self.width,
+                self.height,
+                self.source.poll(Instant::now()),
+                upload,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Activate device-owned resources. On failure return the media for
     /// off-thread retirement, since it may own a live decoder.
     pub fn activate(
@@ -346,6 +443,9 @@ impl PreparedWallpaper {
         device: &optics_gfx::Device,
         surface: &optics_gfx::Surface,
     ) -> Result<Wallpaper, Box<(Error, RetiredWallpaper)>> {
+        if let Err(error) = self.upload_images(device, upload_bgra) {
+            return Err(Box::new((error.into(), self.into_wallpaper(None).retire())));
+        }
         let model = match self.model.take() {
             Some((parsed, path)) => match ModelLayer::build(device, surface, parsed, &path) {
                 Ok(model) => Some(model),
@@ -353,15 +453,7 @@ impl PreparedWallpaper {
             },
             None => None,
         };
-        let mut wallpaper = self.into_wallpaper(model);
-        let upload = match wallpaper.parallax.as_mut() {
-            Some(parallax) => parallax.upload_initial(device),
-            None => wallpaper.poll_and_upload(device),
-        };
-        if let Err(error) = upload {
-            return Err(Box::new((error.into(), wallpaper.retire())));
-        }
-        Ok(wallpaper)
+        Ok(self.into_wallpaper(model))
     }
 
     fn into_wallpaper(self, model: Option<ModelLayer>) -> Wallpaper {
@@ -373,8 +465,7 @@ impl PreparedWallpaper {
             source: self.source,
             width,
             height,
-            optics_gfx_image: None,
-            last_uploaded_gen: u64::MAX,
+            texture: self.texture,
             model,
             parallax,
         }
@@ -404,6 +495,12 @@ impl Wallpaper {
 
     pub fn has_parallax(&self) -> bool {
         self.parallax.is_some()
+    }
+
+    pub fn is_static_image(&self) -> bool {
+        self.model.is_none()
+            && self.parallax.is_none()
+            && matches!(&self.source, SourceKind::Still(source) if source.frame_count() == 1)
     }
 
     /// Whether an exposed-wallpaper pointer sample currently drives the
@@ -530,7 +627,8 @@ impl Wallpaper {
             log::warn!("wallpaper: upload failed: {error}");
         }
 
-        if let Some(img) = &self.optics_gfx_image {
+        if let Some(texture) = &self.texture {
+            let img = &texture.image;
             if cover {
                 let (x, y, width, height) =
                     cover_geometry((self.width as f32, self.height as f32), (dst_w, dst_h));
@@ -541,22 +639,14 @@ impl Wallpaper {
         }
     }
     fn poll_and_upload(&mut self, device: &optics_gfx::Device) -> Result<(), optics_gfx::Error> {
-        let now = Instant::now();
-        let (pixels, generation) = match &mut self.source {
-            SourceKind::Still(source) => source.poll(now),
-            SourceKind::Video(source) => source.poll(now),
-        };
-        if generation != self.last_uploaded_gen {
-            self.optics_gfx_image = Some(optics_gfx::Image::from_bytes(
-                device,
-                self.width,
-                self.height,
-                optics_gfx::Format::Bgra8Unorm,
-                pixels,
-            )?);
-            self.last_uploaded_gen = generation;
-        }
-        Ok(())
+        update_texture(
+            &mut self.texture,
+            device,
+            self.width,
+            self.height,
+            self.source.poll(Instant::now()),
+            upload_bgra,
+        )
     }
 }
 
@@ -575,6 +665,33 @@ fn cover_geometry(source: (f32, f32), destination: (f32, f32)) -> (f32, f32, f32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_pixels_cross_the_worker_boundary_once_per_device() {
+        let device = std::sync::Arc::new(optics_gfx::Device::new(true, &[], &[], 2).unwrap());
+        let worker_device = device.clone();
+        let mut prepared = std::thread::spawn(move || {
+            let mut source = PreparedWallpaper::model_only();
+            source.upload_images(&worker_device, upload_bgra).unwrap();
+            source
+        })
+        .join()
+        .unwrap();
+        let original = prepared.texture.as_ref().unwrap().image.as_raw();
+        prepared
+            .upload_images(&device, |_, _, _, _| panic!("duplicate upload"))
+            .unwrap();
+        let surface = optics_gfx::Surface::offscreen(&device, 8, 8).unwrap();
+        let mut active = prepared
+            .activate(&device, &surface)
+            .unwrap_or_else(|_| panic!("activation failed"));
+        active.poll_and_upload(&device).unwrap();
+        assert_eq!(active.texture.as_ref().unwrap().image.as_raw(), original);
+
+        let other = optics_gfx::Device::new(true, &[], &[], 2).unwrap();
+        active.poll_and_upload(&other).unwrap();
+        assert!(active.texture.as_ref().unwrap().belongs_to(&other));
+    }
 
     #[test]
     fn missing_path_fails_before_video_fallback() {

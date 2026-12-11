@@ -620,15 +620,8 @@ impl DrmBackend {
             self.hardware_cursor_failures = 0;
         }
 
-        // The ioctl imported the sync_file; userspace retains and closes its
-        // descriptor immediately after atomic_commit returns.
         for &index in targets {
-            if let Some(scanout) = scanouts[index].as_mut() {
-                scanout.acquire_fence = None;
-            }
-        }
-        for &index in targets {
-            let Some(scanout) = scanouts[index].take() else {
+            let Some(mut scanout) = scanouts[index].take() else {
                 continue;
             };
             let slot = &mut self.slots[index];
@@ -641,13 +634,14 @@ impl DrmBackend {
                     unretired.slot
                 );
             }
+            slot.flip_timing
+                .submitted(commit_started, None, scanout.acquire_fence.take());
             slot.retiring = slot.current.take();
             slot.current = Some(scanout);
             slot.source = Some(source);
             slot.geometry = geometry;
             slot.pending = true;
             slot.submission_serial = slot.submission_serial.wrapping_add(1);
-            slot.flip_timing.commit_started = commit_started;
         }
         for &index in targets {
             let mut next_overlay = overlay_scanouts[index].take();

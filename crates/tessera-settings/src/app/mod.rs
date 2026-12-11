@@ -481,8 +481,7 @@ impl App {
 
 fn cursor_shape(hint: optics_ui::CursorHint) -> Shape {
     match hint {
-        optics_ui::CursorHint::Default => Shape::Default,
-        optics_ui::CursorHint::Pointer => Shape::Pointer,
+        optics_ui::CursorHint::Default | optics_ui::CursorHint::Pointer => Shape::Default,
         optics_ui::CursorHint::Text => Shape::Text,
         optics_ui::CursorHint::ResizeNs => Shape::NsResize,
         optics_ui::CursorHint::ResizeEw => Shape::EwResize,

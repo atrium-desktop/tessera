@@ -51,8 +51,8 @@ use tessera_desktop::workspace::WorkspaceSnapshot;
 use tessera_primitives::input::KeyChar;
 
 use crate::component::{
-    Chrome, ChromeCommand, ChromeEvents, ChromeUpdate, CursorShape, IconSet, Localizer, Message,
-    PopupSide, Reserved, SystemAction, SystemStatus, ellipsize, place_popup_side, truncate,
+    Chrome, ChromeCommand, ChromeEvents, ChromeUpdate, IconSet, Localizer, Message, PopupSide,
+    Reserved, SystemAction, SystemStatus, ellipsize, place_popup_side, truncate,
 };
 pub(super) use crate::tray;
 use crate::tray::{MenuNode, MenuState, TrayCommand, TrayHandle, TrayProjection};
@@ -939,17 +939,6 @@ impl Chrome for ControlCenter {
 
     fn visible_during_modal(&self) -> bool {
         true
-    }
-
-    fn cursor_shape_at(
-        &self,
-        x: f32,
-        y: f32,
-        _display: (f32, f32),
-        _windows: &[Window],
-        _workspaces: &WorkspaceSnapshot,
-    ) -> Option<CursorShape> {
-        (self.presented() && self.sheet.contains(x, y)).then_some(CursorShape::Pointer)
     }
 
     fn update(&mut self, update: ChromeUpdate<'_>) {

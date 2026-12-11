@@ -1,5 +1,36 @@
 use super::*;
 
+/// Default minimal Wayland policies for first-party desktop components.
+/// Ordinary applications receive no policy entries and are default-denied
+/// every privileged Wayland global.
+pub(crate) fn default_wayland_policy_engine() -> tessera_authority::authority::PolicyEngine {
+    use tessera_authority::authority::{
+        Action, GrantLifecycle, PolicyEngine, PolicySet, Principal, Resource, WindowSelector,
+    };
+    let mut engine = PolicyEngine::default();
+    if let Ok(lock) = Principal::component("tessera-lock") {
+        engine.set_policy(
+            &lock,
+            PolicySet::default().permit(
+                Action::SessionLock,
+                Resource::Session,
+                GrantLifecycle::Session,
+            ),
+        );
+    }
+    if let Ok(shell) = Principal::component("tessera-shell") {
+        engine.set_policy(
+            &shell,
+            PolicySet::default().permit(
+                Action::Observe,
+                Resource::Window(WindowSelector::Any),
+                GrantLifecycle::Session,
+            ),
+        );
+    }
+    engine
+}
+
 impl State {
     /// Allocate a fresh `wp_image_description_v1` identity (color-management
     /// v1): non-zero, never recycled within the session. The wraparound
@@ -268,6 +299,9 @@ impl State {
             active_seat: HUMAN_SEAT,
             seat_globals: Vec::new(),
             interaction_domain_hidden_globals: std::collections::HashSet::new(),
+            privileged_globals: std::collections::HashMap::new(),
+            policy_engine: default_wayland_policy_engine(),
+            client_principals: std::collections::HashMap::new(),
             security_contexts: std::collections::HashMap::new(),
             security_context_listeners: Vec::new(),
             seat_resource_owners: std::collections::HashMap::new(),

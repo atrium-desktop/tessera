@@ -252,7 +252,7 @@ pub(crate) unsafe fn create_output_global(
             active: true,
         });
         let data = record.as_mut() as *mut OutputGlobal as *mut c_void;
-        record.global = ffi::wl_global_create(
+        record.global = ffi::checked_global_create(
             state.display,
             &ffi::wl_output_interface,
             4,
@@ -425,7 +425,7 @@ unsafe extern "C" fn output_bind(
 ) {
     unsafe {
         let res =
-            ffi::checked_resource_create(client, &ffi::wl_output_interface, version as c_int, id);
+            ffi::checked_bound_resource_create(client, &ffi::wl_output_interface, version, id);
         if res.is_null() {
             return;
         }

@@ -40,7 +40,9 @@ pub enum MigrationOutcome {
 /// Loading never invokes this function implicitly. Version 1 resource-budget
 /// tables are renamed to `interaction_domain_sandbox`, but ambient network or
 /// host-path access cannot be represented safely by version 2 and therefore
-/// blocks migration instead of being silently discarded.
+/// blocks migration instead of being silently discarded. Removed `[dock]`
+/// autohide keys (`autohide`, `autohide_timeout`, `autohide_dwell`) are
+/// stripped from both version 1 and version 2 documents.
 pub fn migrate_text(text: &str) -> Result<ConfigMigration, Vec<Diagnostic>> {
     let mut document = text.parse::<DocumentMut>().map_err(|error| {
         vec![Diagnostic {
@@ -61,12 +63,23 @@ pub fn migrate_text(text: &str) -> Result<ConfigMigration, Vec<Diagnostic>> {
         })?;
 
     if from_version == SUPPORTED_SCHEMA_VERSION {
-        Config::parse(text)?;
+        let stripped = strip_removed_dock_keys(&mut document);
+        if !stripped {
+            Config::parse(text)?;
+            return Ok(ConfigMigration {
+                from_version,
+                to_version: SUPPORTED_SCHEMA_VERSION,
+                changed: false,
+                contents: text.to_owned(),
+            });
+        }
+        let contents = document.to_string();
+        Config::parse(&contents)?;
         return Ok(ConfigMigration {
             from_version,
             to_version: SUPPORTED_SCHEMA_VERSION,
-            changed: false,
-            contents: text.to_owned(),
+            changed: true,
+            contents,
         });
     }
     if from_version != LEGACY_SCHEMA_VERSION {
@@ -94,6 +107,7 @@ pub fn migrate_text(text: &str) -> Result<ConfigMigration, Vec<Diagnostic>> {
         strip_removed_authority(&mut sandbox);
         document.insert("interaction_domain_sandbox", sandbox);
     }
+    strip_removed_dock_keys(&mut document);
     let version_decor = document["schema_version"]
         .as_value()
         .map(|version| version.decor().clone());
@@ -233,6 +247,33 @@ fn validate_removed_authority(table: &Table, prefix: &str, diagnostics: &mut Vec
     }
 }
 
+fn strip_removed_dock_keys(document: &mut DocumentMut) -> bool {
+    const REMOVED_DOCK_KEYS: [&str; 3] = ["autohide", "autohide_timeout", "autohide_dwell"];
+    let mut removed = false;
+    let mut empty_dock = false;
+    if let Some(dock) = document.get_mut("dock") {
+        if let Some(table) = dock.as_table_mut() {
+            for key in REMOVED_DOCK_KEYS {
+                if table.remove(key).is_some() {
+                    removed = true;
+                }
+            }
+            empty_dock = removed && table.is_empty();
+        } else if let Some(inline) = dock.as_inline_table_mut() {
+            for key in REMOVED_DOCK_KEYS {
+                if inline.remove(key).is_some() {
+                    removed = true;
+                }
+            }
+            empty_dock = removed && inline.is_empty();
+        }
+    }
+    if empty_dock {
+        document.remove("dock");
+    }
+    removed
+}
+
 fn strip_removed_authority(item: &mut Item) {
     let Some(table) = item.as_table_mut() else {
         return;
@@ -342,5 +383,42 @@ mod tests {
         );
         assert_eq!(std::fs::metadata(&backup).unwrap().mode() & 0o777, 0o600);
         Config::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn migration_strips_removed_dock_autohide_keys_from_v2_documents() {
+        let migrated = migrate_text(
+            "schema_version = 2\n\n[dock]\npinned = [\"foot.desktop\"]\nautohide = true\nautohide_timeout = 0.8\nautohide_dwell = 0.25\nposition = \"left\"\n",
+        )
+        .unwrap();
+        assert!(migrated.changed);
+        assert_eq!(migrated.from_version, 2);
+        assert_eq!(migrated.to_version, 2);
+        assert!(migrated.contents.contains("pinned = [\"foot.desktop\"]"));
+        assert!(migrated.contents.contains("position = \"left\""));
+        assert!(!migrated.contents.contains("autohide"));
+        let parsed = Config::parse(&migrated.contents).unwrap();
+        assert_eq!(parsed.dock.pinned, vec!["foot.desktop"]);
+        assert_eq!(
+            parsed.dock.position,
+            tessera_desktop::dock::DockPosition::Left
+        );
+
+        let only_removed =
+            migrate_text("schema_version = 2\n\n[dock]\nautohide = true\nautohide_timeout = 0.5\n")
+                .unwrap();
+        assert!(only_removed.changed);
+        assert!(!only_removed.contents.contains("[dock]"));
+        assert!(!only_removed.contents.contains("autohide"));
+        Config::parse(&only_removed.contents).unwrap();
+
+        let inline = migrate_text(
+            "schema_version = 2\ndock = { autohide = true, pinned = [\"foot.desktop\"] }\n",
+        )
+        .unwrap();
+        assert!(inline.changed);
+        assert!(!inline.contents.contains("autohide"));
+        let parsed = Config::parse(&inline.contents).unwrap();
+        assert_eq!(parsed.dock.pinned, vec!["foot.desktop"]);
     }
 }

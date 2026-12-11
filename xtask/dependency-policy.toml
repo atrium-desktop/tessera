@@ -160,7 +160,7 @@ dev = ["tessera-composite"]
 # the subscriber (ADR-0079, ADR-0230, ADR-0232).
 normal = ["libc", "log", "serde", "serde_json", "tessera-authority", "tessera-desktop", "tessera-primitives", "tessera-wayland-protocols", "xkbcommon"]
 build = ["pkg-config"]
-dev = ["proptest", "tempfile", "tessera-test-support", "wayland-client", "wayland-scanner"]
+dev = ["proptest", "tempfile", "tessera-test-support", "wayland-client", "wayland-protocols", "wayland-scanner"]
 
 # Tessera-owned native graphics on the Optics gfx public RHI (ADR-0262).
 [tessera-material]
@@ -189,7 +189,7 @@ dev = []
 # dependencies are optional and gated by the `native` feature so native-free CI
 # can compile the logical suites with --no-default-features.
 [tessera-tests]
-normal = ["libc", "serde_json", "tempfile", "tessera-audit", "tessera-authority", "tessera-cast", "tessera-control", "tessera-composite", "tessera-config", "tessera-desktop", "tessera-env", "tessera-ipc", "tessera-launch-services", "tessera-mcp", "tessera-primitives", "tessera-protocol", "tessera-shell", "tessera-test-support", "optics-ui", "tessera-dbus", "tessera-wayland"]
+normal = ["libc", "serde_json", "tempfile", "tessera-audit", "tessera-authority", "tessera-cast", "tessera-control", "tessera-composite", "tessera-config", "tessera-desktop", "tessera-env", "tessera-ipc", "tessera-launch-services", "tessera-mcp", "tessera-primitives", "tessera-protocol", "tessera-shell", "tessera-test-support", "optics-ui", "tessera-dbus", "tessera-wayland", "wayland-client", "wayland-protocols"]
 build = []
 dev = []
 

@@ -50,6 +50,12 @@ impl Handler for EntryHandler {
     ) -> Result<(), String> {
         Ok(())
     }
+
+    // The CLI connects as the owner tool through the owner-admin scope.
+    fn resolve_scope(&self, name: &str) -> Option<tessera_protocol::Scope> {
+        (name == tessera_protocol::LOCAL_OWNER_ADMIN_SCOPE)
+            .then(tessera_protocol::Scope::owner_admin)
+    }
 }
 
 #[test]

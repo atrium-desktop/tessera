@@ -365,6 +365,119 @@ fn offscreen_target_damage_ledger_tracks_initial_full_partial_and_invalidation()
 }
 
 #[test]
+fn prepared_slots_preserve_the_background_outside_first_scene_damage() {
+    let device = optics_gfx::Device::new(true, &[], &[], 3).unwrap();
+    let surface = optics_gfx::Surface::offscreen_readback(&device, 64, 64).unwrap();
+    let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
+    super::super::output_target::prepare_output_slots(
+        &surface,
+        &mut canvas,
+        optics_gfx::rgba(255, 0, 0, 255),
+        |_| {},
+    )
+    .unwrap();
+    let mut slots = std::collections::BTreeSet::new();
+    let local = FrameDamage::Area(vec![tessera_primitives::Rect::new(2, 2, 1, 1)]);
+    for _ in 0..surface.info().image_count {
+        let mut frame = surface
+            .begin_frame_with_damage(&local.to_gfx_damage())
+            .unwrap();
+        assert!(slots.insert(frame.index()));
+        assert!(matches!(
+            frame.repaint_scope().unwrap(),
+            optics_gfx::Damage::Area(_)
+        ));
+        let scope = frame_damage_scope(&local, (64, 64));
+        canvas
+            .begin_session(
+                &mut frame,
+                optics_gfx::CanvasPassOptions {
+                    clear: Some(optics_gfx::rgba(0, 0, 255, 255)),
+                    damage: scope,
+                },
+            )
+            .unwrap()
+            .end()
+            .unwrap();
+        frame.submit().unwrap().present().unwrap();
+        let mut rgba = vec![0; 64 * 64 * 4];
+        surface.read_pixels(&mut rgba).unwrap();
+        let blue = (2 * 64 + 2) * 4;
+        assert!(rgba[0] >= 253 && rgba[2] <= 2);
+        assert!(rgba[blue] <= 2 && rgba[blue + 2] >= 253);
+    }
+    assert_eq!(slots.len(), 3);
+}
+
+#[test]
+fn disjoint_damage_updates_both_regions_and_preserves_untouched_gap() {
+    let device = optics_gfx::Device::new(true, &[], &[], 3).unwrap();
+    let surface = optics_gfx::Surface::offscreen_readback(&device, 128, 128).unwrap();
+    let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
+    super::super::output_target::prepare_output_slots(
+        &surface,
+        &mut canvas,
+        optics_gfx::rgba(0, 255, 0, 255),
+        |_| {},
+    )
+    .unwrap();
+
+    // Two separated dirty regions (centered window + bottom dock) whose
+    // bounding box spans an untouched middle band.
+    let window_rect = tessera_primitives::Rect::new(32, 8, 64, 16);
+    let dock_rect = tessera_primitives::Rect::new(32, 104, 64, 16);
+    let local = FrameDamage::from_rects(vec![window_rect, dock_rect]);
+    assert_eq!(gpu_timing::damage_shape(&local, 128 * 128), (2, 64 * 112));
+
+    let mut frame = surface
+        .begin_frame_with_damage(&local.to_gfx_damage())
+        .unwrap();
+    let repaint = FrameDamage::from_gfx_damage(frame.repaint_scope().unwrap());
+    let scope = frame_damage_scope(&repaint, (128, 128));
+    let mut wallpaper = None;
+    let session = super::super::presentation::begin_desktop_output(
+        &mut canvas,
+        &device,
+        &mut frame,
+        &mut wallpaper,
+        (128, 128),
+        1.0,
+        optics_gfx::rgba(0, 0, 0, 255),
+        scope,
+        false,
+        false,
+    )
+    .unwrap();
+    // Draw a full-output semi-transparent fill across the whole surface,
+    // matching how an output-covering wallpaper straddles disjoint regions.
+    session.fill_rect(0.0, 0.0, 128.0, 128.0, optics_gfx::rgba(0, 0, 255, 128));
+    session.end().unwrap();
+    frame.submit().unwrap().present().unwrap();
+
+    let mut rgba = vec![0; 128 * 128 * 4];
+    surface.read_pixels(&mut rgba).unwrap();
+    let px = |x: usize, y: usize| {
+        let idx = (y * 128 + x) * 4;
+        (rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3])
+    };
+    let top = px(64, 16);
+    let gap = px(64, 64);
+    let bottom = px(64, 112);
+    assert!(
+        top.0 <= 3 && top.1 <= 3 && (160..=210).contains(&top.2) && top.3 >= 250,
+        "window region should be cleared and single-blended, got {top:?}"
+    );
+    assert!(
+        bottom.0 <= 3 && bottom.1 <= 3 && bottom.2.abs_diff(top.2) <= 2 && bottom.3 >= 250,
+        "dock region should match window region, got {bottom:?} vs {top:?}"
+    );
+    assert!(
+        gap.0 <= 3 && gap.1 >= 252 && gap.2 <= 3 && gap.3 >= 250,
+        "untouched gap between window and dock must stay green, got {gap:?}"
+    );
+}
+
+#[test]
 fn abandoned_target_submission_preserves_ring_slot_on_kms_rejection() {
     let Ok(device) = optics_gfx::Device::new(true, &[], &[], 0) else {
         return;

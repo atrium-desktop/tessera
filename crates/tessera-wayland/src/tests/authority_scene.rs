@@ -1028,3 +1028,164 @@ fn client_cursor_surface_snapshot_tracks_mapped_shm_cursor_only() {
     rec.content_is_dmabuf = true;
     assert!(crate::server::client_cursor_surface_from_rec(&rec, hotspot).is_none());
 }
+
+#[test]
+fn adr_0299_preview_rejects_membership_race_and_reclaim_clears_held_state() {
+    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+        eprintln!("skipping: XDG_RUNTIME_DIR not set");
+        return;
+    }
+    let mut server = Server::new().expect("Server::new");
+    let agent = server
+        .create_agent_interaction_domain("adr-0299-agent", SeatCapabilities::POINTER_KEYBOARD)
+        .expect("create agent domain");
+
+    // Client A owns two toplevels (editor + auxiliary window) in one group.
+    let editor_client = server.state.authority.register_client(None);
+    let win_a1 = tessera_desktop::window::WindowId(9001);
+    let win_a2 = tessera_desktop::window::WindowId(9002);
+    server
+        .state
+        .register_window(editor_client, win_a1)
+        .expect("register win_a1");
+
+    // Client B is an independent human terminal client.
+    let human_client = server.state.authority.register_client(None);
+    let win_human = tessera_desktop::window::WindowId(9099);
+    server
+        .state
+        .register_window(human_client, win_human)
+        .expect("register win_human");
+
+    // Step 1: Preview handoff when only win_a1 exists.
+    let preview = server
+        .preview_interaction_group_transfer(win_a1, agent.interaction_domain, true)
+        .expect("preview transfer");
+    assert_eq!(preview.members, std::collections::BTreeSet::from([win_a1]));
+
+    // Step 2: Race — client opens a second toplevel win_a2 before commit.
+    server
+        .state
+        .register_window(editor_client, win_a2)
+        .expect("register win_a2");
+
+    // Committing against the stale member set must fail even without revision check.
+    let err = server
+        .transact_interaction_domains(
+            None,
+            &[InteractionDomainMutation::TransferWindow {
+                window: win_a1,
+                target: agent.interaction_domain,
+                retain_source_as_observer: true,
+                expected_members: Some(preview.members),
+            }],
+        )
+        .expect_err("membership change before commit must be rejected");
+    assert!(matches!(
+        err,
+        InteractionDomainRuntimeError::Model(InteractionDomainError::GroupMembershipChanged { .. })
+    ));
+
+    // Step 3: Updated preview includes both toplevels; commit succeeds atomically.
+    let updated_preview = server
+        .preview_interaction_group_transfer(win_a1, agent.interaction_domain, true)
+        .expect("updated preview");
+    assert_eq!(
+        updated_preview.members,
+        std::collections::BTreeSet::from([win_a1, win_a2])
+    );
+    server
+        .transact_interaction_domains(
+            Some(updated_preview.authority_revision),
+            &[InteractionDomainMutation::TransferWindow {
+                window: win_a1,
+                target: agent.interaction_domain,
+                retain_source_as_observer: true,
+                expected_members: Some(updated_preview.members),
+            }],
+        )
+        .expect("commit updated preview");
+
+    assert!(
+        server
+            .state
+            .authority
+            .seat_controls_window(agent.seat, win_a1)
+    );
+    assert!(
+        server
+            .state
+            .authority
+            .seat_controls_window(agent.seat, win_a2)
+    );
+    assert!(
+        server
+            .state
+            .authority
+            .seat_controls_window(HUMAN_SEAT, win_human)
+    );
+    assert!(
+        !server
+            .state
+            .authority
+            .seat_controls_window(agent.seat, win_human)
+    );
+
+    // Step 4: Simulate held buttons, held keys, depressed modifiers, and synthetic
+    // target on the Agent seat, then reclaim back to Human.
+    {
+        let agent_seat = server
+            .state
+            .seat_runtime_mut(agent.seat)
+            .expect("agent seat runtime");
+        agent_seat.client_pressed_buttons.insert(0x110);
+        agent_seat.client_pressed_keys.insert(29); // KEY_LEFTCTRL
+        agent_seat.depressed_mods = tessera_primitives::input::Mods::CTRL;
+        agent_seat.implicit_grab_active = true;
+        agent_seat.synthetic_target = Some(win_a1);
+    }
+
+    server
+        .transact_interaction_domains(
+            None,
+            &[InteractionDomainMutation::TransferWindow {
+                window: win_a1,
+                target: HUMAN_INTERACTION_DOMAIN,
+                retain_source_as_observer: false,
+                expected_members: None,
+            }],
+        )
+        .expect("reclaim to human");
+
+    let agent_seat = server
+        .state
+        .seat_runtime(agent.seat)
+        .expect("agent seat runtime");
+    assert!(
+        agent_seat.client_pressed_buttons.is_empty(),
+        "reclaim must clear held buttons on outgoing seat"
+    );
+    assert!(
+        agent_seat.client_pressed_keys.is_empty(),
+        "reclaim must clear held keys on outgoing seat"
+    );
+    assert_eq!(
+        agent_seat.depressed_mods,
+        tessera_primitives::input::Mods::NONE,
+        "reclaim must reset modifiers on outgoing seat"
+    );
+    assert!(!agent_seat.implicit_grab_active);
+    assert_eq!(agent_seat.synthetic_target, None);
+    assert!(
+        server
+            .state
+            .authority
+            .seat_controls_window(HUMAN_SEAT, win_a1)
+    );
+    assert!(
+        server
+            .state
+            .authority
+            .seat_controls_window(HUMAN_SEAT, win_a2)
+    );
+}

@@ -29,6 +29,7 @@ pkg-config.workspace = true
 proptest.workspace = true
 # Real protocol peers for the private shell role tests (ADR-0297).
 wayland-client.workspace = true
+wayland-protocols.workspace = true
 wayland-scanner.workspace = true
 tempfile.workspace = true
 tessera-test-support.workspace = true

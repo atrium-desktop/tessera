@@ -61,6 +61,13 @@ ManagedOOMPreference=omit
 # and these three lines only keep the request visible next to the code that
 # needs it. The compositor verifies the effective limits at startup and names
 # the missing drop-in instead of failing silently (ADR-0280).
+# Note on GPU preemption (ADR-0302): the three RLIMIT grants above cover CPU
+# scheduling and memory locking, whereas Linux DRM drivers (AMDGPU, i915/Xe,
+# NVIDIA) gate Vulkan `VK_QUEUE_GLOBAL_PRIORITY_HIGH/REALTIME` on `CAP_SYS_NICE`.
+# Packaging or administrators wanting hardware GPU preemption under 3D load should
+# grant `setcap cap_sys_nice+ep /usr/bin/tessera` (and optionally
+# `/usr/bin/tessera-shell` for shell UI GPU preemption). This cannot be granted
+# inside an unprivileged user unit without a system-level grant.
 LimitRTPRIO=50
 LimitNICE=-15
 LimitMEMLOCK=infinity

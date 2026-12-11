@@ -17,6 +17,8 @@ negative_knowledge: true
   (the concrete shell protocol, supervisor, component inventory and cutover order)
 - Extended by: [ADR-0298](0298-dock-shell-thread-unified-interactive-bounds-and-global-window-sync.md)
 
+- Amended by: [ADR-0302](0302-end-to-end-high-priority-presentation-and-slow-client-isolation.md) — *End-to-end high-priority presentation and slow-client isolation*: the shell requests a high-priority GPU queue
+- Amended by: [ADR-0304](0304-fail-closed-authorization-reaches-every-first-party-client.md) — *Fail-closed IPC authorization reaches every first-party client*: every shell link claims the shell scope; there is no anonymous fallback
 ---
 
 ## Context and Problem Statement
@@ -75,6 +77,11 @@ with two interfaces:
   bottom, left)`, `set_keyboard_interactivity(none | exclusive)` and `destroy`.
   Reservation and interactivity are double-buffered and apply on
   `wl_surface.commit`.
+- Version 2 adds `set_paint_bounds(x, y, width, height)`. The panel may
+  declare the rectangle enclosing all of its pixels when every visible
+  component supplies a full footprint. A component whose only available
+  geometry describes a change keeps the full panel visible. Input regions
+  continue to use the configured coordinate system.
 
 Pixels, damage, input region, opaque region, buffer release, frame callbacks,
 scale (`wp_fractional_scale_v1`) and cursor shape (`wp_cursor_shape_v1`) are
@@ -240,15 +247,28 @@ device.
 
 ### Negative / Trade-offs
 
-- A full-output translucent buffer per shell (three swapchain images), mapped
-  whenever any component draws. The persistent Dock keeps it mapped on an
-  ordinary desktop; a fullscreen client silences the Dock and every other
-  ordinary component, the shell then commits a null buffer, and the
-  fullscreen client keeps direct scanout.
+- The shell has one logical panel per primary output. Role version 3 can
+  place a cropped translucent buffer with `set_buffer_rect`. A bounded Dock
+  reuses a swapchain covering its painted area rounded outward to 120 logical
+  pixels. These tile origins fall on a physical pixel at every Wayland
+  fractional scale. The immutable display list is translated into that
+  buffer. Pointer input, layout and hit testing stay in configured output
+  coordinates, including input regions outside the painted pixels.
+  Unbounded components and older protocol versions retain the output-sized
+  allocation. The shell commits a null buffer when no component draws.
 - The shell submits component damage in buffer pixels. An Optics build
   with incremental Vulkan presentation passes it to WSI on supported
-  drivers. The first frame after map or resize, unbounded damage and
-  drivers without the extension use full-surface damage.
+  drivers. Panel role version 2 commits a conservative logical paint
+  rectangle with the buffer. The server clips both sampling and damage
+  to that rectangle and repairs old and new extents on changes. A staged
+  buffer keeps its bounds pending until its acquire fence permits promotion.
+  A new swapchain slot needs to initialize every pixel in the visible
+  rectangle. Version 1 hosts and unbounded components use the full panel.
+  WSI drivers without incremental presentation can still present a complete
+  buffer. For a known-empty
+  repaint, the shell activates the new input snapshot and commits changed
+  role state without attaching a buffer. When painting, Optics supplies the
+  pass scope, including the damage history the acquired image missed.
 - Notifications posted before the shell connects are not toasted.
 
 ## Rejected Alternatives & Negative Knowledge

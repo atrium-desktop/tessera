@@ -236,7 +236,6 @@ fn dmabuf_v4_feedback_roundtrips_through_wayland_info() {
         ("xdg_toplevel_icon_manager_v1", "version:  1"),
         ("xdg_toplevel_tag_manager_v1", "version:  1"),
         ("wp_pointer_warp_v1", "version:  1"),
-        ("wp_security_context_manager_v1", "version:  1"),
     ] {
         let needle = format!("interface: '{iface}'");
         let found = stdout.lines().find(|line| line.contains(&needle));
@@ -245,6 +244,10 @@ fn dmabuf_v4_feedback_roundtrips_through_wayland_info() {
             "expected {iface} at {ver} in wayland-info output:\n{stdout}"
         );
     }
+    assert!(
+        !stdout.contains("interface: 'wp_security_context_manager_v1'"),
+        "privileged wp_security_context_manager_v1 must be hidden from anonymous clients:\n{stdout}"
+    );
     assert!(
         feedback_updated,
         "wayland-info did not keep a v4 feedback subscription alive long enough to refresh"
@@ -605,21 +608,23 @@ fn registry_exposes_clipboard_and_host_ime_protocols() {
         "standard clipboard global missing:\n{stdout}"
     );
     assert!(
-        stdout.contains("interface: 'ext_data_control_manager_v1'"),
-        "ext-data-control clipboard-manager global missing:\n{stdout}"
-    );
-    assert!(
         stdout.contains("interface: 'zwp_text_input_manager_v3'"),
         "application text-input global missing:\n{stdout}"
     );
-    assert!(
-        stdout.contains("interface: 'zwp_input_method_manager_v2'"),
-        "host input-method global missing:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("interface: 'zwp_virtual_keyboard_manager_v1'"),
-        "host virtual-keyboard global missing:\n{stdout}"
-    );
+    // Privileged clipboard-control and host-IME globals are hidden by default
+    // from anonymous Wayland clients via the unified PDP.
+    for privileged in [
+        "ext_data_control_manager_v1",
+        "zwp_input_method_manager_v2",
+        "zwp_virtual_keyboard_manager_v1",
+        "ext_session_lock_manager_v1",
+        "ext_foreign_toplevel_list_v1",
+    ] {
+        assert!(
+            !stdout.contains(&format!("interface: '{privileged}'")),
+            "privileged global {privileged} must not be exposed to anonymous clients:\n{stdout}"
+        );
+    }
     assert!(
         stdout.contains("interface: 'zxdg_exporter_v2'"),
         "xdg-foreign exporter global missing:\n{stdout}"

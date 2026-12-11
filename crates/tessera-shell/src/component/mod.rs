@@ -117,6 +117,10 @@ pub struct Reserved {
     pub right: i32,
 }
 
+/// Icon-set keys for the dock's application launcher tile in dark and light appearances.
+pub const LAUNCHER_ICON_DARK_KEY: &str = "__tessera_launcher_icon_dark__";
+pub const LAUNCHER_ICON_LIGHT_KEY: &str = "__tessera_launcher_icon_light__";
+
 /// Decoded icon texture handles shared with chrome components.
 ///
 /// The textures are owned by the composition root's icon cache; an `IconSet`
@@ -192,9 +196,10 @@ pub enum CursorShape {
     #[default]
     Default = 1,
     Pointer = 4,
-    Crosshair = 3,
+    Crosshair = 8,
     Text = 9,
     NotAllowed = 15,
+    Grabbing = 17,
     ResizeEw = 26,
     ResizeNs = 27,
 }
@@ -874,9 +879,12 @@ pub trait Chrome {
     }
 
     /// Cursor shape to use while this component owns the pointer at `(x, y)`.
-    /// Return `None` when the component only captures input and the cursor
-    /// presentation should remain unchanged. The shell asks only after
-    /// [`Chrome::captures_pointer`] returned true.
+    ///
+    /// Return `None` to defer to the UI framework's mode hint (such as `Text`
+    /// or `Resize*`) and otherwise fall back to [`CursorShape::Default`].
+    /// Components only need to override this when they have an active mode
+    /// change (text entry, drag `Grabbing`, `NotAllowed`, etc.). The shell
+    /// asks only after [`Chrome::captures_pointer`] returned true.
     fn cursor_shape_at(
         &self,
         _x: f32,
@@ -1092,6 +1100,13 @@ pub trait Chrome {
     /// element keeps moving, because each partial repaint consumes the previous
     /// frame's regions.
     fn damage_regions(&self, _windows: &[Window], _display: (f32, f32)) -> Option<Vec<Rect>> {
+        None
+    }
+
+    /// Encloses every currently visible pixel, including stationary content
+    /// and effect halos. Hosts may clip the component's output to these bounds.
+    /// Components that only track changes leave this unknown.
+    fn painted_regions(&self, _windows: &[Window], _display: (f32, f32)) -> Option<Vec<Rect>> {
         None
     }
 

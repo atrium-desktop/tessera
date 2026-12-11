@@ -36,7 +36,7 @@ fn transact_commits_and_returns_per_op_receipts() {
     let path = scratch();
     let handler = Arc::new(TestHandler::permissive(sample_windows()));
     let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
-    let mut client = Client::connect_with(
+    let mut client = connect_owner(
         &path,
         ConnectionCapabilities {
             query: true,
@@ -45,8 +45,7 @@ fn transact_commits_and_returns_per_op_receipts() {
             session: false,
             interaction_domain: false,
         },
-    )
-    .expect("connect");
+    );
 
     let result = client
         .transact(
@@ -145,7 +144,7 @@ fn transact_precondition_conflict_applies_nothing() {
     let path = scratch();
     let handler = Arc::new(TestHandler::permissive(sample_windows()));
     let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
-    let mut client = Client::connect_with(
+    let mut client = connect_owner(
         &path,
         ConnectionCapabilities {
             query: true,
@@ -154,8 +153,7 @@ fn transact_precondition_conflict_applies_nothing() {
             session: false,
             interaction_domain: false,
         },
-    )
-    .expect("connect");
+    );
 
     let result = client
         .transact(
@@ -210,7 +208,7 @@ fn transact_rejects_empty_and_invalid_batches() {
     let path = scratch();
     let handler = Arc::new(TestHandler::permissive(sample_windows()));
     let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
-    let mut client = Client::connect_with(
+    let mut client = connect_owner(
         &path,
         ConnectionCapabilities {
             query: true,
@@ -219,8 +217,7 @@ fn transact_rejects_empty_and_invalid_batches() {
             session: false,
             interaction_domain: false,
         },
-    )
-    .expect("connect");
+    );
 
     let error = client
         .transact(None, None, vec![])
@@ -241,11 +238,29 @@ fn transact_rejects_empty_and_invalid_batches() {
 }
 
 #[test]
-fn observe_returns_all_classes_for_anonymous_owner_clients() {
+fn observe_is_fail_closed_for_anonymous_clients() {
     let path = scratch();
     let handler = Arc::new(TestHandler::permissive(sample_windows()));
     let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
     let mut client = Client::connect(&path).expect("connect");
+
+    // No ambient query: an anonymous connection holds no `Observe*`
+    // capability, so every class is withheld.
+    let snapshot = client.observe().expect("observe");
+    assert!(snapshot.windows.is_none());
+    assert!(snapshot.workspaces.is_none());
+    assert!(snapshot.outputs.is_none());
+    assert!(snapshot.notifications.is_none());
+    assert!(snapshot.interaction_domains.is_none());
+    assert!(snapshot.journal_cursor.is_none());
+}
+
+#[test]
+fn observe_returns_all_classes_for_the_owner_tool() {
+    let path = scratch();
+    let handler = Arc::new(TestHandler::permissive(sample_windows()));
+    let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
+    let mut client = connect_owner(&path, ConnectionCapabilities::QUERY);
 
     let snapshot = client.observe().expect("observe");
     assert_eq!(snapshot.windows.expect("windows").len(), 2);
@@ -404,7 +419,7 @@ fn transact_interaction_domain_revision_precondition() {
     let path = scratch();
     let handler = Arc::new(TestHandler::permissive(sample_windows()));
     let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
-    let mut client = Client::connect_with(
+    let mut client = connect_owner(
         &path,
         ConnectionCapabilities {
             query: true,
@@ -413,8 +428,7 @@ fn transact_interaction_domain_revision_precondition() {
             session: false,
             interaction_domain: false,
         },
-    )
-    .expect("connect");
+    );
 
     // The test handler's Interaction Domain snapshot carries revision 4.
     let result = client
@@ -536,6 +550,10 @@ fn unified_event_bus_supports_topic_filtered_subscription_and_publish_event() {
         fn journal_since(&self, since: u64) -> tessera_protocol::JournalSnapshot {
             self.journal.lock().unwrap().since(since).into()
         }
+        fn resolve_scope(&self, name: &str) -> Option<tessera_protocol::Scope> {
+            (name == tessera_protocol::LOCAL_OWNER_ADMIN_SCOPE)
+                .then(tessera_protocol::Scope::owner_admin)
+        }
         fn publish_event(
             &self,
             conn_id: u64,
@@ -574,7 +592,7 @@ fn unified_event_bus_supports_topic_filtered_subscription_and_publish_event() {
     let _server = Server::start_with_journal_broadcaster(&path, Arc::clone(&handler), broadcaster)
         .expect("bind");
 
-    let mut mcp_sub = Client::connect_with(&path, ConnectionCapabilities::QUERY).expect("sub");
+    let mut mcp_sub = connect_owner(&path, ConnectionCapabilities::QUERY);
     mcp_sub
         .subscribe_journal_topics(Some(vec![tessera_protocol::EventTopic::Mcp]))
         .expect("subscribe mcp topic");
@@ -582,7 +600,7 @@ fn unified_event_bus_supports_topic_filtered_subscription_and_publish_event() {
         .set_io_timeout(Some(Duration::from_millis(500)))
         .unwrap();
 
-    let mut publisher = Client::connect_with(
+    let mut publisher = connect_owner(
         &path,
         ConnectionCapabilities {
             query: true,
@@ -591,8 +609,7 @@ fn unified_event_bus_supports_topic_filtered_subscription_and_publish_event() {
             session: false,
             interaction_domain: false,
         },
-    )
-    .expect("publisher");
+    );
 
     // A non-MCP event must not reach the MCP-filtered subscriber.
     let seq1 = publisher

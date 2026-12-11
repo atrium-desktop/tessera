@@ -70,6 +70,7 @@ mod tests {
             scope: None,
             lease: None,
             agent: None,
+            delegated_subject: None,
         };
         let mut buf = Vec::new();
         write_msg(&mut buf, &req).unwrap();

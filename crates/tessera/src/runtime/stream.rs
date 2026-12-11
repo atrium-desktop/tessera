@@ -647,7 +647,7 @@ impl CompositorRuntime<'_> {
             &self.live,
             &self.ipc,
         );
-        self.damage.chrome_dirty = true;
+        self.mark_compositor_chrome_dirty();
     }
 
     /// `[INV-ARCH-81]` (ADR-0189): suspension — a session lock or an inactive

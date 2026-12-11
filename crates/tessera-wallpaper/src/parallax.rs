@@ -55,8 +55,7 @@ struct ImagePlane {
     width: u32,
     height: u32,
     depth: f32,
-    image: Option<optics_gfx::Image>,
-    last_uploaded_gen: u64,
+    texture: Option<super::MediaTexture>,
 }
 
 impl ImagePlane {
@@ -64,19 +63,21 @@ impl ImagePlane {
         &mut self,
         device: &optics_gfx::Device,
         now: Instant,
+        upload: impl FnOnce(
+            &optics_gfx::Device,
+            u32,
+            u32,
+            &[u8],
+        ) -> Result<optics_gfx::Image, optics_gfx::Error>,
     ) -> Result<(), optics_gfx::Error> {
-        let (pixels, generation) = self.source.poll(now);
-        if generation != self.last_uploaded_gen {
-            self.image = Some(optics_gfx::Image::from_bytes(
-                device,
-                self.width,
-                self.height,
-                optics_gfx::Format::Bgra8Unorm,
-                pixels,
-            )?);
-            self.last_uploaded_gen = generation;
-        }
-        Ok(())
+        super::update_texture(
+            &mut self.texture,
+            device,
+            self.width,
+            self.height,
+            self.source.poll(now),
+            upload,
+        )
     }
 }
 
@@ -152,7 +153,7 @@ pub(super) struct ParallaxScene {
 }
 
 pub(super) struct PreparedParallax {
-    layers: Vec<(StillSource, f32)>,
+    layers: Vec<ImagePlane>,
     options: ParallaxOptions,
 }
 
@@ -193,27 +194,38 @@ impl PreparedParallax {
             }
             previous_depth = spec.depth;
             crate::check_regular_file(&spec.path)?;
-            layers.push((StillSource::load(&spec.path)?, spec.depth));
+            let source = StillSource::load(&spec.path)?;
+            let (width, height) = source.dimensions();
+            layers.push(ImagePlane {
+                source,
+                width,
+                height,
+                depth: spec.depth,
+                texture: None,
+            });
         }
         Ok(Self { layers, options })
     }
 
+    pub(super) fn upload_initial(
+        &mut self,
+        device: &optics_gfx::Device,
+        upload: &mut impl FnMut(
+            &optics_gfx::Device,
+            u32,
+            u32,
+            &[u8],
+        ) -> Result<optics_gfx::Image, optics_gfx::Error>,
+    ) -> Result<(), optics_gfx::Error> {
+        let now = Instant::now();
+        self.layers
+            .iter_mut()
+            .filter(|layer| layer.texture.as_ref().is_none_or(|t| !t.belongs_to(device)))
+            .try_for_each(|layer| layer.poll_and_upload(device, now, &mut *upload))
+    }
+
     pub(super) fn activate(self) -> ParallaxScene {
-        let layers: Vec<_> = self
-            .layers
-            .into_iter()
-            .map(|(source, depth)| {
-                let (width, height) = source.dimensions();
-                ImagePlane {
-                    source,
-                    width,
-                    height,
-                    depth,
-                    image: None,
-                    last_uploaded_gen: u64::MAX,
-                }
-            })
-            .collect();
+        let layers = self.layers;
         let dimensions = (layers[0].width, layers[0].height);
         ParallaxScene {
             layers,
@@ -227,16 +239,6 @@ impl PreparedParallax {
 }
 
 impl ParallaxScene {
-    pub(super) fn upload_initial(
-        &mut self,
-        device: &optics_gfx::Device,
-    ) -> Result<(), optics_gfx::Error> {
-        let now = Instant::now();
-        self.layers
-            .iter_mut()
-            .try_for_each(|layer| layer.poll_and_upload(device, now))
-    }
-
     pub(super) fn retire(self) -> Vec<StillSource> {
         self.layers.into_iter().map(|layer| layer.source).collect()
     }
@@ -307,10 +309,10 @@ impl ParallaxScene {
             self.motion.advance(now);
         }
         for layer in &mut self.layers {
-            if let Err(error) = layer.poll_and_upload(device, now) {
+            if let Err(error) = layer.poll_and_upload(device, now, super::upload_bgra) {
                 log::warn!("wallpaper: parallax upload failed: {error}");
             }
-            let Some(image) = layer.image.as_ref() else {
+            let Some(texture) = &layer.texture else {
                 continue;
             };
             let shift = self.max_shift * layer.depth;
@@ -324,7 +326,7 @@ impl ParallaxScene {
                 shift,
                 offset,
             );
-            canvas.draw_image(image, x, y, width, height);
+            canvas.draw_image(&texture.image, x, y, width, height);
         }
     }
 }

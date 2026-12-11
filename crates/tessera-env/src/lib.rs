@@ -273,13 +273,7 @@ impl Log for EnvLogger {
         }
         let mut stderr = std::io::stderr().lock();
         if self.json {
-            let level = record.level().as_str();
-            let target = json_escape(record.target());
-            let msg = json_escape(&record.args().to_string());
-            let _ = writeln!(
-                stderr,
-                "{{\"level\":\"{level}\",\"target\":\"{target}\",\"message\":\"{msg}\"}}"
-            );
+            let _ = write_json_record(&mut stderr, record);
         } else if self.ansi {
             let (color, level) = match record.level() {
                 Level::Error => ("\x1b[31m", "ERROR"),
@@ -322,8 +316,22 @@ fn parse_level_filter(raw: &str) -> Option<LevelFilter> {
     }
 }
 
-fn json_escape(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+fn write_json_record(out: &mut impl std::io::Write, record: &Record<'_>) -> std::io::Result<()> {
+    // Other session processes can inherit the same stderr. Its Rust lock is
+    // process-local, so assemble the complete newline-delimited record first.
+    let message = record.args().to_string();
+    let mut line = String::with_capacity(48 + record.target().len() + message.len());
+    line.push_str("{\"level\":\"");
+    line.push_str(record.level().as_str());
+    line.push_str("\",\"target\":\"");
+    push_json_escaped(&mut line, record.target());
+    line.push_str("\",\"message\":\"");
+    push_json_escaped(&mut line, &message);
+    line.push_str("\"}\n");
+    out.write_all(line.as_bytes())
+}
+
+fn push_json_escaped(out: &mut String, input: &str) {
     for ch in input.chars() {
         match ch {
             '"' => out.push_str("\\\""),
@@ -338,7 +346,6 @@ fn json_escape(input: &str) -> String {
             c => out.push(c),
         }
     }
-    out
 }
 
 /// Install the shared logger for this process.
@@ -392,6 +399,33 @@ fn install_panic_hook() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_log_submits_the_whole_escaped_line_in_one_write() {
+        #[derive(Default)]
+        struct Capture(Vec<Vec<u8>>);
+        impl std::io::Write for Capture {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.push(buf.to_vec());
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut sink = Capture::default();
+        let record = Record::builder()
+            .level(Level::Trace)
+            .target("shell\"")
+            .args(format_args!("a\nb\\c\u{1}"))
+            .build();
+        write_json_record(&mut sink, &record).unwrap();
+        let expected = concat!(
+            r#"{"level":"TRACE","target":"shell\"","message":"a\nb\\c\u0001"}"#,
+            "\n"
+        );
+        assert_eq!(sink.0, [expected.as_bytes()]);
+    }
 
     #[test]
     fn relative_runtime_dir_is_rejected() {

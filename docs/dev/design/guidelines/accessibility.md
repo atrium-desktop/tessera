@@ -48,10 +48,11 @@ Interactive elements expose role, accessible name, state, value, and action.
 Dynamic errors and status changes are announced without stealing focus.
 Password and secret text is never published through semantic observation.
 
-Tessera has an out-of-process AT-SPI adapter for validated application
-accessibility trees and actions. Complete screen-reader exposure for every
-compositor-owned chrome component remains incomplete and is part of this
+Applications and toolkits expose their semantics through AT-SPI. The
+compositor publishes window state and mediates scoped input. Completing
+screen-reader exposure for Tessera-owned chrome remains part of this
 guideline's adoption work.
+[Accessibility ownership](../../../adr/0165-purify-compositor-boundary-and-decouple-application-accessibility.md).
 
 ## Motion and preferences
 

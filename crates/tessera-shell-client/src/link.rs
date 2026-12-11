@@ -117,22 +117,29 @@ impl Link {
     }
 }
 
-fn connect(socket: &Path, scoped: bool) -> io::Result<Client> {
-    let client = if scoped {
-        Client::connect_scoped_with_timeout(
-            socket,
-            ConnectionCapabilities {
-                query: true,
-                control: true,
-                session: true,
-                ..ConnectionCapabilities::default()
-            },
-            tessera_protocol::LOCAL_SHELL_SCOPE,
-            HANDSHAKE_TIMEOUT,
-        )?
+/// Connect through the built-in shell scope. Every link claims it:
+/// authorization is fail-closed, so an anonymous connection observes
+/// nothing, and the scope is what carries the window, workspace, output and
+/// system observation the shell renders. `privileged` additionally requests
+/// the `control` and `session` classes its command link acts with; the watch
+/// link and the read-only fallback observe only.
+fn connect(socket: &Path, privileged: bool) -> io::Result<Client> {
+    let caps = if privileged {
+        ConnectionCapabilities {
+            query: true,
+            control: true,
+            session: true,
+            ..ConnectionCapabilities::default()
+        }
     } else {
-        Client::connect_with_timeout(socket, ConnectionCapabilities::QUERY, HANDSHAKE_TIMEOUT)?
+        ConnectionCapabilities::QUERY
     };
+    let client = Client::connect_scoped_with_timeout(
+        socket,
+        caps,
+        tessera_protocol::LOCAL_SHELL_SCOPE,
+        HANDSHAKE_TIMEOUT,
+    )?;
     client.set_io_timeout(Some(REQUEST_TIMEOUT))?;
     Ok(client)
 }

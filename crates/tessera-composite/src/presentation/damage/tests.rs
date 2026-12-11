@@ -128,6 +128,7 @@ fn placement_at(origin: (i32, i32), width: i32, height: i32) -> SurfacePlacement
         source: Rect::new(0, 0, width, height),
         surface_extent: (width, height),
         dest_extent: (width, height),
+        paint_clip: None,
     }
 }
 
@@ -591,6 +592,30 @@ fn tracker_maps_geometry_change_as_localized_area_damage() {
         geometry: moved,
     } as &dyn SurfaceDamageFrame]);
     assert!(matches!(moved_damage, ClientDamage::Area(_)));
+    assert_eq!(
+        tracker.visible_bounds().collect::<Vec<_>>(),
+        vec![SurfacePlacement::resolve(&moved, 100, 80).bounds()]
+    );
+    tracker.assess([]);
+    assert_eq!(tracker.visible_bounds().count(), 0);
+}
+
+#[test]
+fn clipped_panel_maps_and_retires_only_its_visible_pixels() {
+    let mut place = placement_at((0, 0), 1536, 960);
+    let dock = Rect::new(634, 829, 268, 131);
+    place.paint_clip = Some(dock);
+    assert_eq!(place.bounds(), dock);
+    assert_eq!(place.place_damage(&[], true), vec![dock]);
+    assert!(
+        place
+            .place_damage(&[Rect::new(1, 1, 40, 40)], false)
+            .is_empty()
+    );
+    assert_eq!(
+        place.place_damage(&[Rect::new(630, 819, 14, 20)], false),
+        vec![Rect::new(634, 829, 10, 10)]
+    );
 }
 
 /// A placement change must report the *visual footprint* on both sides, not

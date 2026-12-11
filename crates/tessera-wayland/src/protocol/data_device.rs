@@ -47,10 +47,10 @@ pub(crate) unsafe extern "C" fn ddm_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::wl_data_device_manager_interface,
-            version as c_int,
+            version,
             id,
         );
         if res.is_null() {
@@ -73,7 +73,8 @@ unsafe extern "C" fn ddm_create_data_source(
 ) {
     unsafe {
         let ver = ffi::wl_resource_get_version(mgr);
-        let src = ffi::checked_resource_create(client, &ffi::wl_data_source_interface, ver, id);
+        let src =
+            ffi::checked_child_resource_create(client, mgr, &ffi::wl_data_source_interface, id);
         if src.is_null() {
             return;
         }
@@ -233,8 +234,8 @@ unsafe extern "C" fn ddm_get_data_device(
             return;
         };
         let seat_id = (*state).active_seat;
-        let ver = ffi::wl_resource_get_version(mgr);
-        let dev = ffi::checked_resource_create(client, &ffi::wl_data_device_interface, ver, id);
+        let dev =
+            ffi::checked_child_resource_create(client, mgr, &ffi::wl_data_device_interface, id);
         if dev.is_null() {
             return;
         }
@@ -437,8 +438,9 @@ unsafe fn create_data_offer(
 ) -> *mut ffi::wl_resource {
     unsafe {
         let client = ffi::wl_resource_get_client(dev);
-        let version = ffi::wl_resource_get_version(dev).min(3);
-        let offer = ffi::checked_resource_create(client, &ffi::wl_data_offer_interface, version, 0);
+        let version = ffi::wl_resource_get_version(dev);
+        let offer =
+            ffi::checked_child_resource_create(client, dev, &ffi::wl_data_offer_interface, 0);
         if offer.is_null() {
             return std::ptr::null_mut();
         }

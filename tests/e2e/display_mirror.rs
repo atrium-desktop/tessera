@@ -124,14 +124,7 @@ impl Handler for DisplayHandler {
     }
 
     fn resolve_scope(&self, name: &str) -> Option<Scope> {
-        (name == LOCAL_OWNER_ADMIN_SCOPE).then_some(Scope {
-            windows: None,
-            workspaces: None,
-            outputs: None,
-            interaction_domains: None,
-            ops: None,
-            ask_ops: None,
-        })
+        (name == LOCAL_OWNER_ADMIN_SCOPE).then(Scope::owner_admin)
     }
 
     fn builtin_scope_permitted(

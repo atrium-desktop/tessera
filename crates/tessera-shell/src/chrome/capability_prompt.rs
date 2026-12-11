@@ -18,7 +18,7 @@ use optics_ui::{Color, Frame, Input, LayoutOpts, Rect};
 
 use crate::component::{
     CapabilityFamily, CapabilityPickParams, CapabilityPickResult, Chrome, ChromeCommand,
-    ChromeEvents, ChromeUpdate, CursorShape, Localizer, Reserved, ellipsize,
+    ChromeEvents, ChromeUpdate, Localizer, Reserved, ellipsize,
 };
 use crate::widgets::dialog::ActionButtonStyle;
 use crate::widgets::dialog::DEFAULT_BUTTON_HEIGHT;
@@ -731,28 +731,6 @@ impl Chrome for CapabilityPrompt {
 
     fn requires_composition(&self) -> bool {
         self.active
-    }
-
-    fn cursor_shape_at(
-        &self,
-        x: f32,
-        y: f32,
-        display: (f32, f32),
-        _windows: &[Window],
-        _workspaces: &crate::WorkspaceSnapshot,
-    ) -> Option<CursorShape> {
-        if !self.active {
-            return None;
-        }
-        let layout = self.layout(display);
-        let over_row = self.hit_row(&layout, x, y).is_some();
-        Some(
-            if over_row || contains(layout.allow, x, y) || contains(layout.deny, x, y) {
-                CursorShape::Pointer
-            } else {
-                CursorShape::Default
-            },
-        )
     }
 
     fn update(&mut self, update: ChromeUpdate<'_>) {

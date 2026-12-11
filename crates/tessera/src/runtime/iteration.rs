@@ -15,17 +15,9 @@ const APP_RESCAN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 /// was pure device interrogation on the render thread.
 const INPUT_STATUS_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
 
-pub(super) struct PendingScreenshot {
-    pub(super) command: tessera_protocol::Command,
-    pub(super) ts_mono_ms: u64,
-    pub(super) origin: tessera_protocol::Origin,
-    pub(super) cursor: CaptureCursorState,
-}
-
 pub(super) struct IterationWork {
     pub(super) pending_synthetic_input:
         Vec<(tessera_protocol::Command, u64, tessera_protocol::Origin)>,
-    pub(super) pending_screenshots: Vec<PendingScreenshot>,
 }
 
 /// A catalog whose icons are still uploading.
@@ -130,6 +122,11 @@ impl CompositorRuntime<'_> {
         // woke this iteration must become visible before a pending Interaction Domain or
         // desktop capture can be handed to its requester.
         self.server.dispatch();
+        if super::sched::take_rttime_demoted_notice() {
+            log::warn!(
+                "sched[frame]: frame loop exceeded soft RLIMIT_RTTIME budget and was safely demoted to SCHED_OTHER via SIGXCPU"
+            );
+        }
         self.reconcile_secure_presentation();
         // A transition is live state only until its animation deadline. The
         // animation scheduler wakes this terminal iteration even without a
@@ -174,6 +171,8 @@ impl CompositorRuntime<'_> {
             // delivered frame after the boundary.
             self.end_streams_for_suspension();
             self.interaction_domains.observations.discard_all();
+            self.live
+                .cancel_all_actor_waiters("session locked or VT inactive");
             let snapshot = self.server.interaction_domain_snapshot();
             for interaction_domain in
                 snapshot
@@ -305,7 +304,7 @@ impl CompositorRuntime<'_> {
                 }
                 CaptureCompletion::ScreenshotSaved {
                     path,
-                    command,
+                    mutation,
                     ts_mono_ms,
                     origin,
                     security_generation,
@@ -352,12 +351,12 @@ impl CompositorRuntime<'_> {
                         }
                         Err(reason) => tessera_protocol::Effect::Refused { reason },
                     };
-                    journal_effect_and_broadcast(
+                    journal_mutation_effect_and_broadcast(
                         &self.journal,
                         &self.ipc,
                         ts_mono_ms,
                         origin,
-                        command,
+                        mutation,
                         effect,
                     );
                 }
@@ -776,7 +775,8 @@ impl CompositorRuntime<'_> {
                     &self.live,
                     &self.ipc,
                 );
-                self.damage.chrome_dirty = true;
+                // Status widgets live in the shell panel and commit their own damage.
+                // The screenshot selector's output list is preserved by this probe.
                 // The material's power rules (ADR-0252): a plug, a drain past
                 // the low line or a profile change can move what is drawn.
                 // Settings shows the outcome, so a change republishes it; the
@@ -787,6 +787,7 @@ impl CompositorRuntime<'_> {
                         &effective_desktop_preferences(self.config.as_ref()),
                     )
                 {
+                    self.mark_compositor_chrome_dirty();
                     self.publish_settings();
                 }
                 if let Some(description) = moved_to {
@@ -866,7 +867,6 @@ impl CompositorRuntime<'_> {
                     &self.live,
                     &self.ipc,
                 );
-                self.damage.chrome_dirty = true;
             }
         }
 
@@ -895,7 +895,6 @@ impl CompositorRuntime<'_> {
                     &self.live,
                     &self.ipc,
                 );
-                self.damage.chrome_dirty = true;
             }
         }
         // Input device presence/config only moves on hotplug or a settings
@@ -926,9 +925,10 @@ impl CompositorRuntime<'_> {
         }
         // A catalog rescan delivers its icons as decoded bitmaps on a worker
         // thread; the GPU upload for all of them is spread across frames here
-        // rather than landing on one. Publishing it is a chrome change.
+        // rather than landing on one. Repaint compositor chrome only if it is
+        // actively composing (AppPicker / Overview / WindowSwitcher).
         if self.advance_icon_upload() {
-            self.damage.chrome_dirty = true;
+            self.mark_compositor_chrome_dirty();
         }
         while let Some(tessera_shell::catalog::ScanResult {
             icon_theme: refreshed_theme,
@@ -965,10 +965,6 @@ impl CompositorRuntime<'_> {
                     theme: refreshed_theme.clone(),
                     scale: refreshed_scale,
                 });
-                // The dock keeps the icons it has until the new set is
-                // resident. Nothing about the old catalog is stale: it still
-                // describes the same applications.
-                self.damage.chrome_dirty = true;
             } else {
                 // Nothing changed: a rescan that resolved identical icons must
                 // not rebuild every texture. The decoded set is dropped here.
@@ -1032,7 +1028,7 @@ impl CompositorRuntime<'_> {
                 // This path updates the interaction domain snapshot and `last_interaction_domain_revision`
                 // ahead of the presentation fanout, so the signed revision
                 // compare cannot see the change; flag the chrome explicitly.
-                self.damage.chrome_dirty = true;
+                self.damage.mark_chrome_dirty();
                 for interaction_domain in interaction_domains_explicitly_stopped(&committed_action)
                 {
                     self.interaction_domains
@@ -1125,9 +1121,19 @@ impl CompositorRuntime<'_> {
                     .interaction_domain_observation_snapshot(request.interaction_domain)
                     .map_err(|error| error.to_string())
                     .and_then(|snapshot| {
-                        self.interaction_domains.observations.issue_bounded(
+                        let scene = self.server.interaction_domain_directed_scene_snapshot(
+                            request.interaction_domain,
+                            None,
+                        );
+                        let view_cursor = self.live.actor_view_cursor(
+                            request.actor.principal.as_ref(),
+                            request.interaction_domain,
+                        );
+                        self.interaction_domains.observations.issue_with_scene(
                             request.actor,
                             snapshot,
+                            Some(scene),
+                            view_cursor,
                             request.max_observations,
                         )
                     })
@@ -1177,112 +1183,328 @@ impl CompositorRuntime<'_> {
             if !request.reply.admit() {
                 request
                     .reply
-                    .send(Err("Actor action admission expired".into()));
+                    .send(Ok(tessera_ipc::ActInInteractionDomainOutcome::Error(
+                        "Actor action admission expired".into(),
+                    )));
                 continue;
             }
-            let result: Result<tessera_protocol::ActorActionReceipt, String> =
-                if self.server.session_locked() || !self.host.is_active() {
-                    self.interaction_domains
+            let reserved_action_id = self
+                .interaction_domains
+                .observations
+                .peek_action_id(&request.actor, &request.intent.observation);
+            let outcome: tessera_ipc::ActInInteractionDomainOutcome = if self
+                .server
+                .session_locked()
+                || !self.host.is_active()
+            {
+                self.interaction_domains
+                    .observations
+                    .discard(&request.intent.observation);
+                let refusal = tessera_protocol::ActorActionRefusal::SessionSuspended;
+                if let Some(action_id) = reserved_action_id {
+                    self.live.record_actor_action_refused(
+                        action_id,
+                        request.actor.principal.clone(),
+                        request.intent.interaction_domain,
+                        Some(request.intent.target_window),
+                        refusal.clone(),
+                    );
+                }
+                tessera_ipc::ActInInteractionDomainOutcome::Refused {
+                    action_id: reserved_action_id,
+                    refusal,
+                }
+            } else {
+                let result: Result<
+                    tessera_ipc::ActInInteractionDomainOutcome,
+                    (Option<u64>, tessera_protocol::ActorActionRefusal),
+                > = (|| {
+                    let current_scope = match self.live.revalidate_actor_action_scope(
+                        request.scope_name.as_deref(),
+                        &request.actor,
+                        &request.scope,
+                        request.intent.interaction_domain,
+                    ) {
+                        Ok(scope) => scope,
+                        Err(error) => {
+                            self.interaction_domains
+                                .observations
+                                .discard(&request.intent.observation);
+                            return Err((
+                                reserved_action_id,
+                                tessera_protocol::ActorActionRefusal::UnsupportedInput {
+                                    detail: error,
+                                },
+                            ));
+                        }
+                    };
+                    let current = match self
+                        .server
+                        .interaction_domain_observation_snapshot(request.intent.interaction_domain)
+                    {
+                        Ok(current) => current,
+                        Err(error) => {
+                            self.interaction_domains
+                                .observations
+                                .discard(&request.intent.observation);
+                            return Err((
+                                reserved_action_id,
+                                tessera_protocol::ActorActionRefusal::UnsupportedInput {
+                                    detail: error.to_string(),
+                                },
+                            ));
+                        }
+                    };
+                    let current_scene = self.server.interaction_domain_directed_scene_snapshot(
+                        request.intent.interaction_domain,
+                        None,
+                    );
+                    let validated = self
+                        .interaction_domains
                         .observations
-                        .discard(&request.intent.observation);
-                    Err("session is locked or inactive".into())
-                } else {
-                    (|| {
-                        let current_scope = match self.live.revalidate_actor_action_scope(
-                            request.scope_name.as_deref(),
-                            &request.actor,
-                            &request.scope,
-                            request.intent.interaction_domain,
-                        ) {
-                            Ok(scope) => scope,
-                            Err(error) => {
-                                self.interaction_domains
-                                    .observations
-                                    .discard(&request.intent.observation);
-                                return Err(error);
-                            }
-                        };
-                        let current = match self.server.interaction_domain_observation_snapshot(
-                            request.intent.interaction_domain,
-                        ) {
-                            Ok(current) => current,
-                            Err(error) => {
-                                self.interaction_domains
-                                    .observations
-                                    .discard(&request.intent.observation);
-                                return Err(error.to_string());
-                            }
-                        };
-                        let validated = self.interaction_domains.observations.consume(
+                        .consume_with_scene(
                             &request.actor,
                             &request.intent,
                             &current,
+                            Some(&current_scene),
                             |window| current_scope.permits_window(window),
-                        )?;
-                        let interaction_domain_snapshot = self.server.interaction_domain_snapshot();
-                        let interaction_domain_label = interaction_domain_snapshot
-                            .interaction_domains
-                            .iter()
-                            .find(|interaction_domain| {
-                                interaction_domain.id == request.intent.interaction_domain
-                            })
-                            .map(|interaction_domain| interaction_domain.label.clone())
-                            .unwrap_or_else(|| {
-                                format!("InteractionDomain {}", request.intent.interaction_domain.0)
-                            });
-                        let seat = interaction_domain_snapshot
-                            .seats
-                            .iter()
-                            .find(|seat| {
-                                seat.interaction_domain == request.intent.interaction_domain
-                                    && seat.enabled
-                            })
-                            .map(|seat| seat.id)
-                            .ok_or_else(|| "InteractionDomain has no active seat".to_owned())?;
-                        let events = self
-                            .server
-                            .prepare_agent_synthetic_input(
-                                seat,
-                                validated.window,
-                                &request.intent.actions,
-                            )
-                            .ok_or_else(|| {
-                                "action became invalid before input preparation".to_owned()
-                            })?;
-                        self.server
-                            .forward_agent_input_to(seat, validated.window, &events)
-                            .map_err(|error| error.to_string())?;
-                        let cursor_shape = self.server.seat_cursor_shape(seat);
-                        for activity in agent_activities_from_applied_input(
-                            request.intent.interaction_domain,
-                            &interaction_domain_label,
-                            validated.window,
-                            &request.intent.actions,
-                            &events,
-                            &mut self.interaction_domains.agent_activity_sequence,
-                            cursor_shape,
-                        ) {
-                            self.shell.report_agent_activity(activity);
-                        }
-                        Ok(tessera_protocol::ActorActionReceipt {
-                            action_id: validated.action_id,
-                            interaction_domain: request.intent.interaction_domain,
-                            target_window: validated.window,
-                            authority_revision: validated.authority_revision,
-                            actions_applied: request.intent.actions.len() as u32,
-                            committed_mono_ms: self.start.elapsed().as_millis() as u64,
+                        )
+                        .map_err(|refusal| (reserved_action_id, refusal))?;
+                    let action_id = validated.action_id;
+                    let interaction_domain_snapshot = self.server.interaction_domain_snapshot();
+                    let interaction_domain_label = interaction_domain_snapshot
+                        .interaction_domains
+                        .iter()
+                        .find(|interaction_domain| {
+                            interaction_domain.id == request.intent.interaction_domain
                         })
-                    })()
-                };
-            let ts = result.as_ref().map_or_else(
-                |_| self.start.elapsed().as_millis() as u64,
-                |receipt| receipt.committed_mono_ms,
-            );
-            let effect = match &result {
-                Ok(_) => tessera_protocol::Effect::Applied,
-                Err(reason) => tessera_protocol::Effect::Refused {
-                    reason: reason.clone(),
-                },
+                        .map(|interaction_domain| interaction_domain.label.clone())
+                        .unwrap_or_else(|| {
+                            format!("InteractionDomain {}", request.intent.interaction_domain.0)
+                        });
+                    let seat = interaction_domain_snapshot
+                        .seats
+                        .iter()
+                        .find(|seat| {
+                            seat.interaction_domain == request.intent.interaction_domain
+                                && seat.enabled
+                        })
+                        .map(|seat| seat.id)
+                        .ok_or((
+                            Some(action_id),
+                            tessera_protocol::ActorActionRefusal::WindowNotActionable,
+                        ))?;
+
+                    // Group contiguous Synthetic actions so multi-step drags and
+                    // shortcuts are prepared and dispatched as one atomic sequence.
+                    enum PreparedStep {
+                        SyntheticBatch {
+                            actions: Vec<tessera_primitives::input::SyntheticInputAction>,
+                            events: Vec<tessera_primitives::input::InputEvent>,
+                        },
+                        CommitText(String),
+                    }
+                    let mut prepared_steps: Vec<PreparedStep> = Vec::new();
+                    let mut pending_synth: Vec<tessera_primitives::input::SyntheticInputAction> =
+                        Vec::new();
+                    let flush_synth = |server: &tessera_wayland::Server,
+                                       buf: &mut Vec<
+                        tessera_primitives::input::SyntheticInputAction,
+                    >,
+                                       out: &mut Vec<PreparedStep>|
+                     -> Result<
+                        (),
+                        (Option<u64>, tessera_protocol::ActorActionRefusal),
+                    > {
+                        if buf.is_empty() {
+                            return Ok(());
+                        }
+                        let actions = std::mem::take(buf);
+                        let events = server
+                            .prepare_agent_synthetic_input(seat, validated.window, &actions)
+                            .ok_or((
+                                Some(action_id),
+                                tessera_protocol::ActorActionRefusal::GeometryChanged,
+                            ))?;
+                        out.push(PreparedStep::SyntheticBatch { actions, events });
+                        Ok(())
+                    };
+                    for step in &validated.resolved_actions {
+                        match step {
+                            tessera_protocol::ResolvedActorAction::Synthetic(action) => {
+                                pending_synth.push(*action);
+                            }
+                            tessera_protocol::ResolvedActorAction::CommitText { text } => {
+                                flush_synth(self.server, &mut pending_synth, &mut prepared_steps)?;
+                                prepared_steps.push(PreparedStep::CommitText(text.clone()));
+                            }
+                        }
+                    }
+                    flush_synth(self.server, &mut pending_synth, &mut prepared_steps)?;
+
+                    // ADR-0301: Reserve terminal receipt capacity and mark Pending BEFORE
+                    // producing any outbound input.
+                    self.live
+                        .mark_actor_action_pending(
+                            action_id,
+                            request.actor.principal.clone(),
+                            request.intent.interaction_domain,
+                            validated.window,
+                        )
+                        .map_err(|refusal| (Some(action_id), refusal))?;
+
+                    let cursor_shape = self.server.seat_cursor_shape(seat);
+                    let mut applied: u32 = 0;
+                    for step in prepared_steps {
+                        match step {
+                            PreparedStep::SyntheticBatch { actions, events } => {
+                                if let Err(error) = self.server.forward_agent_input_to(
+                                    seat,
+                                    validated.window,
+                                    &events,
+                                ) {
+                                    let detail = error.to_string();
+                                    if applied > 0 {
+                                        self.live.record_actor_action_uncertain(
+                                            action_id,
+                                            applied,
+                                            detail.clone(),
+                                        );
+                                        return Ok(
+                                            tessera_ipc::ActInInteractionDomainOutcome::Uncertain {
+                                                action_id,
+                                                applied_count: applied,
+                                                reason: detail,
+                                            },
+                                        );
+                                    }
+                                    return Err((
+                                        Some(action_id),
+                                        tessera_protocol::ActorActionRefusal::UnsupportedInput {
+                                            detail,
+                                        },
+                                    ));
+                                }
+                                for activity in agent_activities_from_applied_input(
+                                    request.intent.interaction_domain,
+                                    &interaction_domain_label,
+                                    validated.window,
+                                    &actions,
+                                    &events,
+                                    &mut self.interaction_domains.agent_activity_sequence,
+                                    cursor_shape,
+                                ) {
+                                    self.shell.report_agent_activity(activity);
+                                }
+                                applied = applied.saturating_add(actions.len() as u32);
+                            }
+                            PreparedStep::CommitText(text) => {
+                                if let Err(detail) =
+                                    self.server.commit_agent_text(seat, validated.window, &text)
+                                {
+                                    if applied > 0 {
+                                        self.live.record_actor_action_uncertain(
+                                            action_id,
+                                            applied,
+                                            detail.clone(),
+                                        );
+                                        return Ok(
+                                            tessera_ipc::ActInInteractionDomainOutcome::Uncertain {
+                                                action_id,
+                                                applied_count: applied,
+                                                reason: detail,
+                                            },
+                                        );
+                                    }
+                                    return Err((
+                                        Some(action_id),
+                                        tessera_protocol::ActorActionRefusal::UnsupportedInput {
+                                            detail,
+                                        },
+                                    ));
+                                }
+                                applied = applied.saturating_add(1);
+                            }
+                        }
+                    }
+
+                    let view_cursor = self.live.actor_view_cursor(
+                        request.actor.principal.as_ref(),
+                        request.intent.interaction_domain,
+                    );
+                    let receipt = tessera_protocol::ActorActionReceipt {
+                        action_id,
+                        compositor_lifetime: validated.compositor_lifetime,
+                        interaction_domain: request.intent.interaction_domain,
+                        target_window: validated.window,
+                        authority_revision: validated.authority_revision,
+                        actions_applied: applied,
+                        committed_mono_ms: self.start.elapsed().as_millis() as u64,
+                        view_cursor,
+                    };
+                    // ADR-0301: Publish terminal disposition BEFORE sending the IPC reply.
+                    self.live.record_actor_action_dispatched(receipt.clone());
+                    Ok(tessera_ipc::ActInInteractionDomainOutcome::Committed(
+                        receipt,
+                    ))
+                })();
+                match result {
+                    Ok(outcome) => outcome,
+                    Err((action_id, refusal)) => {
+                        if let Some(id) = action_id {
+                            self.live.record_actor_action_refused(
+                                id,
+                                request.actor.principal.clone(),
+                                request.intent.interaction_domain,
+                                Some(request.intent.target_window),
+                                refusal.clone(),
+                            );
+                        }
+                        tessera_ipc::ActInInteractionDomainOutcome::Refused { action_id, refusal }
+                    }
+                }
+            };
+            let ts = match &outcome {
+                tessera_ipc::ActInInteractionDomainOutcome::Committed(receipt) => {
+                    receipt.committed_mono_ms
+                }
+                _ => self.start.elapsed().as_millis() as u64,
+            };
+            let (action_id, target_window, authority_revision, effect) = match &outcome {
+                tessera_ipc::ActInInteractionDomainOutcome::Committed(receipt) => (
+                    Some(receipt.action_id),
+                    receipt.target_window,
+                    Some(receipt.authority_revision),
+                    tessera_protocol::Effect::Applied,
+                ),
+                tessera_ipc::ActInInteractionDomainOutcome::Refused { action_id, refusal } => (
+                    *action_id,
+                    request.intent.target_window,
+                    None,
+                    tessera_protocol::Effect::Refused {
+                        reason: refusal.to_string(),
+                    },
+                ),
+                tessera_ipc::ActInInteractionDomainOutcome::Uncertain {
+                    action_id,
+                    applied_count,
+                    reason,
+                } => (
+                    Some(*action_id),
+                    request.intent.target_window,
+                    None,
+                    tessera_protocol::Effect::Refused {
+                        reason: format!("uncertain after {applied_count} action(s): {reason}"),
+                    },
+                ),
+                tessera_ipc::ActInInteractionDomainOutcome::Error(reason) => (
+                    reserved_action_id,
+                    request.intent.target_window,
+                    None,
+                    tessera_protocol::Effect::Refused {
+                        reason: reason.clone(),
+                    },
+                ),
             };
             journal_mutation_effect_and_broadcast(
                 &self.journal,
@@ -1290,23 +1512,18 @@ impl CompositorRuntime<'_> {
                 ts,
                 request.origin,
                 tessera_protocol::JournalMutation::ActorAction {
-                    action_id: result.as_ref().ok().map(|receipt| receipt.action_id),
+                    action_id,
                     interaction_domain: request.intent.interaction_domain,
-                    target_window: result
-                        .as_ref()
-                        .map_or(request.intent.target_window, |receipt| {
-                            receipt.target_window
-                        }),
-                    input: tessera_protocol::journal::audit_input_actions(&request.intent.actions),
+                    target_window,
+                    input: tessera_protocol::journal::audit_actor_input_actions(
+                        &request.intent.actions,
+                    ),
                     actions_truncated: false,
-                    authority_revision: result
-                        .as_ref()
-                        .ok()
-                        .map(|receipt| receipt.authority_revision),
+                    authority_revision,
                 },
                 effect,
             );
-            request.reply.send(result);
+            request.reply.send(Ok(outcome));
         }
         self.drain_settings();
         self.config_worker.probe_if_due();
@@ -1386,7 +1603,9 @@ impl CompositorRuntime<'_> {
                     self.server
                         .send_shell_command(&tessera_wayland::ShellCommand::ShowOsd(params));
                 }
-                self.damage.chrome_dirty = true;
+                // Status widgets live in the shell client and commit their own
+                // surface damage; only repaint compositor chrome if active.
+                self.mark_compositor_chrome_dirty();
                 let _ = self.probes.status_refresh_tx.try_send(());
             }
             let effect = match &result {
@@ -1406,7 +1625,6 @@ impl CompositorRuntime<'_> {
             request.reply.send(result);
         }
         let mut pending_synthetic_input = Vec::new();
-        let mut pending_screenshots = Vec::new();
         for index in 0.. {
             let Some(request) = self.ingress.ipc_cmd_rx.take(index) else {
                 break;
@@ -1462,7 +1680,7 @@ impl CompositorRuntime<'_> {
                             &self.live,
                             &self.ipc,
                         );
-                        self.damage.chrome_dirty = true;
+                        self.mark_compositor_chrome_dirty();
                         let _ = self.probes.status_refresh_tx.try_send(());
                         tessera_protocol::Effect::Applied
                     }
@@ -1619,17 +1837,6 @@ impl CompositorRuntime<'_> {
                 journal_and_broadcast(&self.journal, &self.ipc, ts, origin, cmd);
                 continue;
             }
-            // Screenshots render with the GPU objects below, not in the
-            // generic command path.
-            if matches!(cmd, tessera_protocol::Command::Screenshot { .. }) {
-                pending_screenshots.push(PendingScreenshot {
-                    command: cmd,
-                    ts_mono_ms: ts,
-                    origin,
-                    cursor: self.capture_cursor_state(),
-                });
-                continue;
-            }
             apply_command_and_journal(
                 self.server,
                 &self.notif_queue,
@@ -1685,7 +1892,6 @@ impl CompositorRuntime<'_> {
 
         Ok(Some(IterationWork {
             pending_synthetic_input,
-            pending_screenshots,
         }))
     }
 

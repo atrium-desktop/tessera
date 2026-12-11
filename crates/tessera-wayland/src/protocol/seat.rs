@@ -106,8 +106,7 @@ pub(crate) unsafe extern "C" fn seat_bind(
         }
         let state = (*record).state;
         let seat_id = (*record).seat;
-        let res =
-            ffi::checked_resource_create(client, &ffi::wl_seat_interface, version as c_int, id);
+        let res = ffi::checked_bound_resource_create(client, &ffi::wl_seat_interface, version, id);
         if res.is_null() {
             return;
         }
@@ -196,8 +195,7 @@ unsafe extern "C" fn seat_get_pointer(
         };
         (*state).note_client_used_seat(client, advertised_seat);
         let seat_id = (*state).client_routed_seat(client, advertised_seat);
-        let ver = ffi::wl_resource_get_version(seat).min(9);
-        let p = ffi::checked_resource_create(client, &ffi::wl_pointer_interface, ver, id);
+        let p = ffi::checked_child_resource_create(client, seat, &ffi::wl_pointer_interface, id);
         if p.is_null() {
             return;
         }
@@ -270,8 +268,8 @@ unsafe extern "C" fn seat_get_keyboard(
         };
         (*state).note_client_used_seat(client, advertised_seat);
         let seat_id = (*state).client_routed_seat(client, advertised_seat);
-        let ver = ffi::wl_resource_get_version(seat).min(7);
-        let k = ffi::checked_resource_create(client, &ffi::wl_keyboard_interface, ver, id);
+        let ver = ffi::wl_resource_get_version(seat);
+        let k = ffi::checked_child_resource_create(client, seat, &ffi::wl_keyboard_interface, id);
         if k.is_null() {
             return;
         }
@@ -391,8 +389,7 @@ unsafe extern "C" fn seat_get_touch(
         };
         (*state).note_client_used_seat(client, advertised_seat);
         let seat_id = (*state).client_routed_seat(client, advertised_seat);
-        let ver = ffi::wl_resource_get_version(seat).min(8);
-        let t = ffi::checked_resource_create(client, &ffi::wl_touch_interface, ver, id);
+        let t = ffi::checked_child_resource_create(client, seat, &ffi::wl_touch_interface, id);
         if t.is_null() {
             return;
         }

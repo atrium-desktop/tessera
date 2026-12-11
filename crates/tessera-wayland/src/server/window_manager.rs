@@ -364,6 +364,9 @@ impl Server {
     /// event, which the protocol explicitly allows at any time. Live grabs
     /// re-grab on the next focus change and pick the values up then.
     pub fn set_keyboard_repeat(&mut self, config: tessera_primitives::input::KeyboardConfig) {
+        if self.state.keyboard_repeat == config {
+            return;
+        }
         self.state.keyboard_repeat = config;
         for runtime in self.state.seats.values_mut() {
             for resource in &runtime.keyboard_resources {
@@ -1617,6 +1620,9 @@ impl Server {
         &mut self,
         policies: std::collections::HashMap<String, tessera_desktop::output::OutputPolicy>,
     ) {
+        if self.state.output_policies == policies {
+            return;
+        }
         for connector in policies.keys() {
             if !self
                 .state

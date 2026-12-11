@@ -9,6 +9,7 @@ mod dock_state;
 mod gpu;
 mod input;
 mod link;
+mod pace;
 mod panel;
 mod protocol;
 mod role;

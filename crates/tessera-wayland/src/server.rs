@@ -6,6 +6,8 @@ mod lifecycle;
 #[cfg(test)]
 pub(crate) use scene::{effective_opaque_region, effective_surface_opacity};
 mod scene;
+#[cfg(test)]
+pub(crate) use lifecycle::SocketSpec;
 pub(crate) use lifecycle::attach_client;
 pub(crate) use scene::{surface_dmabuf_at, surface_pixels_at};
 mod window_manager;

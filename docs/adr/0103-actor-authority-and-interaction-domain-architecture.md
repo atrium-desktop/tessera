@@ -10,6 +10,7 @@ superseded_by: null
 
 - Status: Accepted
 - Date: 2026-08-03
+- Extended by (draft): [ADR-0299](0299-delegating-interaction-groups.md) proposes group preview and trusted reclaim.
 - Amended by: [ADR-0186](0186-session-scoped-virtual-extend-outputs-and-offscreen-output-streaming.md) — human-domain extend displays use `OutputKind::Virtual` inside `HUMAN_INTERACTION_DOMAIN`, keeping `PresentationTarget::Virtual` exclusively for isolated `InteractionDomainKind::Agent` sandboxes.
 
 ## Context

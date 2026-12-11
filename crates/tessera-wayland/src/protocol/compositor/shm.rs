@@ -119,7 +119,8 @@ pub(super) unsafe fn apply_committed_buffer(
     unknown_full: bool,
     damage_reported: bool,
     geometry_revision_changed: bool,
-) {
+) -> bool {
+    let mut staged = false;
     unsafe {
         if buffer_set && buffer.is_null() {
             // ADR-0029 close transition: snapshot the last frame before the
@@ -127,6 +128,7 @@ pub(super) unsafe fn apply_committed_buffer(
             if was_mapped && !(*rec).xdg_toplevel.is_null() && !(*rec).state.is_null() {
                 (*(*rec).state).note_close_transition(rec);
             }
+            retire_staged_dmabuf(rec);
             retire_surface_buffer(rec);
             (*rec).dmabuf = None;
             (*rec).mapped = false;
@@ -158,7 +160,6 @@ pub(super) unsafe fn apply_committed_buffer(
                     && (*db).have_plane
                     && let Some(owned) = (*db).duplicate()
                 {
-                    retire_surface_buffer(rec);
                     let owned = owned;
                     if (*rec).committed_acquire_fence >= 0 {
                         let prev = owned
@@ -170,28 +171,80 @@ pub(super) unsafe fn apply_committed_buffer(
                     }
                     *owned.pending_syncobj_acquire.borrow_mut() =
                         (*rec).committed_syncobj_acquire.take();
-                    (*rec).width = owned.width;
-                    (*rec).height = owned.height;
-                    (*rec).dmabuf = Some(owned);
-                    // Invalidate the shm snapshot: if a later commit returns
-                    // to shm, its incremental-copy size check must fail so
-                    // the new frame is copied in full rather than blended
-                    // into these stale pixels.
-                    (*rec).pixels.clear();
-                    (*rec).content_is_dmabuf = true;
-                    (*rec).generation = (*rec).generation.wrapping_add(1);
-                    (*rec).mapped = true;
-                    (*rec).current_buffer = buffer;
-                    (*rec).current_release_callbacks =
-                        std::mem::take(&mut (*rec).pending_release_callbacks);
-                    (*rec).current_syncobj_release = (*rec).committed_syncobj_release.take();
-                    (*rec).current_buffer_presented_outputs.clear();
-                    (*rec).current_buffer_presented_all = false;
+                    // Implicit-sync clients (older OpenGL/EGL/XWayland without
+                    // `wp_linux_drm_syncobj_v1`): snapshot their kernel dma-buf
+                    // writer fence via `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` (Linux >= 6.0).
+                    // Only attach it if still unsignaled so already-finished frames
+                    // incur zero extra fd overhead.
+                    // An independently supervised panel may still be rendering its
+                    // first buffer while application windows are already updating.
+                    let can_stage =
+                        !(*rec).shell_panel.is_null() || ((*rec).mapped && (*rec).dmabuf.is_some());
+                    if can_stage
+                        && owned.acquire_fence.get() < 0
+                        && owned.pending_syncobj_acquire.borrow().is_none()
+                        && let Some(sync_file) = extensions::export_dmabuf_read_sync_file(owned.fd)
+                        && !extensions::sync_file_is_signaled(std::os::fd::AsRawFd::as_raw_fd(
+                            &sync_file,
+                        ))
+                    {
+                        owned
+                            .acquire_fence
+                            .set(std::os::fd::IntoRawFd::into_raw_fd(sync_file));
+                    }
+                    // Latest-wins: any previously staged commit is superseded immediately.
+                    let damage = retire_staged_dmabuf(rec);
+                    let release_callbacks = std::mem::take(&mut (*rec).pending_release_callbacks);
+                    let syncobj_release = (*rec).committed_syncobj_release.take();
+                    let hold = can_stage && !owned.is_acquire_ready();
+                    if !(*rec).shell_panel.is_null() {
+                        log::trace!(target: "tessera::shell_frame",
+                            "kind=state stage=panel_buffer mono_ns={} generation={} width={} height={} first={} held={hold}",
+                            crate::monotonic_ns(), (*rec).generation, owned.width, owned.height, !(*rec).mapped);
+                    }
+                    if hold {
+                        (*rec).staged_dmabuf = Some(StagedDmabufCommit {
+                            dmabuf: owned,
+                            buffer,
+                            release_callbacks,
+                            syncobj_release,
+                            frame_callbacks: std::mem::take(&mut (*rec).pending_frame_callbacks),
+                            presentation_feedback: std::mem::take(
+                                &mut (*rec).pending_presentation_feedback,
+                            ),
+                            damage,
+                            fence_event_source: std::ptr::null_mut(),
+                            staged_at_ns: crate::monotonic_ns(),
+                        });
+                        arm_staged_dmabuf_fence_watch(rec);
+                        staged = true;
+                    } else {
+                        retire_surface_buffer(rec);
+                        accumulate_committed_damage(&mut *rec, &damage.rects, damage.full);
+                        (*rec).width = owned.width;
+                        (*rec).height = owned.height;
+                        (*rec).dmabuf = Some(owned);
+                        // Invalidate the shm snapshot: if a later commit returns
+                        // to shm, its incremental-copy size check must fail so
+                        // the new frame is copied in full rather than blended
+                        // into these stale pixels.
+                        (*rec).pixels.clear();
+                        (*rec).content_is_dmabuf = true;
+                        (*rec).generation = (*rec).generation.wrapping_add(1);
+                        (*rec).mapped = true;
+                        (*rec).current_buffer = buffer;
+                        (*rec).current_release_callbacks = release_callbacks;
+                        (*rec).current_syncobj_release = syncobj_release;
+                        (*rec).current_buffer_presented_outputs.clear();
+                        (*rec).current_buffer_presented_all = false;
+                    }
                 }
                 (*rec).pending_buffer = std::ptr::null_mut();
             } else if let Some(spb) = extensions::single_pixel_buffer_get(buffer) {
                 let (bgra, opaque) = spb.to_bgra8();
+                let damage = retire_staged_dmabuf(rec);
                 retire_surface_buffer(rec);
+                accumulate_committed_damage(&mut *rec, &damage.rects, damage.full);
                 (*rec).dmabuf = None;
                 (*rec).content_is_dmabuf = false;
                 (*rec).shm_opaque = opaque;
@@ -292,7 +345,9 @@ pub(super) unsafe fn apply_committed_buffer(
                             );
                         }
                         ffi::wl_shm_buffer_end_access(shm);
+                        let damage = retire_staged_dmabuf(rec);
                         retire_surface_buffer(rec);
+                        accumulate_committed_damage(&mut *rec, &damage.rects, damage.full);
                         (*rec).dmabuf = None;
                         (*rec).content_is_dmabuf = false;
                         (*rec).shm_opaque =
@@ -356,6 +411,7 @@ pub(super) unsafe fn apply_committed_buffer(
             }
         }
     }
+    staged
 }
 
 pub(super) unsafe fn handle_toplevel_mapping(rec: *mut SurfaceRec, was_mapped: bool) {

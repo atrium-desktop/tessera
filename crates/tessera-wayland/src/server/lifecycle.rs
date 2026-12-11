@@ -1,5 +1,12 @@
 use crate::*;
 
+pub(crate) enum SocketSpec<'a> {
+    None,
+    Auto,
+    #[allow(dead_code)]
+    Named(&'a str),
+}
+
 impl Server {
     /// Create the display, bind an auto-named socket, and advertise the core
     /// globals.
@@ -54,7 +61,7 @@ impl Server {
         dmabuf_scanout_device: Option<u64>,
     ) -> Result<Server, ServerError> {
         Self::create_display(
-            true,
+            SocketSpec::Auto,
             dmabuf_supported,
             explicit_sync_supported,
             dmabuf_formats,
@@ -64,14 +71,38 @@ impl Server {
         )
     }
 
+    /// Create a display bound to an explicit socket path or name. Tests use
+    /// this with a private temporary directory so parallel test processes
+    /// never collide on `wayland-N` names in a shared `XDG_RUNTIME_DIR`.
+    #[cfg(test)]
+    pub(crate) fn new_with_socket(socket_name: &str) -> Result<Self, ServerError> {
+        Self::create_display(
+            SocketSpec::Named(socket_name),
+            true,
+            true,
+            Vec::new(),
+            None,
+            Vec::new(),
+            None,
+        )
+    }
+
     /// Create a display without publishing a listening socket. Embedders and
     /// tests connect peers explicitly through [`Self::connect_client`].
     pub fn new_without_listener() -> Result<Self, ServerError> {
-        Self::create_display(false, false, false, Vec::new(), None, Vec::new(), None)
+        Self::create_display(
+            SocketSpec::None,
+            false,
+            false,
+            Vec::new(),
+            None,
+            Vec::new(),
+            None,
+        )
     }
 
-    fn create_display(
-        listen: bool,
+    pub(crate) fn create_display(
+        socket_spec: SocketSpec<'_>,
         dmabuf_supported: bool,
         explicit_sync_supported: bool,
         dmabuf_formats: Vec<tessera_primitives::dmabuf::DmabufFormat>,
@@ -84,15 +115,27 @@ impl Server {
             if display.is_null() {
                 return Err(ServerError::DisplayCreate);
             }
-            let socket = if listen {
-                let sock = ffi::wl_display_add_socket_auto(display);
-                if sock.is_null() {
-                    ffi::wl_display_destroy(display);
-                    return Err(ServerError::Socket);
+            let socket = match socket_spec {
+                SocketSpec::Auto => {
+                    let sock = ffi::wl_display_add_socket_auto(display);
+                    if sock.is_null() {
+                        ffi::wl_display_destroy(display);
+                        return Err(ServerError::Socket);
+                    }
+                    CStr::from_ptr(sock).to_string_lossy().into_owned()
                 }
-                CStr::from_ptr(sock).to_string_lossy().into_owned()
-            } else {
-                String::new()
+                SocketSpec::Named(name) => {
+                    let Ok(c_name) = std::ffi::CString::new(name) else {
+                        ffi::wl_display_destroy(display);
+                        return Err(ServerError::Socket);
+                    };
+                    if ffi::wl_display_add_socket(display, c_name.as_ptr()) != 0 {
+                        ffi::wl_display_destroy(display);
+                        return Err(ServerError::Socket);
+                    }
+                    name.to_owned()
+                }
+                SocketSpec::None => String::new(),
             };
             if ffi::wl_display_init_shm(display) != 0 {
                 ffi::wl_display_destroy(display);
@@ -122,7 +165,7 @@ impl Server {
             }
             let data = &mut *state as *mut State as *mut c_void;
 
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::wl_compositor_interface,
                 ffi::V_WL_COMPOSITOR,
@@ -131,14 +174,14 @@ impl Server {
             );
             let initial_output = state.output_infos[0].clone();
             create_output_global(state.as_mut(), initial_output, None);
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::xdg_wm_base_interface,
                 ffi::V_XDG_WM_BASE,
                 data,
                 xdg_wm_base_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::wl_subcompositor_interface,
                 1,
@@ -149,7 +192,7 @@ impl Server {
                 ffi::wl_display_destroy(display);
                 return Err(ServerError::SeatGlobal);
             }
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::wl_data_device_manager_interface,
                 ffi::V_WL_DATA_DEVICE_MANAGER,
@@ -160,12 +203,22 @@ impl Server {
             // the selection without a focused surface. wl-clipboard prefers
             // this global and then skips its invisible focus-stealing helper
             // window entirely.
-            ffi::wl_global_create(
+            let data_control_global = ffi::checked_global_create(
                 display,
                 &ffi::ext_data_control_manager_v1_interface,
                 1,
                 data,
                 data_control_manager_bind,
+            );
+            state
+                .interaction_domain_hidden_globals
+                .insert(data_control_global as usize);
+            state.privileged_globals.insert(
+                data_control_global as usize,
+                (
+                    tessera_authority::authority::Action::ClipboardControl,
+                    tessera_authority::authority::Resource::Session,
+                ),
             );
             if dmabuf_supported {
                 let version = if state.dmabuf_main_device.is_some() {
@@ -173,7 +226,7 @@ impl Server {
                 } else {
                     3
                 };
-                ffi::wl_global_create(
+                ffi::checked_global_create(
                     display,
                     &ffi::zwp_linux_dmabuf_v1_interface,
                     version,
@@ -186,7 +239,7 @@ impl Server {
                     extensions::SyncobjDevice::open_for_device(state.dmabuf_main_device);
                 if state.syncobj_device.is_some() {
                     log::info!("wayland: wp_linux_drm_syncobj_v1 enabled (DRM timeline syncobj)");
-                    ffi::wl_global_create(
+                    ffi::checked_global_create(
                         display,
                         &ffi::wp_linux_drm_syncobj_manager_v1_interface,
                         1,
@@ -195,7 +248,7 @@ impl Server {
                     );
                 }
             }
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::wp_viewporter_interface,
                 1,
@@ -204,14 +257,14 @@ impl Server {
             );
             // Extension protocols. Each advertises its global so clients that
             // require it connect without a protocol error.
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::zxdg_output_manager_v1_interface,
                 3,
                 data,
                 extensions::xdg_output_manager_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::zxdg_decoration_manager_v1_interface,
                 2,
@@ -222,14 +275,14 @@ impl Server {
             // dialogs. Both globals are visible to Interaction Domain clients: possession
             // of an unguessable export handle is the explicit authority, and
             // the portal prompter must import handles from sandboxed apps.
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::zxdg_exporter_v2_interface,
                 1,
                 data,
                 extensions::xdg_exporter_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::zxdg_importer_v2_interface,
                 1,
@@ -243,14 +296,14 @@ impl Server {
             // discarded if the surface goes away first. This is what lets a
             // client learn the display refresh rate (120/144 Hz) instead of
             // assuming 60 Hz ([INV-PACE-02]).
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::wp_presentation_interface,
                 2,
                 data,
                 extensions::presentation_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::wp_fractional_scale_manager_v1_interface,
                 1,
@@ -258,7 +311,7 @@ impl Server {
                 extensions::fractional_scale_bind,
             );
             // wp_tearing_control_v1 (staging) at v1: per-surface tearing presentation hints (ADR-0219).
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::wp_tearing_control_manager_v1_interface,
                 1,
@@ -267,7 +320,7 @@ impl Server {
             );
             // wp_content_type_v1 (staging) at v1: per-surface content kind
             // hints for connector content type and presentation policy.
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::wp_content_type_manager_v1_interface,
                 1,
@@ -276,49 +329,49 @@ impl Server {
             );
             // wp_color_management_v1 (staging) at v3: parametric + ICC +
             // Windows scRGB/BT.2100 image descriptions.
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::wp_color_manager_v1_interface,
                 3,
                 data,
                 extensions::color_manager_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::wp_single_pixel_buffer_manager_v1_interface,
                 1,
                 data,
                 extensions::single_pixel_buffer_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::wp_alpha_modifier_v1_interface,
                 1,
                 data,
                 extensions::alpha_modifier_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::wp_color_representation_manager_v1_interface,
                 1,
                 data,
                 extensions::color_representation_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::wp_fifo_manager_v1_interface,
                 1,
                 data,
                 extensions::fifo_manager_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::wp_commit_timing_manager_v1_interface,
                 1,
                 data,
                 extensions::commit_timing_bind,
             );
-            let idle_inhibit_global = ffi::wl_global_create(
+            let idle_inhibit_global = ffi::checked_global_create(
                 display,
                 &ffi::zwp_idle_inhibit_manager_v1_interface,
                 1,
@@ -328,14 +381,21 @@ impl Server {
             state
                 .interaction_domain_hidden_globals
                 .insert(idle_inhibit_global as usize);
-            ffi::wl_global_create(
+            state.privileged_globals.insert(
+                idle_inhibit_global as usize,
+                (
+                    tessera_authority::authority::Action::SessionInhibitIdle,
+                    tessera_authority::authority::Resource::Session,
+                ),
+            );
+            ffi::checked_global_create(
                 display,
                 &ffi::ext_idle_notifier_v1_interface,
                 2,
                 data,
                 extensions::idle_notifier_bind,
             );
-            let session_lock_global = ffi::wl_global_create(
+            let session_lock_global = ffi::checked_global_create(
                 display,
                 &ffi::ext_session_lock_manager_v1_interface,
                 1,
@@ -345,42 +405,49 @@ impl Server {
             state
                 .interaction_domain_hidden_globals
                 .insert(session_lock_global as usize);
-            ffi::wl_global_create(
+            state.privileged_globals.insert(
+                session_lock_global as usize,
+                (
+                    tessera_authority::authority::Action::SessionLock,
+                    tessera_authority::authority::Resource::Session,
+                ),
+            );
+            ffi::checked_global_create(
                 display,
                 &ffi::zwp_relative_pointer_manager_v1_interface,
                 1,
                 data,
                 extensions::relative_pointer_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::zwp_pointer_constraints_v1_interface,
                 1,
                 data,
                 extensions::pointer_constraints_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::zwp_pointer_gestures_v1_interface,
                 3,
                 data,
                 extensions::pointer_gestures_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::zwp_tablet_manager_v2_interface,
                 2,
                 data,
                 extensions::tablet_manager_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::zwp_keyboard_shortcuts_inhibit_manager_v1_interface,
                 1,
                 data,
                 extensions::keyboard_shortcuts_inhibit_bind,
             );
-            let foreign_toplevel_global = ffi::wl_global_create(
+            let foreign_toplevel_global = ffi::checked_global_create(
                 display,
                 &ffi::ext_foreign_toplevel_list_v1_interface,
                 1,
@@ -390,21 +457,30 @@ impl Server {
             state
                 .interaction_domain_hidden_globals
                 .insert(foreign_toplevel_global as usize);
-            ffi::wl_global_create(
+            state.privileged_globals.insert(
+                foreign_toplevel_global as usize,
+                (
+                    tessera_authority::authority::Action::Observe,
+                    tessera_authority::authority::Resource::Window(
+                        tessera_authority::authority::WindowSelector::Any,
+                    ),
+                ),
+            );
+            ffi::checked_global_create(
                 display,
                 &ffi::wp_cursor_shape_manager_v1_interface,
                 2,
                 data,
                 extensions::cursor_shape_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::zwp_text_input_manager_v3_interface,
                 ffi::V_ZWP_TEXT_INPUT_MANAGER_V3,
                 data,
                 extensions::text_input_bind,
             );
-            let input_method_global = ffi::wl_global_create(
+            let input_method_global = ffi::checked_global_create(
                 display,
                 &ffi::zwp_input_method_manager_v2_interface,
                 1,
@@ -414,7 +490,16 @@ impl Server {
             state
                 .interaction_domain_hidden_globals
                 .insert(input_method_global as usize);
-            let virtual_keyboard_global = ffi::wl_global_create(
+            state.privileged_globals.insert(
+                input_method_global as usize,
+                (
+                    tessera_authority::authority::Action::InputInject,
+                    tessera_authority::authority::Resource::Window(
+                        tessera_authority::authority::WindowSelector::Any,
+                    ),
+                ),
+            );
+            let virtual_keyboard_global = ffi::checked_global_create(
                 display,
                 &ffi::zwp_virtual_keyboard_manager_v1_interface,
                 1,
@@ -424,49 +509,58 @@ impl Server {
             state
                 .interaction_domain_hidden_globals
                 .insert(virtual_keyboard_global as usize);
-            ffi::wl_global_create(
+            state.privileged_globals.insert(
+                virtual_keyboard_global as usize,
+                (
+                    tessera_authority::authority::Action::InputInject,
+                    tessera_authority::authority::Resource::Window(
+                        tessera_authority::authority::WindowSelector::Any,
+                    ),
+                ),
+            );
+            ffi::checked_global_create(
                 display,
                 &ffi::xdg_activation_v1_interface,
                 1,
                 data,
                 extensions::xdg_activation_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::xdg_toplevel_drag_manager_v1_interface,
                 1,
                 data,
                 extensions::xdg_toplevel_drag_manager_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::xdg_wm_dialog_v1_interface,
                 1,
                 data,
                 extensions::xdg_wm_dialog_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::xdg_toplevel_icon_manager_v1_interface,
                 1,
                 data,
                 extensions::xdg_toplevel_icon_manager_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::xdg_toplevel_tag_manager_v1_interface,
                 1,
                 data,
                 extensions::xdg_toplevel_tag_bind,
             );
-            ffi::wl_global_create(
+            ffi::checked_global_create(
                 display,
                 &ffi::wp_pointer_warp_v1_interface,
                 1,
                 data,
                 extensions::pointer_warp_bind,
             );
-            let security_context_global = ffi::wl_global_create(
+            let security_context_global = ffi::checked_global_create(
                 display,
                 &ffi::wp_security_context_manager_v1_interface,
                 1,
@@ -476,12 +570,19 @@ impl Server {
             state
                 .interaction_domain_hidden_globals
                 .insert(security_context_global as usize);
+            state.privileged_globals.insert(
+                security_context_global as usize,
+                (
+                    tessera_authority::authority::Action::PolicyWrite,
+                    tessera_authority::authority::Resource::Session,
+                ),
+            );
             // Private shell role (ADR-0297): the filter advertises it to the
             // current shell generation's connection only.
-            state.shell_global = ffi::wl_global_create(
+            state.shell_global = ffi::checked_global_create(
                 display,
                 &ffi::tessera_shell_v1_interface,
-                1,
+                3,
                 data,
                 extensions::shell_bind,
             );
@@ -510,6 +611,21 @@ impl Server {
     /// derived from the IPC contract.
     pub fn set_runtime_dir(&mut self, runtime_dir: PathBuf) {
         self.runtime_dir = Some(runtime_dir);
+    }
+
+    /// Access the unified Policy Decision Point governing privileged Wayland globals.
+    pub fn policy_engine_mut(&mut self) -> &mut tessera_authority::authority::PolicyEngine {
+        &mut self.state.policy_engine
+    }
+
+    /// Bind an authenticated [`tessera_authority::authority::Principal`] to a
+    /// live Wayland client (e.g. via pre-authenticated fd or session supervisor).
+    pub fn set_client_principal(
+        &mut self,
+        client_id: tessera_authority::interaction_domain::ClientId,
+        principal: tessera_authority::authority::Principal,
+    ) {
+        self.state.client_principals.insert(client_id, principal);
     }
 
     /// Connect a client over an anonymous socket pair. The endpoint carries

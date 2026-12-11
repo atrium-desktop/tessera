@@ -165,8 +165,10 @@ impl NotificationQueue {
     /// Suppress transient toast presentation while keeping notifications in
     /// the queue for trusted notification surfaces and IPC history.
     pub fn set_do_not_disturb(&mut self, enabled: bool) {
-        self.do_not_disturb = enabled;
-        self.revision += 1;
+        if self.do_not_disturb != enabled {
+            self.do_not_disturb = enabled;
+            self.revision += 1;
+        }
     }
 
     /// Whether transient notification presentation is currently suppressed.
@@ -270,6 +272,10 @@ mod tests {
         assert_eq!(q.revision(), 4);
         q.set_do_not_disturb(true);
         assert_eq!(q.revision(), 5);
+        q.set_do_not_disturb(true);
+        assert_eq!(q.revision(), 5);
+        q.set_do_not_disturb(false);
+        assert_eq!(q.revision(), 6);
     }
 
     #[test]

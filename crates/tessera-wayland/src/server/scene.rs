@@ -922,6 +922,7 @@ impl Server {
             false,
             PresentedSurfaces::All,
             None,
+            &|_| None,
         );
         let transition_now_ms = self.now_ms();
         let mut sent = 0;

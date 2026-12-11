@@ -794,19 +794,21 @@ case-insensitively.
 | `pinned` | array of strings | `[]` | Persistent applications shown in the listed order. An empty array leaves only the `Applications` tile plus transient running applications. |
 | `autopopulate` | boolean | `false` | Whether an empty `pinned` list auto-selects up to 12 applications with decoded icons. Manual pin or unpin actions write this as `false`. |
 | `position` | string | `"bottom"` | Screen edge the dock anchors to: `"bottom"`, `"top"`, `"left"`, or `"right"`. The dock is horizontal on `top` and `bottom` and vertical on `left` and `right`. |
-| `autohide` | boolean | `false` | Whether the dock hides completely when not in use. A hidden dock leaves nothing on screen and is summoned by its edge [Hot Zone](#hot-zones). Maximized windows force autohide overlay behavior regardless of this setting. |
-| `autohide_timeout` | float | `0.50` | Inactivity delay in seconds before an autohidden dock hides again after interaction. Retreating from an unengaged reveal uses an accelerated 0.15s exit. |
-| `autohide_dwell` | float | none | **Deprecated and ignored.** The reveal dwell is now `[hot_zones] hover_dwell_ms`. The key still loads so existing files stay valid, and the compositor logs a warning while it is set. |
 | `minimize_animation` | string | `"genie"` | The effect played when a window minimizes into its dock tile (and, reversed, when it restores): `"genie"` funnels the window's lower edge into the icon first, `"scale"` shrinks the window uniformly into the icon, and `"suck"` collapses it into the icon's centre with accelerating ease-in. Also selectable on the Settings Dock page. |
 
 ```toml
 [dock]
 pinned = ["foot.desktop", "firefox", "org.gnome.Nautilus"]
 position = "bottom"
-autohide = true
-autohide_timeout = 0.50
 minimize_animation = "genie"
 ```
+
+Dock visibility is adaptive rather than manually toggled: the dock stays visible
+while unobstructed, hides automatically when a maximized or overlapping window
+covers its strip (leaving nothing on screen until summoned by its edge
+[Hot Zone](#hot-zones)), and stays silent in fullscreen. Run
+`tessera config migrate` to remove obsolete `[dock]` `autohide`,
+`autohide_timeout`, or `autohide_dwell` keys from older configuration files.
 
 Pinned applications stay on the left of the dock; running applications that
 are not pinned appear on the right of a divider and disappear again when their

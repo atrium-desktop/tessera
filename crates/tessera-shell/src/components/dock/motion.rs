@@ -112,13 +112,18 @@ pub struct DockMotion {
     pub anim_active: bool,
 }
 
+impl Default for DockMotion {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl DockMotion {
-    /// Construct motion state with initial reveal state.
+    /// Construct motion state with the dock initially visible (`reveal = 1.0`).
     #[must_use]
-    pub fn new(autohide: bool) -> Self {
-        let initial_reveal = if autohide { 0.0 } else { 1.0 };
+    pub fn new() -> Self {
         Self {
-            reveal: Spring::new(initial_reveal),
+            reveal: Spring::new(1.0),
             settled_drain_frames: 0,
             sizes: HashMap::new(),
             tooltip_alpha: 0.0,

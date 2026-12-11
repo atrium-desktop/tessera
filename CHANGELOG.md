@@ -14,6 +14,66 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+### Added
+- **Computer-use contract and IPC protocol 38 (ADR-0299, ADR-0300, ADR-0301).**
+  Added delegating interaction groups, scene-bound image-pixel input
+  validation, reserved action lookup keys with recoverable dispatch receipts,
+  and bounded observable-effect waits across `tessera-authority`,
+  `tessera-wayland`, `tessera-protocol`, `tessera-ipc`, `tessera`, and
+  `tessera-mcp` (`COMPUTER_USE_MIN_PROTOCOL_VERSION = 38`).
+- **End-to-end high-priority presentation and slow-client isolation (ADR-0302).**
+  Added observable GPU preemption diagnostics (`CAP_SYS_NICE` startup check),
+  bounded `RLIMIT_RTTIME` realtime CPU watchdog with async-signal-safe
+  `SIGXCPU` demotion, elevated shell UI presentation pacing, opt-in GPU/CPU
+  frame timing traces, and non-blocking slow-client isolation.
+- **Wayland global version parity and child resource inheritance (ADR-0303).**
+  Enforced exact protocol global version parity and child resource version
+  inheritance across `tessera-wayland`, backed by automated version-parity
+  tests and `xtask check-vtables`.
+- **Window pacing verification harness.** Added reference and Optics window
+  pacing end-to-end tests and trace analysis scripts (`scripts/*window-pace*`,
+  CI jobs) for presentation feedback and frame-delivery verification.
+
+### Changed
+- **Optics v0.0.106 and `VectorIcon` API.** Pinned all Optics workspace
+  dependencies (`optics-gfx`, `optics-gfx-sys`, `optics-ui`, `optics-ui-sys`,
+  `optics-build`) to `v0.0.106`. `tessera-design` registers its glyphs
+  through `optics_ui::VectorIcon`/`IconPath`; the shell re-exports `PopupMenu`.
+- **Fail-closed `Request::Subscribe` and per-event lane filtering (ADR-0304).**
+  `Request::Subscribe` now requires `query` and a live scope pregranting at
+  least one coarse `Observe*` capability; every coarse and journal
+  subscription lane filters broadcasts against its live scope (built-in
+  scopes and agent principals alike).
+
+### Removed
+- **Removed deprecated `[dock]` autohide keys (`autohide`,
+  `autohide_timeout`, `autohide_dwell`).** Existing v1/v2 configs containing
+  these keys are rejected on load under `deny_unknown_fields`; run
+  `tessera config migrate` before upgrading to strip them automatically.
+
+### Fixed
+- **Fail-closed authorization reaches every first-party client (ADR-0304).**
+  Anonymous IPC connections observe nothing, so the `tessera` CLI's query
+  commands, Settings, the shell's watch link, the idle daemon, and
+  `xdg-desktop-portal-atrium`'s settings links claim their built-in scopes on
+  every connection. `tessera-idle` can power the displays off and on again:
+  its anonymous request had been refused every five seconds. Commands,
+  settings transactions and agent-policy writes check the connection's
+  capability class again, as well as its scope. The admin scopes also admit
+  the compositor's own executable, so a build-tree compositor accepts that
+  build's CLI. Built-in scopes have one definition
+  (`ActorScope::owner_admin` and siblings), used by the compositor and by
+  every test fake.
+- **The Print-key screenshot is journaled again** as
+  `JournalMutation::Screenshot`, now that screenshots are no longer an IPC
+  command.
+- **Atomic JSON log emission and isolated Wayland clipboard tests.**
+  `tessera-env` now formats and writes each newline-delimited JSON log record
+  in a single `write_all` call, and `tessera-wayland`'s clipboard e2e suite
+  binds each test server inside an isolated temporary runtime directory so
+  parallel test processes never collide on shared `XDG_RUNTIME_DIR` sockets.
+- **Updated locked `serde` crates** off yanked `1.0.229` to `1.0.230`.
+
 ## [0.0.112] - 2026-12-08
 
 ### Added

@@ -22,6 +22,7 @@ impl CompositorRuntime<'_> {
     /// Invalidate gfx's per-image damage history across the union surface and
     /// every per-output target, and mark every target as owing a presentation.
     pub(super) fn invalidate_all_surface_damage(&mut self) {
+        self.damage.startup_backdrop = None;
         self.surface.invalidate_damage();
         for target in self.output_targets.values_mut() {
             target.surface.invalidate_damage();
@@ -83,7 +84,6 @@ impl CompositorRuntime<'_> {
             had_input,
             input_pointer_only,
             cursor_fast_path: _,
-            mut pending_screenshots,
         } = state;
         // Scene colors track the desktop appearance: the shell's design
         // snapshot carries the resolved scheme, refreshed by every
@@ -125,8 +125,7 @@ impl CompositorRuntime<'_> {
         // decisions: a bound capture always forces a composited frame and
         // requires client cursor surfaces to be composited into the capture
         // rather than offloaded onto the KMS cursor plane.
-        let mut frame_capture =
-            self.prepare_frame_capture(session_locked, &mut pending_screenshots);
+        let mut frame_capture = self.prepare_frame_capture(session_locked);
         if frame_capture.is_some() {
             self.active_frame_profile
                 .flags
@@ -475,7 +474,6 @@ impl CompositorRuntime<'_> {
                         self.server.monotonic_ms(),
                         PresentedSurfaces::Nothing,
                     );
-                    self.damage.last_present_minute = Some(wall_clock_minute());
                     self.damage.last_presented_cursor = Some((cursor_shape, cursor_hidden));
                     self.damage.last_presented_client_cursor = client_cursor_key;
                     self.damage.last_presented_cursor_position = Some(cursor_position);
@@ -738,7 +736,6 @@ impl CompositorRuntime<'_> {
                     },
                     Some(&target_refs),
                 );
-                self.damage.last_present_minute = Some(wall_clock_minute());
                 self.damage.last_presented_cursor = Some((cursor_shape, cursor_hidden));
                 self.damage.last_presented_client_cursor = client_cursor_key;
                 self.damage.last_presented_cursor_position = Some(cursor_position);
@@ -826,7 +823,6 @@ impl CompositorRuntime<'_> {
                         },
                         Some(&direct_outputs),
                     );
-                    self.damage.last_present_minute = Some(wall_clock_minute());
                     self.damage.last_presented_cursor = Some((cursor_shape, cursor_hidden));
                     self.damage.last_presented_client_cursor = client_cursor_key;
                     self.damage.last_presented_cursor_position = Some(cursor_position);
@@ -988,7 +984,6 @@ impl CompositorRuntime<'_> {
                         },
                         Some(&overlay_outputs),
                     );
-                    self.damage.last_present_minute = Some(wall_clock_minute());
                     self.damage.last_presented_cursor = Some((cursor_shape, cursor_hidden));
                     self.damage.last_presented_client_cursor = client_cursor_key;
                     self.damage.last_presented_cursor_position = Some(cursor_position);
@@ -1141,6 +1136,11 @@ impl CompositorRuntime<'_> {
                 // per-image history.
                 let image_index = frame.image_index() as usize;
                 let repaint = FrameDamage::from_gfx_damage(frame.repaint_scope()?);
+                let gpu = self
+                    .gpu_timing
+                    .begin(&frame, "union", &damage, &repaint)
+                    .is_some();
+                gpu_timing::begin(gpu, &frame, c"recorded");
                 // Exact physical render area of the currently open output
                 // pass. Full-output and offscreen-target passes leave it as
                 // `None`. The merged desktop-and-chrome pass uses this scope
@@ -1522,6 +1522,7 @@ impl CompositorRuntime<'_> {
                     && live_previews.is_empty();
 
                 let overlay_session = if desktop_occluded {
+                    gpu_timing::begin(gpu, &frame, c"desktop");
                     let s = self.canvas.begin_session(
                         &mut frame,
                         optics_gfx::CanvasPassOptions {
@@ -1585,6 +1586,7 @@ impl CompositorRuntime<'_> {
                     .then(|| PreparedDesktopFrames::collect(self.server));
                     let backdrop_slab = match backdrop_plan.as_ref() {
                         Some(plan) => {
+                            gpu_timing::begin(gpu, &frame, c"backdrop-capture");
                             let captured = match self
                                 .backdrop
                                 .capture_target(self.device, 0, frame_slot, plan)
@@ -1626,8 +1628,14 @@ impl CompositorRuntime<'_> {
                                     optics_gfx::sys::optics_gfx_result::OPTICS_GFX_ERROR_OUT_OF_MEMORY,
                                 )),
                             };
+                            gpu_timing::end(gpu, &frame);
                             match captured {
-                                Ok(()) => self.backdrop.compose(self.device, &frame, 0, plan),
+                                Ok(()) => {
+                                    gpu_timing::begin(gpu, &frame, c"backdrop-filter");
+                                    let slab = self.backdrop.compose(self.device, &frame, 0, plan);
+                                    gpu_timing::end(gpu, &frame);
+                                    slab
+                                }
                                 Err(error) => {
                                     self.backdrop.capture_failed(error);
                                     None
@@ -1637,6 +1645,7 @@ impl CompositorRuntime<'_> {
                         None => None,
                     };
 
+                    gpu_timing::begin(gpu, &frame, c"desktop");
                     let active = begin_desktop_output(
                         self.canvas,
                         self.device,
@@ -1826,28 +1835,25 @@ impl CompositorRuntime<'_> {
                     capturing_frozen_screenshot = self.capture.screenshot_freeze.active();
                     let path = screenshot_path(&self.capture.screenshot_dir);
                     let ts = self.start.elapsed().as_millis() as u64;
-                    let command = tessera_protocol::Command::Screenshot {
-                        path: path.clone(),
-                        region: Some(region),
-                    };
+                    let mutation = tessera_protocol::JournalMutation::Screenshot { region: true };
                     if self.capture.capture_worker.reserve() {
                         frame_capture = Some(FrameCapture {
                             crop: Some(region),
                             target: CaptureTarget::Screenshot {
                                 path,
-                                command,
+                                mutation,
                                 ts_mono_ms: ts,
                                 origin: tessera_protocol::Origin::Chrome,
                             },
                             cursor: self.capture.screenshot_freeze.trigger_cursor(),
                         });
                     } else {
-                        journal_effect_and_broadcast(
+                        journal_mutation_effect_and_broadcast(
                             &self.journal,
                             &self.ipc,
                             ts,
                             tessera_protocol::Origin::Chrome,
-                            command,
+                            mutation,
                             tessera_protocol::Effect::Refused {
                                 reason: "another capture is still being processed".into(),
                             },
@@ -1994,6 +2000,7 @@ impl CompositorRuntime<'_> {
                     last_interaction_domain_revision: &mut self
                         .interaction_domains
                         .last_interaction_domain_revision,
+                    observations: &mut self.interaction_domains.observations,
                 });
                 if composited_cursor && !capturing_frozen_screenshot {
                     let saved_cursor = frame_capture
@@ -2025,6 +2032,7 @@ impl CompositorRuntime<'_> {
                     }
                 }
                 overlay_session.end()?;
+                gpu_timing::end(gpu, &frame);
                 let mut capture_for_present = frame_capture.take().and_then(|capture| {
                     let FrameCapture {
                         crop,
@@ -2125,6 +2133,7 @@ impl CompositorRuntime<'_> {
                     .render_us
                     .saturating_add(render_elapsed_us.saturating_sub(single_surface_shell_us));
                 let submit_start = std::time::Instant::now();
+                gpu_timing::end(gpu, &frame);
                 let submitted = match self.host.submit_frame(frame) {
                     Ok((submitted, completion)) => {
                         if self.host.presents_through_host_swapchain() {
@@ -2457,8 +2466,7 @@ impl CompositorRuntime<'_> {
                 );
 
                 // The frame landed: re-anchor the present-side damage
-                // baselines (clock minute, cursor, post-resize full redraw).
-                self.damage.last_present_minute = Some(wall_clock_minute());
+                // baselines (cursor, post-resize full redraw).
                 self.damage.last_presented_cursor = Some((cursor_shape, cursor_hidden));
                 self.damage.last_presented_client_cursor = client_cursor_key;
                 self.damage.last_presented_cursor_position = Some(cursor_position);

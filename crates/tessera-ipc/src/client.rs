@@ -22,6 +22,21 @@ use tessera_protocol::schema::{
     TransactResult,
 };
 
+/// Typed outcome of [`Client::act_in_interaction_domain_typed`] (ADR-0300, ADR-0301).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientActorActionOutcome {
+    Committed(ActorActionReceipt),
+    Refused {
+        action_id: Option<u64>,
+        refusal: tessera_protocol::ActorActionRefusal,
+    },
+    Uncertain {
+        action_id: u64,
+        applied_count: u32,
+        reason: String,
+    },
+}
+
 /// Decoded Interaction Domain observation returned by [`Client::capture_interaction_domain`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapturedInteractionDomain {
@@ -101,6 +116,7 @@ pub enum StreamMessage {
 /// granted capabilities are available via [`Client::caps`].
 pub struct Client {
     stream: UnixStream,
+    protocol_version: u32,
     caps: ConnectionCapabilities,
     scope: Scope,
     lease: Option<LeaseGrant>,
@@ -197,10 +213,11 @@ impl Client {
                 scope: scope_name,
                 lease: requested.privileged().then(LeaseRequest::default),
                 agent,
+                delegated_subject: None,
             },
         )?;
         let resp: Response = read_msg(&mut stream)?;
-        let (caps, scope, lease, session, agent) = match resp {
+        let (protocol_version, caps, scope, lease, session, agent) = match resp {
             Response::Hello {
                 version,
                 caps,
@@ -208,7 +225,9 @@ impl Client {
                 lease,
                 session,
                 agent,
-            } if version == PROTOCOL_VERSION => (caps, scope, lease, session, agent),
+            } if version > 0 && version <= PROTOCOL_VERSION => {
+                (version, caps, scope, lease, session, agent)
+            }
             Response::Error { message } => {
                 return Err(io::Error::new(io::ErrorKind::ConnectionRefused, message));
             }
@@ -221,6 +240,7 @@ impl Client {
         };
         Ok(Client {
             stream,
+            protocol_version,
             caps,
             scope,
             lease,
@@ -507,7 +527,8 @@ impl Client {
             interaction_domain,
             target_window,
             observation,
-            actions,
+            coordinate_space: tessera_protocol::ActorCoordinateSpace::WindowLocal,
+            actions: actions.into_iter().map(Into::into).collect(),
         })
     }
 
@@ -558,26 +579,6 @@ impl Client {
     /// Dismiss a notification by id.
     pub fn dismiss_notification(&mut self, id: u64) -> io::Result<()> {
         self.command(Command::DismissNotification { id })
-    }
-
-    /// Capture the focused output and have the compositor write it as a PNG
-    /// file (M9 screenshot path). Queued like every other command; the file
-    /// appears once the main loop applies it.
-    pub fn screenshot(&mut self, path: impl Into<String>) -> io::Result<()> {
-        self.screenshot_region(path, None)
-    }
-
-    /// Capture a region of the focused output and have the compositor write it
-    /// as a PNG file. `region` is in compositor logical pixels.
-    pub fn screenshot_region(
-        &mut self,
-        path: impl Into<String>,
-        region: Option<tessera_primitives::Rect>,
-    ) -> io::Result<()> {
-        self.command(Command::Screenshot {
-            path: path.into(),
-            region,
-        })
     }
 
     /// Capture the focused output as a PNG, returning `(width, height, png
@@ -911,20 +912,107 @@ impl Client {
         }
     }
 
+    pub fn protocol_version(&self) -> u32 {
+        self.protocol_version
+    }
+
     pub fn act_in_interaction_domain(
         &mut self,
         intent: ActorActionIntent,
     ) -> io::Result<ActorActionReceipt> {
+        match self.act_in_interaction_domain_typed(intent)? {
+            ClientActorActionOutcome::Committed(receipt) => Ok(receipt),
+            ClientActorActionOutcome::Refused { refusal, .. } => {
+                Err(io::Error::other(refusal.to_string()))
+            }
+            ClientActorActionOutcome::Uncertain {
+                applied_count,
+                reason,
+                ..
+            } => Err(io::Error::other(format!(
+                "uncertain outcome after {applied_count} applied action(s): {reason}"
+            ))),
+        }
+    }
+
+    pub fn act_in_interaction_domain_typed(
+        &mut self,
+        intent: ActorActionIntent,
+    ) -> io::Result<ClientActorActionOutcome> {
         write_msg(
             &mut self.stream,
             &Request::ActInInteractionDomain { intent },
         )?;
         match read_msg::<_, Response>(&mut self.stream)? {
-            Response::ActorActionCommitted { receipt } => Ok(receipt),
+            Response::ActorActionCommitted { receipt } => {
+                Ok(ClientActorActionOutcome::Committed(receipt))
+            }
+            Response::ActorActionRefused { action_id, refusal } => {
+                Ok(ClientActorActionOutcome::Refused { action_id, refusal })
+            }
+            Response::ActorActionUncertain {
+                action_id,
+                applied_count,
+                reason,
+            } => Ok(ClientActorActionOutcome::Uncertain {
+                action_id,
+                applied_count,
+                reason,
+            }),
             Response::Error { message } => Err(io::Error::other(message)),
             other => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("expected ActorActionCommitted, got {other:?}"),
+                format!(
+                    "expected ActorActionCommitted, ActorActionRefused, or ActorActionUncertain, got {other:?}"
+                ),
+            )),
+        }
+    }
+
+    pub fn lookup_actor_action(
+        &mut self,
+        interaction_domain: tessera_authority::interaction_domain::InteractionDomainId,
+        action_id: u64,
+    ) -> io::Result<tessera_protocol::ActionDisposition> {
+        write_msg(
+            &mut self.stream,
+            &Request::LookupActorAction {
+                interaction_domain,
+                action_id,
+            },
+        )?;
+        match read_msg::<_, Response>(&mut self.stream)? {
+            Response::ActorActionDisposition { disposition } => Ok(disposition),
+            Response::Error { message } => Err(io::Error::other(message)),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("expected ActorActionDisposition, got {other:?}"),
+            )),
+        }
+    }
+
+    pub fn wait_for_interaction_domain_change(
+        &mut self,
+        interaction_domain: tessera_authority::interaction_domain::InteractionDomainId,
+        after_cursor: String,
+        predicate: tessera_protocol::ActorWaitPredicate,
+        timeout_ms: u64,
+    ) -> io::Result<tessera_protocol::ActorWaitOutcome> {
+        write_msg(
+            &mut self.stream,
+            &Request::WaitForInteractionDomainChange {
+                interaction_domain,
+                after_cursor,
+                predicate,
+                timeout_ms,
+            },
+        )?;
+        match read_msg::<_, Response>(&mut self.stream)? {
+            Response::InteractionDomainChangeWaited { outcome } => Ok(outcome),
+            Response::Error { message } => Err(io::Error::other(message)),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("expected InteractionDomainChangeWaited, got {other:?}"),
             )),
         }
     }
@@ -1604,6 +1692,7 @@ mod peer_closed_tests {
     fn client(stream: UnixStream) -> Client {
         Client {
             stream,
+            protocol_version: PROTOCOL_VERSION,
             caps: ConnectionCapabilities::QUERY,
             scope: Scope::default(),
             lease: None,

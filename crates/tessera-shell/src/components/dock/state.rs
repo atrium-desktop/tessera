@@ -72,9 +72,7 @@ pub struct DockState {
     pub catalog_revision: u64,
     pub pending_order: Option<Vec<String>>,
     pub press: Option<PressState>,
-    pub autohide: bool,
     pub autohide_idle: f32,
-    pub autohide_timeout: f32,
     pub dock_interacted: bool,
     pub dismiss_latched: bool,
     pub dock_obscured: bool,
@@ -101,9 +99,7 @@ impl DockState {
             catalog_revision: 0,
             pending_order: None,
             press: None,
-            autohide: false,
             autohide_idle: 0.0,
-            autohide_timeout: AUTOHIDE_IDLE_TIMEOUT,
             dock_interacted: false,
             dismiss_latched: false,
             dock_obscured: false,
@@ -115,28 +111,11 @@ impl DockState {
         }
     }
 
-    /// Whether the dock behaves as autohiding (user setting, maximized, or obscured).
+    /// Whether the dock adaptively hides (when a window is maximized or overlaps the dock).
     #[inline]
     #[must_use]
     pub fn effective_autohide(&self) -> bool {
-        self.autohide || self.space_use == SpaceUse::Maximized || self.dock_obscured
-    }
-
-    /// Set whether the dock automatically hides after an inactivity period.
-    pub fn set_autohide(&mut self, enabled: bool) {
-        if self.autohide == enabled {
-            return;
-        }
-        self.autohide = enabled;
-        if !enabled && self.space_use == SpaceUse::Available && !self.dock_obscured {
-            self.autohide_idle = 0.0;
-            self.dismiss_latched = false;
-        }
-    }
-
-    /// Set the inactivity timeout in seconds before an autohiding dock hides.
-    pub fn set_autohide_timeout(&mut self, timeout_secs: f32) {
-        self.autohide_timeout = timeout_secs.max(0.1);
+        self.space_use == SpaceUse::Maximized || self.dock_obscured
     }
 
     /// Set the dock position (`Top`, `Bottom`, `Left`, `Right`).
@@ -152,7 +131,7 @@ impl DockState {
         let previous = self.space_use;
         self.space_use = space_use;
         if space_use == SpaceUse::Maximized && previous != SpaceUse::Maximized {
-            self.autohide_idle = self.autohide_timeout;
+            self.autohide_idle = AUTOHIDE_IDLE_TIMEOUT;
             self.collapse_pending = true;
             self.dismiss_latched = true;
         } else if space_use == SpaceUse::Available
@@ -161,9 +140,7 @@ impl DockState {
         {
             self.collapse_pending = false;
             self.dismiss_latched = false;
-            if !self.autohide {
-                self.autohide_idle = 0.0;
-            }
+            self.autohide_idle = 0.0;
         }
     }
 
@@ -174,7 +151,7 @@ impl DockState {
         }
         self.dock_obscured = obscured;
         if obscured {
-            self.autohide_idle = self.autohide_timeout;
+            self.autohide_idle = AUTOHIDE_IDLE_TIMEOUT;
             self.collapse_pending = true;
             self.dismiss_latched = true;
         } else {
@@ -189,7 +166,7 @@ impl DockState {
     /// Request explicit dock dismissal (Escape or click outside).
     pub fn request_dismiss(&mut self) {
         self.dismiss_latched = true;
-        self.autohide_idle = self.autohide_timeout;
+        self.autohide_idle = AUTOHIDE_IDLE_TIMEOUT;
         self.press = None;
     }
 

@@ -325,6 +325,9 @@ impl Shell {
 
     /// Push a replacement Hot Zone policy to every registered component.
     pub fn set_hot_zones(&mut self, policy: tessera_desktop::hot_zone::HotZonePolicy) {
+        if self.hot_zones == policy {
+            return;
+        }
         self.hot_zones = policy;
         let update = ChromeUpdate::HotZones(&self.hot_zones);
         for component in &mut self.components {

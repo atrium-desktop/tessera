@@ -33,7 +33,7 @@
     protocols unchanged.
   </description>
 
-  <interface name="tessera_shell_v1" version="1">
+  <interface name="tessera_shell_v1" version="3">
     <description summary="shell role manager">
       Assigns the panel role to one wl_surface of the shell generation.
     </description>
@@ -60,7 +60,7 @@
     </request>
   </interface>
 
-  <interface name="tessera_shell_panel_v1" version="1">
+  <interface name="tessera_shell_panel_v1" version="3">
     <description summary="the shell's output-sized panel surface">
       The panel covers the primary output's logical rectangle, stacked above
       client windows and below compositor-owned chrome. A null buffer unmaps
@@ -329,5 +329,32 @@
       </description>
       <arg name="serial" type="uint"/>
     </event>
+
+    <request name="set_paint_bounds" since="2">
+      <description summary="clip panel pixels to a logical rectangle">
+        The panel is transparent outside this rectangle. Coordinates are
+        relative to the panel origin. A zero extent restores the full surface,
+        which is also the initial state. This state applies atomically with
+        wl_surface.commit. Input regions, reservations and effects retain
+        their configured panel coordinates.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </request>
+    <request name="set_buffer_rect" since="3">
+      <description summary="place a cropped panel buffer on the output">
+        The attached buffer represents this rectangle in output-local logical
+        coordinates. A zero extent restores ordinary surface placement. The
+        rectangle takes effect with its buffer, including acquire-fence
+        promotion. Input regions and pointer events remain relative to the
+        complete configured panel. Damage in the buffer uses buffer coordinates.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </request>
   </interface>
 </protocol>

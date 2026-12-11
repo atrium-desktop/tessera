@@ -358,9 +358,9 @@ fn builtin_scopes_are_fail_closed_allowlists() {
         desktop_id: "foot.desktop".into(),
         placement: None,
     }));
-    assert!(!shell.permits(&tessera_protocol::Command::Screenshot {
-        path: "/tmp/x.png".into(),
-        region: None,
+    assert!(!shell.permits(&tessera_protocol::Command::Quit));
+    assert!(!shell.permits(&tessera_protocol::Command::System {
+        action: tessera_protocol::SystemAction::Suspend,
     }));
     assert!(!shell.permits(&tessera_protocol::Command::MoveToWorkspace {
         window: tessera_desktop::window::WindowId(9),
@@ -375,26 +375,39 @@ fn builtin_scopes_are_fail_closed_allowlists() {
         assert!(!shell.ops.as_deref().unwrap().contains(&capability));
     }
 
-    // The idle daemon may hold an idle inhibitor and do nothing else
-    // (ADR-0271): no command, no capture, no settings.
+    // The idle daemon holds an idle inhibitor and powers the displays
+    // (ADR-0271, ADR-0303): no window command, no capture, no settings.
     let idle = scopes
         .get(tessera_protocol::LOCAL_IDLE_SCOPE)
         .expect("built-in idle scope");
     assert_eq!(
         idle.ops.as_deref(),
-        Some(&[tessera_protocol::ActorCapability::IdleInhibit][..])
+        Some(
+            &[
+                tessera_protocol::ActorCapability::IdleInhibit,
+                tessera_protocol::ActorCapability::ControlBacklight,
+            ][..]
+        )
     );
+    assert!(idle.permits(&tessera_protocol::Command::System {
+        action: tessera_protocol::SystemAction::SetOutputPower { powered: false },
+    }));
     assert!(!idle.permits(&tessera_protocol::Command::Focus {
         id: tessera_desktop::window::WindowId(9),
         reveal: true,
     }));
 
-    // The Settings scope carries no operation: its lease authorizes settings
-    // transactions only, and the IPC server refuses its commands by name.
+    // The Settings scope observes and writes desktop settings and may focus
+    // only windows it owns (`FocusOwnWindow`), never an arbitrary window.
     let settings = scopes
         .get(tessera_protocol::LOCAL_SETTINGS_SCOPE)
         .expect("built-in Settings scope");
-    assert_eq!(settings.ops.as_deref(), Some(&[][..]));
+    for op in tessera_protocol::ActorCapability::ALL_SETTINGS_WRITE {
+        assert!(settings.pregrants(op), "Settings scope lacks {op:?}");
+    }
+    assert!(settings.pregrants(tessera_protocol::ActorCapability::ObserveSettings));
+    assert!(settings.pregrants(tessera_protocol::ActorCapability::FocusOwnWindow));
+    assert!(!settings.pregrants(tessera_protocol::ActorCapability::Focus));
     assert!(!settings.permits(&tessera_protocol::Command::Focus {
         id: tessera_desktop::window::WindowId(9),
         reveal: true,
@@ -427,7 +440,12 @@ fn builtin_scopes_are_fail_closed_allowlists() {
     let agent_admin = scopes
         .get(tessera_protocol::LOCAL_AGENT_ADMIN_SCOPE)
         .expect("built-in agent administration scope");
-    assert_eq!(agent_admin.ops.as_deref(), Some([].as_slice()));
+    // Principal and grant management only: no desktop command.
+    assert_eq!(agent_admin, &tessera_protocol::Scope::agent_admin());
+    assert!(!agent_admin.permits(&tessera_protocol::Command::Focus {
+        id: tessera_desktop::window::WindowId(9),
+        reveal: true,
+    }));
 
     let admin = scopes
         .get(tessera_protocol::LOCAL_INTERACTION_DOMAIN_ADMIN_SCOPE)
@@ -515,6 +533,7 @@ fn interaction_domain_scope_expands_atomic_groups_before_authorizing() {
                 window: first,
                 target: agent.interaction_domain,
                 retain_source_as_observer: true,
+                expected_members: None,
             },
         ],
     };
@@ -586,8 +605,12 @@ fn automation_operation_names_accept_canonical_and_snake_case() {
         Some(tessera_protocol::ActorCapability::InjectInput)
     );
     assert_eq!(
+        tessera_protocol::ActorCapability::from_name("control_audio_output"),
+        Some(tessera_protocol::ActorCapability::ControlAudioOutput)
+    );
+    assert_eq!(
         tessera_protocol::ActorCapability::from_name("system_control"),
-        Some(tessera_protocol::ActorCapability::SystemControl)
+        None
     );
 }
 
@@ -608,11 +631,14 @@ fn builtin_scope_executables_cover_every_builtin_scope() {
         tessera_protocol::LOCAL_AGENT_ADMIN_SCOPE,
         tessera_protocol::LOCAL_INTERACTION_DOMAIN_ADMIN_SCOPE,
     ] {
+        // The installed CLI, then the compositor's own executable (the CLI
+        // of the build the compositor runs from), and nothing else.
         assert_eq!(
             builtin_scope_executables(admin).unwrap(),
             vec![
                 std::path::PathBuf::from("/usr/bin/tessera"),
                 std::path::PathBuf::from("/usr/local/bin/tessera"),
+                std::env::current_exe().unwrap(),
             ],
             "{admin}"
         );
@@ -681,4 +707,62 @@ fn scope_exe_permitted_matches_literally_and_through_symlinks() {
     assert!(!scope_exe_permitted(&[missing], &canonical_real));
 
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn config_reload_classification_isolates_wallpaper_and_chrome_impacts() {
+    let base = tessera_config::Config::parse("schema_version = 2\n").unwrap();
+
+    // Wallpaper-only reload must not dirty compositor chrome, scene, or outputs.
+    let wallpaper_only = tessera_config::Config::parse(
+        "schema_version = 2\n[wallpaper]\nsource = \"/tmp/next.png\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        settings::classify_config_reload(Some(&base), Some(&wallpaper_only)),
+        settings::ConfigReloadImpact::default()
+    );
+
+    // Output/VRR change sets display_changed without conflating unrelated fields.
+    let display_change = tessera_config::Config::parse(
+        "schema_version = 2\n[[output]]\nconnector = \"eDP-1\"\nvrr = \"auto\"\n",
+    )
+    .unwrap();
+    let impact = settings::classify_config_reload(Some(&base), Some(&display_change));
+    assert!(impact.display_changed);
+    assert!(!impact.compositor_scene_changed);
+
+    // Window shadow / layout changes affect compositor-drawn frames even when shell is idle.
+    let layout_change =
+        tessera_config::Config::parse("schema_version = 2\n[layout]\ngaps = 20\n").unwrap();
+    let impact = settings::classify_config_reload(Some(&base), Some(&layout_change));
+    assert!(impact.compositor_scene_changed);
+    assert!(!impact.display_changed);
+
+    // Hot-zone / appearance changes affect compositor chrome only when it is composing.
+    let hot_zone_change =
+        tessera_config::Config::parse("schema_version = 2\n[hot_zones]\nhover_dwell_ms = 220\n")
+            .unwrap();
+    let impact = settings::classify_config_reload(Some(&base), Some(&hot_zone_change));
+    assert!(impact.compositor_chrome_changed);
+    assert!(!impact.compositor_scene_changed);
+    assert!(!impact.display_changed);
+}
+
+#[test]
+fn damage_tracking_keeps_output_policy_and_chrome_dirty_independent() {
+    let mut damage = DamageTracking::default();
+    assert!(!damage.chrome_dirty());
+    assert!(!damage.take_output_policy_dirty());
+
+    damage.mark_output_policy_dirty();
+    assert!(!damage.chrome_dirty());
+    assert!(damage.take_output_policy_dirty());
+    assert!(!damage.take_output_policy_dirty());
+
+    damage.mark_chrome_dirty();
+    assert!(damage.chrome_dirty());
+    assert!(!damage.take_output_policy_dirty());
+    damage.clear_chrome_dirty();
+    assert!(!damage.chrome_dirty());
 }

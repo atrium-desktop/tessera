@@ -22,10 +22,10 @@ pub(crate) unsafe extern "C" fn xdg_decoration_manager_bind(
     id: u32,
 ) {
     unsafe {
-        let resource = ffi::checked_resource_create(
+        let resource = ffi::checked_bound_resource_create(
             client,
             &ffi::zxdg_decoration_manager_v1_interface,
-            version.min(2) as c_int,
+            version,
             id,
         );
         if !resource.is_null() {
@@ -58,10 +58,10 @@ unsafe extern "C" fn xdg_decoration_get_toplevel(
             );
             return;
         };
-        let resource = ffi::checked_resource_create(
+        let resource = ffi::checked_child_resource_create(
             client,
+            manager,
             &ffi::zxdg_toplevel_decoration_v1_interface,
-            ffi::wl_resource_get_version(manager),
             id,
         );
         if resource.is_null() {

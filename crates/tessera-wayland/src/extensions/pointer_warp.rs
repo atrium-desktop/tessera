@@ -15,10 +15,10 @@ pub(crate) unsafe extern "C" fn pointer_warp_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::wp_pointer_warp_v1_interface,
-            version as c_int,
+            version,
             id,
         );
         if res.is_null() {

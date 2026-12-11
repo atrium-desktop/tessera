@@ -16,10 +16,10 @@ pub(crate) unsafe extern "C" fn xdg_toplevel_tag_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::xdg_toplevel_tag_manager_v1_interface,
-            version as c_int,
+            version,
             id,
         );
         if res.is_null() {

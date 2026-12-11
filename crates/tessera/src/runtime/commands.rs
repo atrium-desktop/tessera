@@ -155,11 +155,6 @@ pub(super) fn apply_command(
             // beside the IPC command drain in the main loop.
             debug_assert!(false, "LaunchApp reached the generic command path");
         }
-        Command::Screenshot { .. } => {
-            // Screenshots need the GPU objects and are handled beside the
-            // frame renderer in the main loop.
-            debug_assert!(false, "Screenshot reached the generic command path");
-        }
         Command::ToggleOverview => {
             // The overview is shell-owned; toggled beside the IPC drain.
             debug_assert!(false, "ToggleOverview reached the generic command path");
@@ -279,6 +274,7 @@ pub(super) fn interaction_domain_intent_to_action(
                     window,
                     target,
                     retain_source_as_observer,
+                    expected_members: None,
                 },
             ],
         },
@@ -297,14 +293,20 @@ pub(super) fn interaction_domain_action_invalidates_capture(
         } => std::collections::BTreeSet::from([*interaction_domain]),
         tessera_protocol::InteractionDomainAction::Transact { mutations, .. } => mutations
             .iter()
-            .filter_map(|mutation| match mutation {
+            .filter_map(|mutation| {
+                match mutation {
                 tessera_authority::interaction_domain::InteractionDomainMutation::SetState {
                     interaction_domain,
                     state:
                         tessera_authority::interaction_domain::InteractionDomainState::Paused
                         | tessera_authority::interaction_domain::InteractionDomainState::Revoked,
                 } => Some(*interaction_domain),
+                tessera_authority::interaction_domain::InteractionDomainMutation::TransferWindow {
+                    target,
+                    ..
+                } => Some(*target),
                 _ => None,
+            }
             })
             .collect(),
     }

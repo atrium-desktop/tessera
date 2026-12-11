@@ -1,7 +1,7 @@
 //! Context menus, popup action lists, and menu item scaffolding.
 
 #[allow(unused_imports)]
-pub use optics_ui::patterns::menu::{MenuItem, MenubarItem, menubar, popup_menu};
+pub use optics_ui::patterns::menu::{MenuItem, MenubarItem, PopupMenu, menubar};
 
 /// Standard width for popup context menus.
 pub const DEFAULT_MENU_WIDTH: f32 = 236.0;

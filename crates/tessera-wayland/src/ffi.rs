@@ -506,6 +506,7 @@ unsafe extern "C" {
     pub fn wl_display_create() -> *mut wl_display;
     pub fn wl_display_destroy(display: *mut wl_display);
     pub fn wl_display_destroy_clients(display: *mut wl_display);
+    pub fn wl_display_add_socket(display: *mut wl_display, name: *const c_char) -> c_int;
     pub fn wl_display_add_socket_auto(display: *mut wl_display) -> *const c_char;
     pub fn wl_display_init_shm(display: *mut wl_display) -> c_int;
     pub fn wl_display_next_serial(display: *mut wl_display) -> u32;
@@ -537,6 +538,7 @@ unsafe extern "C" {
         uid: *mut c_uint,
         gid: *mut c_uint,
     );
+    pub fn wl_client_get_object(client: *mut wl_client, id: u32) -> *mut wl_resource;
 
     pub fn wl_resource_create(
         client: *mut wl_client,
@@ -1147,6 +1149,9 @@ pub struct tessera_shell_panel_v1_interface_impl {
     pub set_live_previews: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *mut wl_array),
     pub pong: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, u32),
     pub set_backdrop_bodies: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *mut wl_array),
+    pub set_paint_bounds:
+        unsafe extern "C" fn(*mut wl_client, *mut wl_resource, i32, i32, u32, u32),
+    pub set_buffer_rect: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, i32, i32, u32, u32),
 }
 
 /// `ext_session_lock_manager_v1`: destroy, lock.
@@ -1913,21 +1918,86 @@ fn advertised_version(interface: *const wl_interface) -> i32 {
     declared
 }
 
-/// Create a client resource, refusing to hand out one whose advertised version
-/// would let libwayland index past the end of its request vtable. An
-/// under-sized vtable is the memory-safety failure mode ADR-0006 documents; a
-/// missing slot is a build-or-bind failure here, never a silent out-of-bounds
-/// call.
+/// Register a Wayland global, refusing to advertise a version that exceeds
+/// libwayland's declared interface version, the server's pinned cap in
+/// [`advertised_version`], or the request vtable's slot count.
+///
+/// # Safety
+/// Same contract as `wl_global_create`: `display` must be a live display and
+/// `interface` a valid table.
+pub(crate) unsafe fn checked_global_create(
+    display: *mut wl_display,
+    interface: *const wl_interface,
+    version: c_int,
+    data: *mut c_void,
+    bind: wl_global_bind_func,
+) -> *mut wl_global {
+    let max_advertised = advertised_version(interface);
+    assert!(
+        (1..=max_advertised).contains(&version),
+        "global `{}` advertised at version {version}, outside valid range 1..={max_advertised}",
+        interface_name(interface),
+    );
+    if let Some(slots) = impl_slots_for(interface) {
+        let required = unsafe { required_request_slots(interface, version) };
+        assert!(
+            slots >= required,
+            "request vtable for global `{}` has {slots} slot(s), but version {version} lets \
+             libwayland index {required}; widen the `*_interface_impl` struct",
+            interface_name(interface),
+        );
+    }
+    unsafe { wl_global_create(display, interface, version, data, bind) }
+}
+
+/// Core checked resource constructor: validates that `version` is within
+/// libwayland's declared interface range and that the server's request vtable
+/// covers every opcode reachable at `version` (ADR-0006, ADR-0193, ADR-0303).
+///
+/// Production code must call one of the three role-specific constructors
+/// ([`checked_bound_resource_create`], [`checked_child_resource_create`], or
+/// [`checked_fixed_v1_resource_create`]) so negotiated versions are never
+/// hand-typed or silently clamped.
 ///
 /// # Safety
 /// Same contract as `wl_resource_create`: `client` must be a live client and
 /// `interface` a valid table.
+#[cfg(not(test))]
+unsafe fn checked_resource_create(
+    client: *mut wl_client,
+    interface: *const wl_interface,
+    version: c_int,
+    id: u32,
+) -> *mut wl_resource {
+    unsafe { checked_resource_create_inner(client, interface, version, id) }
+}
+
+/// Test-only visibility for [`checked_resource_create_inner`].
+///
+/// # Safety
+/// Same contract as `wl_resource_create`.
+#[cfg(test)]
 pub(crate) unsafe fn checked_resource_create(
     client: *mut wl_client,
     interface: *const wl_interface,
     version: c_int,
     id: u32,
 ) -> *mut wl_resource {
+    unsafe { checked_resource_create_inner(client, interface, version, id) }
+}
+
+unsafe fn checked_resource_create_inner(
+    client: *mut wl_client,
+    interface: *const wl_interface,
+    version: c_int,
+    id: u32,
+) -> *mut wl_resource {
+    let declared = unsafe { (*interface).version };
+    assert!(
+        (1..=declared).contains(&version),
+        "resource `{}` created at version {version}, outside protocol range 1..={declared}",
+        interface_name(interface),
+    );
     if let Some(slots) = impl_slots_for(interface) {
         let required = unsafe { required_request_slots(interface, version) };
         assert!(
@@ -1938,6 +2008,64 @@ pub(crate) unsafe fn checked_resource_create(
         );
     }
     unsafe { wl_resource_create(client, interface, version, id) }
+}
+
+/// Create the resource for a `wl_registry.bind` callback, preserving the exact
+/// `version` negotiated with the client (ADR-0303).
+///
+/// # Safety
+/// Same contract as `wl_resource_create`.
+pub(crate) unsafe fn checked_bound_resource_create(
+    client: *mut wl_client,
+    interface: *const wl_interface,
+    version: u32,
+    id: u32,
+) -> *mut wl_resource {
+    let Ok(version) = c_int::try_from(version) else {
+        log::error!("Wayland global bind supplied an unrepresentable resource version");
+        return std::ptr::null_mut();
+    };
+    unsafe { checked_resource_create_inner(client, interface, version, id) }
+}
+
+/// Create a child resource that inherits its parent resource's negotiated
+/// Wayland version (the Wayland specification's versioning rule for factory-
+/// created objects), while enforcing vtable admission (ADR-0303).
+///
+/// # Safety
+/// `client` and `parent` must be live libwayland objects and `interface` a
+/// valid table.
+pub(crate) unsafe fn checked_child_resource_create(
+    client: *mut wl_client,
+    parent: *mut wl_resource,
+    interface: *const wl_interface,
+    id: u32,
+) -> *mut wl_resource {
+    let version = unsafe { wl_resource_get_version(parent) };
+    unsafe { checked_resource_create_inner(client, interface, version, id) }
+}
+
+/// Create a Wayland specification-fixed version-1 resource (`wl_callback` or
+/// `wl_buffer`), refusing any other interface so child objects cannot
+/// accidentally hardcode version 1 (ADR-0303).
+///
+/// # Safety
+/// Same contract as `wl_resource_create`.
+pub(crate) unsafe fn checked_fixed_v1_resource_create(
+    client: *mut wl_client,
+    interface: *const wl_interface,
+    id: u32,
+) -> *mut wl_resource {
+    let is_fixed_v1 = unsafe {
+        std::ptr::eq(interface, &wl_callback_interface as *const wl_interface)
+            || std::ptr::eq(interface, &wl_buffer_interface as *const wl_interface)
+    };
+    assert!(
+        is_fixed_v1,
+        "checked_fixed_v1_resource_create only permits wl_callback and wl_buffer, got `{}`",
+        interface_name(interface),
+    );
+    unsafe { checked_resource_create_inner(client, interface, 1, id) }
 }
 
 #[cfg(test)]
@@ -1983,5 +2111,28 @@ mod admission_tests {
             }
         }
         assert!(report.is_empty(), "uncovered vtables:\n{report}");
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "checked_fixed_v1_resource_create only permits wl_callback and wl_buffer"
+    )]
+    fn test_inv_fixed_v1_rejects_non_fixed_interfaces() {
+        unsafe {
+            let _ = checked_fixed_v1_resource_create(
+                std::ptr::null_mut(),
+                &zwp_pointer_gesture_hold_v1_interface,
+                1,
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "outside protocol range")]
+    fn test_inv_resource_create_rejects_zero_version() {
+        unsafe {
+            let _ =
+                checked_resource_create(std::ptr::null_mut(), &zwp_text_input_v3_interface, 0, 1);
+        }
     }
 }

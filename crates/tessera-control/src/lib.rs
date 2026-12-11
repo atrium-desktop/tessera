@@ -238,6 +238,12 @@ fn dispatch_config(command: ConfigCmd, json: bool) -> Result<String, CliError> {
                             "migrated": true,
                         })
                         .to_string())
+                    } else if from_version == to_version {
+                        Ok(format!(
+                            "migrated {} (schema {to_version}); backup: {}",
+                            path.display(),
+                            backup.display()
+                        ))
                     } else {
                         Ok(format!(
                             "migrated {} from schema {from_version} to {to_version}; backup: {}",
@@ -280,7 +286,7 @@ fn dispatch_display(
 ) -> Result<String, CliError> {
     match command.unwrap_or(DisplayCmd::List) {
         DisplayCmd::List => {
-            let mut client = Client::connect_with(socket, query_caps()).map_err(connect_err)?;
+            let mut client = owner_client(socket, query_caps()).map_err(connect_err)?;
             let displays = client.outputs().map_err(io_err)?;
             Ok(render(&displays, json, |value| format_outputs(value)))
         }
@@ -290,10 +296,11 @@ fn dispatch_display(
                 Some(path) => path,
                 None => screenshot_path(&tessera_config::default_screenshot_dir())?,
             };
-            client
-                .screenshot_region(path.clone(), region.map(Into::into))
+            let (_w, _h, png) = client
+                .capture_output_region(region.map(Into::into))
                 .map_err(io_err)?;
-            Ok(receipt(format!("display capture queued → {path}"), json))
+            std::fs::write(&path, &png).map_err(io_err)?;
+            Ok(receipt(format!("display captured → {path}"), json))
         }
         DisplayCmd::Virtual { command } => {
             let to_mode =
@@ -515,7 +522,7 @@ fn dispatch_window(
 ) -> Result<String, CliError> {
     match command.unwrap_or(WindowCmd::List) {
         WindowCmd::List => {
-            let mut client = Client::connect_with(socket, query_caps()).map_err(connect_err)?;
+            let mut client = owner_client(socket, query_caps()).map_err(connect_err)?;
             let windows = client.windows().map_err(io_err)?;
             Ok(render(&windows, json, |value| format_windows(value)))
         }
@@ -596,7 +603,7 @@ fn dispatch_workspace(
 ) -> Result<String, CliError> {
     match command.unwrap_or(WorkspaceCmd::List) {
         WorkspaceCmd::List => {
-            let mut client = Client::connect_with(socket, query_caps()).map_err(connect_err)?;
+            let mut client = owner_client(socket, query_caps()).map_err(connect_err)?;
             let workspaces = client.workspaces().map_err(io_err)?;
             Ok(render(&workspaces, json, format_workspaces))
         }
@@ -638,7 +645,7 @@ fn dispatch_notification(
 ) -> Result<String, CliError> {
     match command.unwrap_or(NotificationCmd::List) {
         NotificationCmd::List => {
-            let mut client = Client::connect_with(socket, query_caps()).map_err(connect_err)?;
+            let mut client = owner_client(socket, query_caps()).map_err(connect_err)?;
             let notifications = client.notifications().map_err(io_err)?;
             Ok(render(&notifications, json, |value| {
                 format_notifications(value)
@@ -669,7 +676,7 @@ fn dispatch_journal(
         topics: Vec::new(),
     }) {
         JournalCmd::List { since, topics } => {
-            let mut client = Client::connect_with(socket, query_caps()).map_err(connect_err)?;
+            let mut client = owner_client(socket, query_caps()).map_err(connect_err)?;
             let filter = (!topics.is_empty()).then_some(topics);
             let snapshot = client
                 .journal_filtered(since.unwrap_or(0), filter)
@@ -686,12 +693,12 @@ fn dispatch_journal(
 
 fn dispatch_system(socket: &Path, command: SystemCmd, json: bool) -> Result<String, CliError> {
     if matches!(command, SystemCmd::Status) {
-        let mut client = Client::connect_with(socket, query_caps()).map_err(connect_err)?;
+        let mut client = owner_client(socket, query_caps()).map_err(connect_err)?;
         let status = client.system_status().map_err(io_err)?;
         return Ok(render(&status, json, format_system_status));
     }
     if let SystemCmd::FrameStats { watch_ms } = command {
-        let mut client = Client::connect_with(socket, query_caps()).map_err(connect_err)?;
+        let mut client = owner_client(socket, query_caps()).map_err(connect_err)?;
         let mut sampler = sys_metrics::HostMetricsSampler::new();
         if let Some(interval_ms) = watch_ms {
             return run_frame_stats_watch(&mut client, &mut sampler, interval_ms, json);
@@ -1018,6 +1025,7 @@ fn dispatch_interaction_domain(
                         window,
                         target: interaction_domain,
                         retain_source_as_observer: !no_mirror,
+                        expected_members: None,
                     }],
                 })
                 .map_err(io_err)?;
@@ -1121,14 +1129,7 @@ fn run_stream(
     journal: Option<Option<Vec<tessera_protocol::EventTopic>>>,
     json: bool,
 ) -> Result<(), CliError> {
-    let caps = ConnectionCapabilities {
-        query: true,
-        control: false,
-        input: false,
-        session: false,
-        interaction_domain: false,
-    };
-    let mut client = Client::connect_with(socket, caps).map_err(connect_err)?;
+    let mut client = owner_client(socket, query_caps()).map_err(connect_err)?;
     if let Some(topics) = journal {
         client
             .subscribe_journal_topics(topics)
@@ -1683,6 +1684,14 @@ fn format_frame_stats_report(report: &FrameStatsReport) -> String {
                 sample.intervals.samples,
             ));
         }
+        if let Some(gap) = sample.last_vblank_gap {
+            out.push_str(&format!(
+                " | last multi-vblank interval {:.2}ms ({} vblanks, flip #{})",
+                gap.interval_us as f64 / 1000.0,
+                gap.vblanks,
+                gap.sequence,
+            ));
+        }
     }
 
     if !stats.recent_slow_frames.is_empty() {
@@ -2123,6 +2132,13 @@ mod tests {
                 sequence: 5,
                 commit_to_flip_us: Some(2_000),
                 interval_us: Some(8_333),
+                flip_mono_us: Some(150_000),
+                last_vblank_gap: Some(tessera_protocol::schema::OutputVblankGap {
+                    sequence: 3,
+                    vblanks: 2,
+                    interval_us: 16_667,
+                    flip_mono_us: Some(133_334),
+                }),
                 commit_to_flip: Default::default(),
                 intervals: Default::default(),
             }],

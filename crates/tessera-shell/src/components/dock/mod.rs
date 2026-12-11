@@ -116,12 +116,8 @@ pub struct Dock {
     pub pending_order: Option<Vec<String>>,
     /// Active press or drag state.
     pub press: Option<PressState>,
-    /// Whether autohide mode is enabled by user preference.
-    pub autohide: bool,
     /// Inactivity timer tracking elapsed seconds since pointer left the dock.
     pub autohide_idle: f32,
-    /// Inactivity timeout before hiding.
-    pub autohide_timeout: f32,
     /// Whether user engaged with dock during current reveal session.
     pub dock_interacted: bool,
     /// Anti-rebound latch preventing re-opening while an explicit dismiss is in flight.
@@ -203,16 +199,14 @@ impl Dock {
     /// Create a new pure application Dock with default configuration.
     #[must_use]
     pub fn new() -> Self {
-        let motion = DockMotion::new(false);
+        let motion = DockMotion::new();
         Self {
             apps: Vec::new(),
             all_apps: Vec::new(),
             catalog_revision: 0,
             pending_order: None,
             press: None,
-            autohide: false,
             autohide_idle: 0.0,
-            autohide_timeout: AUTOHIDE_IDLE_TIMEOUT,
             dock_interacted: false,
             dismiss_latched: false,
             dock_obscured: false,
@@ -273,37 +267,6 @@ impl Dock {
         self.anim_active = true;
     }
 
-    /// Set whether the dock automatically hides after an inactivity period.
-    pub fn set_autohide(&mut self, autohide: bool) {
-        self.autohide = autohide;
-        if autohide {
-            self.motion.reveal = SpringState::new(0.0);
-            self.motion.settled_drain_frames = 0;
-            self.autohide_idle = self.autohide_timeout;
-            self.dismiss_latched = false;
-        } else if self.space_use == SpaceUse::Available
-            && !self.dock_obscured
-            && !self.fullscreen_locked()
-        {
-            self.motion.reveal = SpringState::new(1.0);
-            self.motion.settled_drain_frames = 0;
-            self.autohide_idle = 0.0;
-            self.dock_interacted = false;
-            self.dismiss_latched = false;
-        }
-    }
-
-    /// Set the inactivity timeout in seconds before the dock autohides.
-    pub fn set_autohide_timeout(&mut self, timeout_secs: f32) {
-        self.autohide_timeout = timeout_secs.max(0.1);
-    }
-
-    /// Toggle autohide mode.
-    pub fn toggle_autohide(&mut self) {
-        let current = self.autohide;
-        self.set_autohide(!current);
-    }
-
     /// Move the panel to a different screen edge (`Top`, `Bottom`, `Left`, `Right`).
     pub fn set_position(&mut self, position: DockPosition) {
         if position == self.position {
@@ -323,7 +286,7 @@ impl Dock {
         self.space_use = space_use;
         if space_use == SpaceUse::Maximized && previous != SpaceUse::Maximized {
             self.dismiss_transient_ui();
-            self.autohide_idle = self.autohide_timeout;
+            self.autohide_idle = AUTOHIDE_IDLE_TIMEOUT;
             self.collapse_pending = true;
             self.dismiss_latched = true;
             self.anim_active = true;
@@ -334,9 +297,7 @@ impl Dock {
             self.collapse_pending = false;
             self.dismiss_latched = false;
             self.anim_active = true;
-            if !self.autohide {
-                self.autohide_idle = 0.0;
-            }
+            self.autohide_idle = 0.0;
         }
     }
 
@@ -349,7 +310,7 @@ impl Dock {
         self.anim_active = true;
         if obscured {
             self.dismiss_transient_ui();
-            self.autohide_idle = self.autohide_timeout;
+            self.autohide_idle = AUTOHIDE_IDLE_TIMEOUT;
             self.collapse_pending = true;
             self.dismiss_latched = true;
         } else {
@@ -364,15 +325,15 @@ impl Dock {
     /// Request explicit dock dismissal (Escape or click outside).
     pub fn request_dismiss(&mut self) {
         self.dismiss_latched = true;
-        self.autohide_idle = self.autohide_timeout;
+        self.autohide_idle = AUTOHIDE_IDLE_TIMEOUT;
         self.press = None;
     }
 
-    /// Whether the dock behaves as autohiding (setting, maximized, or obscured).
+    /// Whether the dock adaptively hides (when a window is maximized or overlaps the dock).
     #[inline]
     #[must_use]
     pub fn effective_autohide(&self) -> bool {
-        self.autohide || self.space_use == SpaceUse::Maximized || self.dock_obscured
+        self.space_use == SpaceUse::Maximized || self.dock_obscured
     }
 
     /// Fullscreen owns the complete output: exposes no Dock chrome.
@@ -649,7 +610,7 @@ impl Dock {
             extend_panel_with_overshoot(self.position, live_panel, overshoot, display);
 
         let idle_timeout = if self.dock_interacted || self.live_preview.is_some() {
-            self.autohide_timeout
+            AUTOHIDE_IDLE_TIMEOUT
         } else {
             AUTOHIDE_QUICK_DISMISS_TIMEOUT
         };
@@ -740,7 +701,7 @@ impl Dock {
             self.dismiss_transient_ui();
             self.motion.reveal = SpringState::new(0.0);
             self.motion.settled_drain_frames = 0;
-            self.autohide_idle = self.autohide_timeout;
+            self.autohide_idle = AUTOHIDE_IDLE_TIMEOUT;
             self.collapse_pending = false;
             self.anim_active = false;
         }

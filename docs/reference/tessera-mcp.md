@@ -46,7 +46,7 @@ evidence report.
 With `--input-window`, `smoke` additionally requires `TransactInteractionDomain`,
 `ObserveInteractionDomain`, and `InjectInteractionDomainInput`. It accepts only an explicitly selected,
 visible, human-controlled window; transfers that window while retaining the
-human as an observer; obtains a semantic observation; commits one
+human as an observer; obtains a window observation; commits one
 observation-bound, target-local pointer move at its center; waits for the
 matching `ActorAction` journal entry; and restores the window to the human
 Interaction Domain during cleanup. It never clicks or types. The JSON report includes the
@@ -132,7 +132,7 @@ The bridge holds one persistent broker connection for its lifetime
 re-pairs transparently on the next call, and a failed request is never
 retried automatically. Observation tokens are connection-bound, so
 `interaction_domain_observe`/`interaction_domain_capture` and
-`interaction_domain_input` always travel on the same connection.
+`interaction_domain_act` always travel on the same connection.
 Forgetting a principal or narrowing its ceiling therefore applies to both
 new and already connected clients. Gated tools remain advertised because
 calling one opens the runtime-grant path.
@@ -179,47 +179,48 @@ tool prompts for a runtime grant (once / session / always).
 | `interaction_domain_launch_app` ▲ | `interaction_domain` / `LaunchInInteractionDomain` | Launch a catalogued application in its sandbox. |
 | `interaction_domain_transfer_window` ▲ | `interaction_domain` / `TransactInteractionDomain` | Transfer authority only to the agent or the human Interaction Domain. |
 | `interaction_domain_set_state` ▲ | `interaction_domain` / `TransactInteractionDomain` | Pause or resume with an optimistic receipt. |
-| `interaction_domain_observe` ▲ | `query` / `ObserveInteractionDomain` | Return compositor roots plus validated accessibility descendants and one short-lived observation token without pixels. |
-| `interaction_domain_capture` ▲ | `interaction_domain` / `CaptureInteractionDomain` | Return directed PNG image content, a compatibility path, placements, revision, and the correlated semantic observation. |
-| `interaction_domain_input` ▲ | `input` / `InjectInteractionDomainInput` | Revalidate one observation token and commit semantic actions through the target's owning provider, or bounded target-local fallback actions through the Interaction Domain seat. |
+| `interaction_domain_observe` ▲ | `query` / `ObserveInteractionDomain` | Return scoped window state, geometry, pre-reserved `action_id`, `compositor_lifetime`, `view_cursor`, and a short-lived observation token (protocol 38). |
+| `interaction_domain_capture` ▲ | `interaction_domain` / `CaptureInteractionDomain` | Return directed PNG image content, a compatibility path, placements, revision, pre-reserved `action_id`, `compositor_lifetime`, `view_cursor`, and the correlated observation (protocol 38). |
+| `interaction_domain_act` ▲ | `input` / `InjectInteractionDomainInput` | Revalidate the observation and scene mapping and dispatch bounded input (`window_local`, `capture_pixel`, or `commit_text`) through the Interaction Domain seat (protocol 38; replaces retired `interaction_domain_input`). |
+| `interaction_domain_lookup` ▲ | `query` / `ObserveInteractionDomain` | Look up the retained disposition (`pending`, `refused`, `dispatched`, `uncertain`, or `unknown`) of a pre-reserved `action_id` within the current compositor lifetime (protocol 38). |
+| `interaction_domain_wait` ▲ | `query` / `ObserveInteractionDomain` | Wait after an opaque `view_cursor` for a scoped compositor change (`toplevel_joined_group`, `window_closed`, or `window_region_updated`) with a bounded deadline (protocol 38). |
 | `interaction_domain_reset` ▲ | `interaction_domain` / `RevokeInteractionDomain` | Revoke and atomically return controlled groups to the human Interaction Domain. |
 | `window_capture` ▲ | `control` / `CaptureWindow` | Return one window's real PNG content, a compatibility path, and its geometry, whether the window is visible, occluded, minimized, or on another workspace. |
 
 `interaction_domain_transfer_window` accepts `agent` or `human` as its `target`.
-`interaction_domain_input` requires `target_window_id`, optional
-`target_local_id` (zero is the compositor window root),
-`observation_token`, and `actions`. Obtain
-the single-use token from `interaction_domain_observe` or `interaction_domain_capture`; do not reuse a
-token after success or refusal. Accessibility targets accept one of `invoke`,
-`focus`, `set_value`, `type_text`, `select`, `expand`, or `collapse`. Window
-roots accept bounded `pointer_move`, `click`, `scroll`, and `key_press`
-fallback actions.
-The bridge retains the authenticated IPC channel that issued each token until
-commit or expiry, preserving the compositor's connection binding across
-separate MCP tool calls.
-Pointer positions are semantic-target-local logical coordinates. Click buttons
-are `left`, `right`, `middle`, `side`, or `extra`; key codes are Linux evdev
-codes from 0 through 767. The compositor validates the Actor, Interaction Domain,
-authority revision, complete semantic target, declared actions, active seat,
-and bounds again before delivering the complete batch. For accessibility
-targets, the out-of-process provider re-reads the live AT-SPI precondition
-again immediately before toolkit dispatch. State changes abort
-instead of clicking stale coordinates. Success returns `status = "committed"`,
-`verified = true`, and the compositor's action receipt.
+`interaction_domain_act` requires `target_window_id`, `observation_token`,
+`coordinate_space` (`window_local` or `capture_pixel`), and 1–64 `actions`.
+Obtain the single-use token and pre-reserved `action_id` from
+`interaction_domain_observe` or `interaction_domain_capture` on the same
+authenticated IPC connection. `capture_pixel` requires a directed capture
+observation carrying immutable scene mapping; topology-only observations cannot
+authorize image-space clicks. Supported actions are `pointer_move`, `click`,
+`pointer_button`, `scroll`, `key_press`, `key`, and `commit_text` (direct
+UTF-8 submission over the domain seat's live `text-input-v3` session). Explicit
+button and key events take `pressed` or `released`. Buttons are `left`, `right`,
+`middle`, `side`, or `extra`. Key codes use Linux evdev values from 0 through
+767. The compositor rechecks the live grant, observation, scene continuity,
+seat, target state and bounds before dispatch. A dispatched reply carries
+`disposition = "dispatched"`, `scene_change_observed = false`,
+`application_confirmed = false`, and the compositor's dispatch receipt. A
+pre-dispatch rejection carries `disposition = "refused"` and a typed `refusal`.
+Use `interaction_domain_lookup` after reply loss and `interaction_domain_wait`
+to observe subsequent scene or group changes; application completion requires
+separate evidence.
 
 Window, workspace, tiling, and notification tools return `status =
 "committed"`, `verified = true`, and the compositor's per-op transaction
 receipt (protocol 28). Only `launch_app` and `toggle_overview` respond with
 `status = "queued"`, which is not proof of applied state; use a fresh
-snapshot or journal to verify them. Interaction Domain lifecycle,
-authority transactions, and `interaction_domain_input` return committed receipts.
+snapshot or journal to verify them. Interaction Domain lifecycle and authority
+transactions return committed receipts; `interaction_domain_act` reports
+explicit dispatch disposition without the ambiguous `verified` flag.
 
 ## Capture Compatibility
 
-Semantic observation is the primary interaction path. Pixel capture is a
-separately granted compatibility path for applications whose internal state
-is unavailable through the supervised accessibility adapter. A framebuffer is never
-treated as semantic or action authority.
+Window observations expose compositor state. The separately granted
+directed capture adds the application's rendered content. Input consumes
+the correlated observation token and checks the current grant and scene.
 
 The connector emits standard MCP `image` content and JSON metadata, which
 the agent product forwards to the model as image input. It also atomically

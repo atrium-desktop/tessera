@@ -90,15 +90,22 @@ fn the_osd_holds_no_screen_space() {
 }
 
 #[test]
-fn the_deadline_names_the_exact_end_of_the_window() {
+fn the_deadline_names_the_next_transition() {
     let mut osd = SystemOsd::new();
     osd.now_ms = 0;
     osd.show(battery(10, false));
     osd.now_ms = 600;
     assert_eq!(
         osd.animation_deadline_in(),
+        Some(std::time::Duration::from_millis(OSD_HOLD_MS - 600)),
+        "normal motion wakes at hold-end so the smoothstep fade runs"
+    );
+
+    osd.reduced_motion = true;
+    assert_eq!(
+        osd.animation_deadline_in(),
         Some(std::time::Duration::from_millis(OSD_TTL_MS - 600)),
-        "the host schedules one wake instead of pumping frames"
+        "reduced motion skips the fade and wakes directly at expiry"
     );
 
     // An expired reading has no deadline left to wait for.

@@ -9,6 +9,7 @@ mod popup_e2e;
 mod protocol_state;
 mod shell;
 mod transitions;
+mod version_parity;
 
 /// Source of a Wayland client probe under this crate's `tests/fixtures/`.
 ///

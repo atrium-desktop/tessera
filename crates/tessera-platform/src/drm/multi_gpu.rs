@@ -520,6 +520,7 @@ struct InFlightStaging {
     slot_idx: usize,
     generation: u64,
     render_slot: u32,
+    gpu_sample: Option<std::num::NonZeroU64>,
     /// Keeps the exported render target alive until the worker finishes
     /// reading from it.
     _lease: std::rc::Rc<optics_gfx::DmabufLease>,
@@ -531,6 +532,7 @@ struct ReadyStagedFrame {
     framebuffer: framebuffer::Handle,
     gem: BufferHandle,
     render_slot: u32,
+    gpu_sample: Option<std::num::NonZeroU64>,
     completion_signal: FlipSignal,
 }
 
@@ -803,7 +805,11 @@ impl SecondaryScanoutCard {
                     .enumerate()
                     .find(|(_, slot)| slot.crtc == flip.crtc)
                 {
-                    slot.mark_flip_presented(&flip);
+                    slot.mark_flip_presented(
+                        &flip,
+                        &self.displays.outputs[index].name,
+                        self.card.monotonic_flip_timestamps,
+                    );
                     if let Some(retiring) = slot.retiring.take() {
                         Self::release_one_shot(&self.card, retiring);
                     }
@@ -866,6 +872,7 @@ impl SecondaryScanoutCard {
                             framebuffer: slot.framebuffer,
                             gem: slot.dumb.handle(),
                             render_slot: in_flight.render_slot,
+                            gpu_sample: in_flight.gpu_sample,
                             completion_signal: in_flight.completion_signal,
                         };
                         if let Some(index) = output_index {
@@ -918,7 +925,7 @@ impl SecondaryScanoutCard {
             ownership: PrimaryScanoutOwnership::Cached(CompositeFbKey::staging_sentinel()),
             lease: None,
         };
-        match self.commit_single_output(index, scanout) {
+        match self.commit_single_output(index, scanout, frame.gpu_sample) {
             Ok(_fence) => {
                 if let Some(previous) =
                     self.pending_staging_signals[index].replace(frame.completion_signal)
@@ -1041,7 +1048,7 @@ impl SecondaryScanoutCard {
                         ownership: PrimaryScanoutOwnership::TransientCompositor,
                         lease: Some(target.lease),
                     };
-                    match self.commit_single_output(index, scanout) {
+                    match self.commit_single_output(index, scanout, target.gpu_sample) {
                         Ok(fence) => {
                             self.discard_ready_staged(&target.connector);
                             let mode = CrossDeviceTransferMode::DirectPeerImport {
@@ -1178,6 +1185,7 @@ impl SecondaryScanoutCard {
                 slot_idx,
                 generation,
                 render_slot: target.dmabuf.slot,
+                gpu_sample: target.gpu_sample,
                 _lease: target.lease,
                 completion_signal,
             });
@@ -1276,7 +1284,7 @@ impl SecondaryScanoutCard {
             ownership: PrimaryScanoutOwnership::TransientClient,
             lease: None,
         };
-        let fence = self.commit_single_output(index, scanout)?;
+        let fence = self.commit_single_output(index, scanout, None)?;
         self.discard_ready_staged(connector);
         Ok(fence)
     }
@@ -1284,7 +1292,8 @@ impl SecondaryScanoutCard {
     fn commit_single_output(
         &mut self,
         index: usize,
-        scanout: PrimaryScanout,
+        mut scanout: PrimaryScanout,
+        gpu_sample: Option<std::num::NonZeroU64>,
     ) -> Result<CompletionFence, DrmError> {
         let output = &self.displays.outputs[index];
         let (mode_w, mode_h) = output.mode.size();
@@ -1409,6 +1418,11 @@ impl SecondaryScanoutCard {
             return Err(commit_error(error));
         }
 
+        self.slots[index].flip_timing.submitted(
+            commit_started,
+            gpu_sample,
+            scanout.acquire_fence.take(),
+        );
         let prev = self.slots[index].current.replace(scanout);
         if let Some(old_retiring) = self.slots[index].retiring.take() {
             Self::release_one_shot(&self.card, old_retiring);
@@ -1416,7 +1430,6 @@ impl SecondaryScanoutCard {
         self.slots[index].retiring = prev;
         self.slots[index].pending = true;
         self.slots[index].submission_serial = self.slots[index].submission_serial.wrapping_add(1);
-        self.slots[index].flip_timing.commit_started = commit_started;
         self.slots[index].modeset_done = true;
         self.pending_flips.insert(output.crtc);
 

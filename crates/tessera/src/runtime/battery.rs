@@ -88,10 +88,6 @@ impl CompositorRuntime<'_> {
                     },
                 ));
         }
-        // Both surfaces are shell mutations outside the signed paths; without
-        // damage the tick that carried an unchanged sample would present
-        // nothing.
-        self.damage.chrome_dirty = true;
     }
 }
 

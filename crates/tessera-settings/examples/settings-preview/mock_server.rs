@@ -76,7 +76,8 @@ impl Preset {
 pub enum FaultMode {
     /// Normal read/write Settings scope with revision checks and event broadcast.
     Live,
-    /// Refuse the `tessera-settings` built-in scope so Settings degrades to read-only.
+    /// Grant the `tessera-settings` built-in scope but withhold the `session`
+    /// capability class, so Settings observes and degrades to read-only.
     ReadOnly,
     /// Accept the scope but reject every mutation with a stale-revision error.
     RejectStale,
@@ -192,7 +193,7 @@ impl Handler for MockSettingsHandler {
     fn policy_caps(&self) -> ConnectionCapabilities {
         ConnectionCapabilities {
             query: true,
-            session: true,
+            session: self.mode != FaultMode::ReadOnly,
             ..ConnectionCapabilities::default()
         }
     }
@@ -235,21 +236,7 @@ impl Handler for MockSettingsHandler {
     }
 
     fn resolve_scope(&self, name: &str) -> Option<Scope> {
-        if name == LOCAL_SETTINGS_SCOPE {
-            Some(Scope {
-                ops: Some(Vec::new()),
-                ..Scope::default()
-            })
-        } else {
-            None
-        }
-    }
-
-    fn builtin_scope_permitted(&self, name: &str, _peer_exe: Option<&Path>) -> bool {
-        if name == LOCAL_SETTINGS_SCOPE && self.mode == FaultMode::ReadOnly {
-            return false;
-        }
-        true
+        (name == LOCAL_SETTINGS_SCOPE).then(Scope::settings_app)
     }
 
     fn command(&self, _conn_id: u64, _subject: Option<&str>, _cmd: Command) -> Result<(), String> {
@@ -719,12 +706,9 @@ mod tests {
         let (_handler, _server) =
             MockSettingsHandler::start(&sock, Preset::MultiDisplay, FaultMode::Live).unwrap();
 
-        let mut watcher = Client::connect_with_timeout(
-            &sock,
-            ConnectionCapabilities::QUERY,
-            Duration::from_secs(2),
-        )
-        .unwrap();
+        // A second Settings connection watches, as the app's watch link does:
+        // observation comes from the scope, not from an anonymous connection.
+        let mut watcher = connect_settings(&sock).unwrap();
         watcher
             .set_io_timeout(Some(Duration::from_secs(2)))
             .unwrap();
@@ -808,19 +792,24 @@ mod tests {
     }
 
     #[test]
-    fn read_only_mode_refuses_settings_scope_and_keeps_query_working() {
+    fn read_only_mode_withholds_session_and_keeps_observation_working() {
         let (dir, sock) = temp_socket("readonly");
         let (_handler, _server) =
             MockSettingsHandler::start(&sock, Preset::Laptop, FaultMode::ReadOnly).unwrap();
 
-        assert!(connect_settings(&sock).is_err());
-
-        let mut query = Client::connect_with_timeout(
-            &sock,
-            ConnectionCapabilities::QUERY,
-            Duration::from_secs(2),
-        )
-        .unwrap();
+        // The scope is granted, so Settings observes; the `session` class is
+        // withheld, so it cannot commit.
+        let mut query = connect_settings(&sock).unwrap();
+        assert!(!query.caps().session);
+        let err = query
+            .apply_settings(
+                Some(1),
+                SettingsAction::SetDock {
+                    settings: DockSettings::default(),
+                },
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("session capability"), "{err}");
         let snapshot = query.settings().unwrap();
         assert!(snapshot.input.touchpad.configurable);
         assert_eq!(

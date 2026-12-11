@@ -152,6 +152,69 @@ fn interaction_domain_registry_filter_isolates_outputs_and_physical_authority_gl
 }
 
 #[test]
+fn privileged_wayland_globals_default_deny_ordinary_clients_and_obey_policy_engine() {
+    use tessera_authority::authority::{
+        Action, GrantLifecycle, PolicySet, Principal, Resource, WindowSelector,
+    };
+
+    let mut state = State::new(std::ptr::null_mut());
+    let ordinary_client = 0x5100usize as *const ffi::wl_client;
+    let lock_client = 0x5200usize as *const ffi::wl_client;
+    let lock_cid = state.authority.register_client(None);
+    state.clients.insert(lock_client as usize, lock_cid);
+
+    let session_lock_global = 0x6100usize as *const ffi::wl_global;
+    let virtual_kbd_global = 0x6200usize as *const ffi::wl_global;
+    state.privileged_globals.insert(
+        session_lock_global as usize,
+        (Action::SessionLock, Resource::Session),
+    );
+    state.privileged_globals.insert(
+        virtual_kbd_global as usize,
+        (Action::InputInject, Resource::Window(WindowSelector::Any)),
+    );
+
+    let lock_principal = Principal::component("tessera-lock").unwrap();
+    state
+        .client_principals
+        .insert(lock_cid, lock_principal.clone());
+    state.policy_engine.set_policy(
+        &lock_principal,
+        PolicySet::default().permit(
+            Action::SessionLock,
+            Resource::Session,
+            GrantLifecycle::Session,
+        ),
+    );
+
+    let data = (&mut state as *mut State).cast();
+    unsafe {
+        // Ordinary unauthenticated Wayland apps see neither privileged global.
+        assert!(!interaction_domain_global_filter(
+            ordinary_client,
+            session_lock_global,
+            data
+        ));
+        assert!(!interaction_domain_global_filter(
+            ordinary_client,
+            virtual_kbd_global,
+            data
+        ));
+        // Authenticated lock client sees session_lock, NOT virtual_keyboard.
+        assert!(interaction_domain_global_filter(
+            lock_client,
+            session_lock_global,
+            data
+        ));
+        assert!(!interaction_domain_global_filter(
+            lock_client,
+            virtual_kbd_global,
+            data
+        ));
+    }
+}
+
+#[test]
 fn finger_scroll_updates_do_not_emit_stop_or_discrete_steps() {
     let frame = tessera_primitives::input::PointerAxisFrame::from_values(
         42,

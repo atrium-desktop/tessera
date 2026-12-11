@@ -91,28 +91,27 @@ impl Link {
     }
 }
 
-/// Connect to the compositor. The command connection claims the built-in
-/// Settings scope, which the compositor grants to an installed
-/// `tessera-settings` executable (or its development sibling): under the
-/// default agent lockdown an anonymous connection is query-only, and the
-/// scope permits settings transactions plus focusing a Settings-owned
-/// window. The watch connection needs no privilege.
+/// Connect to the compositor through the built-in Settings scope, which the
+/// compositor grants to an installed `tessera-settings` executable (or its
+/// development sibling). Every connection claims it: authorization is
+/// fail-closed, so an anonymous connection observes nothing, and the scope
+/// is what carries the settings, window and output observation this app
+/// reads. `session` additionally requests the capability class that
+/// commits settings transactions; without it the connection is read-only.
+/// A refused scope claim leaves nothing to observe and is reported as a
+/// privilege refusal.
 fn connect(socket: &Path, session: bool) -> io::Result<Client> {
     let caps = ConnectionCapabilities {
         query: true,
         session,
         ..ConnectionCapabilities::default()
     };
-    let client = if session {
-        Client::connect_scoped_with_timeout(
-            socket,
-            caps,
-            tessera_protocol::LOCAL_SETTINGS_SCOPE,
-            HANDSHAKE_TIMEOUT,
-        )?
-    } else {
-        Client::connect_with_timeout(socket, caps, HANDSHAKE_TIMEOUT)?
-    };
+    let client = Client::connect_scoped_with_timeout(
+        socket,
+        caps,
+        tessera_protocol::LOCAL_SETTINGS_SCOPE,
+        HANDSHAKE_TIMEOUT,
+    )?;
     client.set_io_timeout(Some(REQUEST_TIMEOUT))?;
     if session && !client.caps().session {
         return Err(io::Error::new(

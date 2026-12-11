@@ -29,9 +29,10 @@ const MAX_APP_RESULTS: usize = 200;
 const MAX_INPUT_ACTIONS: usize = 64;
 const MAX_INLINE_MCP_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 
-/// ConnectionCapabilities and resource/operation allowlists observed at startup.
+/// ConnectionCapabilities, negotiated protocol revision, and resource/operation allowlists.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ToolGrant {
+    pub protocol_version: u32,
     pub capabilities: ConnectionCapabilities,
     pub scope: Scope,
 }
@@ -159,8 +160,10 @@ fn catalog_ops() -> Vec<ActorCapability> {
         ActorCapability::Close,
         ActorCapability::MoveToWorkspace,
         ActorCapability::SwitchWorkspace,
-        ActorCapability::SwitchWorkspaceTo,
         ActorCapability::SetWindowGeometry,
+        ActorCapability::SetWindowMaximized,
+        ActorCapability::SetWindowFullscreen,
+        ActorCapability::SetWindowAlwaysOnTop,
         ActorCapability::ToggleOverview,
         ActorCapability::Notify,
         ActorCapability::CreateInteractionDomain,
@@ -197,13 +200,15 @@ enum ToolKind {
     InteractionDomainSetState,
     InteractionDomainObserve,
     InteractionDomainCapture,
-    InteractionDomainInput,
+    InteractionDomainAct,
+    InteractionDomainLookup,
+    InteractionDomainWait,
     InteractionDomainReset,
     WindowCapture,
 }
 
 impl ToolKind {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 25] = [
         Self::DesktopSnapshot,
         Self::DesktopJournal,
         Self::AppsList,
@@ -224,7 +229,9 @@ impl ToolKind {
         Self::InteractionDomainSetState,
         Self::InteractionDomainObserve,
         Self::InteractionDomainCapture,
-        Self::InteractionDomainInput,
+        Self::InteractionDomainAct,
+        Self::InteractionDomainLookup,
+        Self::InteractionDomainWait,
         Self::InteractionDomainReset,
         Self::WindowCapture,
     ];
@@ -274,11 +281,9 @@ impl ToolKind {
             Self::MoveWindowToWorkspace => {
                 (grant.capabilities.control, ActorCapability::MoveToWorkspace)
             }
-            Self::SwitchWorkspace => (grant.capabilities.control, ActorCapability::SwitchWorkspace),
-            Self::SwitchWorkspaceTo => (
-                grant.capabilities.control,
-                ActorCapability::SwitchWorkspaceTo,
-            ),
+            Self::SwitchWorkspace | Self::SwitchWorkspaceTo => {
+                (grant.capabilities.control, ActorCapability::SwitchWorkspace)
+            }
             Self::SetWindowGeometry => (
                 grant.capabilities.control,
                 ActorCapability::SetWindowGeometry,
@@ -301,11 +306,13 @@ impl ToolKind {
                 grant.capabilities.interaction_domain,
                 ActorCapability::CaptureInteractionDomain,
             ),
-            Self::InteractionDomainObserve => (
+            Self::InteractionDomainObserve
+            | Self::InteractionDomainLookup
+            | Self::InteractionDomainWait => (
                 grant.capabilities.query,
                 ActorCapability::ObserveInteractionDomain,
             ),
-            Self::InteractionDomainInput => (
+            Self::InteractionDomainAct => (
                 grant.capabilities.input,
                 ActorCapability::InjectInteractionDomainInput,
             ),
@@ -321,6 +328,19 @@ impl ToolKind {
                 unreachable!("query tools returned above")
             }
         };
+        // RFC-0001: v38 computer-use operations are withheld when connected to
+        // an older server revision rather than degrading silently.
+        if matches!(
+            self,
+            Self::InteractionDomainObserve
+                | Self::InteractionDomainCapture
+                | Self::InteractionDomainAct
+                | Self::InteractionDomainLookup
+                | Self::InteractionDomainWait
+        ) && grant.protocol_version < tessera_protocol::COMPUTER_USE_MIN_PROTOCOL_VERSION
+        {
+            return false;
+        }
         let listed =
             |ops: &Option<Vec<ActorCapability>>| ops.as_ref().is_some_and(|ops| ops.contains(&op));
         let requestable = listed(&grant.scope.ops) || listed(&grant.scope.ask_ops);
@@ -333,7 +353,9 @@ impl ToolKind {
                     | Self::InteractionDomainSetState
                     | Self::InteractionDomainObserve
                     | Self::InteractionDomainCapture
-                    | Self::InteractionDomainInput
+                    | Self::InteractionDomainAct
+                    | Self::InteractionDomainLookup
+                    | Self::InteractionDomainWait
                     | Self::InteractionDomainReset
                     | Self::WindowCapture
             ) {
@@ -465,8 +487,8 @@ impl ToolKind {
             ),
             Self::InteractionDomainTransferWindow => definition(
                 "interaction_domain_transfer_window",
-                "Atomically transfer interaction authority for a window into the Agent Interaction Domain or back to the human Interaction Domain. Human observation is retained by default when transferring to the Agent Interaction Domain.",
-                json!({"type":"object","properties":{"window_id":{"type":"integer","minimum":1},"target":{"type":"string","enum":["agent","human"]},"retain_source_as_observer":{"type":"boolean"}},"required":["window_id","target"],"additionalProperties":false}),
+                "Atomically transfer interaction authority for a window's interaction group into the Agent Interaction Domain or back to the human Interaction Domain. Pass expected_members (the previewed group window ids) to fail closed if group membership changed before commit. Human observation is retained by default when transferring to the Agent Interaction Domain.",
+                json!({"type":"object","properties":{"window_id":{"type":"integer","minimum":1},"target":{"type":"string","enum":["agent","human"]},"retain_source_as_observer":{"type":"boolean"},"expected_members":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"integer","minimum":1}}},"required":["window_id","target"],"additionalProperties":false}),
                 false,
                 false,
             ),
@@ -491,11 +513,25 @@ impl ToolKind {
                 false,
                 false,
             ),
-            Self::InteractionDomainInput => definition(
-                "interaction_domain_input",
-                "Atomically validate and commit a bounded target-local input batch through the Agent Interaction Domain's independent seat. Pass the single-use observation token returned by interaction_domain_observe or interaction_domain_capture; state changes abort instead of clicking stale coordinates.",
-                input_schema(),
+            Self::InteractionDomainAct => definition(
+                "interaction_domain_act",
+                "Atomically validate and dispatch a bounded input batch through the Agent Interaction Domain's independent seat (protocol v38). Supports window_local logical coordinates, capture_pixel coordinates bound to a directed capture, and direct text-input-v3 commit_text. Returns dispatch disposition (not application confirmation); use interaction_domain_lookup after reply loss and interaction_domain_wait to observe effects.",
+                act_schema(),
                 false,
+                false,
+            ),
+            Self::InteractionDomainLookup => definition(
+                "interaction_domain_lookup",
+                "Look up the compositor-retained disposition (pending, refused, dispatched, uncertain, or unknown) of a pre-reserved action_id returned by interaction_domain_observe or interaction_domain_capture within the same compositor lifetime.",
+                id_schema("action_id"),
+                true,
+                false,
+            ),
+            Self::InteractionDomainWait => definition(
+                "interaction_domain_wait",
+                "Wait after an opaque view_cursor for a scoped compositor change (toplevel_joined_group, window_closed, or window_region_updated) with a bounded deadline (up to 30000 ms). Returns matched fact and new cursor, timeout, cancelled, or gap.",
+                wait_schema(),
+                true,
                 false,
             ),
             Self::InteractionDomainReset => definition(
@@ -541,12 +577,17 @@ fn id_schema(name: &str) -> Value {
     })
 }
 
-fn input_schema() -> Value {
+fn act_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "target_window_id": {"type": "integer", "minimum": 1, "description":"Target window id from observation"},
+            "target_window_id": {"type": "integer", "minimum": 1, "description": "Target window id from observation"},
             "observation_token": {"type": "string", "minLength": 32, "maxLength": 128},
+            "coordinate_space": {
+                "type": "string",
+                "enum": ["window_local", "capture_pixel"],
+                "description": "Coordinate space for pointer actions: window_local logical coordinates or capture_pixel coordinates in the bound directed capture"
+            },
             "actions": {
                 "type": "array",
                 "minItems": 1,
@@ -558,12 +599,32 @@ fn input_schema() -> Value {
                         {"type":"object","properties":{"type":{"const":"pointer_button"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"button":{"type":"string","enum":["left","right","middle","side","extra"]},"state":{"type":"string","enum":["pressed","released"]}},"required":["type","button","state"],"additionalProperties":false},
                         {"type":"object","properties":{"type":{"const":"scroll"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"dx":{"type":"number","minimum":-1000,"maximum":1000},"dy":{"type":"number","minimum":-1000,"maximum":1000}},"required":["type","x","y","dx","dy"],"additionalProperties":false},
                         {"type":"object","properties":{"type":{"const":"key_press"},"code":{"type":"integer","minimum":0,"maximum":767,"description":"Linux evdev key code"}},"required":["type","code"],"additionalProperties":false},
-                        {"type":"object","properties":{"type":{"const":"key"},"code":{"type":"integer","minimum":0,"maximum":767,"description":"Linux evdev key code"},"state":{"type":"string","enum":["pressed","released"]}},"required":["type","code","state"],"additionalProperties":false}
+                        {"type":"object","properties":{"type":{"const":"key"},"code":{"type":"integer","minimum":0,"maximum":767,"description":"Linux evdev key code"},"state":{"type":"string","enum":["pressed","released"]}},"required":["type","code","state"],"additionalProperties":false},
+                        {"type":"object","properties":{"type":{"const":"commit_text"},"text":{"type":"string","minLength":1,"maxLength":4096,"description":"UTF-8 text committed via the domain seat text-input-v3 session"}},"required":["type","text"],"additionalProperties":false}
                     ]
                 }
             }
         },
-        "required": ["target_window_id", "observation_token", "actions"],
+        "required": ["target_window_id", "observation_token", "coordinate_space", "actions"],
+        "additionalProperties": false
+    })
+}
+
+fn wait_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "after_cursor": {"type": "string", "minLength": 1, "description": "Opaque view_cursor returned by observe, capture, act, or a prior wait"},
+            "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 30000},
+            "predicate": {
+                "oneOf": [
+                    {"type": "object", "properties": {"type": {"const": "toplevel_joined_group"}, "group_id": {"type": "integer", "minimum": 1}}, "required": ["type", "group_id"], "additionalProperties": false},
+                    {"type": "object", "properties": {"type": {"const": "window_closed"}, "window_id": {"type": "integer", "minimum": 1}}, "required": ["type", "window_id"], "additionalProperties": false},
+                    {"type": "object", "properties": {"type": {"const": "window_region_updated"}, "window_id": {"type": "integer", "minimum": 1}, "region": {"type": "object", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}, "required": ["x", "y", "width", "height"], "additionalProperties": false}}, "required": ["type", "window_id", "region"], "additionalProperties": false}
+                ]
+            }
+        },
+        "required": ["after_cursor", "timeout_ms", "predicate"],
         "additionalProperties": false
     })
 }
@@ -759,6 +820,8 @@ struct TransferArgs {
     target: String,
     #[serde(default)]
     retain_source_as_observer: Option<bool>,
+    #[serde(default)]
+    expected_members: Option<Vec<u64>>,
 }
 
 #[derive(Deserialize)]
@@ -776,7 +839,7 @@ struct CaptureArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RegionArgs {
+pub(crate) struct RegionArgs {
     x: i32,
     y: i32,
     width: i32,
@@ -796,7 +859,57 @@ impl TryFrom<RegionArgs> for Rect {
 pub(crate) struct InputArgs {
     pub(crate) target_window_id: u64,
     pub(crate) observation_token: String,
+    pub(crate) coordinate_space: tessera_protocol::ActorCoordinateSpace,
     pub(crate) actions: Vec<InputActionArgs>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LookupArgs {
+    pub(crate) action_id: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WaitArgs {
+    pub(crate) after_cursor: String,
+    pub(crate) timeout_ms: u64,
+    pub(crate) predicate: WaitPredicateArgs,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum WaitPredicateArgs {
+    ToplevelJoinedGroup { group_id: u64 },
+    WindowClosed { window_id: u64 },
+    WindowRegionUpdated { window_id: u64, region: RegionArgs },
+}
+
+impl TryFrom<WaitPredicateArgs> for tessera_protocol::ActorWaitPredicate {
+    type Error = PlatformError;
+
+    fn try_from(value: WaitPredicateArgs) -> Result<Self, Self::Error> {
+        match value {
+            WaitPredicateArgs::ToplevelJoinedGroup { group_id } => {
+                if group_id == 0 {
+                    return Err(invalid("group_id must be at least 1"));
+                }
+                Ok(Self::ToplevelJoinedGroup {
+                    group: tessera_authority::interaction_domain::InteractionGroupId(group_id),
+                })
+            }
+            WaitPredicateArgs::WindowClosed { window_id: id } => Ok(Self::WindowClosed {
+                window: window_id(id)?,
+            }),
+            WaitPredicateArgs::WindowRegionUpdated {
+                window_id: id,
+                region,
+            } => Ok(Self::WindowRegionUpdated {
+                window: window_id(id)?,
+                region: region.try_into()?,
+            }),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -832,9 +945,12 @@ pub(crate) enum InputActionArgs {
         code: u32,
         state: String,
     },
+    CommitText {
+        text: String,
+    },
 }
 
-impl TryFrom<InputActionArgs> for SyntheticInputAction {
+impl TryFrom<InputActionArgs> for tessera_protocol::ActorInputAction {
     type Error = PlatformError;
 
     fn try_from(value: InputActionArgs) -> Result<Self, Self::Error> {
@@ -912,6 +1028,15 @@ impl TryFrom<InputActionArgs> for SyntheticInputAction {
                 }
                 let state = parse_state(&state)?;
                 Ok(Self::Key { code, state })
+            }
+            InputActionArgs::CommitText { text } => {
+                if text.is_empty() || text.len() > 4_096 {
+                    return Err(invalid("commit_text length must be 1..=4096 bytes"));
+                }
+                if text.bytes().any(|b| b == 0) {
+                    return Err(invalid("commit_text must not contain NUL bytes"));
+                }
+                Ok(Self::CommitText { text })
             }
         }
     }
@@ -1031,6 +1156,7 @@ mod tests {
 
     fn grant(ops: Option<Vec<ActorCapability>>) -> ToolGrant {
         ToolGrant {
+            protocol_version: tessera_protocol::PROTOCOL_VERSION,
             capabilities: ConnectionCapabilities {
                 query: true,
                 control: true,
@@ -1052,8 +1178,26 @@ mod tests {
         assert!(ToolKind::LaunchApp.allowed(&unscoped));
         assert!(!ToolKind::InteractionDomainObserve.allowed(&unscoped));
         assert!(!ToolKind::InteractionDomainCapture.allowed(&unscoped));
-        assert!(!ToolKind::InteractionDomainInput.allowed(&unscoped));
+        assert!(!ToolKind::InteractionDomainAct.allowed(&unscoped));
+        assert!(!ToolKind::InteractionDomainLookup.allowed(&unscoped));
+        assert!(!ToolKind::InteractionDomainWait.allowed(&unscoped));
         assert!(!ToolKind::WindowCapture.allowed(&unscoped));
+        assert!(
+            ToolKind::from_name("interaction_domain_input").is_none(),
+            "RFC-0001: retired MCP input tool name must not resolve"
+        );
+        assert_eq!(
+            ToolKind::from_name("interaction_domain_act"),
+            Some(ToolKind::InteractionDomainAct)
+        );
+        assert_eq!(
+            ToolKind::from_name("interaction_domain_lookup"),
+            Some(ToolKind::InteractionDomainLookup)
+        );
+        assert_eq!(
+            ToolKind::from_name("interaction_domain_wait"),
+            Some(ToolKind::InteractionDomainWait)
+        );
 
         let scoped = grant(Some(vec![
             ActorCapability::ObserveInteractionDomain,
@@ -1062,10 +1206,22 @@ mod tests {
         ]));
         assert!(ToolKind::InteractionDomainObserve.allowed(&scoped));
         assert!(ToolKind::InteractionDomainCapture.allowed(&scoped));
-        assert!(ToolKind::InteractionDomainInput.allowed(&scoped));
+        assert!(ToolKind::InteractionDomainAct.allowed(&scoped));
+        assert!(ToolKind::InteractionDomainLookup.allowed(&scoped));
+        assert!(ToolKind::InteractionDomainWait.allowed(&scoped));
         assert!(!ToolKind::InteractionDomainReset.allowed(&scoped));
         assert!(!ToolKind::WindowCapture.allowed(&scoped));
         assert!(!ToolKind::LaunchApp.allowed(&scoped));
+
+        // RFC-0001: A v38 bridge connected to an older v37 server withholds v38
+        // computer-use tools while keeping unrelated IPC tools available.
+        let mut old_server = scoped;
+        old_server.protocol_version = tessera_protocol::COMPUTER_USE_MIN_PROTOCOL_VERSION - 1;
+        assert!(!ToolKind::InteractionDomainObserve.allowed(&old_server));
+        assert!(!ToolKind::InteractionDomainCapture.allowed(&old_server));
+        assert!(!ToolKind::InteractionDomainAct.allowed(&old_server));
+        assert!(!ToolKind::InteractionDomainLookup.allowed(&old_server));
+        assert!(!ToolKind::InteractionDomainWait.allowed(&old_server));
 
         let launch = grant(Some(vec![ActorCapability::LaunchApp]));
         assert!(ToolKind::LaunchApp.allowed(&launch));
@@ -1090,14 +1246,15 @@ mod tests {
 
     #[test]
     fn input_translation_is_bounded_and_validated() {
+        use tessera_protocol::ActorInputAction;
         let action = InputActionArgs::Click {
             x: 10,
             y: 20,
             button: "left".into(),
         };
         assert_eq!(
-            SyntheticInputAction::try_from(action).expect("action"),
-            SyntheticInputAction::Click {
+            ActorInputAction::try_from(action).expect("action"),
+            ActorInputAction::Click {
                 position: Point { x: 10, y: 20 },
                 button: 0x110
             }
@@ -1109,8 +1266,8 @@ mod tests {
             state: "pressed".into(),
         };
         assert_eq!(
-            SyntheticInputAction::try_from(drag_start).expect("drag start"),
-            SyntheticInputAction::PointerButton {
+            ActorInputAction::try_from(drag_start).expect("drag start"),
+            ActorInputAction::PointerButton {
                 position: Some(Point { x: 15, y: 25 }),
                 button: 0x110,
                 state: tessera_primitives::input::ButtonState::Pressed,
@@ -1123,8 +1280,8 @@ mod tests {
             state: "released".into(),
         };
         assert_eq!(
-            SyntheticInputAction::try_from(drag_end).expect("drag end"),
-            SyntheticInputAction::PointerButton {
+            ActorInputAction::try_from(drag_end).expect("drag end"),
+            ActorInputAction::PointerButton {
                 position: None,
                 button: 0x110,
                 state: tessera_primitives::input::ButtonState::Released,
@@ -1135,15 +1292,28 @@ mod tests {
             state: "pressed".into(),
         };
         assert_eq!(
-            SyntheticInputAction::try_from(key_down).expect("key down"),
-            SyntheticInputAction::Key {
+            ActorInputAction::try_from(key_down).expect("key down"),
+            ActorInputAction::Key {
                 code: 29,
                 state: tessera_primitives::input::ButtonState::Pressed,
             }
         );
-        assert!(
-            SyntheticInputAction::try_from(InputActionArgs::PointerMove { x: -1, y: 0 }).is_err()
+        let text = InputActionArgs::CommitText {
+            text: "你好 Tessera".into(),
+        };
+        assert_eq!(
+            ActorInputAction::try_from(text).expect("commit text"),
+            ActorInputAction::CommitText {
+                text: "你好 Tessera".into()
+            }
         );
+        assert!(
+            ActorInputAction::try_from(InputActionArgs::CommitText {
+                text: "bad\0text".into()
+            })
+            .is_err()
+        );
+        assert!(ActorInputAction::try_from(InputActionArgs::PointerMove { x: -1, y: 0 }).is_err());
     }
 
     #[test]
@@ -1263,10 +1433,14 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(names.contains(&"interaction_domain_capture"));
         assert!(names.contains(&"interaction_domain_observe"));
+        assert!(names.contains(&"interaction_domain_act"));
+        assert!(names.contains(&"interaction_domain_lookup"));
+        assert!(names.contains(&"interaction_domain_wait"));
+        assert!(!names.contains(&"interaction_domain_input"));
         assert!(names.contains(&"window_capture"));
         assert!(names.contains(&"apps_list"));
         assert!(names.contains(&"launch_app"));
-        assert_eq!(names.len(), 23);
+        assert_eq!(names.len(), 25);
     }
 
     #[test]

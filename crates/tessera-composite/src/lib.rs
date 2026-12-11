@@ -1245,6 +1245,178 @@ impl Renderer {
         }
     }
 
+    /// Prepare small updates to already sampled textures while KMS owns the
+    /// previous output. Its scanout buffer is independent of the sampled
+    /// image, and same-queue ordering protects earlier draws. Larger uploads
+    /// stay with normal rendering so a burst cannot monopolize input dispatch.
+    pub fn prepare_pending_shm(
+        &mut self,
+        device: &optics_gfx::Device,
+        frames: &[SurfacePixels<'_>],
+    ) {
+        let mut remaining = 256 * 1024usize;
+        let mut batch = None;
+        for f in frames {
+            let Some(cached) = self.cache.get(&f.id) else {
+                continue;
+            };
+            if cached.generation == f.generation
+                || cached.color != f.color
+                || f.geometry.transform != Transform::Normal
+                || cached.image.size() != (f.width as u32, f.height as u32)
+            {
+                continue;
+            }
+            let plan = plan_shm_upload(f);
+            let bytes = match plan {
+                ShmUploadPlan::None => 0,
+                ShmUploadPlan::Full => f.pixels.len(),
+                ShmUploadPlan::Region(rect) => (rect.size.w as usize)
+                    .saturating_mul(rect.size.h as usize)
+                    .saturating_mul(4),
+            };
+            if bytes > remaining {
+                continue;
+            }
+            if batch.is_none() {
+                let Ok(scope) = device.uploads_begin() else {
+                    return;
+                };
+                batch = Some(scope);
+            }
+            remaining -= bytes;
+            self.refresh_shm_texture(f, plan);
+        }
+        if let Some(mut batch) = batch
+            && let Err(error) = batch.flush()
+        {
+            // A failed submission can invalidate any update in the batch.
+            // The draw path can reimport the current snapshot on its next use.
+            for frame in frames {
+                self.retire_cached(frame.id);
+            }
+            log::warn!("could not submit pending SHM updates: {error}");
+        }
+    }
+
+    fn refresh_shm_texture(&mut self, f: &SurfacePixels<'_>, plan: ShmUploadPlan) {
+        // A bounding superset of the commit damage is uploaded
+        // from the *current snapshot*, so over-covering is safe;
+        // under-covering strands stale texture pixels. A `None`
+        // plan with damage_full=false means the commit changed no
+        // visible pixel: consume the generation without touching
+        // the texture. Do not skip the draw below — another
+        // surface's damage, a transition, or a full repaint can
+        // still put this surface inside the frame's render area.
+        let damage_box = match plan {
+            ShmUploadPlan::None => {
+                if log::log_enabled!(
+                    target: "tessera.damage.upload",
+                    log::Level::Trace
+                ) {
+                    log::trace!(
+                        target: "tessera.damage.upload",
+                        "shm texture upload metric=shm.upload count=1 id={} window={:?} generation={} full={} damage_rects={} mode=none",
+                        f.id,
+                        f.window,
+                        f.generation,
+                        f.damage_full,
+                        f.damage.len(),
+                    );
+                }
+                if let Some(cached) = self.cache.get_mut(&f.id) {
+                    cached.generation = f.generation;
+                    cached.last_used_epoch = self.frame_epoch;
+                }
+                None
+            }
+            ShmUploadPlan::Full => Some((0, 0, f.width, f.height)),
+            ShmUploadPlan::Region(rect) => Some((
+                rect.origin.x,
+                rect.origin.y,
+                rect.origin.x.saturating_add(rect.size.w),
+                rect.origin.y.saturating_add(rect.size.h),
+            )),
+        };
+        if let Some((x0, y0, x1, y1)) = damage_box
+            && x0 < x1
+            && y0 < y1
+            && let Some(entry) = self.cache.get(&f.id)
+        {
+            let upload_start =
+                log::log_enabled!(target: "tessera.damage.upload", log::Level::Trace)
+                    .then(std::time::Instant::now);
+            let img = &entry.image;
+            let (bw, bh) = ((x1 - x0) as u32, (y1 - y0) as u32);
+            let updated = if x0 == 0 && y0 == 0 && bw == f.width as u32 && bh == f.height as u32 {
+                // Full-surface box: upload straight from the
+                // snapshot, no extraction copy.
+                img.update_region(0, 0, bw, bh, f.pixels)
+            } else {
+                // Tightly packed BGRA8: stride = width * 4.
+                // Leverage Optics' `update_region_strided` to upload directly
+                // from the strided SHM buffer to the GPU sub-region without
+                // intermediate row-by-row CPU staging copies (ADR-0210, INV-ARCH-100).
+                let bpp = 4usize;
+                let stride = f.width as usize * bpp;
+                let start = y0 as usize * stride + x0 as usize * bpp;
+                if start < f.pixels.len() {
+                    img.update_region_strided(
+                        x0 as u32,
+                        y0 as u32,
+                        bw,
+                        bh,
+                        stride,
+                        &f.pixels[start..],
+                    )
+                } else {
+                    img.update_region(0, 0, f.width as u32, f.height as u32, f.pixels)
+                }
+            };
+            if let Some(start) = upload_start {
+                let mode = if x0 == 0 && y0 == 0 && x1 == f.width && y1 == f.height {
+                    "full"
+                } else {
+                    "partial"
+                };
+                log::trace!(
+                    target: "tessera.damage.upload",
+                    "shm texture upload metric=shm.upload count=1 id={} window={:?} generation={} full={} damage_rects={} mode={} box_x={} box_y={} box_width={} box_height={} elapsed_us={} success={}",
+                    f.id,
+                    f.window,
+                    f.generation,
+                    f.damage_full,
+                    f.damage.len(),
+                    mode,
+                    x0,
+                    y0,
+                    x1 - x0,
+                    y1 - y0,
+                    start.elapsed().as_micros(),
+                    updated.is_ok(),
+                );
+            }
+            match updated {
+                Ok(()) => {
+                    if let Some(cached) = self.cache.get_mut(&f.id) {
+                        cached.generation = f.generation;
+                        cached.last_used_epoch = self.frame_epoch;
+                    }
+                }
+                Err(_) => {
+                    // A partial refresh that failed leaves
+                    // the texture a frame behind the
+                    // snapshot with no guaranteed full
+                    // upload coming. Retire the entry so
+                    // the next frame re-uploads the whole
+                    // (always accurate) snapshot instead
+                    // of tearing indefinitely.
+                    self.retire_cached(f.id);
+                }
+            }
+        }
+    }
+
     fn draw_toplevels_impl(
         &mut self,
         device: &optics_gfx::Device,
@@ -1319,121 +1491,7 @@ impl Renderer {
                 // destination stretch — not a bare scale factor. A crop has an
                 // origin; dropping it refreshes the wrong buffer pixels.
                 if in_place {
-                    let plan = plan_shm_upload(f);
-                    // A bounding superset of the commit damage is uploaded
-                    // from the *current snapshot*, so over-covering is safe;
-                    // under-covering strands stale texture pixels. A `None`
-                    // plan with damage_full=false means the commit changed no
-                    // visible pixel: consume the generation without touching
-                    // the texture. Do not skip the draw below — another
-                    // surface's damage, a transition, or a full repaint can
-                    // still put this surface inside the frame's render area.
-                    let damage_box = match plan {
-                        ShmUploadPlan::None => {
-                            if log::log_enabled!(
-                                target: "tessera.damage.upload",
-                                log::Level::Trace
-                            ) {
-                                log::trace!(
-                                    target: "tessera.damage.upload",
-                                    "shm texture upload metric=shm.upload count=1 id={} window={:?} generation={} full={} damage_rects={} mode=none",
-                                    f.id,
-                                    f.window,
-                                    f.generation,
-                                    f.damage_full,
-                                    f.damage.len(),
-                                );
-                            }
-                            if let Some(cached) = self.cache.get_mut(&f.id) {
-                                cached.generation = f.generation;
-                                cached.last_used_epoch = self.frame_epoch;
-                            }
-                            None
-                        }
-                        ShmUploadPlan::Full => Some((0, 0, f.width, f.height)),
-                        ShmUploadPlan::Region(rect) => Some((
-                            rect.origin.x,
-                            rect.origin.y,
-                            rect.origin.x.saturating_add(rect.size.w),
-                            rect.origin.y.saturating_add(rect.size.h),
-                        )),
-                    };
-                    if let Some((x0, y0, x1, y1)) = damage_box
-                        && x0 < x1
-                        && y0 < y1
-                        && let Some(entry) = self.cache.get(&f.id)
-                    {
-                        if log::log_enabled!(target: "tessera.damage.upload", log::Level::Trace) {
-                            let mode = if x0 == 0 && y0 == 0 && x1 == f.width && y1 == f.height {
-                                "full"
-                            } else {
-                                "partial"
-                            };
-                            log::trace!(
-                                target: "tessera.damage.upload",
-                                "shm texture upload metric=shm.upload count=1 id={} window={:?} generation={} full={} damage_rects={} mode={} box_x={} box_y={} box_width={} box_height={}",
-                                f.id,
-                                f.window,
-                                f.generation,
-                                f.damage_full,
-                                f.damage.len(),
-                                mode,
-                                x0,
-                                y0,
-                                x1 - x0,
-                                y1 - y0,
-                            );
-                        }
-                        let img = &entry.image;
-                        let (bw, bh) = ((x1 - x0) as u32, (y1 - y0) as u32);
-                        let updated = if x0 == 0
-                            && y0 == 0
-                            && bw == f.width as u32
-                            && bh == f.height as u32
-                        {
-                            // Full-surface box: upload straight from the
-                            // snapshot, no extraction copy.
-                            img.update_region(0, 0, bw, bh, f.pixels)
-                        } else {
-                            // Tightly packed BGRA8: stride = width * 4.
-                            // Leverage Optics' `update_region_strided` to upload directly
-                            // from the strided SHM buffer to the GPU sub-region without
-                            // intermediate row-by-row CPU staging copies (ADR-0210, INV-ARCH-100).
-                            let bpp = 4usize;
-                            let stride = f.width as usize * bpp;
-                            let start = y0 as usize * stride + x0 as usize * bpp;
-                            if start < f.pixels.len() {
-                                img.update_region_strided(
-                                    x0 as u32,
-                                    y0 as u32,
-                                    bw,
-                                    bh,
-                                    stride,
-                                    &f.pixels[start..],
-                                )
-                            } else {
-                                img.update_region(0, 0, f.width as u32, f.height as u32, f.pixels)
-                            }
-                        };
-                        match updated {
-                            Ok(()) => {
-                                if let Some(cached) = self.cache.get_mut(&f.id) {
-                                    cached.generation = f.generation;
-                                    cached.last_used_epoch = self.frame_epoch;
-                                }
-                            }
-                            Err(_) => {
-                                // A partial refresh that failed leaves
-                                // the texture a frame behind the
-                                // snapshot with no guaranteed full
-                                // upload coming. Retire the entry so
-                                // the next frame re-uploads the whole
-                                // (always accurate) snapshot instead
-                                // of tearing indefinitely.
-                                self.retire_cached(f.id);
-                            }
-                        }
-                    }
+                    self.refresh_shm_texture(f, plan_shm_upload(f));
                 } else {
                     // Apply the buffer transform on the CPU at upload time.
                     // For the common case (Normal) this is a borrowed Cow

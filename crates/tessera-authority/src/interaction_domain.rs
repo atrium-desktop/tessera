@@ -284,6 +284,18 @@ pub struct InteractionDomainWindowPlacement {
     pub surface_size: Size,
 }
 
+/// Preview of an interaction-group handoff before commit (ADR-0299).
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferPreview {
+    pub group: InteractionGroupId,
+    pub members: BTreeSet<WindowId>,
+    pub from: InteractionDomainId,
+    pub to: InteractionDomainId,
+    pub retain_source_as_observer: bool,
+    pub authority_revision: u64,
+}
+
 /// One mutation in an optimistic, all-or-nothing Interaction Domain transaction.
 ///
 /// Creation and permanent revocation are intentionally separate lifecycle
@@ -298,6 +310,13 @@ pub enum InteractionDomainMutation {
         window: WindowId,
         target: InteractionDomainId,
         retain_source_as_observer: bool,
+        /// When set, commit fails with [`InteractionDomainError::GroupMembershipChanged`]
+        /// if the group's live toplevel members differ from the previewed set (ADR-0299).
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        expected_members: Option<BTreeSet<WindowId>>,
     },
     SetObserver {
         group: InteractionGroupId,
@@ -378,6 +397,11 @@ pub enum InteractionDomainError {
         expected: u64,
         actual: u64,
     },
+    GroupMembershipChanged {
+        group: InteractionGroupId,
+        expected: BTreeSet<WindowId>,
+        actual: BTreeSet<WindowId>,
+    },
     EmptyTransaction,
     TransactionTooLarge,
     InvalidTransactionalState(InteractionDomainState),
@@ -450,6 +474,17 @@ impl fmt::Display for InteractionDomainError {
             InteractionDomainError::RevisionConflict { expected, actual } => write!(
                 f,
                 "interaction_domain revision conflict: expected {expected}, current revision is {actual}"
+            ),
+            InteractionDomainError::GroupMembershipChanged {
+                group,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "interaction group {} membership changed before commit: expected {} member(s), actual {} member(s)",
+                group.0,
+                expected.len(),
+                actual.len()
             ),
             InteractionDomainError::EmptyTransaction => {
                 write!(f, "interaction_domain transaction is empty")
@@ -563,6 +598,30 @@ impl InteractionDomainModel {
         self.window_groups
             .get(&window)
             .and_then(|id| self.interaction_groups.get(id))
+    }
+
+    /// Preview the exact interaction group that transferring `window` would move (ADR-0299).
+    pub fn preview_transfer(
+        &self,
+        window: WindowId,
+        target: InteractionDomainId,
+        retain_source_as_observer: bool,
+    ) -> Result<TransferPreview, InteractionDomainError> {
+        self.require_active_interaction_domain(target)?;
+        let group = self
+            .interaction_group_for_window(window)
+            .ok_or(InteractionDomainError::UnknownWindow(window))?;
+        if group.control_interaction_domain == target {
+            return Err(InteractionDomainError::AlreadyControlledBy(target));
+        }
+        Ok(TransferPreview {
+            group: group.id,
+            members: group.windows.clone(),
+            from: group.control_interaction_domain,
+            to: target,
+            retain_source_as_observer,
+            authority_revision: self.revision,
+        })
     }
 
     pub fn interaction_groups_for_client(
@@ -794,22 +853,32 @@ impl InteractionDomainModel {
         let mut staged = self.clone();
         let mut results = Vec::with_capacity(mutations.len());
         for mutation in mutations {
-            let result = match *mutation {
+            let result = match mutation {
                 InteractionDomainMutation::TransferWindow {
                     window,
                     target,
                     retain_source_as_observer,
+                    expected_members,
                 } => {
-                    let group = staged
-                        .interaction_group_for_window(window)
-                        .map(|group| group.id)
-                        .ok_or(InteractionDomainError::UnknownWindow(window))?;
+                    let group_record = staged
+                        .interaction_group_for_window(*window)
+                        .ok_or(InteractionDomainError::UnknownWindow(*window))?;
+                    let group = group_record.id;
+                    if let Some(expected) = expected_members
+                        && group_record.windows != *expected
+                    {
+                        return Err(InteractionDomainError::GroupMembershipChanged {
+                            group,
+                            expected: expected.clone(),
+                            actual: group_record.windows.clone(),
+                        });
+                    }
                     InteractionDomainMutationResult::Transferred {
                         receipt: staged.transfer_control(
                             group,
-                            target,
+                            *target,
                             TransferOptions {
-                                retain_source_as_observer,
+                                retain_source_as_observer: *retain_source_as_observer,
                             },
                         )?,
                     }
@@ -819,11 +888,11 @@ impl InteractionDomainModel {
                     interaction_domain,
                     observe,
                 } => {
-                    staged.set_observer(group, interaction_domain, observe)?;
+                    staged.set_observer(*group, *interaction_domain, *observe)?;
                     InteractionDomainMutationResult::ObserverChanged {
-                        group,
-                        interaction_domain,
-                        observe,
+                        group: *group,
+                        interaction_domain: *interaction_domain,
+                        observe: *observe,
                         revision: staged.revision,
                     }
                 }
@@ -831,10 +900,10 @@ impl InteractionDomainModel {
                     interaction_domain,
                     output,
                 } => {
-                    staged.configure_virtual_output(interaction_domain, output)?;
+                    staged.configure_virtual_output(*interaction_domain, *output)?;
                     InteractionDomainMutationResult::OutputConfigured {
-                        interaction_domain,
-                        output,
+                        interaction_domain: *interaction_domain,
+                        output: *output,
                         revision: staged.revision,
                     }
                 }
@@ -842,6 +911,8 @@ impl InteractionDomainModel {
                     interaction_domain,
                     state,
                 } => {
+                    let interaction_domain = *interaction_domain;
+                    let state = *state;
                     match state {
                         InteractionDomainState::Active => {
                             staged.resume_interaction_domain(interaction_domain)?
@@ -1695,6 +1766,7 @@ mod tests {
                         window: WindowId(10),
                         target: agent.interaction_domain,
                         retain_source_as_observer: true,
+                        expected_members: None,
                     },
                     InteractionDomainMutation::ConfigureOutput {
                         interaction_domain: agent.interaction_domain,
@@ -1733,6 +1805,7 @@ mod tests {
                         window: WindowId(10),
                         target: agent.interaction_domain,
                         retain_source_as_observer: true,
+                        expected_members: None,
                     },
                     InteractionDomainMutation::ConfigureOutput {
                         interaction_domain: HUMAN_INTERACTION_DOMAIN,

@@ -24,6 +24,15 @@ fn scratch() -> PathBuf {
     crate::common::net::unique_socket_path("tessera-ipc")
 }
 
+/// Connect as a native owner tool does (the `tessera` CLI): through the
+/// built-in owner-admin scope. Anonymous connections hold no observation or
+/// command capability (fail-closed), so a test exercising ordinary query or
+/// control traffic connects this way.
+fn connect_owner(path: &std::path::Path, caps: ConnectionCapabilities) -> Client {
+    Client::connect_scoped(path, caps, tessera_protocol::LOCAL_OWNER_ADMIN_SCOPE)
+        .expect("owner-admin connect")
+}
+
 /// One recorded pairing invocation: connection, display label, requested set.
 type PairCall = (u64, Option<String>, Vec<ActorCapability>);
 
@@ -822,6 +831,9 @@ impl Handler for TestHandler {
                 observation: tessera_protocol::InteractionDomainObservation {
                     token: tessera_protocol::ObservationToken("a".repeat(64)),
                     ttl_ms: 15_000,
+                    action_id: 11,
+                    compositor_lifetime: TEST_COMPOSITOR_LIFETIME,
+                    view_cursor: "view-a".into(),
                     snapshot: tessera_protocol::ObservationSnapshot {
                         interaction_domain,
                         authority_revision: 4,
@@ -864,6 +876,9 @@ impl Handler for TestHandler {
         Ok(tessera_protocol::InteractionDomainObservation {
             token: tessera_protocol::ObservationToken("b".repeat(64)),
             ttl_ms: 15_000,
+            action_id: 12,
+            compositor_lifetime: TEST_COMPOSITOR_LIFETIME,
+            view_cursor: "view-b".into(),
             snapshot: tessera_protocol::ObservationSnapshot {
                 interaction_domain,
                 authority_revision: 4,
@@ -890,27 +905,55 @@ impl Handler for TestHandler {
         _scope_name: Option<&str>,
         _scope: Scope,
         intent: tessera_protocol::ActorActionIntent,
-    ) -> Result<tessera_protocol::ActorActionReceipt, String> {
+    ) -> tessera_ipc::ActInInteractionDomainOutcome {
         if intent.observation != tessera_protocol::ObservationToken("b".repeat(64)) {
-            return Err("unknown observation".into());
+            return tessera_ipc::ActInInteractionDomainOutcome::Refused {
+                action_id: None,
+                refusal: tessera_protocol::ActorActionRefusal::UnknownOrConsumedObservation,
+            };
         }
-        Ok(tessera_protocol::ActorActionReceipt {
-            action_id: 12,
-            interaction_domain: intent.interaction_domain,
-            target_window: intent.target_window,
-            authority_revision: 4,
-            actions_applied: intent.actions.len() as u32,
-            committed_mono_ms: 99,
-        })
+        // The receipt is keyed by the action id the observation reserved.
+        tessera_ipc::ActInInteractionDomainOutcome::Committed(
+            tessera_protocol::ActorActionReceipt {
+                action_id: 12,
+                compositor_lifetime: TEST_COMPOSITOR_LIFETIME,
+                interaction_domain: intent.interaction_domain,
+                target_window: intent.target_window,
+                authority_revision: 4,
+                actions_applied: intent.actions.len() as u32,
+                committed_mono_ms: 99,
+                view_cursor: "view-b-1".into(),
+            },
+        )
     }
 }
 
+/// Compositor lifetime the fake handler reports in observations and receipts.
+const TEST_COMPOSITOR_LIFETIME: u64 = 0x7e55_e7a0;
+
 fn test_scopes() -> HashMap<String, Scope> {
     HashMap::from([
+        // The built-in scopes resolve to the compositor's own definitions.
         (
             tessera_protocol::LOCAL_AGENT_ADMIN_SCOPE.into(),
+            Scope::agent_admin(),
+        ),
+        (
+            tessera_protocol::LOCAL_OWNER_ADMIN_SCOPE.into(),
+            Scope::owner_admin(),
+        ),
+        (
+            tessera_protocol::LOCAL_INTERACTION_DOMAIN_ADMIN_SCOPE.into(),
+            Scope::interaction_domain_admin(),
+        ),
+        (
+            "window-control".into(),
             Scope {
-                ops: Some(Vec::new()),
+                ops: Some(vec![
+                    ActorCapability::Focus,
+                    ActorCapability::Close,
+                    ActorCapability::Cycle,
+                ]),
                 ..Scope::default()
             },
         ),
@@ -918,7 +961,10 @@ fn test_scopes() -> HashMap<String, Scope> {
             "focus-first".into(),
             Scope {
                 windows: Some(vec![WindowId(1)]),
-                ops: Some(vec![ActorCapability::Focus]),
+                ops: Some(vec![
+                    ActorCapability::ObserveWindows,
+                    ActorCapability::Focus,
+                ]),
                 ..Scope::default()
             },
         ),
@@ -977,7 +1023,10 @@ fn test_scopes() -> HashMap<String, Scope> {
         (
             "system".into(),
             Scope {
-                ops: Some(vec![ActorCapability::SystemControl]),
+                ops: Some(vec![
+                    ActorCapability::ObserveSystem,
+                    ActorCapability::ControlBacklight,
+                ]),
                 ..Scope::default()
             },
         ),
@@ -1024,6 +1073,7 @@ fn test_scopes() -> HashMap<String, Scope> {
                     tessera_authority::interaction_domain::InteractionDomainId(2),
                 ]),
                 ops: Some(vec![
+                    ActorCapability::ObserveInteractionDomains,
                     ActorCapability::CreateInteractionDomain,
                     ActorCapability::TransactInteractionDomain,
                     ActorCapability::RevokeInteractionDomain,

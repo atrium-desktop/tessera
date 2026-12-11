@@ -57,10 +57,10 @@ pub(crate) unsafe extern "C" fn session_lock_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::ext_session_lock_manager_v1_interface,
-            version as c_int,
+            version,
             id,
         );
         if res.is_null() {
@@ -81,9 +81,12 @@ unsafe extern "C" fn session_lock_manager_lock(
     id: u32,
 ) {
     unsafe {
-        let ver = ffi::wl_resource_get_version(mgr);
-        let res =
-            ffi::checked_resource_create(client, &ffi::ext_session_lock_v1_interface, ver, id);
+        let res = ffi::checked_child_resource_create(
+            client,
+            mgr,
+            &ffi::ext_session_lock_v1_interface,
+            id,
+        );
         if res.is_null() {
             return;
         }
@@ -157,7 +160,6 @@ unsafe extern "C" fn session_lock_get_surface(
     output: *mut ffi::wl_resource,
 ) {
     unsafe {
-        let ver = ffi::wl_resource_get_version(lock);
         let lock_rec = ffi::wl_resource_get_user_data(lock) as *mut SessionLockRec;
         let surface_rec = ffi::wl_resource_get_user_data(surface) as *mut SurfaceRec;
         if lock_rec.is_null() || surface_rec.is_null() {
@@ -186,10 +188,10 @@ unsafe extern "C" fn session_lock_get_surface(
             ffi::wl_resource_post_error(lock, 3, c"duplicate lock output".as_ptr());
             return;
         }
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_child_resource_create(
             client,
+            lock,
             &ffi::ext_session_lock_surface_v1_interface,
-            ver,
             id,
         );
         if res.is_null() {

@@ -43,6 +43,8 @@
 //!   off the frame thread's pinned CPU.
 
 use std::sync::OnceLock;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The process-wide scheduling plan, armed once at compositor startup by
 /// [`arm_global_plan`]. Threads spawned anywhere in the process call
@@ -585,6 +587,9 @@ fn apply_sched_policy_fallback(plan: &SchedPlan, role: ThreadRole, policy: Sched
             // realtime FIFO scheduling and compete at parity with the frame
             // thread.
             if try_set_sched(libc::SCHED_FIFO | libc::SCHED_RESET_ON_FORK, rt) {
+                if role == ThreadRole::Frame {
+                    install_rttime_watchdog();
+                }
                 log::info!("sched[{role}]: elevated to SCHED_FIFO priority {rt} (reset-on-fork)");
             } else {
                 apply_sched_policy_fallback(plan, role, SchedPolicy::RoundRobin);
@@ -593,6 +598,9 @@ fn apply_sched_policy_fallback(plan: &SchedPlan, role: ThreadRole, policy: Sched
         SchedPolicy::RoundRobin => {
             let rt = plan.rt_priority_for(role);
             if try_set_sched(libc::SCHED_RR | libc::SCHED_RESET_ON_FORK, rt) {
+                if role == ThreadRole::Frame {
+                    install_rttime_watchdog();
+                }
                 log::info!("sched[{role}]: elevated to SCHED_RR priority {rt} (reset-on-fork)");
             } else {
                 apply_sched_policy_fallback(plan, role, SchedPolicy::Other);
@@ -606,6 +614,109 @@ fn apply_sched_policy_fallback(plan: &SchedPlan, role: ThreadRole, policy: Sched
             let target_nice = plan.nice_for(role);
             set_other_nice(role, target_nice);
         }
+    }
+}
+
+/// Soft/hard `RLIMIT_RTTIME` ceiling (microseconds) installed when the frame
+/// thread enters `SCHED_FIFO`/`SCHED_RR` (ADR-0302 `[INV-ARCH-104]`). Bounds
+/// continuous realtime CPU execution so a runaway frame-loop bug cannot lock a
+/// core indefinitely.
+#[cfg(target_os = "linux")]
+const RTTIME_SOFT_US: libc::rlim_t = 500_000;
+#[cfg(target_os = "linux")]
+const RTTIME_HARD_US: libc::rlim_t = 1_000_000;
+
+/// Compute a bounded `(rlim_cur, rlim_max)` pair for `RLIMIT_RTTIME` without
+/// ever raising the existing hard limit (which would fail with `EPERM`).
+#[cfg(target_os = "linux")]
+fn bounded_rttime_limit(current: libc::rlimit) -> libc::rlimit {
+    let hard = if current.rlim_max == libc::RLIM_INFINITY {
+        RTTIME_HARD_US
+    } else {
+        current.rlim_max.min(RTTIME_HARD_US)
+    };
+    let soft = RTTIME_SOFT_US.min(hard);
+    libc::rlimit {
+        rlim_cur: soft,
+        rlim_max: hard,
+    }
+}
+
+/// Set by the `SIGXCPU` handler if the frame thread ever exceeds its soft
+/// `RLIMIT_RTTIME` budget and is demoted back to `SCHED_OTHER`.
+#[cfg(target_os = "linux")]
+static RTTIME_DEMOTED: AtomicBool = AtomicBool::new(false);
+
+/// One-time guard ensuring the `SIGXCPU` handler is installed before arming
+/// `RLIMIT_RTTIME`.
+#[cfg(target_os = "linux")]
+static SIGXCPU_INSTALLED: std::sync::Once = std::sync::Once::new();
+
+/// Async-signal-safe `SIGXCPU` handler: if a realtime frame loop ever hits the
+/// soft `RLIMIT_RTTIME` ceiling, demote the calling thread cleanly back to
+/// `SCHED_OTHER` instead of letting the kernel's default `SIGXCPU` action kill
+/// the entire compositor session.
+#[cfg(target_os = "linux")]
+extern "C" fn handle_sigxcpu(_sig: libc::c_int) {
+    let param = libc::sched_param { sched_priority: 0 };
+    // SAFETY: `sched_setscheduler` on tid 0 is async-signal-safe and demotes
+    // only the runaway realtime thread back to `SCHED_OTHER`.
+    unsafe {
+        let _ = libc::sched_setscheduler(0, libc::SCHED_OTHER, &param);
+    }
+    RTTIME_DEMOTED.store(true, Ordering::Relaxed);
+}
+
+/// Consume the one-shot flag indicating the kernel delivered `SIGXCPU` and the
+/// frame thread was safely demoted back to `SCHED_OTHER`.
+pub fn take_rttime_demoted_notice() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        RTTIME_DEMOTED.swap(false, Ordering::Relaxed)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn install_sigxcpu_handler() {
+    SIGXCPU_INSTALLED.call_once(|| {
+        let mut sa: libc::sigaction = unsafe { std::mem::zeroed() };
+        sa.sa_sigaction = handle_sigxcpu as *const () as usize;
+        sa.sa_flags = libc::SA_RESTART;
+        // SAFETY: `sa` is initialized with an async-signal-safe handler and empty mask.
+        unsafe {
+            libc::sigemptyset(&mut sa.sa_mask);
+            let _ = libc::sigaction(libc::SIGXCPU, &sa, std::ptr::null_mut());
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn install_rttime_watchdog() {
+    install_sigxcpu_handler();
+    let mut current = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `current` is an initialized `rlimit` struct; `getrlimit`/`setrlimit`
+    // only read/write it.
+    if unsafe { libc::getrlimit(libc::RLIMIT_RTTIME, &mut current) } != 0 {
+        return;
+    }
+    let next = bounded_rttime_limit(current);
+    let rc = unsafe { libc::setrlimit(libc::RLIMIT_RTTIME, &next) };
+    if rc == 0 {
+        log::info!(
+            "sched[frame]: installed RLIMIT_RTTIME watchdog (soft={}ms, hard={}ms, SIGXCPU graceful demotion)",
+            next.rlim_cur / 1000,
+            next.rlim_max / 1000
+        );
+    } else {
+        let err = std::io::Error::last_os_error();
+        log::debug!("sched[frame]: setrlimit(RLIMIT_RTTIME) rejected: {err}");
     }
 }
 
@@ -1127,5 +1238,25 @@ mod tests {
             nice <= 0,
             "supervised UI child must be nice -5 (privileged) or 0 (unprivileged), never trapped at +10; got {nice}"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bounded_rttime_limit_caps_infinity_and_respects_stricter_hard_limit() {
+        let unlimited = libc::rlimit {
+            rlim_cur: libc::RLIM_INFINITY,
+            rlim_max: libc::RLIM_INFINITY,
+        };
+        let capped = bounded_rttime_limit(unlimited);
+        assert_eq!(capped.rlim_cur, RTTIME_SOFT_US);
+        assert_eq!(capped.rlim_max, RTTIME_HARD_US);
+
+        let strict = libc::rlimit {
+            rlim_cur: 100_000,
+            rlim_max: 200_000,
+        };
+        let clamped = bounded_rttime_limit(strict);
+        assert_eq!(clamped.rlim_cur, 200_000);
+        assert_eq!(clamped.rlim_max, 200_000);
     }
 }

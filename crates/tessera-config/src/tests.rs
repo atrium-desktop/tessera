@@ -518,39 +518,21 @@ fn dock_defaults_to_an_empty_user_owned_strip() {
     let cfg = Config::parse("schema_version = 2\n").unwrap();
     assert!(cfg.dock.pinned.is_empty());
     assert!(!cfg.dock.autopopulate);
-    assert_eq!(cfg.dock.autohide_timeout, 0.50);
-    assert_eq!(cfg.dock.autohide_dwell, None);
 }
 
 #[test]
-fn dock_autohide_timeout_can_be_configured() {
-    let cfg = Config::parse(
-        "schema_version = 2\n\
-         [dock]\n\
-         autohide = true\n\
-         autohide_timeout = 0.8\n",
-    )
-    .unwrap();
-    assert!(cfg.dock.autohide);
-    assert_eq!(cfg.dock.autohide_timeout, 0.8);
-}
-
-#[test]
-fn deprecated_dock_autohide_dwell_still_loads_and_is_recorded() {
-    // ADR-0254 moved the reveal dwell to `[hot_zones] hover_dwell_ms`. A file
-    // written before that keeps loading under `deny_unknown_fields`, and the
-    // key's presence is kept so the compositor can warn about it.
-    let cfg = Config::parse(
-        "schema_version = 2\n\
-         [dock]\n\
-         autohide_dwell = 0.25\n",
-    )
-    .unwrap();
-    assert_eq!(cfg.dock.autohide_dwell, Some(0.25));
-    assert_eq!(
-        cfg.hot_zones.hover_dwell_ms,
-        tessera_desktop::hot_zone::DEFAULT_HOT_ZONE_HOVER_DWELL_MS
-    );
+fn removed_dock_autohide_keys_are_rejected_by_parse() {
+    for line in [
+        "autohide = true",
+        "autohide_timeout = 0.8",
+        "autohide_dwell = 0.25",
+    ] {
+        let input = format!("schema_version = 2\n[dock]\n{line}\n");
+        assert!(
+            Config::parse(&input).is_err(),
+            "expected [dock] `{line}` to be rejected"
+        );
+    }
 }
 
 #[test]

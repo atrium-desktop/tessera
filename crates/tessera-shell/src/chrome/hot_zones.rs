@@ -22,7 +22,7 @@ use tessera_desktop::window::{SpaceUse, Window};
 use tessera_desktop::workspace::WorkspaceSnapshot;
 use tessera_i18n::Localizer;
 
-use crate::component::{Chrome, ChromeEvents, ChromeUpdate, CursorShape};
+use crate::component::{Chrome, ChromeEvents, ChromeUpdate};
 use crate::widgets::geom::contains;
 use crate::widgets::motion::approach;
 
@@ -783,18 +783,6 @@ impl Chrome for HotZones {
         })
     }
 
-    fn cursor_shape_at(
-        &self,
-        x: f32,
-        y: f32,
-        display: (f32, f32),
-        windows: &[Window],
-        workspaces: &WorkspaceSnapshot,
-    ) -> Option<CursorShape> {
-        self.captures_pointer(x, y, display, windows, workspaces)
-            .then_some(CursorShape::Pointer)
-    }
-
     fn anim_pending(&self) -> bool {
         if self.space_use == SpaceUse::Fullscreen || self.launcher_active {
             return false;
@@ -832,6 +820,11 @@ impl Chrome for HotZones {
             }
         }
         Some(regions)
+    }
+
+    fn painted_regions(&self, windows: &[Window], display: (f32, f32)) -> Option<Vec<Rect>> {
+        // Each revealed slot contributes its complete padded footprint.
+        self.damage_regions(windows, display)
     }
 
     fn pointer_damage_regions(

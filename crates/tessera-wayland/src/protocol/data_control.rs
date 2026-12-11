@@ -72,10 +72,10 @@ pub(crate) unsafe extern "C" fn data_control_manager_bind(
 ) {
     unsafe {
         let _ = client;
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::ext_data_control_manager_v1_interface,
-            version as c_int,
+            version,
             id,
         );
         if res.is_null() {
@@ -135,10 +135,10 @@ unsafe extern "C" fn dcm_create_data_source(
         if state.is_null() {
             return;
         }
-        let src = ffi::checked_resource_create(
+        let src = ffi::checked_child_resource_create(
             client,
+            mgr,
             &ffi::ext_data_control_source_v1_interface,
-            ffi::wl_resource_get_version(mgr),
             id,
         );
         if src.is_null() {
@@ -260,10 +260,10 @@ unsafe extern "C" fn dcm_get_data_device(
             return;
         };
         let routed = (*state).active_seat;
-        let dev = ffi::checked_resource_create(
+        let dev = ffi::checked_child_resource_create(
             client,
+            mgr,
             &ffi::ext_data_control_device_v1_interface,
-            ffi::wl_resource_get_version(mgr),
             id,
         );
         if dev.is_null() {
@@ -445,7 +445,6 @@ unsafe extern "C" fn dc_offer_receive(
 unsafe fn advertise_current_selection(state: *mut State, dev: *mut ffi::wl_resource, seat: SeatId) {
     unsafe {
         let client = ffi::wl_resource_get_client(dev);
-        let version = ffi::wl_resource_get_version(dev);
         // `Selection` is not `Clone` (its raw source pointer must not be
         // duplicated casually); project the fields an offer needs.
         let selection = (*state)
@@ -461,10 +460,10 @@ unsafe fn advertise_current_selection(state: *mut State, dev: *mut ffi::wl_resou
             });
         let offer = match &selection {
             Some(sel) => {
-                let offer = ffi::checked_resource_create(
+                let offer = ffi::checked_child_resource_create(
                     client,
+                    dev,
                     &ffi::ext_data_control_offer_v1_interface,
-                    version,
                     0,
                 );
                 if offer.is_null() {

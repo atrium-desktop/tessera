@@ -1567,3 +1567,51 @@ fn test_inv_arch_169_any_transformed_physical_output_is_detected() {
         "a 90 degree output is portrait in logical space"
     );
 }
+
+#[test]
+fn unchanged_output_policies_do_not_bump_outputs_revision() {
+    let mut server = Server::new().expect("Server::new");
+    let outputs = vec![tessera_desktop::output::OutputInfo {
+        connector: "eDP-1".into(),
+        geometry: tessera_desktop::output::OutputGeometry {
+            mode: tessera_desktop::output::OutputMode {
+                width: 1920,
+                height: 1080,
+                refresh_mhz: 120_000,
+            },
+            scale: tessera_desktop::output::Scale(2.0),
+            transform: tessera_primitives::Transform::Normal,
+            logical_origin: tessera_primitives::Point { x: 0, y: 0 },
+            logical_size_override: None,
+        },
+        kind: tessera_desktop::output::OutputKind::Internal,
+        available_modes: Vec::new(),
+        color_caps: tessera_primitives::edid::EdidColorCapabilities::default(),
+        role: tessera_desktop::output::OutputRole::Extend,
+        role_source: tessera_desktop::output::OutputRoleSource::Auto,
+        vrr: Default::default(),
+        scanout_device: Default::default(),
+    }];
+    server.set_outputs(outputs);
+    let rev_initial = server.outputs_revision();
+
+    // Re-applying empty/identical policies (as happens on unrelated config.toml
+    // reloads such as wallpaper swaps) must not reconcile outputs or force
+    // full-screen repaint bursts.
+    server.set_output_policies(std::collections::HashMap::new());
+    assert_eq!(server.outputs_revision(), rev_initial);
+
+    let policies = std::collections::HashMap::from([(
+        "eDP-1".to_owned(),
+        tessera_desktop::output::OutputPolicy {
+            scale: Some(2.0),
+            ..Default::default()
+        },
+    )]);
+    server.set_output_policies(policies.clone());
+    let rev_after_change = server.outputs_revision();
+    assert_ne!(rev_after_change, rev_initial);
+
+    server.set_output_policies(policies);
+    assert_eq!(server.outputs_revision(), rev_after_change);
+}

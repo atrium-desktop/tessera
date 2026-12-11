@@ -31,7 +31,10 @@ mod events;
 mod multi_gpu;
 mod output;
 mod planes;
+mod sampled_pixels;
 mod vrr;
+
+pub use sampled_pixels::LinearImageAllocator;
 
 use device::PresentedComposite;
 use output::*;
@@ -247,14 +250,18 @@ impl Card {
         if !self.monotonic_flip_timestamps {
             return None;
         }
-        let mut now = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: clock_gettime writes a timespec into valid stack storage.
-        (unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) } == 0)
-            .then(|| std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32))
+        monotonic_time()
     }
+}
+
+fn monotonic_time() -> Option<std::time::Duration> {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock_gettime writes a timespec into valid stack storage.
+    (unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) } == 0)
+        .then(|| std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32))
 }
 
 impl AsFd for Card {
@@ -620,9 +627,14 @@ impl PlaneSlot {
             .clone()
     }
 
-    fn mark_flip_presented(&mut self, event: &control::PageFlipEvent) {
+    fn mark_flip_presented(
+        &mut self,
+        event: &control::PageFlipEvent,
+        connector: &str,
+        monotonic: bool,
+    ) {
         if self.pending {
-            self.flip_timing.complete(event);
+            self.flip_timing.complete(event, connector, monotonic);
             if let Some((signal, _)) = self.flip_completion.take() {
                 signal.presented();
             }
@@ -632,6 +644,7 @@ impl PlaneSlot {
 
     fn mark_scanout_disabled(&mut self) {
         self.flip_identity = Rc::new(());
+        self.flip_timing = FlipTiming::default();
         if let Some((signal, _)) = self.flip_completion.take() {
             signal.retired();
         }
@@ -641,6 +654,8 @@ impl PlaneSlot {
 #[derive(Debug, Default)]
 struct FlipTiming {
     commit_started: Option<std::time::Duration>,
+    gpu_sample: Option<std::num::NonZeroU64>,
+    render_fence: Option<OwnedFd>,
     previous_flip: Option<std::time::Duration>,
     latest: Option<DrmFlipSample>,
     commit_to_flip: FlipWindow,
@@ -703,27 +718,125 @@ pub struct DrmFlipSample {
     pub sequence: u32,
     pub commit_to_flip_us: Option<u64>,
     pub interval_us: Option<u64>,
+    pub flip_mono_us: Option<u64>,
+    pub last_vblank_gap: Option<DrmVblankGap>,
+}
+
+/// Most recent pair of flips separated by multiple vblanks, including idle time.
+#[derive(Debug, Clone, Copy)]
+pub struct DrmVblankGap {
+    pub sequence: u32,
+    pub vblanks: u32,
+    pub interval_us: u64,
+    pub flip_mono_us: Option<u64>,
 }
 
 impl FlipTiming {
-    fn complete(&mut self, flip: &control::PageFlipEvent) {
+    /// KMS imported the input fence on success. Tracing can keep that same
+    /// descriptor until the flip event, where its signal time is available.
+    fn submitted(
+        &mut self,
+        started: Option<std::time::Duration>,
+        frame: Option<std::num::NonZeroU64>,
+        input_fence: Option<OwnedFd>,
+    ) {
+        self.commit_started = started;
+        self.gpu_sample = frame;
+        self.render_fence = input_fence.filter(|_| {
+            log::log_enabled!(target: "tessera::scanout", log::Level::Trace)
+                || log::log_enabled!(target: "tessera::gpu_frame", log::Level::Trace)
+        });
+    }
+
+    fn complete(&mut self, flip: &control::PageFlipEvent, connector: &str, monotonic: bool) {
         let elapsed_us = |start| {
             flip.duration
                 .checked_sub(start)
                 .map(|elapsed| elapsed.as_micros().min(u64::MAX as u128) as u64)
         };
+        let commit_started = self.commit_started.take();
+        let crtc = flip.crtc.into();
+        let interval_us = self
+            .previous_flip
+            .replace(flip.duration)
+            .and_then(elapsed_us);
+        let flip_mono_us =
+            monotonic.then(|| flip.duration.as_micros().min(u64::MAX as u128) as u64);
+        // A counter reset, duplicate event or backwards timestamp starts a new
+        // history. The unsigned forward distance handles the kernel's u32 wrap.
+        let mut gap = None;
+        let last_vblank_gap = self.latest.and_then(|previous| {
+            let interval_us = interval_us.filter(|&us| us > 0)?;
+            let cycles = flip.frame.wrapping_sub(previous.sequence);
+            if previous.crtc != crtc || !(1..=i32::MAX as u32).contains(&cycles) {
+                return None;
+            }
+            gap = (cycles > 1).then_some(DrmVblankGap {
+                sequence: flip.frame,
+                vblanks: cycles,
+                interval_us,
+                flip_mono_us,
+            });
+            gap.or(previous.last_vblank_gap)
+        });
         let sample = DrmFlipSample {
-            crtc: flip.crtc.into(),
+            crtc,
             sequence: flip.frame,
-            commit_to_flip_us: self.commit_started.take().and_then(elapsed_us),
-            interval_us: self
-                .previous_flip
-                .replace(flip.duration)
-                .and_then(elapsed_us),
+            commit_to_flip_us: commit_started.and_then(elapsed_us),
+            interval_us,
+            flip_mono_us,
+            last_vblank_gap,
         };
         self.commit_to_flip.record(sample.commit_to_flip_us);
         self.intervals.record(sample.interval_us);
         self.latest = Some(sample);
+        let render_fence = self.render_fence.take();
+        let frame = self.gpu_sample.take();
+        let frame_id = frame.map_or(0, |id| id.get());
+        let scanout_trace = log::log_enabled!(target: "tessera::scanout", log::Level::Trace);
+        let gap = gap.filter(|_| scanout_trace);
+        let clock = if monotonic { "monotonic" } else { "unverified" };
+        // Other surfaces can update on time while the window under study misses a refresh.
+        let window_trace = scanout_trace
+            && frame.is_some()
+            && log::log_enabled!(target: "tessera::app_frame", log::Level::Trace);
+        let gpu_trace =
+            frame.is_some() && log::log_enabled!(target: "tessera::gpu_frame", log::Level::Trace);
+        let dispatch_mono_us = (scanout_trace || gpu_trace)
+            .then(monotonic_time)
+            .flatten()
+            .map(|time| time.as_micros());
+        if !window_trace {
+            log::trace!(target: "tessera::scanout", "crtc={} flip_sequence={} flip_time_us={} frame={frame_id} interval_us={interval_us:?} connector={connector} clock={clock} dispatch_mono_us={dispatch_mono_us:?}",
+                sample.crtc, sample.sequence, flip.duration.as_micros());
+        }
+        if gap.is_none() && !gpu_trace && !window_trace {
+            return;
+        }
+        let commit_mono_us = commit_started.map(|stamp| stamp.as_micros());
+        let render_ready =
+            crate::sync::sync_file_signal_time(render_fence.as_ref().map(AsFd::as_fd));
+        let render_ready_mono_us = render_ready.micros();
+        if window_trace {
+            log::trace!(target: "tessera::scanout",
+                "crtc={} flip_sequence={} flip_time_us={} frame={frame_id} interval_us={interval_us:?} commit_mono_us={commit_mono_us:?} render_ready_mono_us={render_ready_mono_us:?} render_ready_status={render_ready} connector={connector} clock={clock} dispatch_mono_us={dispatch_mono_us:?}",
+                sample.crtc, sample.sequence, flip.duration.as_micros());
+        }
+        if let Some(gap) = gap {
+            log::trace!(target: "tessera::scanout",
+                "gap frame={frame_id} crtc={} flip_sequence={} vblanks={} commit_mono_us={commit_mono_us:?} render_ready_mono_us={render_ready_mono_us:?} render_ready_status={render_ready} connector={connector} clock={clock} dispatch_mono_us={dispatch_mono_us:?}",
+                sample.crtc, sample.sequence, gap.vblanks);
+        }
+        if gpu_trace {
+            let commit_to_flip_us = sample.commit_to_flip_us;
+            log::trace!(
+                target: "tessera::gpu_frame",
+                "frame={frame_id} crtc={} flip_sequence={} flip_time_us={} interval_us={interval_us:?} commit_to_flip_us={commit_to_flip_us:?} render_ready_mono_us={render_ready_mono_us:?} commit_mono_us={commit_mono_us:?} render_ready_status={render_ready} connector={connector} clock={clock} dispatch_mono_us={dispatch_mono_us:?}",
+                sample.crtc,
+                sample.sequence,
+                flip.duration.as_micros(),
+            );
+        }
     }
 }
 

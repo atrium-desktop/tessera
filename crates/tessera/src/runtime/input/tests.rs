@@ -15,7 +15,6 @@ fn frame(input: tessera_shell::component::Input, had_input: bool) -> FrameState 
         had_input,
         input_pointer_only: false,
         cursor_fast_path: false,
-        pending_screenshots: Vec::new(),
     }
 }
 

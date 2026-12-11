@@ -280,12 +280,30 @@ pub enum ShellRequest {
     OpenScreenshotSelector,
 }
 
+#[derive(Default)]
+struct PanelRect {
+    pending: Option<tessera_primitives::Rect>,
+    committed: Option<tessera_primitives::Rect>,
+    visible: Option<tessera_primitives::Rect>,
+}
+
+impl PanelRect {
+    fn commit(&mut self, staged: bool) {
+        if let Some(rect) = self.pending.take() {
+            self.committed = (!rect.is_empty()).then_some(rect);
+        }
+        if !staged {
+            self.visible = self.committed;
+        }
+    }
+}
+
 pub(crate) struct ShellPanelRec {
     state: *mut State,
     resource: *mut ffi::wl_resource,
     surface: *mut SurfaceRec,
     pending_configures: Vec<(u32, tessera_primitives::Size)>,
-    configured: bool,
+    configured: Option<tessera_primitives::Size>,
     pending_reservation: Option<ShellReservation>,
     reservation: ShellReservation,
     pending_keyboard_exclusive: Option<bool>,
@@ -299,7 +317,10 @@ pub(crate) struct ShellPanelRec {
     pending_live_previews: Option<Vec<ShellLivePreview>>,
     live_previews: Vec<ShellLivePreview>,
     pending_backdrop_bodies: Option<Vec<ShellBackdropBody>>,
+    committed_backdrop_bodies: Option<Vec<ShellBackdropBody>>,
     backdrop_bodies: Vec<ShellBackdropBody>,
+    paint_bounds: PanelRect,
+    buffer_rect: PanelRect,
     keyboard_exclusive: bool,
     /// The serial of the unanswered ping, if any.
     ping: Option<u32>,
@@ -330,6 +351,8 @@ static SHELL_PANEL_IMPL: ffi::tessera_shell_panel_v1_interface_impl =
         set_live_previews: shell_panel_set_live_previews,
         pong: shell_panel_pong,
         set_backdrop_bodies: shell_panel_set_backdrop_bodies,
+        set_paint_bounds: shell_panel_set_paint_bounds,
+        set_buffer_rect: shell_panel_set_buffer_rect,
     };
 
 /// Whether `client` is the connection attached for the current shell
@@ -357,10 +380,10 @@ pub(crate) unsafe extern "C" fn shell_bind(
         if !is_shell_client(state, client) {
             return;
         }
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::tessera_shell_v1_interface,
-            version as c_int,
+            version,
             id,
         );
         if res.is_null() {
@@ -407,10 +430,10 @@ unsafe extern "C" fn shell_get_panel(
             );
             return;
         }
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_child_resource_create(
             client,
+            manager,
             &ffi::tessera_shell_panel_v1_interface,
-            ffi::wl_resource_get_version(manager),
             id,
         );
         if res.is_null() {
@@ -421,7 +444,7 @@ unsafe extern "C" fn shell_get_panel(
             resource: res,
             surface: surface_rec,
             pending_configures: Vec::new(),
-            configured: false,
+            configured: None,
             pending_reservation: None,
             reservation: ShellReservation::default(),
             pending_keyboard_exclusive: None,
@@ -434,7 +457,10 @@ unsafe extern "C" fn shell_get_panel(
             pending_live_previews: None,
             live_previews: Vec::new(),
             pending_backdrop_bodies: None,
+            committed_backdrop_bodies: None,
             backdrop_bodies: Vec::new(),
+            paint_bounds: PanelRect::default(),
+            buffer_rect: PanelRect::default(),
             keyboard_exclusive: false,
             ping: None,
             engaged: false,
@@ -497,8 +523,11 @@ unsafe extern "C" fn shell_panel_ack_configure(
             );
             return;
         };
-        (*record).pending_configures.drain(..=index);
-        (*record).configured = true;
+        (*record).configured = (*record)
+            .pending_configures
+            .drain(..=index)
+            .next_back()
+            .map(|(_, size)| size);
     }
 }
 
@@ -721,6 +750,48 @@ unsafe extern "C" fn shell_panel_set_backdrop_bodies(
     }
 }
 
+unsafe extern "C" fn shell_panel_set_paint_bounds(
+    _client: *mut ffi::wl_client,
+    resource: *mut ffi::wl_resource,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+) {
+    unsafe {
+        let record = ffi::wl_resource_get_user_data(resource) as *mut ShellPanelRec;
+        if let Some(record) = record.as_mut() {
+            record.paint_bounds.pending = Some(tessera_primitives::Rect::new(
+                x,
+                y,
+                width.min(i32::MAX as u32) as i32,
+                height.min(i32::MAX as u32) as i32,
+            ));
+        }
+    }
+}
+
+unsafe extern "C" fn shell_panel_set_buffer_rect(
+    _client: *mut ffi::wl_client,
+    resource: *mut ffi::wl_resource,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+) {
+    unsafe {
+        let record = ffi::wl_resource_get_user_data(resource) as *mut ShellPanelRec;
+        if let Some(record) = record.as_mut() {
+            record.buffer_rect.pending = Some(tessera_primitives::Rect::new(
+                x,
+                y,
+                width.min(i32::MAX as u32) as i32,
+                height.min(i32::MAX as u32) as i32,
+            ));
+        }
+    }
+}
+
 unsafe extern "C" fn shell_panel_pong(
     _client: *mut ffi::wl_client,
     resource: *mut ffi::wl_resource,
@@ -753,6 +824,21 @@ unsafe fn queue_request(resource: *mut ffi::wl_resource, request: ShellRequest) 
 /// Requests a shell generation may have outstanding between two iterations.
 const SHELL_REQUEST_CAPACITY: usize = 32;
 
+/// Publish the clip belonging to a newly readable panel buffer. A request
+/// received after its commit still belongs to the next commit.
+pub(crate) unsafe fn shell_panel_buffer_promoted(surface: *mut SurfaceRec) {
+    unsafe {
+        if let Some(panel) = ((*surface).shell_panel as *mut ShellPanelRec).as_mut() {
+            panel.paint_bounds.visible = panel.paint_bounds.committed;
+            panel.buffer_rect.visible = panel.buffer_rect.committed;
+            if let Some(bodies) = panel.committed_backdrop_bodies.take() {
+                panel.backdrop_bodies = bodies;
+            }
+            sync_keyboard(panel);
+        }
+    }
+}
+
 /// Latch the panel's double-buffered role state on `wl_surface.commit`.
 pub(crate) unsafe fn shell_panel_surface_committed(surface: *mut SurfaceRec) {
     unsafe {
@@ -760,7 +846,8 @@ pub(crate) unsafe fn shell_panel_surface_committed(surface: *mut SurfaceRec) {
             return;
         }
         let record = (*surface).shell_panel as *mut ShellPanelRec;
-        if (*surface).mapped && !(*record).configured {
+        let staged = (*surface).staged_dmabuf.is_some();
+        if ((*surface).mapped || staged) && (*record).configured.is_none() {
             ffi::wl_resource_post_error(
                 (*record).resource,
                 ffi::TESSERA_SHELL_PANEL_V1_ERROR_UNCONFIGURED_BUFFER,
@@ -795,9 +882,14 @@ pub(crate) unsafe fn shell_panel_surface_committed(surface: *mut SurfaceRec) {
             (*record).live_previews = previews;
         }
         if let Some(bodies) = (*record).pending_backdrop_bodies.take() {
+            (*record).committed_backdrop_bodies = Some(bodies);
+        }
+        if !staged && let Some(bodies) = (*record).committed_backdrop_bodies.take() {
             (*record).backdrop_bodies = bodies;
         }
-        if !(*surface).mapped {
+        (*record).paint_bounds.commit(staged);
+        (*record).buffer_rect.commit(staged);
+        if !(*surface).mapped && !staged {
             (*record).backdrop_bodies.clear();
         }
         sync_keyboard(record);
@@ -1061,7 +1153,7 @@ impl crate::Server {
                 .pending_configures
                 .last()
                 .map(|(_, size)| *size)
-                .or_else(|| (!surface.is_null()).then(|| crate::surface_logical_size(&*surface)));
+                .or((*record).configured);
             if latest != Some(size) {
                 send_configure(record);
             }
@@ -1271,7 +1363,11 @@ impl crate::Server {
     pub fn shell_panel_frames(&self) -> Vec<crate::SurfacePixels<'_>> {
         shell_panel_presented(&self.state)
             .filter(|surface| !surface.content_is_dmabuf && !surface.pixels.is_empty())
-            .map(|surface| crate::server::surface_pixels_at(surface, surface.position))
+            .map(|surface| {
+                let mut frame = crate::server::surface_pixels_at(surface, surface.position);
+                self.place_panel_buffer(surface, &mut frame.geometry);
+                frame
+            })
             .into_iter()
             .collect()
     }
@@ -1280,9 +1376,65 @@ impl crate::Server {
     pub fn shell_panel_dmabuf_frames(&self) -> Vec<crate::SurfaceDmabuf> {
         shell_panel_presented(&self.state)
             .filter(|surface| surface.content_is_dmabuf)
-            .and_then(|surface| crate::server::surface_dmabuf_at(surface, surface.position))
+            .and_then(|surface| {
+                let mut frame = crate::server::surface_dmabuf_at(surface, surface.position)?;
+                self.place_panel_buffer(surface, &mut frame.geometry);
+                Some(frame)
+            })
             .into_iter()
             .collect()
+    }
+
+    fn place_panel_buffer(
+        &self,
+        surface: &SurfaceRec,
+        geometry: &mut tessera_primitives::SurfaceGeometry,
+    ) {
+        geometry.output_clip = self.panel_paint_clip(surface);
+        // Retirement clears the role pointer synchronously. Geometry follows
+        // the readable buffer even when a differently sized one is staged.
+        let panel = unsafe { (surface.shell_panel as *const ShellPanelRec).as_ref() };
+        if let Some(rect) = panel.and_then(|r| r.buffer_rect.visible) {
+            geometry.position.x = geometry.position.x.saturating_add(rect.origin.x);
+            geometry.position.y = geometry.position.y.saturating_add(rect.origin.y);
+            geometry.viewport_dst = Some(rect.size);
+        }
+    }
+
+    pub(crate) fn panel_input_extent(
+        &self,
+        surface: &SurfaceRec,
+    ) -> Option<tessera_primitives::Size> {
+        let panel = unsafe { (surface.shell_panel as *const ShellPanelRec).as_ref()? };
+        panel
+            .buffer_rect
+            .visible
+            .map(|_| self.state.output_geometry.logical_size())
+    }
+
+    fn panel_paint_clip(&self, surface: &SurfaceRec) -> Option<tessera_primitives::Rect> {
+        // SAFETY: role destruction clears the surface's pointer synchronously.
+        let panel = unsafe { (surface.shell_panel as *const ShellPanelRec).as_ref()? };
+        let rect = panel.paint_bounds.visible?;
+        let size = self.state.output_geometry.logical_size();
+        let x0 = rect.origin.x.clamp(0, size.w.max(0));
+        let y0 = rect.origin.y.clamp(0, size.h.max(0));
+        let x1 = rect
+            .origin
+            .x
+            .saturating_add(rect.size.w)
+            .clamp(0, size.w.max(0));
+        let y1 = rect
+            .origin
+            .y
+            .saturating_add(rect.size.h)
+            .clamp(0, size.h.max(0));
+        Some(tessera_primitives::Rect::new(
+            surface.position.x.saturating_add(x0),
+            surface.position.y.saturating_add(y0),
+            x1 - x0,
+            y1 - y0,
+        ))
     }
 }
 

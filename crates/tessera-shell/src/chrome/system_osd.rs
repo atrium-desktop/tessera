@@ -357,13 +357,21 @@ impl Chrome for SystemOsd {
         (OSD_HOLD_MS..OSD_TTL_MS).contains(&age)
     }
 
-    /// The exact instant the reading crosses its window, so the host schedules
-    /// one wake instead of pumping frames to discover it.
+    /// The exact instant the reading transitions from hold to fade (or expires
+    /// under reduced motion), so the host schedules one wake instead of pumping
+    /// frames to discover it.
     fn animation_deadline_in(&self) -> Option<std::time::Duration> {
-        let age = self.now_ms.saturating_sub(self.raised_ms);
         self.current.as_ref()?;
-        (age < OSD_TTL_MS)
-            .then(|| std::time::Duration::from_millis(OSD_TTL_MS.saturating_sub(age).max(1)))
+        let age = self.now_ms.saturating_sub(self.raised_ms);
+        if age >= OSD_TTL_MS {
+            return None;
+        }
+        let next_ms = if self.reduced_motion || age >= OSD_HOLD_MS {
+            OSD_TTL_MS - age
+        } else {
+            OSD_HOLD_MS - age
+        };
+        Some(std::time::Duration::from_millis(next_ms.max(1)))
     }
 
     fn damage_regions(&self, _windows: &[Window], display: (f32, f32)) -> Option<Vec<Rect>> {

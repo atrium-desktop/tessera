@@ -939,7 +939,7 @@ impl Server {
         if physical
             && synthetic_target.is_none()
             && let Some(panel) = extensions::shell_panel_presented(&self.state)
-            && surface_accepts_point(panel, x, y)
+            && crate::surface_accepts_point_in(panel, x, y, self.panel_input_extent(panel))
         {
             hit = panel.resource;
         }

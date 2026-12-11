@@ -103,6 +103,13 @@ impl IconCache {
 pub const DEFAULT_APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/unknown.png");
 pub const DEFAULT_ICON_KEY: &str = "__tessera_default_app_icon__";
 
+/// Dock application-launcher icon variants for dark and light appearances.
+pub const LAUNCHER_ICON_DARK_SVG: &[u8] =
+    include_bytes!("../../../assets/icons/applications-dark.svg");
+pub const LAUNCHER_ICON_LIGHT_SVG: &[u8] =
+    include_bytes!("../../../assets/icons/applications-light.svg");
+pub use crate::component::{LAUNCHER_ICON_DARK_KEY, LAUNCHER_ICON_LIGHT_KEY};
+
 /// Raster extent for an application icon: the launcher asks for a large logical
 /// icon, so it scales with the output while the texture stays bounded.
 ///
@@ -313,15 +320,13 @@ fn decode_asset(path: &std::path::Path, extent: u32) -> Option<tessera_assets::R
         .ok()
 }
 
-/// Decode every application and HUD icon into premultiplied BGRA8 pixels. Runs on
-/// the app-scan worker thread: no GPU work, only file I/O and in-process vector
-/// compilation.
-pub fn decode_icons(
-    apps: &[tessera_desktop::app::Entry],
-    icon_theme: &str,
-    icon_scale: u32,
-) -> Vec<DecodedIcon> {
-    let mut decoded = Vec::new();
+/// Decode the embedded built-in icons (default unknown-application icon and
+/// light/dark application-launcher variants) into premultiplied BGRA8 pixels.
+///
+/// Pure in-memory decode with no filesystem scan, suitable for seeding the
+/// initial icon cache before the background XDG catalog scan completes.
+pub fn decode_builtin_icons(icon_scale: u32) -> Vec<DecodedIcon> {
+    let mut decoded = Vec::with_capacity(3);
     let extent = icon_raster_extent(icon_scale);
 
     // Default application fallback icon decoded from the embedded PNG (ADR-0207).
@@ -340,6 +345,53 @@ pub fn decode_icons(
     } else {
         log::warn!("icon: the embedded default icon did not decode");
     }
+
+    // Dock application-launcher icons for dark and light appearances.
+    for (key, svg_bytes) in [
+        (LAUNCHER_ICON_DARK_KEY, LAUNCHER_ICON_DARK_SVG),
+        (LAUNCHER_ICON_LIGHT_KEY, LAUNCHER_ICON_LIGHT_SVG),
+    ] {
+        match tessera_assets::VectorDocument::parse(svg_bytes)
+            .and_then(|document| document.rasterize(extent))
+        {
+            Ok(raster) => decoded.push(DecodedIcon {
+                keys: vec![key.to_string()],
+                width: raster.width(),
+                height: raster.height(),
+                bgra: raster.into_bgra(),
+                overwrite: false,
+            }),
+            Err(error) => {
+                log::warn!("icon: embedded launcher icon {key:?} did not decode: {error}");
+            }
+        }
+    }
+
+    decoded
+}
+
+/// Upload the embedded built-in icons into a fresh [`IconCache`].
+///
+/// Called at startup before the first frame so the Dock's Applications tile and
+/// unknown-application fallback render with their canonical textures from frame
+/// one, before the asynchronous XDG scan finishes.
+pub fn build_builtin_icon_cache(device: &optics_gfx::Device, icon_scale: u32) -> IconCache {
+    let decoded = decode_builtin_icons(icon_scale);
+    let mut cache = IconCache::empty();
+    cache.upload_range(device, &decoded, 0..decoded.len());
+    cache
+}
+
+/// Decode every application and HUD icon into premultiplied BGRA8 pixels. Runs on
+/// the app-scan worker thread: no GPU work, only file I/O and in-process vector
+/// compilation.
+pub fn decode_icons(
+    apps: &[tessera_desktop::app::Entry],
+    icon_theme: &str,
+    icon_scale: u32,
+) -> Vec<DecodedIcon> {
+    let mut decoded = decode_builtin_icons(icon_scale);
+    let extent = icon_raster_extent(icon_scale);
 
     for entry in apps {
         let Some(path) = &entry.icon_path else {
@@ -595,6 +647,57 @@ mod tests {
     }
 
     #[test]
+    fn launcher_icons_decode_for_dark_and_light_modes() {
+        let dark = tessera_assets::VectorDocument::parse(LAUNCHER_ICON_DARK_SVG)
+            .expect("dark launcher icon parses")
+            .rasterize(64)
+            .expect("dark launcher icon rasterizes");
+        let light = tessera_assets::VectorDocument::parse(LAUNCHER_ICON_LIGHT_SVG)
+            .expect("light launcher icon parses")
+            .rasterize(64)
+            .expect("light launcher icon rasterizes");
+        assert_eq!((dark.width(), dark.height()), (64, 64));
+        assert_eq!((light.width(), light.height()), (64, 64));
+
+        // Outer canvas corners must be transparent (original square background removed).
+        assert_eq!(
+            dark.as_bgra()[3],
+            0,
+            "dark icon top-left corner transparent"
+        );
+        assert_eq!(
+            light.as_bgra()[3],
+            0,
+            "light icon top-left corner transparent"
+        );
+
+        // Sample the upper squircle body above the search bar (x=32, y=8):
+        // dark variant must be dark graphite, light variant must be bright white.
+        let sample = (8 * 64 + 32) * 4;
+        let dark_body = &dark.as_bgra()[sample..sample + 4];
+        let light_body = &light.as_bgra()[sample..sample + 4];
+        assert_eq!(dark_body[3], 255, "dark squircle body is opaque");
+        assert_eq!(light_body[3], 255, "light squircle body is opaque");
+        assert!(
+            dark_body[2] < 100 && light_body[2] > 220,
+            "expected dark body ({dark_body:?}) vs light body ({light_body:?})"
+        );
+
+        // Verify the full `decode_icons` pipeline emits both launcher variants
+        // under their canonical keys at the scaled raster extent.
+        let decoded = decode_icons(&[], "__tessera_test_no_theme__", 1);
+        let extent = icon_raster_extent(1);
+        for key in [LAUNCHER_ICON_DARK_KEY, LAUNCHER_ICON_LIGHT_KEY] {
+            let icon = decoded
+                .iter()
+                .find(|icon| icon.keys.iter().any(|k| k == key))
+                .unwrap_or_else(|| panic!("decode_icons missing {key}"));
+            assert_eq!((icon.width, icon.height), (extent, extent));
+            assert_eq!(icon.bgra.len(), (extent * extent * 4) as usize);
+        }
+    }
+
+    #[test]
     fn every_resolved_icon_extension_has_a_decoder() {
         // The resolver may only return files the decoder can paint. XPM was
         // advertised once with no decoder behind it, so the asset silently
@@ -604,6 +707,24 @@ mod tests {
                 tessera_assets::supports_extension(extension),
                 "resolver advertises {extension} with no decoder"
             );
+        }
+    }
+
+    #[test]
+    fn builtin_icons_include_default_and_launcher_variants() {
+        let decoded = decode_builtin_icons(1);
+        let extent = icon_raster_extent(1);
+        for key in [
+            DEFAULT_ICON_KEY,
+            LAUNCHER_ICON_DARK_KEY,
+            LAUNCHER_ICON_LIGHT_KEY,
+        ] {
+            let icon = decoded
+                .iter()
+                .find(|icon| icon.keys.iter().any(|k| k == key))
+                .unwrap_or_else(|| panic!("decode_builtin_icons missing {key}"));
+            assert_eq!((icon.width, icon.height), (extent, extent));
+            assert_eq!(icon.bgra.len(), (extent * extent * 4) as usize);
         }
     }
 

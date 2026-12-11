@@ -31,7 +31,7 @@ committed; the verification criteria are.
 | [M7](#m7-multi-output-and-input-completeness) | Multi-output, mixed DPI, gestures, tablet, color | In progress |
 | [M8](#m8-xwayland-and-application-coverage) | XWayland integration and broad application coverage | Descoped |
 | [M9](#m9-polish-and-completeness) | Animations, overview, notifications, accessibility | In progress (screen-reader hooks remain) |
-| [M10](#m10-the-agent-phase) | The agent adaptation layer | In progress (framing) |
+| [M10](#m10-the-agent-phase) | Delegated interaction groups, observation-bound input and verified outcomes | In progress (domain and input foundations implemented) |
 
 ## M0: Nested Bring-up
 
@@ -349,26 +349,23 @@ defined scope, never a special client of the compositor.
 **Status.** In progress. Durable window ids, the mutation journal, fail-closed
 named scopes and leases, deterministic floating-window geometry, bounded
 target-local input, sealed-descriptor pixel capture, independent Interaction Domain seats
-and virtual outputs, transferable interaction authority, damage-driven
-observation, and cgroup-owned application sandboxes are implemented
+and virtual outputs, transferable interaction authority, window observations,
+and cgroup-owned application sandboxes are implemented
 ([ADR-0040](../adr/0040-realms-seats-and-transferable-interaction-authority.md)
 through
 [ADR-0042](../adr/0042-mount-scoped-realm-portals-and-cgroup-sandboxes.md)).
-The blueprint is in
-[The Agent Phase](agent-phase.md); decisions are recorded in
-[ADR-0031](../adr/0031-agent-as-scoped-ipc-client.md) and its follow-ons.
-The remaining
-desktop-dependent semantic surface (semantic element trees) stays open;
-per-window content capture landed with protocol 26
-([ADR-0117](../adr/0117-per-window-content-capture.md)).
+The current [Agent architecture](agent-phase.md) includes per-window content
+capture and a distinct, observation-bound directed domain capture. Application
+toolkits own widget semantics. The [computer-use roadmap](computer-use-roadmap.md)
+covers group reclaim, capture-space input, receipt recovery, scoped waits and
+qualification on a shared desktop.
 
 The `tessera-mcp` integration closes the client-side Interaction Domain loop:
 an MCP-compatible agent discovers scoped tools through the bridge, while the
 bridge manages one recoverable Agent Interaction Domain across application
 launch, authority transfer, directed capture, bounded input, and revocation.
-Agent products live out of tree; Tessera ships the platform bridge and the
-authority backend, never an agent runtime or frontend. Voice activation and
-shell-native conversation chrome remain follow-up product surfaces
+Tessera ships the platform bridge and the authority backend. Agent runtimes
+and conversation interfaces live in the external product
 ([ADR-0047](../adr/0047-neenee-agent-realm-platform-bridge.md),
 [ADR-0087](../adr/0087-aegis-mcp-standalone-platform-bridge-crate.md),
 [ADR-0113](../adr/0113-platform-ai-backend-and-agent-product-removal.md)).

@@ -31,6 +31,18 @@ pub(super) struct DamageTracking {
     /// `SurfaceDamageFrame` seam. The maps swap in place per frame so the
     /// generation diff never freshly heap-allocates.
     pub(super) client_damage: ClientDamageTracker,
+    /// Previous workspace selection on each output. The published workspace
+    /// snapshot also changes when a window merely joins the current page.
+    pub(super) active_workspaces: Vec<(
+        tessera_primitives::OutputId,
+        Option<tessera_primitives::WorkspaceId>,
+    )>,
+    pub(super) isolated_window_change:
+        Option<(tessera_primitives::Rect, Vec<tessera_primitives::Rect>)>,
+    pub(super) human_only_domains: bool,
+    /// Output revision and clear color of the identical static background
+    /// written to every slot of the single startup target.
+    pub(super) startup_backdrop: Option<(u64, u32)>,
     /// (overview, window switcher, keyboard capture, screenshot selector,
     /// modal/exclusive active) at the last assessment — modal chrome changes
     /// outside signed paths. Shell-owned surfaces report their own damage.
@@ -59,22 +71,44 @@ pub(super) struct DamageTracking {
     /// history; this is only the pre-submit transaction carry. Unioned into the
     /// next assessment and cleared by the next successful submit.
     pub(super) pending_damage: Option<FrameDamage>,
-    /// Wall-clock minute of the last presented frame; a rollover forces one
-    /// frame so the status-bar clock cannot go stale while idle.
-    pub(super) last_present_minute: Option<u64>,
-    /// Shell mutations applied outside the signed paths (status poller,
-    /// config reload, app rescan, IPC settings/Interaction Domain control) since the last
-    /// assessment.
-    pub(super) chrome_dirty: bool,
+    /// Compositor-owned chrome or compositor-drawn frame/shadow mutations
+    /// applied outside the signed revision paths since the last assessment.
+    /// Out-of-process `tessera-shell` panels arrive as Wayland surface damage
+    /// and never set this flag (ADR-0297).
+    chrome_dirty: bool,
+    /// Output presentation policy (e.g., `[[output]] vrr`) changed via config
+    /// reload and must be re-derived without forcing a full-output repaint.
+    output_policy_dirty: bool,
     /// Set when the output was resized/recreated; the next frame must render
     /// in full regardless of damage.
     pub(super) force_full_redraw: bool,
+    pub(super) assessment_sequence: u64,
     /// Previously active window ID; focus change dirties the active border
     /// and shadow of the transitioning windows.
     pub(super) last_focused_window: Option<tessera_desktop::window::WindowId>,
 }
 
 impl DamageTracking {
+    pub(super) fn mark_chrome_dirty(&mut self) {
+        self.chrome_dirty = true;
+    }
+
+    pub(super) fn chrome_dirty(&self) -> bool {
+        self.chrome_dirty
+    }
+
+    pub(super) fn clear_chrome_dirty(&mut self) {
+        self.chrome_dirty = false;
+    }
+
+    pub(super) fn mark_output_policy_dirty(&mut self) {
+        self.output_policy_dirty = true;
+    }
+
+    pub(super) fn take_output_policy_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.output_policy_dirty)
+    }
+
     /// Clear all cached hardware/software cursor baselines so the next frame
     /// unconditionally reprograms the KMS cursor plane or repaints the cursor.
     pub(super) fn reset_cursor_baseline(&mut self) {
@@ -107,6 +141,7 @@ pub(super) struct OutputTarget {
     /// blits, avoiding per-frame Vulkan image import and layout transitions
     /// (ADR-0250, `[INV-ARCH-160]`).
     pub(super) import_cache: output_target::TargetImportCache,
+    pub(super) gpu_timing: gpu_timing::GpuTiming,
     pub(super) canvas: optics_gfx::Canvas,
     pub(super) surface: optics_gfx::Surface,
     pub(super) mode: (u32, u32),
@@ -347,6 +382,7 @@ pub(super) struct CompositorRuntime<'engine> {
     pub(super) frame_telemetry: tessera_composite::presentation::FrameTelemetry,
     /// In-flight per-stage profile populated during `render_and_present`.
     pub(super) active_frame_profile: tessera_composite::presentation::FrameProfile,
+    pub(super) gpu_timing: gpu_timing::GpuTiming,
     // Rust drops fields in declaration order. The canvas and its Vulkan
     // surface must disappear before a nested host tears down the Wayland
     // display that owns the swapchain's wl_buffers. gfx resources retain the
@@ -354,7 +390,7 @@ pub(super) struct CompositorRuntime<'engine> {
     pub(super) canvas: &'engine mut optics_gfx::Canvas,
     pub(super) surface: &'engine mut optics_gfx::Surface,
     pub(super) host: &'engine mut Host,
-    pub(super) device: &'engine mut optics_gfx::Device,
+    pub(super) device: &'engine optics_gfx::Device,
     /// Compositor-side blurred window shadows (ADR-0139): owns the Optics
     /// shadow filter and per-slot mask targets; renders at the frame's pass
     /// boundary, composites inside the output pass.

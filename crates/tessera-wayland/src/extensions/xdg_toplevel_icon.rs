@@ -44,10 +44,10 @@ pub(crate) unsafe extern "C" fn xdg_toplevel_icon_manager_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::xdg_toplevel_icon_manager_v1_interface,
-            version as c_int,
+            version,
             id,
         );
         if res.is_null() {
@@ -72,9 +72,12 @@ unsafe extern "C" fn xdg_toplevel_icon_manager_create_icon(
     id: u32,
 ) {
     unsafe {
-        let ver = ffi::wl_resource_get_version(mgr);
-        let res =
-            ffi::checked_resource_create(client, &ffi::xdg_toplevel_icon_v1_interface, ver, id);
+        let res = ffi::checked_child_resource_create(
+            client,
+            mgr,
+            &ffi::xdg_toplevel_icon_v1_interface,
+            id,
+        );
         if res.is_null() {
             return;
         }

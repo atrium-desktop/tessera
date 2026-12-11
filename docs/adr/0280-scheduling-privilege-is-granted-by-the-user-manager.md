@@ -16,6 +16,7 @@ negative_knowledge: true
 - Deciders: Tessera Maintainers
 - Amends: [ADR-0199](0199-realtime-compositor-scheduling.md)
 
+- Amended by: [ADR-0302](0302-end-to-end-high-priority-presentation-and-slow-client-isolation.md) — *End-to-end high-priority presentation and slow-client isolation*: `RLIMIT_RTTIME` bounds the realtime frame thread, and `CAP_SYS_NICE` is diagnosed for GPU queue priority
 ---
 
 ## Context and Problem Statement

@@ -15,7 +15,15 @@ mod command_entry;
 mod display_mirror;
 #[cfg(feature = "native")]
 mod multi_gpu_outputs;
+#[cfg(any(feature = "window-pacing", feature = "optics-window-pacing"))]
+mod pace_client;
+#[cfg(feature = "native")]
+mod real_wayland_mcp;
+#[cfg(feature = "window-pacing")]
+mod reference_window_pace;
 #[cfg(feature = "native")]
 mod shell_client;
 #[cfg(feature = "native")]
 mod tray_smoke;
+#[cfg(feature = "optics-window-pacing")]
+mod window_pace;

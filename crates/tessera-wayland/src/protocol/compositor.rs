@@ -26,12 +26,8 @@ pub(crate) unsafe extern "C" fn compositor_bind(
             return;
         }
         (*state).ensure_client(client);
-        let res = ffi::checked_resource_create(
-            client,
-            &ffi::wl_compositor_interface,
-            version as c_int,
-            id,
-        );
+        let res =
+            ffi::checked_bound_resource_create(client, &ffi::wl_compositor_interface, version, id);
         if res.is_null() {
             return;
         }
@@ -52,7 +48,8 @@ unsafe extern "C" fn compositor_create_surface(
     unsafe {
         let state = ffi::wl_resource_get_user_data(compositor) as *mut State;
         let ver = ffi::wl_resource_get_version(compositor);
-        let surface = ffi::checked_resource_create(client, &ffi::wl_surface_interface, ver, id);
+        let surface =
+            ffi::checked_child_resource_create(client, compositor, &ffi::wl_surface_interface, id);
         if surface.is_null() {
             return;
         }
@@ -123,8 +120,8 @@ unsafe extern "C" fn compositor_create_region(
     id: u32,
 ) {
     unsafe {
-        let ver = ffi::wl_resource_get_version(compositor);
-        let region = ffi::checked_resource_create(client, &ffi::wl_region_interface, ver, id);
+        let region =
+            ffi::checked_child_resource_create(client, compositor, &ffi::wl_region_interface, id);
         if region.is_null() {
             return;
         }
@@ -264,18 +261,32 @@ pub(crate) fn accumulate_committed_damage(
     pending: &[tessera_primitives::Rect],
     unknown_full: bool,
 ) {
-    if rec.committed_damage_full {
+    accumulate_damage(
+        &mut rec.committed_damage,
+        &mut rec.committed_damage_full,
+        pending,
+        unknown_full,
+    );
+}
+
+fn accumulate_damage(
+    rects: &mut Vec<tessera_primitives::Rect>,
+    full: &mut bool,
+    pending: &[tessera_primitives::Rect],
+    unknown_full: bool,
+) {
+    if *full {
         return;
     }
     if unknown_full {
-        rec.committed_damage.clear();
-        rec.committed_damage_full = true;
+        rects.clear();
+        *full = true;
         return;
     }
     for &rect in pending {
-        if insert_damage_rect(&mut rec.committed_damage, rect) {
-            rec.committed_damage.clear();
-            rec.committed_damage_full = true;
+        if insert_damage_rect(rects, rect) {
+            rects.clear();
+            *full = true;
             break;
         }
     }
@@ -384,7 +395,8 @@ unsafe extern "C" fn surface_get_release(
         if rec.is_null() {
             return;
         }
-        let cb = ffi::checked_resource_create(client, &ffi::wl_callback_interface, 1, callback_id);
+        let cb =
+            ffi::checked_fixed_v1_resource_create(client, &ffi::wl_callback_interface, callback_id);
         if cb.is_null() {
             return;
         }
@@ -404,12 +416,7 @@ unsafe extern "C" fn release_callback_resource_destroy(resource: *mut ffi::wl_re
         if rec.is_null() {
             return;
         }
-        (*rec)
-            .pending_release_callbacks
-            .retain(|&cb| cb != resource);
-        (*rec)
-            .current_release_callbacks
-            .retain(|&cb| cb != resource);
+        (*rec).forget_buffer_release_callback(resource);
         if !(*rec).state.is_null() {
             for retired in &mut (*(*rec).state).retired_buffer_releases {
                 retired.release_callbacks.retain(|&cb| cb != resource);
@@ -437,11 +444,179 @@ pub(crate) fn buffer_retirement(presented: bool) -> BufferRetirement {
     }
 }
 
+const WL_EVENT_READABLE: u32 = 0x01;
+
+type WlEventLoopFdFunc = unsafe extern "C" fn(fd: c_int, mask: u32, data: *mut c_void) -> c_int;
+
+unsafe extern "C" {
+    fn wl_event_loop_add_fd(
+        loop_: *mut ffi::wl_event_loop,
+        fd: c_int,
+        mask: u32,
+        func: WlEventLoopFdFunc,
+        data: *mut c_void,
+    ) -> *mut c_void;
+    fn wl_event_source_remove(source: *mut c_void) -> c_int;
+}
+
+unsafe extern "C" fn staged_dmabuf_fence_ready_cb(
+    _fd: c_int,
+    _mask: u32,
+    data: *mut c_void,
+) -> c_int {
+    let rec = data as *mut SurfaceRec;
+    unsafe {
+        let _ = promote_staged_dmabuf(rec, crate::monotonic_ns());
+    }
+    0
+}
+
+/// Register a Wayland epoll watch on a staged dma-buf's materialized `sync_file`
+/// fd so the compositor wakes in microseconds when the GPU fence signals without
+/// any polling (ADR-0302 `[INV-ARCH-103]`).
+pub(crate) unsafe fn arm_staged_dmabuf_fence_watch(rec: *mut SurfaceRec) {
+    unsafe {
+        if rec.is_null() || (*rec).display.is_null() {
+            return;
+        }
+        let Some(staged) = (*rec).staged_dmabuf.as_mut() else {
+            return;
+        };
+        if !staged.fence_event_source.is_null() {
+            return;
+        }
+        let fd = staged.dmabuf.resolved_acquire_fence();
+        if fd < 0 {
+            return;
+        }
+        let loop_ = ffi::wl_display_get_event_loop((*rec).display);
+        if loop_.is_null() {
+            return;
+        }
+        staged.fence_event_source = wl_event_loop_add_fd(
+            loop_,
+            fd,
+            WL_EVENT_READABLE,
+            staged_dmabuf_fence_ready_cb,
+            rec as *mut c_void,
+        );
+    }
+}
+
+/// Immediately retire any staged (never-presented) dma-buf commit on `rec`,
+/// removing its epoll watch first, then releasing its `wl_buffer`, signaling
+/// release callbacks/syncobj, discarding its presentation feedback, and
+/// preserving its frame callbacks so the client is never starved. The caller
+/// replacing it with another buffer carries forward its damage
+/// (ADR-0302 `[INV-ARCH-103]`).
+unsafe fn retire_staged_dmabuf(rec: *mut SurfaceRec) -> StagedCommitDamage {
+    unsafe {
+        if rec.is_null() {
+            return StagedCommitDamage::default();
+        }
+        let Some(mut staged) = (*rec).staged_dmabuf.take() else {
+            return StagedCommitDamage::default();
+        };
+        if !staged.fence_event_source.is_null() {
+            wl_event_source_remove(staged.fence_event_source);
+            staged.fence_event_source = std::ptr::null_mut();
+        }
+        if !staged.buffer.is_null() {
+            ffi::wl_resource_post_event(staged.buffer, ffi::WL_BUFFER_RELEASE);
+        }
+        for cb in staged.release_callbacks.drain(..) {
+            if !cb.is_null() {
+                ffi::wl_resource_post_event(cb, ffi::WL_CALLBACK_DONE, 0u32);
+                ffi::wl_resource_destroy(cb);
+            }
+        }
+        if let Some(ref mut release) = staged.syncobj_release {
+            release.signal_completed();
+        }
+        // A superseded staged frame will never be presented: discard its
+        // presentation feedback and forward its frame callbacks so the client
+        // keeps its pacing signal.
+        extensions::discard_feedback(rec, staged.presentation_feedback);
+        (*rec).frame_callbacks.append(&mut staged.frame_callbacks);
+        staged.damage
+    }
+}
+
+/// Promote a staged dma-buf commit into `rec`'s live buffer once its explicit
+/// acquire fence signals (or the bounded hold-back deadline expires).
+/// Returns `true` if a promotion occurred.
+pub(crate) unsafe fn promote_staged_dmabuf(rec: *mut SurfaceRec, now_ns: u64) -> bool {
+    unsafe {
+        if rec.is_null() {
+            return false;
+        }
+        let Some(staged) = (*rec).staged_dmabuf.as_ref() else {
+            return false;
+        };
+        let acquire_ready = staged.dmabuf.is_acquire_ready();
+        let held_ns = now_ns.saturating_sub(staged.staged_at_ns);
+        // A stalled producer in the supervised shell cannot hold the output
+        // queue hostage. Until it signals the rest of the desktop stays usable.
+        let panel = !(*rec).shell_panel.is_null();
+        if !acquire_ready && (panel || held_ns < STAGED_DMABUF_HOLD_DEADLINE_NS) {
+            // If a deferred syncobj point just materialized into a sync_file,
+            // attach the zero-polling epoll watch now.
+            arm_staged_dmabuf_fence_watch(rec);
+            return false;
+        }
+        let Some(mut staged) = (*rec).staged_dmabuf.take() else {
+            return false;
+        };
+        if !staged.fence_event_source.is_null() {
+            wl_event_source_remove(staged.fence_event_source);
+            staged.fence_event_source = std::ptr::null_mut();
+        }
+        let first_panel = panel && !(*rec).mapped;
+        retire_surface_buffer(rec);
+        let extent_changed =
+            ((*rec).width, (*rec).height) != (staged.dmabuf.width, staged.dmabuf.height);
+        (*rec).width = staged.dmabuf.width;
+        (*rec).height = staged.dmabuf.height;
+        (*rec).dmabuf = Some(staged.dmabuf);
+        (*rec).pixels.clear();
+        (*rec).content_is_dmabuf = true;
+        (*rec).generation = (*rec).generation.wrapping_add(1);
+        (*rec).mapped = true;
+        (*rec).current_buffer = staged.buffer;
+        extensions::shell_panel_buffer_promoted(rec);
+        if first_panel {
+            update_surface_enter_leave_events(rec, false);
+            schedule_pointer_rehit((*rec).state, None);
+        }
+        (*rec).current_release_callbacks = staged.release_callbacks;
+        (*rec).current_syncobj_release = staged.syncobj_release;
+        (*rec).frame_callbacks.append(&mut staged.frame_callbacks);
+        (*rec)
+            .presentation_feedback
+            .append(&mut staged.presentation_feedback);
+        (*rec).current_buffer_presented_outputs.clear();
+        (*rec).current_buffer_presented_all = false;
+        accumulate_committed_damage(
+            &mut *rec,
+            &staged.damage.rects,
+            staged.damage.full || extent_changed,
+        );
+        if log::log_enabled!(target: crate::app_frame::TARGET, log::Level::Trace) {
+            crate::app_frame::promoted(rec, now_ns, held_ns, acquire_ready);
+        }
+        true
+    }
+}
+
 unsafe fn retire_surface_buffer(rec: *mut SurfaceRec) {
     unsafe {
         if rec.is_null() || (*rec).state.is_null() {
             return;
         }
+        // A replacement cannot present the old content. SHM and single-pixel
+        // buffers may already have received wl_buffer.release at this point.
+        let superseded = std::mem::take(&mut (*rec).presentation_feedback);
+        extensions::discard_feedback(rec, superseded);
         let buffer = std::mem::replace(&mut (*rec).current_buffer, std::ptr::null_mut());
         let mut release_callbacks = std::mem::take(&mut (*rec).current_release_callbacks);
         let mut syncobj_release = (*rec).current_syncobj_release.take();
@@ -506,9 +681,8 @@ pub(crate) unsafe extern "C" fn surface_commit(
         // surface-local extent moves that coordinate space; rectangles already
         // accumulated earlier in this render interval can no longer be
         // reinterpreted in the new one. Capture the old extent now, before the
-        // pending state is latched. A viewport/transform change that preserves
-        // the extent still bumps the generation below, but does not invalidate
-        // the accumulated rectangles.
+        // pending state is latched. A change in viewport sampling or buffer
+        // transform also invalidates the old rectangles at the same extent.
         let old_surface_extent = tessera_primitives::SurfaceGeometry {
             transform: (*rec).buffer_transform,
             buffer_scale: (*rec).buffer_scale,
@@ -530,12 +704,18 @@ pub(crate) unsafe extern "C" fn surface_commit(
         let alpha_changed =
             ((*rec).alpha_multiplier - (*rec).pending_alpha_multiplier).abs() > f32::EPSILON;
         let color_repr_changed = (*rec).color_representation != (*rec).pending_color_representation;
-        let visual_metadata_changed = (*rec).pending_window_geometry.is_some()
+        let image_description_changed = (*rec)
+            .pending_image_description
+            .as_ref()
+            .is_some_and(|next| next != &(*rec).image_description);
+        let appearance_changed = alpha_changed || color_repr_changed || image_description_changed;
+        let window_geometry_changed = (*rec)
+            .pending_window_geometry
+            .is_some_and(|next| (*rec).window_geometry != Some(next));
+        let visual_metadata_changed = window_geometry_changed
             || geometry_revision_changed
             || (*rec).pending_opaque_region.is_some()
-            || (*rec).pending_image_description.is_some()
-            || alpha_changed
-            || color_repr_changed
+            || appearance_changed
             || (*rec).pending_damage_reported;
         if alpha_changed {
             (*rec).alpha_multiplier = (*rec).pending_alpha_multiplier;
@@ -552,22 +732,33 @@ pub(crate) unsafe extern "C" fn surface_commit(
         (*rec).commit_timestamp_ns = (*rec).pending_commit_timestamp_ns.take();
         let old_window_size = (*rec).window.size;
         let mut input_region_changed = false;
+        let mut geometry_state_changed = false;
         if let Some(region) = (*rec).pending_input_region.take()
             && (*rec).input_region != region
         {
             (*rec).input_region = region;
             input_region_changed = true;
+            geometry_state_changed = true;
         }
         if let Some(region) = (*rec).pending_opaque_region.take() {
             (*rec).opaque_region = region;
         }
         if let Some(geometry) = (*rec).pending_window_geometry.take() {
+            if (*rec).window_geometry != Some(geometry) {
+                geometry_state_changed = true;
+            }
             (*rec).window_geometry = Some(geometry);
         }
         if let Some(source) = (*rec).pending_viewport_src.take() {
+            if (*rec).viewport_src != source {
+                geometry_state_changed = true;
+            }
             (*rec).viewport_src = source;
         }
         if let Some(destination) = (*rec).pending_viewport_dst.take() {
+            if (*rec).viewport_dst != destination {
+                geometry_state_changed = true;
+            }
             (*rec).viewport_dst = destination;
         }
         // wp_color_management_v1: the tag applies at commit like every
@@ -579,16 +770,17 @@ pub(crate) unsafe extern "C" fn surface_commit(
         (*rec).presentation_hint = (*rec).pending_presentation_hint;
         // wp_content_type_v1: double-buffered like every surface property.
         (*rec).content_type = (*rec).pending_content_type;
+        if (*rec).buffer_transform != (*rec).pending_transform {
+            geometry_state_changed = true;
+        }
         (*rec).buffer_transform = (*rec).pending_transform;
+        if (*rec).buffer_scale != (*rec).pending_scale {
+            geometry_state_changed = true;
+        }
         (*rec).buffer_scale = (*rec).pending_scale;
-        // wl_surface.frame: double-buffered surface state, applied on commit.
-        (*rec)
-            .frame_callbacks
-            .append(&mut (*rec).pending_frame_callbacks);
-        // wp_presentation.feedback: commit-correlated, applied on commit.
-        (*rec)
-            .presentation_feedback
-            .append(&mut (*rec).pending_presentation_feedback);
+        if geometry_state_changed {
+            (*rec).state_generation = (*rec).state_generation.wrapping_add(1);
+        }
 
         // xdg-shell initial configure: on the first commit of a surface that has an
         // xdg role, send a configure and wait for the client to ack and attach a
@@ -708,17 +900,17 @@ pub(crate) unsafe extern "C" fn surface_commit(
             ((*rec).width, (*rec).height)
         };
         let new_surface_extent = current_geometry.surface_extent(target_dims.0, target_dims.1);
-        let damage_space_changed = geometry_revision_changed
+        let geometry_changed = geometry_revision_changed || window_geometry_changed;
+        let damage_space_changed = geometry_changed
             || new_surface_extent != old_surface_extent
+            || target_dims != ((*rec).width, (*rec).height)
             || (*rec).width <= 0
             || (*rec).height <= 0
             || (buffer_set && !buffer.is_null() && buffer_dims.is_none());
-        if damage_space_changed {
-            (*rec).committed_damage.clear();
-            (*rec).committed_damage_full = true;
+        if log::log_enabled!(target: crate::app_frame::TARGET, log::Level::Trace) {
+            crate::app_frame::commit(rec, buffer_set, buffer);
         }
-        accumulate_committed_damage(&mut *rec, &frame_damage, unknown_full);
-        apply_committed_buffer(
+        let staged_dmabuf = apply_committed_buffer(
             rec,
             buffer,
             buffer_set,
@@ -729,6 +921,34 @@ pub(crate) unsafe extern "C" fn surface_commit(
             damage_reported,
             geometry_revision_changed,
         );
+        let full_damage = damage_space_changed || unknown_full || appearance_changed;
+        if let Some(staged) = (*rec).staged_dmabuf.as_mut()
+            && (staged_dmabuf || !buffer_set || full_damage)
+        {
+            accumulate_damage(
+                &mut staged.damage.rects,
+                &mut staged.damage.full,
+                &frame_damage,
+                full_damage,
+            );
+        }
+        if !staged_dmabuf {
+            accumulate_committed_damage(&mut *rec, &frame_damage, full_damage);
+            // wl_surface.frame & wp_presentation.feedback: applied on commit
+            // when the buffer actually latches (staged commits carry their own
+            // callbacks/feedback until fence promotion).
+            (*rec)
+                .frame_callbacks
+                .append(&mut (*rec).pending_frame_callbacks);
+            (*rec)
+                .presentation_feedback
+                .append(&mut (*rec).pending_presentation_feedback);
+        } else if geometry_changed || appearance_changed {
+            // Metadata is already applied to the live surface. Repaint its
+            // retained buffer with the new metadata while waiting for the fence.
+            accumulate_committed_damage(&mut *rec, &[], true);
+            (*rec).generation = (*rec).generation.wrapping_add(1);
+        }
 
         if log::log_enabled!(target: "tessera.damage.commit", log::Level::Trace) {
             log::trace!(
@@ -852,7 +1072,8 @@ unsafe extern "C" fn surface_frame(
 ) {
     unsafe {
         let rec = ffi::wl_resource_get_user_data(resource) as *mut SurfaceRec;
-        let cb = ffi::checked_resource_create(client, &ffi::wl_callback_interface, 1, callback_id);
+        let cb =
+            ffi::checked_fixed_v1_resource_create(client, &ffi::wl_callback_interface, callback_id);
         if cb.is_null() {
             return;
         }
@@ -879,6 +1100,9 @@ unsafe extern "C" fn frame_resource_destroy(resource: *mut ffi::wl_resource) {
         }
         (*rec).frame_callbacks.retain(|&f| f != resource);
         (*rec).pending_frame_callbacks.retain(|&f| f != resource);
+        if let Some(staged) = (*rec).staged_dmabuf.as_mut() {
+            staged.frame_callbacks.retain(|&f| f != resource);
+        }
     }
 }
 
@@ -1151,6 +1375,10 @@ unsafe extern "C" fn surface_resource_destroy(resource: *mut ffi::wl_resource) {
         extensions::drm_syncobj_surface_destroyed(rec);
         extensions::input_popup_surface_destroyed(rec);
         extensions::xdg_foreign_surface_destroyed(rec, (*rec).state);
+        // Retire any staged dma-buf BEFORE discarding surface feedback and frame
+        // callbacks so callbacks forwarded out of `staged_dmabuf` are also
+        // detached cleanly before `rec` is freed (prevents UAF on client disconnect).
+        retire_staged_dmabuf(rec);
         // No frame can carry this surface any more; finish its outstanding
         // presentation feedback as discarded (ADR-0122).
         extensions::discard_surface_feedback(rec);
@@ -1426,5 +1654,233 @@ unsafe extern "C" fn region_resource_destroy(resource: *mut ffi::wl_resource) {
         if !region.is_null() {
             drop(Box::from_raw(region));
         }
+    }
+}
+
+#[cfg(test)]
+mod staged_dmabuf_tests {
+    use super::*;
+
+    fn make_test_dmabuf(width: i32, height: i32, fence_fd: i32) -> DmabufBuffer {
+        let mut db = DmabufBuffer::empty(std::ptr::null_mut());
+        db.width = width;
+        db.height = height;
+        db.drm_format = 0x3432_5258;
+        db.have_plane = true;
+        db.acquire_fence.set(fence_fd);
+        db
+    }
+
+    #[test]
+    fn staged_dmabuf_promotion_keeps_damage_since_the_last_present() {
+        use tessera_primitives::Rect;
+
+        let mut surface = Box::new(SurfaceRec::new(std::ptr::null_mut()));
+        surface.mapped = true;
+        surface.width = 640;
+        surface.height = 480;
+        surface.dmabuf = Some(make_test_dmabuf(640, 480, -1));
+        let live = Rect::new(4, 8, 16, 12);
+        let superseded = Rect::new(192, 96, 8, 10);
+        let newest = Rect::new(48, 64, 32, 7);
+        accumulate_committed_damage(&mut surface, &[live], false);
+
+        let staged = |damage| StagedDmabufCommit {
+            dmabuf: make_test_dmabuf(640, 480, -1),
+            buffer: std::ptr::null_mut(),
+            release_callbacks: Vec::new(),
+            syncobj_release: None,
+            frame_callbacks: Vec::new(),
+            presentation_feedback: Vec::new(),
+            damage,
+            fence_event_source: std::ptr::null_mut(),
+            staged_at_ns: 1,
+        };
+        surface.staged_dmabuf = Some(staged(StagedCommitDamage {
+            rects: vec![superseded],
+            full: false,
+        }));
+        let rec: *mut SurfaceRec = surface.as_mut();
+        let mut damage = unsafe { retire_staged_dmabuf(rec) };
+        accumulate_damage(&mut damage.rects, &mut damage.full, &[newest], false);
+        surface.staged_dmabuf = Some(staged(damage));
+        assert_eq!(surface.committed_damage, [live]);
+
+        assert!(unsafe { promote_staged_dmabuf(rec, 2) });
+        assert!(!surface.committed_damage_full);
+        assert_eq!(surface.committed_damage.len(), 3);
+        for rect in [live, superseded, newest] {
+            assert!(surface.committed_damage.contains(&rect));
+        }
+    }
+
+    #[test]
+    fn destroyed_protocol_resources_unlink_from_pending_staged_and_current_buffers() {
+        let mut surface = SurfaceRec::new(std::ptr::null_mut());
+        let mut resources = [0u8; 3];
+        let buffer = (&mut resources[0] as *mut u8).cast();
+        let release = (&mut resources[1] as *mut u8).cast();
+        let other_release = (&mut resources[2] as *mut u8).cast();
+        surface.pending_buffer = buffer;
+        surface.pending_buffer_set = true;
+        surface.current_buffer = buffer;
+        surface.pending_release_callbacks = vec![release];
+        surface.current_release_callbacks = vec![release];
+        surface.staged_dmabuf = Some(StagedDmabufCommit {
+            dmabuf: make_test_dmabuf(640, 480, -1),
+            buffer,
+            release_callbacks: vec![release, other_release],
+            syncobj_release: None,
+            frame_callbacks: Vec::new(),
+            presentation_feedback: Vec::new(),
+            damage: StagedCommitDamage::default(),
+            fence_event_source: std::ptr::null_mut(),
+            staged_at_ns: 1,
+        });
+
+        surface.forget_dmabuf_resource(buffer);
+        surface.forget_buffer_release_callback(release);
+        assert!(surface.pending_buffer.is_null());
+        assert!(!surface.pending_buffer_set);
+        assert!(surface.current_buffer.is_null());
+        assert!(surface.pending_release_callbacks.is_empty());
+        assert!(surface.current_release_callbacks.is_empty());
+        let staged = surface
+            .staged_dmabuf
+            .as_ref()
+            .expect("still holds the DMA-BUF");
+        assert!(staged.buffer.is_null());
+        assert_eq!(staged.release_callbacks, [other_release]);
+    }
+
+    #[test]
+    fn appearance_only_commit_invalidates_live_and_staged_damage() {
+        use std::os::{fd::IntoRawFd, unix::net::UnixStream};
+
+        let mut server = Server::new_without_listener().expect("Wayland server");
+        let (_peer, socket) = UnixStream::pair().expect("Wayland client socket");
+        // SAFETY: the server stays live and libwayland owns the transferred fd.
+        unsafe {
+            let client = ffi::wl_client_create(server.state.display, socket.into_raw_fd());
+            assert!(!client.is_null());
+            compositor_bind(client, (&mut *server.state as *mut State).cast(), 1, 2);
+            let compositor = ffi::wl_client_get_object(client, 2);
+            assert!(!compositor.is_null());
+            compositor_create_surface(client, compositor, 3);
+            let resource = ffi::wl_client_get_object(client, 3);
+            assert!(!resource.is_null());
+            let rec = ffi::wl_resource_get_user_data(resource).cast::<SurfaceRec>();
+            assert!(!rec.is_null());
+            let surface = &mut *rec;
+            surface.mapped = true;
+            surface.width = 640;
+            surface.height = 480;
+            surface.dmabuf = Some(make_test_dmabuf(640, 480, -1));
+            surface.staged_dmabuf = Some(StagedDmabufCommit {
+                dmabuf: make_test_dmabuf(640, 480, -1),
+                buffer: std::ptr::null_mut(),
+                release_callbacks: Vec::new(),
+                syncobj_release: None,
+                frame_callbacks: Vec::new(),
+                presentation_feedback: Vec::new(),
+                damage: StagedCommitDamage::default(),
+                fence_event_source: std::ptr::null_mut(),
+                staged_at_ns: 1,
+            });
+            surface.pending_alpha_multiplier = 0.5;
+            surface_commit(client, resource);
+
+            let surface = &*rec;
+            assert_eq!(surface.alpha_multiplier, 0.5);
+            assert_eq!(surface.generation, 1);
+            assert!(surface.committed_damage_full);
+            assert!(
+                surface
+                    .staged_dmabuf
+                    .as_ref()
+                    .is_some_and(|s| s.damage.full)
+            );
+            ffi::wl_resource_destroy(resource);
+        }
+    }
+
+    #[test]
+    fn staged_dmabuf_holds_until_fence_signals_then_promotes_atomically() {
+        let mut surface = Box::new(SurfaceRec::new(std::ptr::null_mut()));
+        surface.mapped = true;
+        surface.width = 640;
+        surface.height = 480;
+        surface.generation = 7;
+        surface.dmabuf = Some(make_test_dmabuf(640, 480, -1));
+
+        let efd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        assert!(efd >= 0);
+        surface.staged_dmabuf = Some(StagedDmabufCommit {
+            dmabuf: make_test_dmabuf(1280, 720, efd),
+            buffer: std::ptr::null_mut(),
+            release_callbacks: Vec::new(),
+            syncobj_release: None,
+            frame_callbacks: Vec::new(),
+            presentation_feedback: Vec::new(),
+            damage: StagedCommitDamage::default(),
+            fence_event_source: std::ptr::null_mut(),
+            staged_at_ns: 1_000_000,
+        });
+
+        let rec: *mut SurfaceRec = surface.as_mut();
+        // Fence unsignaled & within deadline -> must keep old buffer live.
+        assert!(!unsafe { promote_staged_dmabuf(rec, 1_000_000 + 50_000_000) });
+        assert_eq!(surface.width, 640);
+        assert_eq!(surface.height, 480);
+        assert_eq!(surface.generation, 7);
+        assert!(surface.staged_dmabuf.is_some());
+
+        // Signal the fence -> must promote immediately and bump generation + full damage.
+        let val: u64 = 1;
+        let written = unsafe {
+            libc::write(
+                efd,
+                (&val as *const u64).cast::<c_void>(),
+                std::mem::size_of::<u64>(),
+            )
+        };
+        assert_eq!(written, 8);
+        assert!(unsafe { promote_staged_dmabuf(rec, 1_000_000 + 51_000_000) });
+        assert_eq!(surface.width, 1280);
+        assert_eq!(surface.height, 720);
+        assert_eq!(surface.generation, 8);
+        assert!(surface.committed_damage_full);
+        assert!(surface.staged_dmabuf.is_none());
+    }
+
+    #[test]
+    fn staged_dmabuf_forces_promotion_after_bounded_deadline() {
+        let mut surface = Box::new(SurfaceRec::new(std::ptr::null_mut()));
+        surface.mapped = true;
+        surface.width = 800;
+        surface.height = 600;
+        surface.generation = 3;
+        surface.dmabuf = Some(make_test_dmabuf(800, 600, -1));
+
+        let efd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        assert!(efd >= 0);
+        surface.staged_dmabuf = Some(StagedDmabufCommit {
+            dmabuf: make_test_dmabuf(1920, 1080, efd),
+            buffer: std::ptr::null_mut(),
+            release_callbacks: Vec::new(),
+            syncobj_release: None,
+            frame_callbacks: Vec::new(),
+            presentation_feedback: Vec::new(),
+            damage: StagedCommitDamage::default(),
+            fence_event_source: std::ptr::null_mut(),
+            staged_at_ns: 10_000,
+        });
+
+        let rec: *mut SurfaceRec = surface.as_mut();
+        assert!(unsafe { promote_staged_dmabuf(rec, 10_000 + STAGED_DMABUF_HOLD_DEADLINE_NS) });
+        assert_eq!(surface.width, 1920);
+        assert_eq!(surface.height, 1080);
+        assert_eq!(surface.generation, 4);
+        assert!(surface.staged_dmabuf.is_none());
     }
 }

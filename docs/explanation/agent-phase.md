@@ -7,8 +7,8 @@ how the pieces fit, why the shape is what it is, and how the result meets
 the current AI ecosystem. The intent is fixed in
 [Vision and Scope](vision.md#the-agent-phase); the decisions are recorded
 in [ADR-0031](../adr/0031-agent-as-scoped-ipc-client.md) and its
-follow-ons; the milestone sequence is in
-[Roadmap](roadmap.md#m10-the-agent-phase).
+follow-ons. The [computer-use roadmap](computer-use-roadmap.md) describes
+the proposed successor to the current observation and dispatch contract.
 
 ## Where the Compositor Stops
 
@@ -69,16 +69,15 @@ output snapshot the chrome renders. It does not reconstruct state from
 pixels unless it has to. The model is typed, versioned, and self-describing
 on the wire. Authenticated Actors receive only observation families and
 resources named in their ceiling. Inside an Interaction Domain, the compositor additionally
-publishes stable semantic window roots with state, bounds, declared actions,
-and revisions. Pixels are a separate fallback, not a source of semantic
-authority. See [ADR-0027](../adr/0027-ipc-and-introspection.md) and
-[ADR-0102](../adr/0102-actor-scoped-semantic-observation-and-transactional-actions.md).
+publishes window IDs, state, bounds and content revisions. A separate grant
+covers pixels. Applications own their widget trees.
+[Application accessibility boundary](../adr/0165-purify-compositor-boundary-and-decouple-application-accessibility.md).
 
 **The mutation journal.** Every command and Interaction Domain authority decision — from
 chrome, keybinding, IPC, or internal cleanup — is recorded with its real
 Actor principal and outcome in an append-only log. Interaction Domain entries carry
-before/after authority revisions; Actor-action entries carry the semantic
-target and committed action id without the observation bearer token. An
+before/after authority revisions. Actor-action entries carry the target
+window and committed action id without the observation bearer token. An
 Actor's journal query is principal- and resource-filtered, so it reconstructs
 its own recent history without learning another Actor's events. The bounded
 projection is backed by an owner-only, append-and-sync SHA-256 chained store;
@@ -96,13 +95,12 @@ creating another compositor. See
 [ADR-0035](../adr/0035-fail-closed-named-ipc-scopes.md) and
 [ADR-0040](../adr/0040-realms-seats-and-transferable-interaction-authority.md).
 
-**Observation-bound actions.** A semantic observation produces a random,
-connection-bound, 15-second token. `ActInInteractionDomain` consumes it once and checks
-that the principal, Interaction Domain authority revision, complete target state, declared
-actions, active seat, and local coordinates still agree. A mismatch aborts
-the complete bounded batch; success returns a main-loop commit receipt. This
-is optimistic concurrency for GUI dispatch, not a promise to roll back state
-inside an application after it handles an event.
+**Observation-bound actions.** A window observation produces a random,
+connection-bound, 15-second token. `ActInInteractionDomain` consumes it once.
+The main loop checks current authority, the observed window state, active
+seat and local coordinates before dispatching the bounded batch. A mismatch
+rejects the batch. A receipt records the dispatch. An application may still
+open a confirmation dialog or fail the requested operation.
 
 Together these close the gap [Vision and Scope](vision.md#the-agent-phase)
 names: the implicit state a human-only compositor accumulates — focus
@@ -119,17 +117,17 @@ namespace is assembled from several independently enforceable contexts:
 |---------------|----------------------|
 | Identity | Principal id plus a TTL/idle-bounded Actor session tied to the live IPC connection; labels are cosmetic. |
 | Capability | Separate observation and action operations, exact session-bound resource grants, and a connection-bound lease. |
-| View | One directed Interaction Domain output and a filtered semantic tree; framebuffer capture is a separate capability. |
+| View | One directed Interaction Domain output and scoped window observations. Framebuffer capture requires a separate capability. |
 | Input | One Interaction Domain seat, focus, selection, grabs, event queue, and interaction-group authority. |
-| Observation | Single-use semantic leases bound to the Actor, Interaction Domain, revision, and target state. |
-| Storage and network | No host network or user-file mounts; exact access requires a grant-consuming broker. |
+| Observation | Single-use leases bound to the Actor connection, Interaction Domain, revision and window state. |
+| Storage and network | Sandboxed launches isolate the host network and user files. Existing processes retain their rights when windows are transferred. |
 | Lifecycle | Actor-session TTL/idle expiry, disconnect cascade, pause, lock/VT suspension, and permanent Interaction Domain revocation. |
 | Memory | A bounded compositor event journal; plans, prompts, indexes, and long-term memory remain in the Agent runtime. |
 
 This is a microkernel boundary. The compositor owns identity, routing,
 isolation, optimistic locking, and the audit log. The out-of-process runtime
 owns reasoning and planning. Per-Actor seats remove device-input races;
-authority and semantic revisions detect the remaining human/Agent operation
+authority and window revisions detect the remaining human/Agent operation
 races without freezing unrelated Actors behind a global GUI lock.
 
 ## Meeting the Current AI Ecosystem
@@ -142,7 +140,7 @@ pattern, not a reimplementation per pattern. The compositor stays put.
 |-----------------|-----------------|--------------|
 | Function calling / tool use | Claude, GPT, Gemini, Qwen, Mistral | Each IPC request becomes a tool; the adapter translates between the model's tool-call schema and tessera's JSON. |
 | Model Context Protocol | Claude Desktop, Cline, Cursor, and other MCP clients | `tessera-mcp` exposes snapshots, journals, and operations as scoped tools, with Interaction Domain pixels as MCP image content. |
-| Vision-based computer use | Claude Computer Use, OpenAI Operator | Damage-driven Interaction Domain capture supplies separately authorized pixels plus a semantic observation; bounded actions must consume its precondition token. |
+| Vision-based computer use | Claude Computer Use, OpenAI Operator | Directed domain capture supplies authorized pixels and a window observation. Bounded input consumes its token. |
 | Agent SDKs | Claude Agent SDK, LangGraph, custom | The agent process uses an SDK; tools call through the IPC. The SDK is indifferent to the transport. |
 | Local models | Ollama, llama.cpp, MLX | Same tool-calling interface, routed to a local endpoint. Smaller models benefit most from the structured path. |
 | Multi-agent orchestration | CrewAI, AutoGen, sub-agents | Each Agent has a separate principal, connection, Interaction Domain, capability context, and filtered journal. Deliberate cooperation uses an explicit higher-level channel. |
@@ -160,11 +158,10 @@ build? — and the answer is the same shape both times.
 The vision-based computer-use pattern is the exception. Scoped, target-local
 clicks, scrolls, pointer moves, and key presses cover bounded interaction
 without granting a client arbitrary physical-desktop input. A directed Interaction Domain
-capture correlates pixels, placements, semantic roots, scale, and authority
-revision, but the later action must still consume the observation token and
-pass a main-loop state check. This remains a measured fallback: the semantic
-model is cheaper and more stable, while pixels require a separate capability,
-live lease, and fail-closed lock and lifecycle checks.
+capture correlates pixels, placements, window state, scale and authority
+revision. The later action consumes the observation token and passes a
+main-loop check. Pixel delivery requires a separate capability, live lease
+and active session.
 
 The physical user observes those actions through a separate trusted feedback
 layer ([ADR-0048](../adr/0048-compositor-owned-agent-operation-feedback.md),
@@ -177,9 +174,10 @@ background-operation pill. The mirror itself can be dragged aside and the
 operated window never jumps above the user's own windows, while
 target-local coordinates keep every applied operation correct. This is not
 the user's XDG cursor and never changes it. The compositor emits the
-feedback only after the Interaction Domain seat accepts the input, omits key
-contents, hides it on lock, and keeps it out of directed Interaction Domain
-capture so the Agent cannot observe its own feedback loop.
+feedback only after the Interaction Domain seat accepts the input. The
+trusted keycast can show recent key names to the human. Feedback is hidden
+on lock and excluded from directed domain capture.
+[Keystroke feedback](../adr/0152-agent-keystroke-casting-and-operation-visualization.md).
 
 ## The Strategic Bet
 

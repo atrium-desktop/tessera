@@ -11,9 +11,10 @@ use tessera_shell::catalog::{IconCache, ScanRequest, Scanner};
 use tessera_shell::Shell;
 use tessera_wl_client::{WakeReceiver, WakeSignal, XkbKeyboard, run_event_loop, wake_channel};
 use wayland_client::{
-    Connection, Dispatch, QueueHandle,
+    Connection, Dispatch, Proxy, QueueHandle,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
+        wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
         wl_keyboard::WlKeyboard,
         wl_pointer::WlPointer,
@@ -37,7 +38,7 @@ use wayland_protocols::wp::{
 
 use crate::actions::{self, Intent};
 use crate::dock::DockHost;
-use crate::gpu::{Graphics, PanelSurface, physical_size};
+use crate::gpu::{Graphics, PanelGeometry, PanelSurface, physical_size};
 use crate::input::{Keyboard, Pointer};
 use crate::link::{Link, LinkEvent};
 use crate::protocol::tessera_shell_panel_v1::TesseraShellPanelV1;
@@ -51,8 +52,7 @@ const APP_RESCAN_INTERVAL: Duration = Duration::from_secs(30);
 /// compositor's; the mirror only replaces snapshots, so its own TTL is moot.
 const MIRROR_TTL_MS: u64 = u64::MAX;
 
-/// Frame pacing while a component animates. The swapchain's FIFO present is
-/// the real pacer; this only bounds how long the loop sleeps between builds.
+/// Fallback tick while an animation has no mapped panel to request a frame on.
 const ANIMATION_TICK: Duration = Duration::from_millis(8);
 
 pub struct Options {
@@ -86,14 +86,18 @@ pub(crate) struct App {
     pub(crate) xkb: XkbKeyboard,
     /// The panel role state last requested of the compositor.
     role: RoleState,
+    published_backdrop_bodies: Option<Vec<u8>>,
     dock: DockHost,
     /// The discovered applications the catalog was last built from.
     apps: Vec<tessera_desktop::app::Entry>,
+    /// Whether the first asynchronous XDG application scan has been installed.
+    catalog_loaded: bool,
     // Drop order matters: the swapchain, the chrome host and the icon
     // textures it borrows are released before the device they live on.
     surface: Option<PanelSurface>,
+    animation_callback: Option<WlCallback>,
     pub(crate) shell: Shell,
-    icons: Option<IconCache>,
+    icons: IconCache,
     graphics: Graphics,
     link: Link,
     link_rx: WakeReceiver<LinkEvent>,
@@ -127,7 +131,7 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
 
     let compositor: WlCompositor = globals.bind(&qh, 4..=6, ())?;
     let manager: TesseraShellV1 = globals
-        .bind(&qh, 1..=1, ())
+        .bind(&qh, 1..=3, ())
         .map_err(|_| "the compositor did not grant the shell role to this connection")?;
     let wl_surface = compositor.create_surface(&qh, ());
     let panel = manager.get_panel(&wl_surface, &qh, ());
@@ -153,14 +157,14 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     // above it, Pivot and the Control Center sheet above those, the battery
     // barrier above everything.
     let dock = DockHost::load();
+    // Seed the shell with the embedded built-in textures (Applications
+    // launcher variants and the unknown-application icon) before adding
+    // components so frame one renders canonical icons instead of waiting on
+    // the background XDG catalog scan.
+    let icons = tessera_shell::catalog::build_builtin_icon_cache(graphics.device(), 1);
+    shell.set_app_catalog(dock.builtin_catalog(&icons));
     #[cfg(feature = "chrome-dock")]
-    {
-        let preferences = dock.preferences();
-        let mut component = tessera_shell::components::dock::Dock::new();
-        component.set_autohide(preferences.autohide);
-        component.set_autohide_timeout(preferences.autohide_timeout);
-        shell.add(Box::new(component));
-    }
+    shell.add(Box::new(tessera_shell::components::dock::Dock::new()));
     shell.add(Box::new(tessera_shell::SystemOsd::new()));
     shell.add(Box::new(tessera_shell::GlanceHud::new()));
     shell.add(Box::new(tessera_shell::Toast::new()));
@@ -200,11 +204,14 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         keyboard: Keyboard::default(),
         xkb: XkbKeyboard::new(),
         role: RoleState::default(),
+        published_backdrop_bodies: None,
         dock,
         apps: Vec::new(),
+        catalog_loaded: false,
         surface: None,
+        animation_callback: None,
         shell,
-        icons: None,
+        icons,
         graphics,
         link,
         link_rx,
@@ -257,31 +264,48 @@ impl App {
         for key in self.keyboard.repeats(Instant::now()) {
             self.deliver_key(key);
         }
-        let deadline_due = self.deadline.is_some_and(|at| Instant::now() >= at);
+        let now = Instant::now();
+        let deadline_due = self.deadline.is_some_and(|at| now >= at);
         if deadline_due {
             // A component's timed state change (a toast leaving its window)
             // is not an animation; the host rebuilds when it falls due.
             self.shell.mark_dirty();
             self.deadline = None;
         }
-        if self.dirty || deadline_due || self.shell.anim_pending() {
+        if self.dirty || deadline_due || self.animation_deadline(now).is_some_and(|at| now >= at) {
             self.frame();
         }
     }
 
-    fn poll_timeout(&self) -> Option<Duration> {
-        if self.dirty || self.shell.anim_pending() {
-            return Some(ANIMATION_TICK);
+    fn animation_deadline(&self, now: Instant) -> Option<Instant> {
+        if self.logical_size.is_none()
+            || self.animation_callback.is_some()
+            || !self.shell.anim_pending()
+        {
+            return None;
         }
+        Some(if self.surface.is_some() {
+            now
+        } else {
+            self.last_frame + ANIMATION_TICK
+        })
+    }
+
+    fn poll_timeout(&self) -> Option<Duration> {
+        if self.dirty {
+            return Some(Duration::ZERO);
+        }
+        let now = Instant::now();
         [
             self.deadline,
+            self.animation_deadline(now),
             self.keyboard.next_repeat(),
             self.scan.is_some().then_some(self.next_scan),
         ]
         .into_iter()
         .flatten()
         .min()
-        .map(|at| at.saturating_duration_since(Instant::now()))
+        .map(|at| at.saturating_duration_since(now))
     }
 
     /// Hand one resolved key to the chrome that captures the keyboard.
@@ -317,19 +341,23 @@ impl App {
         let pins = self.shell.take_dock_pin_actions();
         let reorder = self.shell.take_dock_reorder();
         let position = self.shell.take_dock_position();
-        let Some(icons) = self.icons.as_ref() else {
-            return;
-        };
-        let mut changed = self.dock.pin(&self.apps, icons, &pins);
-        if let Some(order) = reorder {
-            changed |= self.dock.reorder(order);
+        let mut changed = false;
+        if self.catalog_loaded {
+            changed |= self.dock.pin(&self.apps, &self.icons, &pins);
+            if let Some(order) = reorder {
+                changed |= self.dock.reorder(order);
+            }
         }
         if let Some(position) = position {
             changed |= self.dock.move_to(position);
         }
         if changed {
-            self.shell
-                .set_app_catalog(self.dock.catalog(&self.apps, icons));
+            let catalog = if self.catalog_loaded {
+                self.dock.catalog(&self.apps, &self.icons)
+            } else {
+                self.dock.builtin_catalog(&self.icons)
+            };
+            self.shell.set_app_catalog(catalog);
             self.dirty = true;
         }
     }
@@ -340,12 +368,16 @@ impl App {
         if let Some(result) = self.scanner.try_result() {
             // Upload first; the catalog that names the textures is pushed in
             // the same step, and the old cache is released only after it.
-            let icons =
-                tessera_shell::catalog::build_icon_cache(self.graphics.device(), &result.decoded);
-            self.shell
-                .set_app_catalog(self.dock.catalog(&result.apps, &icons));
-            self.apps = result.apps;
-            self.icons = Some(icons);
+            let icons = crate::pace::measure("catalog_upload", || {
+                tessera_shell::catalog::build_icon_cache(self.graphics.device(), &result.decoded)
+            });
+            crate::pace::measure("catalog_install", || {
+                self.shell
+                    .set_app_catalog(self.dock.catalog(&result.apps, &icons));
+                self.apps = result.apps;
+                self.icons = icons;
+                self.catalog_loaded = true;
+            });
             self.dirty = true;
         }
         if let Some(request) = &self.scan
@@ -427,34 +459,58 @@ impl App {
         self.shell.set_scale(self.scale());
         let display = (logical.0 as f32, logical.1 as f32);
         let input = self.pointer.take_frame(display, dt);
-        self.shell.prepare_frame(&input);
+        // Publishing a scene can create several icon masks and glyph textures.
+        // Flush their writes together before a panel frame samples the scene.
+        let prepared = crate::pace::measure("panel_prepare", || {
+            let mut uploads = self.graphics.device().uploads_begin()?;
+            self.shell.prepare_frame(&input);
+            uploads.flush()
+        });
+        if let Err(error) = prepared {
+            self.fail(format!("prepare panel uploads: {error}"));
+            return;
+        }
         self.dispatch_intents();
         let role_changed = self.sync_role_state(display);
         if self.shell.requires_composition() {
             let scene_changed = self.shell.take_scene_changed();
             let damage = self.shell.chrome_damage_regions(display, scene_changed);
-            self.present(logical, damage);
+            self.present(logical, damage, role_changed);
         } else if !self.unmap() && role_changed {
             // Nothing else commits this frame; the double-buffered input
             // region and keyboard mode still have to apply.
             self.wl_surface.commit();
         }
-        self.sync_cursor();
+        self.sync_cursor(display);
         self.deadline = self
             .shell
             .next_animation_deadline()
             .map(|delay| Instant::now() + delay);
     }
 
-    fn present(&mut self, logical: (u32, u32), damage: Option<Vec<tessera_primitives::Rect>>) {
+    fn present(
+        &mut self,
+        logical: (u32, u32),
+        damage: Option<Vec<tessera_primitives::Rect>>,
+        role_changed: bool,
+    ) {
         let scale = self.scale();
-        let physical = physical_size(logical, scale);
-        if let Some(viewport) = &self.viewport {
-            viewport.set_destination(logical.0 as i32, logical.1 as i32);
-        } else {
-            self.wl_surface
-                .set_buffer_scale(self.scale_120.div_ceil(120) as i32);
-        }
+        let display = (logical.0 as f32, logical.1 as f32);
+        let bounds = (self.panel.version() >= 2)
+            .then(|| self.shell.painted_regions(display))
+            .flatten()
+            .and_then(|regions| regions.into_iter().reduce(|a, b| a.union(b)))
+            .and_then(|rect| {
+                rect.intersect(tessera_primitives::Rect::new(
+                    0,
+                    0,
+                    logical.0 as i32,
+                    logical.1 as i32,
+                ))
+            });
+        let geometry = PanelGeometry::new(logical, scale, bounds, self.panel.version() >= 3);
+        let size = geometry.buffer.size;
+        let physical = physical_size((size.w as u32, size.h as u32), scale);
         let result = match &mut self.surface {
             Some(surface) => surface.resize(physical),
             None => self
@@ -486,12 +542,50 @@ impl App {
             })
             .flat_map(f32::to_le_bytes)
             .collect();
-        if let Some(surface) = &mut self.surface
-            && let Err(error) = surface.render(&mut self.shell, scale, damage, || {
-                self.panel.set_backdrop_bodies(bodies)
-            })
-        {
-            self.fail(format!("render: {error}"));
+        let backdrop_changed = self.published_backdrop_bodies.as_ref() != Some(&bodies);
+        if let Some(surface) = &mut self.surface {
+            let request_frame = self.animation_callback.is_none() && self.shell.anim_pending();
+            match surface.render(&mut self.shell, geometry, damage, |geometry_changed| {
+                if request_frame {
+                    self.animation_callback = Some(self.wl_surface.frame(&self.qh, ()));
+                }
+                if geometry_changed {
+                    if self.panel.version() >= 2 {
+                        let rect = bounds.unwrap_or_default();
+                        self.panel.set_paint_bounds(
+                            rect.origin.x,
+                            rect.origin.y,
+                            rect.size.w as u32,
+                            rect.size.h as u32,
+                        );
+                    }
+                    if self.panel.version() >= 3 {
+                        let rect = geometry.buffer;
+                        self.panel.set_buffer_rect(
+                            rect.origin.x,
+                            rect.origin.y,
+                            size.w as u32,
+                            size.h as u32,
+                        );
+                    }
+                    if let Some(viewport) = &self.viewport {
+                        viewport.set_destination(size.w, size.h);
+                    } else {
+                        self.wl_surface
+                            .set_buffer_scale(self.scale_120.div_ceil(120) as i32);
+                    }
+                }
+                if backdrop_changed {
+                    self.panel.set_backdrop_bodies(bodies.clone());
+                    self.published_backdrop_bodies = Some(bodies);
+                }
+            }) {
+                Ok(false) if role_changed || backdrop_changed || request_frame => {
+                    self.wl_surface.commit();
+                }
+                Ok(_) => (),
+                Err(error) => self.fail(format!("render: {error}")),
+            }
         }
     }
 
@@ -503,6 +597,8 @@ impl App {
             return false;
         };
         self.graphics.destroy_surface(surface);
+        self.animation_callback = None;
+        self.published_backdrop_bodies = None;
         self.wl_surface.attach(None, 0, 0);
         self.wl_surface.commit();
         true
@@ -524,14 +620,14 @@ impl App {
     }
 
     /// Show the cursor shape the chrome under the pointer asks for.
-    fn sync_cursor(&mut self) {
-        if self.pointer.position().is_none() {
+    fn sync_cursor(&mut self, display: (f32, f32)) {
+        let Some((x, y)) = self.pointer.position() else {
             return;
-        }
+        };
         let shape = self
             .shell
-            .cursor_hint()
-            .and_then(|hint| Shape::try_from(hint as u32).ok())
+            .cursor_shape_at(x, y, display)
+            .and_then(|shape| Shape::try_from(shape as u32).ok())
             .unwrap_or(Shape::Default);
         if self.cursor_shape == Some(shape) {
             return;
@@ -545,6 +641,22 @@ impl App {
     /// The pointer entered the panel: the cursor must be set again.
     pub(crate) fn forget_cursor(&mut self) {
         self.cursor_shape = None;
+    }
+}
+
+impl Dispatch<WlCallback, ()> for App {
+    fn event(
+        app: &mut Self,
+        callback: &WlCallback,
+        _: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // A callback from before an unmap can arrive after the panel remaps.
+        if app.animation_callback.as_ref() == Some(callback) {
+            app.animation_callback = None;
+        }
     }
 }
 

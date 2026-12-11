@@ -85,8 +85,8 @@ pub use shell::{
     ShellSessionAction, ShellSurface,
 };
 pub(crate) use shell::{
-    is_presented_shell_panel, is_shell_client, shell_bind, shell_panel_presented,
-    shell_panel_surface_committed, shell_panel_surface_destroyed,
+    is_presented_shell_panel, is_shell_client, shell_bind, shell_panel_buffer_promoted,
+    shell_panel_presented, shell_panel_surface_committed, shell_panel_surface_destroyed,
 };
 pub(crate) use single_pixel_buffer::*;
 pub(crate) use tablet::*;

@@ -163,32 +163,11 @@ impl CompositorRuntime<'_> {
         self.synthetic_pointer_active = false;
     }
 
+    /// Drop the frame state accumulated for a presentation epoch that ended.
+    /// It carries only visual edges, which the resumed epoch's full redraw
+    /// supersedes.
     fn refuse_suspended_frame(&mut self) {
-        let Some(frame) = self.pending_frame.take() else {
-            return;
-        };
-        self.refuse_unpresentable_frame(frame);
-    }
-
-    fn refuse_unpresentable_frame(&self, frame: FrameState) {
-        for request in frame.pending_screenshots {
-            let PendingScreenshot {
-                command,
-                ts_mono_ms,
-                origin,
-                ..
-            } = request;
-            journal_effect_and_broadcast(
-                &self.journal,
-                &self.ipc,
-                ts_mono_ms,
-                origin,
-                command,
-                tessera_protocol::Effect::Refused {
-                    reason: "presentation target became unavailable before capture".into(),
-                },
-            );
-        }
+        self.pending_frame = None;
     }
 
     fn idle_wait(&self) -> std::time::Duration {
@@ -230,6 +209,11 @@ impl CompositorRuntime<'_> {
             .next_deadline()
             .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()));
         let chrome_deadline = merge_wakes(chrome_deadline, shell_supervision_wait);
+        // Staged slow-client dma-buf commits wake via Wayland epoll on their
+        // `sync_file` fd with zero polling; this only supplies the bounded
+        // safety deadline (or a 2 ms probe for unmaterialized future syncobj points).
+        let staged_dmabuf_wait = self.server.next_staged_dmabuf_wake_in();
+        let chrome_deadline = merge_wakes(chrome_deadline, staged_dmabuf_wait);
         // Media wallpapers expose their next source frame directly. A 3D
         // wallpaper is intentionally capped at 60 Hz independently of shell
         // and client pacing; using the render timestamp retains that cadence
@@ -341,8 +325,7 @@ impl CompositorRuntime<'_> {
             // The active session can still process input without a
             // presentation target, but visual edges from that interval must
             // not accumulate and replay after the target returns. Resume
-            // forces a full redraw.
-            self.refuse_unpresentable_frame(frame);
+            // forces a full redraw, so the frame is simply discarded.
             return;
         }
         if let Some(pending) = self.pending_frame.as_mut() {
@@ -403,10 +386,62 @@ impl CompositorRuntime<'_> {
         // CPU the system should treat as ours, distinct from every compile or
         // scan worker. No-op when `[compositor]` realtime scheduling is off.
         sched::arm_frame_thread(&self.sched_plan);
-        // Pre-allocate per-output DRM render targets before frame 1's pacing
-        // window starts so initial Vulkan surface + Canvas creation does not
-        // consume the first frame's render budget.
+        self.advance_wallpaper();
         self.sync_output_targets();
+        let outputs = self.server.output_infos();
+        let static_output = match outputs {
+            [output]
+                if output.kind.is_physical()
+                    && !output.role.is_mirror()
+                    && output.geometry.transform == tessera_primitives::Transform::Normal
+                    && output.geometry.logical_origin == tessera_primitives::Point::default()
+                    && self
+                        .wallpaper
+                        .as_ref()
+                        .is_none_or(wallpaper::Wallpaper::is_static_image) =>
+            {
+                Some((
+                    output.connector.clone(),
+                    output.geometry.logical_size(),
+                    output.geometry.scale.as_f32(),
+                ))
+            }
+            _ => None,
+        };
+        self.output_targets.retain(|connector, target| {
+            let start = std::time::Instant::now();
+            let baseline = static_output
+                .as_ref()
+                .filter(|(name, _, _)| name == connector);
+            if let Err(error) = super::output_target::prepare_output_slots(
+                &target.surface,
+                &mut target.canvas,
+                self.clear,
+                |pass| {
+                    if let Some((_, size, scale)) = baseline {
+                        draw_wallpaper_background(
+                            pass,
+                            self.device,
+                            &mut self.wallpaper,
+                            (size.w.max(1) as u32, size.h.max(1) as u32),
+                            *scale,
+                        );
+                    }
+                },
+            ) {
+                log::warn!(
+                    "could not prepare {connector} frame slots before serving clients: {error}"
+                );
+                // A failed canvas pass may leave a recording frame. The normal
+                // reconciliation path can create a fresh target or fall back.
+                return false;
+            }
+            if baseline.is_some() {
+                self.damage.startup_backdrop = Some((self.server.outputs_revision(), self.clear));
+            }
+            log::debug!("prepared {connector} frame slots in {:?}", start.elapsed());
+            true
+        });
         self.previous_render_at = std::time::Instant::now();
         while self.wait_for_work() {
             let dispatch_returned_at = std::time::Instant::now();
@@ -459,6 +494,13 @@ impl CompositorRuntime<'_> {
                 self.presentation.reconcile_backend(pending);
             }
             if !self.presentation.can_redraw() {
+                if has_external_activity
+                    && !self.server.session_locked()
+                    && self.host.presentation_pending()
+                {
+                    self.renderer
+                        .prepare_pending_shm(self.device, &self.server.client_surface_frames());
+                }
                 // While a primary content flip is in flight, never issue a
                 // concurrent out-of-band DRM atomic cursor commit: on i915 it
                 // contends for the CRTC modeset lock with kernel commit work
@@ -751,6 +793,15 @@ fn frame_stats_snapshot_from_summary(
                         sequence: sample.sequence,
                         commit_to_flip_us: sample.commit_to_flip_us,
                         interval_us: sample.interval_us,
+                        flip_mono_us: sample.flip_mono_us,
+                        last_vblank_gap: sample.last_vblank_gap.map(|gap| {
+                            tessera_protocol::schema::OutputVblankGap {
+                                sequence: gap.sequence,
+                                vblanks: gap.vblanks,
+                                interval_us: gap.interval_us,
+                                flip_mono_us: gap.flip_mono_us,
+                            }
+                        }),
                         commit_to_flip: flip_window_to_wire(commit),
                         intervals: flip_window_to_wire(intervals),
                     },

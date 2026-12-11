@@ -42,10 +42,10 @@ pub(crate) unsafe extern "C" fn single_pixel_buffer_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::wp_single_pixel_buffer_manager_v1_interface,
-            version as c_int,
+            version,
             id,
         );
         if res.is_null() {
@@ -70,7 +70,7 @@ unsafe extern "C" fn single_pixel_create_u32_rgba_buffer(
     a: u32,
 ) {
     unsafe {
-        let buf = ffi::checked_resource_create(client, &ffi::wl_buffer_interface, 1, id);
+        let buf = ffi::checked_fixed_v1_resource_create(client, &ffi::wl_buffer_interface, id);
         if buf.is_null() {
             return;
         }

@@ -1,0 +1,25 @@
+{
+  "format": "tessera-window-pace-run-v2",
+  "vt": 2,
+  "frames": 121,
+  "runs": 2,
+  "control": true,
+  "detail": true,
+  "connector": "eDP-1",
+  "refresh_mhz": 120000,
+  "kernel": "7.3.0-theseus",
+  "boot_id": "188c8111-112c-4806-bc9b-a4cb4bc73d0b",
+  "wallpaper": "/data/projects/tessera-local/assets/wallpapers/parallax-alpine/far.png",
+  "reload_wallpaper": "/data/projects/tessera-local/assets/wallpapers/procedural-generation.png",
+  "compositor_sha256": "3a3b671c29e350ad2051ad1917798d1e4b8bd01a04dde08d7c338a20d112ecca",
+  "client_sha256": "db237b3cfea64f6c78957e949150f20f3bfbd1d54c1f3496e085ef57d690b4b6",
+  "shell_sha256": "5ed575b6c84df295389358918717b30da3965ce17e141f26f048c7c5ce7b080a",
+  "native_libraries": {
+    "/usr/lib/libvulkan_lvp.so": "cbd677afe9eb8775bfd280f5a5f473b2a1cdc2ebad5e4c37f9f1e43a42a929ad",
+    "/usr/lib/libvulkan_intel.so": "bb0ab6987f99c84acbed119e1433ae593b1f0be1e62e59f6d5a44648c47269b5",
+    "/data/projects/optics/build/libs/text/liboptics_text.so.0.0.105": "d6f35ae41bdb9ae548ff6882133d3004deae51401d5f8489e9ca2650cc85e0e4",
+    "/usr/lib/libvulkan.so.1.4.350": "597e983c2e5632e27f378f9064e52e9da8503279543775dda152614c02449760",
+    "/data/projects/optics/build/libs/gfx/liboptics_gfx.so.0.0.105": "8718ef9f0d44aa88cd9e376fdaeefb2ab75cc049e3393ef274f01d926d060bae",
+    "/data/projects/optics/build/libs/ui/liboptics_ui.so.0.0.105": "10e87619b0dda05e86260a5b46d57a37c9d0af48d8a5c9b0f8f6c111a947270e"
+  }
+}

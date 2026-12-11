@@ -3,29 +3,36 @@
 pub mod journal;
 pub mod schema;
 pub use tessera_authority::authority::{
-    ActorPrincipal, ActorResource, ActorSessionId, ActorSessionPolicy, ActorSessionSnapshot,
-    ActorSessionState, FilesystemAccess, ResourceGrant, ResourceGrantId,
+    Action, ActorPrincipal, ActorResource, ActorSessionId, ActorSessionPolicy,
+    ActorSessionSnapshot, ActorSessionState, AppIdentity, AuthorizationContext, ComponentId,
+    DenyReason, DeviceClass, DomainSelector, FilesystemAccess, GrantLifecycle,
+    NotificationSelector, OutputSelector, Owner, PolicyDecision, PolicyEffect, PolicyEngine,
+    PolicyRule, PolicySet, Principal, PromptKind, Resource, ResourceGrant, ResourceGrantId,
+    SettingNamespace, WindowSelector, WindowStateKind, WorkspaceSelector,
 };
 
 pub use journal::{
     ActorSessionAuditAction, AgentAuthAction, AuditedCommand, AuditedInputAction,
     CapabilityUseAction, Effect, EventTopic, GrantPersistence, JournalEntry, JournalMutation,
     JournalSnapshot, Origin, ResourceGrantAttemptAction, ResourceGrantAuditAction, ResourceKind,
-    audit_input_actions,
+    audit_actor_input_actions, audit_input_actions,
 };
 pub use schema::{
-    ActorActionIntent, ActorActionReceipt, ActorCapability, AgentGrantDecision, AgentGrantInfo,
-    AgentHello, AgentIssued, AgentPrincipalInfo, AppPickResult, AuthorizationDecision, Command,
-    CommandScopePolicy, ConfirmPickResult, ConnectionCapabilities, Event, FlipWindowStats,
-    FramePathCounts, FrameStageStats, FrameStatsSnapshot, InteractionDomainAction,
+    ActionDisposition, ActorActionIntent, ActorActionReceipt, ActorActionRefusal, ActorCapability,
+    ActorChangeFact, ActorCoordinateSpace, ActorInputAction, ActorWaitOutcome, ActorWaitPredicate,
+    AgentGrantDecision, AgentGrantInfo, AgentHello, AgentIssued, AgentPrincipalInfo, AppPickResult,
+    AuthorizationDecision, COMPUTER_USE_MIN_PROTOCOL_VERSION, CaptureImageMapping, Command,
+    CommandScopePolicy, ConfirmPickResult, ConnectionCapabilities, DirectedSceneSnapshot, Event,
+    FlipWindowStats, FramePathCounts, FrameStageStats, FrameStatsSnapshot, InteractionDomainAction,
     InteractionDomainActionResult, InteractionDomainCapture, InteractionDomainObservation,
     JournalCursor, LOCAL_AGENT_ADMIN_SCOPE, LOCAL_IDLE_SCOPE, LOCAL_INTERACTION_DOMAIN_ADMIN_SCOPE,
     LOCAL_OWNER_ADMIN_SCOPE, LOCAL_PORTAL_SCOPE, LOCAL_SETTINGS_SCOPE, LOCAL_SHELL_SCOPE,
     LeaseGrant, LeaseRequest, MAX_TRANSACT_OPS, ObservationSnapshot, ObservationToken,
-    ObserveSnapshot, ObservedWindow, OutputFlipSample, OutputInfo, OutputKind, OutputRole,
-    OutputScanoutStatus, OutputVrrStatus, PROTOCOL_VERSION, PickKind, PickResult, Request,
-    Response, Scope, SecretPromptResult, SettingsAction, SettingsReceipt, SettingsSnapshot,
-    SlowFrameEntry, StreamCursorMode, StreamPixelFormat, StreamTarget, SystemAction, SystemStatus,
-    TransactOp, TransactOpResult, TransactPrecondition, TransactReceipt, TransactResult,
-    VirtualOutputSpec, WindowCapture,
+    ObserveSnapshot, ObservedSurfaceRecord, ObservedWindow, OutputFlipSample, OutputInfo,
+    OutputKind, OutputRole, OutputScanoutStatus, OutputVrrStatus, PROTOCOL_VERSION, PickKind,
+    PickResult, Request, ResolvedActorAction, Response, Scope, SecretPromptResult, SettingsAction,
+    SettingsReceipt, SettingsSnapshot, SlowFrameEntry, StreamCursorMode, StreamPixelFormat,
+    StreamTarget, SystemAction, SystemStatus, TransactOp, TransactOpResult, TransactPrecondition,
+    TransactReceipt, TransactResult, VirtualOutputSpec, WindowCapture, settings_action_capability,
+    system_action_capability,
 };

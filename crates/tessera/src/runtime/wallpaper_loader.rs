@@ -17,6 +17,14 @@ use tessera_config::{WallpaperConfig, WallpaperMode};
 use tessera_platform::Backend;
 use wallpaper::{PreparedWallpaper, RetiredWallpaper, VideoOptions};
 
+fn wallpaper_trace_target() -> &'static str {
+    if log::log_enabled!(target: "tessera::wallpaper", log::Level::Trace) {
+        "tessera::wallpaper"
+    } else {
+        super::gpu_timing::CPU_TARGET
+    }
+}
+
 pub(super) const WALLPAPER_REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
 
 pub(super) struct WallpaperControlRequest {
@@ -87,7 +95,64 @@ pub(super) struct WallpaperLoader {
 }
 
 impl WallpaperLoader {
-    pub(super) fn spawn(wake: Arc<OwnedFd>) -> std::io::Result<Self> {
+    pub(super) fn spawn(
+        wake: Arc<OwnedFd>,
+        device: Arc<optics_gfx::Device>,
+        linear_images: Option<tessera_platform::drm::LinearImageAllocator>,
+    ) -> std::io::Result<Self> {
+        Self::spawn_with(wake, move |load, cancelled| {
+            let (mut prepared, label) = prepare(load, cancelled)?;
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(wallpaper::Error::Cancelled);
+            }
+            let trace_start =
+                log::log_enabled!(target: wallpaper_trace_target(), log::Level::Trace)
+                    .then(tessera_wayland::monotonic_ns);
+            let mut imported = 0;
+            let mut managed = 0;
+            let result = prepared.upload_images(&device, |device, width, height, pixels| {
+                if let Some(allocator) = &linear_images {
+                    match allocator.sampled_bgra(device, width, height, pixels) {
+                        Ok(image) => {
+                            imported += 1;
+                            return Ok(image);
+                        }
+                        Err(error) => {
+                            log::debug!("wallpaper: linear image import unavailable: {error}")
+                        }
+                    }
+                }
+                managed += 1;
+                optics_gfx::Image::from_bytes(
+                    device,
+                    width,
+                    height,
+                    optics_gfx::Format::Bgra8Unorm,
+                    pixels,
+                )
+            });
+            if let Some(start_ns) = trace_start {
+                let end_ns = tessera_wayland::monotonic_ns();
+                let transport = match (imported, managed) {
+                    (0, 0) => "none",
+                    (_, 0) => "linear_dmabuf",
+                    (0, _) => "managed",
+                    _ => "mixed",
+                };
+                log::trace!(target: wallpaper_trace_target(),
+                    "stage=wallpaper_upload start_ns={start_ns} end_ns={end_ns} thread=worker transport={transport} imported={imported} managed={managed} success={}", result.is_ok());
+            }
+            result?;
+            Ok((prepared, label))
+        })
+    }
+
+    fn spawn_with(
+        wake: Arc<OwnedFd>,
+        prepare: impl Fn(&Load, &AtomicBool) -> Result<(PreparedWallpaper, String), wallpaper::Error>
+        + Send
+        + 'static,
+    ) -> std::io::Result<Self> {
         let (jobs, requests) = mpsc::sync_channel(WALLPAPER_QUEUE_CAPACITY);
         let (completed, completions) = mpsc::sync_channel(WALLPAPER_QUEUE_CAPACITY);
         let worker = std::thread::Builder::new()
@@ -229,6 +294,8 @@ impl CompositorRuntime<'_> {
         }
 
         let activation = Instant::now();
+        let trace_start = log::log_enabled!(target: wallpaper_trace_target(), log::Level::Trace)
+            .then(tessera_wayland::monotonic_ns);
         let result = result
             .map_err(|error| error.to_string())
             .and_then(
@@ -251,9 +318,10 @@ impl CompositorRuntime<'_> {
                         if let Some(old) = self.wallpaper.replace(wallpaper) {
                             let _ = self.wallpaper_loader.jobs.send(Work::Retire(old.retire()));
                         }
+                        self.damage.startup_backdrop = None;
                         self.damage.force_full_redraw = true;
                         log::info!("wallpaper: installed ({label})");
-                        Ok(())
+                        Ok(label)
                     }
                     Err(failure) => {
                         let (error, retired) = *failure;
@@ -262,8 +330,14 @@ impl CompositorRuntime<'_> {
                     }
                 },
             );
+        if let Some(start_ns) = trace_start {
+            let end_ns = tessera_wayland::monotonic_ns();
+            let source = serde_json::to_string(&result.as_ref().ok()).unwrap_or_default();
+            log::trace!(target: wallpaper_trace_target(),
+                "stage=wallpaper_activate start_ns={start_ns} end_ns={end_ns} installed={} source={source}", result.is_ok());
+        }
         log::debug!("wallpaper: activation took {:?}", activation.elapsed());
-        load.finish(result);
+        load.finish(result.map(|_| ()));
     }
 }
 
@@ -401,7 +475,10 @@ mod tests {
         let raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
         assert!(raw >= 0);
         let wake = Arc::new(unsafe { OwnedFd::from_raw_fd(raw) });
-        (WallpaperLoader::spawn(Arc::clone(&wake)).unwrap(), wake)
+        (
+            WallpaperLoader::spawn_with(Arc::clone(&wake), prepare).unwrap(),
+            wake,
+        )
     }
 
     fn ipc_load(deadline: Instant) -> (Load, super::super::frame_mailbox::MutationReceipt<()>) {

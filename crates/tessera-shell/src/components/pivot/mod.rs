@@ -371,13 +371,10 @@ impl Chrome for Pivot {
         _workspaces: &WorkspaceSnapshot,
     ) -> Option<CursorShape> {
         let panel = rendering::panel_rect(&self.state, display, 1, self.motion.visibility);
-        if !contains(panel, x, y) {
-            return Some(CursorShape::Default);
-        }
-        if y < panel.y + rendering::SEARCH_HEIGHT {
+        if contains(panel, x, y) && y < panel.y + rendering::SEARCH_HEIGHT {
             Some(CursorShape::Text)
         } else {
-            Some(CursorShape::Pointer)
+            Some(CursorShape::Default)
         }
     }
 

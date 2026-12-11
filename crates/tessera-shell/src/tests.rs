@@ -119,13 +119,9 @@ fn a_focused_caret_ticks_without_owing_a_paint_every_frame() {
 /// contract: optics-ui compares the current blink phase against the *presented*
 /// one, so a flip is only consumed by an activation, never by a build.
 fn present(shell: &mut Shell) {
-    let Some(scene) = shell.pending_scene.as_ref() else {
-        return;
-    };
     shell
-        .ui
-        .activate(scene)
-        .expect("activating a snapshot this UI just built must succeed");
+        .activate_scene()
+        .expect("activate the published scene");
 }
 
 /// Reduced motion disables the blink outright rather than slowing it: a
@@ -375,6 +371,28 @@ fn reserved_inset_clamps_to_non_negative() {
 }
 
 #[test]
+fn cursor_shape_discriminants_match_protocol_table() {
+    let cases = [
+        (CursorShape::Default, "default"),
+        (CursorShape::Pointer, "pointer"),
+        (CursorShape::Crosshair, "crosshair"),
+        (CursorShape::Text, "text"),
+        (CursorShape::NotAllowed, "not-allowed"),
+        (CursorShape::Grabbing, "grabbing"),
+        (CursorShape::ResizeEw, "ew-resize"),
+        (CursorShape::ResizeNs, "ns-resize"),
+    ];
+    for (shape, expected_name) in cases {
+        assert_eq!(
+            tessera_primitives::cursor_shape::xdg_names(shape as u32)[0],
+            expected_name,
+            "CursorShape::{shape:?} discriminant {} must match wp_cursor_shape_device_v1",
+            shape as u32
+        );
+    }
+}
+
+#[test]
 fn cursor_shape_from_ui_cursor_hint() {
     assert_eq!(CursorShape::from_hint(optics_ui::CursorHint::Default), None);
     assert_eq!(
@@ -393,6 +411,53 @@ fn cursor_shape_from_ui_cursor_hint() {
         CursorShape::from_hint(optics_ui::CursorHint::ResizeEw),
         Some(CursorShape::ResizeEw)
     );
+}
+
+#[test]
+fn cursor_shape_at_defaults_to_arrow_and_filters_pointer_hint() {
+    struct CapturingComponent(optics_ui::CursorHint);
+    impl Chrome for CapturingComponent {
+        fn requires_composition(&self) -> bool {
+            true
+        }
+        fn render(
+            &mut self,
+            frame: &mut Frame,
+            _input: &Input,
+            _windows: &[Window],
+            _workspaces: &WorkspaceSnapshot,
+            _i18n: &Localizer,
+            _out: &mut ChromeEvents,
+        ) {
+            frame.set_cursor_hint(self.0);
+        }
+
+        fn captures_pointer(
+            &self,
+            _x: f32,
+            _y: f32,
+            _display: (f32, f32),
+            _windows: &[Window],
+            _workspaces: &WorkspaceSnapshot,
+        ) -> bool {
+            true
+        }
+    }
+
+    for hint in [
+        optics_ui::CursorHint::Default,
+        optics_ui::CursorHint::Pointer,
+    ] {
+        let mut shell = Shell::headless().unwrap();
+        shell.add(Box::new(CapturingComponent(hint)));
+        let input = Input::default();
+        shell.frame_headless(&input);
+        assert_eq!(
+            shell.cursor_shape_at(10.0, 10.0, (1920.0, 1080.0)),
+            Some(CursorShape::Default),
+            "capturing chrome must own the cursor as Default for {hint:?}"
+        );
+    }
 }
 
 #[test]
@@ -752,28 +817,46 @@ fn quiescent_shell_does_not_rebuild_after_submit_consumes_pending_scene() {
 /// degrade and still inspect the frame it built (ADR-0203).
 #[test]
 fn a_built_scene_presents_once_and_is_retained_until_it_does() {
-    let mut shell = Shell::headless().unwrap();
+    let Ok(device) = optics_gfx::Device::new(true, &[], &[], 0) else {
+        return;
+    };
+    let surface = optics_gfx::Surface::offscreen(&device, 128, 64).unwrap();
+    let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
+    // SAFETY: the shell and its snapshots are dropped before device and canvas.
+    let mut shell = unsafe { Shell::new(device.as_raw().cast()) }.unwrap();
+    shell.add(Box::new(CaretField::new()));
     shell.prepare_frame(&Input::default());
     assert!(shell.has_pending_scene());
 
-    // A submit against a bogus canvas fails, but the scene survives: the
-    // failure path must not consume the frame.
-    let mut bogus = 0u8;
-    let result = unsafe { shell.submit(&mut bogus as *mut u8 as *mut std::ffi::c_void) };
-    assert!(result.is_err(), "a null canvas must not silently succeed");
-    assert!(
-        shell.has_pending_scene(),
-        "a failed draw must not consume the scene"
-    );
-
-    // Damage assessment still reads the frame it built, not a cleared one.
-    // Headless has no chrome, so the region is empty — but the query must
-    // answer rather than panic on a built-but-undrawn scene.
-    let _ = shell.chrome_damage_regions((1920.0, 1080.0), false);
-
-    // A successful build followed by a fresh build refreshes in place.
-    shell.prepare_frame(&Input::default());
-    assert!(shell.has_pending_scene());
+    let mut frame = surface
+        .begin_frame_with_damage(&optics_gfx::Damage::Full)
+        .unwrap();
+    let pass = canvas
+        .begin_session(&mut frame, optics_gfx::CanvasPassOptions::default())
+        .unwrap();
+    let bounds = optics_gfx::sys::optics_gfx_rect {
+        x: 0.0,
+        y: 0.0,
+        w: 128.0,
+        h: 64.0,
+    };
+    let layer = optics_gfx::sys::optics_gfx_canvas_save_layer_opts {
+        bounds: &bounds,
+        opacity: 0.5,
+    };
+    // SAFETY: a live open pass and valid layer options. Gfx rejects a
+    // snapshot submitted inside a compositing layer. Retrying in the parent
+    // pass must draw the same scene.
+    unsafe {
+        optics_gfx::sys::optics_gfx_canvas_save_layer(pass.as_raw(), &layer);
+        assert!(shell.submit(pass.as_raw().cast()).is_err());
+        assert!(shell.has_pending_scene());
+        pass.restore();
+        shell.submit(pass.as_raw().cast()).unwrap();
+    }
+    assert!(!shell.has_pending_scene());
+    pass.end().unwrap();
+    frame.submit().unwrap().present().unwrap();
 }
 
 /// A component that is not animating but owes a bounded damage repair for
@@ -855,6 +938,11 @@ fn a_localized_chrome_animation_narrows_the_repaint() {
         Some(vec![tessera_primitives::Rect::new(0, 0, 400, 32)]),
         "a self-localized animation must not widen to a full-output repaint"
     );
+    assert_eq!(
+        shell.painted_regions((1920.0, 1080.0)),
+        None,
+        "a component reporting an animated strip can also have stationary pixels outside it"
+    );
 }
 
 /// A persistent decoration — the shape of the HUD strip or the Dock — that
@@ -893,6 +981,10 @@ impl Chrome for PersistentBand {
                 h: rect.size.h as f32,
             }]
         })
+    }
+
+    fn painted_regions(&self, windows: &[Window], display: (f32, f32)) -> Option<Vec<Rect>> {
+        self.damage_regions(windows, display)
     }
 }
 
@@ -1107,6 +1199,16 @@ fn republishing_an_unchanged_snapshot_stays_quiescent() {
     assert!(
         !shell.dirty,
         "an unchanged Interaction Domain snapshot must not request a rebuild"
+    );
+
+    let policy = tessera_desktop::hot_zone::HotZonePolicy::default();
+    shell.set_hot_zones(policy.clone());
+    shell.prepare_frame(&Input::default());
+    assert!(!shell.dirty);
+    shell.set_hot_zones(policy);
+    assert!(
+        !shell.dirty,
+        "an unchanged Hot Zone policy must not request a rebuild"
     );
 }
 
@@ -1352,4 +1454,527 @@ fn pivot_input_region_covers_its_capture() {
     pivot.command(&crate::component::ChromeCommand::TogglePivot, &mut events);
     assert!(pivot.pivot_active());
     assert_input_region_covers_capture(&pivot, display);
+}
+
+fn input_at(display: (f32, f32), dt: f32, cursor: (f32, f32)) -> Input {
+    let mut input = Input::new(display, dt);
+    input.set_cursor(cursor.0, cursor.1);
+    input
+}
+
+fn assert_converges_to_idle(
+    label: &str,
+    shell: &mut Shell,
+    display: (f32, f32),
+    cursor: (f32, f32),
+    dt: f32,
+    max_frames: usize,
+) {
+    for _ in 0..max_frames {
+        let step_dt = if shell.anim_pending() || shell.damage_pending() {
+            dt
+        } else if let Some(deadline) = shell.next_animation_deadline() {
+            shell.mark_dirty();
+            deadline.as_secs_f32().max(dt)
+        } else if shell.dirty {
+            dt
+        } else {
+            break;
+        };
+        shell.prepare_frame(&input_at(display, step_dt, cursor));
+        present(shell);
+        if !shell.anim_pending()
+            && !shell.damage_pending()
+            && !shell.requires_composition()
+            && shell.next_animation_deadline().is_none()
+            && shell.input_region(display).is_empty()
+        {
+            return;
+        }
+    }
+    if !shell.anim_pending()
+        && !shell.damage_pending()
+        && !shell.requires_composition()
+        && shell.next_animation_deadline().is_none()
+        && shell.input_region(display).is_empty()
+    {
+        return;
+    }
+    panic!(
+        "{label} failed to converge to idle within {max_frames} frames: \
+         anim_pending={}, damage_pending={}, requires_composition={}, \
+         next_deadline={:?}, input_region={:?}",
+        shell.anim_pending(),
+        shell.damage_pending(),
+        shell.requires_composition(),
+        shell.next_animation_deadline(),
+        shell.input_region(display),
+    );
+}
+
+/// Regression guard: after its initial startup settle (Dock tile birth spring),
+/// the full default chrome stack must converge within bounded frames and remain
+/// strictly quiescent across idle ticks so it never spins the frame clock or
+/// blocks direct scanout.
+#[test]
+fn idle_default_chrome_stays_quiescent_across_frames() {
+    let display = (1920.0, 1080.0);
+    let mut shell = default_chrome_shell();
+    let idle = input_at(display, 1.0 / 60.0, (960.0, 540.0));
+
+    // Allow the initial Dock tile birth spring + swapchain drain to settle.
+    let mut settled = false;
+    for _ in 0..90 {
+        shell.prepare_frame(&idle);
+        present(&mut shell);
+        if !shell.anim_pending()
+            && !shell.damage_pending()
+            && shell.next_animation_deadline().is_none()
+        {
+            settled = true;
+            break;
+        }
+    }
+    assert!(
+        settled,
+        "default chrome failed to reach startup quiescence within 90 frames: \
+         anim_pending={}, damage_pending={}, next_deadline={:?}",
+        shell.anim_pending(),
+        shell.damage_pending(),
+        shell.next_animation_deadline()
+    );
+
+    for frame in 0..60 {
+        shell.prepare_frame(&idle);
+        present(&mut shell);
+        assert!(
+            shell.idle_composition_violations().is_empty(),
+            "frame {frame}: unexpected idle composition violation: {:?}",
+            shell.idle_composition_violations()
+        );
+        assert!(
+            !shell.anim_pending(),
+            "frame {frame}: idle shell must not keep anim_pending alive"
+        );
+        assert!(
+            !shell.damage_pending(),
+            "frame {frame}: idle shell must not keep damage_pending alive"
+        );
+        assert!(
+            shell.next_animation_deadline().is_none(),
+            "frame {frame}: idle shell must not schedule animation wakeups"
+        );
+    }
+}
+
+/// Universal convergence contract: every transient chrome surface must return
+/// to `!anim_pending()`, `!damage_pending()`, `!requires_composition()`, and an
+/// empty `input_region` within bounded frames after dismissal or expiry.
+#[test]
+fn every_transient_chrome_converges_to_zero_composition_and_idle() {
+    let display = (1920.0, 1080.0);
+    let center = (960.0, 540.0);
+    let dt = 1.0 / 60.0;
+
+    // 1. SystemOsd (timed expiry under both normal and reduced motion)
+    for reduced in [false, true] {
+        let mut shell = Shell::headless().unwrap();
+        shell.set_reduced_motion(reduced);
+        shell.add(Box::new(crate::SystemOsd::new()));
+        shell.show_osd(crate::component::OsdParams {
+            kind: crate::component::OsdKind::Volume,
+            title: "Volume".into(),
+            detail: Some("50%".into()),
+            level: Some(50),
+            critical: false,
+        });
+        shell.prepare_frame(&input_at(display, dt, center));
+        assert!(shell.requires_composition(), "SystemOsd should be visible");
+        assert_converges_to_idle(
+            if reduced {
+                "SystemOsd(reduced)"
+            } else {
+                "SystemOsd"
+            },
+            &mut shell,
+            display,
+            center,
+            0.05,
+            160,
+        );
+    }
+
+    // 2. GlanceHud (timed expiry under both normal and reduced motion)
+    for reduced in [false, true] {
+        let mut shell = Shell::headless().unwrap();
+        shell.set_reduced_motion(reduced);
+        shell.add(Box::new(crate::GlanceHud::new()));
+        shell.show_glance_hud();
+        shell.prepare_frame(&input_at(display, dt, center));
+        assert!(shell.requires_composition(), "GlanceHud should be visible");
+        assert_converges_to_idle(
+            if reduced {
+                "GlanceHud(reduced)"
+            } else {
+                "GlanceHud"
+            },
+            &mut shell,
+            display,
+            center,
+            0.05,
+            200,
+        );
+    }
+
+    // 3. Toast (posted -> silenced via Do Not Disturb -> drain ring -> idle)
+    {
+        let mut shell = Shell::headless().unwrap();
+        shell.add(Box::new(crate::Toast::new()));
+        let notification = tessera_desktop::notify::Notification {
+            id: 1,
+            summary: "Hello".into(),
+            body: "World".into(),
+            app_id: Some("org.tessera.Test".into()),
+            external_id: None,
+            at_ms: 0,
+        };
+        shell.post_notification(&notification);
+        shell.prepare_frame(&input_at(display, dt, center));
+        assert!(shell.requires_composition(), "Toast should be visible");
+        shell.set_system_status(crate::component::SystemStatus {
+            do_not_disturb: true,
+            ..Default::default()
+        });
+        assert_converges_to_idle("Toast", &mut shell, display, center, dt, 60);
+    }
+
+    // 4. Overview (open -> close)
+    {
+        let mut shell = Shell::headless().unwrap();
+        shell.add(Box::new(crate::Overview::new()));
+        shell.toggle_overview();
+        for _ in 0..10 {
+            shell.prepare_frame(&input_at(display, dt, center));
+            present(&mut shell);
+        }
+        assert!(shell.requires_composition(), "Overview should be visible");
+        shell.toggle_overview();
+        assert_converges_to_idle("Overview", &mut shell, display, center, dt, 180);
+    }
+
+    // 5. WindowSwitcher (both immediate cancel at zero visibility and visible fade-out)
+    {
+        let mut shell = Shell::headless().unwrap();
+        shell.add(Box::new(crate::WindowSwitcher::new()));
+        shell.start_window_switcher();
+        shell.prepare_frame(&input_at(display, dt, center));
+        shell.finish_window_switcher();
+        assert_converges_to_idle(
+            "WindowSwitcher(immediate)",
+            &mut shell,
+            display,
+            center,
+            dt,
+            60,
+        );
+
+        let w1 = Window::new(tessera_desktop::window::WindowId(1));
+        let w2 = Window::new(tessera_desktop::window::WindowId(2));
+        let order = [w1.id, w2.id];
+        let windows = [w1, w2];
+        let output_rect = tessera_primitives::Rect::new(0, 0, display.0 as i32, display.1 as i32);
+        shell.set_windows(windows.to_vec(), true, true);
+        shell.start_window_switcher();
+        for _ in 0..8 {
+            let input = input_at(display, dt, center);
+            let _ = shell.prepare_window_switcher(
+                &input,
+                output_rect,
+                &windows,
+                &order,
+                Some(order[0]),
+            );
+            shell.prepare_frame(&input);
+            present(&mut shell);
+        }
+        assert!(
+            shell.requires_composition(),
+            "WindowSwitcher should be visible after prepare_window_switcher"
+        );
+        shell.finish_window_switcher();
+        let mut settled = false;
+        for _ in 0..120 {
+            let input = input_at(display, dt, center);
+            let _ = shell.prepare_window_switcher(
+                &input,
+                output_rect,
+                &windows,
+                &order,
+                Some(order[0]),
+            );
+            shell.prepare_frame(&input);
+            present(&mut shell);
+            if !shell.anim_pending()
+                && !shell.damage_pending()
+                && !shell.requires_composition()
+                && shell.input_region(display).is_empty()
+            {
+                settled = true;
+                break;
+            }
+        }
+        assert!(
+            settled,
+            "WindowSwitcher(fade-out) failed to converge: anim_pending={}, requires_composition={}",
+            shell.anim_pending(),
+            shell.requires_composition()
+        );
+    }
+
+    // 6. AppPicker (start -> cancel)
+    {
+        let mut shell = Shell::headless().unwrap();
+        shell.add(Box::new(crate::AppPicker::new()));
+        shell.start_app_pick(crate::component::AppPickParams {
+            choices: vec!["foot.desktop".into()],
+            subject: Some("Choose app".into()),
+            last_choice: None,
+        });
+        shell.prepare_frame(&input_at(display, dt, center));
+        assert!(shell.requires_composition(), "AppPicker should be visible");
+        shell.cancel_app_pick();
+        assert_converges_to_idle("AppPicker", &mut shell, display, center, dt, 60);
+    }
+
+    // 7. SecretPrompt, ConfirmPrompt, CapabilityPrompt (start -> cancel)
+    {
+        let mut shell = Shell::headless().unwrap();
+        shell.add(Box::new(crate::SecretPrompt::new()));
+        shell.start_secret_prompt(crate::component::SecretPromptParams {
+            title: "Unlock".into(),
+            reason: Some("Access keyring".into()),
+        });
+        shell.prepare_frame(&input_at(display, dt, center));
+        assert!(
+            shell.requires_composition(),
+            "SecretPrompt should be visible"
+        );
+        shell.cancel_secret_prompt();
+        assert_converges_to_idle("SecretPrompt", &mut shell, display, center, dt, 60);
+    }
+    {
+        let mut shell = Shell::headless().unwrap();
+        shell.add(Box::new(crate::ConfirmPrompt::new()));
+        shell.start_confirm_pick(crate::component::ConfirmPickParams {
+            title: "Confirm".into(),
+            body: "Proceed?".into(),
+            accept_label: None,
+            style: crate::component::ConfirmPickStyle::YesNo,
+        });
+        shell.prepare_frame(&input_at(display, dt, center));
+        assert!(
+            shell.requires_composition(),
+            "ConfirmPrompt should be visible"
+        );
+        shell.cancel_confirm_pick();
+        assert_converges_to_idle("ConfirmPrompt", &mut shell, display, center, dt, 60);
+    }
+    {
+        let mut shell = Shell::headless().unwrap();
+        shell.add(Box::new(crate::CapabilityPrompt::new()));
+        shell.start_capability_pick(crate::component::CapabilityPickParams {
+            title: "Grant capabilities".into(),
+            warning: None,
+            families: Vec::new(),
+        });
+        shell.prepare_frame(&input_at(display, dt, center));
+        assert!(
+            shell.requires_composition(),
+            "CapabilityPrompt should be visible"
+        );
+        shell.cancel_capability_pick();
+        assert_converges_to_idle("CapabilityPrompt", &mut shell, display, center, dt, 60);
+    }
+
+    // 8. ScreenshotSelector (both interactive Escape and IPC picker cancel)
+    {
+        let mut shell = Shell::headless().unwrap();
+        shell.add(Box::new(crate::ScreenshotSelector::new()));
+        shell.start_screenshot();
+        shell.prepare_frame(&input_at(display, dt, center));
+        assert!(
+            shell.requires_composition(),
+            "ScreenshotSelector should be visible"
+        );
+        shell.key_char(tessera_primitives::input::KeyChar {
+            keysym: tessera_primitives::input::XKB_KEY_Escape,
+            ch: None,
+            mods: tessera_primitives::input::Mods::NONE,
+        });
+        assert_converges_to_idle(
+            "ScreenshotSelector(escape)",
+            &mut shell,
+            display,
+            center,
+            dt,
+            60,
+        );
+
+        shell.start_pick(crate::component::PickerMode::Region);
+        shell.prepare_frame(&input_at(display, dt, center));
+        assert!(
+            shell.requires_composition(),
+            "ScreenshotSelector(picker) should be visible"
+        );
+        shell.cancel_pick();
+        assert_converges_to_idle(
+            "ScreenshotSelector(cancel_pick)",
+            &mut shell,
+            display,
+            center,
+            dt,
+            60,
+        );
+    }
+
+    // 9. ControlledWindowGuard (read-only guarded window mapped -> unmapped)
+    {
+        let mut shell = Shell::headless().unwrap();
+        shell.add(Box::new(crate::ControlledWindowGuard::new()));
+        let mut guarded = Window::new(tessera_desktop::window::WindowId(42));
+        guarded.read_only = true;
+        guarded.position = tessera_primitives::Point { x: 100, y: 100 };
+        guarded.size = tessera_primitives::Size { w: 400, h: 300 };
+        shell.set_windows(vec![guarded], true, true);
+        shell.prepare_frame(&input_at(display, dt, center));
+        assert!(
+            shell.requires_composition(),
+            "ControlledWindowGuard should compose while a guarded window is visible"
+        );
+        shell.set_windows(Vec::new(), true, true);
+        assert_converges_to_idle("ControlledWindowGuard", &mut shell, display, center, dt, 60);
+    }
+
+    // 10. BatteryAlert (start -> cancel)
+    {
+        let mut shell = Shell::headless().unwrap();
+        shell.add(Box::new(crate::BatteryAlert::new()));
+        shell.start_battery_alert(crate::component::BatteryAlertParams {
+            percent: 4,
+            critical: true,
+        });
+        shell.prepare_frame(&input_at(display, dt, center));
+        assert!(
+            shell.requires_composition(),
+            "BatteryAlert should be visible"
+        );
+        shell.cancel_battery_alert();
+        assert_converges_to_idle("BatteryAlert", &mut shell, display, center, dt, 60);
+    }
+
+    // 11. HotZones (edge approach -> retreat to center)
+    {
+        let mut shell = Shell::headless().unwrap();
+        shell.add(Box::new(crate::HotZones::new(
+            tessera_desktop::hot_zone::HotZonePolicy::default(),
+        )));
+        for _ in 0..15 {
+            shell.prepare_frame(&input_at(display, dt, (960.0, 1079.0)));
+            present(&mut shell);
+        }
+        assert_converges_to_idle("HotZones", &mut shell, display, center, dt, 180);
+    }
+
+    // 12. Dock (maximized Escape dismiss + pointer-leave timeout collapse)
+    #[cfg(feature = "chrome-dock")]
+    {
+        let mut shell = Shell::headless().unwrap();
+        shell.add(Box::new(crate::components::dock::Dock::new()));
+        shell.set_space_use(tessera_desktop::window::SpaceUse::Maximized);
+        assert_converges_to_idle(
+            "Dock(maximized-collapse)",
+            &mut shell,
+            display,
+            center,
+            dt,
+            180,
+        );
+        shell.summon_dock(tessera_desktop::hot_zone::HotZoneSlot::Bottom);
+        for _ in 0..20 {
+            shell.prepare_frame(&input_at(display, dt, (960.0, 1040.0)));
+            present(&mut shell);
+        }
+        assert!(
+            shell.requires_composition(),
+            "Summoned Dock should be visible"
+        );
+        shell.key_char(tessera_primitives::input::KeyChar {
+            keysym: tessera_primitives::input::XKB_KEY_Escape,
+            ch: None,
+            mods: tessera_primitives::input::Mods::NONE,
+        });
+        assert_converges_to_idle(
+            "Dock(maximized-dismiss)",
+            &mut shell,
+            display,
+            center,
+            dt,
+            180,
+        );
+
+        // Summon again and move pointer away without pressing Escape: inactivity
+        // timeout must auto-collapse and drain cleanly to zero composition.
+        shell.summon_dock(tessera_desktop::hot_zone::HotZoneSlot::Bottom);
+        for _ in 0..20 {
+            shell.prepare_frame(&input_at(display, dt, (960.0, 1040.0)));
+            present(&mut shell);
+        }
+        assert!(
+            shell.requires_composition(),
+            "Re-summoned Dock should be visible"
+        );
+        assert_converges_to_idle(
+            "Dock(timeout-collapse)",
+            &mut shell,
+            display,
+            center,
+            dt,
+            240,
+        );
+    }
+
+    // 13. Pivot (open -> close)
+    #[cfg(feature = "chrome-pivot")]
+    {
+        let mut shell = Shell::headless().unwrap();
+        shell.add(Box::new(crate::components::pivot::Pivot::new()));
+        shell.open_pivot();
+        for _ in 0..10 {
+            shell.prepare_frame(&input_at(display, dt, center));
+            present(&mut shell);
+        }
+        assert!(shell.requires_composition(), "Pivot should be visible");
+        shell.close_pivot();
+        assert_converges_to_idle("Pivot", &mut shell, display, center, dt, 180);
+    }
+
+    // 14. ControlCenter (open -> close)
+    #[cfg(feature = "chrome-control-center")]
+    {
+        let mut shell = Shell::headless().unwrap();
+        shell.add(Box::new(
+            crate::components::control_center::ControlCenter::without_sources(),
+        ));
+        shell.open_control_center();
+        for _ in 0..10 {
+            shell.prepare_frame(&input_at(display, dt, center));
+            present(&mut shell);
+        }
+        assert!(
+            shell.requires_composition(),
+            "ControlCenter should be visible"
+        );
+        shell.close_control_center();
+        assert_converges_to_idle("ControlCenter", &mut shell, display, center, dt, 180);
+    }
 }

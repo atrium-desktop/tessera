@@ -336,19 +336,6 @@ pub(super) fn load_config(path: Option<&std::path::Path>) -> Option<tessera_conf
 
 /// Re-load `path` and, on success, swap in the new config and rebuild the
 /// keymap and gesture map. On failure, keep the previous config and maps.
-/// Log each deprecated key `config` still sets, naming its replacement.
-///
-/// Deprecated keys keep parsing so existing files load; a warning at startup
-/// and on every reload is the only place the user learns the key is inert.
-pub(super) fn warn_deprecated_keys(config: &tessera_config::Config) {
-    if config.dock.autohide_dwell.is_some() {
-        log::warn!(
-            "config: [dock] autohide_dwell is deprecated and ignored (ADR-0254); \
-             set [hot_zones] hover_dwell_ms (milliseconds) instead"
-        );
-    }
-}
-
 pub(super) fn apply_config_snapshot(
     config: Option<&tessera_config::Config>,
     keymap: &mut tessera_desktop::keybind::Keymap,
@@ -376,7 +363,6 @@ pub(super) fn apply_config_snapshot(
             Some(c),
             server.shell_dock(),
         ));
-        warn_deprecated_keys(c);
     } else {
         server.set_remember_window_positions(true);
         server.set_minimize_animation(tessera_desktop::dock::MinimizeAnimationStyle::default());
@@ -523,137 +509,69 @@ pub(super) fn build_gesture_map(
 /// agent capability ceilings now come from the compositor-held principal
 /// registry.
 pub(super) fn builtin_ipc_scopes() -> std::collections::HashMap<String, tessera_protocol::Scope> {
+    use tessera_protocol::ActorCapability as Cap;
+
     std::collections::HashMap::from([
         (
             tessera_protocol::LOCAL_OWNER_ADMIN_SCOPE.to_string(),
-            tessera_protocol::Scope {
-                windows: None,
-                workspaces: None,
-                outputs: None,
-                interaction_domains: None,
-                ops: Some(vec![
-                    tessera_protocol::ActorCapability::Focus,
-                    tessera_protocol::ActorCapability::Minimize,
-                    tessera_protocol::ActorCapability::Close,
-                    tessera_protocol::ActorCapability::SetWindowGeometry,
-                    tessera_protocol::ActorCapability::SwitchWorkspace,
-                    tessera_protocol::ActorCapability::SwitchWorkspaceTo,
-                    tessera_protocol::ActorCapability::MoveToWorkspace,
-                    tessera_protocol::ActorCapability::SystemControl,
-                    tessera_protocol::ActorCapability::Notify,
-                    tessera_protocol::ActorCapability::DismissNotification,
-                    tessera_protocol::ActorCapability::Screenshot,
-                    tessera_protocol::ActorCapability::ScreenshotRegion,
-                    tessera_protocol::ActorCapability::ToggleOverview,
-                    tessera_protocol::ActorCapability::ManageVirtualOutput,
-                ]),
-                ask_ops: None,
-            },
+            tessera_protocol::Scope::owner_admin(),
         ),
         (
             tessera_protocol::LOCAL_AGENT_ADMIN_SCOPE.to_string(),
-            tessera_protocol::Scope {
-                // Agent administration is authorized by the dedicated scope
-                // name in the IPC server, not by a reusable operation family.
-                ops: Some(Vec::new()),
-                ..tessera_protocol::Scope::default()
-            },
+            tessera_protocol::Scope::agent_admin(),
         ),
         (
             tessera_protocol::LOCAL_INTERACTION_DOMAIN_ADMIN_SCOPE.to_string(),
-            tessera_protocol::Scope {
-                windows: None,
-                workspaces: None,
-                outputs: None,
-                interaction_domains: None,
-                ops: Some(vec![
-                    tessera_protocol::ActorCapability::InjectInteractionDomainInput,
-                    tessera_protocol::ActorCapability::CreateInteractionDomain,
-                    tessera_protocol::ActorCapability::TransactInteractionDomain,
-                    tessera_protocol::ActorCapability::RevokeInteractionDomain,
-                    tessera_protocol::ActorCapability::CaptureInteractionDomain,
-                    tessera_protocol::ActorCapability::ObserveInteractionDomain,
-                    tessera_protocol::ActorCapability::LaunchInInteractionDomain,
-                ]),
-                ask_ops: None,
-            },
+            tessera_protocol::Scope::interaction_domain_admin(),
         ),
-        // The Settings application: no operation. Its session lease
-        // authorizes revisioned settings transactions; the dispatcher adds
-        // one targeted self-focus exception by name.
+        // The Settings application: read/write desktop settings + focus only
+        // windows owned by itself (`FocusOwnWindow`, `Owner::SelfOwned`).
         (
             tessera_protocol::LOCAL_SETTINGS_SCOPE.to_string(),
-            tessera_protocol::Scope {
-                ops: Some(Vec::new()),
-                ..tessera_protocol::Scope::default()
-            },
+            tessera_protocol::Scope::settings_app(),
         ),
         // The idle daemon (ADR-0271): forwards session-bus ScreenSaver
         // inhibitors as one connection-scoped inhibitor, and nothing else.
         (
             tessera_protocol::LOCAL_IDLE_SCOPE.to_string(),
             tessera_protocol::Scope {
-                windows: None,
-                workspaces: None,
-                outputs: None,
-                interaction_domains: None,
-                ops: Some(vec![tessera_protocol::ActorCapability::IdleInhibit]),
-                ask_ops: None,
+                // Inhibit idle for ScreenSaver callers, and power the
+                // displays off and back on (`SetOutputPower`, the display
+                // device class `ControlBacklight` covers).
+                ops: Some(vec![Cap::IdleInhibit, Cap::ControlBacklight]),
+                ..tessera_protocol::Scope::default()
             },
         ),
-        // The supervised shell (ADR-0297): exactly the operations its
-        // ordinary components emit. Settings transactions ride its session
-        // lease; the dispatcher closes session commands for this scope, and
-        // destructive power actions reach the compositor's consent prompt
-        // through the panel protocol, never through `SystemControl`'s IPC path.
+        // The supervised shell (ADR-0297): atomic window/workspace/live-device/
+        // settings capabilities; explicitly excludes `QuitSession` and
+        // `ControlHostPower` without any dispatcher special cases.
         (
             tessera_protocol::LOCAL_SHELL_SCOPE.to_string(),
-            tessera_protocol::Scope {
-                windows: None,
-                workspaces: None,
-                outputs: None,
-                interaction_domains: None,
-                ops: Some(vec![
-                    tessera_protocol::ActorCapability::Focus,
-                    tessera_protocol::ActorCapability::Minimize,
-                    tessera_protocol::ActorCapability::SetWindowGeometry,
-                    tessera_protocol::ActorCapability::Close,
-                    tessera_protocol::ActorCapability::SwitchWorkspaceTo,
-                    tessera_protocol::ActorCapability::LaunchApp,
-                    tessera_protocol::ActorCapability::DismissNotification,
-                    tessera_protocol::ActorCapability::SystemControl,
-                ]),
-                ask_ops: None,
-            },
+            tessera_protocol::Scope::shell(),
         ),
-        // The portal backend (ADR-0075; mechanisms ADR-0052/0054) serves
-        // compositor-owned capture, inhibit, target/app/consent prompts, and
-        // notification/wallpaper actions through explicit fail-closed ops.
-        // FileChooser is intentionally absent: its prompter is a portal-owned
-        // Wayland client and no filesystem path crosses compositor IPC.
-        // PromptSecret is intentionally absent too (ADR-0112): the portal
-        // owns its secret vault prompts in a supervised GTK prompter and no
-        // production client may trigger a compositor-hosted secret prompt.
+        // The portal backend: explicit fail-closed ops; `PersistVirtualOutput`
+        // is intentionally omitted so portal virtual outputs are always ephemeral.
         (
             tessera_protocol::LOCAL_PORTAL_SCOPE.to_string(),
             tessera_protocol::Scope {
-                windows: None,
-                workspaces: None,
-                outputs: None,
-                interaction_domains: None,
                 ops: Some(vec![
-                    tessera_protocol::ActorCapability::CaptureOutput,
-                    tessera_protocol::ActorCapability::StreamOutput,
-                    tessera_protocol::ActorCapability::IdleInhibit,
-                    tessera_protocol::ActorCapability::PickTarget,
-                    tessera_protocol::ActorCapability::PickApp,
-                    tessera_protocol::ActorCapability::Notify,
-                    tessera_protocol::ActorCapability::DismissNotification,
-                    tessera_protocol::ActorCapability::PickConfirm,
-                    tessera_protocol::ActorCapability::SetWallpaper,
-                    tessera_protocol::ActorCapability::ManageVirtualOutput,
+                    Cap::ObserveWindows,
+                    Cap::ObserveWorkspaces,
+                    Cap::ObserveOutputs,
+                    Cap::ObserveSettings,
+                    Cap::ObserveNotifications,
+                    Cap::CaptureOutput,
+                    Cap::StreamOutput,
+                    Cap::IdleInhibit,
+                    Cap::PickTarget,
+                    Cap::PickApp,
+                    Cap::Notify,
+                    Cap::DismissNotification,
+                    Cap::PickConfirm,
+                    Cap::SetWallpaper,
+                    Cap::ManageVirtualOutput,
                 ]),
-                ask_ops: None,
+                ..tessera_protocol::Scope::default()
             },
         ),
     ])
@@ -704,10 +622,21 @@ pub(super) fn builtin_scope_executables(name: &str) -> Option<Vec<std::path::Pat
         }
         tessera_protocol::LOCAL_OWNER_ADMIN_SCOPE
         | tessera_protocol::LOCAL_AGENT_ADMIN_SCOPE
-        | tessera_protocol::LOCAL_INTERACTION_DOMAIN_ADMIN_SCOPE => ["/usr/bin", "/usr/local/bin"]
-            .into_iter()
-            .map(|dir| executable(dir, "tessera"))
-            .collect(),
+        | tessera_protocol::LOCAL_INTERACTION_DOMAIN_ADMIN_SCOPE => {
+            let mut paths: Vec<std::path::PathBuf> = ["/usr/bin", "/usr/local/bin"]
+                .into_iter()
+                .map(|dir| executable(dir, "tessera"))
+                .collect();
+            // These scopes belong to the `tessera` CLI, which is the
+            // compositor's own executable. The compositor trusts its own
+            // binary exactly as it trusts the siblings it supervises, so a
+            // compositor run from a build tree admits that build's CLI; a
+            // packaged compositor's own path is already listed above.
+            if let Ok(own) = std::env::current_exe() {
+                paths.push(own);
+            }
+            paths
+        }
         _ => return None,
     };
     // A development compositor (`target/debug/tessera`) and its Settings

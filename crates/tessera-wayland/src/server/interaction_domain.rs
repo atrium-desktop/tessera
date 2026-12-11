@@ -299,6 +299,7 @@ impl Server {
                     }
                     let surface = unsafe { &**surface };
                     let word = surface.generation
+                        ^ surface.state_generation.rotate_left(41)
                         ^ (index as u64).rotate_left(17)
                         ^ (surface.mapped as u64).rotate_left(31)
                         ^ (surface.width as u64).rotate_left(7)
@@ -334,6 +335,107 @@ impl Server {
             authority_revision: authority.revision,
             windows,
         })
+    }
+
+    /// Capture the immutable per-surface directed-scene facts for `interaction_domain`
+    /// at the exact observation/capture point (ADR-0300).
+    pub fn interaction_domain_directed_scene_snapshot(
+        &self,
+        interaction_domain: InteractionDomainId,
+        mapping: Option<tessera_authority::authority::CaptureImageMapping>,
+    ) -> tessera_authority::authority::DirectedSceneSnapshot {
+        use tessera_authority::authority::{DirectedSceneSnapshot, ObservedSurfaceRecord};
+
+        let mut records = Vec::new();
+        let ordered = self.interaction_domain_client_surface_frame_order(interaction_domain);
+        for (z_order, surface_id) in ordered.into_iter().enumerate() {
+            let Some(&ptr) = self
+                .state
+                .surfaces
+                .iter()
+                .find(|&&s| !s.is_null() && unsafe { (*s).resource as usize } == surface_id)
+            else {
+                continue;
+            };
+            let rec = unsafe { &*ptr };
+            if !rec.mapped {
+                continue;
+            }
+            let root = unsafe { surface_root_toplevel(ptr) };
+            if root.is_null() {
+                continue;
+            }
+            let root_rec = unsafe { &*root };
+            let root_window = root_rec.window.id;
+            let Some(placement) = self
+                .state
+                .interaction_domain_placements
+                .get(&(interaction_domain, root_window))
+                .copied()
+            else {
+                continue;
+            };
+            let root_size = if root_rec.window.size.w > 0 && root_rec.window.size.h > 0 {
+                root_rec.window.size
+            } else {
+                surface_logical_size(root_rec)
+            };
+            let logical_size = surface_logical_size(rec);
+            if logical_size.w <= 0 || logical_size.h <= 0 || root_size.w <= 0 || root_size.h <= 0 {
+                continue;
+            }
+            let local_origin = tessera_primitives::Point {
+                x: rec.position.x.saturating_sub(root_rec.position.x),
+                y: rec.position.y.saturating_sub(root_rec.position.y),
+            };
+            let scale_x = placement.size.w as f64 / root_size.w as f64;
+            let scale_y = placement.size.h as f64 / root_size.h as f64;
+            let ox = placement.origin.x + (local_origin.x as f64 * scale_x).round() as i32;
+            let oy = placement.origin.y + (local_origin.y as f64 * scale_y).round() as i32;
+            let ow = ((logical_size.w as f64 * scale_x).round() as i32).max(1);
+            let oh = ((logical_size.h as f64 * scale_y).round() as i32).max(1);
+
+            let (has_custom_input_region, input_region_rects) = match &rec.input_region {
+                Some(rects) => (true, rects.clone()),
+                None => (false, Vec::new()),
+            };
+
+            records.push(ObservedSurfaceRecord {
+                surface_id: rec.resource as usize as u64,
+                root_window,
+                is_popup: !rec.xdg_popup.is_null(),
+                output_rect: tessera_primitives::Rect::new(ox, oy, ow, oh),
+                local_origin,
+                logical_size,
+                content_generation: rec.generation,
+                state_generation: rec.state_generation,
+                has_custom_input_region,
+                input_region_rects,
+                z_order: z_order as u32,
+            });
+        }
+
+        let active_popup_grab = self
+            .interaction_domain_seat_ids(interaction_domain)
+            .ok()
+            .into_iter()
+            .flatten()
+            .find_map(|seat| {
+                self.state.surfaces.iter().rev().find_map(|s| {
+                    if s.is_null() {
+                        return None;
+                    }
+                    let rec = unsafe { &**s };
+                    (rec.mapped && rec.popup_grabbed && rec.popup_grab_seat == Some(seat))
+                        .then_some(rec.resource as usize as u64)
+                })
+            });
+
+        DirectedSceneSnapshot {
+            mapping,
+            surfaces: records,
+            active_popup_grab,
+        }
     }
 
     /// Create an independently advertised agent seat and its authority interaction domain.
@@ -632,6 +734,20 @@ impl Server {
             .unwrap_or_default()
     }
 
+    /// Preview the exact interaction group that transferring `window` would move (ADR-0299).
+    pub fn preview_interaction_group_transfer(
+        &self,
+        window: tessera_desktop::window::WindowId,
+        target: InteractionDomainId,
+        retain_source_as_observer: bool,
+    ) -> Result<tessera_authority::interaction_domain::TransferPreview, InteractionDomainRuntimeError>
+    {
+        Ok(self
+            .state
+            .authority
+            .preview_transfer(window, target, retain_source_as_observer)?)
+    }
+
     /// Commit a bounded, optimistic Interaction Domain transaction and then apply its
     /// infallible protocol/runtime consequences. XKB objects needed by resume
     /// operations and target-seat existence are prepared before the authority
@@ -644,8 +760,10 @@ impl Server {
         let mut prepared_keyboards = std::collections::BTreeMap::new();
         let mut output_membership_before = std::collections::BTreeMap::new();
         for mutation in mutations {
-            match *mutation {
+            match mutation {
                 InteractionDomainMutation::TransferWindow { window, target, .. } => {
+                    let window = *window;
+                    let target = *target;
                     if self.interaction_domain_seat_ids(target)?.is_empty() {
                         return Err(InteractionDomainRuntimeError::InteractionDomainHasNoSeat(
                             target,
@@ -670,6 +788,7 @@ impl Server {
                     }
                 }
                 InteractionDomainMutation::SetObserver { group, .. } => {
+                    let group = *group;
                     output_membership_before.entry(group).or_insert_with(|| {
                         (
                             self.state
@@ -685,7 +804,7 @@ impl Server {
                     interaction_domain,
                     state: tessera_authority::interaction_domain::InteractionDomainState::Active,
                 } => {
-                    for seat in self.interaction_domain_seat_ids(interaction_domain)? {
+                    for seat in self.interaction_domain_seat_ids(*interaction_domain)? {
                         let needs_keyboard = self.state.seat_runtime(seat).is_some_and(|runtime| {
                             runtime.capabilities.keyboard && runtime.keyboard.is_none()
                         });
@@ -870,44 +989,170 @@ impl Server {
         let seats = self
             .interaction_domain_seat_ids(source_interaction_domain)
             .unwrap_or_default();
+        let time = self.epoch.elapsed().as_millis() as u32;
         for seat in seats {
-            let pointer = self
+            let (
+                pointer,
+                keyboard,
+                implicit_surface,
+                interactive_matches,
+                has_drag,
+                synthetic_matches,
+            ) = self
                 .state
                 .seat_runtime(seat)
-                .map(|runtime| runtime.pointer_focus)
-                .unwrap_or(std::ptr::null_mut());
-            let keyboard = self
-                .state
-                .seat_runtime(seat)
-                .map(|runtime| runtime.keyboard_focus)
-                .unwrap_or(std::ptr::null_mut());
+                .map(|runtime| {
+                    (
+                        runtime.pointer_focus,
+                        runtime.keyboard_focus,
+                        runtime.implicit_grab_surface,
+                        runtime
+                            .interactive
+                            .is_some_and(|grab| windows.contains(&grab.window_id())),
+                        runtime.drag.is_some(),
+                        runtime
+                            .synthetic_target
+                            .is_some_and(|target| windows.contains(&target)),
+                    )
+                })
+                .unwrap_or((
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    false,
+                    false,
+                    false,
+                ));
             let pointer_moved = self.resource_belongs_to_windows(pointer, windows);
             let keyboard_moved = self.resource_belongs_to_windows(keyboard, windows);
-            if !pointer_moved && !keyboard_moved {
+            let implicit_moved = self.resource_belongs_to_windows(implicit_surface, windows);
+            let drag_moved = has_drag
+                && self
+                    .state
+                    .seat_runtime(seat)
+                    .and_then(|runtime| runtime.drag.as_ref())
+                    .is_some_and(|drag| {
+                        self.resource_belongs_to_windows(drag.origin, windows)
+                            || self.resource_belongs_to_windows(drag.focus, windows)
+                    });
+            if !pointer_moved
+                && !keyboard_moved
+                && !implicit_moved
+                && !interactive_matches
+                && !drag_moved
+                && !synthetic_matches
+            {
                 continue;
             }
             let Some(_guard) = ActiveSeatGuard::enter(self.state.as_mut(), seat) else {
                 continue;
             };
-            if pointer_moved {
-                self.change_pointer_focus(std::ptr::null_mut());
+
+            // ADR-0299: Synthesize balanced button releases before leaving
+            // pointer focus so no client is left with stranded pressed buttons.
+            if pointer_moved || implicit_moved || synthetic_matches {
+                let held_buttons: Vec<u32> =
+                    self.state.client_pressed_buttons.iter().copied().collect();
+                if !held_buttons.is_empty() && !self.state.pointer_focus.is_null() {
+                    let focus_client =
+                        unsafe { ffi::wl_resource_get_client(self.state.pointer_focus) };
+                    for button in held_buttons {
+                        let serial = unsafe { ffi::wl_display_next_serial(self.state.display) };
+                        for p in self.iter_focus_pointers(focus_client) {
+                            unsafe {
+                                let ver = ffi::wl_resource_get_version(p);
+                                ffi::wl_resource_post_event(
+                                    p,
+                                    ffi::WL_POINTER_BUTTON,
+                                    serial,
+                                    time,
+                                    button,
+                                    0u32,
+                                );
+                                if ver >= 5 {
+                                    ffi::wl_resource_post_event(p, ffi::WL_POINTER_FRAME);
+                                }
+                            }
+                        }
+                    }
+                }
+                self.state.client_pressed_buttons.clear();
+                self.state.implicit_grab_active = false;
+                self.state.implicit_grab_surface = std::ptr::null_mut();
+                if pointer_moved {
+                    self.change_pointer_focus(std::ptr::null_mut());
+                }
             }
-            if keyboard_moved {
-                self.change_keyboard_focus(std::ptr::null_mut());
+
+            // ADR-0299: Synthesize balanced key releases and reset modifiers
+            // on the outgoing seat before leaving keyboard focus (which also
+            // tears down active text-input composition on this seat).
+            if keyboard_moved || synthetic_matches {
+                let held_keys: Vec<u32> = self.state.client_pressed_keys.iter().copied().collect();
+                let mut mods_state = (0u32, 0u32, 0u32, 0u32);
+                if let Some(kb) = self.state.keyboard.as_mut() {
+                    for &code in &held_keys {
+                        let outcome = kb.update_key(code, false);
+                        mods_state = (
+                            outcome.depressed,
+                            outcome.latched,
+                            outcome.locked,
+                            outcome.group,
+                        );
+                    }
+                }
+                if (!held_keys.is_empty()
+                    || self.state.depressed_mods != tessera_primitives::input::Mods::NONE)
+                    && !self.state.keyboard_focus.is_null()
+                {
+                    let focus_client =
+                        unsafe { ffi::wl_resource_get_client(self.state.keyboard_focus) };
+                    for code in &held_keys {
+                        let serial = unsafe { ffi::wl_display_next_serial(self.state.display) };
+                        for k in self.iter_focus_keyboards(focus_client) {
+                            unsafe {
+                                ffi::wl_resource_post_event(
+                                    k,
+                                    ffi::WL_KEYBOARD_KEY,
+                                    serial,
+                                    time,
+                                    *code,
+                                    0u32,
+                                );
+                            }
+                        }
+                    }
+                    let serial = unsafe { ffi::wl_display_next_serial(self.state.display) };
+                    for k in self.iter_focus_keyboards(focus_client) {
+                        unsafe {
+                            ffi::wl_resource_post_event(
+                                k,
+                                ffi::WL_KEYBOARD_MODIFIERS,
+                                serial,
+                                mods_state.0,
+                                mods_state.1,
+                                mods_state.2,
+                                mods_state.3,
+                            );
+                        }
+                    }
+                }
+                self.state.client_pressed_keys.clear();
+                self.state.depressed_mods = tessera_primitives::input::Mods(mods_state.0);
+                if keyboard_moved {
+                    self.change_keyboard_focus(std::ptr::null_mut());
+                }
             }
-            if self
-                .state
-                .interactive
-                .is_some_and(|grab| windows.contains(&grab.window_id()))
-            {
+
+            if interactive_matches {
                 self.finish_interactive();
             }
-            if self.state.drag.is_some() {
+            if drag_moved {
                 unsafe { cancel_drag(self.state.as_mut(), true) };
             }
-            self.state.implicit_grab_active = false;
-            self.state.implicit_grab_surface = std::ptr::null_mut();
-            self.state.client_pressed_buttons.clear();
+            if synthetic_matches {
+                self.state.synthetic_target = None;
+            }
         }
     }
 
@@ -1048,6 +1293,55 @@ impl Server {
         }
     }
 
+    /// Non-blockingly poll all staged dma-buf commits whose explicit acquire
+    /// fences were unsignaled at commit time, promoting any that have signaled
+    /// (or reached the bounded hold-back deadline) into the live scene
+    /// (ADR-0302 `[INV-ARCH-103]`).
+    pub fn promote_ready_dmabuf_commits(&mut self) -> usize {
+        let now_ns = crate::monotonic_ns();
+        let mut promoted = 0usize;
+        for &rec in &self.state.surfaces {
+            if unsafe { crate::protocol::promote_staged_dmabuf(rec, now_ns) } {
+                promoted += 1;
+            }
+        }
+        promoted
+    }
+
+    /// Next wake duration needed for staged dma-buf commits (ADR-0302 `[INV-ARCH-103]`).
+    ///
+    /// - When a staged commit already has a Wayland epoll watch on its `sync_file`
+    ///   fd, the kernel wakes the loop in microseconds with **zero polling**; we
+    ///   only return the remaining hold-back deadline (<= 250 ms) as a safety net.
+    /// - When a staged commit holds an unmaterialized future `wp_linux_drm_syncobj_v1`
+    ///   point with no `sync_file` yet, return a brief 2 ms probe interval until it
+    ///   materializes and attaches to epoll.
+    pub fn next_staged_dmabuf_wake_in(&self) -> Option<std::time::Duration> {
+        let now_ns = crate::monotonic_ns();
+        let mut best_ns: Option<u64> = None;
+        for &rec in &self.state.surfaces {
+            if rec.is_null() {
+                continue;
+            }
+            let Some(staged) = (unsafe { (*rec).staged_dmabuf.as_ref() }) else {
+                continue;
+            };
+            let wait_ns = if staged.fence_event_source.is_null() {
+                // Unmaterialized future syncobj point: short probe until epoll attaches.
+                2_000_000
+            } else if unsafe { !(*rec).shell_panel.is_null() } {
+                // Panel promotion waits for the fence event even after a long stall.
+                continue;
+            } else {
+                // Epoll-watched sync_file: zero polling, only wake at the bounded deadline.
+                let elapsed = now_ns.saturating_sub(staged.staged_at_ns);
+                crate::STAGED_DMABUF_HOLD_DEADLINE_NS.saturating_sub(elapsed)
+            };
+            best_ns = Some(best_ns.map_or(wait_ns, |cur| cur.min(wait_ns)));
+        }
+        best_ns.map(std::time::Duration::from_nanos)
+    }
+
     /// Process pending client events and flush queued events. Non-blocking.
     pub fn dispatch(&mut self) {
         self.accept_interaction_domain_portal_clients();
@@ -1062,6 +1356,7 @@ impl Server {
         // frames nobody sees. The model keeps every size; the wire message is
         // the pass's last one.
         self.flush_pending_size_configures();
+        self.promote_ready_dmabuf_commits();
         self.reap_retired_buffers();
         unsafe {
             ffi::wl_display_flush_clients(self.state.display);

@@ -1,0 +1,16 @@
+{
+  "format": "tessera-window-pace-run-v2",
+  "vt": 2,
+  "frames": 121,
+  "runs": 1,
+  "control": false,
+  "detail": false,
+  "connector": "eDP-1",
+  "refresh_mhz": 120000,
+  "kernel": "7.3.0-theseus",
+  "wallpaper": "/data/projects/tessera-local/assets/wallpapers/parallax-alpine/far.png",
+  "reload_wallpaper": null,
+  "compositor_sha256": "d7283e282ef439b00f1e1c629e9c3f4afa3912994e34d23f22fbe658e55e33e5",
+  "shell_sha256": "ef14b1207272e1c53d128c69d4c36a09c03ae536163efac0e6c38bbca5dcf357",
+  "client_sha256": "5b8541765fe9de044f6921a527903cdb14192eb04fc244a13dac77d28c84d3e2"
+}

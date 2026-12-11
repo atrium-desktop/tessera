@@ -26,12 +26,8 @@ pub(crate) unsafe extern "C" fn viewporter_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
-            client,
-            &ffi::wp_viewporter_interface,
-            version as c_int,
-            id,
-        );
+        let res =
+            ffi::checked_bound_resource_create(client, &ffi::wp_viewporter_interface, version, id);
         if res.is_null() {
             return;
         }
@@ -63,8 +59,8 @@ unsafe extern "C" fn viewporter_get_viewport(
             );
             return;
         }
-        let ver = ffi::wl_resource_get_version(viewporter);
-        let vp = ffi::checked_resource_create(client, &ffi::wp_viewport_interface, ver, id);
+        let vp =
+            ffi::checked_child_resource_create(client, viewporter, &ffi::wp_viewport_interface, id);
         if vp.is_null() {
             return;
         }

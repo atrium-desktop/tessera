@@ -383,7 +383,7 @@ impl CompositorRuntime<'_> {
                 self.server
                     .send_shell_command(&tessera_wayland::ShellCommand::ShowOsd(params));
             }
-            self.damage.chrome_dirty = true;
+            self.mark_compositor_chrome_dirty();
         });
         if let Some(origin) = request.origin {
             let effect = match &result {

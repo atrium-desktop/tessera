@@ -141,6 +141,11 @@ impl Shell {
     /// Cursor requested by the topmost chrome component at `(x, y)`, or
     /// `None` when the pointer belongs to a client. Components are visited in
     /// reverse registration order because that is their visual stacking order.
+    ///
+    /// Once a chrome component captures the pointer, chrome owns the cursor
+    /// (falling back to mode hints from `optics_ui` and then
+    /// [`CursorShape::Default`]) so the underlying client's cursor shape never
+    /// bleeds onto shell chrome.
     pub fn cursor_shape_at(&self, x: f32, y: f32, display: (f32, f32)) -> Option<CursorShape> {
         let modal_active = self
             .components
@@ -163,10 +168,14 @@ impl Shell {
             .find(|component| {
                 component.captures_pointer(x, y, display, &self.windows, &self.workspaces)
             })
-            .and_then(|component| {
+            .map(|component| {
                 component
                     .cursor_shape_at(x, y, display, &self.windows, &self.workspaces)
-                    .or_else(|| self.cursor_hint())
+                    .or_else(|| {
+                        self.cursor_hint()
+                            .filter(|shape| *shape != CursorShape::Pointer)
+                    })
+                    .unwrap_or(CursorShape::Default)
             })
     }
 
@@ -345,6 +354,26 @@ impl Shell {
         display: (f32, f32),
         scene_changed: bool,
     ) -> Option<Vec<tessera_primitives::Rect>> {
+        self.component_regions(
+            |component| scene_changed || component.anim_pending() || component.damage_pending(),
+            |component| component.damage_regions(&self.windows, display),
+        )
+    }
+
+    /// Conservative painted footprint before or after a scene membership
+    /// change. A visible component without a bound requires a full repaint.
+    pub fn painted_regions(&self, display: (f32, f32)) -> Option<Vec<tessera_primitives::Rect>> {
+        self.component_regions(
+            |component| component.requires_composition(),
+            |component| component.painted_regions(&self.windows, display),
+        )
+    }
+
+    fn component_regions(
+        &self,
+        include: impl Fn(&dyn Chrome) -> bool,
+        footprint: impl Fn(&dyn Chrome) -> Option<Vec<optics_ui::Rect>>,
+    ) -> Option<Vec<tessera_primitives::Rect>> {
         let modal_active = self
             .components
             .iter()
@@ -369,13 +398,11 @@ impl Shell {
                     exclusive_presentation_active,
                 )
             })
-            .filter(|component| {
-                scene_changed || component.anim_pending() || component.damage_pending()
-            })
+            .filter(|component| include(component.as_ref()))
         {
             // `?` is deliberate: a component that cannot localize its own paint
             // is a genuine "repaint everything" instruction.
-            for rect in component.damage_regions(&self.windows, display)? {
+            for rect in footprint(component.as_ref())? {
                 /* Outward on both edges: flooring the origin and ceiling only the
                  * extent leaves the far edge short, which under-covers. */
                 let x0 = rect.x.floor();
@@ -395,18 +422,20 @@ impl Shell {
         }
         // Optics reports changed, added and removed paint from the last
         // build. Read it for static updates as well as animation and caret ticks.
-        let mut buffer = [optics_ui::Rect::default(); UI_DAMAGE_CAPACITY];
-        let count = self.ui.damage_rects(&mut buffer);
-        for damage in buffer.iter().take(count) {
-            // Optics already rounds outward to whole logical pixels.
-            let rect = tessera_primitives::Rect::new(
-                damage.x as i32,
-                damage.y as i32,
-                damage.w as i32,
-                damage.h as i32,
-            );
-            if !rect.is_empty() {
-                regions.push(rect);
+        if self.pending_scene.is_some() {
+            let mut buffer = [optics_ui::Rect::default(); UI_DAMAGE_CAPACITY];
+            let count = self.ui.damage_rects(&mut buffer);
+            for damage in buffer.iter().take(count) {
+                // Optics already rounds outward to whole logical pixels.
+                let rect = tessera_primitives::Rect::new(
+                    damage.x as i32,
+                    damage.y as i32,
+                    damage.w as i32,
+                    damage.h as i32,
+                );
+                if !rect.is_empty() {
+                    regions.push(rect);
+                }
             }
         }
         Some(regions)
@@ -529,10 +558,7 @@ impl Shell {
     /// pixels, as `(x0, y0, x1, y1)`. `None` when no persistent decoration is
     /// currently visible.
     ///
-    /// A decoration reports its footprint through
-    /// [`Chrome::damage_regions`], which is the same rectangle its animation
-    /// repaints — for the Dock that is the whole magnified strip envelope plus
-    /// its shadow skirt, which is exactly the extent the painted body can reach.
+    /// The full footprint includes stationary paint and shadow fringes.
     fn persistent_chrome_footprint(
         &self,
         scale: f32,
@@ -544,7 +570,7 @@ impl Shell {
             if !component.persistent_decoration() || !component.requires_composition() {
                 continue;
             }
-            let Some(component_regions) = component.damage_regions(&self.windows, display) else {
+            let Some(component_regions) = component.painted_regions(&self.windows, display) else {
                 continue;
             };
             for region in component_regions {

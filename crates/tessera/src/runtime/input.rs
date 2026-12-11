@@ -19,7 +19,6 @@ pub(super) struct FrameState {
     /// on its KMS plane out-of-band, independent of the composite frame
     /// schedule.
     pub(super) cursor_fast_path: bool,
-    pub(super) pending_screenshots: Vec<PendingScreenshot>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -130,7 +129,6 @@ impl FrameState {
             newer.had_input,
         );
         self.had_input |= newer.had_input;
-        self.pending_screenshots.extend(newer.pending_screenshots);
     }
 
     pub(super) fn set_dt(&mut self, dt: f32) {
@@ -706,7 +704,6 @@ impl CompositorRuntime<'_> {
     ) -> Result<FrameState, Box<dyn std::error::Error>> {
         let IterationWork {
             pending_synthetic_input,
-            pending_screenshots,
         } = work;
         // Process client protocol traffic.
         self.server.dispatch();
@@ -725,6 +722,44 @@ impl CompositorRuntime<'_> {
                 .interaction_domains
                 .interaction_domain_damage_sequence
                 .saturating_add(1);
+            // ADR-0301: Record scoped visual-update facts for Actor wait predicates.
+            if !damage.is_empty() {
+                let placements = self
+                    .server
+                    .interaction_domain_window_placements(interaction_domain);
+                for rect in &damage {
+                    for placement in &placements {
+                        let r = placement.output_rect;
+                        let ix1 = rect.origin.x.max(r.origin.x);
+                        let iy1 = rect.origin.y.max(r.origin.y);
+                        let ix2 = rect
+                            .origin
+                            .x
+                            .saturating_add(rect.size.w)
+                            .min(r.origin.x.saturating_add(r.size.w));
+                        let iy2 = rect
+                            .origin
+                            .y
+                            .saturating_add(rect.size.h)
+                            .min(r.origin.y.saturating_add(r.size.h));
+                        if ix2 > ix1 && iy2 > iy1 {
+                            let local_region = tessera_primitives::Rect::new(
+                                ix1 - r.origin.x,
+                                iy1 - r.origin.y,
+                                ix2 - ix1,
+                                iy2 - iy1,
+                            );
+                            self.live.record_actor_change(
+                                interaction_domain,
+                                tessera_protocol::ActorChangeFact::WindowRegionUpdated {
+                                    window: placement.window,
+                                    region: local_region,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
             if let Some(ipc) = &self.ipc {
                 ipc.broadcast(tessera_protocol::Event::InteractionDomainDamaged {
                     interaction_domain,
@@ -1059,6 +1094,10 @@ impl CompositorRuntime<'_> {
                                 self.server.send_shell_command(
                                     &tessera_wayland::ShellCommand::DismissModal,
                                 );
+                                // ADR-0299: Physical reclaim gesture owned by the
+                                // compositor runtime; survives Shell stalls and
+                                // takes precedence over all client grabs.
+                                self.reclaim_all_delegated_groups();
                             }
                         } else if let Some(invocation) = chrome_actions[event_index] {
                             self.dispatch_keybinding(invocation, session_locked);
@@ -1100,7 +1139,7 @@ impl CompositorRuntime<'_> {
                                 })
                         {
                             if self.server.dismiss_show_desktop(None) {
-                                self.damage.chrome_dirty = true;
+                                self.damage.mark_chrome_dirty();
                             }
                             continue;
                         }
@@ -1653,9 +1692,30 @@ impl CompositorRuntime<'_> {
             ) {
                 Ok(prepared) => {
                     let mut context = prepared.context;
-                    match self.interaction_domains.observations.issue_bounded(
+                    let (raster_width, raster_height) = match prepared.readback.crop {
+                        Some(crop) => (crop.size.w.max(1) as u32, crop.size.h.max(1) as u32),
+                        None => (prepared.readback.width, prepared.readback.height),
+                    };
+                    let mapping = tessera_authority::authority::CaptureImageMapping {
+                        raster_width,
+                        raster_height,
+                        crop_rect: context.region,
+                        scale_milli: context.scale_milli,
+                        output_transform: 0,
+                    };
+                    let scene = self.server.interaction_domain_directed_scene_snapshot(
+                        request.interaction_domain,
+                        Some(mapping),
+                    );
+                    let view_cursor = self.live.actor_view_cursor(
+                        request.actor.principal.as_ref(),
+                        request.interaction_domain,
+                    );
+                    match self.interaction_domains.observations.issue_with_scene(
                         request.actor,
                         context.observation_snapshot.clone(),
+                        Some(scene),
+                        view_cursor,
                         request.max_observations,
                     ) {
                         Ok(observation) => {
@@ -1733,8 +1793,95 @@ impl CompositorRuntime<'_> {
             had_input,
             input_pointer_only: pointer_motion_only && !non_cursor_input,
             cursor_fast_path,
-            pending_screenshots,
         })
+    }
+
+    /// Reclaim every non-human interaction group back to the physical human
+    /// Interaction Domain (ADR-0299). Runs on the compositor main loop before
+    /// any queued Actor input can dispatch, discards all outstanding
+    /// observations, invalidates capture security context, and works even when
+    /// the ordinary Shell process is stalled or disconnected.
+    pub(super) fn reclaim_all_delegated_groups(&mut self) {
+        let snapshot = self.server.interaction_domain_snapshot();
+        let mutations: Vec<tessera_authority::interaction_domain::InteractionDomainMutation> =
+            snapshot
+                .interaction_groups
+                .iter()
+                .filter(|group| {
+                    group.control_interaction_domain
+                        != tessera_authority::interaction_domain::HUMAN_INTERACTION_DOMAIN
+                })
+                .filter_map(|group| {
+                    group.windows.iter().next().copied().map(|window| {
+                        tessera_authority::interaction_domain::InteractionDomainMutation::TransferWindow {
+                            window,
+                            target: tessera_authority::interaction_domain::HUMAN_INTERACTION_DOMAIN,
+                            retain_source_as_observer: false,
+                            expected_members: None,
+                        }
+                    })
+                })
+                .collect();
+        if mutations.is_empty() {
+            return;
+        }
+        let action = tessera_protocol::InteractionDomainAction::Transact {
+            expected_revision: Some(snapshot.revision),
+            mutations,
+        };
+        let before_revision = snapshot.revision;
+        match apply_interaction_domain_action(self.server, None, action.clone()) {
+            Ok(_) => {
+                self.interaction_domains.observations.discard_all();
+                self.live
+                    .cancel_all_actor_waiters("Interaction Domain reclaimed by physical user");
+                self.capture.capture_worker.invalidate_security_context();
+                if let Some(pending) = self
+                    .interaction_domains
+                    .pending_interaction_domain_capture
+                    .take()
+                {
+                    refuse_capture_target(
+                        &self.capture.capture_worker,
+                        CaptureTarget::InteractionDomainReply {
+                            context: pending.context,
+                            reply: pending.reply,
+                        },
+                        "Interaction Domain reclaimed by physical user".into(),
+                        &self.journal,
+                        &self.ipc,
+                    );
+                }
+                let updated = self.server.interaction_domain_snapshot();
+                self.interaction_domains.last_interaction_domain_revision = Some(updated.revision);
+                self.live.set_interaction_domains(updated.clone());
+                self.shell.set_interaction_domains(updated.clone());
+                journal_mutation_effect_and_broadcast(
+                    &self.journal,
+                    &self.ipc,
+                    self.start.elapsed().as_millis() as u64,
+                    tessera_protocol::Origin::Chrome,
+                    tessera_protocol::JournalMutation::InteractionDomain {
+                        action,
+                        before_revision,
+                        after_revision: updated.revision,
+                    },
+                    tessera_protocol::Effect::Applied,
+                );
+                if let Some(ipc) = &self.ipc {
+                    ipc.broadcast(tessera_protocol::Event::InteractionDomainsChanged {
+                        revision: updated.revision,
+                    });
+                }
+                log::info!(
+                    "physical reclaim gesture returned all delegated groups to human domain (r{})",
+                    updated.revision
+                );
+            }
+            Err(error) => {
+                log::warn!("physical reclaim gesture failed: {error}");
+            }
+        }
     }
 }
 

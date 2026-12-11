@@ -273,16 +273,21 @@ impl DrmBackend {
         }
 
         if self.active && card_revents & (libc::POLLIN | libc::POLLERR) != 0 {
+            let monotonic = self.card().monotonic_flip_timestamps;
             match self.card().receive_events() {
                 Ok(events) => {
                     for event in events {
                         if let control::Event::PageFlip(event) = event {
                             let mut retired = None;
                             let mut retired_overlay = None;
-                            if let Some(slot) =
-                                self.slots.iter_mut().find(|slot| slot.crtc == event.crtc)
+                            if let Some((output, slot)) = self
+                                .displays
+                                .outputs
+                                .iter()
+                                .zip(&mut self.slots)
+                                .find(|(_, slot)| slot.crtc == event.crtc)
                             {
-                                slot.mark_flip_presented(&event);
+                                slot.mark_flip_presented(&event, &output.name, monotonic);
                                 retired = slot.retiring.take();
                                 retired_overlay = slot.retiring_overlay.take();
                                 self.pending_flips.remove(&event.crtc);

@@ -310,6 +310,36 @@ pub(super) fn drm_target_commit_is_transient(error: &HostError) -> bool {
     )
 }
 
+/// Touch each offscreen ring slot before the initial DRM output accepts
+/// clients. Optics allocates the full-resolution working attachment on the
+/// first canvas pass for each slot. On i915 the next queue submission can
+/// pay for populating all of its pages, even for an unrelated small upload.
+/// These submissions never go to KMS. The first real scene still requests
+/// full damage via `OutputTarget::needs_present`.
+pub(super) fn prepare_output_slots(
+    surface: &optics_gfx::Surface,
+    canvas: &mut optics_gfx::Canvas,
+    clear: u32,
+    mut background: impl FnMut(&optics_gfx::CanvasCommands<'_>),
+) -> Result<(), optics_gfx::Error> {
+    for _ in 0..surface.info().image_count {
+        // These slots all receive identical pixels. No scene difference
+        // between them belongs in the buffer-age ledger.
+        let mut frame = surface.begin_frame_with_damage(&optics_gfx::Damage::None)?;
+        let pass = canvas.begin_session(
+            &mut frame,
+            optics_gfx::CanvasPassOptions {
+                clear: Some(clear),
+                damage: Vec::new(),
+            },
+        )?;
+        background(&pass);
+        pass.end()?;
+        frame.submit()?.present()?;
+    }
+    Ok(())
+}
+
 impl CompositorRuntime<'_> {
     /// Reconcile target surfaces with the server's current mirror topology.
     pub(super) fn sync_output_targets(&mut self) {
@@ -357,6 +387,9 @@ impl CompositorRuntime<'_> {
             .iter()
             .filter_map(|output| output.role.mirror_source().map(str::to_owned))
             .collect();
+        if !recreated_sources.is_empty() {
+            self.damage.startup_backdrop = None;
+        }
         for (connector, target) in &mut self.output_targets {
             if !mirrored_sources.contains(connector) {
                 target.last_source_export = None;
@@ -390,6 +423,7 @@ impl CompositorRuntime<'_> {
                                 last_source_export: None,
                                 source_lease: None,
                                 import_cache: TargetImportCache::default(),
+                                gpu_timing: gpu_timing::GpuTiming::default(),
                                 canvas,
                                 surface,
                                 mode: *mode,

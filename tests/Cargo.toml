@@ -13,16 +13,21 @@ autobenches = false
 
 [features]
 default = ["native"]
+# The same wl_shm reference client runs on a private socket and physical DRM.
+window-pacing = ["dep:tessera-wayland", "dep:wayland-client", "dep:wayland-protocols"]
+# A real Optics app against the Wayland server, independently of the desktop
+# renderer's Rust bindings. The probe selects its native library via pkg-config.
+optics-window-pacing = ["dep:tessera-wayland"]
 # Tests that cross a native boundary (Wayland, gfx/optics-ui, or a real binary
 # built from the compositor stack). Native-free CI runs this package with
 # --no-default-features.
 native = [
+    "window-pacing",
     "dep:tessera-composite",
     "dep:tessera-shell",
     "dep:optics-ui",
     "dep:tessera-dbus",
     "dep:tessera-cast",
-    "dep:tessera-wayland",
 ]
 
 [dependencies]
@@ -56,6 +61,16 @@ optics-ui = { workspace = true, optional = true }
 tessera-dbus = { workspace = true, optional = true }
 # The production server hosting the shell client end-to-end (ADR-0297).
 tessera-wayland = { workspace = true, optional = true }
+# Real Wayland clients for the full-stack computer-use suite
+# (`e2e/real_wayland_mcp.rs`).
+wayland-client = { workspace = true, optional = true }
+wayland-protocols = { workspace = true, optional = true }
+
+[[bin]]
+name = "tessera-window-pace"
+path = "fixtures/tessera-window-pace.rs"
+required-features = ["window-pacing"]
+test = false
 
 [[test]]
 name = "integration"

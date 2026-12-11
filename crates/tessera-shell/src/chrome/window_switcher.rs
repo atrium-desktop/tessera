@@ -13,8 +13,8 @@ use tessera_design::{Design, PreviewSelectionStyle};
 
 use crate::component::preview;
 use crate::component::{
-    Chrome, ChromeCommand, ChromeEvents, ChromeUpdate, CursorShape, IconSet, Localizer, Message,
-    PreviewCard, WindowSwitcherPresentation, ellipsize,
+    Chrome, ChromeCommand, ChromeEvents, ChromeUpdate, IconSet, Localizer, Message, PreviewCard,
+    WindowSwitcherPresentation, ellipsize,
 };
 use tessera_desktop::window::Window;
 use tessera_desktop::window::WindowId;
@@ -112,7 +112,21 @@ impl WindowSwitcher {
     fn finish_window_switcher(&mut self) {
         if self.open {
             self.open = false;
-            self.anim_active = true;
+            if self.visibility > 0.002 {
+                self.anim_active = true;
+            } else {
+                self.visibility = 0.0;
+                self.anim_active = false;
+                self.presentation = None;
+                self.animated_cards.clear();
+                self.animated_slots.clear();
+                self.animated_selection = None;
+                self.animated_panel = None;
+                self.damage_panel = None;
+                self.hovered = None;
+                self.hover_dirty = false;
+                self.mode_locked = false;
+            }
         }
     }
 
@@ -660,32 +674,6 @@ impl Chrome for WindowSwitcher {
         self.open
     }
 
-    fn cursor_shape_at(
-        &self,
-        x: f32,
-        y: f32,
-        _display: (f32, f32),
-        windows: &[Window],
-        _workspaces: &WorkspaceSnapshot,
-    ) -> Option<CursorShape> {
-        self.open
-            .then(|| {
-                let presentation = self.presentation.as_ref()?;
-                if !contains(presentation.panel, x, y) {
-                    return None;
-                }
-                presentation.cards.iter().find(|card| {
-                    card.contains(x, y)
-                        && windows
-                            .iter()
-                            .find(|window| window.id == card.window)
-                            .is_some_and(|window| !window.read_only)
-                })
-            })
-            .flatten()
-            .map(|_| CursorShape::Pointer)
-    }
-
     fn modal_active(&self) -> bool {
         self.open || self.visibility > 0.01
     }
@@ -1075,8 +1063,26 @@ mod tests {
     #[test]
     fn held_switcher_opens_and_modifier_release_closes_it() {
         let mut switcher = WindowSwitcher::new();
+        // Immediate release before any visible frame must not spin `anim_pending`.
         switcher.start_window_switcher();
         assert!(switcher.window_switcher_active());
+        switcher.finish_window_switcher();
+        assert!(!switcher.open);
+        assert!(!switcher.anim_pending());
+        assert!(!switcher.window_switcher_active());
+
+        // Once visible, releasing the modifier starts the fade-out animation.
+        let (windows, order) = windows(2);
+        let display = tessera_primitives::Rect::new(0, 0, 1920, 1080);
+        switcher.start_window_switcher();
+        switcher.prepare(
+            &Input::new((1920.0, 1080.0), 0.016),
+            display,
+            &windows,
+            &order,
+            Some(order[0]),
+        );
+        assert!(switcher.visibility > 0.002);
         switcher.finish_window_switcher();
         assert!(!switcher.open);
         assert!(switcher.anim_pending());

@@ -22,14 +22,15 @@ impl CompositorRuntime<'_> {
                 self.published_space_use,
                 self.space_use
             );
+            let was_composing = self.shell.requires_composition();
             self.published_space_use = Some(self.space_use);
             self.shell.set_space_use(self.space_use);
-            // The transition itself is unsigned: chrome standing down or back
-            // up neither moves the window signature nor belongs to any client
-            // commit, so without this the HUD's last pixels would survive in
-            // the repaint history (and its returned pixels would never be
-            // drawn) until unrelated damage arrived.
-            self.damage.chrome_dirty = true;
+            // Only flag compositor chrome damage when compositor-owned chrome
+            // actually stood down or came up; out-of-process `tessera-shell`
+            // panels (Dock, HUD) carry their own Wayland surface damage.
+            if was_composing || self.shell.requires_composition() {
+                self.damage.mark_chrome_dirty();
+            }
             if let Some(s) = self.ipc.as_ref() {
                 s.broadcast(tessera_protocol::Event::SpaceUseChanged {
                     state: self.space_use,
@@ -51,6 +52,24 @@ impl CompositorRuntime<'_> {
         // still hands chrome the new coordinates it lays windows out from.
         let next_windows = self.server.derive_visible_windows(Some(&self.windows));
         let next_all_windows = self.server.derive_all_windows(Some(&self.all_windows));
+        if next_windows.scope.membership
+            && log::log_enabled!(target: "tessera::cpu_frame", log::Level::Trace)
+        {
+            log::trace!(target: "tessera::cpu_frame", "stage=window_membership previous={} current={} shell_composes={}",
+                self.windows.windows.len(), next_windows.windows.len(), self.shell.requires_composition());
+        }
+        // With a single ordinary window there can be no surviving pair whose
+        // stacking order changed. Its children and popups track their own
+        // old/new surface bounds. Include its outer decoration explicitly.
+        self.damage.isolated_window_change =
+            damage::isolated_window_bounds(&self.windows.windows, &next_windows.windows).and_then(
+                |bounds| {
+                    Some((
+                        bounds,
+                        self.shell.painted_regions(self.input_acc.display_size)?,
+                    ))
+                },
+            );
         let window_scope = next_windows.scope;
         if window_scope.ipc_snapshot() {
             self.live.set_windows(next_windows.windows.clone());
@@ -68,6 +87,8 @@ impl CompositorRuntime<'_> {
         let all_scope = next_all_windows.scope;
         if !all_scope.is_empty() {
             self.live.set_all_windows(next_all_windows.windows.clone());
+            self.live
+                .set_window_owner_pids(self.server.window_owner_pids());
             self.shell.set_all_windows(
                 next_all_windows.windows.clone(),
                 all_scope.chrome(),
@@ -84,6 +105,11 @@ impl CompositorRuntime<'_> {
         let ws_sig = self.server.workspace_signature();
         if self.last_ws_sig != Some(ws_sig) {
             let ws_snap = self.server.workspace_snapshot();
+            let active: Vec<_> = ws_snap.outputs.iter().map(|o| (o.id, o.current)).collect();
+            if self.damage.active_workspaces != active {
+                self.damage.isolated_window_change = None;
+                self.damage.active_workspaces = active;
+            }
             self.live.set_workspaces(ws_snap.clone());
             self.shell.set_workspaces(ws_snap);
             if let Some(s) = self.ipc.as_ref() {
@@ -113,6 +139,17 @@ impl CompositorRuntime<'_> {
             != Some(interaction_domain_revision)
         {
             let interaction_domain_snapshot = self.server.interaction_domain_snapshot();
+            let human_only = interaction_domain_snapshot
+                .interaction_domains
+                .iter()
+                .all(|domain| {
+                    domain.kind
+                        == tessera_authority::interaction_domain::InteractionDomainKind::Human
+                });
+            if !self.damage.human_only_domains || !human_only {
+                self.damage.isolated_window_change = None;
+            }
+            self.damage.human_only_domains = human_only;
             self.live
                 .set_interaction_domains(interaction_domain_snapshot.clone());
             self.shell

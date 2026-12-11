@@ -31,10 +31,10 @@ pub(crate) unsafe extern "C" fn content_type_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::wp_content_type_manager_v1_interface,
-            version as c_int,
+            version,
             id,
         );
         if res.is_null() {
@@ -68,9 +68,12 @@ unsafe extern "C" fn content_type_manager_get(
             );
             return;
         }
-        let version = ffi::wl_resource_get_version(manager);
-        let res =
-            ffi::checked_resource_create(client, &ffi::wp_content_type_v1_interface, version, id);
+        let res = ffi::checked_child_resource_create(
+            client,
+            manager,
+            &ffi::wp_content_type_v1_interface,
+            id,
+        );
         if res.is_null() {
             return;
         }

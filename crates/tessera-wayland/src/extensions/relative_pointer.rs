@@ -25,10 +25,10 @@ pub(crate) unsafe extern "C" fn relative_pointer_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::zwp_relative_pointer_manager_v1_interface,
-            version as c_int,
+            version,
             id,
         );
         if res.is_null() {
@@ -56,9 +56,12 @@ unsafe extern "C" fn relative_pointer_manager_get(
             return;
         };
         let seat = (*state).active_seat;
-        let ver = ffi::wl_resource_get_version(mgr);
-        let res =
-            ffi::checked_resource_create(client, &ffi::zwp_relative_pointer_v1_interface, ver, id);
+        let res = ffi::checked_child_resource_create(
+            client,
+            mgr,
+            &ffi::zwp_relative_pointer_v1_interface,
+            id,
+        );
         if res.is_null() {
             return;
         }

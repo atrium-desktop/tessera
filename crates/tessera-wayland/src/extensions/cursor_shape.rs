@@ -22,10 +22,10 @@ pub(crate) unsafe extern "C" fn cursor_shape_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::wp_cursor_shape_manager_v1_interface,
-            version as c_int,
+            version,
             id,
         );
         if res.is_null() {
@@ -60,11 +60,10 @@ unsafe extern "C" fn cursor_shape_get_pointer(
             return;
         };
         let seat = (*state).active_seat;
-        let ver = ffi::wl_resource_get_version(mgr);
-        let dev = ffi::checked_resource_create(
+        let dev = ffi::checked_child_resource_create(
             client,
+            mgr,
             &ffi::wp_cursor_shape_device_v1_interface,
-            ver,
             id,
         );
         if !dev.is_null() {
@@ -95,11 +94,10 @@ unsafe extern "C" fn cursor_shape_get_tablet(
             return;
         };
         let seat = (*state).active_seat;
-        let ver = ffi::wl_resource_get_version(mgr);
-        let dev = ffi::checked_resource_create(
+        let dev = ffi::checked_child_resource_create(
             client,
+            mgr,
             &ffi::wp_cursor_shape_device_v1_interface,
-            ver,
             id,
         );
         if !dev.is_null() {

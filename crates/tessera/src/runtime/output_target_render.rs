@@ -222,22 +222,21 @@ impl CompositorRuntime<'_> {
                         break;
                     };
                     let mode = group_targets.meta[idx].mode;
-                    group_targets.meta[idx].import_cache.begin_frame();
-                    let (image, pending_acquire_fence) = match group_targets.meta[idx]
-                        .import_cache
-                        .get_or_import(
-                            self.device,
-                            TargetImportDesc {
-                                fd: &presented.fd,
-                                width: presented.width,
-                                height: presented.height,
-                                stride: presented.stride,
-                                modifier: presented.modifier,
-                                format,
-                                color_pipeline: presented.color_pipeline,
-                                acquire_fence: presented.acquire_fence.as_ref(),
-                            },
-                        ) {
+                    let meta = &mut group_targets.meta[idx];
+                    meta.import_cache.begin_frame();
+                    let (image, pending_acquire_fence) = match meta.import_cache.get_or_import(
+                        self.device,
+                        TargetImportDesc {
+                            fd: &presented.fd,
+                            width: presented.width,
+                            height: presented.height,
+                            stride: presented.stride,
+                            modifier: presented.modifier,
+                            format,
+                            color_pipeline: presented.color_pipeline,
+                            acquire_fence: presented.acquire_fence.as_ref(),
+                        },
+                    ) {
                         Ok(imported) => imported,
                         Err(error) => {
                             log::warn!(
@@ -285,10 +284,18 @@ impl CompositorRuntime<'_> {
                             break;
                         }
                     };
+                    let gpu_sample = meta.gpu_timing.begin(
+                        &frame,
+                        connector,
+                        &FrameDamage::Full,
+                        &FrameDamage::Full,
+                    );
+                    let gpu = gpu_sample.is_some();
                     let render_start = std::time::Instant::now();
                     let shell_submit_us: u32 = 0;
                     let mut submit_elapsed_us: u32 = 0;
                     let submitted = (|| -> Result<optics_gfx::SubmittedFrame<'_>, String> {
+                        gpu_timing::begin(gpu, &frame, c"union-blit");
                         let session = group_targets.canvases[idx]
                             .begin_session(
                                 &mut frame,
@@ -365,10 +372,12 @@ impl CompositorRuntime<'_> {
                             }
                         }
                         session.end().map_err(|error| error.to_string())?;
+                        gpu_timing::end(gpu, &frame);
                         let submit_start = std::time::Instant::now();
                         let res = frame.submit().map_err(|error| error.to_string());
                         submit_elapsed_us =
                             tessera_composite::presentation::duration_to_us(submit_start.elapsed());
+                        meta.gpu_timing.submitted(gpu_sample, submit_elapsed_us);
                         res
                     })();
                     let total_render_block_us =
@@ -421,10 +430,10 @@ impl CompositorRuntime<'_> {
                         }
                     };
                     submitted_frames.push((idx, submitted));
-                    commit_batch.push(RenderTargetCommit::from_exported(
-                        connector.clone(),
-                        exported,
-                    ));
+                    commit_batch.push(RenderTargetCommit {
+                        gpu_sample,
+                        ..RenderTargetCommit::from_exported(connector.clone(), exported)
+                    });
                 }
 
                 if group_ok && !commit_batch.is_empty() {
@@ -671,9 +680,47 @@ impl CompositorRuntime<'_> {
         let explicit_sync = self.host.explicit_sync();
         let cursor = self.input_acc.cursor;
 
+        // Scanout owes a complete framebuffer. The gfx ring already contains
+        // the static background, so record every visible foreground pixel
+        // against that baseline, even for a client mapped before the first flip.
+        let startup_foreground = self
+            .damage
+            .startup_backdrop
+            .filter(|&baseline| {
+                baseline == (self.server.outputs_revision(), self.clear)
+                    && self.frame_count == 0
+                    && !self.server.session_locked()
+                    && !special_full
+                    && !wallpaper_occluded
+                    && (!software_cursor || cursor_hidden)
+                    && active_overlays.is_empty()
+                    && self.server.closing_frame_views().is_empty()
+            })
+            .and_then(|_| {
+                let mut regions = self.shell.painted_regions(self.input_acc.display_size)?;
+                regions.extend(self.damage.client_damage.visible_bounds());
+                for window in &self.windows.windows {
+                    let rect = self.server.window_render_rect(window.id).unwrap_or(
+                        tessera_primitives::Rect {
+                            origin: window.position,
+                            size: window.size,
+                        },
+                    );
+                    regions.push(damage::decorated_window_bounds(rect, shadow_style));
+                }
+                Some(regions)
+            });
+        if self.frame_count == 0 {
+            log::trace!(target: "tessera::cpu_frame",
+                "stage=startup_backdrop prepared={:?} revision={} clear={} surfaces={} windows={} software_cursor={} hidden={} foreground_rects={:?}",
+                self.damage.startup_backdrop, self.server.outputs_revision(), self.clear,
+                sampled_surface_ids.len(), self.windows.windows.len(), software_cursor, cursor_hidden,
+                startup_foreground.as_ref().map(Vec::len));
+        }
+
         let mut blocked_groups: Vec<Vec<String>> = Vec::new();
         let mut submitted_groups: Vec<Vec<String>> = Vec::new();
-        let mut presented_sources: Vec<String> = Vec::new();
+        let mut presented_sources = Vec::new();
         let mut committed_fences: Vec<CompletionFence> = Vec::new();
         let mut transient_retry: Option<RetryWait> = None;
         let mut any_permanent_failure = false;
@@ -756,7 +803,7 @@ impl CompositorRuntime<'_> {
                             }) {
                             Ok(kms_fence) => {
                                 committed_fences.push(kms_fence);
-                                presented_sources.push(active.output.clone());
+                                presented_sources.push((active.output.clone(), None));
                                 submitted_groups.push(vec![active.output.clone()]);
                             }
                             Err(HostError::Drm(DrmError::ScanoutUnsupported)) => {
@@ -874,7 +921,14 @@ impl CompositorRuntime<'_> {
                     } else {
                         target_current_damage.clone()
                     };
-                    let gfx_damage = if rotated {
+                    let gfx_damage = if let Some(foreground) = &startup_foreground {
+                        tessera_composite::presentation::logical_rects_to_frame(
+                            foreground.clone(),
+                            scale,
+                            target_mode,
+                        )
+                        .to_gfx_damage()
+                    } else if rotated {
                         rotate_frame_damage(&drawing_damage, output_transform, target_mode)
                             .to_gfx_damage()
                     } else {
@@ -909,6 +963,9 @@ impl CompositorRuntime<'_> {
                             break;
                         }
                     };
+                    // A pass may now modify the prepared slot even if the KMS
+                    // commit fails later. A retry must use normal damage repair.
+                    self.damage.startup_backdrop = None;
                     let repaint = match frame.repaint_scope() {
                         Ok(scope) => {
                             let dmg = FrameDamage::from_gfx_damage(scope);
@@ -927,6 +984,17 @@ impl CompositorRuntime<'_> {
                             FrameDamage::Full
                         }
                     };
+                    use gpu_timing::CpuStage;
+                    let mut cpu = gpu_timing::CpuRecording::start();
+                    let gpu_sample = group_targets.meta[idx].gpu_timing.begin(
+                        &frame,
+                        connector,
+                        &drawing_damage,
+                        &repaint,
+                    );
+                    let gpu = gpu_sample.is_some();
+                    gpu_timing::begin(gpu, &frame, c"recorded");
+                    cpu.end_stage(CpuStage::Queries);
                     // The scanout slot's own history (physical); a transformed
                     // output draws only this frame's upright damage into its
                     // retained composition, then copies the slot's history.
@@ -999,8 +1067,10 @@ impl CompositorRuntime<'_> {
                         None
                     };
                     let namespace = target_namespace(connector);
+                    cpu.end_stage(CpuStage::Scene);
                     let backdrop_slab = match backdrop_plan.as_ref() {
                         Some(plan) => {
+                            gpu_timing::begin(gpu, &frame, c"backdrop-capture");
                             let captured = match self.backdrop.capture_target(
                                 self.device,
                                 namespace,
@@ -1049,9 +1119,15 @@ impl CompositorRuntime<'_> {
                                     optics_gfx::sys::optics_gfx_result::OPTICS_GFX_ERROR_OUT_OF_MEMORY,
                                 )),
                             };
+                            gpu_timing::end(gpu, &frame);
+                            cpu.end_stage(CpuStage::Capture);
                             match captured {
                                 Ok(()) => {
-                                    self.backdrop.compose(self.device, &frame, namespace, plan)
+                                    gpu_timing::begin(gpu, &frame, c"backdrop-filter");
+                                    let slab =
+                                        self.backdrop.compose(self.device, &frame, namespace, plan);
+                                    gpu_timing::end(gpu, &frame);
+                                    slab
                                 }
                                 Err(error) => {
                                     self.backdrop.capture_failed(error);
@@ -1061,116 +1137,121 @@ impl CompositorRuntime<'_> {
                         }
                         None => None,
                     };
+                    cpu.end_stage(CpuStage::Filter);
                     let render_start = std::time::Instant::now();
                     let mut shell_submit_us: u32 = 0;
                     let mut submit_elapsed_us: u32 = 0;
                     let submitted = (|| -> Result<optics_gfx::SubmittedFrame<'_>, String> {
-                        let mut draw_body =
-                            |session: &optics_gfx::CanvasCommands<'_>| -> Result<(), String> {
+                        let mut draw_body = |session: &optics_gfx::CanvasCommands<'_>,
+                                             cpu: &mut gpu_timing::CpuRecording|
+                         -> Result<(), String> {
+                            session.save();
+                            session.translate(-(origin.x as f32), -(origin.y as f32));
+                            draw_direct_desktop_scene(
+                                session,
+                                self.device,
+                                self.renderer,
+                                self.server,
+                                &self.windows.windows,
+                                &self.all_windows.windows,
+                                RenderGeometry {
+                                    logical_size,
+                                    scale,
+                                },
+                                overview_active,
+                                overview_progress,
+                                overview_emphasis.as_ref(),
+                                window_switcher,
+                                color_scheme,
+                                soft_shadow_layer.as_ref(),
+                                shadow_style,
+                                output_offloaded_layer,
+                                prepared_desktop.as_ref(),
+                            )
+                            .map_err(|error| error.to_string())?;
+                            session.restore();
+                            cpu.end_stage(CpuStage::DrawDesktop);
+                            if let Some(slab) = backdrop_slab.as_ref() {
+                                slab.draw(session);
+                            }
+                            if is_primary && !overview_active {
                                 session.save();
                                 session.translate(-(origin.x as f32), -(origin.y as f32));
-                                draw_direct_desktop_scene(
+                                draw_shell_panel(
                                     session,
                                     self.device,
                                     self.renderer,
                                     self.server,
-                                    &self.windows.windows,
-                                    &self.all_windows.windows,
-                                    RenderGeometry {
-                                        logical_size,
-                                        scale,
-                                    },
-                                    overview_active,
-                                    overview_progress,
-                                    overview_emphasis.as_ref(),
-                                    window_switcher,
-                                    color_scheme,
-                                    soft_shadow_layer.as_ref(),
-                                    shadow_style,
-                                    output_offloaded_layer,
-                                    prepared_desktop.as_ref(),
-                                )
-                                .map_err(|error| error.to_string())?;
+                                    scale,
+                                );
                                 session.restore();
-                                if let Some(slab) = backdrop_slab.as_ref() {
-                                    slab.draw(session);
+                            }
+                            if is_primary && shell_composes && chrome_in_damage_scope {
+                                let shell_submit_start = std::time::Instant::now();
+                                let _uploads = self.device.uploads_begin();
+                                if let Err(error) =
+                                    unsafe { self.shell.submit(session.as_raw() as *mut _) }
+                                {
+                                    log::warn!(
+                                        "compositor: shell chrome render failed on {connector}: {error}"
+                                    );
                                 }
-                                if is_primary && !overview_active {
-                                    session.save();
-                                    session.translate(-(origin.x as f32), -(origin.y as f32));
-                                    draw_shell_panel(
+                                shell_submit_us = shell_submit_us.saturating_add(
+                                    tessera_composite::presentation::duration_to_us(
+                                        shell_submit_start.elapsed(),
+                                    ),
+                                );
+                            }
+                            cpu.end_stage(CpuStage::DrawChrome);
+                            if is_primary {
+                                if let Some(presentation) = window_switcher {
+                                    draw_window_switcher_cards(
                                         session,
                                         self.device,
                                         self.renderer,
                                         self.server,
+                                        &self.windows.windows,
                                         scale,
+                                        presentation,
                                     );
-                                    session.restore();
-                                }
-                                if is_primary && shell_composes && chrome_in_damage_scope {
-                                    let shell_submit_start = std::time::Instant::now();
-                                    let _uploads = self.device.uploads_begin();
-                                    if let Err(error) =
-                                        unsafe { self.shell.submit(session.as_raw() as *mut _) }
-                                    {
-                                        log::warn!(
-                                            "compositor: shell chrome render failed on {connector}: {error}"
-                                        );
-                                    }
-                                    shell_submit_us = shell_submit_us.saturating_add(
-                                        tessera_composite::presentation::duration_to_us(
-                                            shell_submit_start.elapsed(),
-                                        ),
-                                    );
-                                }
-                                if is_primary {
-                                    if let Some(presentation) = window_switcher {
-                                        draw_window_switcher_cards(
-                                            session,
-                                            self.device,
-                                            self.renderer,
-                                            self.server,
-                                            &self.windows.windows,
-                                            scale,
-                                            presentation,
-                                        );
-                                    } else {
-                                        draw_live_preview_scenes(
-                                            session,
-                                            self.device,
-                                            self.renderer,
-                                            self.server,
-                                            &self.windows.windows,
-                                            scale,
-                                            live_previews,
-                                        );
-                                    }
-                                }
-                                session.save();
-                                session.translate(-(origin.x as f32), -(origin.y as f32));
-                                draw_client_overlays(
-                                    session,
-                                    self.device,
-                                    self.renderer,
-                                    self.server,
-                                    &self.windows.windows,
-                                    scale,
-                                    !client_cursor_on_hw_plane,
-                                    None,
-                                );
-                                if software_cursor && !cursor_hidden {
-                                    draw_software_cursor(
+                                } else {
+                                    draw_live_preview_scenes(
                                         session,
                                         self.device,
-                                        &mut self.cursor_cache,
-                                        cursor,
-                                        cursor_shape,
+                                        self.renderer,
+                                        self.server,
+                                        &self.windows.windows,
                                         scale,
+                                        live_previews,
                                     );
                                 }
-                                session.restore();
-                                Ok(())
-                            };
+                            }
+                            session.save();
+                            session.translate(-(origin.x as f32), -(origin.y as f32));
+                            draw_client_overlays(
+                                session,
+                                self.device,
+                                self.renderer,
+                                self.server,
+                                &self.windows.windows,
+                                scale,
+                                !client_cursor_on_hw_plane,
+                                None,
+                            );
+                            if software_cursor && !cursor_hidden {
+                                draw_software_cursor(
+                                    session,
+                                    self.device,
+                                    &mut self.cursor_cache,
+                                    cursor,
+                                    cursor_shape,
+                                    scale,
+                                );
+                            }
+                            session.restore();
+                            Ok(())
+                        };
+                        gpu_timing::begin(gpu, &frame, c"desktop");
                         if rotated {
                             let upright = group_targets.meta[idx]
                                 .upright
@@ -1193,8 +1274,13 @@ impl CompositorRuntime<'_> {
                                 wallpaper_occluded,
                             )
                             .map_err(|error| error.to_string())?;
-                            draw_body(&session)?;
+                            cpu.end_stage(CpuStage::Begin);
+                            draw_body(&session, &mut cpu)?;
+                            cpu.end_stage(CpuStage::DrawOverlays);
                             session.end().map_err(|error| error.to_string())?;
+                            cpu.end_stage(CpuStage::End);
+                            gpu_timing::end(gpu, &frame);
+                            gpu_timing::begin(gpu, &frame, c"output-transform");
                             let blit = group_targets.canvases[idx]
                                 .begin_session(
                                     &mut frame,
@@ -1217,6 +1303,7 @@ impl CompositorRuntime<'_> {
                             blit.restore();
                             blit.end().map_err(|error| error.to_string())?;
                             upright.valid = true;
+                            cpu.end_stage(CpuStage::Transform);
                         } else {
                             let session = super::presentation::begin_desktop_output(
                                 &mut group_targets.canvases[idx],
@@ -1231,13 +1318,29 @@ impl CompositorRuntime<'_> {
                                 wallpaper_occluded,
                             )
                             .map_err(|error| error.to_string())?;
-                            draw_body(&session)?;
+                            cpu.end_stage(CpuStage::Begin);
+                            draw_body(&session, &mut cpu)?;
+                            cpu.end_stage(CpuStage::DrawOverlays);
                             session.end().map_err(|error| error.to_string())?;
+                            cpu.end_stage(CpuStage::End);
                         }
+                        gpu_timing::end(gpu, &frame);
+                        gpu_timing::end(gpu, &frame);
+                        cpu.end_stage(CpuStage::Markers);
                         let submit_start = std::time::Instant::now();
                         let res = frame.submit().map_err(|error| error.to_string());
                         submit_elapsed_us =
                             tessera_composite::presentation::duration_to_us(submit_start.elapsed());
+                        group_targets.meta[idx]
+                            .gpu_timing
+                            .submitted(gpu_sample, submit_elapsed_us);
+                        cpu.report(gpu_sample, self.damage.assessment_sequence);
+                        if let Some(frame_id) = gpu_sample {
+                            log::trace!(target: "tessera::cpu_frame", "frame={frame_id} assessment={} output={connector} input_damage={} target_damage={} repaint={} needs_present={} preview={drew_preview_sources} model={model_active} upright_reset={upright_reset} backdrop={}",
+                                self.damage.assessment_sequence, gpu_timing::damage_kind(target_primary_damage),
+                                gpu_timing::damage_kind(&drawing_damage), gpu_timing::damage_kind(&repaint),
+                                group_targets.meta[idx].needs_present, backdrop_plan.is_some());
+                        }
                         res
                     })();
                     let total_render_block_us =
@@ -1311,6 +1414,7 @@ impl CompositorRuntime<'_> {
                         } else {
                             target_current_damage.clone()
                         },
+                        gpu_sample,
                     });
                 }
 
@@ -1420,21 +1524,20 @@ impl CompositorRuntime<'_> {
                         }
                         let source_lease = std::rc::Rc::clone(source_view.lease);
                         group_targets.meta[idx].import_cache.begin_frame();
-                        let (image, pending_acquire_fence) = match group_targets.meta[idx]
-                            .import_cache
-                            .get_or_import(
-                                self.device,
-                                TargetImportDesc {
-                                    fd: source_view.fd,
-                                    width: source_view.width,
-                                    height: source_view.height,
-                                    stride: source_view.stride,
-                                    modifier: source_view.modifier,
-                                    format: source_view.format,
-                                    color_pipeline: source_view.color_pipeline,
-                                    acquire_fence: source_view.acquire_fence,
-                                },
-                            ) {
+                        let meta = &mut group_targets.meta[idx];
+                        let (image, pending_acquire_fence) = match meta.import_cache.get_or_import(
+                            self.device,
+                            TargetImportDesc {
+                                fd: source_view.fd,
+                                width: source_view.width,
+                                height: source_view.height,
+                                stride: source_view.stride,
+                                modifier: source_view.modifier,
+                                format: source_view.format,
+                                color_pipeline: source_view.color_pipeline,
+                                acquire_fence: source_view.acquire_fence,
+                            },
+                        ) {
                             Ok(imported) => imported,
                             Err(error) => {
                                 log::warn!(
@@ -1481,10 +1584,18 @@ impl CompositorRuntime<'_> {
                                 FrameDamage::Full
                             }
                         };
+                        let gpu_sample = meta.gpu_timing.begin(
+                            &frame,
+                            connector,
+                            &mirror_current_damage,
+                            &mirror_repaint,
+                        );
+                        let gpu = gpu_sample.is_some();
                         let mirror_canvas_damage = frame_damage_scope(&mirror_repaint, mode);
                         let render_start = std::time::Instant::now();
                         let mut submit_elapsed_us: u32 = 0;
                         let submitted = (|| -> Result<optics_gfx::SubmittedFrame<'_>, String> {
+                            gpu_timing::begin(gpu, &frame, c"mirror");
                             let session = group_targets.canvases[idx]
                                 .begin_session(
                                     &mut frame,
@@ -1519,11 +1630,13 @@ impl CompositorRuntime<'_> {
                                 );
                             }
                             session.end().map_err(|error| error.to_string())?;
+                            gpu_timing::end(gpu, &frame);
                             let submit_start = std::time::Instant::now();
                             let res = frame.submit().map_err(|error| error.to_string());
                             submit_elapsed_us = tessera_composite::presentation::duration_to_us(
                                 submit_start.elapsed(),
                             );
+                            meta.gpu_timing.submitted(gpu_sample, submit_elapsed_us);
                             res
                         })();
                         let total_render_block_us =
@@ -1570,10 +1683,10 @@ impl CompositorRuntime<'_> {
                                 }
                             };
                         submitted_frames.push((idx, submitted));
-                        mirror_commits.push(RenderTargetCommit::from_exported(
-                            connector.clone(),
-                            exported,
-                        ));
+                        mirror_commits.push(RenderTargetCommit {
+                            gpu_sample,
+                            ..RenderTargetCommit::from_exported(connector.clone(), exported)
+                        });
                         mirror_updates.push((idx, source_lease, new_mirror_cursor_rect));
                     }
                 }
@@ -1618,11 +1731,12 @@ impl CompositorRuntime<'_> {
                                 },
                             ));
                         }
-                        source_connectors.push(source.connector.clone());
+                        source_connectors.push((source.connector.clone(), source.gpu_sample));
                         commit_batch.push(RenderTargetCommit {
                             connector: source.connector,
                             dmabuf: source.dmabuf,
                             lease: source.lease,
+                            gpu_sample: source.gpu_sample,
                         });
                     }
                     commit_batch.extend(mirror_commits);
@@ -1847,7 +1961,9 @@ impl CompositorRuntime<'_> {
         } else {
             let mut effective_sampled: Vec<usize> = sampled_surface_ids.to_vec();
             for (active, _) in active_overlays.values() {
-                if presented_sources.contains(&active.output)
+                if presented_sources
+                    .iter()
+                    .any(|(output, _)| *output == active.output)
                     && !effective_sampled.contains(&active.surface_id)
                 {
                     effective_sampled.push(active.surface_id);
@@ -1855,7 +1971,7 @@ impl CompositorRuntime<'_> {
             }
             let target_refs = presented_sources
                 .iter()
-                .map(String::as_str)
+                .map(|(output, _)| output.as_str())
                 .collect::<Vec<_>>();
             self.bypass.primary_plane_state.commit_composited();
             self.server.acknowledge_presented_surface_damage_on_outputs(
@@ -1867,16 +1983,21 @@ impl CompositorRuntime<'_> {
                 Some(&target_refs),
                 merge_completions(committed_fences),
             );
-            self.server.send_frame_callbacks_on_outputs(
+            self.server.send_frame_callbacks_with_output_samples(
                 self.server.monotonic_ms(),
                 PresentedSurfaces::Sampled {
                     ids: &effective_sampled,
                     drew_preview_sources,
                 },
                 Some(&target_refs),
+                &|output| {
+                    presented_sources
+                        .iter()
+                        .find(|(name, _)| name == output)
+                        .and_then(|(_, frame)| *frame)
+                },
             );
         }
-        self.damage.last_present_minute = Some(wall_clock_minute());
         self.damage.last_presented_cursor = Some((cursor_shape, cursor_hidden));
         self.damage.last_presented_client_cursor = client_cursor_key;
         self.damage.last_presented_cursor_position = Some((

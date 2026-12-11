@@ -15,10 +15,10 @@ pub(crate) unsafe extern "C" fn presentation_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::wp_presentation_interface,
-            version as c_int,
+            version,
             id,
         );
         if res.is_null() {
@@ -52,13 +52,17 @@ pub(crate) unsafe extern "C" fn presentation_bind(
 /// immediately, because it can never be presented.
 unsafe extern "C" fn presentation_feedback(
     client: *mut ffi::wl_client,
-    _presentation: *mut ffi::wl_resource,
+    presentation: *mut ffi::wl_resource,
     surface: *mut ffi::wl_resource,
     id: u32,
 ) {
     unsafe {
-        let fb =
-            ffi::checked_resource_create(client, &ffi::wp_presentation_feedback_interface, 1, id);
+        let fb = ffi::checked_child_resource_create(
+            client,
+            presentation,
+            &ffi::wp_presentation_feedback_interface,
+            id,
+        );
         if fb.is_null() {
             return;
         }
@@ -101,6 +105,9 @@ unsafe extern "C" fn feedback_resource_destroy(resource: *mut ffi::wl_resource) 
         (*rec)
             .pending_presentation_feedback
             .retain(|&f| f != resource);
+        if let Some(staged) = (*rec).staged_dmabuf.as_mut() {
+            staged.presentation_feedback.retain(|&f| f != resource);
+        }
     }
 }
 
@@ -114,14 +121,31 @@ pub(crate) unsafe fn discard_surface_feedback(rec: *mut SurfaceRec) {
         }
         let active = std::mem::take(&mut (*rec).presentation_feedback);
         let pending = std::mem::take(&mut (*rec).pending_presentation_feedback);
-        for fb in active.into_iter().chain(pending) {
+        discard_feedback(rec, active.into_iter().chain(pending));
+    }
+}
+
+/// Send the terminal event for just the commits being retired. The caller
+/// detaches these objects from their queue before entering libwayland.
+pub(crate) unsafe fn discard_feedback(
+    rec: *mut SurfaceRec,
+    feedback: impl IntoIterator<Item = *mut ffi::wl_resource>,
+) {
+    unsafe {
+        for fb in feedback {
             if fb.is_null() {
                 continue;
             }
+            if log::log_enabled!(target: crate::app_frame::TARGET, log::Level::Trace) {
+                let id = ffi::wl_resource_get_id(fb);
+                crate::app_frame::event(
+                    rec,
+                    crate::monotonic_ns(),
+                    format_args!("event=discard feedback={id}"),
+                );
+            }
             ffi::wl_resource_set_implementation(fb, std::ptr::null(), std::ptr::null_mut(), None);
             ffi::wl_resource_post_event(fb, ffi::WP_PRESENTATION_FEEDBACK_DISCARDED);
-            // The queue is already emptied, so the destroy hook's `retain` is a
-            // no-op and the resource cannot dangle in a partially-drained list.
             ffi::wl_resource_destroy(fb);
         }
     }

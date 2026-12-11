@@ -229,30 +229,13 @@ impl Handler for CtlHandler {
 
     fn resolve_scope(&self, name: &str) -> Option<tessera_protocol::Scope> {
         if name == tessera_protocol::LOCAL_OWNER_ADMIN_SCOPE {
-            return Some(tessera_protocol::Scope::unscoped());
+            return Some(tessera_protocol::Scope::owner_admin());
         }
         if name == tessera_protocol::LOCAL_AGENT_ADMIN_SCOPE {
-            return Some(tessera_protocol::Scope {
-                ops: Some(Vec::new()),
-                ..tessera_protocol::Scope::default()
-            });
+            return Some(tessera_protocol::Scope::agent_admin());
         }
-        (name == tessera_protocol::LOCAL_INTERACTION_DOMAIN_ADMIN_SCOPE).then(|| {
-            tessera_protocol::Scope {
-                windows: None,
-                workspaces: None,
-                outputs: None,
-                interaction_domains: None,
-                ops: Some(vec![
-                    tessera_protocol::ActorCapability::CreateInteractionDomain,
-                    tessera_protocol::ActorCapability::TransactInteractionDomain,
-                    tessera_protocol::ActorCapability::RevokeInteractionDomain,
-                    tessera_protocol::ActorCapability::CaptureInteractionDomain,
-                    tessera_protocol::ActorCapability::LaunchInInteractionDomain,
-                ]),
-                ask_ops: None,
-            }
-        })
+        (name == tessera_protocol::LOCAL_INTERACTION_DOMAIN_ADMIN_SCOPE)
+            .then(tessera_protocol::Scope::interaction_domain_admin)
     }
 
     fn interaction_domains(
@@ -337,6 +320,9 @@ impl Handler for CtlHandler {
                 observation: tessera_protocol::InteractionDomainObservation {
                     token: tessera_protocol::ObservationToken("0".repeat(64)),
                     ttl_ms: 15_000,
+                    action_id: 1,
+                    compositor_lifetime: 1,
+                    view_cursor: "view-0".into(),
                     snapshot: tessera_protocol::ObservationSnapshot {
                         interaction_domain,
                         authority_revision: 2,
@@ -754,6 +740,7 @@ fn interaction_domain_create_and_transfer_use_optimistic_actions() {
                 window: WindowId(1),
                 target: tessera_authority::interaction_domain::InteractionDomainId(2),
                 retain_source_as_observer: true,
+                expected_members: None,
             }]
         )
     ));
@@ -1185,5 +1172,31 @@ fn config_migrate_is_explicit_and_reports_the_backup() {
     assert!(out.contains("schema-v1.bak"), "{out}");
     let migrated = std::fs::read_to_string(&path).unwrap();
     assert!(migrated.contains("schema_version = 2 # retained"));
+    tessera_config::Config::parse(&migrated).unwrap();
+}
+
+#[test]
+fn config_migrate_strips_removed_dock_autohide_keys_from_v2_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    std::fs::write(
+        &path,
+        "schema_version = 2\n[dock]\npinned = [\"foot.desktop\"]\nautohide = true\nautohide_timeout = 0.8\nautohide_dwell = 0.2\n",
+    )
+    .unwrap();
+    let out = tessera_control::run(
+        std::path::Path::new(""),
+        &[
+            "config".into(),
+            "migrate".into(),
+            path.display().to_string(),
+        ],
+    )
+    .unwrap();
+    assert!(out.contains("(schema 2)"), "{out}");
+    assert!(out.contains("schema-v2.bak"), "{out}");
+    let migrated = std::fs::read_to_string(&path).unwrap();
+    assert!(!migrated.contains("autohide"));
+    assert!(migrated.contains("pinned = [\"foot.desktop\"]"));
     tessera_config::Config::parse(&migrated).unwrap();
 }

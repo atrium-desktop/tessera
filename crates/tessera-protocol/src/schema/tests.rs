@@ -24,6 +24,7 @@ fn hello_round_trips() {
         scope: None,
         lease: Some(LeaseRequest::default()),
         agent: None,
+        delegated_subject: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let back: Request = serde_json::from_str(&json).unwrap();
@@ -45,6 +46,7 @@ fn hello_with_agent_declaration_round_trips() {
             ],
             credential: Some("cred".into()),
         }),
+        delegated_subject: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let back: Request = serde_json::from_str(&json).unwrap();
@@ -370,19 +372,19 @@ fn space_use_event_preserves_maximized_and_fullscreen() {
 }
 
 #[test]
-fn set_maximized_command_round_trips_and_uses_geometry_authority() {
+fn set_maximized_command_round_trips_and_uses_atomic_state_authority() {
     let command = Command::SetMaximized {
         id: WindowId(42),
         maximized: true,
     };
     let json = serde_json::to_string(&command).unwrap();
     assert_eq!(serde_json::from_str::<Command>(&json).unwrap(), command);
-    assert_eq!(command.op_class(), ActorCapability::SetWindowGeometry);
+    assert_eq!(command.op_class(), ActorCapability::SetWindowMaximized);
     assert!(command.required_cap().control);
 }
 
 #[test]
-fn set_fullscreen_command_round_trips_and_uses_geometry_authority() {
+fn set_fullscreen_command_round_trips_and_uses_atomic_state_authority() {
     let command = Command::SetFullscreen {
         id: WindowId(42),
         fullscreen: true,
@@ -390,17 +392,15 @@ fn set_fullscreen_command_round_trips_and_uses_geometry_authority() {
     let json = serde_json::to_string(&command).unwrap();
     assert!(json.contains(r#""type":"SetFullscreen""#), "{json}");
     assert_eq!(serde_json::from_str::<Command>(&json).unwrap(), command);
-    assert_eq!(command.op_class(), ActorCapability::SetWindowGeometry);
+    assert_eq!(command.op_class(), ActorCapability::SetWindowFullscreen);
     assert!(command.required_cap().control);
     // The TransactOp mirror maps back to the same command in both
     // directions, so a batch op can never drift from its command.
     let op = TransactOp::from_command(&command).expect("fullscreen op");
     assert_eq!(op.command(), command);
-    // Scope filtering treats it like every other window-targeted geometry
-    // command: allowed with the window and op, refused without the window.
     let scope = Scope {
         windows: Some(vec![WindowId(42)]),
-        ops: Some(vec![ActorCapability::SetWindowGeometry]),
+        ops: Some(vec![ActorCapability::SetWindowFullscreen]),
         ..Scope::default()
     };
     assert!(scope.permits(&command));
@@ -432,7 +432,7 @@ fn system_control_command_has_a_stable_tagged_shape() {
         r#"{"type":"System","action":{"type":"SetVolume","level":55}}"#
     );
     assert_eq!(serde_json::from_str::<Command>(&json).unwrap(), cmd);
-    assert_eq!(cmd.op_class(), ActorCapability::SystemControl);
+    assert_eq!(cmd.op_class(), ActorCapability::ControlAudioOutput);
     assert!(cmd.required_cap().control);
     assert!(cmd.validate().is_ok());
 }
@@ -464,7 +464,7 @@ fn power_mode_command_round_trips_with_the_snake_case_tag() {
         r#"{"type":"System","action":{"type":"SetPowerMode","mode":"secure"}}"#
     );
     assert_eq!(serde_json::from_str::<Command>(&json).unwrap(), cmd);
-    assert_eq!(cmd.op_class(), ActorCapability::SystemControl);
+    assert_eq!(cmd.op_class(), ActorCapability::ControlPowerMode);
     assert!(cmd.required_cap().control);
     assert!(cmd.validate().is_ok());
 }
@@ -683,7 +683,7 @@ fn microphone_commands_round_trip_and_validate_bounds() {
         "{json}"
     );
     assert_eq!(serde_json::from_str::<Command>(&json).unwrap(), set_input);
-    assert_eq!(set_input.op_class(), ActorCapability::SystemControl);
+    assert_eq!(set_input.op_class(), ActorCapability::ControlAudioInput);
     assert!(set_input.validate().is_ok());
 
     let mute = Command::System {
@@ -733,7 +733,7 @@ fn set_audio_output_command_round_trips() {
         "{json}"
     );
     assert_eq!(serde_json::from_str::<Command>(&json).unwrap(), cmd);
-    assert_eq!(cmd.op_class(), ActorCapability::SystemControl);
+    assert_eq!(cmd.op_class(), ActorCapability::ControlAudioOutput);
     assert!(cmd.required_cap().control);
     assert!(cmd.validate().is_ok());
 
@@ -777,14 +777,14 @@ fn dismiss_notification_command_round_trips() {
 }
 
 #[test]
-fn unscoped_scope_permits_everything() {
+fn unscoped_scope_fails_closed() {
     let s = Scope::unscoped();
-    assert!(s.permits(&Command::Focus {
+    assert!(!s.permits(&Command::Focus {
         id: WindowId(1),
         reveal: true
     }));
-    assert!(s.permits(&Command::Close { id: WindowId(99) }));
-    assert!(s.permits(&Command::Quit));
+    assert!(!s.permits(&Command::Close { id: WindowId(99) }));
+    assert!(!s.permits(&Command::Quit));
     assert!(!s.permits(&Command::InjectInput {
         id: WindowId(1),
         actions: vec![SyntheticInputAction::KeyPress { code: 30 }],
@@ -927,6 +927,7 @@ fn interaction_domain_action_and_capture_have_ask_decisions() {
 fn scoped_windows_enforce_allowlist() {
     let s = Scope {
         windows: Some(vec![WindowId(1), WindowId(2)]),
+        ops: Some(vec![ActorCapability::Focus]),
         ..Scope::default()
     };
     assert!(s.permits(&Command::Focus {
@@ -944,12 +945,20 @@ fn scoped_windows_enforce_allowlist() {
 }
 
 #[test]
-fn session_commands_bypass_scope() {
-    let s = Scope {
+fn session_commands_require_explicit_quit_session_capability() {
+    let empty = Scope {
         ops: Some(vec![]),
         ..Scope::default()
     };
-    assert!(s.permits(&Command::Quit), "Quit is session-level");
+    assert!(
+        !empty.permits(&Command::Quit),
+        "Quit must require ActorCapability::QuitSession"
+    );
+    let quit_scope = Scope {
+        ops: Some(vec![ActorCapability::QuitSession]),
+        ..Scope::default()
+    };
+    assert!(quit_scope.permits(&Command::Quit));
 }
 
 #[test]
@@ -957,6 +966,7 @@ fn move_to_workspace_checks_both_window_and_workspace() {
     let s = Scope {
         windows: Some(vec![WindowId(1)]),
         workspaces: Some(vec![WorkspaceId(2)]),
+        ops: Some(vec![ActorCapability::MoveToWorkspace]),
         ..Scope::default()
     };
     assert!(s.permits(&Command::MoveToWorkspace {
@@ -974,30 +984,32 @@ fn move_to_workspace_checks_both_window_and_workspace() {
 }
 
 #[test]
-fn screenshot_command_op_class_depends_on_region_presence() {
-    let full = Command::Screenshot {
-        path: "a.png".into(),
-        region: None,
+fn orthogonal_device_and_settings_capabilities_do_not_bleed() {
+    let audio_out = Command::System {
+        action: SystemAction::SetVolume { level: 50 },
     };
-    let region = Command::Screenshot {
-        path: "b.png".into(),
-        region: Some(Rect::new(10, 20, 100, 80)),
+    let mic_mute = Command::System {
+        action: SystemAction::ToggleMicrophoneMute,
     };
-    assert_eq!(full.op_class(), ActorCapability::Screenshot);
-    assert_eq!(region.op_class(), ActorCapability::ScreenshotRegion);
+    let host_power = Command::System {
+        action: SystemAction::Suspend,
+    };
+    assert_eq!(audio_out.op_class(), ActorCapability::ControlAudioOutput);
+    assert_eq!(mic_mute.op_class(), ActorCapability::ControlAudioInput);
+    assert_eq!(host_power.op_class(), ActorCapability::ControlHostPower);
 
-    let full_scope = Scope {
-        ops: Some(vec![ActorCapability::Screenshot]),
+    let audio_scope = Scope {
+        ops: Some(vec![ActorCapability::ControlAudioOutput]),
         ..Scope::default()
     };
-    let region_scope = Scope {
-        ops: Some(vec![ActorCapability::ScreenshotRegion]),
-        ..Scope::default()
-    };
-    assert!(full_scope.permits(&full));
-    assert!(!full_scope.permits(&region));
-    assert!(region_scope.permits(&region));
-    assert!(!region_scope.permits(&full));
+    assert!(audio_scope.permits(&audio_out));
+    assert!(!audio_scope.permits(&mic_mute));
+    assert!(!audio_scope.permits(&host_power));
+    assert!(!audio_scope.permits(&Command::Quit));
+
+    // Unscoped default Scope::unscoped() must fail closed (no ambient ops).
+    assert!(!Scope::unscoped().permits(&audio_out));
+    assert!(!Scope::unscoped().permits(&Command::Quit));
 }
 
 #[test]
@@ -1029,26 +1041,6 @@ fn command_validation_bounds_private_text_and_exact_paths() {
         .validate()
         .is_err()
     );
-
-    assert!(
-        Command::Screenshot {
-            path: "/tmp/tessera-shot.png".into(),
-            region: None,
-        }
-        .validate()
-        .is_ok()
-    );
-    for path in ["relative.png", "/tmp/../secret.png", "/tmp//shot.png"] {
-        assert!(
-            Command::Screenshot {
-                path: path.into(),
-                region: None,
-            }
-            .validate()
-            .is_err(),
-            "accepted ambiguous path {path}"
-        );
-    }
 
     for desktop_id in ["", ".", "..", "../app.desktop", "bad\\app.desktop"] {
         assert!(
@@ -1192,6 +1184,7 @@ fn launch_app_scoped_to_named_workspace_only() {
     );
     let s = Scope {
         workspaces: Some(vec![WorkspaceId(2)]),
+        ops: Some(vec![ActorCapability::LaunchApp]),
         ..Scope::default()
     };
     assert!(s.permits(&launch(WorkspaceId(2))));
@@ -1238,6 +1231,9 @@ fn interaction_domain_capture_response_round_trips_correlated_layout_metadata() 
         observation: InteractionDomainObservation {
             token: ObservationToken("a".repeat(64)),
             ttl_ms: 15_000,
+            action_id: 1,
+            compositor_lifetime: 99,
+            view_cursor: "v1:99:7:_local:0".into(),
             snapshot: ObservationSnapshot {
                 interaction_domain: InteractionDomainId(7),
                 authority_revision: 19,
@@ -1304,6 +1300,7 @@ fn hello_with_scope_name_round_trips() {
         scope: Some("browser-helper".into()),
         lease: None,
         agent: None,
+        delegated_subject: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let back: Request = serde_json::from_str(&json).unwrap();
@@ -2396,6 +2393,13 @@ fn frame_stats_request_and_response_roundtrip() {
             sequence: 5,
             commit_to_flip_us: Some(2_000),
             interval_us: Some(8_333),
+            flip_mono_us: Some(150_000),
+            last_vblank_gap: Some(OutputVblankGap {
+                sequence: 3,
+                vblanks: 2,
+                interval_us: 16_667,
+                flip_mono_us: Some(133_334),
+            }),
             commit_to_flip: Default::default(),
             intervals: Default::default(),
         }],

@@ -91,6 +91,7 @@ impl CompositorRuntime<'_> {
             last_interaction_domain_revision: &mut self
                 .interaction_domains
                 .last_interaction_domain_revision,
+            observations: &mut self.interaction_domains.observations,
         });
     }
 }
@@ -136,6 +137,7 @@ pub(super) struct ShellChromeDrainParts<'a> {
     >,
     pub(super) interaction_domain_processes: &'a mut InteractionDomainProcesses,
     pub(super) last_interaction_domain_revision: &'a mut Option<u64>,
+    pub(super) observations: &'a mut tessera_authority::authority::ObservationLeaseRegistry,
 }
 
 pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) {
@@ -380,6 +382,9 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
         let result = apply_interaction_domain_action(parts.server, None, action.clone());
         match &result {
             Ok(_) => {
+                // ADR-0299: Invalidate all outstanding Actor observations on any
+                // chrome-initiated Interaction Domain authority change.
+                parts.observations.discard_all();
                 for interaction_domain in interaction_domains_explicitly_stopped(&action) {
                     parts
                         .automatically_paused_interaction_domains
@@ -628,7 +633,7 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
                     changed = true;
                 }
                 if changed {
-                    parts.damage.chrome_dirty = true;
+                    parts.damage.mark_chrome_dirty();
                 }
             }
         }

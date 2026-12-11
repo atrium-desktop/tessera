@@ -480,7 +480,11 @@ impl SurfaceDamageFrame for SurfacePixels<'_> {
         self.damage_full
     }
     fn placement(&self) -> SurfacePlacement {
-        SurfacePlacement::resolve(&self.geometry, self.width, self.height)
+        let mut placement = SurfacePlacement::resolve(&self.geometry, self.width, self.height);
+        if self.window.is_none() {
+            placement.paint_clip = self.geometry.output_clip;
+        }
+        placement
     }
 }
 
@@ -498,7 +502,11 @@ impl SurfaceDamageFrame for SurfaceDmabuf {
         self.damage_full
     }
     fn placement(&self) -> SurfacePlacement {
-        SurfacePlacement::resolve(&self.geometry, self.width, self.height)
+        let mut placement = SurfacePlacement::resolve(&self.geometry, self.width, self.height);
+        if self.window.is_none() {
+            placement.paint_clip = self.geometry.output_clip;
+        }
+        placement
     }
 }
 
@@ -539,6 +547,8 @@ pub struct SurfacePlacement {
     /// Extent the visible content is drawn at on the output: an in-flight
     /// transition's interpolated size, else the surface extent.
     pub dest_extent: (i32, i32),
+    /// The output-logical clip applied when sampling a non-window surface.
+    pub paint_clip: Option<Rect>,
 }
 
 impl SurfacePlacement {
@@ -569,6 +579,7 @@ impl SurfacePlacement {
             source,
             surface_extent,
             dest_extent,
+            paint_clip: None,
         }
     }
 
@@ -617,21 +628,32 @@ impl SurfacePlacement {
     /// empty list: empty + not full means no visible change.
     pub fn place_damage(&self, damage: &[Rect], full: bool) -> Vec<Rect> {
         if full {
-            return vec![self.rect()];
+            return self.clipped(self.rect()).into_iter().collect();
         }
-        damage.iter().filter_map(|rect| self.place(*rect)).collect()
+        damage
+            .iter()
+            .filter_map(|rect| self.clipped(self.place(*rect)?))
+            .collect()
+    }
+
+    fn clipped(&self, rect: Rect) -> Option<Rect> {
+        match self.paint_clip {
+            Some(clip) => rect.intersect(clip),
+            None => Some(rect),
+        }
     }
 
     /// Visual bounds of this placement, inflated by the soft-shadow skirt the
     /// compositor draws around a window. Used whenever a surface's placement
     /// moves or disappears: the pixels it vacated must repaint too.
     pub fn bounds(&self) -> Rect {
-        Rect::new(
+        self.clipped(Rect::new(
             self.origin.x.saturating_sub(SURFACE_SHADOW_MARGIN),
             self.origin.y.saturating_sub(SURFACE_SHADOW_MARGIN),
             self.dest_extent.0.saturating_add(SURFACE_SHADOW_MARGIN * 2),
             self.dest_extent.1.saturating_add(SURFACE_SHADOW_MARGIN * 2),
-        )
+        ))
+        .unwrap_or_default()
     }
 }
 
@@ -916,6 +938,12 @@ pub struct ClientDamageTracker {
 }
 
 impl ClientDamageTracker {
+    /// Complete painted bounds of the most recently assessed visible surfaces,
+    /// including unchanged ones. A prepainted background contains none of them.
+    pub fn visible_bounds(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.last.values().map(|entry| entry.placement.bounds())
+    }
+
     /// Damage from client surface commits since the previous assessment,
     /// tracked by the per-surface content generations the renderer already
     /// uses for texture-upload gating.

@@ -34,7 +34,7 @@ pub(super) struct InteractionDomainActorActionRequest {
     pub(super) scope: tessera_protocol::Scope,
     pub(super) origin: tessera_protocol::Origin,
     pub(super) intent: tessera_protocol::ActorActionIntent,
-    pub(super) reply: MutationReply<tessera_protocol::ActorActionReceipt>,
+    pub(super) reply: MutationReply<tessera_ipc::ActInInteractionDomainOutcome>,
 }
 
 pub(super) struct ObservationDiscardRequest {

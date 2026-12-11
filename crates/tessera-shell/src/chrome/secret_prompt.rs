@@ -391,8 +391,6 @@ impl Chrome for SecretPrompt {
         let layout = PromptLayout::for_display(display, self.modal_reserved, self.reason.is_some());
         Some(if contains(layout.field, x, y) {
             CursorShape::Text
-        } else if contains(layout.accept, x, y) || contains(layout.cancel, x, y) {
-            CursorShape::Pointer
         } else {
             CursorShape::Default
         })

@@ -14,6 +14,7 @@ negative_knowledge: true
 - Date: 2026-10-26
 - Deciders: Tessera Maintainers
 - Amends: [ADR-0006](0006-ffi-soundness-discipline.md)
+- Amended by: [ADR-0303](0303-wayland-version-parity-and-child-inheritance.md) (adds global version admission, forbids bind/factory version clamping, and enforces parent-to-child version inheritance)
 
 ---
 

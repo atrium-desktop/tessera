@@ -7,3 +7,5 @@
 # Local backup bundle from the license-rewrite safety step
 *.bundle
 /.commandcode/
+__pycache__/
+*.pyc

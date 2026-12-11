@@ -264,9 +264,9 @@ fn enumerate_outputs_returns_the_lean_capture_addressing_form() {
     let handler = Arc::new(TestHandler::permissive(sample_windows()));
     let _server = Server::start(&path, Arc::clone(&handler)).expect("bind");
 
-    // A plain query-only connection may enumerate: it is metadata, gated
-    // exactly like GetSettings.
-    let mut client = Client::connect(&path).expect("query connect");
+    // A query connection holding `ObserveOutputs` may enumerate: it is
+    // metadata, gated like GetOutputs.
+    let mut client = connect_owner(&path, ConnectionCapabilities::QUERY);
     let outputs = client.enumerate_outputs().expect("enumerate outputs");
     assert_eq!(outputs.len(), 2);
     for output in &outputs {

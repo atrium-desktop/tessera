@@ -11,6 +11,7 @@
 //! The callback lifetime invariant is documented on `State`.
 #![allow(dangerous_implicit_autorefs)]
 
+mod app_frame;
 mod extensions;
 mod ffi;
 mod keyboard;
@@ -242,22 +243,37 @@ impl DmabufBuffer {
         }
     }
 
-    /// Return the materialized `sync_file` acquire fence fd, lazily exporting
-    /// any deferred `wp_linux_drm_syncobj_v1` acquire point on first sample.
+    /// Return the materialized `sync_file` acquire fence fd, lazily and
+    /// non-blockingly exporting any deferred `wp_linux_drm_syncobj_v1` acquire
+    /// point (ADR-0302 `[INV-ARCH-102]`). If the client's future point has not
+    /// materialized yet, `pending_syncobj_acquire` is retained for retry on the
+    /// next non-blocking probe.
     fn resolved_acquire_fence(&self) -> i32 {
         let current = self.acquire_fence.get();
         if current >= 0 {
             return current;
         }
-        let deferred = self.pending_syncobj_acquire.borrow_mut().take();
+        let deferred = self.pending_syncobj_acquire.borrow().clone();
         if let Some((timeline, point)) = deferred
-            && let Some(sync_file) = timeline.export_point_sync_file(point)
+            && let Some(sync_file) = timeline.try_export_point_sync_file(point)
         {
+            self.pending_syncobj_acquire.borrow_mut().take();
             let fd = std::os::fd::IntoRawFd::into_raw_fd(sync_file);
             self.acquire_fence.set(fd);
             return fd;
         }
         -1
+    }
+
+    /// Non-blocking readiness check for this dma-buf's explicit acquire fence
+    /// (ADR-0302 `[INV-ARCH-103]`). Returns `true` when no explicit acquire
+    /// fence is attached or the fence has already signaled.
+    pub(crate) fn is_acquire_ready(&self) -> bool {
+        let fd = self.resolved_acquire_fence();
+        if fd >= 0 {
+            return extensions::sync_file_is_signaled(fd);
+        }
+        self.pending_syncobj_acquire.borrow().is_none()
     }
 
     fn duplicate(&self) -> Option<DmabufBuffer> {
@@ -336,6 +352,35 @@ impl Drop for DmabufBuffer {
             unsafe { libc_close(fence) };
         }
     }
+}
+
+/// Upper bound for holding back an unsignaled dma-buf commit before forcing
+/// promotion (250 ms, ADR-0302 `[INV-ARCH-103]`). Prevents permanent starvation
+/// if a buggy driver or client never signals its acquire fence.
+pub(crate) const STAGED_DMABUF_HOLD_DEADLINE_NS: u64 = 250_000_000;
+
+#[derive(Default)]
+struct StagedCommitDamage {
+    rects: Vec<tessera_primitives::Rect>,
+    full: bool,
+}
+
+/// Single-slot latest-wins dma-buf commit held back until its explicit acquire
+/// fence signals so a slow GPU client never stalls the compositor's 120 Hz
+/// render pass (ADR-0302 `[INV-ARCH-103]`).
+pub(crate) struct StagedDmabufCommit {
+    pub(crate) dmabuf: DmabufBuffer,
+    pub(crate) buffer: *mut ffi::wl_resource,
+    pub(crate) release_callbacks: Vec<*mut ffi::wl_resource>,
+    pub(crate) syncobj_release: Option<extensions::SyncobjRelease>,
+    pub(crate) frame_callbacks: Vec<*mut ffi::wl_resource>,
+    pub(crate) presentation_feedback: Vec<*mut ffi::wl_resource>,
+    /// Damage since the last live buffer, including superseded staged commits.
+    damage: StagedCommitDamage,
+    /// `wl_event_source` registered on the Wayland epoll loop watching the
+    /// materialized `sync_file` fd for `WL_EVENT_READABLE` (zero-polling wakeup).
+    pub(crate) fence_event_source: *mut c_void,
+    pub(crate) staged_at_ns: u64,
 }
 
 /// Which outputs still hold a read or scanout reference to a retired client
@@ -626,6 +671,9 @@ pub struct SurfaceRec {
     pixels: Vec<u8>,
     /// Bumped on every commit that updates content (shm or dma-buf).
     generation: u64,
+    /// Bumped on every commit that changes input_region, window_geometry,
+    /// viewport, buffer_transform, buffer_scale, or subsurface offset (ADR-0300).
+    state_generation: u64,
     /// True when the committed content is a dma-buf (`dmabuf` holds it),
     /// false when it is the CPU-copied `pixels` from shm.
     content_is_dmabuf: bool,
@@ -672,6 +720,9 @@ pub struct SurfaceRec {
     committed_acquire_fence: i32,
     committed_syncobj_acquire: Option<(std::rc::Rc<extensions::SyncobjTimeline>, u64)>,
     committed_syncobj_release: Option<extensions::SyncobjRelease>,
+    /// Latest committed dma-buf held back while its explicit acquire fence is
+    /// still unsignaled (ADR-0302 `[INV-ARCH-103]`).
+    staged_dmabuf: Option<StagedDmabufCommit>,
     pub(crate) frame_callbacks: Vec<*mut ffi::wl_resource>,
     pub(crate) pending_frame_callbacks: Vec<*mut ffi::wl_resource>,
     /// `wp_presentation_feedback` objects awaiting the frame that carries the
@@ -877,6 +928,29 @@ pub struct SurfaceRec {
 }
 
 impl SurfaceRec {
+    fn forget_dmabuf_resource(&mut self, resource: *mut ffi::wl_resource) {
+        if self.pending_buffer == resource {
+            self.pending_buffer = std::ptr::null_mut();
+            self.pending_buffer_set = false;
+        }
+        if self.current_buffer == resource {
+            self.current_buffer = std::ptr::null_mut();
+        }
+        if let Some(staged) = &mut self.staged_dmabuf
+            && staged.buffer == resource
+        {
+            staged.buffer = std::ptr::null_mut();
+        }
+    }
+
+    fn forget_buffer_release_callback(&mut self, resource: *mut ffi::wl_resource) {
+        self.pending_release_callbacks.retain(|&cb| cb != resource);
+        self.current_release_callbacks.retain(|&cb| cb != resource);
+        if let Some(staged) = &mut self.staged_dmabuf {
+            staged.release_callbacks.retain(|&cb| cb != resource);
+        }
+    }
+
     fn new(resource: *mut ffi::wl_resource) -> SurfaceRec {
         SurfaceRec {
             resource,
@@ -891,6 +965,7 @@ impl SurfaceRec {
             position: tessera_primitives::Point::default(),
             pixels: Vec::new(),
             generation: 0,
+            state_generation: 0,
             content_is_dmabuf: false,
             shm_opaque: false,
             dmabuf: None,
@@ -924,6 +999,7 @@ impl SurfaceRec {
             committed_acquire_fence: -1,
             committed_syncobj_acquire: None,
             committed_syncobj_release: None,
+            staged_dmabuf: None,
             frame_callbacks: Vec::new(),
             pending_frame_callbacks: Vec::new(),
             presentation_feedback: Vec::new(),
@@ -1141,6 +1217,15 @@ pub(crate) fn surface_owns_an_output(
 /// at its draw origin. The input region is always buffer-local, anchored at
 /// the draw origin.
 fn surface_accepts_point(s: &SurfaceRec, x: f32, y: f32) -> bool {
+    surface_accepts_point_in(s, x, y, None)
+}
+
+fn surface_accepts_point_in(
+    s: &SurfaceRec,
+    x: f32,
+    y: f32,
+    role_extent: Option<tessera_primitives::Size>,
+) -> bool {
     let draw_origin = surface_draw_origin(s);
     let (sx, sy, logical) = if !s.xdg_toplevel.is_null() || !s.xdg_popup.is_null() {
         (
@@ -1154,7 +1239,7 @@ fn surface_accepts_point(s: &SurfaceRec, x: f32, y: f32) -> bool {
         (
             draw_origin.x as f32,
             draw_origin.y as f32,
-            surface_logical_size(s),
+            role_extent.unwrap_or_else(|| surface_logical_size(s)),
         )
     };
     if x < sx || y < sy || x >= sx + logical.w as f32 || y >= sy + logical.h as f32 {
@@ -1878,6 +1963,24 @@ pub(crate) struct State {
     /// advertised to clients launched through an Interaction Domain portal or
     /// a `wp_security_context_v1` sandbox listener.
     interaction_domain_hidden_globals: std::collections::HashSet<usize>,
+    /// Unified PDP capability mapping for every privileged Wayland global.
+    /// Any global present here is hidden by default unless the client's
+    /// authenticated `Principal` is permitted by `policy_engine`.
+    privileged_globals: std::collections::HashMap<
+        usize,
+        (
+            tessera_authority::authority::Action,
+            tessera_authority::authority::Resource,
+        ),
+    >,
+    /// Unified Policy Decision Point governing privileged Wayland globals.
+    policy_engine: tessera_authority::authority::PolicyEngine,
+    /// Authenticated principal bound to each Wayland client (populated via
+    /// pre-authenticated fd, `wp_security_context_v1`, or peer credential).
+    client_principals: std::collections::HashMap<
+        tessera_authority::interaction_domain::ClientId,
+        tessera_authority::authority::Principal,
+    >,
     /// Verified sandbox metadata attached to clients connected through
     /// `wp_security_context_v1`.
     security_contexts: std::collections::HashMap<
@@ -2219,9 +2322,81 @@ unsafe extern "C" fn client_destroyed(listener: *mut ffi::wl_listener, _data: *m
             }
             state.client_initial_interaction_domains.remove(&record.id);
             state.security_contexts.remove(&record.id);
+            state.client_principals.remove(&record.id);
             state.client_process_ids.remove(&record.id);
             let _ = state.authority.disconnect_client(record.id);
         }
+    }
+}
+
+/// Resolve the authenticated [`tessera_authority::authority::Principal`] of a
+/// Wayland client for unified PDP evaluation.
+///
+/// Priority:
+/// 1. Explicit principal bound to this client id (pre-authenticated fd or policy override).
+/// 2. Verified `wp_security_context_v1` sandbox identity -> `Principal::App`.
+/// 3. Supervised shell connection -> `Principal::Component("tessera-shell")`.
+/// 4. Kernel-verified `wl_client_get_credentials` + `/proc/<pid>/exe` matching
+///    trusted first-party component binaries (e.g. `tessera-lock`).
+/// 5. Otherwise `Principal::Anonymous` (zero default privileges).
+unsafe fn resolve_wayland_client_principal(
+    state: *const State,
+    client: *const ffi::wl_client,
+    client_id: Option<tessera_authority::interaction_domain::ClientId>,
+) -> tessera_authority::authority::Principal {
+    use tessera_authority::authority::{AppIdentity, Principal};
+    unsafe {
+        if let Some(id) = client_id {
+            if let Some(principal) = (*state).client_principals.get(&id) {
+                return principal.clone();
+            }
+            if let Some(meta) = (*state).security_contexts.get(&id)
+                && let Some(app_id) = meta.app_id.as_ref()
+                && let Ok(mut identity) = AppIdentity::new(app_id.clone())
+            {
+                identity.sandbox_engine = meta.sandbox_engine.clone();
+                identity.instance_id = meta.instance_id.clone();
+                return Principal::App { identity };
+            }
+        }
+        if extensions::is_shell_client(state, client)
+            && let Ok(shell) = Principal::component("tessera-shell")
+        {
+            return shell;
+        }
+        // Only query libwayland credentials when backed by a real wl_display
+        // (unit tests may invoke the filter with synthetic client pointers).
+        if !(*state).display.is_null() {
+            let mut pid: libc::pid_t = 0;
+            let mut uid: libc::uid_t = 0;
+            let mut gid: libc::gid_t = 0;
+            ffi::wl_client_get_credentials(
+                client as *mut ffi::wl_client,
+                &mut pid,
+                &mut uid,
+                &mut gid,
+            );
+            if pid > 0
+                && let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe"))
+            {
+                let text = exe.to_string_lossy();
+                let cleaned = text.strip_suffix(" (deleted)").unwrap_or(&text);
+                let path = std::path::Path::new(cleaned);
+                let is_trusted_lock = matches!(
+                    path.to_str(),
+                    Some(
+                        "/usr/bin/tessera-lock"
+                            | "/usr/libexec/tessera-lock"
+                            | "/usr/local/bin/tessera-lock"
+                    )
+                ) || (cfg!(debug_assertions)
+                    && path.file_name().and_then(|n| n.to_str()) == Some("tessera-lock"));
+                if is_trusted_lock && let Ok(lock) = Principal::component("tessera-lock") {
+                    return lock;
+                }
+            }
+        }
+        Principal::Anonymous
     }
 }
 
@@ -2255,6 +2430,26 @@ unsafe extern "C" fn interaction_domain_global_filter(
                 .contains(&(global as usize))
         {
             return false;
+        }
+        // Unified PDP gate for all privileged Wayland globals: ordinary
+        // unauthenticated Wayland clients (`Principal::Anonymous`) are denied
+        // by default and never see privileged protocols (virtual keyboard,
+        // input method, foreign toplevel list, session lock, idle inhibit,
+        // data control, security context manager).
+        if let Some((action, resource)) = (*state).privileged_globals.get(&(global as usize)) {
+            let principal = resolve_wayland_client_principal(state, client, client_id);
+            let ctx = tessera_authority::authority::AuthorizationContext {
+                locked: (*state).session_lock_phase.is_active(),
+                vt_active: true,
+                ..tessera_authority::authority::AuthorizationContext::default()
+            };
+            if !(*state)
+                .policy_engine
+                .authorize(&principal, *action, resource, &ctx)
+                .is_permitted()
+            {
+                return false;
+            }
         }
         if let Some(output) = (*state)
             .output_globals
@@ -2378,7 +2573,7 @@ unsafe fn create_seat_global(state: &mut State, seat: SeatId) -> *mut ffi::wl_gl
         });
         let data = record.as_mut() as *mut SeatGlobal as *mut c_void;
         record.global =
-            ffi::wl_global_create(state.display, &ffi::wl_seat_interface, 10, data, seat_bind);
+            ffi::checked_global_create(state.display, &ffi::wl_seat_interface, 10, data, seat_bind);
         if record.global.is_null() {
             return std::ptr::null_mut();
         }

@@ -63,11 +63,10 @@ pub(crate) unsafe extern "C" fn text_input_bind(
     id: u32,
 ) {
     unsafe {
-        // Bind at v1: the v2 request set is larger but we only implement v1.
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::zwp_text_input_manager_v3_interface,
-            version.min(1) as c_int,
+            version,
             id,
         );
         if res.is_null() {
@@ -102,8 +101,8 @@ unsafe extern "C" fn text_input_manager_get(
             return;
         };
         let seat_id = (*state).active_seat;
-        let ver = ffi::wl_resource_get_version(mgr).min(1);
-        let res = ffi::checked_resource_create(client, &ffi::zwp_text_input_v3_interface, ver, id);
+        let res =
+            ffi::checked_child_resource_create(client, mgr, &ffi::zwp_text_input_v3_interface, id);
         if res.is_null() {
             return;
         }
@@ -609,6 +608,74 @@ pub(crate) unsafe fn forward_text_input_event(
             }
         }
     }
+}
+
+/// Commit a bounded UTF-8 string directly via the active domain seat's live
+/// `zwp_text_input_v3` session on `target_window`, without touching any other
+/// seat's IME composition, surrounding text, or selection (Stage 4 / ADR-0299).
+///
+/// Rejects missing/disabled text-input sessions and sensitive content purposes
+/// (`PASSWORD = 10`, `PIN = 11`) with an explicit error so callers fall back or
+/// report `UnsupportedInput` instead of silently dropping text.
+pub(crate) unsafe fn commit_agent_text_on_seat(
+    state: *mut State,
+    target_window: tessera_desktop::window::WindowId,
+    text: &str,
+) -> Result<(), String> {
+    const CONTENT_PURPOSE_PASSWORD: u32 = 10;
+    const CONTENT_PURPOSE_PIN: u32 = 11;
+
+    if text.is_empty() {
+        return Err("commit text must not be empty".into());
+    }
+    let c_text =
+        CString::new(text).map_err(|_| "commit text must not contain NUL bytes".to_owned())?;
+    unsafe {
+        if state.is_null() || (*state).keyboard_focus.is_null() {
+            return Err("no active keyboard focus for text-input-v3 commit".into());
+        }
+        let focus = (*state).keyboard_focus;
+        let focus_rec = ffi::wl_resource_get_user_data(focus) as *mut SurfaceRec;
+        let root = crate::surface_root_toplevel(focus_rec);
+        if root.is_null() || (*root).window.id != target_window {
+            return Err("domain seat keyboard focus is not on the target window".into());
+        }
+        let client = ffi::wl_resource_get_client(focus);
+        let seat = (*state).active_seat;
+        let targets: Vec<*mut ffi::wl_resource> = (*state)
+            .text_inputs
+            .iter()
+            .copied()
+            .filter(|r| !r.is_null() && ffi::wl_resource_get_client(*r) == client)
+            .filter(|r| {
+                let rec = ffi::wl_resource_get_user_data(*r) as *mut TextInputRec;
+                !rec.is_null()
+                    && (*rec).seat == seat
+                    && (*rec).current_surface == focus
+                    && (*rec).current.enabled
+            })
+            .collect();
+        if targets.is_empty() {
+            return Err("target window has no enabled text-input-v3 session on this seat".into());
+        }
+        for &target in &targets {
+            let rec = ffi::wl_resource_get_user_data(target) as *mut TextInputRec;
+            let purpose = (*rec).current.content_purpose;
+            if purpose == CONTENT_PURPOSE_PASSWORD || purpose == CONTENT_PURPOSE_PIN {
+                return Err("target text-input-v3 session is a password/PIN field".into());
+            }
+        }
+        for target in targets {
+            let rec = ffi::wl_resource_get_user_data(target) as *mut TextInputRec;
+            ffi::wl_resource_post_event(
+                target,
+                ffi::ZWP_TEXT_INPUT_V3_COMMIT_STRING,
+                c_text.as_ptr(),
+            );
+            ffi::wl_resource_post_event(target, ffi::ZWP_TEXT_INPUT_V3_DONE, (*rec).commit_serial);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

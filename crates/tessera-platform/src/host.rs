@@ -176,6 +176,8 @@ pub struct RenderTargetCommit {
     pub connector: String,
     pub dmabuf: optics_gfx::SurfaceDmabuf,
     pub lease: std::rc::Rc<optics_gfx::DmabufLease>,
+    /// Optional GPU trace sample to associate with this commit's flip.
+    pub gpu_sample: Option<std::num::NonZeroU64>,
 }
 
 impl RenderTargetCommit {
@@ -184,6 +186,7 @@ impl RenderTargetCommit {
             connector,
             dmabuf: exported.dmabuf,
             lease: std::rc::Rc::new(exported.lease),
+            gpu_sample: None,
         }
     }
 }
@@ -352,7 +355,8 @@ impl Host {
                     frames_in_flight: FRAMES_IN_FLIGHT,
                     drm_node: Some(drm_node),
                     required_features: optics_gfx::DeviceFeatures::DMABUF,
-                    optional_features: optics_gfx::DeviceFeatures::DMABUF_SYNC_FILE,
+                    optional_features: optics_gfx::DeviceFeatures::DMABUF_SYNC_FILE
+                        | optics_gfx::DeviceFeatures::HIGH_PRIORITY_QUEUE,
                     ..optics_gfx::DeviceOptions::default()
                 })
                 .map_err(|source| HostError::DrmRenderer {
@@ -366,6 +370,19 @@ impl Host {
                     .contains(optics_gfx::DeviceFeatures::DMABUF_SYNC_FILE)
                 {
                     log::warn!("drm: explicit dma-buf sync unavailable; using the fence-wait path");
+                }
+                let queue_priority = device.queue_global_priority();
+                if device
+                    .enabled_features()
+                    .contains(optics_gfx::DeviceFeatures::HIGH_PRIORITY_QUEUE)
+                {
+                    log::info!(
+                        "drm: Vulkan graphics queue global priority = {queue_priority} (GPU preemption active)"
+                    );
+                } else {
+                    log::warn!(
+                        "drm: Vulkan graphics queue global priority = {queue_priority} (GPU preemption unavailable; grant CAP_SYS_NICE to /usr/bin/tessera for HIGH/REALTIME GPU queues)"
+                    );
                 }
                 log::info!(
                     "drm: Vulkan renderer matched KMS device {} ({}:{})",

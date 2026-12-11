@@ -19,7 +19,8 @@ mod glyphs;
 use std::sync::OnceLock;
 
 use optics_ui::Ui;
-use optics_ui::sys::{self, optics_ui_icon_id};
+use optics_ui::sys::optics_ui_icon_id;
+use optics_ui::{IconPath, VectorIcon};
 
 /// A Tessera chrome glyph. Declaration order is registration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -237,22 +238,21 @@ impl std::fmt::Display for InstallError {
 
 impl std::error::Error for InstallError {}
 
-fn command(&(kind, params): &glyphs::Cmd) -> sys::optics_ui_icon_cmd {
-    use sys::optics_ui_icon_cmd_kind as k;
-    let kind = match kind {
-        0 => k::OPTICS_UI_ICON_CMD_MOVE,
-        1 => k::OPTICS_UI_ICON_CMD_LINE,
-        2 => k::OPTICS_UI_ICON_CMD_CUBIC,
-        3 => k::OPTICS_UI_ICON_CMD_QUAD,
-        4 => k::OPTICS_UI_ICON_CMD_CLOSE,
-        5 => k::OPTICS_UI_ICON_CMD_CIRCLE,
-        _ => k::OPTICS_UI_ICON_CMD_RECT,
-    };
-    sys::optics_ui_icon_cmd {
-        kind,
-        _pad: [0; 3],
-        params,
-    }
+/// One stroked path in the foreground colour, as every glyph is drawn. The
+/// command encoding is documented in [`glyphs`].
+fn vector_icon(cmds: &[glyphs::Cmd]) -> VectorIcon {
+    let path = cmds
+        .iter()
+        .fold(IconPath::new(), |path, &(kind, p)| match kind {
+            0 => path.move_to(p[0], p[1]),
+            1 => path.line_to(p[0], p[1]),
+            2 => path.cubic_to(p[0], p[1], p[2], p[3], p[4], p[5]),
+            3 => path.quad_to(p[0], p[1], p[2], p[3]),
+            4 => path.close(),
+            5 => path.circle(p[0], p[1], p[2]),
+            _ => path.rect(p[0], p[1], p[2], p[3]),
+        });
+    VectorIcon::new().stroke(path)
 }
 
 /// Register every [`Glyph`] on a freshly created `ui` context.
@@ -261,14 +261,10 @@ fn command(&(kind, params): &glyphs::Cmd) -> sys::optics_ui_icon_cmd {
 pub fn install(ui: &mut Ui) -> Result<(), InstallError> {
     let mut ids = [optics_ui_icon_id::OPTICS_UI_ICON_NONE; Glyph::ALL.len()];
     for glyph in Glyph::ALL {
-        let cmds: Vec<sys::optics_ui_icon_cmd> = glyph.commands().iter().map(command).collect();
         ids[glyph as usize] = ui
-            .register_icon(
-                &cmds,
-                &[],
-                sys::optics_ui_icon_paint::OPTICS_UI_ICON_PAINT_STROKE,
-            )
-            .ok_or(InstallError::Rejected(glyph))?;
+            .register_icon(&vector_icon(glyph.commands()))
+            .ok_or(InstallError::Rejected(glyph))?
+            .raw();
     }
     let expected = IDS.get_or_init(|| ids);
     for glyph in Glyph::ALL {

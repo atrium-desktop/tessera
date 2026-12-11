@@ -112,6 +112,7 @@ struct LiveScopeBinding {
     session: tessera_authority::authority::ActorSessionId,
     name: Option<String>,
     principal: Option<tessera_authority::authority::ActorPrincipal>,
+    delegated_subject: Option<tessera_protocol::AppIdentity>,
     fallback: Scope,
 }
 
@@ -122,6 +123,7 @@ impl LiveScopeBinding {
             self.name.as_deref(),
             &self.fallback,
             self.principal.as_ref().map(AsRef::as_ref),
+            self.delegated_subject.as_ref(),
         )
     }
 }
@@ -147,9 +149,10 @@ struct StreamLane {
 /// One event subscription plus a connection shutdown handle. If its bounded
 /// writer queue fills, the broadcaster closes the socket: silently dropping
 /// a journal or invalidation event would leave the client with an
-/// unknowingly stale projection. `filter` is set for principal-bound agent
-/// lanes (ADR-0125): delivery is gated per event by the lane's live scope,
-/// re-resolved at broadcast time so ceiling changes take effect mid-stream.
+/// unknowingly stale projection. Every live subscription carries a `filter`
+/// binding (ADR-0125, ADR-0304): delivery is gated per event by the lane's
+/// live scope, re-resolved at broadcast time so scope or ceiling changes take
+/// effect mid-stream.
 #[derive(Clone)]
 struct SubscriptionLane {
     tx: SyncSender<Outbound>,
@@ -176,9 +179,30 @@ impl SubscriptionLane {
 }
 
 /// Delivery-time lane predicates installed with the concrete handler when
-/// the server starts. Anonymous lanes carry no binding and bypass them.
+/// the server starts. Every live subscription binds its scope and is filtered
+/// per event (ADR-0125, ADR-0304).
 type EventFilter = Arc<dyn Fn(&Event, &LiveScopeBinding) -> bool + Send + Sync>;
 type JournalFilter = Arc<dyn Fn(&JournalEntry, &LiveScopeBinding) -> bool + Send + Sync>;
+
+/// Observation capabilities that authorize receiving at least one coarse event
+/// on a [`Request::Subscribe`] lane. Kept in lockstep with
+/// [`event_observe_capability`].
+const COARSE_EVENT_OBSERVE_CAPABILITIES: [ActorCapability; 6] = [
+    ActorCapability::ObserveWindows,
+    ActorCapability::ObserveWorkspaces,
+    ActorCapability::ObserveNotifications,
+    ActorCapability::ObserveInteractionDomains,
+    ActorCapability::ObserveSettings,
+    ActorCapability::ObserveSystem,
+];
+
+/// Whether `scope` pregrants at least one observation capability deliverable
+/// on a coarse [`Request::Subscribe`] lane (ADR-0304).
+fn scope_permits_any_coarse_event(scope: &Scope) -> bool {
+    COARSE_EVENT_OBSERVE_CAPABILITIES
+        .iter()
+        .any(|&cap| scope.permits_observation(cap))
+}
 
 /// The coarse event's matching observation capability, or `None` for events
 /// that never travel on a coarse lane (journal entries and stream frames).
@@ -219,7 +243,7 @@ fn install_lane_filters<H: Handler + 'static>(
         let Some(scope) = binding.resolve(&*events) else {
             return false;
         };
-        scope.permits_actor_observation(binding.principal.is_some(), op)
+        scope.permits_observation(op)
     }));
     let journal = Arc::clone(handler);
     *journal_filter.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -285,7 +309,7 @@ enum Outbound {
 }
 
 mod handler;
-pub use handler::Handler;
+pub use handler::{ActInInteractionDomainOutcome, Handler};
 #[derive(Clone, Default)]
 pub struct JournalBroadcaster {
     subscribers: Arc<Mutex<HashMap<SubId, SubscriptionLane>>>,
@@ -498,8 +522,8 @@ impl Server {
     /// Delivery is bounded and fail-closed: a full or disconnected lane is
     /// removed and its socket is shut down, forcing the client to reconnect
     /// and obtain a fresh authoritative snapshot instead of continuing after
-    /// a silently missed invalidation. Principal-bound agent lanes receive
-    /// the event only when their live scope permits observing it (ADR-0125).
+    /// a silently missed invalidation. Every subscribed lane receives the
+    /// event only when its live scope permits observing it (ADR-0125, ADR-0304).
     pub fn broadcast(&self, ev: Event) {
         let filter = self
             .event_filter

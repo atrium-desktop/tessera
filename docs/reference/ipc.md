@@ -1,6 +1,6 @@
 # IPC Reference
 
-The tessera IPC is protocol version 37, carried as length-framed JSON over the
+The tessera IPC is protocol version 38, carried as length-framed JSON over the
 owner-only Unix socket at `$XDG_RUNTIME_DIR/tessera.sock`, or at
 `$TESSERA_IPC_SOCKET` when that is set (see [Socket Path](#socket-path)). Every connection starts
 with `Hello`; commands are accepted only after capability and scope checks.
@@ -43,7 +43,9 @@ and the socket is created `0600` wherever it lives.
 | `session` | Quit, persist compositor settings, or perform other session-level operations. | Server policy. |
 | `interaction_domain` | Create, configure, capture, pause, transfer, launch into, and revoke Interaction Domains. | Named scope or paired agent with the operation in its ceiling. |
 
-Absent `input` and `interaction_domain` fields are `false`. An anonymous connection never
+Absent `input` and `interaction_domain` fields are `false`. An anonymous connection holds no
+observation or command capability: its scope is empty, so every query and command is refused
+([ADR-0304](../adr/0304-fail-closed-authorization-reaches-every-first-party-client.md)). It never
 receives `input`; Interaction Domain operations also require an explicit operation in the
 connection's ceiling. `[agent] lockdown` defaults on and strips every
 privileged capability from unpaired, unnamed connections. First-party owner,
@@ -136,14 +138,17 @@ is the baseline for `GetJournal` and the precondition for `Transact`.
   transfer, observer, and output-layout changes may invalidate the complete
   output. Pixels remain pull-based through `CaptureInteractionDomain`.
 
-Anonymous broadcast lanes are unfiltered. Principal-bound agent lanes are
-filtered per event at broadcast time (protocol 28, ADR-0125): a coarse
-event is delivered only when the lane's live scope pregrants the matching
-observation capability, and a `Journal` event passes through the same
-subject and resource projection as `GetJournal`. The scope is re-resolved
-at every broadcast, so a revoked named scope or a forgotten principal
-silently stops delivery. Lanes remain bounded and fail-closed: a full lane
-shuts the connection down rather than dropping an invalidation.
+`Subscribe` requires the `query` capability class and a live scope that
+pregrants at least one coarse observation capability; anonymous connections
+and scopes without observation capabilities are refused (ADR-0304). Every
+subscribed lane — built-in scope or principal-bound agent — is filtered per
+event at broadcast time (ADR-0125, ADR-0304): a coarse event is delivered
+only when the lane's live scope pregrants the matching observation
+capability, and a `Journal` event passes through the same subject and
+resource projection as `GetJournal`. The scope is re-resolved at every
+broadcast, so a revoked named scope or a forgotten principal silently stops
+delivery. Lanes remain bounded and fail-closed: a full lane shuts the
+connection down rather than dropping an invalidation.
 
 `SubscribeJournal` additionally enables one ordered `Journal` event per
 mutation decision. Each `JournalEntry` contains an `effect` and one tagged
@@ -153,7 +158,7 @@ Actors use `Origin::Actor { conn_id, principal }`:
 - `Command { cmd: AuditedCommand }`;
 - `InteractionDomain { action, before_revision, after_revision }`;
 - `Settings { action, before_revision, after_revision }`;
-- `ActorAction { action_id, interaction_domain, target, window, actions, actions_truncated,
+- `ActorAction { action_id, interaction_domain, target_window, input, actions_truncated,
   authority_revision }`;
 - `AgentAuth { principal, action }`;
 - `ActorSession { session, principal, action }`; or
@@ -176,9 +181,8 @@ retain only the attempted operation plus capability/resource categories. `action
 journal queries exclude other principals' Actor events and apply live window
 and Interaction Domain allowlists.
 
-`CapabilityUse` covers explicit high-risk endpoints that have no richer
-command or semantic-action event: accessibility publication/dispatch,
-capture, semantic observation, stream start/stop, idle-inhibit enable/disable,
+`CapabilityUse` records explicit high-risk operations including
+capture, window observation, stream start/stop, idle-inhibit enable/disable,
 interactive picks/prompts, and wallpaper application. It retains the precise
 operation category but not the endpoint payload. Routine snapshot polling is
 not durably logged. `ScopeClaim` records built-in scope claims refused by
@@ -485,7 +489,7 @@ Virtual output dimensions are logical pixels. `scale_milli` is scale times
 16,384, scale to 0.25–8.0, refresh to 1–1,000 Hz, and one physical RGBA frame
 to 256 MiB.
 
-`ActInInteractionDomain` uses semantic-object-local coordinates and the Interaction Domain's
+`ActInInteractionDomain` uses target-window-local logical coordinates and the Interaction Domain's
 independent seat. It never changes physical pointer or keyboard focus and
 does not execute compositor shortcuts. See
 [Observation-bound Interaction Domain Actions](#observation-bound-interaction-domain-actions).
@@ -495,8 +499,9 @@ launches it through a private mount-scoped Wayland listener and a fail-closed
 Linux namespace sandbox. The randomized host socket path is removed and
 pre-gate connections are dropped before application code runs. One sandbox
 may open several Wayland connections without exposing a reusable host
-pathname. Network and host filesystem access are denied unless
-`[interaction_domain_sandbox]` policy explicitly grants them.
+pathname. The sandbox isolates the host network and user files.
+`[interaction_domain_sandbox]` configures resource budgets. Transferring an
+existing window preserves the application's original process environment.
 
 Every managed launch receives mandatory cgroup memory, process-count, and CPU
 weight controls. Interaction Domain pause, session lock, and inactive VT freeze the
@@ -660,7 +665,7 @@ poll: `InteractionDomainDamaged` tells them when a directed scene should be reca
 does not contain physical-desktop chrome, the cursor, or another Interaction Domain. The
 response contains `capture` metadata with `interaction_domain`, physical `width` and
 `height`, `scale_milli`, the logical `region`, `placements`, `png_bytes`, the
-authority `revision`, and a semantic `observation`, followed by the sealed PNG
+authority `revision`, and a window `observation`, followed by the sealed PNG
 descriptor. Each placement contains a window id, its rectangle in
 virtual-output logical coordinates, and the target-local surface size. The
 observation token must be supplied to `ActInInteractionDomain`; pixels and coordinates
@@ -869,7 +874,9 @@ executable allowlist, or the claim is refused with
 governs the `[agent] lockdown` exemption, so the exemption can never be
 name-only. Compiled-in allowlists map `atrium-portal` to
 `xdg-desktop-portal-atrium` the admin scopes to the `tessera` CLI, and `tessera-settings` to the Settings
-application in the usual install prefixes; the additive `[ipc.scope_executables]` config
+application in the usual install prefixes. The admin scopes also admit the compositor's own
+executable, so a compositor run from a build tree admits that build's CLI. The additive
+`[ipc.scope_executables]` config
 table replaces them per scope (see the
 [configuration reference](config.md#ipc)). Anonymous connections and
 paired agents are unaffected: peer identity binds platform components,

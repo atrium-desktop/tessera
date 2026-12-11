@@ -91,10 +91,10 @@ pub(crate) unsafe extern "C" fn dmabuf_bind(
     id: u32,
 ) {
     unsafe {
-        let res = ffi::checked_resource_create(
+        let res = ffi::checked_bound_resource_create(
             client,
             &ffi::zwp_linux_dmabuf_v1_interface,
-            version as c_int,
+            version,
             id,
         );
         if res.is_null() {
@@ -477,11 +477,10 @@ unsafe fn create_dmabuf_feedback(
     surface: Option<*mut ffi::wl_resource>,
 ) {
     unsafe {
-        let version = ffi::wl_resource_get_version(dmabuf);
-        let feedback = ffi::checked_resource_create(
+        let feedback = ffi::checked_child_resource_create(
             client,
+            dmabuf,
             &ffi::zwp_linux_dmabuf_feedback_v1_interface,
-            version,
             id,
         );
         if feedback.is_null() {
@@ -621,11 +620,10 @@ unsafe extern "C" fn dmabuf_create_params(
     id: u32,
 ) {
     unsafe {
-        let ver = ffi::wl_resource_get_version(dmabuf);
-        let params = ffi::checked_resource_create(
+        let params = ffi::checked_child_resource_create(
             client,
+            dmabuf,
             &ffi::zwp_linux_buffer_params_v1_interface,
-            ver,
             id,
         );
         if params.is_null() {
@@ -722,7 +720,7 @@ unsafe fn params_finalize(
         (*acc).height = height;
         (*acc).drm_format = format;
 
-        let buffer = ffi::checked_resource_create(client, &ffi::wl_buffer_interface, 1, id);
+        let buffer = ffi::checked_fixed_v1_resource_create(client, &ffi::wl_buffer_interface, id);
         if buffer.is_null() {
             return std::ptr::null_mut();
         }
@@ -822,9 +820,7 @@ unsafe extern "C" fn buffer_resource_destroy(resource: *mut ffi::wl_resource) {
             let state = (*db).state;
             if !state.is_null() {
                 for surface in (*state).live_surfaces() {
-                    if (*surface).current_buffer == resource {
-                        (*surface).current_buffer = std::ptr::null_mut();
-                    }
+                    (*surface).forget_dmabuf_resource(resource);
                 }
                 for retired in &mut (*state).retired_buffer_releases {
                     if retired.buffer == resource {

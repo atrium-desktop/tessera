@@ -10,6 +10,8 @@ superseded_by: null
 
 - Status: Accepted
 - Date: 2026-08-03
+- Amended by (draft): [ADR-0300](0300-input-bound-to-the-observed-scene.md) proposes capture-space targeting.
+- Extended by (draft): [ADR-0301](0301-action-receipts-and-observed-effects.md) proposes receipt recovery and scoped waits.
 - Amended by: [ADR-0165](0165-purify-compositor-boundary-and-decouple-application-accessibility.md) — *Purify Compositor Boundary and Decouple Application Accessibility*
 
 ## Context
