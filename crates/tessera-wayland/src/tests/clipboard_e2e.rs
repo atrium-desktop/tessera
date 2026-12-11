@@ -1,19 +1,5 @@
+use super::isolated_test_server;
 use crate::Server;
-
-/// Bind each clipboard e2e server inside its own private runtime directory so
-/// parallel nextest processes and daemonized `wl-copy` children can never
-/// collide on `wayland-N` socket names in the user's shared `XDG_RUNTIME_DIR`.
-fn isolated_clipboard_server() -> (tempfile::TempDir, Server) {
-    let dir = tempfile::tempdir().expect("create private Wayland runtime dir");
-    let socket_path = dir.path().join("wayland-0");
-    let server = Server::new_with_socket(
-        socket_path
-            .to_str()
-            .expect("tempdir path must be valid UTF-8"),
-    )
-    .expect("Server::new_with_socket");
-    (dir, server)
-}
 
 /// wl-clipboard prefers ext-data-control when the compositor offers it and
 /// then never creates its invisible 1x1 focus-helper toplevel (ADR-0133).
@@ -30,7 +16,7 @@ fn wl_clipboard_roundtrips_without_creating_a_window() {
         }
     }
 
-    let (runtime_dir, mut server) = isolated_clipboard_server();
+    let (runtime_dir, mut server) = isolated_test_server();
 
     // wl-copy forks into the background after setting the selection; wait for
     // the foreground parent to exit, then keep dispatching so the background
@@ -180,7 +166,7 @@ fn wl_paste_reads_a_wl_data_device_selection() {
         return;
     }
 
-    let (runtime_dir, mut server) = isolated_clipboard_server();
+    let (runtime_dir, mut server) = isolated_test_server();
 
     let mut probe = std::process::Command::new(&bin)
         .env("XDG_RUNTIME_DIR", runtime_dir.path())
@@ -281,7 +267,7 @@ fn focused_client_reads_a_wl_copy_selection() {
         return;
     }
 
-    let (runtime_dir, mut server) = isolated_clipboard_server();
+    let (runtime_dir, mut server) = isolated_test_server();
 
     // 1. The GUI client maps, takes focus, and listens on its data device.
     let mut probe = std::process::Command::new(&bin)
@@ -389,7 +375,7 @@ fn primary_selection_clear_does_not_touch_the_regular_clipboard() {
         }
     }
 
-    let (runtime_dir, mut server) = isolated_clipboard_server();
+    let (runtime_dir, mut server) = isolated_test_server();
 
     let run = |server: &mut Server, args: &[&str]| {
         let mut child = std::process::Command::new("wl-copy")

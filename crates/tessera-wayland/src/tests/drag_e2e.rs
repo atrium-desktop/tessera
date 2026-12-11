@@ -1,6 +1,5 @@
+use super::isolated_test_server;
 use crate::*;
-
-static DRAG_E2E: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn same_client_drag_delivers_drop_before_source_completion() {
@@ -164,31 +163,21 @@ fn toplevel_drag_probe_binary() -> Option<std::path::PathBuf> {
 
 #[test]
 fn server_advertises_xdg_toplevel_drag_manager() {
-    let _serial = DRAG_E2E.lock().unwrap_or_else(|p| p.into_inner());
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-    let server = Server::new().expect("Server::new");
+    let (_runtime_dir, server) = isolated_test_server();
     assert!(!server.socket().is_empty());
 }
 
 #[test]
 fn toplevel_drag_probe_e2e_client_binds_and_creates_drag() {
-    let _serial = DRAG_E2E.lock().unwrap_or_else(|p| p.into_inner());
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
     let Some(bin) = toplevel_drag_probe_binary() else {
         eprintln!("skipping: probe binary compilation failed");
         return;
     };
-    let mut server = Server::new().expect("Server::new");
-    let socket = server.socket().to_owned();
+    let (runtime_dir, mut server) = isolated_test_server();
 
     let mut child = std::process::Command::new(&bin)
-        .env("WAYLAND_DISPLAY", &socket)
+        .env("XDG_RUNTIME_DIR", runtime_dir.path())
+        .env("WAYLAND_DISPLAY", "wayland-0")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()

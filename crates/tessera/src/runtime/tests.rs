@@ -643,12 +643,22 @@ fn builtin_scope_executables_cover_every_builtin_scope() {
             "{admin}"
         );
     }
+    // The settings scope admits the installed binary and, in addition, only a
+    // trusted sibling beside the compositor (verified for ownership and mode,
+    // identical to `tessera-idle` and `tessera-shell`).
+    let settings = builtin_scope_executables(tessera_protocol::LOCAL_SETTINGS_SCOPE).unwrap();
     assert_eq!(
-        builtin_scope_executables(tessera_protocol::LOCAL_SETTINGS_SCOPE).unwrap(),
-        vec![
+        settings[..2],
+        [
             std::path::PathBuf::from("/usr/bin/tessera-settings"),
             std::path::PathBuf::from("/usr/local/bin/tessera-settings"),
         ]
+    );
+    assert!(
+        settings[2..]
+            .iter()
+            .all(|path| path.file_name() == Some(std::ffi::OsStr::new("tessera-settings"))),
+        "{settings:?}"
     );
     // The idle scope admits the installed daemon, and in addition only the
     // trusted sibling the compositor itself spawns (absent in unit tests).
@@ -668,17 +678,6 @@ fn builtin_scope_executables_cover_every_builtin_scope() {
         "{idle:?}"
     );
     assert!(builtin_scope_executables("some-agent-scope").is_none());
-}
-
-#[test]
-fn only_a_development_tessera_binary_gets_a_settings_sibling() {
-    let dir = std::path::Path::new("/work/tessera/target/debug");
-    assert_eq!(
-        dev_settings_sibling(&dir.join("tessera")),
-        Some(dir.join("tessera-settings"))
-    );
-    assert_eq!(dev_settings_sibling(&dir.join("tessera-0123abc")), None);
-    assert_eq!(dev_settings_sibling(&dir.join("tessera-settings")), None);
 }
 
 #[test]

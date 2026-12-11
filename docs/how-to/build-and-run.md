@@ -50,7 +50,7 @@ directory of its own executable:
 ```bash
 cargo build --locked --profile release-fast \
   -p tessera -p tessera-shell-client -p tessera-idle -p tessera-lock \
-  -p tessera-network-system -p tessera-cast -p tessera-settings
+  -p tessera-network-system -p tessera-cast -p tessera-settings -p tessera-mcp
 ```
 
 `tessera-shell-client` provides `tessera-shell` (the supervised desktop shell),
@@ -78,7 +78,7 @@ never replaces a `release-fast` sibling in `target/release-fast`.
 | `tessera-idle` | `tessera-idle` | `cargo build --locked --profile release-fast -p tessera-idle` |
 | `tessera-lock` | `tessera-lock` | `cargo build --locked --profile release-fast -p tessera-lock` |
 | `tessera-networkd` | `tessera-network-system` | `cargo build --locked --profile release-fast -p tessera-network-system` |
-| `tessera-castd` | `tessera-cast` | `cargo build --locked --profile release-fast -p tessera-cast` |
+| `tessera-cast` / `tessera-castd` | `tessera-cast` | `cargo build --locked --profile release-fast -p tessera-cast` |
 | `tessera-settings` | `tessera-settings` | `cargo build --locked --profile release-fast -p tessera-settings` |
 | `tessera-mcp` | `tessera-mcp` | `cargo build --locked --profile release-fast -p tessera-mcp` |
 
@@ -202,6 +202,19 @@ Notes for packagers and system installs:
   [xdg-desktop-portal-atrium](https://github.com/atrium-desktop/xdg-desktop-portal-atrium)
   package separately for screenshots, screen sharing, and Settings portal
   integration.
+
+### Post-install validation
+
+Verify the installed systemd units and confirm a newly started session receives
+the delegated scheduling limits (`Max realtime priority 50`, `Max nice priority
+35`, `Max locked memory unlimited`):
+
+```bash
+systemd-analyze --user verify tessera.service tessera-shutdown.target
+systemd-analyze verify /usr/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf
+grep -E 'Max realtime priority|Max nice priority|Max locked memory' \
+  "/proc/$(pgrep -x tessera)/limits"
+```
 
 ### Start an installed session
 

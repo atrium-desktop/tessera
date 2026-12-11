@@ -583,7 +583,7 @@ pub(super) fn builtin_ipc_scopes() -> std::collections::HashMap<String, tessera_
 /// replaces these defaults for its scope.
 pub(super) fn builtin_scope_executables(name: &str) -> Option<Vec<std::path::PathBuf>> {
     let executable = |dir: &str, file: &str| std::path::PathBuf::from(dir).join(file);
-    let mut paths: Vec<std::path::PathBuf> = match name {
+    let paths: Vec<std::path::PathBuf> = match name {
         tessera_protocol::LOCAL_PORTAL_SCOPE => {
             ["/usr/bin", "/usr/libexec", "/usr/lib", "/usr/local/bin"]
                 .into_iter()
@@ -649,27 +649,7 @@ pub(super) fn builtin_scope_executables(name: &str) -> Option<Vec<std::path::Pat
         }
         _ => return None,
     };
-    // A development compositor (`target/debug/tessera`) and its Settings
-    // binary are built together by the workspace. Let the sibling binary
-    // claim the scope without a hand-written allowlist, but only in debug
-    // builds and only when it actually sits next to the compositor. Release
-    // and packaged compositors keep the installed-path allowlist alone.
-    if cfg!(debug_assertions)
-        && name == tessera_protocol::LOCAL_SETTINGS_SCOPE
-        && let Some(sibling) = std::env::current_exe()
-            .ok()
-            .as_deref()
-            .and_then(dev_settings_sibling)
-        && sibling.is_file()
-    {
-        paths.push(sibling);
-    }
     Some(paths)
-}
-
-/// The `tessera-settings` binary next to a development `tessera` executable.
-pub(super) fn dev_settings_sibling(executable: &std::path::Path) -> Option<std::path::PathBuf> {
-    (executable.file_name()? == "tessera").then(|| executable.with_file_name("tessera-settings"))
 }
 
 /// Whether `peer_exe` — the peer's canonicalized `/proc/<pid>/exe` — appears

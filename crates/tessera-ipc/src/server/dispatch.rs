@@ -492,11 +492,9 @@ pub(super) fn drive_read_loop<H: Handler>(
             }
             req @ (Request::GetWindows | Request::GetAllWindows) => {
                 let all = matches!(req, Request::GetAllWindows);
-                let scope = live_scope.resolve(handler);
                 if granted.query
-                    && scope.as_ref().is_some_and(|scope| {
-                        scope.permits_observation(ActorCapability::ObserveWindows)
-                    })
+                    && let Some(scope) = live_scope.resolve(handler)
+                    && scope.permits_observation(ActorCapability::ObserveWindows)
                 {
                     let windows = if all {
                         handler.all_windows()
@@ -504,7 +502,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                         handler.windows()
                     };
                     Response::Windows {
-                        windows: filter_windows(windows, scope.as_ref().expect("scope checked")),
+                        windows: filter_windows(windows, &scope),
                     }
                 } else {
                     let name = if all { "GetAllWindows" } else { "GetWindows" };
@@ -514,17 +512,12 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::GetWorkspaces => {
-                let scope = live_scope.resolve(handler);
                 if granted.query
-                    && scope.as_ref().is_some_and(|scope| {
-                        scope.permits_observation(ActorCapability::ObserveWorkspaces)
-                    })
+                    && let Some(scope) = live_scope.resolve(handler)
+                    && scope.permits_observation(ActorCapability::ObserveWorkspaces)
                 {
                     Response::Workspaces {
-                        snapshot: filter_workspaces(
-                            handler.workspaces(),
-                            scope.as_ref().expect("scope checked"),
-                        ),
+                        snapshot: filter_workspaces(handler.workspaces(), &scope),
                     }
                 } else {
                     Response::Error {
@@ -582,17 +575,12 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::GetJournal { since, topics } => {
-                let scope = live_scope.resolve(handler);
                 if granted.query
-                    && scope.as_ref().is_some_and(|scope| {
-                        scope.permits_observation(ActorCapability::ObserveJournal)
-                    })
+                    && let Some(scope) = live_scope.resolve(handler)
+                    && scope.permits_observation(ActorCapability::ObserveJournal)
                 {
-                    let mut snapshot = filter_journal(
-                        handler.journal_since(since),
-                        scope.as_ref().expect("scope checked"),
-                        principal.as_deref(),
-                    );
+                    let mut snapshot =
+                        filter_journal(handler.journal_since(since), &scope, principal.as_deref());
                     if let Some(topics) = topics {
                         snapshot
                             .entries
@@ -606,16 +594,14 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::GetInteractionDomains => {
-                let scope = live_scope.resolve(handler);
                 if granted.query
-                    && scope.as_ref().is_some_and(|scope| {
-                        scope.permits_observation(ActorCapability::ObserveInteractionDomains)
-                    })
+                    && let Some(scope) = live_scope.resolve(handler)
+                    && scope.permits_observation(ActorCapability::ObserveInteractionDomains)
                 {
                     Response::InteractionDomains {
                         snapshot: filter_interaction_domains(
                             handler.interaction_domains(),
-                            scope.as_ref().expect("scope checked"),
+                            &scope,
                             principal.as_deref(),
                         ),
                     }

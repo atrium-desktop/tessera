@@ -22,3 +22,18 @@ fn probe_source(name: &str) -> std::path::PathBuf {
     assert!(path.is_file(), "probe source {} is missing", path.display());
     path
 }
+
+/// Bind a test Wayland server inside its own private temporary runtime
+/// directory so parallel nextest processes and spawned clients can never
+/// collide on `wayland-N` socket names in a shared `XDG_RUNTIME_DIR`.
+fn isolated_test_server() -> (tempfile::TempDir, Server) {
+    let dir = tempfile::tempdir().expect("create private Wayland runtime dir");
+    let socket_path = dir.path().join("wayland-0");
+    let server = Server::new_with_socket(
+        socket_path
+            .to_str()
+            .expect("tempdir path must be valid UTF-8"),
+    )
+    .expect("Server::new_with_socket");
+    (dir, server)
+}

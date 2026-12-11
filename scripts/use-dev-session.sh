@@ -108,8 +108,32 @@ if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
     runtime_file="$runtime_dir/$DROPIN_NAME"
 fi
 
+# Extract the configured ExecStart path (POSIX basic regex, unquoting if quoted,
+# unescaping systemd `%%` specifiers back to `%`).
 extract_dropin_exec() {
-    sed -n 's/^ExecStart=\(.\+\)$/\1/p' "$1" | tail -n 1
+    sed -n 's/^ExecStart=\(..*\)$/\1/p' "$1" \
+        | tail -n 1 \
+        | sed 's/^"//; s/"$//; s/%%/%/g'
+}
+
+# Format an absolute executable path safely for systemd's ExecStart= directive
+# (escape `%` as `%%`, quote if whitespace is present, refuse newlines/quotes).
+format_systemd_exec() {
+    raw=$1
+    case "$raw" in
+        *'"'*|*"\\"*)
+            die "executable path contains unsupported quote or backslash: $raw"
+            ;;
+    esac
+    escaped=$(printf '%s' "$raw" | sed 's/%/%%/g')
+    case "$escaped" in
+        *[[:space:]]*)
+            printf '"%s"' "$escaped"
+            ;;
+        *)
+            printf '%s' "$escaped"
+            ;;
+    esac
 }
 
 remove_dropin() {
@@ -124,25 +148,43 @@ remove_dropin() {
     return 1
 }
 
+check_override_freshness() {
+    override_bin=$1
+    if [ -n "$override_bin" ] && [ ! -x "$override_bin" ]; then
+        printf 'WARNING:  override target is missing or not executable: %s\n' "$override_bin" >&2
+    elif [ -n "$override_bin" ] && [ -x /usr/bin/tessera ] && [ /usr/bin/tessera -nt "$override_bin" ]; then
+        printf 'WARNING:  /usr/bin/tessera is newer than the dev override binary; run --revert to use the updated system package.\n' >&2
+    fi
+}
+
 do_status() {
-    active_file=""
+    has_runtime=0
+    has_persistent=0
     if [ -n "$runtime_file" ] && [ -f "$runtime_file" ]; then
-        active_file="$runtime_file"
-        printf 'Override: ACTIVE (runtime, cleared on reboot): %s\n' "$runtime_file"
-    elif [ -f "$persistent_file" ]; then
-        active_file="$persistent_file"
-        printf 'Override: ACTIVE (persistent): %s\n' "$persistent_file"
-    else
-        printf 'Override: inactive (using system tessera.service)\n'
+        has_runtime=1
+    fi
+    if [ -f "$persistent_file" ]; then
+        has_persistent=1
     fi
 
-    if [ -n "$active_file" ]; then
-        override_bin=$(extract_dropin_exec "$active_file")
-        printf 'Target:   %s\n' "${override_bin:-<unparsed>}"
-        if [ -n "$override_bin" ] && [ ! -x "$override_bin" ]; then
-            printf 'WARNING:  override target is missing or not executable: %s\n' "$override_bin" >&2
-        elif [ -n "$override_bin" ] && [ -x /usr/bin/tessera ] && [ /usr/bin/tessera -nt "$override_bin" ]; then
-            printf 'WARNING:  /usr/bin/tessera is newer than the dev override binary; run --revert to use the updated system package.\n' >&2
+    if [ "$has_runtime" -eq 0 ] && [ "$has_persistent" -eq 0 ]; then
+        printf 'Override: inactive (using system tessera.service)\n'
+    else
+        if [ "$has_runtime" -eq 1 ]; then
+            runtime_bin=$(extract_dropin_exec "$runtime_file")
+            printf 'Override: ACTIVE (runtime, cleared on reboot): %s\n' "$runtime_file"
+            printf 'Target:   %s\n' "${runtime_bin:-<unparsed>}"
+            check_override_freshness "$runtime_bin"
+        fi
+        if [ "$has_persistent" -eq 1 ]; then
+            persistent_bin=$(extract_dropin_exec "$persistent_file")
+            if [ "$has_runtime" -eq 1 ]; then
+                printf 'Shadowed: persistent drop-in also exists (takes precedence over runtime): %s\n' "$persistent_file"
+            else
+                printf 'Override: ACTIVE (persistent): %s\n' "$persistent_file"
+            fi
+            printf 'Target:   %s\n' "${persistent_bin:-<unparsed>}"
+            check_override_freshness "$persistent_bin"
         fi
     fi
 
@@ -202,10 +244,29 @@ do_enable() {
 
     if [ "$no_build" -eq 0 ]; then
         command -v cargo >/dev/null 2>&1 || die "cargo not found in PATH"
+        local_optics_patch=0
         locked_flag="--locked"
         if [ -f "$repo_root/.cargo/config.toml" ] && \
             grep -Fqx '[patch."https://github.com/ming2k/optics"]' "$repo_root/.cargo/config.toml"; then
+            local_optics_patch=1
             locked_flag=""
+        fi
+
+        # On a canonical checkout without system-installed Optics libraries,
+        # automatically discover a sibling ../optics build tree (never overriding
+        # caller-provided OPTICS_* variables or local .cargo/config.toml).
+        if [ "$local_optics_patch" -eq 0 ] && \
+            [ -z "${OPTICS_SOURCE_DIR:-}" ] && [ -z "${OPTICS_BUILD_DIR:-}" ] && \
+            ! pkg-config --exists optics-gfx 2>/dev/null && \
+            [ -f "$repo_root/../optics/meson.build" ]; then
+            sibling_optics=$(CDPATH='' cd -- "$repo_root/../optics" && pwd -P)
+            if [ "${OPTICS_DYNAMIC:-0}" != "1" ] && [ -d "$sibling_optics/build-static-release/meson-uninstalled" ]; then
+                export OPTICS_SOURCE_DIR="$sibling_optics"
+                export OPTICS_BUILD_DIR="$sibling_optics/build-static-release"
+            elif [ -d "$sibling_optics/build/meson-uninstalled" ]; then
+                export OPTICS_SOURCE_DIR="$sibling_optics"
+                export OPTICS_BUILD_DIR="$sibling_optics/build"
+            fi
         fi
 
         printf 'Building Tessera session binaries (profile: %s)...\n' "$profile"
@@ -226,6 +287,7 @@ do_enable() {
 
     bin_path="$repo_root/target/$target_subdir/tessera"
     [ -x "$bin_path" ] || die "built binary not found or not executable: $bin_path"
+    formatted_exec=$(format_systemd_exec "$bin_path")
 
     if [ "$runtime_only" -eq 1 ]; then
         [ -n "$runtime_dir" ] || die "XDG_RUNTIME_DIR is unset; cannot write --runtime drop-in"
@@ -245,10 +307,15 @@ do_enable() {
 # Managed by scripts/use-dev-session.sh — remove with --revert.
 [Service]
 ExecStart=
-ExecStart=$bin_path
+ExecStart=$formatted_exec
 EOF
 
     systemctl --user daemon-reload
+    need_reload=$(systemctl --user show -p NeedDaemonReload --value tessera.service 2>/dev/null || true)
+    if [ "$need_reload" = "yes" ]; then
+        die "systemd --user still reports NeedDaemonReload=yes for tessera.service"
+    fi
+
     printf '\nEnabled dev session override: %s\n' "$target_file"
     printf 'ExecStart -> %s\n' "$bin_path"
     printf 'Log out and sign back in to run this build (do not restart tessera.service inside an active desktop).\n'
