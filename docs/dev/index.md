@@ -16,7 +16,7 @@ the other `docs/` sections; see the [documentation index](../index.md).
 | [Miracast Operational Runbook](runbooks/miracast.md) | Operational guide, real-world hardware verification, WFD protocol quirks, and diagnostic playbook |
 | [Nested Backend Development](nested-backend.md) | Successful-build process replacement, scene restoration, and backend validation inside a Wayland session |
 | [First-Party Application Development](first-party-applications.md) | Installation staging, application discovery, and focused test behavior for standalone system applications |
-| [Distribution Packaging](packaging.md) | Reproducible build inputs, complete install manifest, package integration, and validation |
+| [Build, Run & Install Manifest](../how-to/build-and-run.md#install-manifest) | Complete install manifest, system unit layout, and release build contract |
 | [Runtime Architecture Migration Handoff](runtime-migration-handoff.md) | Production shell cutover, current runtime boundaries, remaining service work, and verification gates |
 | [How to Validate KMS Overlay Offload](../how-to/kms-overlay-validation.md) | Hardware validation for the complete-set overlay candidate, `TEST_ONLY`, deactivation paths, and failure triage |
 | [Project Layout](project-layout.md) | Source tree map and ownership boundaries |

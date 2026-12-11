@@ -107,8 +107,8 @@ sets `LimitRTPRIO=50`, `LimitNICE=-15`, and `LimitMEMLOCK=infinity` on the user
 manager itself, so every session it starts inherits a ceiling high enough for
 the compositor to raise its own frame thread. It installs to
 `/usr/lib/systemd/system/user@.service.d/` (vendor location, `0644`), belongs to
-the core package, and is listed in the install manifest of
-[packaging](../dev/packaging.md).
+the core package, and is listed in the
+[install manifest](../how-to/build-and-run.md#install-manifest).
 
 `tessera.service` keeps its three `Limit*` lines: they are the request the code
 in `crates/tessera/src/runtime/sched/` is written against, and they document the

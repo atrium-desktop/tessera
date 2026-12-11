@@ -22,7 +22,7 @@ stalls or exits. The acceptance list is the
 | Shell process | `crates/tessera-shell-client` builds `tessera-shell`: its own Vulkan device, the shared `tessera_shell::Shell` host drawn into the panel, a null buffer when nothing draws, seat input with client-side key repeat, the scoped IPC link, the shared catalog scanner, and the Dock's persistent state. |
 | Components | The Dock, Pivot, the Control Center with its SNI tray host, Toast, SystemOsd, GlanceHud and BatteryAlert run in the shell. Overview, WindowSwitcher, AgentFeedback, ControlledWindowGuard, the screenshot selector and pickers, the consent prompts and HotZones stay in the compositor. |
 | Shared catalog | `tessera_shell::catalog`: application discovery, icon decoding, the GPU icon cache and the change-detecting `Scanner`, used by both processes on their own devices. |
-| Packaging | `tessera-shell` is in `scripts/install.sh`, the [packaging manifest](packaging.md) and the release static-link check. Chrome features moved from `tessera` to `tessera-shell-client`. |
+| Packaging | `tessera-shell` is in the [install manifest](../how-to/build-and-run.md#install-manifest) and the release static-link check. Chrome features moved from `tessera` to `tessera-shell-client`. |
 
 ## Frame-path audit
 

@@ -203,11 +203,10 @@ Adopt Optics vX.Y.Z."
 git push origin main
 ```
 
-For production host installation from `main`, run
-[scripts/install.sh](../../scripts/install.sh): it compiles release static
-archives in `../optics/build-static-release`, builds release binaries with
-`OPTICS_STATIC=1`, and runs `readelf` checks to reject any shared Optics
-dependency or non-system `RPATH` before installing.
+To test a promoted build in your live daily systemd session without modifying
+`/usr`, run [scripts/use-dev-session.sh](../../scripts/use-dev-session.sh) (and
+`--revert` when finished). For system installation, package from the install
+manifest in [Build and Run](../how-to/build-and-run.md#install-manifest).
 
 ### 3. Reset `local` onto `main`
 
@@ -273,4 +272,4 @@ cargo check --locked --workspace
 ## See Also
 
 - [Setup](setup.md) — prerequisites, contributor vs dual-maintainer setup, and troubleshooting.
-- [Distribution Packaging](packaging.md) — vendoring, install manifest, and shared-linking packager overrides.
+- [Build and Run](../how-to/build-and-run.md#install-manifest) — install manifest, system units, and release build contract.

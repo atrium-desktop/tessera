@@ -25,7 +25,7 @@ Tessera links three native libraries from the
 release this workspace pins, or build that release once from source:
 
 ```bash
-git clone --branch "v0.0.99" --depth 1 \
+git clone --branch "v0.0.106" --depth 1 \
   https://github.com/ming2k/optics.git ../optics
 meson setup ../optics/build ../optics \
   -Dtests=false -Dbuildtype=debugoptimized
@@ -36,7 +36,7 @@ pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders
 ```
 
 Each version printed by the last command must equal the release the workspace
-pins (`v0.0.99` here; the `tag` on the `optics-gfx` dependency in `Cargo.toml` is
+pins (`v0.0.106` here; the `tag` on the `optics-gfx` dependency in `Cargo.toml` is
 authoritative — move both together). Pre-1.0 the Rust bindings and the library
 `SONAME` reject any other release instead of silently reading a different
 descriptor layout.
@@ -49,16 +49,18 @@ directory of its own executable:
 
 ```bash
 cargo build --locked --profile release-fast \
-  -p tessera -p tessera-idle -p tessera-lock \
+  -p tessera -p tessera-shell-client -p tessera-idle -p tessera-lock \
   -p tessera-network-system -p tessera-cast -p tessera-settings
 ```
 
-`tessera-network-system` provides the `tessera-networkd` service and
-`tessera-cast` provides `tessera-castd`. When they are missing, the matching
-Control Center pages report the service as unavailable instead of showing stale
-state. `tessera-settings` is the standalone Settings application; when that
-binary comes from a different build directory than the compositor, the session
-opens it read-only until its path is allowlisted.
+`tessera-shell-client` provides `tessera-shell` (the supervised desktop shell),
+`tessera-network-system` provides the `tessera-networkd` service, and
+`tessera-cast` provides `tessera-castd`. When a service is missing, the
+matching Control Center page reports it as unavailable instead of showing stale
+state. `tessera-settings` is the standalone Settings application; the
+compositor admits a sibling `tessera-settings` in its own directory after
+ownership and mode verification, while a binary from a different directory must
+be allowlisted in `[ipc.scope_executables]` to open writable.
 
 ### Build one binary
 
@@ -72,11 +74,13 @@ never replaces a `release-fast` sibling in `target/release-fast`.
 | Binary | Package | Build only this package |
 |--------|---------|-------------------------|
 | `tessera` | `tessera` | `cargo build --locked --profile release-fast -p tessera` |
+| `tessera-shell` | `tessera-shell-client` | `cargo build --locked --profile release-fast -p tessera-shell-client` |
 | `tessera-idle` | `tessera-idle` | `cargo build --locked --profile release-fast -p tessera-idle` |
 | `tessera-lock` | `tessera-lock` | `cargo build --locked --profile release-fast -p tessera-lock` |
 | `tessera-networkd` | `tessera-network-system` | `cargo build --locked --profile release-fast -p tessera-network-system` |
 | `tessera-castd` | `tessera-cast` | `cargo build --locked --profile release-fast -p tessera-cast` |
 | `tessera-settings` | `tessera-settings` | `cargo build --locked --profile release-fast -p tessera-settings` |
+| `tessera-mcp` | `tessera-mcp` | `cargo build --locked --profile release-fast -p tessera-mcp` |
 
 `tessera-cast` builds both the `tessera-cast` diagnostic CLI and
 `tessera-castd`; `--bin` selects one when running it. The contributor
@@ -136,9 +140,7 @@ Build the release binaries while the graphical session is still available, so
 compiler latency and failures stay outside the hardware session:
 
 ```bash
-cargo build --locked --release \
-  -p tessera -p tessera-idle -p tessera-lock \
-  -p tessera-network-system -p tessera-cast -p tessera-settings
+cargo build --locked --release --workspace
 ```
 
 Then switch to a free TTY (`Ctrl+Alt+F3`), log in as your normal user, change to
@@ -153,22 +155,53 @@ open `/dev/dri/cardN`, normally through your user's `seat` group membership —
 not root. The [bare-metal guide](bare-metal-drm.md) covers seat setup, display
 and topology configuration, and the first-run smoke checklist.
 
-## Install the session
+## Install Manifest
 
-### Install from this checkout
+Install Tessera through a distribution package (or stage into `DESTDIR` for a
+package recipe) rather than running an ad-hoc root script against `/usr`.
+Release builds (`cargo build --locked --release --workspace`) link the Optics
+archives statically by default (pass `OPTICS_DYNAMIC=1` when packaging against
+shared system Optics libraries) and ship stripped binaries.
 
-```bash
-./scripts/install.sh
-```
+The canonical logical prefix is `/usr`. Files under `system/` mirror the
+installed tree (`system/<path>` -> `/usr/<path>`, except `system/etc/<path>` ->
+`/etc/<path>`); files under `system/bin/` are `0755` and every other `system/`
+file is `0644`.
 
-Run it as your normal user, never as root: Cargo builds unprivileged with the
-Optics archives linked statically into every binary, and the script uses `sudo`
-only to install the resulting files. It needs either a sibling `../optics`
-checkout or system-installed static Optics archives, and it stops with the
-missing dependency list before touching the system. It writes the compositor,
-the first-party applications, the `tessera-session` wrapper, the systemd user
-units, and the desktop entries into the system prefix, so later sessions need
-no `cargo run`.
+| Source | Destination | Component |
+|--------|-------------|-----------|
+| `target/release/tessera` | `/usr/bin/tessera` | core |
+| `target/release/tessera-idle` | `/usr/bin/tessera-idle` | core |
+| `target/release/tessera-lock` | `/usr/bin/tessera-lock` | core |
+| `target/release/tessera-settings` | `/usr/bin/tessera-settings` | core |
+| `target/release/tessera-shell` | `/usr/bin/tessera-shell` | core |
+| `target/release/tessera-mcp` | `/usr/bin/tessera-mcp` | agent integration |
+| `target/release/tessera-networkd` | `/usr/bin/tessera-networkd` | core |
+| `target/release/tessera-cast` | `/usr/bin/tessera-cast` | casting |
+| `target/release/tessera-castd` | `/usr/bin/tessera-castd` | casting |
+| `system/bin/tessera-session` | `/usr/bin/tessera-session` | core |
+| `system/lib/systemd/user/tessera.service` | `/usr/lib/systemd/user/tessera.service` | core |
+| `system/lib/systemd/user/tessera-shutdown.target` | `/usr/lib/systemd/user/tessera-shutdown.target` | core |
+| `system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf` | `/usr/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf` | core |
+| `system/share/applications/com.hihusky.Tessera.Settings.desktop` | `/usr/share/applications/com.hihusky.Tessera.Settings.desktop` | core |
+| `system/share/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg` | `/usr/share/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg` | core |
+| `system/etc/pam.d/tessera-lock` | `/etc/pam.d/tessera-lock` | core |
+| `LICENSE` | `/usr/share/licenses/tessera/LICENSE` | core |
+
+Notes for packagers and system installs:
+
+- **Scheduling drop-in**: `system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf`
+  raises `RLIMIT_RTPRIO` / `RLIMIT_NICE` / `RLIMIT_MEMLOCK` on the systemd user
+  manager so the frame loop runs at realtime priority without root or `rtkit`.
+  Reload systemd (`sudo systemctl daemon-reload && systemctl --user daemon-reload`)
+  and start a new user session for changes to take effect.
+- **Keep `Delegate=cpu memory pids`** in `tessera.service` for Interaction
+  Domain sandboxing, and keep `/etc/pam.d/tessera-lock` so screen unlock
+  authenticates through PAM.
+- **Portal companion**: install the matching
+  [xdg-desktop-portal-atrium](https://github.com/atrium-desktop/xdg-desktop-portal-atrium)
+  package separately for screenshots, screen sharing, and Settings portal
+  integration.
 
 ### Start an installed session
 
@@ -209,7 +242,7 @@ lifecycle.
 | Missing an `optics-gfx`, `optics-ui`, or `optics-text` pkg-config file | Install the matching Optics release, or point `PKG_CONFIG_PATH` at its `.pc` files |
 | `error while loading shared libraries: liboptics_gfx*.so` | Run `sudo ldconfig` after installing Optics, or configure the loader cache for your prefix |
 | Building Optics fails because `slangc` is not found | Install Slang 2026.17+ (a recent Vulkan SDK bundles it) and put `slangc` on `PATH` |
-| Building Optics fails because `spirv-val` is not found | Install SPIRV-Tools (`spirv-tools` on Debian/Ubuntu and Arch); Optics v0.0.99 validates every shader artifact |
+| Building Optics fails because `spirv-val` is not found | Install SPIRV-Tools (`spirv-tools` on Debian/Ubuntu and Arch); Optics v0.0.106 validates every shader artifact |
 | Control Center reports the network or casting service as unavailable | The sibling `tessera-networkd` / `tessera-castd` is not built beside the compositor; rebuild them with the command in [Build the source tree](#build-the-source-tree) |
 | `tessera.sock` is already in use, or startup logs `AuditError::Locked` | Another Tessera session of the same user already owns the session state; stop it first, or give this instance its own socket path as described in the [IPC reference](../reference/ipc.md#socket-path) |
 | Black screen from a hardware session | Check the modifier intersection in the log, and on a hybrid-GPU machine select the other card with `TESSERA_DRM_DEVICE` |

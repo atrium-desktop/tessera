@@ -590,10 +590,20 @@ pub(super) fn builtin_scope_executables(name: &str) -> Option<Vec<std::path::Pat
                 .map(|dir| executable(dir, "xdg-desktop-portal-atrium"))
                 .collect()
         }
-        tessera_protocol::LOCAL_SETTINGS_SCOPE => ["/usr/bin", "/usr/local/bin"]
-            .into_iter()
-            .map(|dir| executable(dir, "tessera-settings"))
-            .collect(),
+        tessera_protocol::LOCAL_SETTINGS_SCOPE => {
+            let mut paths: Vec<std::path::PathBuf> = ["/usr/bin", "/usr/local/bin"]
+                .into_iter()
+                .map(|dir| executable(dir, "tessera-settings"))
+                .collect();
+            // Admit a build-tree sibling beside the compositor after the same
+            // ownership and permission checks applied to `tessera-idle` and
+            // `tessera-shell`, so a user-level dev session override opens
+            // Settings writable without editing `[ipc.scope_executables]`.
+            if let Ok(sibling) = super::session::trusted_sibling_program("tessera-settings") {
+                paths.push(std::path::PathBuf::from(sibling));
+            }
+            paths
+        }
         tessera_protocol::LOCAL_IDLE_SCOPE => {
             let mut paths: Vec<std::path::PathBuf> = ["/usr/bin", "/usr/libexec", "/usr/local/bin"]
                 .into_iter()

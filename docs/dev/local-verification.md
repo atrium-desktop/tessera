@@ -23,7 +23,7 @@ Pick the launch mode that matches what you are testing:
 | :--- | :--- | :--- | :--- |
 | `./scripts/run-nested-dev.sh` | Isolated config, data, IPC | No (windowed) | Fast UI, layout, and shell iteration |
 | `./scripts/run-drm-dev.sh` | Isolated config, data, IPC, D-Bus | DRM on spare VT | Bare-metal KMS/rendering checks without touching your main desktop |
-| [User systemd drop-in](#against-the-live-systemd-session-user-drop-in) | None (live host session) | Yes (full `tessera.service` grants) | Real-world pacing, scheduling, compile-load, and portal/D-Bus testing without modifying `/usr` |
+| `./scripts/use-dev-session.sh` ([user drop-in](#against-the-live-systemd-session-user-drop-in)) | None (live host session) | Yes (full `tessera.service` grants) | Real-world pacing, scheduling, compile-load, and portal/D-Bus testing without modifying `/usr` or using `sudo` |
 
 ### With the development wrappers
 
@@ -106,65 +106,41 @@ The full variable reference is
 When you need to test a workspace build inside your **real** daily session —
 preserving your actual `~/.config/tessera/config.toml`, D-Bus/portal services,
 and the system-granted `LimitRTPRIO` / `LimitNICE` / `LimitMEMLOCK` limits of
-`tessera.service` without installing to `/usr` — override `ExecStart` with a
-user-level systemd drop-in.
+`tessera.service` without installing to `/usr` or using `sudo` — use
+`scripts/use-dev-session.sh` to manage a user-level systemd drop-in.
 
 #### Enable the override
 
-1. Build the release compositor and confirm the binary runs cleanly before
-   logging out:
+```bash
+./scripts/use-dev-session.sh                     # build release-fast & point tessera.service at this tree
+./scripts/use-dev-session.sh --profile release   # or test the stripped release profile
+./scripts/use-dev-session.sh --runtime           # optional: write to tmpfs (auto-cleared on reboot)
+./scripts/use-dev-session.sh --status            # check active override, ExecStart, and live exe
+```
 
-   ```bash
-   cargo build --release --locked -p tessera
-   ./target/release/tessera --help
-   ```
+The script builds `tessera` together with its supervised siblings (`tessera-shell`,
+`tessera-idle`, `tessera-lock`, `tessera-settings`, `tessera-networkd`,
+`tessera-castd`, `tessera-mcp`) in one profile, writes
+`~/.config/systemd/user/tessera.service.d/99-tessera-dev.conf` with an empty
+leading `ExecStart=` followed by the checkout's `tessera` binary, and runs
+`systemctl --user daemon-reload`.
 
-   Use the absolute path to your checkout in `ExecStart` below (systemd
-   requires absolute paths).
-
-2. Create a user-level drop-in for `tessera.service` (no `sudo` required). The
-   leading empty `ExecStart=` clears the vendor unit's command before setting
-   the workspace binary:
-
-   ```bash
-   mkdir -p ~/.config/systemd/user/tessera.service.d
-   cat <<'EOF' > ~/.config/systemd/user/tessera.service.d/dev-override.conf
-   [Service]
-   ExecStart=
-   ExecStart=/path/to/tessera/target/release/tessera
-   EOF
-   ```
-
-3. Reload the user manager and verify that the override took effect:
-
-   ```bash
-   systemctl --user daemon-reload
-   systemctl --user show -p ExecStart -p NeedDaemonReload tessera.service
-   ```
-
-   Confirm `NeedDaemonReload=no` and that `ExecStart` points to your workspace
-   binary.
-
-4. Log out of the current graphical session and sign back in through your
-   greeter (`greetd` / TTY login). Do **not** run `systemctl --user restart
-   tessera.service` from inside the active desktop — restarting the compositor
-   closes every open window. After login, verify the running executable:
-
-   ```bash
-   readlink -f "/proc/$(pgrep -x tessera)/exe"
-   ```
-
-   Subsequent rebuilds (`cargo build --release --locked -p tessera`) take effect
-   on the next login without editing the drop-in again.
+Log out of the current graphical session and sign back in through your greeter
+(`greetd` / TTY login). Do **not** run `systemctl --user restart
+tessera.service` from inside the active desktop — restarting the compositor
+closes every open window. Subsequent rebuilds take effect on the next login
+without editing the drop-in again.
 
 #### Disable and roll back
 
 Remove the drop-in and reload the user manager to return to `/usr/bin/tessera`:
 
 ```bash
-rm -f ~/.config/systemd/user/tessera.service.d/dev-override.conf
-systemctl --user daemon-reload
+./scripts/use-dev-session.sh --revert
 ```
+
+`--status` also warns if `/usr/bin/tessera` is newer than the active dev binary
+so a system upgrade is never silently shadowed by a forgotten override.
 
 If an experimental build fails to start from a greeter (`tty1`), switch to a
 spare VT (`Ctrl+Alt+F2`), log in, run the two rollback commands above, and

@@ -40,8 +40,8 @@ somewhere. The question is where, not whether.
 The installation contract lives in documentation, not in a repository script.
 The single `scripts/install.sh` is removed and its two audiences are split:
 
-- **Distribution packaging** is fully specified in
-  [Distribution Packaging](../dev/packaging.md): the complete binary and
+- **Distribution packaging** is specified in the
+  [Install Manifest](../how-to/build-and-run.md#install-manifest): the complete binary and
   metadata manifest, `DESTDIR` staging under a `/usr` logical prefix,
   `cargo build --locked --release --workspace`, Optics system dependencies, and
   package-integration hooks. The documented manifest includes `aegis-portal`,

@@ -58,7 +58,7 @@ id. Do not use an absolute build-directory path in packaged metadata.
 Cargo does not install desktop entries or icons. Distribution packages and
 installation tooling must install the files under `system/share/` alongside the
 compiled binaries; `system/` mirrors the installed prefix (see
-[Packaging](packaging.md#install-manifest)).
+[Install Manifest](../how-to/build-and-run.md#install-manifest)).
 
 ## Development Staging
 
@@ -83,7 +83,7 @@ The desktop entry's `Exec` resolves through `PATH` and its `Icon` through
 `XDG_DATA_DIRS`, so the launcher follows the same lookup path as a packaged
 installation. Distribution installation also owns the systemd unit, D-Bus
 service, and portal metadata; its complete manifest is in
-[Distribution Packaging](packaging.md).
+[Build and Run](../how-to/build-and-run.md#install-manifest).
 
 ## New First-Party Applications
 

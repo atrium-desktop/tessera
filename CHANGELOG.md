@@ -33,6 +33,11 @@ project cuts a tagged release.
 - **Window pacing verification harness.** Added reference and Optics window
   pacing end-to-end tests and trace analysis scripts (`scripts/*window-pace*`,
   CI jobs) for presentation feedback and frame-delivery verification.
+- **Non-sudo live-session development override (`scripts/use-dev-session.sh`).**
+  Added a pure user-level systemd drop-in helper (`--status`, `--revert`,
+  `--runtime`, `--profile`) for testing workspace builds inside a real user
+  session without touching `/usr` or using `sudo`, and admitted build-tree
+  sibling `tessera-settings` binaries under `LOCAL_SETTINGS_SCOPE`.
 
 ### Changed
 - **Optics v0.0.106 and `VectorIcon` API.** Pinned all Optics workspace
@@ -46,6 +51,11 @@ project cuts a tagged release.
   scopes and agent principals alike).
 
 ### Removed
+- **Removed `scripts/install.sh` and `docs/dev/packaging.md`.** Consolidated
+  the install manifest into `docs/how-to/build-and-run.md` (with `xtask
+  check-install-manifest` and `xtask check-system-files` validating it
+  directly); host installation belongs to distribution packages, while live
+  developer session testing uses `scripts/use-dev-session.sh`.
 - **Removed deprecated `[dock]` autohide keys (`autohide`,
   `autohide_timeout`, `autohide_dwell`).** Existing v1/v2 configs containing
   these keys are rejected on load under `deny_unknown_fields`; run
@@ -4364,7 +4374,8 @@ which the locked Git dependency now points.)
   `cargo run --locked -p aegis` is the standard development entry point, and
   `AEGIS_BACKEND` is the only backend override.
 - Removed `scripts/install.sh`. The distribution install contract now lives in
-  the [Distribution Packaging](docs/dev/packaging.md) guide, which also
+  the Distribution Packaging (`docs/dev/packaging.md`, later consolidated into
+  [Build and Run](docs/how-to/build-and-run.md#install-manifest)) guide, which also
   documents the `aegis-portal`, `fuji`, and portal metadata the script
   omitted. Tests that need XDG discovery stage the debug binary and its
   metadata into a throwaway `mktemp` prefix instead of writing to `~/.local`.

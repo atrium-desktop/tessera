@@ -45,8 +45,8 @@ checkout without one forcing its setup on the other:
 The root `Cargo.toml` always records the canonical Git dependencies.
 `.cargo/optics-local.toml` is an explicit, opt-in development override, so an
 independent Tessera checkout never requires a sibling repository. Distribution
-packaging and CI always use the canonical workflow; see
-[Distribution Packaging](packaging.md).
+packaging and CI always use the canonical workflow; see the
+[Install Manifest](../how-to/build-and-run.md#install-manifest).
 
 ### Local workflow (dual maintainer)
 
@@ -148,9 +148,9 @@ Optics C libraries, verifies their `pkg-config` metadata, and builds the
 locked remote Rust bindings without any local Cargo override.
 
 Building distribution packages is a separate concern with its own rules
-(vendoring, offline builds, install manifests, integration triggers). Do not
-apply them to contributor development; see
-[Distribution Packaging](packaging.md) instead.
+(install manifest, system units, static release builds). Do not
+apply them to contributor development; see the
+[Install Manifest](../how-to/build-and-run.md#install-manifest) instead.
 
 ## Run and test
 
@@ -177,7 +177,7 @@ compositor recognizes the sibling development binary; see
 [Nested Backend](nested-backend.md) when the two builds live in different
 directories. Distribution installation,
 which owns systemd units, D-Bus services, and portal metadata, is documented
-separately in [Distribution Packaging](packaging.md).
+separately in [Build and Run](../how-to/build-and-run.md#install-manifest).
 
 The compositor creates a `VkSurfaceKHR` on gfx's Vulkan instance and presents
 the shell. Local-workflow binaries and test harnesses re-emit the uninstalled

@@ -2,7 +2,7 @@
 //!
 //! A file at `system/<path>` installs to `/usr/<path>`, except `system/etc/<path>`,
 //! which installs to `/etc/<path>`. This gate fails closed when the tree, the
-//! install manifest in `docs/dev/packaging.md`, and the documentation drift:
+//! install manifest in `docs/how-to/build-and-run.md`, and the documentation drift:
 //!
 //! 1. Every file under `system/` has exactly one manifest row whose destination
 //!    is the one its path implies, and every `system/` row names a real file.
@@ -18,7 +18,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-const MANIFEST: &str = "docs/dev/packaging.md";
+const MANIFEST: &str = "docs/how-to/build-and-run.md";
 
 /// Top-level directories of an install prefix (plus `etc`). Every file under
 /// `system/` lives below one of them, and only `system/<one of these>` reads
