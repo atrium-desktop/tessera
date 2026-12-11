@@ -416,6 +416,26 @@ impl Server {
         handler: Arc<H>,
         journal_broadcaster: JournalBroadcaster,
     ) -> io::Result<Server> {
+        Self::start_with_journal_broadcaster_and_thread_init(
+            path,
+            handler,
+            journal_broadcaster,
+            None,
+        )
+    }
+
+    /// Like [`Self::start_with_journal_broadcaster`], running `on_accept_start`
+    /// at the top of the `tessera-ipc-accept` thread before accepting
+    /// connections. Callers whose main thread runs under realtime scheduling
+    /// or a dedicated CPU pin pass a hook that demotes the accept thread (and
+    /// therefore every connection and writer thread it spawns) off the frame
+    /// core (ADR-0305).
+    pub fn start_with_journal_broadcaster_and_thread_init<H: Handler + 'static>(
+        path: &Path,
+        handler: Arc<H>,
+        journal_broadcaster: JournalBroadcaster,
+        on_accept_start: Option<fn()>,
+    ) -> io::Result<Server> {
         match std::fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_socket() => match UnixStream::connect(path) {
                 Ok(_) => {
@@ -480,6 +500,13 @@ impl Server {
         let accept = match thread::Builder::new()
             .name("tessera-ipc-accept".into())
             .spawn(move || {
+                // If started from a realtime compositor main thread, explicitly
+                // demote the IPC accept thread (and therefore every connection
+                // and writer thread it spawns) back to ordinary SCHED_OTHER.
+                demote_thread_to_normal_scheduling();
+                if let Some(init) = on_accept_start {
+                    init();
+                }
                 accept_loop(
                     listener,
                     handler,
@@ -633,6 +660,25 @@ impl Server {
             height,
         }));
         true
+    }
+}
+
+/// Demote the calling thread to `SCHED_OTHER` at `nice 0`.
+///
+/// Called at the start of `tessera-ipc-accept` so that when the compositor's
+/// main thread has already entered realtime scheduling before starting IPC
+/// (ADR-0305), neither the accept thread nor any per-connection reader/writer
+/// thread it spawns inherits realtime priority.
+fn demote_thread_to_normal_scheduling() {
+    #[cfg(target_os = "linux")]
+    {
+        let param = libc::sched_param { sched_priority: 0 };
+        // SAFETY: `sched_setscheduler` and `setpriority` on tid 0 only modify
+        // the calling thread's scheduling policy and nice value.
+        unsafe {
+            let _ = libc::sched_setscheduler(0, libc::SCHED_OTHER, &param);
+            let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 0);
+        }
     }
 }
 

@@ -14,6 +14,54 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.114] - 2026-12-11
+
+### Added
+- **Init-and-drop process capabilities (`tessera-env::capabilities`, ADR-0305).**
+  Added direct Linux v3 `capget(2)`/`capset(2)` and ambient-capability clearing
+  primitives with zero external dependencies. `tessera` and `tessera-shell` now
+  drop all Effective, Permitted, Inheritable, and Ambient capabilities
+  fail-closed immediately after Vulkan device creation and frame-thread
+  scheduling elevation (and before spawning workers, publishing sockets, or
+  forking children); one-shot `tessera` CLI invocations drop capabilities before
+  logging or IPC.
+- **Full cgroup v2 `MemoryLow=256M` ancestor propagation and `session.slice` `CPUWeight=1000` (ADR-0305, ADR-0306).**
+  Added vendor systemd drop-ins for `user.slice.d/50-tessera-compositor-memory.conf`,
+  `user-.slice.d/50-tessera-compositor-memory.conf`, and
+  `session.slice.d/50-tessera-compositor.conf` (`CPUWeight=1000` +
+  `MemoryLow=256M`), backed by startup ancestor-chain diagnostics in
+  `tessera`'s scheduling delegation checks and mechanical integration tests.
+- **Declarative `graphical-session.target` teardown on `tessera.service` (ADR-0306).**
+  Wired `PropagatesStopTo=graphical-session.target`,
+  `OnSuccess=tessera-shutdown.target`, `OnFailure=tessera-shutdown.target`, and
+  `ExecStopPost` session-environment cleanup directly into `tessera.service` so
+  clean exits and direct `systemctl --user start tessera.service` runs tear down
+  the graphical session cleanly.
+
+### Changed
+- **Minimal realtime scheduling scope and deferred watchdog arming (ADR-0305).**
+  Restricted realtime scheduling strictly to `ThreadRole::Frame` using bounded
+  `SCHED_RR | SCHED_RESET_ON_FORK` (removing `SchedPolicy::Fifo`), moved
+  `ThreadRole::FrameFeeder` (`CaptureWorker`, `WallpaperLoader`) to
+  `SCHED_OTHER` at `nice -5`, prevented `tessera-ipc` accept/connection/writer
+  threads from inheriting realtime scheduling or frame-CPU pinning, and moved
+  `RLIMIT_RTTIME`/`SIGXCPU` watchdog arming to `run_loop` entry after one-time
+  startup initialization.
+- **Bounded session RLIMITs and removal of no-op `IOWeight` (ADR-0306).**
+  Bounded `LimitMEMLOCK` from `infinity` to `512M` and added session-wide
+  `LimitRTTIME=2000000` (2 s ceiling) across `user@.service.d` and
+  `tessera.service`, removed decorative `IOWeight=1000` from `tessera.service`,
+  and updated startup delegation checks and documentation accordingly.
+- **Optics pin confirmed at latest published release `v0.0.106`.** All Optics
+  workspace dependencies remain pinned to `v0.0.106` (the latest published
+  remote tag).
+
+### Fixed
+- **Ordinary desktop launches no longer inherit `tessera.service`'s `UMask=0077` (ADR-0306).**
+  `tessera-launch-services` now restores POSIX `umask(0o022)` inside `pre_exec`
+  for ordinary user application launches while keeping `UMask=0077` on the
+  compositor, supervised session daemons, and Interaction Domain sandboxes.
+
 ## [0.0.113] - 2026-12-11
 
 ### Added

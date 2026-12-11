@@ -44,6 +44,8 @@ iy = "iy"
 # wpa_supplicant's station management entity; quoted verbatim in the Miracast
 # runbook next to other supplicant log keywords.
 SME = "SME"
+# Linux /proc/<pid>/status capability field (`CapInh`, `Cap(Inh|Prm|Eff|Amb)`).
+Inh = "Inh"
 
 [files]
 extend-exclude = [

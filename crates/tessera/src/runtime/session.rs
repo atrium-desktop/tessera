@@ -15,7 +15,7 @@ const DESKTOP_NAME: &str = "tessera";
 /// Scheduling priority for supervised interactive session UI processes
 /// (`tessera-shell`, `tessera-lock`): elevated above ordinary `app.slice`
 /// workloads (`nice 0`) while staying strictly below the compositor's frame
-/// thread (`SCHED_FIFO` / `nice -10`). Falls back cleanly to `nice 0` when
+/// thread (`SCHED_RR` / `nice -10`). Falls back cleanly to `nice 0` when
 /// `RLIMIT_NICE` is absent.
 pub(crate) const SUPERVISED_UI_NICE: i32 = -5;
 
@@ -24,7 +24,7 @@ pub(crate) const SUPERVISED_UI_NICE: i32 = -5;
 /// `[INV-ARCH-96]` A child inherits the **forking thread's** CPU affinity mask
 /// and `nice` value. Every supervised child (`tessera-shell`, `tessera-idle`,
 /// `tessera-lock`) goes through this seam so it never stays pinned to the
-/// compositor's frame core, never inherits `SCHED_FIFO`, and receives its
+/// compositor's frame core, never inherits `SCHED_RR`, and receives its
 /// intended `nice` level.
 pub(crate) fn configure_supervised_child(command: &mut std::process::Command, target_nice: i32) {
     use std::os::unix::process::CommandExt;

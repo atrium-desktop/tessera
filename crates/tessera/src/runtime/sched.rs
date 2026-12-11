@@ -14,7 +14,7 @@ mod core;
 mod delegation;
 
 pub(crate) use core::{
-    DeadlineWatchdog, SchedPlan, ThreadRole, arm_global_plan, mark_background, mark_frame_feeder,
+    DeadlineWatchdog, ThreadRole, arm_global_plan, mark_background, mark_frame_feeder,
     mark_session_spawner, prepare_supervised_child_for_global_plan, take_rttime_demoted_notice,
 };
 
@@ -78,24 +78,35 @@ pub(super) fn watchdog_from_config(
     ))
 }
 
-/// Apply the frame-loop schedule to the **calling** thread. Must be called
-/// once at the top of `run_loop` so the frame thread is configured before the
-/// first frame.
+/// Apply the frame-loop scheduling policy and optional CPU pin to the
+/// **calling** thread while initialization privileges (`CAP_SYS_NICE` or
+/// delegated `RLIMIT_RTPRIO`/`RLIMIT_NICE`) are still active.
 ///
-/// Always applies: even a session with no realtime privileges gets the
-/// configured nice level, which is the only protection such a session has.
-pub(super) fn arm_frame_thread(plan: &core::SchedPlan) {
+/// Called immediately after Vulkan device creation and immediately before
+/// [`tessera_env::capabilities::drop_all_and_log`] permanently clears all
+/// process capabilities — before any worker thread or child process is spawned.
+/// Always applies: even an unprivileged session receives its configured nice.
+pub(super) fn arm_frame_thread_policy(plan: &core::SchedPlan) {
     core::make_current_frame_thread(plan);
+}
+
+/// Install the `SIGXCPU` graceful demotion handler and bounded `RLIMIT_RTTIME`
+/// watchdog once one-time startup work completes and the frame loop begins.
+///
+/// Requires zero capabilities (lowering `RLIMIT_RTTIME` is unprivileged), so it
+/// safely runs after `CAP_SYS_NICE` has been permanently dropped.
+pub(super) fn arm_frame_watchdog() {
+    core::arm_rttime_watchdog_if_realtime();
 }
 
 /// Verify that the kernel grants the privileges the plan needs, and log one
 /// actionable diagnosis when it does not (ADR-0280).
 ///
 /// The grant is inherited, not declared: `LimitRTPRIO` / `LimitNICE` /
-/// `LimitMEMLOCK` on `tessera.service` are clamped by the user manager's hard
-/// limits, so a session can be configured for realtime and still run without
-/// it. Checking the effective limits once at startup turns that silent
-/// degradation into a named, fixable condition. Only the limits the plan
+/// `LimitMEMLOCK` / `LimitRTTIME` on `tessera.service` are bounded by the user
+/// manager's hard limits, so a session can be configured for realtime and still
+/// run without it. Checking the effective limits once at startup turns that
+/// silent degradation into a named, fixable condition. Only the limits the plan
 /// actually needs are checked, so a session that asked for nothing privileged
 /// is never told to install anything.
 pub(super) fn verify_delegation(plan: &core::SchedPlan) {
@@ -103,9 +114,10 @@ pub(super) fn verify_delegation(plan: &core::SchedPlan) {
 }
 
 /// Lock the compositor's resident memory so background-IO pressure (and hence
-/// swap latency) cannot push the frame path out to disk. Best-effort; needs an
-/// unlimited `RLIMIT_MEMLOCK`, which [`verify_delegation`] reports when the
-/// session did not inherit one.
+/// swap latency) cannot push the frame path out to disk. Best-effort;
+/// `MemoryLock::Current` needs a bounded `RLIMIT_MEMLOCK` (`512M`, ADR-0306)
+/// and `MemoryLock::All` requires `unlimited`, which [`verify_delegation`]
+/// reports when the session did not inherit enough headroom.
 pub(super) fn lockdown_frame_memory(plan: &core::SchedPlan) {
     core::lockdown_memory(plan.memory_lock());
 }

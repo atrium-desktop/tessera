@@ -604,6 +604,7 @@ fn detached_launch_enters_app_slice_when_systemd_user_is_available() {
         return;
     }
     let dir = tempfile_dir();
+    let tmp_marker = dir.path().join("cgroup.txt.tmp");
     let marker = dir.path().join("cgroup.txt");
     let src = Src {
         exec: Some("sh -c %f"),
@@ -611,7 +612,14 @@ fn detached_launch_enters_app_slice_when_systemd_user_is_available() {
         icon: None,
         wd: Some(dir.path().to_path_buf()),
     };
-    let payload = format!("cat /proc/self/cgroup > {}", marker.display());
+    // Write to a sibling temp file and atomically rename so the polling loop
+    // never observes an empty file between open(O_CREAT) and write().
+    let payload = format!(
+        "cat /proc/self/cgroup > {} && mv {} {}",
+        tmp_marker.display(),
+        tmp_marker.display(),
+        marker.display()
+    );
     let opts = LaunchOpts {
         files: vec![payload],
         ..Default::default()
@@ -634,13 +642,22 @@ fn detached_launch_enters_app_slice_when_systemd_user_is_available() {
 #[test]
 fn reaper_runs_fallback_when_primary_scope_exits_nonzero() {
     let dir = tempfile_dir();
+    let tmp_marker = dir.path().join("fallback.txt.tmp");
     let marker = dir.path().join("fallback.txt");
     let failing_primary = Command::new("/bin/sh")
         .args(["-c", "exit 1"])
         .spawn()
         .expect("spawn failing primary");
     let mut fallback = Command::new("/bin/sh");
-    fallback.args(["-c", &format!("echo ok > {}", marker.display())]);
+    fallback.args([
+        "-c",
+        &format!(
+            "echo ok > {} && mv {} {}",
+            tmp_marker.display(),
+            tmp_marker.display(),
+            marker.display()
+        ),
+    ]);
     reap_detached(failing_primary, Some(fallback));
 
     for _ in 0..300 {
@@ -654,5 +671,57 @@ fn reaper_runs_fallback_when_primary_scope_exits_nonzero() {
             .expect("reaper must execute fallback when primary fails")
             .trim(),
         "ok"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ordinary_launch_restores_desktop_umask_from_compositor_0077() {
+    // Verify `reset_ordinary_child_process` clears an inherited `0077` mask
+    // back to `0022` inside a forked child without mutating the test runner's
+    // process-wide umask.
+    let mut probe = Command::new("/bin/sh");
+    probe.args(["-c", "umask"]);
+    // SAFETY: `pre_exec` closures run sequentially in the forked child and
+    // invoke only async-signal-safe syscalls.
+    unsafe {
+        probe.pre_exec(|| {
+            libc::umask(0o077);
+            reset_ordinary_child_process()
+        });
+    }
+    let out = probe.output().expect("run umask transition probe");
+    assert!(out.status.success(), "probe failed: {}", out.status);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "0022",
+        "reset_ordinary_child_process must restore 0022 from compositor UMask=0077"
+    );
+
+    // Also verify `build_ordinary_launch_command` wires `prepare_ordinary_child`.
+    let dir = tempfile_dir();
+    let marker = dir.path().join("umask.txt");
+    let mut cmd = build_ordinary_launch_command(
+        &Src {
+            exec: Some("sh -c %f"),
+            terminal: false,
+            icon: None,
+            wd: Some(dir.path().to_path_buf()),
+        },
+        &format!("umask > {}", marker.display()),
+        &LaunchOpts {
+            foreground: true,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    let status = cmd.status().expect("run ordinary foreground command");
+    assert!(status.success(), "command failed: {status}");
+    assert_eq!(
+        std::fs::read_to_string(&marker)
+            .expect("child wrote its umask")
+            .trim(),
+        "0022"
     );
 }

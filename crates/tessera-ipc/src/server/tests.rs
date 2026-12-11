@@ -57,6 +57,34 @@ fn add_lane_at_version(server: &Server, stream_id: u64, tx: SyncSender<Outbound>
 }
 
 #[test]
+fn accept_thread_runs_caller_thread_init_hook() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static HOOK_CALLED: AtomicBool = AtomicBool::new(false);
+    fn mark_hook() {
+        HOOK_CALLED.store(true, Ordering::SeqCst);
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sock = dir.path().join("ipc-hook.sock");
+    let _server = Server::start_with_journal_broadcaster_and_thread_init(
+        &sock,
+        Arc::new(StreamHandler::new()),
+        JournalBroadcaster::default(),
+        Some(mark_hook),
+    )
+    .expect("start server");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !HOOK_CALLED.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        HOOK_CALLED.load(Ordering::SeqCst),
+        "tessera-ipc-accept must execute on_accept_start before entering the accept loop"
+    );
+}
+
+#[test]
 fn stream_lane_bounds_queued_frames_at_lane_depth() {
     let server = bare_server();
     // Nobody drains the receiver, so the writer never decrements

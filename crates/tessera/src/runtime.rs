@@ -165,6 +165,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     sched::lockdown_frame_memory(&sched_plan);
 
     let mut engine = crate::engine::Engine::new(host_bootstrap)?;
+    // Elevate the frame thread's scheduling policy now (while `CAP_SYS_NICE` is
+    // still held, covering both systemd-delegated sessions and bare TTY runs),
+    // then permanently destroy all process capabilities BEFORE spawning any
+    // worker thread, publishing sockets, or forking any child process
+    // (ADR-0305). The `RLIMIT_RTTIME` watchdog is armed later at `run_loop`
+    // entry (lowering an rlimit requires zero capabilities) so one-time startup
+    // work like icon decoding cannot trip the frame watchdog.
+    sched::arm_frame_thread_policy(&sched_plan);
+    tessera_env::capabilities::drop_all_and_log("compositor")?;
     let crate::engine::EngineSession {
         canvas,
         surface,
@@ -803,10 +812,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let ipc: Option<tessera_ipc::Server> = match ipc_path {
         Ok(path) => {
-            match tessera_ipc::Server::start_with_journal_broadcaster(
+            match tessera_ipc::Server::start_with_journal_broadcaster_and_thread_init(
                 &path,
                 std::sync::Arc::clone(&live),
                 journal_broadcaster,
+                Some(sched::mark_session_spawner),
             ) {
                 Ok(s) => {
                     log::info!("ipc: listening on {}", path.display());
@@ -917,7 +927,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         notif_queue,
         config_path,
         config,
-        sched_plan,
         sched_watchdog,
         frame_telemetry: tessera_composite::presentation::FrameTelemetry::new(),
         active_frame_profile: tessera_composite::presentation::FrameProfile::default(),

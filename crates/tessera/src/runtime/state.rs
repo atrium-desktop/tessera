@@ -371,10 +371,6 @@ pub(super) struct CompositorRuntime<'engine> {
         std::sync::Arc<std::sync::Mutex<tessera_desktop::notify::NotificationQueue>>,
     pub(super) config_path: Option<std::path::PathBuf>,
     pub(super) config: Option<tessera_config::Config>,
-    /// The scheduling plan applied to the frame loop and its background
-    /// threads. Resolved once at startup from `[compositor]`; coherent across
-    /// the frame/feeder/background split.
-    pub(super) sched_plan: crate::runtime::sched::SchedPlan,
     /// Deadline watchdog for the frame loop, armed when `watchdog_ms > 0`.
     /// Observes frame stalls so a starved loop is never silent.
     pub(super) sched_watchdog: Option<crate::runtime::sched::DeadlineWatchdog>,

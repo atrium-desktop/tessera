@@ -12,6 +12,12 @@ is the bare-metal bring-up and smoke checklist.
   manager (no root needed when the seat manager works).
 - Optics `v0.0.106` native libraries installed and visible to
   `pkg-config`.
+- For hardware GPU preemption (`VK_QUEUE_GLOBAL_PRIORITY_HIGH`/`REALTIME`) and
+  bounded CPU realtime (`SCHED_RR`) under 3D or compile load, install the
+  systemd scheduling/memory drop-ins and narrow `cap_sys_nice+ep` file
+  capabilities as documented in the [Install Manifest](build-and-run.md#install-manifest).
+  Both `tessera` and `tessera-shell` permanently drop all capabilities
+  immediately after initialization.
 
 ## Build
 

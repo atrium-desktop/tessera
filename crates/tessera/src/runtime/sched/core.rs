@@ -13,12 +13,14 @@
 //!
 //! This crate encodes that contract precisely and defensively:
 //!
-//! 1. **Priority raise** — raise the frame thread to `SCHED_FIFO` at a bounded
-//!    realtime priority, falling back to `SCHED_RR`, then to negative `nice`
-//!    as privileges fade. Every failure is *logged, not fatal* (a compositor
-//!    must start even unprivileged); `super::delegation` reports the
-//!    shortfall once at startup with the exact remediation, so the per-syscall
-//!    path stays at debug level.
+//! 1. **Priority raise** — raise only the frame thread to bounded `SCHED_RR`
+//!    (`SCHED_RESET_ON_FORK`), falling back to negative `nice` as privileges
+//!    fade. `FrameFeeder` threads (capture encoding, wallpaper video decode)
+//!    stay in `SCHED_OTHER` at elevated `nice -5` so heavy codecs never enter
+//!    the realtime class or starve the kernel. Every failure is *logged, not
+//!    fatal* (a compositor must start even unprivileged); `super::delegation`
+//!    reports the shortfall once at startup with the exact remediation, so the
+//!    per-syscall path stays at debug level.
 //! 2. **CPU pinning** — pin the frame loop to a dedicated logical CPU (or a
 //!    pinned mask) and stage every background thread onto the remaining
 //!    cores, so a compile storm's worker threads cannot steal the render core.
@@ -84,11 +86,10 @@ pub enum ThreadRole {
 /// The concrete scheduling policy applied to a thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchedPolicy {
-    /// `SCHED_FIFO` — realtime, no round-robin. Used for the frame thread.
-    Fifo,
-    /// `SCHED_RR` — realtime with round-robin. Fallback for the frame thread.
+    /// `SCHED_RR` — bounded realtime with round-robin fairness. Used solely
+    /// for the compositor frame thread.
     RoundRobin,
-    /// Ordinary `SCHED_OTHER` with an adjusted nice value. Final fallback.
+    /// Ordinary `SCHED_OTHER` (EEVDF) with an adjusted nice value.
     Other,
 }
 
@@ -140,8 +141,8 @@ pub enum MemoryLock {
 /// privilege and still matters under load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameClass {
-    /// `SCHED_FIFO` (falling back to `SCHED_RR`) at the configured priority,
-    /// pinned to a dedicated CPU. Requires the delegated limits.
+    /// Bounded `SCHED_RR` at the configured priority (optional CPU pin).
+    /// Requires delegated `RLIMIT_RTPRIO` or startup `CAP_SYS_NICE`.
     Realtime,
     /// Ordinary scheduling, optionally at a lowered nice. Always applicable.
     Unprivileged,
@@ -169,7 +170,7 @@ pub struct SchedPlan {
     frame_mask: Option<Vec<usize>>,
     /// All logical CPUs available to the process.
     available: Option<Vec<usize>>,
-    /// Realtime priority requested for the frame thread (SCHED_FIFO/RR level).
+    /// Realtime priority requested for the frame thread (`SCHED_RR` level).
     rt_priority: i32,
     /// Nice for the frame thread's ordinary-scheduling path.
     frame_nice: i32,
@@ -205,7 +206,7 @@ impl SchedPlan {
     ///   the whole machine's capacity for its one burst of work, and a
     ///   single-CPU mask turns every scheduling hiccup into a dropped frame
     ///   (see [`SchedPlan::detect`]'s note).
-    /// - `rt_priority` is the SCHED_FIFO/RR level (1..=99; kept modest so the
+    /// - `rt_priority` is the `SCHED_RR` level (1..=99; kept modest so the
     ///   compositor never stacks above kernel critical tasks).
     /// - `frame_nice` is the frame thread's nice (-20..=19) on the
     ///   ordinary-scheduling path. It applies in *both* classes.
@@ -323,13 +324,16 @@ impl SchedPlan {
     }
 
     /// The concrete scheduling policy for a role, in precedence order.
+    ///
+    /// Realtime scheduling is restricted strictly to the single compositor
+    /// frame thread (`SCHED_RR`); feeders (capture encode, video decode) stay
+    /// in `SCHED_OTHER` at elevated `nice -5` so heavy codecs never compete in
+    /// the realtime class or risk tripping `RLIMIT_RTTIME`.
     pub fn policy_for(&self, role: ThreadRole) -> SchedPolicy {
         match (self.frame_class, role) {
-            (FrameClass::Realtime, ThreadRole::Frame) => SchedPolicy::Fifo,
-            (FrameClass::Realtime, ThreadRole::FrameFeeder) => SchedPolicy::RoundRobin,
-            // Nothing else is ever elevated. A background thread inherits the
-            // process's class and takes `nice_for`'s demotion.
-            (_, ThreadRole::Background) => SchedPolicy::Other,
+            (FrameClass::Realtime, ThreadRole::Frame) => SchedPolicy::RoundRobin,
+            // Feeders and background workers never enter the realtime class.
+            (_, ThreadRole::FrameFeeder | ThreadRole::Background) => SchedPolicy::Other,
             (FrameClass::Unprivileged, _) => SchedPolicy::Other,
         }
     }
@@ -342,7 +346,9 @@ impl SchedPlan {
             // gets, and dropping it is how a nested session used to run at
             // parity with a `cargo build`.
             ThreadRole::Frame => self.frame_nice,
-            ThreadRole::FrameFeeder => 0,
+            // Feeders sit above ordinary `nice 0` applications and `+10`
+            // background probes under EEVDF, strictly below the frame thread.
+            ThreadRole::FrameFeeder => -5,
             ThreadRole::Background => 10,
         }
     }
@@ -350,10 +356,8 @@ impl SchedPlan {
     /// RT priority level for a role's realtime policy.
     pub fn rt_priority_for(&self, role: ThreadRole) -> i32 {
         match (self.frame_class, role) {
-            // The frame thread owns the realtime level from the plan.
+            // Only the frame thread enters the realtime class.
             (FrameClass::Realtime, ThreadRole::Frame) => self.rt_priority,
-            // Feeders sit one level below the frame thread.
-            (FrameClass::Realtime, ThreadRole::FrameFeeder) => (self.rt_priority - 1).max(1),
             _ => 0,
         }
     }
@@ -580,36 +584,21 @@ fn apply_sched_policy(plan: &SchedPlan, role: ThreadRole) {
 
 fn apply_sched_policy_fallback(plan: &SchedPlan, role: ThreadRole, policy: SchedPolicy) {
     match policy {
-        SchedPolicy::Fifo => {
+        SchedPolicy::RoundRobin => {
             let rt = plan.rt_priority_for(role);
             // `SCHED_RESET_ON_FORK` guarantees that applications, shells, and
             // helper processes forked from the compositor never inherit
-            // realtime FIFO scheduling and compete at parity with the frame
-            // thread.
-            if try_set_sched(libc::SCHED_FIFO | libc::SCHED_RESET_ON_FORK, rt) {
-                if role == ThreadRole::Frame {
-                    install_rttime_watchdog();
-                }
-                log::info!("sched[{role}]: elevated to SCHED_FIFO priority {rt} (reset-on-fork)");
-            } else {
-                apply_sched_policy_fallback(plan, role, SchedPolicy::RoundRobin);
-            }
-        }
-        SchedPolicy::RoundRobin => {
-            let rt = plan.rt_priority_for(role);
+            // realtime scheduling and compete at parity with the frame thread.
             if try_set_sched(libc::SCHED_RR | libc::SCHED_RESET_ON_FORK, rt) {
-                if role == ThreadRole::Frame {
-                    install_rttime_watchdog();
-                }
                 log::info!("sched[{role}]: elevated to SCHED_RR priority {rt} (reset-on-fork)");
             } else {
                 apply_sched_policy_fallback(plan, role, SchedPolicy::Other);
             }
         }
         SchedPolicy::Other => {
-            // A thread spawned from the SCHED_FIFO frame loop inherits
-            // SCHED_FIFO on Linux; explicitly demote back to SCHED_OTHER
-            // before adjusting nice so background work never runs at RT.
+            // A thread spawned from the SCHED_RR frame loop inherits SCHED_RR
+            // on Linux; explicitly demote back to SCHED_OTHER before adjusting
+            // nice so feeders and background work never stay in RT.
             let _ = try_set_sched(libc::SCHED_OTHER, 0);
             let target_nice = plan.nice_for(role);
             set_other_nice(role, target_nice);
@@ -782,9 +771,10 @@ fn apply_pin(pin: &Pin, role: ThreadRole) {
 ///
 /// Best-effort, and scoped by [`SchedPlan::memory_lock`]: `MCL_FUTURE` turns
 /// every later allocation into an unreclaimable commitment, which is the wrong
-/// trade during the memory pressure a compile creates. Needs an unlimited
-/// `RLIMIT_MEMLOCK` (or `CAP_IPC_LOCK`); [`super::delegation`] reports a
-/// shortfall once (ADR-0280).
+/// trade during the memory pressure a compile creates. `MemoryLock::Current`
+/// needs a bounded `RLIMIT_MEMLOCK` ceiling (`LimitMEMLOCK=512M`, ADR-0306);
+/// `MemoryLock::All` requires `unlimited` (or `CAP_IPC_LOCK`).
+/// [`super::delegation`] reports any shortfall once (ADR-0280, ADR-0306).
 pub fn lockdown_memory(memory_lock: MemoryLock) {
     #[cfg(target_os = "linux")]
     {
@@ -807,6 +797,29 @@ pub fn lockdown_memory(memory_lock: MemoryLock) {
     }
 }
 
+/// Arm the kernel `RLIMIT_RTTIME` watchdog and `SIGXCPU` graceful demotion
+/// handler if the calling thread is currently running under a realtime policy
+/// (`SCHED_RR` or `SCHED_FIFO`).
+///
+/// Lowering `RLIMIT_RTTIME` and installing a signal handler require zero
+/// capabilities, so this runs right at `run_loop` entry — after one-time
+/// startup work (`decode_icons`) completes and after `CAP_SYS_NICE` has
+/// already been permanently dropped.
+pub fn arm_rttime_watchdog_if_realtime() {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `sched_getscheduler(0)` queries the calling thread's policy.
+        let policy = unsafe { libc::sched_getscheduler(0) };
+        if policy < 0 {
+            return;
+        }
+        let base = policy & !libc::SCHED_RESET_ON_FORK;
+        if base == libc::SCHED_RR || base == libc::SCHED_FIFO {
+            install_rttime_watchdog();
+        }
+    }
+}
+
 /// Convenience wrapper: apply the `Frame` role to the calling thread and
 /// ensure the process-wide plan is armed.
 pub fn make_current_frame_thread(plan: &SchedPlan) {
@@ -820,8 +833,8 @@ pub fn mark_background() {
     apply_role(global_plan(), ThreadRole::Background);
 }
 
-/// Demote the session child-spawner thread from `SCHED_FIFO` to ordinary
-/// `SCHED_OTHER` at `nice 0`, pinned off the frame core.
+/// Demote the session child-spawner (and IPC accept) thread from `SCHED_RR` to
+/// ordinary `SCHED_OTHER` at `nice 0`, pinned off the frame core.
 ///
 /// Unlike [`mark_background`], this deliberately keeps `nice 0` rather than
 /// `nice +10`: on Linux without `RLIMIT_NICE`, a `nice +10` thread cannot raise
@@ -919,11 +932,8 @@ mod tests {
                 "frame cpu leaks into rest"
             );
         }
-        assert_eq!(plan.policy_for(ThreadRole::Frame), SchedPolicy::Fifo);
-        assert_eq!(
-            plan.policy_for(ThreadRole::FrameFeeder),
-            SchedPolicy::RoundRobin
-        );
+        assert_eq!(plan.policy_for(ThreadRole::Frame), SchedPolicy::RoundRobin);
+        assert_eq!(plan.policy_for(ThreadRole::FrameFeeder), SchedPolicy::Other);
         assert_eq!(plan.policy_for(ThreadRole::Background), SchedPolicy::Other);
     }
 
@@ -995,13 +1005,14 @@ mod tests {
     }
 
     #[test]
-    fn feeder_is_one_below_frame() {
+    fn feeder_stays_non_realtime_above_apps_and_below_frame() {
         let plan = configured();
-        assert!(
-            plan.rt_priority_for(ThreadRole::FrameFeeder) < plan.rt_priority_for(ThreadRole::Frame)
-        );
-        assert_eq!(plan.rt_priority_for(ThreadRole::FrameFeeder), 9);
+        assert_eq!(plan.policy_for(ThreadRole::Frame), SchedPolicy::RoundRobin);
+        assert_eq!(plan.policy_for(ThreadRole::FrameFeeder), SchedPolicy::Other);
+        assert_eq!(plan.rt_priority_for(ThreadRole::FrameFeeder), 0);
         assert_eq!(plan.rt_priority_for(ThreadRole::Frame), 10);
+        assert!(plan.nice_for(ThreadRole::FrameFeeder) < 0);
+        assert!(plan.nice_for(ThreadRole::Frame) < plan.nice_for(ThreadRole::FrameFeeder));
     }
 
     #[test]
@@ -1182,9 +1193,9 @@ mod tests {
     #[test]
     fn test_realtime_policy_sets_reset_on_fork_so_children_revert_to_other() {
         let handle = std::thread::spawn(|| {
-            if !try_set_sched(libc::SCHED_FIFO | libc::SCHED_RESET_ON_FORK, 1) {
+            if !try_set_sched(libc::SCHED_RR | libc::SCHED_RESET_ON_FORK, 1) {
                 // Unprivileged CI environments without RLIMIT_RTPRIO cannot
-                // acquire SCHED_FIFO; skip cleanly.
+                // acquire SCHED_RR; skip cleanly.
                 return None;
             }
             let out = std::process::Command::new("sh")
@@ -1202,9 +1213,43 @@ mod tests {
             assert_eq!(
                 child_policy,
                 libc::SCHED_OTHER,
-                "child forked from SCHED_FIFO|SCHED_RESET_ON_FORK must revert to SCHED_OTHER"
+                "child forked from SCHED_RR|SCHED_RESET_ON_FORK must revert to SCHED_OTHER"
             );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rttime_watchdog_leaves_non_realtime_threads_untouched() {
+        let handle = std::thread::spawn(|| {
+            let mut before = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `before` is a valid initialized `rlimit`.
+            assert_eq!(
+                unsafe { libc::getrlimit(libc::RLIMIT_RTTIME, &mut before) },
+                0
+            );
+            arm_rttime_watchdog_if_realtime();
+            let mut after = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `after` is a valid initialized `rlimit`.
+            assert_eq!(
+                unsafe { libc::getrlimit(libc::RLIMIT_RTTIME, &mut after) },
+                0
+            );
+            (
+                before.rlim_cur,
+                before.rlim_max,
+                after.rlim_cur,
+                after.rlim_max,
+            )
+        });
+        let (b_cur, b_max, a_cur, a_max) = handle.join().expect("watchdog test thread");
+        assert_eq!((a_cur, a_max), (b_cur, b_max));
     }
 
     #[cfg(target_os = "linux")]

@@ -182,6 +182,9 @@ file is `0644`.
 | `system/bin/tessera-session` | `/usr/bin/tessera-session` | core |
 | `system/lib/systemd/user/tessera.service` | `/usr/lib/systemd/user/tessera.service` | core |
 | `system/lib/systemd/user/tessera-shutdown.target` | `/usr/lib/systemd/user/tessera-shutdown.target` | core |
+| `system/lib/systemd/user/session.slice.d/50-tessera-compositor.conf` | `/usr/lib/systemd/user/session.slice.d/50-tessera-compositor.conf` | core |
+| `system/lib/systemd/system/user.slice.d/50-tessera-compositor-memory.conf` | `/usr/lib/systemd/system/user.slice.d/50-tessera-compositor-memory.conf` | core |
+| `system/lib/systemd/system/user-.slice.d/50-tessera-compositor-memory.conf` | `/usr/lib/systemd/system/user-.slice.d/50-tessera-compositor-memory.conf` | core |
 | `system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf` | `/usr/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf` | core |
 | `system/share/applications/com.hihusky.Tessera.Settings.desktop` | `/usr/share/applications/com.hihusky.Tessera.Settings.desktop` | core |
 | `system/share/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg` | `/usr/share/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg` | core |
@@ -190,11 +193,45 @@ file is `0644`.
 
 Notes for packagers and system installs:
 
-- **Scheduling drop-in**: `system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf`
-  raises `RLIMIT_RTPRIO` / `RLIMIT_NICE` / `RLIMIT_MEMLOCK` on the systemd user
-  manager so the frame loop runs at realtime priority without root or `rtkit`.
-  Reload systemd (`sudo systemctl daemon-reload && systemctl --user daemon-reload`)
-  and start a new user session for changes to take effect.
+- **Scheduling, CPU weight, and memory-reclaim drop-ins**:
+  `system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf`
+  raises `RLIMIT_RTPRIO` / `RLIMIT_NICE` / `RLIMIT_MEMLOCK` (bounded to `512M`
+  instead of `infinity`) and installs a `LimitRTTIME=2000000` (2 s) realtime
+  spin safety net on the systemd user manager so the frame loop runs at bounded
+  realtime priority (`SCHED_RR`) without root or `rtkit`, while feeders and
+  `tessera-shell` receive `nice -5` (ADR-0280, ADR-0306). Because cgroup v2
+  evaluates `cpu.weight` only among siblings of the same parent and clamps
+  `memory.low` to the minimum across every ancestor,
+  `system/lib/systemd/user/session.slice.d/50-tessera-compositor.conf` sets
+  both `CPUWeight=1000` (10:1 over sibling `app.slice`) and `MemoryLow=256M`,
+  while the companion `50-tessera-compositor-memory.conf` drop-ins under
+  `user.slice.d` and `user-.slice.d` propagate `MemoryLow=256M` down from the
+  root of the user cgroup tree (ADR-0305, ADR-0306). Reload systemd
+  (`sudo systemctl daemon-reload && systemctl --user daemon-reload`) and start a
+  new user session for changes to take effect.
+- **Hardware GPU preemption (`CAP_SYS_NICE`)**: Linux DRM Vulkan drivers
+  (AMDGPU, i915/Xe, NVIDIA) gate `VK_QUEUE_GLOBAL_PRIORITY_HIGH`/`REALTIME` on
+  `CAP_SYS_NICE`, not on `RLIMIT_RTPRIO`. Grant narrow file capabilities at
+  package post-install time (use **`+ep`**, never `+eip`, and never
+  `AmbientCapabilities` on `user@.service`, which would leak privilege into user
+  apps and break `bwrap`/Flatpak):
+
+  ```bash
+  sudo setcap cap_sys_nice+ep /usr/bin/tessera
+  # Optional: allow the supervised desktop shell to preempt heavy 3D apps too.
+  sudo setcap cap_sys_nice+ep /usr/bin/tessera-shell
+  ```
+
+  Both binaries consume `CAP_SYS_NICE` only during early startup (`vkCreateDevice`
+  and frame-thread elevation) and permanently clear all Effective, Permitted,
+  Inheritable, and Ambient capabilities via `capset(2)` before spawning worker
+  threads, publishing sockets, or forking children (ADR-0305); one-shot CLI
+  subcommands (`tessera display`, `tessera window`, …) drop it immediately.
+  Because file capabilities activate kernel `AT_SECURE=1`, glibc ignores
+  `LD_LIBRARY_PATH`/`LD_PRELOAD` and the Vulkan loader ignores
+  `VK_ICD_FILENAMES`/`VK_LAYER_PATH`: install shared Optics libraries into a
+  standard `ldconfig` path when using `OPTICS_DYNAMIC=1`, and keep development
+  binaries under `target/` un-capped so debugging layers work normally.
 - **Keep `Delegate=cpu memory pids`** in `tessera.service` for Interaction
   Domain sandboxing, and keep `/etc/pam.d/tessera-lock` so screen unlock
   authenticates through PAM.
@@ -205,15 +242,29 @@ Notes for packagers and system installs:
 
 ### Post-install validation
 
-Verify the installed systemd units and confirm a newly started session receives
-the delegated scheduling limits (`Max realtime priority 50`, `Max nice priority
-35`, `Max locked memory unlimited`):
+Verify the installed systemd units, confirm the file capability is narrow
+(`+ep`), and confirm a newly started session receives the delegated scheduling
+limits (`Max realtime priority 50`, `Max nice priority 35`, `Max locked memory
+536870912`, `Max realtime timeout 1000000` after `tessera` tightens the 2 s
+user-manager ceiling), has zero residual capabilities after startup
+(`CapEff`/`CapPrm`/`CapInh` all `0000000000000000`), gives `session.slice`
+`cpu.weight=1000` against `app.slice`, and propagates `memory.low` across the
+full cgroup v2 ancestor chain:
 
 ```bash
-systemd-analyze --user verify tessera.service tessera-shutdown.target
-systemd-analyze verify /usr/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf
-grep -E 'Max realtime priority|Max nice priority|Max locked memory' \
+systemd-analyze --user verify session.slice tessera.service tessera-shutdown.target
+systemd-analyze verify user.slice "user-$(id -u).slice" "user@$(id -u).service"
+getcap /usr/bin/tessera /usr/bin/tessera-shell
+grep -E 'Max realtime priority|Max nice priority|Max locked memory|Max realtime timeout' \
   "/proc/$(pgrep -x tessera)/limits"
+grep -E '^Cap(Inh|Prm|Eff|Amb):' "/proc/$(pgrep -x tessera)/status"
+cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/session.slice/cpu.weight"
+for dir in /sys/fs/cgroup/user.slice \
+  "/sys/fs/cgroup/user.slice/user-$(id -u).slice" \
+  "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service" \
+  "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/session.slice"; do
+  printf '%s: memory.low=%s\n' "$dir" "$(cat "$dir/memory.low")"
+done
 ```
 
 ### Start an installed session
@@ -226,8 +277,8 @@ systemctl --user start --wait tessera.service
 ```
 
 Greeters and TTY logins should use the `tessera-session` wrapper instead: it
-also manages the login environment and the `graphical-session.target`
-lifecycle.
+additionally imports the login shell environment into `systemd --user` and
+D-Bus before starting `tessera.service`.
 
 ## Stop the session
 

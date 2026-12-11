@@ -17,6 +17,8 @@ negative_knowledge: true
 - Amends: [ADR-0199](0199-realtime-compositor-scheduling.md)
 
 - Amended by: [ADR-0302](0302-end-to-end-high-priority-presentation-and-slow-client-isolation.md) — *End-to-end high-priority presentation and slow-client isolation*: `RLIMIT_RTTIME` bounds the realtime frame thread, and `CAP_SYS_NICE` is diagnosed for GPU queue priority
+- Amended by: [ADR-0305](0305-init-and-drop-capabilities-minimal-realtime-and-cgroup-memory-chain.md) — *Init-and-drop capabilities, minimal realtime scope, and full cgroup v2 MemoryLow propagation*: capabilities are permanently dropped after init, realtime is restricted to `SCHED_RR` on the frame thread, and `MemoryLow=256M` propagates across the full ancestor chain
+- Amended by: [ADR-0306](0306-session-slice-cpu-weight-bounded-rlimits-and-lifecycle-hygiene.md) — *Session-slice CPUWeight, bounded session RLIMITs, desktop umask isolation, and clean unit teardown*: `LimitMEMLOCK` is bounded to `512M` for `MCL_CURRENT`, `LimitRTTIME=2000000` caps session-wide RT spins, `CPUWeight=1000` is paired on `session.slice`, and decorative `IOWeight` is removed
 ---
 
 ## Context and Problem Statement

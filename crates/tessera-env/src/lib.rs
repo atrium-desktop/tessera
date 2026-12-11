@@ -24,6 +24,7 @@
 //! ANSI color auto-detected from the TTY and `NO_COLOR`. Every process
 //! writes to stderr so journal capture is uniform.
 
+pub mod capabilities;
 pub mod signals;
 
 use std::env;

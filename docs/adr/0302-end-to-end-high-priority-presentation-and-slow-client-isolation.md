@@ -14,6 +14,7 @@ negative_knowledge: true
 - Date: 2026-12-09
 - Deciders: Tessera Maintainers
 - Amends: [ADR-0266](0266-linux-drm-syncobj-v1-explicit-synchronization.md), [ADR-0280](0280-scheduling-privilege-is-granted-by-the-user-manager.md), [ADR-0285](0285-scheduling-protection-is-layered-not-switched.md), [ADR-0297](0297-shell-client-panel-role-and-supervision.md)
+- Amended by: [ADR-0305](0305-init-and-drop-capabilities-minimal-realtime-and-cgroup-memory-chain.md) — *Init-and-drop capabilities, minimal realtime scope, and full cgroup v2 MemoryLow propagation*: `CAP_SYS_NICE` is permanently dropped via `capset(2)` immediately after Vulkan device and frame-thread initialization, and `FrameFeeder` moves out of RT to `SCHED_OTHER nice -5`
 
 ---
 

@@ -540,10 +540,18 @@ Scheduling is **on by default** and degrades gracefully: when the kernel or the
 serviced environment forbids realtime, the compositor keeps running at the
 inherited scheduling class instead of failing to start. It does not degrade
 silently — at startup it reads the *effective* `RLIMIT_RTPRIO`,
-`RLIMIT_NICE`, and `RLIMIT_MEMLOCK`, and if any of them is short of what the
-plan needs it logs one line naming the missing limit and the file that fixes it
-(ADR-0280). The per-syscall rejections that follow stay at debug level; they are
-the consequence, not the diagnosis.
+`RLIMIT_NICE`, `RLIMIT_MEMLOCK`, and `CAP_SYS_NICE`, and if any of them is
+short of what the plan needs it logs one line naming the missing privilege and
+the exact remediation (ADR-0280, ADR-0302). The per-syscall rejections that
+follow stay at debug level; they are the consequence, not the diagnosis.
+
+Only the compositor's single frame thread enters bounded realtime (`SCHED_RR |
+SCHED_RESET_ON_FORK`), guarded at `run_loop` entry by a kernel `RLIMIT_RTTIME`
+watchdog (500 ms soft / 1000 ms hard) whose `SIGXCPU` handler demotes a runaway
+loop cleanly back to `SCHED_OTHER` instead of killing the session. Frame feeders
+(capture encoding, wallpaper video decode) and `tessera-shell` stay in
+`SCHED_OTHER` at `nice -5`, IPC and ordinary apps run at `nice 0`, and
+background probes run at `nice +10` (ADR-0305).
 
 ```toml
 [compositor]
@@ -552,7 +560,7 @@ realtime = true # master switch for the privileged half of the plan
 [compositor.scheduling]
 pin_frame = false   # pin the frame loop to its own logical CPU (off: see below)
 pin_cpu = 3         # optional: specific CPU index (default: preferred P-core)
-rt_priority = 10    # SCHED_FIFO/SCHED_RR level, 1..=99
+rt_priority = 10    # SCHED_RR level, 1..=99
 frame_nice = -10    # frame thread nice; applies in both scheduling classes
 watchdog_ms = 100   # stall budget before a frame-stall warning is logged
 memory_lock = "current" # "current" | "all" | "off"
@@ -560,43 +568,60 @@ memory_lock = "current" # "current" | "all" | "off"
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `[compositor] realtime` | bool | `true` | Master switch for the *privileged* half: `SCHED_FIFO`/`SCHED_RR` and the dedicated CPU. Off drops both and keeps `frame_nice`. |
+| `[compositor] realtime` | bool | `true` | Master switch for the *privileged* half: `SCHED_RR`, the dedicated CPU pin, and GPU preemption diagnosis. Off drops realtime/pin and keeps `frame_nice`. |
 | `scheduling.pin_frame` | bool | `false` | Pin the frame loop to a dedicated logical CPU; background threads fan out across the rest. |
 | `scheduling.pin_cpu` | integer | auto | Specific logical CPU for the frame loop when `pin_frame` is on. |
-| `scheduling.rt_priority` | integer | `10` | `SCHED_FIFO`/`SCHED_RR` priority, `1..=99`. Keep below the kernel's critical tasks. |
+| `scheduling.rt_priority` | integer | `10` | `SCHED_RR` priority, `1..=99`. Keep below the kernel's critical tasks. |
 | `scheduling.frame_nice` | integer | `-10` | Frame-thread `nice`. Applied in **both** classes, so an unprivileged or nested session still wins against a compile. |
 | `scheduling.watchdog_ms` | integer | `100` | If the frame loop stalls longer than this, the compositor logs a per-stage breakdown warning and records the stall for `tessera system frame-stats`. Active even when `realtime = false`; `0` disables the watchdog. |
-| `scheduling.memory_lock` | string | `"current"` | How much memory to `mlockall`: `current` (resident set), `all` (also every future page), `off`. |
+| `scheduling.memory_lock` | string | `"current"` | How much memory to `mlockall`: `current` (startup resident set), `all` (also every future page), `off`. |
 
 `pin_frame` is off by default. The frame loop is one serial thread whose frame
 is a burst of CPU work — scene observation, layout, draw encoding — and a
 one-CPU affinity mask removes the scheduler's ability to give that burst a
 second core when it needs one. What protects the loop from a `cargo build` is
-its priority (`realtime`/`frame_nice`), which applies on whichever core it runs
-on. Enable pinning when the loop's worst case has been measured to fit one core
-and jitter matters more than throughput.
+its priority (`realtime`/`frame_nice`) plus `CPUWeight=1000`, which applies on
+whichever core it runs on. Enable pinning when the loop's worst case has been
+measured to fit one core and jitter matters more than throughput.
 
 `memory_lock = "all"` (`MCL_FUTURE`) is a process-wide commitment: it also
 removes the kernel's ability to reclaim this process's pages, so the
 compositor's own growth becomes unreclaimable during exactly the memory
-pressure a compile creates. The default locks only the resident hot set.
+pressure a compile creates. The default (`"current"`) locks only the startup
+resident hot set, complemented by a 256 MiB cgroup v2 `MemoryLow=256M` reclaim
+floor propagated through the entire ancestor chain (`user.slice` →
+`user-.slice` → `user@.service` → `session.slice` → `tessera.service`,
+ADR-0305).
 
-The privileges this needs must be granted one level **above** the compositor's
-own unit. `LimitRTPRIO`, `LimitNICE`, and `LimitMEMLOCK` on
+The CPU and memory limits must be granted one level **above** the compositor's
+own unit. `LimitRTPRIO`, `LimitNICE`, `LimitMEMLOCK`, and `LimitRTTIME` on
 `system/lib/systemd/user/tessera.service` only request a ceiling: a process can
 never raise a limit above its parent's hard limit, and the parent of every user
 unit is the systemd user manager (`user@UID.service`), which logind starts with
 the PAM defaults `0 / 0 / 8 MiB`. The shipped
 `system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf`
-raises the manager itself to `LimitRTPRIO=50`, `LimitNICE=-15`, and
-`LimitMEMLOCK=infinity`; without it, every session inherits the PAM defaults and
-the frame loop runs at normal priority no matter what the unit says.
+raises the manager itself to `LimitRTPRIO=50`, `LimitNICE=-15`,
+`LimitMEMLOCK=512M` (bounded to avoid granting unlimited memory locking to
+every user process), `LimitRTTIME=2000000` (2 s realtime spin ceiling), and
+`MemoryLow=256M`, paired with `MemoryLow=256M` drop-ins on `user.slice` and
+`user-.slice` plus `system/lib/systemd/user/session.slice.d/50-tessera-compositor.conf`
+(`CPUWeight=1000` and `MemoryLow=256M`, ADR-0305, ADR-0306).
+
+For hardware GPU preemption (`VK_QUEUE_GLOBAL_PRIORITY_HIGH`/`REALTIME`), Linux
+DRM Vulkan drivers require `CAP_SYS_NICE` rather than `RLIMIT_RTPRIO`. Grant
+narrow file capabilities at install time with `sudo setcap cap_sys_nice+ep
+/usr/bin/tessera` (and optionally `/usr/bin/tessera-shell`; never `+eip` and
+never `AmbientCapabilities` on `user@.service`). Both processes consume
+`CAP_SYS_NICE` only during early startup and permanently clear all capability
+sets via `capset(2)` before spawning worker threads or child processes
+(ADR-0305).
 
 Verify a live session rather than the unit files:
 
 ```bash
 grep -E 'Max realtime priority|Max nice priority|Max locked memory' \
   "/proc/$(pgrep -x tessera)/limits"
+grep -E '^Cap(Inh|Prm|Eff|Amb):' "/proc/$(pgrep -x tessera)/status"
 ```
 
 `systemctl show` reports the unit's *request*, not the kernel's answer, so it

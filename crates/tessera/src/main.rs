@@ -51,6 +51,13 @@ fn run_compositor() -> ExitCode {
 }
 
 fn run_session_command(cli: tessera_control::Cli) -> ExitCode {
+    // One-shot CLI subcommands never need GPU preemption or realtime
+    // scheduling. Drop any file capabilities (e.g. `cap_sys_nice+ep` on
+    // `/usr/bin/tessera`) fail-closed before initializing logging or touching IPC.
+    if let Err(error) = tessera_env::capabilities::drop_all() {
+        eprintln!("tessera: failed to drop process capabilities: {error}");
+        return ExitCode::from(1);
+    }
     // One-shot commands print results, not a log stream.
     tessera_env::init("warn");
     match tessera_control::execute(cli) {

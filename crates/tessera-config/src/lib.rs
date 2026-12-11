@@ -528,10 +528,10 @@ pub struct SchedulingConfig {
     #[serde(default)]
     pub pin_cpu: Option<usize>,
 
-    /// The `SCHED_FIFO`/`SCHED_RR` priority level (1..=99). Lower than the
-    /// kernel's internal CRITICAL tasks so the compositor never stacks above
-    /// them. Default 10 (a modest realtime level; read the systemd unit's
-    /// `LimitRTPRIO` must grant at least this).
+    /// The `SCHED_RR` priority level (1..=99) for the compositor frame thread.
+    /// Lower than the kernel's internal CRITICAL tasks so the compositor never
+    /// stacks above them. Default 10 (a modest realtime level; the user
+    /// manager's `LimitRTPRIO` drop-in must grant at least this).
     #[serde(default = "default_rt_priority")]
     pub rt_priority: u8,
 

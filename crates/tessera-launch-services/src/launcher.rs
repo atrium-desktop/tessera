@@ -526,12 +526,47 @@ fn reset_inherited_scheduling() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Attach the affinity and scheduling reset to a command about to spawn a client.
-fn detach_from_frame_pin(command: &mut Command) {
+/// Standard POSIX/systemd desktop `umask` restored for ordinary user
+/// applications launched from the compositor (ADR-0306).
+///
+/// `tessera.service` sets `UMask=0077` so compositor sockets, audit files,
+/// supervised session daemons, and Interaction Domain sandboxes default to
+/// owner-only permissions. Ordinary applications are launched via
+/// `systemd-run --user --scope` (or `setsid --fork`), which otherwise inherit
+/// the compositor's `0077` mask and create `0600`/`0700` files unexpectedly.
+#[cfg(target_os = "linux")]
+const DEFAULT_DESKTOP_UMASK: libc::mode_t = 0o022;
+
+/// Reset scheduling, CPU affinity, and `umask` for an ordinary desktop
+/// application between `fork` and `exec`.
+///
+/// Async-signal-safe: calls only `sched_setaffinity(2)`,
+/// `sched_setscheduler(2)`, `setpriority(2)`, and `umask(2)` with zero
+/// allocation. Must run ONLY in `pre_exec` (never inside the compositor
+/// process itself, because `umask` is process-wide).
+#[cfg(target_os = "linux")]
+fn reset_ordinary_child_process() -> std::io::Result<()> {
+    reset_inherited_scheduling()?;
+    // SAFETY: `umask(2)` is async-signal-safe per POSIX `signal-safety(7)` and
+    // runs after `fork` in the child process about to `exec` an ordinary app.
+    unsafe {
+        libc::umask(DEFAULT_DESKTOP_UMASK);
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn reset_ordinary_child_process() -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Attach the affinity, scheduling, and desktop-umask reset to a command about
+/// to spawn an ordinary user application.
+fn prepare_ordinary_child(command: &mut Command) {
     // SAFETY: `pre_exec` runs between fork and exec. The closure calls only
     // async-signal-safe syscalls and allocates nothing.
     unsafe {
-        command.pre_exec(reset_inherited_scheduling);
+        command.pre_exec(reset_ordinary_child_process);
     }
 }
 
@@ -660,7 +695,7 @@ fn build_ordinary_launch_command(
     } else {
         Command::new(SETSID)
     };
-    detach_from_frame_pin(&mut cmd);
+    prepare_ordinary_child(&mut cmd);
     cmd.arg("--fork");
     if opts.foreground {
         // `setsid --wait` reaps the child and mirrors its exit status so a

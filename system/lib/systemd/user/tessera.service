@@ -2,11 +2,17 @@
 Description=Tessera Wayland Compositor
 # Wayland compositor convention (sway.service/niri.service): bind to the
 # user's graphical-session so D-Bus-activated session services such as
-# xdg-desktop-portal start and stop with the compositor.
+# xdg-desktop-portal start and stop with the compositor. `PropagatesStopTo`,
+# `OnSuccess`, and `OnFailure` ensure `graphical-session.target` is torn down
+# cleanly even when `tessera.service` is started directly without
+# `tessera-session` (ADR-0306).
 BindsTo=graphical-session.target
+PropagatesStopTo=graphical-session.target
 Before=graphical-session.target
 Wants=graphical-session-pre.target
 After=graphical-session-pre.target
+OnSuccess=tessera-shutdown.target
+OnFailure=tessera-shutdown.target
 
 [Service]
 # Readiness (`READY=1`) is reported once the session environment is exported
@@ -14,6 +20,9 @@ After=graphical-session-pre.target
 # the compositor.
 Type=notify
 ExecStart=/usr/bin/tessera
+# Clear exported session variables even when `tessera.service` is started
+# directly without `tessera-session` or terminates abnormally (ADR-0306).
+ExecStopPost=-/usr/bin/systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP
 Restart=on-failure
 RestartSec=1
 Slice=session.slice
@@ -27,47 +36,63 @@ LimitNOFILE=1048576
 # (e.g. `cargo build` / `lld` in terminals). Ordinary applications are placed
 # into transient scopes under `app.slice` so these weights and memory floor
 # protect the compositor and its supervised shell without starving them during
-# CPU, I/O, or memory pressure:
-#   CPUWeight=1000            — 10x default (100) CPU share vs app.slice.
-#   IOWeight=1000             — 10x default (100) block I/O share vs app.slice.
+# CPU or memory pressure:
+#   CPUWeight=1000            — 10x default (100) CPU share inside
+#                               `session.slice`, paired with `CPUWeight=1000`
+#                               in `session.slice.d/50-tessera-compositor.conf`
+#                               for the 10:1 share against sibling `app.slice`
+#                               (ADR-0306). `IOWeight` is intentionally omitted
+#                               because `user@.service` does not delegate `io`.
 #   MemoryLow=256M            — soft reclaim protection for the compositor's
-#                               working set during page-cache storms.
+#                               working set during page-cache storms. Cgroup v2
+#                               clamps `memory.low` to the minimum of every
+#                               ancestor, so companion drop-ins propagate 256M
+#                               through `user.slice` -> `user-.slice` ->
+#                               `user@.service` -> `session.slice` (ADR-0305).
 #   ManagedOOMPreference=omit — instruct systemd-oomd to reclaim app.slice
 #                               workloads before killing the display server.
 CPUWeight=1000
-IOWeight=1000
 MemoryLow=256M
 ManagedOOMPreference=omit
 
-# Frame-loop scheduling delegation. The compositor raises its frame loop to
-# realtime priority and pins it to a dedicated CPU so a CPU-saturating
-# workload (a `cargo build`, a desktop scan) cannot starve the desktop; it
-# also `mlockall`s so swap latency never reaches the frame path. Without the
-# RLIMIT grants below those syscalls fail with EPERM and the compositor
-# silently degrades to normal priority. These three are the display-server
-# standard (sway/KWin) grants:
-#   LimitRTPRIO  — allow sched_setscheduler(SCHED_FIFO/SCHED_RR) up to this
-#                  realtime priority (config `[compositor].scheduling.rt_priority`).
+# Frame-loop scheduling delegation. Only the compositor's single frame thread
+# enters bounded realtime (`SCHED_RR | SCHED_RESET_ON_FORK` with `RLIMIT_RTTIME`
+# + `SIGXCPU` graceful demotion), while feeders and the supervised shell run in
+# `SCHED_OTHER` at elevated `nice -5`; startup `mlockall(MCL_CURRENT)` keeps the
+# resident hot set off swap. Without the RLIMIT grants below those syscalls fail
+# with EPERM/ENOMEM and the compositor degrades to normal priority.
+#   LimitRTPRIO  — allow sched_setscheduler(SCHED_RR) up to this realtime
+#                  priority (config `[compositor].scheduling.rt_priority`).
 #   LimitNICE    — allow setpriority()/nice() down to this nice (config
-#                  `frame_nice`). Negative nice raises priority.
-#   LimitMEMLOCK — allow mlockall() to lock the whole heap (the frame path
-#                  must never fault out to swap).
+#                  `frame_nice`, plus `-5` for feeders and `tessera-shell`).
+#   LimitMEMLOCK — bounded 512 MiB ceiling for startup `mlockall(MCL_CURRENT)`
+#                  (ADR-0306; avoids granting unlimited memlock across the
+#                  entire user session).
+#   LimitRTTIME  — 2 s session-wide realtime CPU spin safety net; `tessera`
+#                  further tightens its frame thread to 500 ms soft / 1000 ms
+#                  hard with `SIGXCPU` graceful demotion at `run_loop` entry.
 #
 # A per-unit limit can only *request* a ceiling: it is silently clamped to the
 # hard limit of the unit that starts this one, and that is the systemd user
 # manager (`user@UID.service`), which logind creates with the PAM defaults
 # RLIMIT_RTPRIO=0 / RLIMIT_NICE=0 / RLIMIT_MEMLOCK=8MiB. The grant therefore
 # lives in `/usr/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf`
-# and these three lines only keep the request visible next to the code that
-# needs it. The compositor verifies the effective limits at startup and names
-# the missing drop-in instead of failing silently (ADR-0280).
-# Note on GPU preemption (ADR-0302): the three RLIMIT grants above cover CPU
-# scheduling and memory locking, whereas Linux DRM drivers (AMDGPU, i915/Xe,
-# NVIDIA) gate Vulkan `VK_QUEUE_GLOBAL_PRIORITY_HIGH/REALTIME` on `CAP_SYS_NICE`.
-# Packaging or administrators wanting hardware GPU preemption under 3D load should
-# grant `setcap cap_sys_nice+ep /usr/bin/tessera` (and optionally
-# `/usr/bin/tessera-shell` for shell UI GPU preemption). This cannot be granted
-# inside an unprivileged user unit without a system-level grant.
+# and these lines keep the request visible next to the code that needs it. The
+# compositor verifies the effective limits at startup and names the missing
+# drop-in instead of failing silently (ADR-0280, ADR-0306).
+#
+# Note on GPU preemption (ADR-0302, ADR-0305): Linux DRM Vulkan drivers
+# (AMDGPU, i915/Xe, NVIDIA) gate `VK_QUEUE_GLOBAL_PRIORITY_HIGH/REALTIME` on
+# `CAP_SYS_NICE`. Do NOT use `AmbientCapabilities=CAP_SYS_NICE` on this user
+# unit (rejected with EPERM by unprivileged `systemd --user`) or on
+# `user@.service` (leaks capabilities to every user app and breaks `bwrap`).
+# Instead, grant narrow file capabilities at install time:
+#   `setcap cap_sys_nice+ep /usr/bin/tessera` (never `+eip`)
+# and optionally `/usr/bin/tessera-shell`. Both binaries consume `CAP_SYS_NICE`
+# during early initialization (`vkCreateDevice` + frame-thread elevation) and
+# permanently drop all capabilities via `capset(2)` before spawning worker
+# threads, publishing sockets, or forking child processes.
 LimitRTPRIO=50
 LimitNICE=-15
-LimitMEMLOCK=infinity
+LimitMEMLOCK=512M
+LimitRTTIME=2000000

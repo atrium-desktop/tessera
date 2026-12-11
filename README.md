@@ -122,8 +122,8 @@ systemctl --user start --wait tessera.service
 ```
 
 Greeters and TTY logins should use the `tessera-session` wrapper instead; it
-additionally manages the login environment and the `graphical-session.target`
-lifecycle.
+additionally imports the login shell environment into `systemd --user` and
+D-Bus before starting `tessera.service`.
 
 ## Controls
 

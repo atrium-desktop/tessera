@@ -105,7 +105,7 @@ The full variable reference is
 
 When you need to test a workspace build inside your **real** daily session —
 preserving your actual `~/.config/tessera/config.toml`, D-Bus/portal services,
-and the system-granted `LimitRTPRIO` / `LimitNICE` / `LimitMEMLOCK` limits of
+and the system-granted `LimitRTPRIO` / `LimitNICE` / `LimitMEMLOCK` / `LimitRTTIME` limits of
 `tessera.service` without installing to `/usr` or using `sudo` — use
 `scripts/use-dev-session.sh` to manage a user-level systemd drop-in.
 

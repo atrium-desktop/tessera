@@ -5,7 +5,7 @@
 #
 # Use this when you want to test workspace changes inside your real daily
 # session (real `~/.config/tessera`, real D-Bus/portals, and the system-granted
-# `LimitRTPRIO` / `LimitNICE` / `LimitMEMLOCK` limits) and roll back cleanly
+# `LimitRTPRIO` / `LimitNICE` / `LimitMEMLOCK` / `LimitRTTIME` limits) and roll back cleanly
 # afterwards.
 #
 # Usage:

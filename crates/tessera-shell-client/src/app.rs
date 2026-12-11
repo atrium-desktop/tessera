@@ -121,6 +121,13 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     // `WAYLAND_SOCKET` names the endpoint the compositor created for this
     // shell generation; libwayland consumes and unsets it.
     let connection = Connection::connect_to_env()?;
+    // Create the shell's Vulkan device first (consuming `CAP_SYS_NICE` for
+    // `VK_QUEUE_GLOBAL_PRIORITY_HIGH/REALTIME` when granted) and immediately
+    // drop all process capabilities BEFORE spawning Link, Scanner, or tray
+    // worker threads (ADR-0305).
+    let graphics = Graphics::new(&connection)?;
+    tessera_env::capabilities::drop_all_and_log("shell")?;
+
     let (globals, mut event_queue) = registry_queue_init::<App>(&connection)?;
     let qh = event_queue.handle();
     let wake = WakeSignal::new()?;
@@ -148,7 +155,6 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     };
     wl_surface.commit();
 
-    let graphics = Graphics::new(&connection)?;
     // SAFETY: the device is owned by `graphics`, which the App drops after
     // the shell (field order).
     let mut shell = unsafe { Shell::new(graphics.raw_device()) }?;

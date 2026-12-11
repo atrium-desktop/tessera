@@ -381,11 +381,11 @@ impl CompositorRuntime<'_> {
     }
 
     pub(super) fn run_loop(mut self) -> Result<(), Box<dyn std::error::Error>> {
-        // Arm the frame thread's realtime/pin schedule before the first
-        // frame. This is the exact main-thread boundary where the frame loop's
-        // CPU the system should treat as ours, distinct from every compile or
-        // scan worker. No-op when `[compositor]` realtime scheduling is off.
-        sched::arm_frame_thread(&self.sched_plan);
+        // Arm the bounded `RLIMIT_RTTIME` + `SIGXCPU` graceful-demotion
+        // watchdog at the exact frame-loop entry (ADR-0302, ADR-0305).
+        // The frame thread's policy was already applied before capabilities
+        // were dropped; lowering `RLIMIT_RTTIME` requires zero privileges.
+        sched::arm_frame_watchdog();
         self.advance_wallpaper();
         self.sync_output_targets();
         let outputs = self.server.output_infos();
