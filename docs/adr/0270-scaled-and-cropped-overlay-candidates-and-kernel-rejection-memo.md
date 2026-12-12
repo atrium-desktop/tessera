@@ -13,6 +13,7 @@ negative_knowledge: true
 - Status: Accepted
 - Date: 2026-11-28
 - Deciders: Tessera Maintainers
+- Amended by: [ADR-0310](0310-visible-damage-and-overlay-color.md) — matching parametric RGB descriptions can qualify for overlay.
 - Amends: [ADR-0235](0235-overlay-offload-is-a-topmost-opaque-single-surface-candidate.md)
   (`[INV-ARCH-129]` no longer requires identity geometry: a `wp_viewport`
   crop or scale is a candidate when plane `SRC_*`/`CRTC_*` can express it),

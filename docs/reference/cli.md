@@ -112,7 +112,7 @@ persistent compositor settings.
 |---------|--------|
 | `tessera system` | Show the normalized live-system snapshot. |
 | `tessera system status` | Show volume, mute, microphone level/mute/capture state, connectivity, radios, battery, brightness, Do Not Disturb, both audio inventories, and layout state. |
-| `tessera system frame-stats [--watch [100..=60000]]` | Show rolling 256-frame compositor timing percentiles (avg/P50/P95/P99/max), KMS bypass path breakdown (`direct_scanout`/`overlay`/`underlay`/`composited`/`cursor_only`), per-stage averages/maximums, recent slow-frame breakdowns, and client-sampled host CPU/PSI/GPU/memory metrics (ADR-0292). With `--watch`, streams updates (or newline-delimited JSONL with `--json`). |
+| `tessera system frame-stats [--watch [100..=60000]]` | Show rolling 256-frame compositor timing percentiles (avg/P50/P95/P99/max), GPU target damage and repaint percentages weighted by physical pixel count, KMS bypass path breakdown (`direct_scanout`/`overlay`/`underlay`/`composited`/`cursor_only`), per-stage averages/maximums, recent slow-frame breakdowns, and client-sampled host CPU/PSI/GPU/memory metrics (ADR-0292). With `--watch`, streams updates (or newline-delimited JSONL with `--json`). |
 | `tessera system mute` | Toggle mute on the default audio sink. |
 | `tessera system step-volume <-100..100>` | Adjust the default audio sink by a signed percentage step. |
 | `tessera system volume <0..100>` | Set the default audio-sink volume percentage. |

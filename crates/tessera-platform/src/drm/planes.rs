@@ -7,12 +7,13 @@
 //!
 //! The backend always allocates exactly one primary plane per CRTC and at
 //! most one cursor plane per CRTC. Overlay planes are inventoried per CRTC and
-//! may be allocated only through `OverlayPlanePolicy::Enabled` after the
+//! may be allocated only through `PresentationPolicy::Auto` after the
 //! complete plane set passes one atomic `TEST_ONLY` request (ADR-0234,
 //! ADR-0235). Scene concepts never become plane roles.
 
 use super::output::{plane_modifiers, property_map, required_prop};
 use super::*;
+use crate::host::OverlayFormatInfo;
 
 /// The three KMS plane roles. There is deliberately no `Background` or
 /// `AlwaysOnTop` variant: those are scene concepts, not scanout layers.
@@ -29,13 +30,6 @@ pub(super) struct PlaneCapabilities {
     pub(super) handle: plane::Handle,
     pub(super) possible_crtcs: Vec<crtc::Handle>,
     pub(super) formats: Vec<u32>,
-}
-
-/// One format/modifier pair an overlay plane accepts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct OverlayFormatCapabilities {
-    pub(super) fourcc: u32,
-    pub(super) modifiers: Vec<u64>,
 }
 
 /// Atomic properties used to program one overlay plane.
@@ -62,7 +56,7 @@ pub(super) struct OverlayPlaneProperties {
 pub(super) struct OverlayPlaneCapabilities {
     pub(super) handle: plane::Handle,
     pub(super) possible_crtcs: Vec<crtc::Handle>,
-    pub(super) formats: Vec<OverlayFormatCapabilities>,
+    pub(super) formats: Vec<OverlayFormatInfo>,
     /// Driver-declared `zpos` range. `None` means the plane keeps its default
     /// order relative to Primary and Cursor.
     pub(super) zpos: Option<(u64, u64)>,
@@ -208,7 +202,7 @@ pub(super) struct PrimaryPlane {
     /// Alpha formats (`ARGB8888`, `ABGR8888`, `ABGR2101010`, `ARGB2101010`)
     /// and modifiers accepted by Primary for hole-punched underlay commits
     /// (ADR-0277).
-    pub(super) alpha_formats: Vec<OverlayFormatCapabilities>,
+    pub(super) alpha_formats: Vec<OverlayFormatInfo>,
 }
 
 impl PrimaryPlane {
@@ -348,7 +342,7 @@ fn overlay_capabilities(
         .filter_map(|&fourcc| {
             let format = DrmFourcc::try_from(fourcc).ok()?;
             let modifiers = plane_modifiers(card, handle, format).ok()?;
-            (!modifiers.is_empty()).then_some(OverlayFormatCapabilities { fourcc, modifiers })
+            (!modifiers.is_empty()).then_some(OverlayFormatInfo { fourcc, modifiers })
         })
         .collect::<Vec<_>>();
     if formats.is_empty() {
@@ -530,7 +524,7 @@ mod tests {
         let capabilities = OverlayPlaneCapabilities {
             handle,
             possible_crtcs: Vec::new(),
-            formats: vec![OverlayFormatCapabilities {
+            formats: vec![OverlayFormatInfo {
                 fourcc: DrmFourcc::Xrgb8888 as u32,
                 modifiers: vec![0, 7],
             }],
@@ -573,7 +567,7 @@ mod tests {
         let capabilities = OverlayPlaneCapabilities {
             handle,
             possible_crtcs: Vec::new(),
-            formats: vec![OverlayFormatCapabilities {
+            formats: vec![OverlayFormatInfo {
                 fourcc: DrmFourcc::Xrgb8888 as u32,
                 modifiers: vec![0],
             }],

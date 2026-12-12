@@ -301,18 +301,19 @@ impl Server {
                 continue;
             }
 
+            let root_opacity = self.root_render_opacity(root);
             for surface in tree {
                 let surface = unsafe { &*surface };
-                let surface_rect = tessera_primitives::Rect {
-                    origin: surface_draw_origin(surface),
-                    size: surface_logical_size(surface),
-                };
-                let alpha_free_dmabuf = surface.content_is_dmabuf
-                    && surface.dmabuf.as_ref().is_some_and(|buffer| {
-                        tessera_primitives::dmabuf::is_format_opaque(buffer.drm_format)
-                    });
-                if alpha_free_dmabuf && let Some(rect) = intersect_rect(surface_rect, output) {
-                    opaque_coverage.push(rect);
+                if effective_surface_opacity(root_opacity, surface.alpha_multiplier).is_some() {
+                    continue;
+                }
+                let presentation = surface_presentation(surface);
+                let surface_rect = presentation.logical_rect();
+                if presentation.format_opaque {
+                    if let Some(rect) = intersect_rect(surface_rect, output) {
+                        opaque_coverage.push(rect);
+                    }
+                    continue;
                 }
                 let origin = surface_draw_origin(surface);
                 for local in surface.opaque_region.iter().flatten() {
@@ -573,6 +574,7 @@ impl Server {
                     width: s.width,
                     height: s.height,
                     generation: s.generation,
+                    format_opaque: s.shm_opaque,
                     pixels: &s.pixels,
                     geometry: tessera_primitives::SurfaceGeometry {
                         position: origin,
@@ -1142,6 +1144,7 @@ impl Server {
                 width: surface.width,
                 height: surface.height,
                 generation: surface.generation,
+                format_opaque: surface.shm_opaque,
                 pixels: &surface.pixels,
                 geometry: tessera_primitives::SurfaceGeometry {
                     position: surface_draw_origin(surface),
@@ -1321,6 +1324,7 @@ impl Server {
                     width: surface.width,
                     height: surface.height,
                     generation: surface.generation,
+                    format_opaque: surface.shm_opaque,
                     pixels: &surface.pixels,
                     geometry: self.interaction_domain_surface_geometry(
                         surface,
@@ -1482,6 +1486,7 @@ impl Server {
                 width: surface.width,
                 height: surface.height,
                 generation: surface.generation,
+                format_opaque: surface.shm_opaque,
                 pixels: &surface.pixels,
                 geometry: tessera_primitives::SurfaceGeometry {
                     position: surface.position,
@@ -1516,6 +1521,7 @@ impl Server {
                         width: surface.width,
                         height: surface.height,
                         generation: surface.generation,
+                        format_opaque: surface.shm_opaque,
                         pixels: &surface.pixels,
                         geometry: tessera_primitives::SurfaceGeometry {
                             position: surface.position,
@@ -1713,6 +1719,7 @@ impl Server {
                     width: surface.width,
                     height: surface.height,
                     generation: surface.generation,
+                    format_opaque: surface.shm_opaque,
                     pixels: &surface.pixels,
                     geometry: tessera_primitives::SurfaceGeometry {
                         position,
@@ -1843,6 +1850,7 @@ pub(crate) fn surface_pixels_at(
         width: surface.width,
         height: surface.height,
         generation: surface.generation,
+        format_opaque: surface.shm_opaque,
         pixels: &surface.pixels,
         geometry: tessera_primitives::SurfaceGeometry {
             position,

@@ -1,3 +1,6 @@
+mod occlusion;
+pub use occlusion::DesktopOcclusion;
+
 use tessera_primitives::Rect;
 use tessera_primitives::SurfaceDmabuf;
 use tessera_primitives::SurfaceGeometry;
@@ -20,10 +23,8 @@ const MAX_FRAME_DAMAGE_RECTS: usize = 64;
 /// single bounding box, so two unrelated dirty regions (e.g. a video window
 /// plus a status-clock tick) reach the KMS `FB_DAMAGE_CLIPS` hint as two clips
 /// instead of being unioned into one rect that spans the whole output — which
-/// would defeat PSR2 / panel self-refresh. Vulkan's render pass takes a single
-/// `renderArea`, so the renderer feeds it the *union* of the list (see
-/// [`FrameDamage::area_union`]); the per-rect fidelity is preserved only for
-/// the KMS hint.
+/// would defeat PSR2 / panel self-refresh. The canvas also uses the disjoint
+/// rectangles for clears, draw scissors and output encoding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameDamage {
     /// Nothing visible changed: rendering and presentation may be skipped.
@@ -373,6 +374,16 @@ impl FrameDamage {
         }
     }
 
+    /// Resolve the scope of a pass that will actually be recorded. An empty
+    /// canvas scope clears and draws the full destination. A skipped frame
+    /// never takes this path and contributes no pixels to telemetry.
+    pub fn for_canvas_repaint(scope: optics_gfx::Damage) -> Self {
+        match Self::from_gfx_damage(scope) {
+            Self::None => Self::Full,
+            other => other,
+        }
+    }
+
     /// Convert an engine verdict into the compositor's value type.
     ///
     /// gfx rectangles are physical-pixel floats; the compositor's damage is
@@ -516,6 +527,7 @@ impl SurfaceDamageFrame for SurfaceDmabuf {
 /// did not change.
 #[derive(Clone, Copy)]
 struct SurfaceDamageBaseline {
+    layer: Option<occlusion::Layer>,
     generation: u64,
     placement: SurfacePlacement,
 }
@@ -554,17 +566,8 @@ pub struct SurfacePlacement {
 impl SurfacePlacement {
     /// Resolve the placement the renderer will draw this frame with.
     ///
-    /// Mirrors `destination_size` plus the transition override in
-    /// `tessera-composite::lib` (the draw path two calls down) and
-    /// `SurfacePresentation::logical_extent` in `tessera-desktop` (the
-    /// ownership path). The draw path and this function must agree exactly,
-    /// because damage validity is precisely "the renderer drew the same
-    /// rectangle the damage pass assumed"; `placement_agreement` in
-    /// `tessera-composite` asserts that over a matrix of states.
-    ///
-    /// `logical_extent` deliberately ignores `transition_size` — it answers
-    /// "which model rect does this surface own", which does not move while a
-    /// transition animates — and agrees on every non-transition case.
+    /// Both texture paths use this placement directly. The desktop ownership
+    /// query shares its logical extent and ignores transient size overrides.
     pub fn resolve(geometry: &SurfaceGeometry, width: i32, height: i32) -> Self {
         let source = geometry.surface_source(width, height);
         let surface_extent = geometry.surface_extent(width, height);
@@ -658,6 +661,7 @@ impl SurfacePlacement {
 }
 
 struct SurfaceDamageSample<'a> {
+    stack: &'a DesktopOcclusion,
     id: usize,
     generation: u64,
     damage: &'a [Rect],
@@ -870,6 +874,7 @@ fn accumulate_surface(
     changed_overlay_surfaces: &mut Vec<usize>,
 ) {
     let SurfaceDamageSample {
+        stack,
         id,
         generation,
         damage,
@@ -877,9 +882,11 @@ fn accumulate_surface(
         placement,
     } = sample;
     let previous = old.get(&id).copied();
+    let layer = stack.layer(id);
     new.insert(
         id,
         SurfaceDamageBaseline {
+            layer,
             generation,
             placement,
         },
@@ -892,7 +899,9 @@ fn accumulate_surface(
         return;
     };
 
-    if previous.placement != placement {
+    // A restack or loss of opacity can expose previously suppressed updates
+    // even when no buffer or geometry changed. Never cull structural damage.
+    if previous.placement != placement || previous.layer != layer {
         // The surface moved, resized, re-viewport'd, or changed transition
         // extent. Repaint both the rect it vacated and the one it now covers.
         // Each is the surface's *visual footprint*, not its buffer rectangle:
@@ -916,6 +925,19 @@ fn accumulate_surface(
             }
             total_rects.extend(placed);
         } else {
+            let trace = log::log_enabled!(target: "tessera.damage.assess", log::Level::Trace);
+            let area = |rects: &[Rect]| {
+                rects
+                    .iter()
+                    .map(|r| i64::from(r.size.w) * i64::from(r.size.h))
+                    .fold(0i64, i64::saturating_add)
+            };
+            let submitted = trace.then(|| area(&placed));
+            let placed = stack.visible(layer, placed);
+            if let Some(submitted) = submitted {
+                log::trace!(target: "tessera.damage.assess",
+                    "metric=damage.visibility id={id} generation={generation} submitted_area={submitted} visible_area={}", area(&placed));
+            }
             total_rects.extend(placed.iter().copied());
             primary_rects.extend(placed);
         }
@@ -966,6 +988,25 @@ impl ClientDamageTracker {
         frames: impl IntoIterator<Item = &'f dyn SurfaceDamageFrame>,
         offloaded_surface_ids: &[usize],
     ) -> SplitClientDamage {
+        self.assess_scene(frames, offloaded_surface_ids, &DesktopOcclusion::default())
+    }
+
+    /// Only stable desktop content deltas are eligible for occlusion. Other
+    /// surfaces (shell, cursor, lock) have no rank in the desktop stack.
+    pub fn assess_scene<'f>(
+        &mut self,
+        frames: impl IntoIterator<Item = &'f dyn SurfaceDamageFrame>,
+        offloaded_surface_ids: &[usize],
+        stack: &DesktopOcclusion,
+    ) -> SplitClientDamage {
+        // An underlay punches a transparent hole in Primary. Its visible
+        // ordering cannot be used as a proof for an ordinary canvas.
+        let empty = DesktopOcclusion::default();
+        let stack = if offloaded_surface_ids.is_empty() {
+            stack
+        } else {
+            &empty
+        };
         // Swap in place instead of allocating a fresh HashMap every frame.
         std::mem::swap(&mut self.last, &mut self.scratch);
         let old = &self.scratch;
@@ -980,6 +1021,7 @@ impl ClientDamageTracker {
         for frame in frames {
             surfaces += 1;
             let sample = SurfaceDamageSample {
+                stack,
                 id: frame.id(),
                 generation: frame.generation(),
                 damage: frame.damage(),

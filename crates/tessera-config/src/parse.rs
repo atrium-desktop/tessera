@@ -307,6 +307,7 @@ impl Config {
                 "must not be empty",
             ));
         }
+        validate_input_method(&cfg.input_method, &mut diagnostics);
         if diagnostics.is_empty() {
             Ok(cfg)
         } else {
@@ -761,6 +762,31 @@ fn validate_lock_screen(config: &LockScreenConfig, diagnostics: &mut Vec<Diagnos
                     "is only valid when lock_screen.background.mode is 'solid'",
                 ));
             }
+        }
+    }
+}
+
+fn validate_input_method(cfg: &InputMethodConfig, diagnostics: &mut Vec<Diagnostic>) {
+    let Some((program, args)) = cfg.command.split_first() else {
+        return;
+    };
+    if program.trim().is_empty() || program.contains('\0') {
+        diagnostics.push(Diagnostic::new(
+            Some("input_method.command.0".into()),
+            "program must not be empty or contain NUL bytes",
+        ));
+    } else if program.contains('/') && !program.starts_with('/') {
+        diagnostics.push(Diagnostic::new(
+            Some("input_method.command.0".into()),
+            "program must be an absolute path or a bare executable name on PATH",
+        ));
+    }
+    for (index, arg) in args.iter().enumerate() {
+        if arg.contains('\0') {
+            diagnostics.push(Diagnostic::new(
+                Some(format!("input_method.command.{}", index + 1)),
+                "argument must not contain NUL bytes",
+            ));
         }
     }
 }

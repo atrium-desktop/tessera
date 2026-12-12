@@ -24,6 +24,8 @@ pub struct TrayCell {
     pub title: String,
     /// Whether the item exposes a `com.canonical.dbusmenu` context menu.
     pub has_menu: bool,
+    /// An item that requests a menu on primary click.
+    pub item_is_menu: bool,
     /// Whether an icon texture was uploaded for this cell.
     pub textured: bool,
 }
@@ -102,6 +104,7 @@ impl TrayProjection {
                 key: item.key.clone(),
                 title: item.title.clone(),
                 has_menu: item.has_menu,
+                item_is_menu: item.item_is_menu,
                 textured: self.textures.contains_key(&item.key),
             });
         }

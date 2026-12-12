@@ -587,6 +587,22 @@ fn committed_opaque_region_culls_a_fully_covered_window_tree() {
     assert!(occluded.contains(&background_id));
     assert!(!occluded.contains(&foreground_id));
 
+    // Client alpha must veto both declared and format-derived coverage.
+    foreground.alpha_multiplier = 0.5;
+    assert!(!server.occluded_window_ids().contains(&background_id));
+    foreground.opaque_region = None;
+    foreground.shm_opaque = true;
+    assert!(!server.occluded_window_ids().contains(&background_id));
+    assert!(
+        server
+            .toplevel_frames()
+            .iter()
+            .all(|frame| frame.opaque_region.is_none())
+    );
+    foreground.alpha_multiplier = 1.0;
+    assert!(server.occluded_window_ids().contains(&background_id));
+    assert!(server.toplevel_frames()[0].format_opaque);
+
     let physical_windows = server
         .client_surface_frames()
         .into_iter()

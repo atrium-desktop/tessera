@@ -296,7 +296,7 @@ pub(super) fn drive_read_loop<H: Handler>(
         return (None, None, false);
     }
     // Older clients are answered at their own version; version-gated
-    // behavior (such as dmabuf streams and v38 computer-use operations)
+    // behavior (such as dmabuf streams and v40 computer-use operations)
     // keys off the negotiated version.
     let negotiated_version = version.min(PROTOCOL_VERSION);
     if tx
@@ -350,6 +350,13 @@ pub(super) fn drive_read_loop<H: Handler>(
         let lease_alive = active_lease
             .as_ref()
             .is_some_and(|(_, deadline)| std::time::Instant::now() < *deadline);
+        let authorize = |decision| match decision {
+            AuthorizationDecision::Permit => true,
+            AuthorizationDecision::Ask(op) => {
+                grant_authorize(handler, conn_id, principal.as_deref(), op).unwrap_or(false)
+            }
+            AuthorizationDecision::Deny => false,
+        };
         let policy_scope = live_scope.resolve(handler);
         let can_read_policy = policy_scope
             .as_ref()
@@ -894,6 +901,12 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::Settings {
+                action: tessera_protocol::SettingsAction::SetHotZones { .. },
+                ..
+            } if negotiated_version < 39 => Response::Error {
+                message: "Hot zone settings require protocol version 39".into(),
+            },
+            Request::Settings {
                 expected_revision,
                 action,
             } => {
@@ -955,7 +968,11 @@ pub(super) fn drive_read_loop<H: Handler>(
             }
             Request::InteractionDomain { action } => {
                 let current_scope = live_scope.resolve(handler);
-                let mut rejection = if !granted.interaction_domain {
+                let mut rejection = if principal.is_some()
+                    && let Err(message) = action.validate_agent_transfer(negotiated_version)
+                {
+                    Some(message.to_owned())
+                } else if !granted.interaction_domain {
                     Some("InteractionDomain requires the interaction_domain capability".to_owned())
                 } else if !lease_alive {
                     Some("privileged capability lease expired".to_owned())
@@ -1450,26 +1467,11 @@ pub(super) fn drive_read_loop<H: Handler>(
                 region,
             } => {
                 let current_scope = live_scope.resolve(handler);
-                let (authorized, via_grant) = match current_scope
-                    .as_ref()
-                    .map(|scope| scope.decide_interaction_domain_capture(interaction_domain))
-                {
-                    Some(AuthorizationDecision::Permit) => (true, false),
-                    Some(AuthorizationDecision::Ask(op)) => {
-                        match grant_authorize(handler, conn_id, principal.as_deref(), op) {
-                            Ok(true) => (
-                                current_scope.as_ref().is_some_and(|scope| {
-                                    scope.permits_interaction_domain_capture_target(
-                                        interaction_domain,
-                                    )
-                                }),
-                                true,
-                            ),
-                            Ok(false) | Err(_) => (false, false),
-                        }
-                    }
-                    _ => (false, false),
-                };
+                let authorized = current_scope.filter(|scope| {
+                    granted.interaction_domain
+                        && lease_alive
+                        && authorize(scope.decide_interaction_domain_capture(interaction_domain))
+                });
                 let response = if !granted.interaction_domain {
                     Response::Error {
                         message:
@@ -1480,37 +1482,31 @@ pub(super) fn drive_read_loop<H: Handler>(
                     Response::Error {
                         message: "privileged capability lease expired".into(),
                     }
-                } else if !authorized {
-                    Response::Error {
-                        message: "out of scope".into(),
-                    }
-                } else if let Err(message) = handler.authorize_agent_interaction_domain_capture(
-                    principal.as_deref(),
-                    interaction_domain,
-                ) {
-                    Response::Error { message }
-                } else {
-                    match handler.capture_interaction_domain(
-                        conn_id,
-                        principal.as_deref(),
-                        interaction_domain,
-                        region,
-                    ) {
+                } else if let Some(authorized) = authorized {
+                    match handler
+                        .authorize_agent_interaction_domain_capture(
+                            principal.as_deref(),
+                            interaction_domain,
+                        )
+                        .and_then(|()| {
+                            handler.capture_interaction_domain(
+                                conn_id,
+                                principal.as_deref(),
+                                interaction_domain,
+                                region,
+                            )
+                        }) {
                         Ok(payload) if payload.capture.interaction_domain == interaction_domain => {
                             let lease_deadline = active_lease
                                 .as_ref()
                                 .map(|(_, deadline)| *deadline)
                                 .expect("granted InteractionDomain capability has an active lease");
-                            if std::time::Instant::now() >= lease_deadline {
-                                Response::Error {
-                                    message: "privileged capability lease expired".into(),
-                                }
-                            } else if tx
+                            if tx
                                 .send(Outbound::CaptureInteractionDomain {
                                     payload,
                                     lease_deadline,
                                     scope: live_scope.clone(),
-                                    via_grant,
+                                    authorized,
                                 })
                                 .is_err()
                             {
@@ -1519,13 +1515,22 @@ pub(super) fn drive_read_loop<H: Handler>(
                                 continue;
                             }
                         }
-                        Ok(payload) => Response::Error {
-                            message: format!(
-                                "capture handler returned InteractionDomain {} for requested InteractionDomain {}",
-                                payload.capture.interaction_domain.0, interaction_domain.0
-                            ),
-                        },
+                        Ok(payload) => {
+                            handler.discard_observation(
+                                conn_id,
+                                principal.as_deref(),
+                                &payload.capture.observation.token,
+                            );
+                            Response::Error {
+                                message: "capture handler returned a different InteractionDomain"
+                                    .into(),
+                            }
+                        }
                         Err(message) => Response::Error { message },
+                    }
+                } else {
+                    Response::Error {
+                        message: "out of scope".into(),
                     }
                 };
                 audit_capability_response(
@@ -1542,24 +1547,12 @@ pub(super) fn drive_read_loop<H: Handler>(
                 // `control` plus an explicit CaptureWindow scope decision for
                 // this exact window — never inherited through None-means-all.
                 let current_scope = live_scope.resolve(handler);
-                let (authorized, via_grant) = match current_scope
+                let decision = current_scope
                     .as_ref()
-                    .map(|scope| scope.decide_window_capture(window))
-                {
-                    Some(AuthorizationDecision::Permit) => (true, false),
-                    Some(AuthorizationDecision::Ask(op)) => {
-                        match grant_authorize(handler, conn_id, principal.as_deref(), op) {
-                            Ok(true) => (
-                                current_scope
-                                    .as_ref()
-                                    .is_some_and(|scope| scope.permits_window(window)),
-                                true,
-                            ),
-                            Ok(false) | Err(_) => (false, false),
-                        }
-                    }
-                    _ => (false, false),
-                };
+                    .map_or(AuthorizationDecision::Deny, |scope| {
+                        scope.decide_window_capture(window)
+                    });
+                let via_grant = matches!(decision, AuthorizationDecision::Ask(_));
                 let response = if !granted.control {
                     Response::Error {
                         message: "CaptureWindow requires the control capability".into(),
@@ -1568,7 +1561,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                     Response::Error {
                         message: "privileged capability lease expired".into(),
                     }
-                } else if !authorized {
+                } else if !authorize(decision) {
                     Response::Error {
                         message: "out of scope".into(),
                     }
@@ -1627,45 +1620,61 @@ pub(super) fn drive_read_loop<H: Handler>(
             }
             Request::ObserveInteractionDomain { interaction_domain } => {
                 let current_scope = live_scope.resolve(handler);
-                let authorized = match current_scope
-                    .as_ref()
-                    .map(|scope| scope.decide_interaction_domain_observation(interaction_domain))
-                {
-                    Some(AuthorizationDecision::Permit) => true,
-                    Some(AuthorizationDecision::Ask(op)) => {
-                        grant_authorize(handler, conn_id, principal.as_deref(), op).unwrap_or(false)
-                    }
-                    _ => false,
-                };
+                let authorized = current_scope.filter(|scope| {
+                    granted.query
+                        && authorize(
+                            scope.decide_interaction_domain_observation(interaction_domain),
+                        )
+                });
                 let response = if !granted.query {
                     Response::Error {
                         message: "ObserveInteractionDomain requires the query capability".into(),
                     }
-                } else if !authorized {
-                    Response::Error {
-                        message: "out of scope".into(),
-                    }
-                } else if let Err(message) = handler.authorize_agent_interaction_domain_capture(
-                    principal.as_deref(),
-                    interaction_domain,
-                ) {
-                    Response::Error { message }
-                } else {
-                    match handler.observe_interaction_domain(
-                        conn_id,
-                        principal.as_deref(),
-                        interaction_domain,
-                    ) {
+                } else if let Some(authorized) = authorized {
+                    match handler
+                        .authorize_agent_interaction_domain_capture(
+                            principal.as_deref(),
+                            interaction_domain,
+                        )
+                        .and_then(|()| {
+                            handler.observe_interaction_domain(
+                                conn_id,
+                                principal.as_deref(),
+                                interaction_domain,
+                            )
+                        }) {
                         Ok(observation)
                             if observation.snapshot.interaction_domain == interaction_domain =>
                         {
-                            Response::InteractionDomainObserved { observation }
+                            if tx
+                                .send(Outbound::Observation {
+                                    observation,
+                                    scope: live_scope.clone(),
+                                    authorized,
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                            continue;
                         }
-                        Ok(_) => Response::Error {
-                            message: "observation handler returned a different InteractionDomain"
-                                .into(),
-                        },
+                        Ok(observation) => {
+                            handler.discard_observation(
+                                conn_id,
+                                principal.as_deref(),
+                                &observation.token,
+                            );
+                            Response::Error {
+                                message:
+                                    "observation handler returned a different InteractionDomain"
+                                        .into(),
+                            }
+                        }
                         Err(message) => Response::Error { message },
+                    }
+                } else {
+                    Response::Error {
+                        message: "out of scope".into(),
                     }
                 };
                 audit_capability_response(
@@ -1806,7 +1815,7 @@ pub(super) fn drive_read_loop<H: Handler>(
             }
             Request::LookupActorAction {
                 interaction_domain,
-                action_id,
+                key,
             } => {
                 let current_scope = live_scope.resolve(handler);
                 let authorized = match current_scope
@@ -1839,7 +1848,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                         scope_name.as_deref(),
                         scope,
                         interaction_domain,
-                        action_id,
+                        key,
                     ) {
                         Ok(disposition) => Response::ActorActionDisposition { disposition },
                         Err(message) => Response::Error { message },
@@ -1867,37 +1876,22 @@ pub(super) fn drive_read_loop<H: Handler>(
                 timeout_ms,
             } => {
                 let current_scope = live_scope.resolve(handler);
-                let obs_authorized = match current_scope
-                    .as_ref()
-                    .map(|scope| scope.decide_interaction_domain_observation(interaction_domain))
-                {
-                    Some(AuthorizationDecision::Permit) => true,
-                    Some(AuthorizationDecision::Ask(op)) => {
-                        grant_authorize(handler, conn_id, principal.as_deref(), op).unwrap_or(false)
-                    }
-                    _ => false,
-                };
-                let pixel_authorized = if predicate.requires_pixel_grant() {
-                    match current_scope
-                        .as_ref()
-                        .map(|scope| scope.decide_interaction_domain_capture(interaction_domain))
-                    {
-                        Some(AuthorizationDecision::Permit) => true,
-                        Some(AuthorizationDecision::Ask(op)) => {
-                            grant_authorize(handler, conn_id, principal.as_deref(), op)
-                                .unwrap_or(false)
-                        }
-                        _ => false,
-                    }
-                } else {
-                    true
-                };
+                let authorized = current_scope.as_ref().is_some_and(|scope| {
+                    granted.query
+                        && authorize(
+                            scope.decide_interaction_domain_observation(interaction_domain),
+                        )
+                        && (!predicate.requires_pixel_grant()
+                            || authorize(
+                                scope.decide_interaction_domain_capture(interaction_domain),
+                            ))
+                });
                 if !granted.query {
                     Response::Error {
                         message: "WaitForInteractionDomainChange requires the query capability"
                             .into(),
                     }
-                } else if !obs_authorized || !pixel_authorized {
+                } else if !authorized {
                     Response::Error {
                         message: "out of scope".into(),
                     }
@@ -1911,13 +1905,25 @@ pub(super) fn drive_read_loop<H: Handler>(
                         conn_id,
                         principal.as_deref(),
                         scope_name.as_deref(),
-                        scope,
+                        scope.clone(),
                         interaction_domain,
                         after_cursor,
-                        predicate,
+                        predicate.clone(),
                         timeout_ms,
                     ) {
-                        Ok(outcome) => Response::InteractionDomainChangeWaited { outcome },
+                        Ok(outcome) => {
+                            let delivery = writer::ActorWaitDelivery {
+                                binding: live_scope.clone(),
+                                authorized: scope,
+                                domain: interaction_domain,
+                                predicate,
+                                outcome,
+                            };
+                            if tx.send(Outbound::ActorWait(delivery)).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
                         Err(message) => Response::Error { message },
                     }
                 } else {

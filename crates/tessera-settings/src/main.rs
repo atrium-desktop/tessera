@@ -10,7 +10,7 @@ Usage: tessera-settings [OPTIONS] [PAGE]
 Open Tessera Settings. When a Settings window is already open, it switches
 to PAGE instead of opening a second window.
 
-Pages: display, input, power, appearance, dock, accessibility, users,
+Pages: display, input, power, appearance, dock, hot-zones, accessibility, users,
        window-rules
 
 Options:

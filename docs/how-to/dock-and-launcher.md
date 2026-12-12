@@ -6,13 +6,12 @@ actions from the compositor chrome.
 ## Identify a Dock Application
 
 1. Move the pointer over an application icon in the Dock.
-2. Keep the pointer on that icon for about 300 milliseconds.
-3. Read the application name above the animated icon.
+2. Read the application name in the callout bubble pointing at the icon.
 
-The name follows the icon while the Dock magnification settles. Moving to a
-different icon restarts the delay, and leaving the Dock hides the name. The
-full-screen launcher keeps application names below their cells instead of
-using this hover label.
+The name callout follows the icon while the Dock magnification settles for both
+closed and running applications. Moving to a different icon updates the label,
+and leaving the Dock hides it. The full-screen launcher keeps application names
+below their cells instead of using this hover label.
 
 ## Reveal a Hidden Dock
 
@@ -107,16 +106,18 @@ pinning.
 Use the application menu:
 
 1. Right-click a Dock tile.
-2. Select `Keep in Dock` to pin a transient application, or `Remove from Dock`
-   to unpin a pinned one.
+2. Hover `Options` and select `Keep in Dock` to toggle whether the application
+   stays pinned in the Dock.
 
-Or drag the tile across the divider:
+Or drag the tile:
 
 1. Press a tile and drag it. Neighbouring tiles shift aside to preview the
    landing slot.
 2. Drop a transient tile inside the pinned strip to pin it at that position.
-   Drop a pinned tile past the divider to unpin it; if it is still running,
-   it stays as a transient tile.
+3. Drag a pinned tile away from the Dock until it turns translucent and the
+   `Remove` callout appears above it (or drop it past the divider), then
+   release to remove it from the Dock. If it is still running, it stays in the
+   transient section.
 
 Both paths write the change back to the `[dock] pinned` list in the
 [Configuration Reference](../reference/config.md#dock). To opt into automatic
@@ -124,52 +125,27 @@ selection, empty the list and set `autopopulate = true`.
 
 ## Use the Application Menu
 
-1. Right-click an application icon or launcher cell.
-2. Select a window title to focus or restore that window.
+1. Right-click an application icon in the Dock.
+2. Select a window title (marked with a window icon and a checkmark on the
+   active window) to focus or restore that window.
 3. Select `Open` or `New Window` to start another instance.
-4. Select `Minimize Window` or `Minimize All Windows` to hide windows while
-   keeping their clients alive.
-5. Select `Always on Top` to keep a window above every normal window, or
-   `Not Always on Top` to release it.
-6. Select `Close Window` or `Close All Windows` to request a graceful close.
+4. Hover `Options` to open the submenu:
+   - Toggle `Keep in Dock` (checked when pinned).
+   - For a single visible non-fullscreen window, toggle `Maximize Window` /
+     `Restore Window` or `Always on Top` (checked when pinned on top).
+5. Select `Show All Windows` to open the Overview.
+6. Select `Hide` (or `Show` when all windows are minimized) to minimize or
+   restore the application's windows.
+7. Select `Quit` to request a graceful close of the application's windows.
 
-The Maximize/Restore and Always on Top rows appear only in the Dock menu, and
-only while the application has exactly one window that is not a read-only
-mirror, minimized, or fullscreen. With several windows, the menu cannot know
-which one you mean, so it offers only application-wide actions. Use the window
-controls on its live preview cards instead (see below). Windows kept on top
-show `▲` after their title in the menu's window list.
+An always-on-top window stays above normal windows but below compositor chrome
+such as the Dock. The flag lasts until you clear it or the session ends. Press
+`Super+Shift+T` to toggle it for the focused window.
 
-An always-on-top window stays above normal windows but below compositor
-chrome such as the Dock. The flag lasts until you clear it or the session
-ends. Press `Super+Shift+T` to toggle it for the focused window.
-
-The menu is anchored to the owning application icon or cell rather than the
-pointer position. A Dock menu opens above its icon when space permits and
-freezes the current Dock magnification so the menu does not move while you
-use it. Menus near an output edge move or change side to remain visible.
-
-Minimized windows remain in the menu. Select a minimized window title to
-restore and focus it. An application with several windows lists each window
-before the application-wide actions.
-
-Press `Escape` or click outside the menu to dismiss it. When the menu is open
-inside the launcher, the first `Escape` dismisses the menu and leaves the
-launcher open; press `Escape` again to close the launcher.
-
-## Control One Window from Its Live Preview
-
-Rest the pointer on a running application's Dock tile to open live previews
-of its windows. The previews stay open while you move from the tile toward
-them, even when the path crosses neighbouring tiles.
-
-1. Hover a preview card to show its window controls in the top-right corner.
-2. Select `▲` to keep that window on top, or select it again to release it.
-3. Select `×` to request a graceful close of that window.
-4. Right-click the card for a menu that acts on that window only.
-
-A window that is kept on top shows a lit `▲` badge on its card even when you
-are not hovering it, so you can tell several windows of one application apart.
+The menu opens as a callout anchored to the owning application icon with its
+pointer aligned to the icon centre, freezing Dock magnification while open.
+Use `Up`/`Down`/`Left`/`Right`/`Enter` to navigate by keyboard, or press
+`Escape` / click outside the menu to dismiss it.
 
 ## Manage a Borderless Application Window
 

@@ -23,7 +23,11 @@ enum Kind {
 /// Render the split capture in `capture_format`, run `kind` over it, draw
 /// capture + slab to an RGBA8 offscreen surface, and return its pixels. `None`
 /// without Vulkan.
-fn render(kind: Kind, capture_format: Format) -> Option<Vec<u8>> {
+fn render(
+    kind: Kind,
+    capture_format: Format,
+    beak: Option<tessera_material::Beak>,
+) -> Option<Vec<u8>> {
     let device = optics_gfx::Device::new(true, &[], &[], 0).ok()?;
     let surface = optics_gfx::Surface::offscreen(&device, W, H).unwrap();
     let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
@@ -83,6 +87,8 @@ fn render(kind: Kind, capture_format: Format) -> Option<Vec<u8>> {
                         shadow_blur: 0.0,
                         shadow_offset_y: 0.0,
                         noise_intensity: Some(0.0),
+                        curvature: if beak.is_some() { 1.0 } else { 0.0 },
+                        beak,
                     }],
                     FrostedParams::default(),
                 )
@@ -113,9 +119,10 @@ fn render(kind: Kind, capture_format: Format) -> Option<Vec<u8>> {
                         frost_strength: Some(4.0),
                         tint_strength: Some(0.0),
                         saturation: None,
-                        curvature: None,
+                        curvature: beak.map(|_| 1.0),
                         contact_ao: None,
                         ambient_fresnel: None,
+                        beak,
                     }],
                     LiquidGlassParams::default(),
                 )
@@ -175,7 +182,7 @@ fn assert_body_mixes_the_split(pixels: &[u8], what: &str) {
 
 #[test]
 fn frosted_filter_blurs_the_backdrop_inside_its_body_only() {
-    let Some(pixels) = render(Kind::Frosted, Format::Rgba8Unorm) else {
+    let Some(pixels) = render(Kind::Frosted, Format::Rgba8Unorm, None) else {
         eprintln!("skipping: no Vulkan device");
         return;
     };
@@ -184,7 +191,7 @@ fn frosted_filter_blurs_the_backdrop_inside_its_body_only() {
 
 #[test]
 fn liquid_glass_filter_composites_a_lens_inside_its_body_only() {
-    let Some(pixels) = render(Kind::Glass, Format::Rgba8Unorm) else {
+    let Some(pixels) = render(Kind::Glass, Format::Rgba8Unorm, None) else {
         eprintln!("skipping: no Vulkan device");
         return;
     };
@@ -196,7 +203,7 @@ fn liquid_glass_filter_composites_a_lens_inside_its_body_only() {
 /// format rather than reject it (ADR-0282).
 #[test]
 fn frosted_filter_runs_the_16f_variant() {
-    let Some(pixels) = render(Kind::Frosted, Format::Rgba16Sfloat) else {
+    let Some(pixels) = render(Kind::Frosted, Format::Rgba16Sfloat, None) else {
         eprintln!("skipping: no Vulkan device");
         return;
     };
@@ -205,9 +212,38 @@ fn frosted_filter_runs_the_16f_variant() {
 
 #[test]
 fn liquid_glass_filter_runs_the_16f_variant() {
-    let Some(pixels) = render(Kind::Glass, Format::Rgba16Sfloat) else {
+    let Some(pixels) = render(Kind::Glass, Format::Rgba16Sfloat, None) else {
         eprintln!("skipping: no Vulkan device");
         return;
     };
     assert_body_mixes_the_split(&pixels, "liquid glass 16f");
+}
+
+#[test]
+fn frosted_and_liquid_glass_callout_beaks_sample_blurred_backdrop() {
+    let beak = tessera_material::Beak {
+        side: tessera_material::BeakSide::Bottom,
+        offset: 0.0,
+        width: 32.0,
+        height: 16.0,
+    };
+    // Body bottom is y = 24 + 48 = 72; beak protrudes down to y = 88 at x = 64.
+    for (kind, label) in [(Kind::Frosted, "frosted beak"), (Kind::Glass, "glass beak")] {
+        let Some(pixels) = render(kind, Format::Rgba8Unorm, Some(beak)) else {
+            eprintln!("skipping: no Vulkan device");
+            return;
+        };
+        let inside_beak = pixel(&pixels, W / 2, 80);
+        let (hi, lo) = red_blue(inside_beak);
+        assert!(
+            lo > 40 && hi > 40,
+            "{label}: pixel inside beak {inside_beak:?} did not composite blurred backdrop"
+        );
+        let outside_beak = pixel(&pixels, 34, 80);
+        let (hi, lo) = red_blue(outside_beak);
+        assert!(
+            hi > 180 && lo < 60,
+            "{label}: pixel beside beak {outside_beak:?} bled outside the beak silhouette"
+        );
+    }
 }

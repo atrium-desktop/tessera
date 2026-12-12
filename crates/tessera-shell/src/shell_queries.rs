@@ -206,6 +206,7 @@ impl Shell {
     /// with keyboard-owned state, such as the launcher or an application
     /// context menu, override [`Chrome::key_char`]; others no-op.
     pub fn key_char(&mut self, kc: tessera_primitives::input::KeyChar) {
+        self.dirty = true;
         let modal_active = self
             .components
             .iter()
@@ -216,9 +217,7 @@ impl Shell {
             || window_switcher_active
             || self.immersive_elsewhere
             || self.components.iter().any(|component| {
-                component.pivot_active()
-                    || component.control_center_active()
-                    || component.overview_active()
+                component.pivot_active() || component.sheet_active() || component.overview_active()
             });
         let dock_expanded = self.dock_expanded_elsewhere
             || self
@@ -252,7 +251,7 @@ impl Shell {
             .iter()
             .any(|component| component.pivot_active());
         if opening {
-            self.broadcast_command(ChromeCommand::CloseControlCenter);
+            self.close_sheets();
             self.broadcast_command(ChromeCommand::CloseOverview);
         }
         self.broadcast_command(ChromeCommand::TogglePivot);
@@ -529,7 +528,7 @@ impl Shell {
             || self
                 .components
                 .iter()
-                .any(|c| c.pivot_active() || c.control_center_active() || c.overview_active());
+                .any(|c| c.pivot_active() || c.sheet_active() || c.overview_active());
         if modal_active
             || window_switcher_active
             || exclusive_presentation_active

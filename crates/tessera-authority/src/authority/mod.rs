@@ -22,8 +22,8 @@ pub use identity::{ActorPrincipal, AgentIdentity, PairedAgent};
 pub use observation::{
     ActorActionIntent, ActorActionReceipt, ActorActionRefusal, ActorBinding, ActorCoordinateSpace,
     ActorInputAction, CaptureImageMapping, DirectedSceneSnapshot, InteractionDomainObservation,
-    ObservationLeaseRegistry, ObservationSnapshot, ObservationToken, ObservedSurfaceRecord,
-    ObservedWindow, ResolvedActorAction, ValidatedActorAction,
+    MAX_COMMIT_TEXT_BYTES, ObservationLeaseRegistry, ObservationSnapshot, ObservationToken,
+    ObservedSurfaceRecord, ObservedWindow, ResolvedActorAction, ValidatedActorAction,
 };
 pub use policy::{
     Action, AppIdentity, AuthorizationContext, ComponentId, DenyReason, DeviceClass,
@@ -31,7 +31,7 @@ pub use policy::{
     PolicyEffect, PolicyEngine, PolicyRule, PolicySet, Principal, PromptKind, Resource,
     SettingNamespace, WindowSelector, WindowStateKind, WorkspaceSelector,
 };
-pub use receipt::{ActionDisposition, ActionDispositionRegistry};
+pub use receipt::{ActionDisposition, ActionDispositionRegistry, ActorActionKey};
 pub use resource::{
     ActorResource, FilesystemAccess, ResourceGrant, ResourceGrantId, ResourceGrantRegistry,
 };

@@ -264,6 +264,12 @@ type SubId = u64;
 #[derive(Debug)]
 enum Outbound {
     Response(Response),
+    Observation {
+        observation: InteractionDomainObservation,
+        scope: LiveScopeBinding,
+        authorized: Scope,
+    },
+    ActorWait(writer::ActorWaitDelivery),
     Event(Event),
     /// Zero-copy fan-out for unified observability bus entries (ADR-0260):
     /// the broadcaster clones only the `Arc`, and each connection's writer
@@ -287,9 +293,7 @@ enum Outbound {
         payload: CaptureInteractionDomainPayload,
         lease_deadline: std::time::Instant,
         scope: LiveScopeBinding,
-        /// The request was authorized through a runtime grant rather than
-        /// the scope's pregranted operations (ADR-0088).
-        via_grant: bool,
+        authorized: Scope,
     },
     CaptureWindow {
         payload: CaptureWindowPayload,

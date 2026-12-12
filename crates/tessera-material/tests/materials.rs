@@ -29,6 +29,8 @@ fn frosted_group_mapping() {
         shadow_blur: 10.0,
         shadow_offset_y: 4.0,
         noise_intensity: Some(0.02),
+        curvature: 1.0,
+        beak: None,
     };
 
     let raw = group.as_raw();
@@ -42,4 +44,6 @@ fn frosted_group_mapping() {
     assert_eq!(raw.tint_strength, 0.3);
     assert_eq!(raw.saturation, -1.0); // Sentinel
     assert_eq!(raw.noise_intensity, 0.02);
+    assert_eq!(raw.curvature, 1.0);
+    assert_eq!(raw.beak.side, 0);
 }

@@ -11,6 +11,7 @@ negative_knowledge: true
 # 0300. Bind visual input to the observed scene
 
 - Status: Accepted
+- Amended by: [ADR-0309](0309-reviewed-handoff-and-computer-use-recovery.md)
 - Date: 2026-12-09
 - Amends: [ADR-0102](0102-actor-scoped-semantic-observation-and-transactional-actions.md)
 

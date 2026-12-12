@@ -1,4 +1,4 @@
-//! The controls card's header: who is signed in, and the three session-level
+//! The controls card's header: who is signed in, and notification history and the session-level
 //! actions — open Settings, lock, and the power menu — plus the session strip
 //! the power button discloses.
 
@@ -8,6 +8,7 @@ use tessera_design::icons::Glyph;
 /// One icon-only header action.
 #[derive(Clone, Copy)]
 enum HeaderAction {
+    Notifications,
     Settings,
     Lock,
     Power,
@@ -15,7 +16,7 @@ enum HeaderAction {
 
 impl ControlCenter {
     /// The header row: a compact persona (portrait, display name, account and
-    /// host) and the Settings, Lock, and Power buttons, right-aligned.
+    /// host) and four right-aligned actions.
     pub(crate) fn render_header(
         &mut self,
         f: &mut Frame,
@@ -31,7 +32,7 @@ impl ControlCenter {
 
         self.render_avatar(f, (rect.x + AVATAR_SIZE * 0.5, rect.y + rect.h * 0.5));
 
-        let buttons_w = HEADER_BUTTON * 3.0 + 6.0 * 2.0;
+        let buttons_w = HEADER_BUTTON * 4.0 + 6.0 * 3.0;
         let text_x = rect.x + AVATAR_SIZE + 12.0;
         let text_w = (rect.x + rect.w - buttons_w - 12.0 - text_x).max(1.0);
         let name = ellipsize(f, &self.profile.display_name, type_scale.headline, text_w);
@@ -81,7 +82,14 @@ impl ControlCenter {
 
         let mut clicked: Option<HeaderAction> = None;
         let mut hovered: Option<(Tip, Rect)> = None;
+        let has_notifications = self.center.has_entries();
         let buttons = [
+            (
+                HeaderAction::Notifications,
+                Tip::Notifications,
+                Glyph::Bell.id(),
+                i18n.text(Message::Notifications),
+            ),
             (
                 HeaderAction::Settings,
                 Tip::Settings,
@@ -112,12 +120,17 @@ impl ControlCenter {
                 w: HEADER_BUTTON,
                 h: HEADER_BUTTON,
             };
-            let active = matches!(action, HeaderAction::Power) && self.session_open;
+            let active = match action {
+                HeaderAction::Power => self.session_open,
+                HeaderAction::Notifications => has_notifications,
+                _ => false,
+            };
             let (bg, fg) = if active {
                 (hud.selection_surface, hud.accent)
             } else {
                 (hud.surface_recessed, hud.text)
             };
+            let (border, border_width) = hud.tile_border(active);
             f.set_theme(base.with_fg(fg));
             f.place(
                 &format!("control-center-header-action-{index}"),
@@ -130,6 +143,8 @@ impl ControlCenter {
                             height: button.h,
                             corner_radii: optics_ui::CornerRadii::uniform(button.h * 0.5),
                             bg,
+                            border,
+                            border_width,
                             cross: Align::Center,
                             ..Default::default()
                         })
@@ -152,6 +167,7 @@ impl ControlCenter {
             self.hover_tip(tip, anchor);
         }
         match clicked {
+            Some(HeaderAction::Notifications) => self.present(Sheet::Notifications, false, out),
             Some(HeaderAction::Settings) => {
                 out.spawn = Some(tessera_desktop::app::settings_app::entry(None));
                 self.close(out);
@@ -176,8 +192,8 @@ impl ControlCenter {
             "control-center-avatar-ring",
             center,
             ring,
-            hud.accent.with_alpha(160),
-            1.5,
+            hud.border,
+            1.0,
         );
         let inner = AVATAR_SIZE - 2.0;
         render_disc(

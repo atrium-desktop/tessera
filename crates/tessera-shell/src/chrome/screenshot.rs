@@ -499,11 +499,12 @@ impl ScreenshotSelector {
             return;
         };
         let design = &self.design;
-        let mut material = materials::panel(design);
+        let mut material = materials::surface(design, tessera_design::SurfaceRole::Chip);
         material.corner_radii = optics_ui::CornerRadii::uniform(self.loupe_radius(rect));
-        materials::place_body(
+        materials::place_floating(
             frame,
             "tessera-picker-pixel-lens",
+            tessera_design::SurfaceRole::Chip,
             design,
             rect,
             1.0,

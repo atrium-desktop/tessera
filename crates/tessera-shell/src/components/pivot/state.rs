@@ -4,7 +4,7 @@
 //! with zero graphical, GPU, or optics-ui dependencies.
 
 use crate::component::ChromeEvents;
-use tessera_desktop::app::{BuiltInApplication, Entry};
+use tessera_desktop::app::{ApplicationTarget, BuiltInApplication, Entry};
 use tessera_desktop::launcher::{Launch, Launcher as SearchBrain};
 use tessera_desktop::system::SystemAction;
 use tessera_i18n::Message;
@@ -120,7 +120,9 @@ pub struct PivotState {
     pub brain: SearchBrain,
     pub active_category: AppCategory,
     pub browse_selection: usize,
+    pub browse_scroll_row: usize,
     pub search_selection: usize,
+    pub search_scroll: usize,
     pub pinned_ids: Vec<String>,
 }
 
@@ -138,7 +140,9 @@ impl PivotState {
             brain: SearchBrain::new(Vec::new()),
             active_category: AppCategory::All,
             browse_selection: 0,
+            browse_scroll_row: 0,
             search_selection: 0,
+            search_scroll: 0,
             pinned_ids: Vec::new(),
         }
     }
@@ -156,14 +160,18 @@ impl PivotState {
     pub fn open(&mut self) {
         self.brain.open();
         self.browse_selection = 0;
+        self.browse_scroll_row = 0;
         self.search_selection = 0;
+        self.search_scroll = 0;
     }
 
     /// Close Pivot and reset selection indices.
     pub fn close(&mut self) {
         self.brain.close();
         self.browse_selection = 0;
+        self.browse_scroll_row = 0;
         self.search_selection = 0;
+        self.search_scroll = 0;
     }
 
     /// Whether Pivot is currently logically open.
@@ -201,7 +209,9 @@ impl PivotState {
         match action {
             PivotAction::LaunchApp(app_index) => {
                 let app = &self.brain.apps()[app_index];
-                if let Some(&window_id) = self.brain.running_surfaces(app_index).first() {
+                if let ApplicationTarget::BuiltIn(builtin) = app.target {
+                    Self::emit(Some(Launch::BuiltIn(builtin)), out);
+                } else if let Some(&window_id) = self.brain.running_surfaces(app_index).first() {
                     Self::emit(Some(Launch::Focus(window_id)), out);
                 } else {
                     Self::emit(Some(Launch::Spawn(Box::new(app.clone()))), out);

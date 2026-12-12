@@ -28,6 +28,16 @@ pub(crate) fn default_wayland_policy_engine() -> tessera_authority::authority::P
             ),
         );
     }
+    if let Ok(input_method) = Principal::component("tessera-input-method") {
+        engine.set_policy(
+            &input_method,
+            PolicySet::default().permit(
+                Action::InputInject,
+                Resource::Window(WindowSelector::Any),
+                GrantLifecycle::Session,
+            ),
+        );
+    }
     engine
 }
 
@@ -349,6 +359,8 @@ impl State {
             shell_suppressed: false,
             shell_revision: 0,
             shell_requests: std::collections::VecDeque::new(),
+            input_method_client: std::ptr::null_mut(),
+            input_method_generation: 0,
             session_lock: std::ptr::null_mut(),
             session_lock_phase: SessionLockPhase::Unlocked,
             session_lock_epoch: 0,

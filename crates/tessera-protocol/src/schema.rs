@@ -11,15 +11,15 @@
 use std::path::PathBuf;
 
 pub use tessera_authority::authority::{
-    Action, ActionDisposition, ActorActionIntent, ActorActionReceipt, ActorActionRefusal,
-    ActorCapability, ActorChangeFact, ActorCoordinateSpace, ActorInputAction, ActorResource,
-    ActorWaitOutcome, ActorWaitPredicate, AppIdentity, AuthorizationContext, AuthorizationDecision,
-    CaptureImageMapping, ComponentId, DenyReason, DeviceClass, DirectedSceneSnapshot,
-    DomainSelector, GrantLifecycle, InteractionDomainObservation, NotificationSelector,
-    ObservationSnapshot, ObservationToken, ObservedSurfaceRecord, ObservedWindow, OutputSelector,
-    Owner, PolicyDecision, PolicyEffect, PolicyEngine, PolicyRule, PolicySet, Principal,
-    PromptKind, ResolvedActorAction, Resource, ResourceGrant, ResourceGrantId, SettingNamespace,
-    WindowSelector, WindowStateKind, WorkspaceSelector,
+    Action, ActionDisposition, ActorActionIntent, ActorActionKey, ActorActionReceipt,
+    ActorActionRefusal, ActorCapability, ActorChangeFact, ActorCoordinateSpace, ActorInputAction,
+    ActorResource, ActorWaitOutcome, ActorWaitPredicate, AppIdentity, AuthorizationContext,
+    AuthorizationDecision, CaptureImageMapping, ComponentId, DenyReason, DeviceClass,
+    DirectedSceneSnapshot, DomainSelector, GrantLifecycle, InteractionDomainObservation,
+    NotificationSelector, ObservationSnapshot, ObservationToken, ObservedSurfaceRecord,
+    ObservedWindow, OutputSelector, Owner, PolicyDecision, PolicyEffect, PolicyEngine, PolicyRule,
+    PolicySet, Principal, PromptKind, ResolvedActorAction, Resource, ResourceGrant,
+    ResourceGrantId, SettingNamespace, WindowSelector, WindowStateKind, WorkspaceSelector,
 };
 use tessera_authority::interaction_domain::InteractionDomainBundle;
 use tessera_authority::interaction_domain::InteractionDomainId;
@@ -158,12 +158,15 @@ use crate::journal::{JournalEntry, JournalSnapshot};
 /// identifiers, opaque view cursors, capture-pixel scene-bound input, typed
 /// action refusals, `Request::LookupActorAction`,
 /// `Request::WaitForInteractionDomainChange`, and domain-seat `CommitText`.
-pub const PROTOCOL_VERSION: u32 = 38;
-/// Minimum negotiated protocol revision required for the v38 computer-use
+/// Version 39 (ADR-0308) adds independent hot zone bindings to Settings.
+/// Version 40 binds receipt lookup to a compositor lifetime and requires
+/// paired transfers to commit the exact reviewed revision and member set.
+pub const PROTOCOL_VERSION: u32 = 40;
+/// Minimum negotiated protocol revision required for the v40 computer-use
 /// Actor operations (`ObserveInteractionDomain`, `CaptureInteractionDomain`,
 /// `ActInInteractionDomain`, `LookupActorAction`,
 /// `WaitForInteractionDomainChange`, RFC-0001).
-pub const COMPUTER_USE_MIN_PROTOCOL_VERSION: u32 = 38;
+pub const COMPUTER_USE_MIN_PROTOCOL_VERSION: u32 = 40;
 /// Built-in owner-only scope used by native `tessera` commands for Interaction Domain
 /// recovery and administration. The Unix socket remains user-private; naming
 /// this scope opts the connection into the high-risk Interaction Domain operation allowlist
@@ -475,6 +478,39 @@ pub enum InteractionDomainAction {
 }
 
 impl InteractionDomainAction {
+    /// Validate the paired caller's handoff preconditions before requesting a grant.
+    /// The authority model compares both against live state again at commit.
+    pub fn validate_agent_transfer(&self, version: u32) -> Result<(), &'static str> {
+        if let Self::Transact {
+            expected_revision,
+            mutations,
+        } = self
+        {
+            for mutation in mutations {
+                if let InteractionDomainMutation::TransferWindow {
+                    window,
+                    expected_members,
+                    ..
+                } = mutation
+                {
+                    if version < COMPUTER_USE_MIN_PROTOCOL_VERSION {
+                        return Err("unsupported computer-use contract for agent transfer");
+                    }
+                    if expected_revision.is_none()
+                        || !expected_members
+                            .as_ref()
+                            .is_some_and(|members| members.len() <= 256 && members.contains(window))
+                    {
+                        return Err(
+                            "agent transfer requires the reviewed authority revision and group members",
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn op_class(&self) -> ActorCapability {
         match self {
             Self::Create { .. } => ActorCapability::CreateInteractionDomain,
@@ -863,6 +899,7 @@ pub fn settings_action_capability(action: &SettingsAction) -> ActorCapability {
         | SettingsAction::ConfirmDisplay => ActorCapability::WriteSettingsDisplay,
         SettingsAction::SetDesktopPreferences { .. } => ActorCapability::WriteSettingsPreferences,
         SettingsAction::SetIdle { .. } => ActorCapability::WriteSettingsIdle,
+        SettingsAction::SetHotZones { .. } => ActorCapability::WriteSettingsHotZones,
         SettingsAction::SetDock { .. } => ActorCapability::WriteSettingsDock,
         SettingsAction::SetWallpaper { .. } => ActorCapability::WriteSettingsWallpaper,
     }
@@ -1859,7 +1896,7 @@ pub enum Request {
     /// domain/window read grants and never leaks other principals' records.
     LookupActorAction {
         interaction_domain: InteractionDomainId,
-        action_id: u64,
+        key: ActorActionKey,
     },
     /// Wait after an opaque Actor view cursor for one scoped compositor change
     /// predicate with a bounded deadline (ADR-0301).
@@ -2493,6 +2530,13 @@ pub struct FrameStatsSnapshot {
     pub path_counts_total: FramePathCounts,
     #[serde(default)]
     pub path_counts_window: FramePathCounts,
+    /// Rolling sums across acquired GPU targets. Absent on older compositors.
+    #[serde(default)]
+    pub damage_px_window: u64,
+    #[serde(default)]
+    pub repaint_px_window: u64,
+    #[serde(default)]
+    pub target_px_window: u64,
     #[serde(default)]
     pub avg_us: u32,
     #[serde(default)]

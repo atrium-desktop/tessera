@@ -1280,7 +1280,11 @@ fn a_backdrop_material_reports_the_bodies_of_the_built_scene() {
     );
 
     for material in [Material::Frosted, Material::LiquidGlass] {
-        shell.set_appearance(ColorScheme::Dark, material);
+        shell.set_appearance(
+            ColorScheme::Dark,
+            material,
+            tessera_desktop::settings::Contrast::Normal,
+        );
         shell.prepare_frame(&input);
         let bodies = shell.backdrop_bodies();
         assert_eq!(bodies.len(), 1, "{material:?}");
@@ -1289,7 +1293,11 @@ fn a_backdrop_material_reports_the_bodies_of_the_built_scene() {
         assert_eq!(bodies[0].opacity, 1.0);
     }
 
-    shell.set_appearance(ColorScheme::Dark, Material::Translucent);
+    shell.set_appearance(
+        ColorScheme::Dark,
+        Material::Translucent,
+        tessera_desktop::settings::Contrast::Normal,
+    );
     shell.prepare_frame(&input);
     assert!(
         shell.backdrop_bodies().is_empty(),
@@ -1995,4 +2003,31 @@ fn set_app_catalog_invalidates_retained_scenes() {
         shell.last_good_scene.is_none(),
         "catalog replacement must drop last_good_scene before old icon textures are freed"
     );
+}
+
+#[cfg(feature = "chrome-control-center")]
+#[test]
+fn notification_history_consumes_banners_even_on_a_quick_open_and_close() {
+    let mut shell = Shell::headless().unwrap();
+    shell.add(Box::new(Toast::new()));
+    shell.add(Box::new(
+        crate::components::control_center::ControlCenter::without_sources(),
+    ));
+    shell.set_reduced_motion(true);
+    let n = tessera_desktop::notify::Notification {
+        id: 1,
+        summary: "Ready".into(),
+        body: String::new(),
+        app_id: None,
+        external_id: None,
+        at_ms: 0,
+    };
+    shell.post_notification(&n);
+    assert!(shell.next_animation_deadline().is_some());
+    shell.open_notifications();
+    shell.post_notification(&n);
+    shell.close_notifications();
+    assert!(shell.next_animation_deadline().is_none());
+    shell.post_notification(&n);
+    assert!(shell.next_animation_deadline().is_some());
 }

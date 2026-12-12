@@ -15,8 +15,8 @@ mod vrr;
 
 pub use content_type::{output_content_type, output_fullscreen_owner};
 pub use damage::{
-    AssessedFrameDamage, ClientDamage, ClientDamageTracker, DamageAssessment, FrameDamage,
-    SplitClientDamage, SurfaceDamageFrame, SurfacePlacement, frame_damage_scope,
+    AssessedFrameDamage, ClientDamage, ClientDamageTracker, DamageAssessment, DesktopOcclusion,
+    FrameDamage, SplitClientDamage, SurfaceDamageFrame, SurfacePlacement, frame_damage_scope,
     logical_rects_to_frame, logical_to_physical, offscreen_damage_to_target, union_frame_damage,
 };
 pub use geometry::{clamp_logical_region, crop_rgba, logical_rect_to_physical};
@@ -29,7 +29,7 @@ pub use plan::{OutputPlaneAssignment, OutputSceneBlockers, PerOutputPlaneState};
 pub use scanout::{
     PrimaryPlanePlan, PrimaryPlaneState, SCANOUT_SUSTAINED_BLOCK_WARNING, ScanoutLogEvent,
     ScanoutRejectReason, ScanoutRejection, ScanoutSceneFacts, ScanoutTelemetry, ScanoutTotals,
-    evaluate_scene, evaluate_surface, overlay_plan_permitted, plan_scanout,
+    evaluate_scene, evaluate_surface, is_yuv_fourcc, overlay_plan_permitted, plan_scanout,
 };
 pub use scheduler::{
     ActivationChange, PresentationAvailability, PresentationOutcome, PresentationScheduler,
@@ -47,12 +47,13 @@ pub use stream::{
     submit_capture_frame, window_stream_cursor, window_stream_render_due,
 };
 pub use telemetry::{
-    FRAME_WINDOW_CAPACITY, FrameFlags, FramePath, FramePathCounts, FrameProfile, FrameStages,
-    FrameTelemetry, FrameTelemetrySummary, SLOW_FRAME_CAPACITY, SlowFrameRecord, duration_to_us,
+    FRAME_WINDOW_CAPACITY, FrameFlags, FramePath, FramePathCounts, FramePixels, FrameProfile,
+    FrameStages, FrameTelemetry, FrameTelemetrySummary, SLOW_FRAME_CAPACITY, SlowFrameRecord,
+    duration_to_us,
 };
 pub use underlay::{
     UnderlayActivityTracker, UnderlayCandidateFacts, UnderlayPlan, UnderlayPlaneFacts,
-    UnderlayRejectReason, UnderlaySceneFacts, UnderlayTelemetry, is_yuv_fourcc, plan_underlay,
+    UnderlayRejectReason, UnderlaySceneFacts, UnderlayTelemetry, plan_underlay,
 };
 pub use vrr::{CursorCommitDecision, VrrCursorThrottle, vrr_wanted};
 

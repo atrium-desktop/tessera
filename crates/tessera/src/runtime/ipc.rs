@@ -45,7 +45,6 @@ struct PendingActorWaiter {
 }
 
 struct ActorControlPlane {
-    compositor_lifetime: u64,
     next_waiter_id: u64,
     dispositions: tessera_authority::authority::ActionDispositionRegistry,
     change_log: tessera_authority::authority::ActorChangeLog,
@@ -53,18 +52,34 @@ struct ActorControlPlane {
 }
 
 impl ActorControlPlane {
-    fn new() -> Self {
-        let mut bytes = [0u8; 8];
-        let compositor_lifetime = if let Ok(mut f) = std::fs::File::open("/dev/urandom")
-            && std::io::Read::read_exact(&mut f, &mut bytes).is_ok()
-        {
-            let v = u64::from_le_bytes(bytes);
-            if v == 0 { 1 } else { v }
-        } else {
-            1
-        };
+    /// Break cursor continuity and wake registered waiters under the same
+    /// lock as registration. None denotes a session-wide interruption.
+    fn interrupt(
+        &mut self,
+        domain: Option<tessera_authority::interaction_domain::InteractionDomainId>,
+        reason: &str,
+    ) -> usize {
+        match domain {
+            Some(id) => self.change_log.invalidate_domain(id),
+            None => self.change_log.invalidate_all(),
+        }
+        let before = self.waiters.len();
+        self.waiters.retain(|waiter| {
+            if domain.is_some_and(|id| id != waiter.interaction_domain) {
+                return true;
+            }
+            let _ = waiter
+                .reply
+                .send(tessera_protocol::ActorWaitOutcome::Cancelled {
+                    reason: reason.to_owned(),
+                });
+            false
+        });
+        before - self.waiters.len()
+    }
+
+    fn new(compositor_lifetime: u64) -> Self {
         Self {
-            compositor_lifetime,
             next_waiter_id: 0,
             dispositions: tessera_authority::authority::ActionDispositionRegistry::new(
                 compositor_lifetime,
@@ -102,6 +117,7 @@ pub(super) struct LiveState {
     settings_controls: FrameSender<SettingsControlRequest>,
     wallpaper_controls: FrameSender<WallpaperControlRequest>,
     interaction_domain_capture: FrameSender<InteractionDomainCaptureRequest>,
+    captures_in_flight: std::sync::atomic::AtomicUsize,
     window_capture: FrameSender<WindowCaptureRequest>,
     interaction_domain_observe: FrameSender<InteractionDomainObserveRequest>,
     actor_actions: FrameSender<InteractionDomainActorActionRequest>,
@@ -217,6 +233,7 @@ impl LiveState {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         channels: LiveChannels,
+        compositor_lifetime: u64,
         capture_delivery_gate: std::sync::Arc<std::sync::atomic::AtomicBool>,
         notifications: std::sync::Arc<std::sync::Mutex<tessera_desktop::notify::NotificationQueue>>,
         journal: std::sync::Arc<
@@ -257,6 +274,7 @@ impl LiveState {
             settings_controls: channels.settings_controls,
             wallpaper_controls: channels.wallpaper_controls,
             interaction_domain_capture: channels.interaction_domain_capture,
+            captures_in_flight: std::sync::atomic::AtomicUsize::new(0),
             window_capture: channels.window_capture,
             interaction_domain_observe: channels.interaction_domain_observe,
             actor_actions: channels.actor_actions,
@@ -281,17 +299,10 @@ impl LiveState {
             resource_grants: std::sync::Mutex::new(
                 tessera_authority::authority::ResourceGrantRegistry::default(),
             ),
-            actor_control_plane: std::sync::Mutex::new(ActorControlPlane::new()),
+            actor_control_plane: std::sync::Mutex::new(ActorControlPlane::new(compositor_lifetime)),
             audit_start,
             lockdown,
         }
-    }
-
-    pub(super) fn compositor_lifetime(&self) -> u64 {
-        self.actor_control_plane
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .compositor_lifetime
     }
 
     pub(super) fn actor_view_cursor(
@@ -401,37 +412,39 @@ impl LiveState {
         domain: tessera_authority::interaction_domain::InteractionDomainId,
         reason: &str,
     ) {
-        let mut plane = self
+        let cancelled = self
             .actor_control_plane
             .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .interrupt(Some(domain), reason);
+        log::trace!(target: "tessera::computer_use",
+            "interrupt_domain time_ns={} waiters={cancelled}", tessera_wayland::monotonic_ns());
+    }
+
+    fn cancel_actor_waiters_for_subject(&self, subject: &str, reason: &str) {
+        let snapshot = self
+            .interaction_domains
+            .read()
             .unwrap_or_else(|e| e.into_inner());
-        let mut remaining = Vec::with_capacity(plane.waiters.len());
-        for waiter in std::mem::take(&mut plane.waiters) {
-            if waiter.interaction_domain == domain {
-                let _ = waiter
-                    .reply
-                    .send(tessera_protocol::ActorWaitOutcome::Cancelled {
-                        reason: reason.to_owned(),
-                    });
-            } else {
-                remaining.push(waiter);
+        for domain in &snapshot.interaction_domains {
+            if snapshot
+                .principals
+                .iter()
+                .any(|p| p.id == domain.controller && p.subject.as_deref() == Some(subject))
+            {
+                self.cancel_actor_waiters_for_domain(domain.id, reason);
             }
         }
-        plane.waiters = remaining;
     }
 
     pub(super) fn cancel_all_actor_waiters(&self, reason: &str) {
-        let mut plane = self
+        let cancelled = self
             .actor_control_plane
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        for waiter in std::mem::take(&mut plane.waiters) {
-            let _ = waiter
-                .reply
-                .send(tessera_protocol::ActorWaitOutcome::Cancelled {
-                    reason: reason.to_owned(),
-                });
-        }
+            .unwrap_or_else(|e| e.into_inner())
+            .interrupt(None, reason);
+        log::trace!(target: "tessera::computer_use",
+            "interrupt_all time_ns={} waiters={cancelled}", tessera_wayland::monotonic_ns());
     }
 
     fn cancel_actor_waiters_for_connection(&self, conn_id: u64, reason: &str) {
@@ -643,6 +656,7 @@ impl LiveState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .revoke_session(snapshot.id);
+        self.cancel_actor_waiters_for_connection(snapshot.connection_id, "Actor session ended");
         let _ = self.actor_disconnects.send(snapshot.connection_id);
         self.audit_event(
             origin.clone(),
@@ -772,7 +786,34 @@ impl LiveState {
                 }
             }
         }
+        for previous_group in &previous.interaction_groups {
+            if let Some(group) = snapshot
+                .interaction_groups
+                .iter()
+                .find(|g| g.id == previous_group.id)
+            {
+                if group.control_interaction_domain != previous_group.control_interaction_domain {
+                    self.cancel_actor_waiters_for_domain(
+                        previous_group.control_interaction_domain,
+                        "group handed off",
+                    );
+                }
+                for observer in previous_group
+                    .observer_interaction_domains
+                    .difference(&group.observer_interaction_domains)
+                {
+                    self.cancel_actor_waiters_for_domain(*observer, "group observation ended");
+                }
+            }
+        }
         for domain in &snapshot.interaction_domains {
+            if previous
+                .interaction_domains
+                .iter()
+                .any(|old| old.id == domain.id && old.state == domain.state)
+            {
+                continue;
+            }
             if matches!(
                 domain.state,
                 tessera_authority::interaction_domain::InteractionDomainState::Paused
@@ -987,6 +1028,31 @@ impl tessera_ipc::Handler for LiveState {
             },
             effect,
         );
+    }
+
+    fn actor_view_current(
+        &self,
+        principal: Option<&tessera_authority::authority::ActorPrincipal>,
+        domain: tessera_authority::interaction_domain::InteractionDomainId,
+        cursor: &str,
+    ) -> bool {
+        self.interaction_domains
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .interaction_domains
+            .iter()
+            .any(|d| {
+                d.id == domain
+                    && d.state
+                        == tessera_authority::interaction_domain::InteractionDomainState::Active
+            })
+            && self
+                .actor_control_plane
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .change_log
+                .validate_cursor(principal, domain, cursor)
+                .is_ok()
     }
 
     fn capture_security_active(&self) -> bool {
@@ -1628,6 +1694,7 @@ impl tessera_ipc::Handler for LiveState {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .forget_principal(principal);
+        self.cancel_actor_waiters_for_subject(principal, "principal forgotten");
         let principal =
             tessera_authority::authority::ActorPrincipal::new(principal).map_err(str::to_owned)?;
         let revoked = self
@@ -1675,6 +1742,7 @@ impl tessera_ipc::Handler for LiveState {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .set_ceiling(principal, pregranted.to_vec(), gated.to_vec())?;
+        self.cancel_actor_waiters_for_subject(principal, "agent ceiling changed");
         self.auth_event(
             None,
             principal,
@@ -1707,6 +1775,7 @@ impl tessera_ipc::Handler for LiveState {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .revoke(principal, op)?;
+        self.cancel_actor_waiters_for_subject(principal, "agent grant revoked");
         self.auth_event(
             None,
             principal,
@@ -1790,7 +1859,12 @@ impl tessera_ipc::Handler for LiveState {
         let deadline = std::time::Instant::now() + FRAME_REQUEST_TIMEOUT;
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         let (actor, session) = self.actor_binding(conn_id, subject)?;
-        self.interaction_domain_capture
+        let in_flight = self
+            .captures_in_flight
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        let result = self
+            .interaction_domain_capture
             .submit(InteractionDomainCaptureRequest {
                 deadline,
                 actor,
@@ -1798,10 +1872,19 @@ impl tessera_ipc::Handler for LiveState {
                 interaction_domain,
                 reply: reply_tx,
                 region,
-            })?;
-        reply_rx
-            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-            .map_err(|_| "interaction_domain capture timed out".to_owned())?
+            })
+            .and_then(|()| {
+                reply_rx
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .map_err(|_| "interaction_domain capture timed out".to_owned())?
+            });
+        self.captures_in_flight
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        log::trace!(target: "tessera::computer_use",
+            "capture finish_ns={} in_flight={in_flight} ok={} elapsed_us={}",
+            tessera_wayland::monotonic_ns(), result.is_ok(),
+            (deadline - FRAME_REQUEST_TIMEOUT).elapsed().as_micros());
+        result
     }
 
     fn capture_window(
@@ -1892,7 +1975,7 @@ impl tessera_ipc::Handler for LiveState {
         _scope_name: Option<&str>,
         scope: tessera_protocol::Scope,
         interaction_domain: tessera_authority::interaction_domain::InteractionDomainId,
-        action_id: u64,
+        key: tessera_protocol::ActorActionKey,
     ) -> Result<tessera_protocol::ActionDisposition, String> {
         let (actor, _) = self.actor_binding(conn_id, subject)?;
         let plane = self
@@ -1904,7 +1987,7 @@ impl tessera_ipc::Handler for LiveState {
             .lookup(
                 actor.principal.as_ref(),
                 interaction_domain,
-                action_id,
+                key,
                 |d| scope.permits_interaction_domain(d),
                 |w| scope.permits_window(w),
             )
@@ -1985,6 +2068,11 @@ impl tessera_ipc::Handler for LiveState {
                     .actor_control_plane
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
+                // Dispatch or cancellation may have won the race between
+                // recv_timeout and reacquiring the ordering lock.
+                if let Ok(outcome) = rx.try_recv() {
+                    return Ok(outcome);
+                }
                 plane.waiters.retain(|w| w.id != waiter_id);
                 let view_cursor = plane
                     .change_log
@@ -2346,6 +2434,53 @@ impl tessera_ipc::Handler for LiveState {
 mod actor_action_scope_tests {
     use super::*;
     use tessera_protocol::{ActorCapability, AuthorizationDecision};
+
+    #[test]
+    fn scoped_and_session_interruptions_wake_only_affected_waiters_and_break_cursors() {
+        use tessera_authority::interaction_domain::InteractionDomainId;
+        use tessera_protocol::{ActorWaitOutcome, ActorWaitPredicate};
+
+        let mut plane = ActorControlPlane::new(1);
+        let [a, b] = [InteractionDomainId(2), InteractionDomainId(3)];
+        let [first, second] = [a, b].map(|domain| {
+            let (reply, rx) = std::sync::mpsc::channel();
+            plane.waiters.push(PendingActorWaiter {
+                id: domain.0,
+                conn_id: 1,
+                principal: None,
+                interaction_domain: domain,
+                scope: Default::default(),
+                predicate: ActorWaitPredicate::WindowClosed {
+                    window: tessera_primitives::WindowId(1),
+                },
+                reply,
+            });
+            (plane.change_log.current_cursor(None, domain), rx)
+        });
+        assert_eq!(plane.interrupt(Some(a), "reclaimed"), 1);
+        assert!(
+            matches!(first.1.try_recv(), Ok(ActorWaitOutcome::Cancelled { reason }) if reason == "reclaimed")
+        );
+        assert!(plane.change_log.validate_cursor(None, a, &first.0).is_err());
+        assert!(matches!(
+            second.1.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        assert!(plane.change_log.validate_cursor(None, b, &second.0).is_ok());
+
+        assert_eq!(plane.interrupt(None, "inactive"), 1);
+        assert!(
+            matches!(second.1.try_recv(), Ok(ActorWaitOutcome::Cancelled { reason }) if reason == "inactive")
+        );
+        assert!(
+            plane
+                .change_log
+                .validate_cursor(None, b, &second.0)
+                .is_err()
+        );
+        assert_eq!(plane.interrupt(None, "inactive"), 0);
+        assert!(plane.waiters.is_empty());
+    }
 
     #[test]
     fn commit_revalidation_fails_closed_on_ceiling_changes() {

@@ -1042,3 +1042,88 @@ fn security_context_metadata_is_queryable_and_hides_privileged_globals() {
         "privileged globals including security_context_manager must be hidden from sandboxes"
     );
 }
+
+#[test]
+fn supervised_input_method_endpoint_sees_only_ime_privileged_globals() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
+    let stream = server
+        .connect_input_method_client()
+        .expect("connect_input_method_client");
+    assert!(server.input_method_client_connected());
+    assert_eq!(server.input_method_generation(), 1);
+
+    let fd = stream.as_raw_fd();
+    let mut command = std::process::Command::new("wayland-info");
+    command
+        .env_remove("WAYLAND_DISPLAY")
+        .env("WAYLAND_SOCKET", fd.to_string())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    unsafe {
+        command.pre_exec(move || {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipping: wayland-info not installed");
+            return;
+        }
+        Err(error) => panic!("could not start wayland-info: {error}"),
+    };
+    drop(stream);
+
+    let mut exited = false;
+    for _ in 0..2_000 {
+        server.dispatch();
+        if child.try_wait().expect("poll wayland-info").is_some() {
+            exited = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    if !exited {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("wayland-info did not finish within two seconds");
+    }
+    server.dispatch();
+    assert!(!server.input_method_client_connected());
+
+    let output = child
+        .wait_with_output()
+        .expect("collect wayland-info output");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "wayland-info failed: {stderr}");
+    for expected in [
+        "zwp_input_method_manager_v2",
+        "zwp_virtual_keyboard_manager_v1",
+    ] {
+        assert!(
+            stdout.contains(&format!("interface: '{expected}'")),
+            "supervised input-method client must see {expected}:\n{stdout}"
+        );
+    }
+    for forbidden in [
+        "ext_session_lock_manager_v1",
+        "ext_data_control_manager_v1",
+        "ext_foreign_toplevel_list_v1",
+        "zwp_idle_inhibit_manager_v1",
+        "wp_security_context_manager_v1",
+        "tessera_shell_v1",
+    ] {
+        assert!(
+            !stdout.contains(&format!("interface: '{forbidden}'")),
+            "supervised input-method client must NOT see {forbidden}:\n{stdout}"
+        );
+    }
+}

@@ -3,20 +3,19 @@
 The target is a shared desktop where the human can keep typing in one
 application while an Agent operates an explicitly delegated interaction
 group, observes the result and returns control. This is the delivery plan
-for [M10](roadmap.md#m10-the-agent-phase). The stages below are proposed
-work, ordered by dependency. A stage closes on recorded evidence.
+for [M10](roadmap.md#m10-the-agent-phase). The stages below describe
+the evidence required to qualify that workflow.
 
 ## Starting point
 
-The v0.0.112 tree implements paired Actors, scoped sessions, group transfer,
-a read-only human mirror, an independent seat and virtual output, sandboxed
-launch, and a journal. Native IPC protocol 37 and MCP expose window
-observations, directed PNG captures and bounded window-local input with
-single-use tokens. They return receipts for compositor dispatch. The shipped
-smoke probe transfers a selected window and exercises one pointer move.
-Image-space targeting, recoverable receipts and waits described below are
-proposals. The repository's [MCP reference](../reference/tessera-mcp.md)
-describes the shipped tools.
+Native IPC 40 and the [MCP bridge](../reference/tessera-mcp.md) implement
+paired sessions, reviewed group handoff, a separate agent seat and virtual
+output, a read-only human mirror, sandboxed launch, capture-pixel and
+window-local input, committed text, recoverable receipts and bounded waits.
+The [Wayland test](../../tests/e2e/real_wayland_mcp.rs) drives the bridge
+with a scripted client and a test compositor. It checks client events and
+file contents independently of dispatch. The remaining platform gates
+below require separate evidence from the shipping compositor.
 
 ## Delivery sequence
 
@@ -28,11 +27,29 @@ describes the shipped tools.
 | 4. Exercise real text, gestures and client cutover | Domain seat and text input, native client, MCP bridge and test clients | Integrate stages 1–3. Exercise shortcuts and press/move/release drags. For committed Unicode text, require a live text-input session on the intended domain seat and a purpose-appropriate target. Keep composition and surrounding-text access separate. Return unsupported if unavailable. Test Chinese input with an active human IME and preserve the human selection. Switch first-party clients and the native Actor contract in one release. |
 | 5. Qualify the shared desktop | Runtime, presentation and platform maintainers | After stage 4, run the acceptance scenario below in nested and physical DRM sessions. Record build, backend, GPU, mode, scale, refresh, workload, sample counts, results and failures separately. |
 
-Stages 1–4 have implementation and test owners inside the existing crates.
-The three draft decisions are ADR-0299 (delegation), ADR-0300 (observed
-scene), and ADR-0301 (receipts and waits) in the
-[decision registry](../adr/index.md). Their approval and implementation
-status are tracked separately from hardware qualification.
+The [decision registry](../adr/index.md) records accepted ADRs 0299
+(delegation), 0300 (observed scene), 0301 (receipts and waits) and 0309
+(reviewed handoff and recovery). Hardware qualification remains open.
+
+## Reproduce the automated checks
+
+Build the bridge before running the fixture so the child process exercises
+the current executable. Follow the [native build instructions](../how-to/build-and-run.md)
+for Optics. Use a private runtime directory for the test compositor.
+
+```bash
+cargo build --locked -p tessera-mcp
+cargo test --locked -p tessera-mcp
+cargo test --locked -p tessera-tests --test integration
+XDG_RUNTIME_DIR="$(mktemp -d)" cargo test --locked -p tessera-tests --test e2e real_wayland_mcp
+```
+
+| Evidence | Limit |
+|---|---|
+| [Scripted visual loop](../../crates/tessera-mcp/tests/e2e_computer_use_react.rs) covers group preconditions, occlusion, retained dialog facts and mismatched lifetimes. | The test supplies its own scene and visual detector. |
+| [Wayland clients](../../tests/e2e/real_wayland_mcp.rs) record events, check a saved file and a failed overwrite, lose a reply and reconnect. | The fixture uses shared-memory pixels and simulated physical input. |
+| [Runtime geometry](../../crates/tessera/src/runtime/tests.rs) and [authority tests](../../crates/tessera-authority/src/authority/observation.rs) check actual crop rounding and inverse transforms. | The managed output currently renders with the normal transform. Test GPU readback on each backend. |
+| [IPC delivery tests](../../crates/tessera-ipc/src/server/tests.rs) and [integration tests](../../tests/integration/ipc/authority.rs) cover narrower grants and interrupted views. | Lock, VT and physical takeover under load require a dedicated session. |
 
 ## Acceptance scenario
 
@@ -69,6 +86,128 @@ status are tracked separately from hardware qualification.
    most 0.1 refresh period, at most one additional missed refresh per 10,000
    intervals, and bounded queues. Test idle physical outputs separately for
    unwanted wakeups. These are target budgets pending measurement.
+
+## Repeatable qualification
+
+### Application and takeover probes
+
+From a checkout with [native build dependencies](../how-to/build-and-run.md), install
+Qt 6 Widgets development headers, its Wayland plugin, a C++17 compiler,
+Python 3.11 or newer, pkg-config, D-Bus and GNU coreutils. The browser probe also needs Flatpak,
+`flatpak-portal`, `gdbus` and an installed `com.google.Chrome`.
+
+```bash
+scripts/test-computer-use-apps.sh --qt-only
+scripts/test-computer-use-apps.sh
+python3 -B -m unittest discover -s scripts -p test_computer_use.py
+```
+
+Both commands build the bridge, use a private runtime and bus, and run the
+concurrent two-client test. The first is the CI subset. The second adds
+Chrome on a local data URL with networking disabled. The Chrome probe resets
+Flatpak filesystem overrides and uses a fresh sandbox profile for each run
+so concurrent probes cannot open tabs in each other's browser. The tests use real
+Wayland clients and MCP stdio against a test compositor with software
+raster assembly. They exercise the shared reclaim transaction ahead of
+admitted input, held-key and button release, and pre-takeover cursor
+invalidation. Client round trips check exact releases both before and after
+reset, so reset cannot mask a failed reclaim. The independent terminal is a Wayland fixture. Its simulated
+input cannot qualify a physical keyboard or an active IME.
+
+The application probes require two successive captures with matching
+authority and window revisions. Chrome must keep both revisions stable for
+five seconds during startup. Each read pauses for 300 ms after the first
+bytes arrive. They check the [timing records](../reference/tessera-mcp.md#computer-use-diagnostics),
+click in capture-pixel coordinates, and independently check the page title
+or the exact bytes saved by Qt. Tab moves focus off the editor after typing
+so caret repaint does not invalidate the image while the picker runs.
+A stale click fails the probe. There is no automatic retry. After checking
+the effect, the driver closes the original bridge and runs the qualification
+reader against two fresh bridge processes. It verifies the recovered
+toplevel, placement and image envelope before reset. The compositor then
+asks the application to close and checks that it exits successfully.
+
+By default a deterministic colour locator chooses the button. To test a
+vision system, set `TESSERA_MCP_VISION_PICKER` to a trusted local executable.
+The driver checks that the stored PNG matches the inline image without
+using the colour locator. The executable receives that PNG path and must print a JSON array `[x,y]` of
+integer pixel coordinates within 12 seconds. The executable runs with the
+test user's privileges. The driver handles transfer, typing, capture and
+verification. A successful pick measures one visual decision. Record the
+picker, app versions, attempts, refusals and effects separately from any
+autonomous multi-step completion rate.
+
+### Physical pacing
+
+Use a dedicated logged-in DRM test session with fixed refresh and VRR off.
+Keep the mode, power policy, scale, background and visible test window
+unchanged. The runner never switches VTs, delegates a window or sends
+input. Use only disposable content. The bridge still writes its usual
+latest PNG in the private instance directory.
+
+1. Build matching binaries and start the test compositor from the selected
+   profile with a private log. Use the [normal DRM setup](../how-to/build-and-run.md)
+   on the spare seat. Run these commands there, outside a live desktop.
+
+   ```bash
+   cargo build --locked --profile release-fast -p tessera -p tessera-shell-client -p tessera-mcp
+   cargo build --locked --profile release-fast -p tessera-tests --bin tessera-window-pace
+   umask 077
+   export TESSERA_LOG_FORMAT=json
+   export RUST_LOG=info,tessera::app_frame=trace,tessera::scanout=trace,tessera::computer_use=trace
+   TESSERA_BACKEND=drm target/release-fast/tessera >compositor.log 2>&1
+   ```
+
+2. Pair a dedicated test instance, grant session capture and delegate one
+   static test toplevel using the [reviewed handoff](../reference/tessera-mcp.md).
+   Close that bridge with revoke-on-exit disabled. In the same session keep
+   the same data directory, labels and `TESSERA_MCP_INSTANCE_ID`. Set
+   `WAYLAND_DISPLAY` and the absolute `TESSERA_MCP_SOCKET` explicitly.
+   The measurement checks both socket peers against the chosen executable.
+   Run the short probe first to check recovery, permissions and reader
+   backpressure without starting the animated workload.
+3. Use Python 3.11 or newer. Substitute the actual test machine values.
+   Supply a new output directory. After the run close the test session
+   normally to flush the log, then verify offline.
+
+   ```bash
+   scripts/qualify-computer-use.py probe
+   scripts/qualify-computer-use.py measure run-01 --connector eDP-1 \
+     --refresh-mhz 120000 --gpu "$GPU" --mode 1920x1080 --scale 1 --power balanced
+   scripts/qualify-computer-use.py verify run-01 compositor.log >report.json
+   ```
+
+Each of three pairs uses 10,001 client frames per condition. Each trial
+starts a fresh bridge with the same identity, keeping individual sessions
+within the default 15-minute lifetime at common display rates. The runner
+checks the same controlled toplevel throughout. The baseline leaves the
+bridge idle. The loaded run makes sequential captures and holds the reader
+for 300 ms after bytes arrive. This stays within the 64-observation budget
+over the 15-second observation lifetime.
+
+The v2 runner records hardware labels, binary hashes and monotonic request
+intervals in `run.json`, client feedback per animated trial and diagnostics
+in `<trial>.bridge.jsonl`. Each process has its own timing origin and
+sequence. The runner publishes the manifest only after all bridges exit
+cleanly and the binary hashes still match. Keep the original compositor
+log with the run. A partial run or an older single-process trace cannot
+qualify a build.
+
+Verification joins each client commit, callback and physical flip using
+the [reference analyser](../../scripts/analyze-window-pace.py). Each pair
+must meet the P99 and missed-refresh budgets above. A separate five-second
+idle control must be quiescent and loaded idle must add zero flips. The
+gate requires one successful reservation per delivered image, one request
+in flight, a median write of at least 250 ms and no one-second breaks in
+load. It rejects missing records, interrupted sessions and reused trials.
+Exit zero means this workload passed. Exit one means a measured regression.
+Exit two means invalid or insufficient evidence.
+
+This measures serialized slow-reader pressure. Measure action latency in
+a separate application trial with the same build. Check physical focus,
+selection and IME composition, Shell suspension and restart, lock and VT
+loss with held input, pending waits and capture on the spare seat. Keep
+those results separate from fixture results and the pacing verdict.
 
 ## Optional integrations
 

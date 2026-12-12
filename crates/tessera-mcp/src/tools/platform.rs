@@ -132,6 +132,7 @@ impl TesseraPlatform {
             };
             let mut lifecycle = vec![Self::verified_interaction_domain_state(client, managed.id)?];
             let mut input_probe = None;
+            let mut transferred = None;
 
             let cleanup = if created_by_smoke {
                 let paused_for = observation.min(Duration::from_secs(2));
@@ -154,7 +155,11 @@ impl TesseraPlatform {
                     lifecycle.push(Self::verified_interaction_domain_state(client, managed.id)?);
                     if let Some(window) = input_window {
                         input_probe = Some(Self::exercise_agent_pointer(
-                            config, client, managed.id, window,
+                            config,
+                            client,
+                            managed.id,
+                            window,
+                            &mut transferred,
                         )?);
                     }
                     if !active_for.is_zero() {
@@ -216,7 +221,11 @@ impl TesseraPlatform {
                             ));
                         }
                         input_probe = Some(Self::exercise_agent_pointer(
-                            config, client, managed.id, window,
+                            config,
+                            client,
+                            managed.id,
+                            window,
+                            &mut transferred,
                         )?);
                     }
                     if !observation.is_zero() {
@@ -224,8 +233,8 @@ impl TesseraPlatform {
                     }
                     Ok::<(), PlatformError>(())
                 })();
-                let restore = input_window
-                    .map(|window| Self::restore_smoke_window(client, window))
+                let restore = transferred
+                    .map(|window| Self::restore_smoke_window(client, managed.id, window))
                     .transpose();
                 if let Err(error) = exercise {
                     return match restore {
@@ -292,6 +301,7 @@ impl TesseraPlatform {
         client: &mut Client,
         interaction_domain: InteractionDomainId,
         window: WindowId,
+        transferred: &mut Option<WindowId>,
     ) -> Result<SmokeInputReport, PlatformError> {
         let target = client
             .windows()?
@@ -309,11 +319,14 @@ impl TesseraPlatform {
                 window.0
             )));
         }
-        if Self::window_control_interaction_domain(client, window)?
-            != Some(HUMAN_INTERACTION_DOMAIN)
-        {
+        let snapshot = client.interaction_domains()?;
+        if !snapshot.interaction_groups.iter().any(|group| {
+            group.control_interaction_domain == HUMAN_INTERACTION_DOMAIN
+                && group.windows.len() == 1
+                && group.windows.contains(&window)
+        }) {
             return Err(PlatformError::SmokeVerification(format!(
-                "window {} is not currently controlled by the human Interaction Domain",
+                "window {} must be the only window in a human-controlled group",
                 window.0
             )));
         }
@@ -322,14 +335,13 @@ impl TesseraPlatform {
             x: (target.size.w / 2).clamp(0, target.size.w - 1),
             y: (target.size.h / 2).clamp(0, target.size.h - 1),
         };
-        let snapshot = client.interaction_domains()?;
         let result = client.interaction_domain_action(InteractionDomainAction::Transact {
             expected_revision: Some(snapshot.revision),
             mutations: vec![InteractionDomainMutation::TransferWindow {
                 window,
                 target: interaction_domain,
                 retain_source_as_observer: true,
-                expected_members: None,
+                expected_members: Some([window].into()),
             }],
         })?;
         if !matches!(
@@ -339,6 +351,7 @@ impl TesseraPlatform {
             return Err(PlatformError::UnexpectedResponse);
         }
 
+        *transferred = Some(window);
         let observation = client.observe_interaction_domain(interaction_domain)?;
         let baseline = client.journal(0)?.latest_seq;
         let actions = vec![SyntheticInputAction::PointerMove {
@@ -393,12 +406,24 @@ impl TesseraPlatform {
         }
     }
 
-    fn restore_smoke_window(client: &mut Client, window: WindowId) -> Result<(), PlatformError> {
+    fn restore_smoke_window(
+        client: &mut Client,
+        managed: InteractionDomainId,
+        window: WindowId,
+    ) -> Result<(), PlatformError> {
         let snapshot = client.interaction_domains()?;
-        if Self::window_control_interaction_domain(client, window)?
-            == Some(HUMAN_INTERACTION_DOMAIN)
-        {
+        let controller = snapshot
+            .interaction_groups
+            .iter()
+            .find(|g| g.windows.contains(&window))
+            .map(|g| g.control_interaction_domain);
+        if controller == Some(HUMAN_INTERACTION_DOMAIN) {
             return Ok(());
+        }
+        if controller != Some(managed) {
+            return Err(PlatformError::SmokeVerification(
+                "the smoke target is no longer controlled by this connector".into(),
+            ));
         }
         let result = client.interaction_domain_action(InteractionDomainAction::Transact {
             expected_revision: Some(snapshot.revision),
@@ -406,7 +431,7 @@ impl TesseraPlatform {
                 window,
                 target: HUMAN_INTERACTION_DOMAIN,
                 retain_source_as_observer: false,
-                expected_members: None,
+                expected_members: Some([window].into()),
             }],
         })?;
         if !matches!(
@@ -612,6 +637,36 @@ impl TesseraPlatform {
             ToolKind::InteractionDomainStatus => self.interaction_domain_status(arguments),
             ToolKind::InteractionDomainEnsure => self.interaction_domain_ensure(arguments),
             ToolKind::InteractionDomainLaunchApp => self.interaction_domain_launch(arguments),
+            ToolKind::InteractionDomainPreviewTransfer => {
+                let args: WindowIdArgs = parse(arguments)?;
+                let window = window_id(args.window_id)?;
+                run(&mut self.conn, self.config.io_timeout, |client| {
+                    let (snapshot, managed) = self.interaction_domain.locate(client)?;
+                    let managed = managed.ok_or(PlatformError::NoManagedInteractionDomain)?;
+                    let group = snapshot
+                        .interaction_groups
+                        .iter()
+                        .find(|group| group.windows.contains(&window))
+                        .ok_or_else(|| invalid("window has no visible interaction group"))?;
+                    if group.windows.len() > 256 {
+                        return Err(invalid("group exceeds the transfer limit of 256 members"));
+                    }
+                    let to_agent = group.control_interaction_domain == HUMAN_INTERACTION_DOMAIN;
+                    if !to_agent && group.control_interaction_domain != managed.id {
+                        return Err(invalid("group is controlled by another interaction domain"));
+                    }
+                    Ok(ToolCallResult::json(json!({
+                        "group_id": group.id,
+                        "transfer": {
+                            "window_id": window.0,
+                            "target": if to_agent { "agent" } else { "human" },
+                            "retain_source_as_observer": to_agent,
+                            "expected_revision": snapshot.revision,
+                            "expected_members": group.windows,
+                        }
+                    })))
+                })
+            }
             ToolKind::InteractionDomainTransferWindow => {
                 self.interaction_domain_transfer(arguments)
             }
@@ -853,48 +908,34 @@ impl TesseraPlatform {
     ) -> Result<ToolCallResult, PlatformError> {
         let args: TransferArgs = parse(arguments)?;
         let window = window_id(args.window_id)?;
-        let expected_members = args
+        if !(1..=256).contains(&args.expected_members.len()) {
+            return Err(invalid("expected_members must contain 1..=256 window ids"));
+        }
+        let members = args
             .expected_members
-            .map(|members| {
-                if members.is_empty() || members.len() > 256 {
-                    return Err(invalid("expected_members must contain 1..=256 window ids"));
-                }
-                members
-                    .into_iter()
-                    .map(window_id)
-                    .collect::<Result<std::collections::BTreeSet<_>, _>>()
-            })
-            .transpose()?;
+            .iter()
+            .copied()
+            .map(window_id)
+            .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+        if members.len() != args.expected_members.len() || !members.contains(&window) {
+            return Err(invalid(
+                "expected_members must be unique and include window_id",
+            ));
+        }
         let receipt = run(&mut self.conn, GRANT_TIMEOUT, |client| {
-            let (target, retain_source_as_observer) = match args.target.as_str() {
-                "agent" => {
-                    let managed = ensure_interaction_domain(
-                        &self.grant,
-                        &mut self.interaction_domain,
-                        client,
-                    )?;
-                    (managed.id, args.retain_source_as_observer.unwrap_or(true))
-                }
-                "human" => {
-                    let (_, managed) = self.interaction_domain.locate(client)?;
-                    if managed.is_none() {
-                        return Err(PlatformError::NoManagedInteractionDomain);
-                    }
-                    (
-                        HUMAN_INTERACTION_DOMAIN,
-                        args.retain_source_as_observer.unwrap_or(false),
-                    )
-                }
+            let managed = existing_interaction_domain(&mut self.interaction_domain, client)?;
+            let target = match args.target.as_str() {
+                "agent" => managed.id,
+                "human" => HUMAN_INTERACTION_DOMAIN,
                 _ => return Err(invalid("target must be `agent` or `human`")),
             };
-            let snapshot = client.interaction_domains()?;
             let result = client.interaction_domain_action(InteractionDomainAction::Transact {
-                expected_revision: Some(snapshot.revision),
+                expected_revision: Some(args.expected_revision),
                 mutations: vec![InteractionDomainMutation::TransferWindow {
                     window,
                     target,
-                    retain_source_as_observer,
-                    expected_members: expected_members.clone(),
+                    retain_source_as_observer: args.retain_source_as_observer,
+                    expected_members: Some(members),
                 }],
             })?;
             let InteractionDomainActionResult::TransactionCommitted { receipt } = result else {
@@ -972,7 +1013,7 @@ impl TesseraPlatform {
                 "observation_token": observation_token.0,
                 "observation_ttl_ms": observation_ttl_ms,
                 "action_id": action_id,
-                "compositor_lifetime": compositor_lifetime,
+                "compositor_lifetime": compositor_lifetime.to_string(),
                 "view_cursor": view_cursor,
                 "windows": snapshot.windows,
                 "image_bytes": image_bytes,
@@ -984,7 +1025,7 @@ impl TesseraPlatform {
     }
 
     fn window_capture(&mut self, arguments: Value) -> Result<ToolCallResult, PlatformError> {
-        let args: WindowArgs = parse(arguments)?;
+        let args: WindowIdArgs = parse(arguments)?;
         let window = window_id(args.window_id)?;
         let (capture, image_path) = run(&mut self.conn, GRANT_TIMEOUT, |client| {
             let capture = client.capture_window(window)?;
@@ -1029,7 +1070,7 @@ impl TesseraPlatform {
             "observation_token": token.0,
             "observation_ttl_ms": ttl_ms,
             "action_id": action_id,
-            "compositor_lifetime": compositor_lifetime,
+            "compositor_lifetime": compositor_lifetime.to_string(),
             "view_cursor": view_cursor,
             "windows": snapshot.windows,
         })))
@@ -1072,7 +1113,7 @@ impl TesseraPlatform {
                     "operation": "interaction_domain_act",
                     "interaction_domain_id": managed_id.0,
                     "target_window_id": target_window.0,
-                    "receipt": receipt
+                    "receipt": actor_receipt_json(&receipt)
                 })))
             }
             tessera_ipc::ClientActorActionOutcome::Refused { action_id, refusal } => {
@@ -1114,14 +1155,40 @@ impl TesseraPlatform {
         if args.action_id == 0 {
             return Err(invalid("action_id must be at least 1"));
         }
-        let (managed_id, disposition) = run(&mut self.conn, self.config.io_timeout, |client| {
+        let lifetime = args
+            .compositor_lifetime
+            .parse::<u64>()
+            .ok()
+            .filter(|v| *v != 0 && v.to_string() == args.compositor_lifetime)
+            .ok_or_else(|| invalid("expected the original compositor_lifetime decimal string"))?;
+        let key = tessera_protocol::ActorActionKey {
+            compositor_lifetime: lifetime,
+            action_id: args.action_id,
+        };
+        let timeout = if self
+            .grant
+            .scope
+            .asks(ActorCapability::ObserveInteractionDomain)
+        {
+            GRANT_TIMEOUT
+        } else {
+            self.config.io_timeout
+        };
+        let (managed_id, disposition) = run(&mut self.conn, timeout, |client| {
             let managed = existing_interaction_domain(&mut self.interaction_domain, client)?;
-            let disposition = client.lookup_actor_action(managed.id, args.action_id)?;
+            let disposition = client.lookup_actor_action(managed.id, key)?;
             Ok((managed.id, disposition))
         })?;
+        let disposition = match disposition {
+            tessera_protocol::ActionDisposition::Dispatched { receipt } => {
+                json!({"status":"dispatched", "receipt":actor_receipt_json(&receipt)})
+            }
+            other => json!(other),
+        };
         Ok(ToolCallResult::json(json!({
             "interaction_domain_id": managed_id.0,
             "action_id": args.action_id,
+            "compositor_lifetime": args.compositor_lifetime,
             "disposition": disposition,
         })))
     }
@@ -1138,11 +1205,27 @@ impl TesseraPlatform {
             return Err(invalid("timeout_ms must be at most 30000"));
         }
         let predicate: tessera_protocol::ActorWaitPredicate = args.predicate.try_into()?;
-        let wait_timeout = self
+        let mut timeout = self
             .config
             .io_timeout
             .max(Duration::from_millis(args.timeout_ms.saturating_add(5_000)));
-        let (managed_id, outcome) = run(&mut self.conn, wait_timeout, |client| {
+        // Observation and pixel access can each require a separate interactive grant.
+        if self
+            .grant
+            .scope
+            .asks(ActorCapability::ObserveInteractionDomain)
+        {
+            timeout += GRANT_TIMEOUT;
+        }
+        if predicate.requires_pixel_grant()
+            && self
+                .grant
+                .scope
+                .asks(ActorCapability::CaptureInteractionDomain)
+        {
+            timeout += GRANT_TIMEOUT;
+        }
+        let (managed_id, outcome) = run(&mut self.conn, timeout, |client| {
             let managed = existing_interaction_domain(&mut self.interaction_domain, client)?;
             let outcome = client.wait_for_interaction_domain_change(
                 managed.id,
@@ -1192,6 +1275,13 @@ fn ensure_interaction_domain(
         return Err(PlatformError::InteractionDomainCreationNotGranted);
     }
     interaction_domain.ensure(client).map_err(Into::into)
+}
+
+/// JSON hosts often use IEEE doubles. Keep all 64 bits of the recovery key.
+fn actor_receipt_json(receipt: &tessera_protocol::ActorActionReceipt) -> Value {
+    let mut value = json!(receipt);
+    value["compositor_lifetime"] = Value::String(receipt.compositor_lifetime.to_string());
+    value
 }
 
 fn existing_interaction_domain(

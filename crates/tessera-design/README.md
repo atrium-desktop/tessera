@@ -13,12 +13,14 @@ chrome components on top of optics-ui.
   colors, scrims, glass tint), and the scheme-invariant dock palette.
 - Build optics-ui themes for shared product surfaces, including theme-wide alpha
   fades for entry/exit motion.
-- Build data-only material options for popovers, panels, and cards, plus the
-  shared transparent and fixed-size container helpers.
-- Define Liquid Glass elevation and material-strength roles — elevation
-  shadows plus the frost, tint, saturation, and plate-polarity recipes that
-  keep text-bearing bodies legible — preview selection, and identity
-  portrait frame roles without owning component state or user content.
+- Build data-only material options (`surface`, `panel`, `popover`,
+  `canvas_panel`, `card`) plus the shared transparent and fixed-size container
+  helpers.
+- Resolve the complete appearance triad `(ColorScheme, Material, Contrast)`
+  into `SurfaceStyles`: body fill/alpha, edge policy (borderless for solid
+  `Opaque` and `LiquidGlass` in normal contrast, subtle hairline rim for
+  `Translucent`/`Frosted`, explicit high-contrast hairline for
+  `Contrast::High`), corner radii, and scheme-tuned analytic elevation shadows.
 - Keep the default appearance consistent across independently packaged chrome
   components.
 
@@ -36,11 +38,12 @@ Construct a design snapshot and pass it to a theme or material factory:
 ```rust
 let design = tessera_design::Design::dark();
 let theme = tessera_design::themes::menu(frame.theme(), &design);
+let dock = tessera_design::materials::surface(&design, tessera_design::SurfaceRole::Dock);
 let popover = tessera_design::materials::popover(&design);
-let panel_colors = tessera_design::ControlCenterColors::for_scheme(design.scheme);
-let preview_shadow = design
-    .glass
-    .for_role(tessera_design::GlassRole::FloatingPanel);
+let panel_colors = design.control_center_colors();
+let preview_style = design
+    .surfaces
+    .for_role(tessera_design::SurfaceRole::FloatingPanel);
 ```
 
 ## Related Documentation

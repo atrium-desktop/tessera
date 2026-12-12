@@ -3,5 +3,7 @@
 pub mod control_center;
 #[cfg(feature = "chrome-dock")]
 pub mod dock;
+pub mod notifications;
 #[cfg(feature = "chrome-pivot")]
 pub mod pivot;
+pub(crate) mod sheet;

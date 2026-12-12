@@ -11,7 +11,7 @@
 //!   [`ControlledWindowGuard`], [`ScreenshotSelector`], [`AppPicker`],
 //!   [`CapabilityPrompt`], [`ConfirmPrompt`], [`SecretPrompt`], [`HotZones`].
 //! - **Supervised shell-process ordinary chrome** (`tessera-shell-client`):
-//!   [`BatteryAlert`], [`GlanceHud`], [`SystemOsd`], [`Toast`], alongside
+//!   [`BatteryAlert`], [`GlanceHud`], [`SystemOsd`], [`crate::Toast`], alongside
 //!   `components::{dock, pivot, control_center}` and `tray`.
 
 mod agent_feedback;
@@ -26,7 +26,6 @@ mod overview;
 mod screenshot;
 mod secret_prompt;
 mod system_osd;
-mod toast;
 mod window_switcher;
 
 pub use agent_feedback::AgentFeedback;
@@ -41,5 +40,4 @@ pub use overview::Overview;
 pub use screenshot::ScreenshotSelector;
 pub use secret_prompt::SecretPrompt;
 pub use system_osd::SystemOsd;
-pub use toast::Toast;
 pub use window_switcher::WindowSwitcher;

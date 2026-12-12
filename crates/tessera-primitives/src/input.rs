@@ -692,6 +692,8 @@ pub enum PointerGestureEvent {
 pub const XKB_KEY_Escape: u32 = 0xff1b;
 /// XKB `Return` (Enter).
 pub const XKB_KEY_Return: u32 = 0xff0d;
+/// XKB `KP_Enter` (Numpad Enter).
+pub const XKB_KEY_KP_Enter: u32 = 0xff8d;
 /// XKB `BackSpace`.
 pub const XKB_KEY_BackSpace: u32 = 0xff08;
 /// XKB `Tab`.
@@ -843,7 +845,7 @@ pub enum KeyAction {
 pub fn key_action(keysym: u32, ch: Option<char>) -> KeyAction {
     match keysym {
         XKB_KEY_Escape => KeyAction::Escape,
-        XKB_KEY_Return => KeyAction::Enter,
+        XKB_KEY_Return | XKB_KEY_KP_Enter => KeyAction::Enter,
         XKB_KEY_BackSpace => KeyAction::Backspace,
         XKB_KEY_Tab => KeyAction::Tab,
         XKB_KEY_Up => KeyAction::Up,
@@ -1001,6 +1003,7 @@ mod tests {
         use super::*;
         assert_eq!(key_action(XKB_KEY_Escape, None), KeyAction::Escape);
         assert_eq!(key_action(XKB_KEY_Return, None), KeyAction::Enter);
+        assert_eq!(key_action(XKB_KEY_KP_Enter, None), KeyAction::Enter);
         assert_eq!(key_action(XKB_KEY_BackSpace, None), KeyAction::Backspace);
         assert_eq!(key_action(XKB_KEY_Up, None), KeyAction::Up);
         assert_eq!(key_action(XKB_KEY_Left, None), KeyAction::Left);

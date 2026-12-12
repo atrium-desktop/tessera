@@ -13,7 +13,8 @@ use tessera_desktop::window::{SpaceUse, Window};
 
 use super::motion::{
     AUTOHIDE_IDLE_TIMEOUT, DOCK_EDGE_MARGIN, DOCK_PAD, DOCK_PANEL_HEIGHT, DOCK_REVEAL_SLIDE_OFFSET,
-    DOCK_SECTION_GAP, DOCK_TILE, DOCK_TILE_GAP, DRAG_THRESHOLD, EDGE_DRAG_PROXIMITY,
+    DOCK_SECTION_GAP, DOCK_TILE, DOCK_TILE_GAP, DRAG_REMOVE_ENTER_DISTANCE,
+    DRAG_REMOVE_EXIT_DISTANCE, DRAG_THRESHOLD, EDGE_DRAG_PROXIMITY,
 };
 
 /// One application pinned to the dock: the launchable entry plus the lowercased
@@ -39,12 +40,14 @@ pub enum PressTarget {
     Panel,
 }
 
-/// The strip section under a dragged tile: the kept (pinned) strip, or the
-/// transient running section past the section divider.
+/// The strip section under a dragged tile: the kept (pinned) strip, the
+/// transient running section past the section divider, or pulled away from the
+/// Dock into the macOS tear-off "Remove" zone.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DropSection {
     Pinned,
     Transient,
+    Remove,
 }
 
 /// A held left-button press on the dock.
@@ -432,6 +435,33 @@ impl DockState {
         let item = items.remove(from);
         items.insert(insert.min(items.len()), item);
         true
+    }
+
+    /// Whether dragging a pinned tile has moved far enough away from the Dock
+    /// bar (extended to its anchored screen edge) to enter the macOS tear-off
+    /// "Remove" zone, with hysteresis so hovering near the threshold never
+    /// flickers.
+    #[must_use]
+    pub fn drag_away_to_remove(
+        position: DockPosition,
+        cursor: (f32, f32),
+        rest_bounds: Rect,
+        display: (f32, f32),
+        already_removing: bool,
+    ) -> bool {
+        let threshold = if already_removing {
+            DRAG_REMOVE_EXIT_DISTANCE
+        } else {
+            DRAG_REMOVE_ENTER_DISTANCE
+        };
+        let anchor = Self::live_panel_region(position, rest_bounds, display);
+        let dx = (anchor.x - cursor.0)
+            .max(0.0)
+            .max(cursor.0 - (anchor.x + anchor.w));
+        let dy = (anchor.y - cursor.1)
+            .max(0.0)
+            .max(cursor.1 - (anchor.y + anchor.h));
+        dx.hypot(dy) >= threshold
     }
 
     /// Edge drag target screen edge (supports all four edges).

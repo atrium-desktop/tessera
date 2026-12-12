@@ -8,8 +8,8 @@ use crate::module::{
     PageTint,
 };
 use crate::modules::{
-    AccessibilityModule, AppearanceModule, DisplayModule, DockModule, InputModule, PowerModule,
-    UnavailableModule,
+    AccessibilityModule, AppearanceModule, DisplayModule, DockModule, HotZonesModule, InputModule,
+    PowerModule, UnavailableModule,
 };
 
 /// Construct the built-in module set in stable navigation order.
@@ -20,6 +20,7 @@ pub fn builtin_modules() -> ModuleRegistry {
     modules.register(PowerModule::new());
     modules.register(AppearanceModule::new());
     modules.register(DockModule::new());
+    modules.register(HotZonesModule::default());
     modules.register(AccessibilityModule::new());
     modules.register(UnavailableModule::new(ModuleMetadata {
         id: ModuleId::new("users"),
@@ -66,6 +67,7 @@ mod tests {
                 "power",
                 "appearance",
                 "dock",
+                "hot-zones",
                 "accessibility",
                 "users",
                 "window-rules"
@@ -80,7 +82,7 @@ mod tests {
         let modules = builtin_modules();
         let ids: HashSet<_> = modules.metadata().map(|module| module.id).collect();
         assert_eq!(ids.len(), modules.len());
-        assert_eq!(modules.len(), 8);
+        assert_eq!(modules.len(), 9);
     }
 
     #[test]

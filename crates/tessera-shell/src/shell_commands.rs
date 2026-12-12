@@ -142,6 +142,13 @@ impl Shell {
     /// (ADR-0297).
     pub fn post_notification(&mut self, notification: &tessera_desktop::notify::Notification) {
         self.dirty = true;
+        if self
+            .components
+            .iter()
+            .any(|c| c.notification_center_active())
+        {
+            return;
+        }
         for component in self.components.iter_mut() {
             component.update(ChromeUpdate::Notification(notification));
         }
@@ -261,6 +268,10 @@ impl Shell {
         std::mem::take(&mut self.events.toggle_pivot)
     }
 
+    pub fn take_toggle_overview(&mut self) -> bool {
+        std::mem::take(&mut self.events.toggle_overview)
+    }
+
     /// Drain a pending clipboard copy request from chrome.
     pub fn take_clipboard_copy(&mut self) -> Option<String> {
         self.events.clipboard_copy.take()
@@ -278,7 +289,7 @@ impl Shell {
         let opening = !self.overview_active();
         if opening {
             self.broadcast_command(ChromeCommand::ClosePivot);
-            self.broadcast_command(ChromeCommand::CloseControlCenter);
+            self.close_sheets();
         }
         self.broadcast_command(ChromeCommand::ToggleOverview);
     }
@@ -323,7 +334,10 @@ impl Shell {
         self.events.hot_zone_summon.take()
     }
 
-    /// Push a replacement Hot Zone policy to every registered component.
+    pub fn hot_zone_policy(&self) -> &tessera_desktop::hot_zone::HotZonePolicy {
+        &self.hot_zones
+    }
+
     pub fn set_hot_zones(&mut self, policy: tessera_desktop::hot_zone::HotZonePolicy) {
         if self.hot_zones == policy {
             return;
@@ -350,13 +364,13 @@ impl Shell {
             .any(|component| component.dock_expanded())
     }
 
-    /// Whether a hosted immersive surface (Pivot, the Control Center) is open
+    /// Whether a hosted immersive surface (Pivot or either sheet) is open
     /// or animating.
     #[must_use]
     pub fn immersive_active(&self) -> bool {
         self.components
             .iter()
-            .any(|c| c.pivot_active() || c.control_center_active())
+            .any(|c| c.pivot_active() || c.sheet_active())
     }
 
     /// Report whether an immersive surface hosted by another process owns
@@ -382,26 +396,50 @@ impl Shell {
         self.dirty = true;
     }
 
-    /// Open the control center on the component that owns it, if it is not
-    /// already open.
-    ///
-    /// A Control Center Hot Zone (ADR-0254) answers with this rather than with
-    /// [`Shell::toggle_control_center`]: re-triggering the zone while the panel
-    /// is already open must not close it. Nothing is broadcast when the panel is
-    /// already open, so the activation is a no-op rather than a toggle.
+    /// Show quick settings. Repeated hot-zone activation preserves the current detail page.
     pub fn open_control_center(&mut self) {
-        if self.control_center_active() {
-            return;
-        }
-        self.broadcast_command(ChromeCommand::ClosePivot);
-        self.broadcast_command(ChromeCommand::CloseOverview);
-        self.broadcast_command(ChromeCommand::ToggleControlCenter);
+        self.present_sheet(ChromeCommand::OpenControlCenter);
     }
 
-    /// Toggle the control center on the component that owns it
-    /// (ADR-0080). Mirrors [`Shell::toggle_overview`]: fanned out to every
-    /// component; static components ignore it.
-    /// Close the Control Center if it is open.
+    fn present_sheet(&mut self, command: ChromeCommand<'_>) {
+        if !self.sheet_active() {
+            self.broadcast_command(ChromeCommand::ClosePivot);
+            self.broadcast_command(ChromeCommand::CloseOverview);
+        }
+        self.broadcast_command(command);
+        self.dismiss_banners_in_history();
+    }
+
+    pub(super) fn dismiss_banners_in_history(&mut self) {
+        if self
+            .components
+            .iter()
+            .any(|c| c.notification_center_active())
+        {
+            for component in &mut self.components {
+                component.update(ChromeUpdate::DismissBanners);
+            }
+        }
+    }
+
+    pub fn open_notifications(&mut self) {
+        self.present_sheet(ChromeCommand::OpenNotifications);
+    }
+
+    pub fn toggle_notifications(&mut self) {
+        self.present_sheet(ChromeCommand::ToggleNotifications);
+    }
+
+    pub fn close_notifications(&mut self) {
+        self.broadcast_command(ChromeCommand::CloseNotifications);
+    }
+
+    /// Dismiss either sheet when another modal takes over.
+    pub(super) fn close_sheets(&mut self) {
+        self.close_control_center();
+        self.close_notifications();
+    }
+
     pub fn close_control_center(&mut self) {
         self.broadcast_command(ChromeCommand::CloseControlCenter);
     }
@@ -427,12 +465,12 @@ impl Shell {
     }
 
     pub fn toggle_control_center(&mut self) {
-        let opening = !self.control_center_active();
-        if opening {
-            self.broadcast_command(ChromeCommand::ClosePivot);
-            self.broadcast_command(ChromeCommand::CloseOverview);
-        }
-        self.broadcast_command(ChromeCommand::ToggleControlCenter);
+        self.present_sheet(ChromeCommand::ToggleControlCenter);
+    }
+
+    /// Whether Control Center or Notifications owns the grab.
+    pub fn sheet_active(&self) -> bool {
+        self.components.iter().any(|c| c.sheet_active())
     }
 
     /// Whether the control center is currently open.
@@ -474,31 +512,6 @@ impl Shell {
         self.components.iter_mut().find_map(|component| {
             component.prepare_window_switcher(input, display, windows, order, selected)
         })
-    }
-
-    /// Collect compositor-rendered live-preview popovers contributed by
-    /// ordinary chrome. A vector keeps the contract composable even though the
-    /// Dock is currently the only producer.
-    pub fn live_preview_presentations(&self) -> Vec<LivePreviewPresentation> {
-        let modal_active = self
-            .components
-            .iter()
-            .any(|component| component.modal_active());
-        let window_switcher_active = self.window_switcher_active();
-        let exclusive_presentation_active = self.exclusive_presentation_active();
-        self.components
-            .iter()
-            .filter(|component| {
-                participates_in_shell_pass(
-                    component.as_ref(),
-                    self.screenshot_freeze,
-                    modal_active,
-                    window_switcher_active,
-                    exclusive_presentation_active,
-                )
-            })
-            .filter_map(|component| component.live_preview_presentation())
-            .collect()
     }
 
     /// Close the preview strip after the held Super modifier is released.

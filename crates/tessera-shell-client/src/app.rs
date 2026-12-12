@@ -33,6 +33,9 @@ use wayland_protocols::wp::{
         wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
         wp_fractional_scale_v1::{self, WpFractionalScaleV1},
     },
+    text_input::zv3::client::{
+        zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
+    },
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
@@ -77,6 +80,11 @@ pub(crate) struct App {
     pub(crate) _seat: Option<WlSeat>,
     pub(crate) wl_pointer: Option<WlPointer>,
     pub(crate) wl_keyboard: Option<WlKeyboard>,
+    pub(crate) _text_input_manager: Option<ZwpTextInputManagerV3>,
+    pub(crate) text_input: Option<ZwpTextInputV3>,
+    pub(crate) text_input_focused: bool,
+    pub(crate) text_input_enabled: bool,
+    pub(crate) pending_ime_commit: Option<String>,
     pub(crate) cursor_shapes: Option<WpCursorShapeManagerV1>,
     pub(crate) cursor_device: Option<WpCursorShapeDeviceV1>,
     pub(crate) pointer_serial: u32,
@@ -132,17 +140,24 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let qh = event_queue.handle();
     let wake = WakeSignal::new()?;
     let (link_tx, link_rx) = wake_channel::<LinkEvent>(wake.clone());
+    #[cfg(feature = "chrome-control-center")]
+    let tray_tx = link_tx.clone();
     let link = Link::spawn(options.socket, link_tx)?;
     let scanner_wake = wake.clone();
     let scanner = Scanner::spawn(|| {}, move || scanner_wake.wake())?;
 
     let compositor: WlCompositor = globals.bind(&qh, 4..=6, ())?;
     let manager: TesseraShellV1 = globals
-        .bind(&qh, 1..=3, ())
+        .bind(&qh, 1..=4, ())
         .map_err(|_| "the compositor did not grant the shell role to this connection")?;
     let wl_surface = compositor.create_surface(&qh, ());
     let panel = manager.get_panel(&wl_surface, &qh, ());
     let seat: Option<WlSeat> = globals.bind(&qh, 1..=9, ()).ok();
+    let text_input_manager: Option<ZwpTextInputManagerV3> = globals.bind(&qh, 1..=1, ()).ok();
+    let text_input = seat
+        .as_ref()
+        .zip(text_input_manager.as_ref())
+        .map(|(seat, manager)| manager.get_text_input(seat, &qh, ()));
 
     let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
     let fractional: Option<WpFractionalScaleManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
@@ -181,7 +196,9 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     shell.add(Box::new(
         tessera_shell::components::control_center::ControlCenter::new(
             graphics.device(),
-            tessera_shell::tray::spawn(),
+            tessera_shell::tray::spawn_with_wake(move || {
+                let _ = tray_tx.send(LinkEvent::TrayChanged);
+            }),
             Arc::clone(&notifications),
         ),
     ));
@@ -202,6 +219,11 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         _seat: seat,
         wl_pointer: None,
         wl_keyboard: None,
+        _text_input_manager: text_input_manager,
+        text_input,
+        text_input_focused: false,
+        text_input_enabled: false,
+        pending_ime_commit: None,
         cursor_shapes: globals.bind(&qh, 1..=1, ()).ok(),
         cursor_device: None,
         pointer_serial: 0,
@@ -350,6 +372,46 @@ impl App {
         }
     }
 
+    /// Hand committed IME text (`zwp_text_input_v3`) to the chrome that
+    /// captures the keyboard.
+    pub(crate) fn deliver_text(&mut self, text: &str) {
+        if !self.shell.captures_keyboard() {
+            return;
+        }
+        let mut delivered = false;
+        for ch in text.chars().filter(|c| !c.is_control()) {
+            self.shell.key_char(tessera_primitives::input::KeyChar {
+                keysym: tessera_primitives::input::XKB_KEY_NoSymbol,
+                ch: Some(ch),
+                mods: tessera_primitives::input::Mods::NONE,
+            });
+            delivered = true;
+        }
+        if delivered {
+            self.dirty = true;
+            self.dispatch_intents();
+        }
+    }
+
+    /// Keep `zwp_text_input_v3` enabled only while the shell panel holds focus
+    /// and a chrome surface captures keyboard input.
+    pub(crate) fn sync_text_input(&mut self) {
+        let Some(text_input) = &self.text_input else {
+            return;
+        };
+        let want_enabled = self.text_input_focused && self.shell.captures_keyboard();
+        if want_enabled == self.text_input_enabled {
+            return;
+        }
+        if want_enabled {
+            text_input.enable();
+        } else {
+            text_input.disable();
+        }
+        text_input.commit();
+        self.text_input_enabled = want_enabled;
+    }
+
     /// Send what the components asked for to where it is executed.
     fn dispatch_intents(&mut self) {
         self.apply_dock_intents();
@@ -445,8 +507,11 @@ impl App {
                 let material = snapshot
                     .material
                     .map_or(preferences.material, |resolved| resolved.effective);
-                self.shell
-                    .set_appearance(preferences.color_scheme, material);
+                self.shell.set_appearance(
+                    preferences.color_scheme,
+                    material,
+                    preferences.effective_contrast(),
+                );
                 self.shell.set_reduced_motion(preferences.reduced_motion);
                 let icon_theme = preferences.icon_theme.clone();
                 self.shell.set_settings(*snapshot);
@@ -461,11 +526,22 @@ impl App {
                 }
                 self.shell.set_system_status(*status);
             }
-            LinkEvent::Notifications(entries) => self
-                .notifications
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .replace(entries),
+            #[cfg(feature = "chrome-control-center")]
+            LinkEvent::TrayChanged => {
+                if !self.shell.control_center_active() {
+                    return;
+                }
+                self.shell.mark_dirty();
+            }
+            LinkEvent::Notifications(entries) => {
+                self.notifications
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .replace(entries);
+                if self.shell.sheet_active() {
+                    self.shell.mark_dirty();
+                }
+            }
             LinkEvent::Windows { visible, all } => {
                 self.shell.set_windows(visible, true, true);
                 self.shell.set_all_windows(all, true, true);
@@ -504,6 +580,7 @@ impl App {
             return;
         }
         self.dispatch_intents();
+        self.sync_text_input();
         let role_changed = self.sync_role_state(display);
         if self.shell.requires_composition() {
             let scene_changed = self.shell.take_scene_changed();
@@ -557,6 +634,7 @@ impl App {
         }
         // Mesa commits the matching panel buffer in queue present. Send the
         // shapes on the same display before presenting that buffer.
+        let extended_shapes = self.panel.version() >= 4;
         let bodies = self
             .shell
             .backdrop_bodies()
@@ -564,6 +642,15 @@ impl App {
             .take(32)
             .flat_map(|body| {
                 let bounds = body.bounds;
+                let (beak_side, beak_offset, beak_width, beak_height) = match body.beak {
+                    Some(beak) => (
+                        f32::from(beak.side as u8),
+                        beak.offset,
+                        beak.width,
+                        beak.height,
+                    ),
+                    None => (0.0, 0.0, 0.0, 0.0),
+                };
                 [
                     bounds.x,
                     bounds.y,
@@ -571,7 +658,14 @@ impl App {
                     bounds.h,
                     body.radius,
                     body.opacity,
+                    body.curvature,
+                    beak_side,
+                    beak_offset,
+                    beak_width,
+                    beak_height,
                 ]
+                .into_iter()
+                .take(if extended_shapes { 11 } else { 6 })
             })
             .flat_map(f32::to_le_bytes)
             .collect();
@@ -609,7 +703,11 @@ impl App {
                     }
                 }
                 if backdrop_changed {
-                    self.panel.set_backdrop_bodies(bodies.clone());
+                    if extended_shapes {
+                        self.panel.set_backdrop_shapes(bodies.clone());
+                    } else {
+                        self.panel.set_backdrop_bodies(bodies.clone());
+                    }
                     self.published_backdrop_bodies = Some(bodies);
                 }
             }) {
@@ -746,6 +844,7 @@ wayland_client::delegate_noop!(App: ignore TesseraShellV1);
 wayland_client::delegate_noop!(App: ignore WpViewporter);
 wayland_client::delegate_noop!(App: ignore WpViewport);
 wayland_client::delegate_noop!(App: ignore WpFractionalScaleManagerV1);
+wayland_client::delegate_noop!(App: ignore ZwpTextInputManagerV3);
 
 /// `TESSERA_PREVIEW` opens a shell surface at startup for design review, as
 /// it does for compositor chrome.

@@ -36,7 +36,7 @@ runner exists.
 ## What This Test Proves
 
 - The candidate policy accepts only a topmost, single-surface, opaque,
-  identity-mapped dma-buf window.
+  dma-buf window with a plane-expressible mapping and matching output color.
 - The backend can import the candidate and validate Primary + Cursor + Overlay
   as one atomic `TEST_ONLY` request.
 - The real commit scans out Primary + Cursor + Overlay together and retires the
@@ -46,9 +46,10 @@ runner exists.
 - Failure falls back to composition without leaving a hole or a stale client
   buffer.
 
-It does **not** prove the final performance shape: the first path still
-submits Primary alongside overlay content updates. Overlay-only commits are a
-follow-up optimization.
+For steady updates to an offloaded buffer, verify that the Primary image
+can be reused when nothing else changes. Use
+[`tessera system frame-stats`](../reference/cli.md#live-system-commands) to
+compare the presentation path counts and GPU target percentages with the baseline.
 
 ## Prerequisites
 
@@ -86,7 +87,7 @@ Use a timestamped file for each run:
 LOG="$LOG_DIR/overlay-enabled-$(date +%Y%m%d-%H%M%S).log"
 ```
 
-## Baseline Run (Overlay Disabled)
+## Baseline Run (All Bypass Disabled)
 
 Use this only when you need to separate a normal DRM failure from an overlay
 failure. Switch to a free VT (`Ctrl+Alt+F3`), log in as the seat user, and run:
@@ -97,6 +98,7 @@ LOG_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/tessera/kms-system-test
 mkdir -p "$LOG_DIR"
 LOG="$LOG_DIR/baseline-$(date +%Y%m%d-%H%M%S).log"
 
+TESSERA_PRESENTATION_MODE=composite \
 TESSERA_BACKEND=drm \
 RUST_LOG='info,tessera_platform::drm=debug' \
 target/release-fast/tessera 2>&1 | tee "$LOG"
@@ -106,43 +108,10 @@ Confirm the normal desktop works before enabling overlay:
 
 - outputs light up at the expected mode;
 - pointer, keyboard, focus, and window movement work;
-- direct scanout still logs `direct scanout active` for an eligible full-output
-  client;
+- fullscreen playback stays composited with bypass disabled;
 - no repeated atomic-commit or page-flip errors.
 
 Do not continue if the baseline fails.
-
-## Audit Run (No Allocation)
-
-Use this only when the overlay system test does not activate overlay and you
-need to see why. It exercises candidate gathering, rejection telemetry, and the
-complete-set `TEST_ONLY` probe. It never allocates or presents an overlay.
-
-```bash
-cd "$(git rev-parse --show-toplevel)"
-LOG_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/tessera/kms-system-test
-mkdir -p "$LOG_DIR"
-LOG="$LOG_DIR/audit-$(date +%Y%m%d-%H%M%S).log"
-
-TESSERA_BACKEND=drm \
-RUST_LOG='info,tessera::runtime::scanout=debug,tessera::runtime::presentation=debug,tessera_platform::drm=debug,tessera_composite::presentation::overlay=debug' \
-target/release-fast/tessera 2>&1 | tee "$LOG"
-```
-
-Inspect the audit:
-
-```bash
-grep -nE 'plane allocation|overlay candidate|overlay offload|overlay TEST_ONLY|kms-rejected' "$LOG"
-```
-
-Expected startup line:
-
-```text
-drm: plane allocation: N primary assigned, N cursor assigned, N overlay available
-```
-
-If no overlay candidate is ever accepted, the rejection labels in
-[Failure Triage](#failure-triage) explain why.
 
 ## Enabled Run
 
@@ -152,7 +121,7 @@ LOG_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/tessera/kms-system-test
 mkdir -p "$LOG_DIR"
 LOG="$LOG_DIR/overlay-enabled-$(date +%Y%m%d-%H%M%S).log"
 
-TESSERA_OVERLAY_OFFLOAD=1 \
+TESSERA_PRESENTATION_MODE=auto \
 TESSERA_BACKEND=drm \
 RUST_LOG='info,tessera::runtime::scanout=debug,tessera::runtime::presentation=debug,tessera_platform::drm=debug,tessera_composite::presentation::overlay=debug' \
 target/release-fast/tessera 2>&1 | tee "$LOG"
@@ -161,7 +130,7 @@ target/release-fast/tessera 2>&1 | tee "$LOG"
 Multi-GPU:
 
 ```bash
-TESSERA_OVERLAY_OFFLOAD=1 \
+TESSERA_PRESENTATION_MODE=auto \
 TESSERA_DRM_DEVICE=/dev/dri/card1 \
 TESSERA_BACKEND=drm \
 RUST_LOG='info,tessera::runtime::scanout=debug,tessera::runtime::presentation=debug,tessera_platform::drm=debug,tessera_composite::presentation::overlay=debug' \
@@ -171,13 +140,13 @@ target/release-fast/tessera 2>&1 | tee "$LOG"
 Inspect the enabled run:
 
 ```bash
-grep -nE 'overlay offload enabled|plane allocation|overlay offload active|overlay offload inactive|overlay TEST_ONLY rejected|overlay presentation rejected|kms-rejected' "$LOG"
+grep -nE 'presentation policy|plane allocation|overlay offload active|plane bypass inactive|overlay presentation rejected|kms-rejected' "$LOG"
 ```
 
 Expected activation:
 
 ```text
-drm: overlay offload enabled for hardware validation (complete-set TEST_ONLY still required)
+drm: presentation policy=Auto (complete-set TEST_ONLY still required)
 drm: plane allocation: ...
 ... overlay offload active for window ...
 ```
@@ -185,8 +154,7 @@ drm: plane allocation: ...
 Expected deactivation/fallback:
 
 ```text
-... overlay offload inactive; compositing
-... overlay TEST_ONLY rejected ...
+... plane bypass inactive; compositing
 ... overlay offload blocked (kms-rejected) ...
 ... overlay presentation rejected; falling back to composition
 ```
@@ -242,7 +210,7 @@ Alternative single-surface dma-buf clients such as `weston-simple-egl` or
 | Focus shadow repaint | With the floating video offloaded, move focus away without covering the video (for example, click the desktop background or a window that does not overlap it), then focus the video again | The video's shadow switches between inactive and active alpha each time; no stale shadow band; overlay placement stays active |
 | Direct-scanout precedence | Make the same client fullscreen, hide chrome | `direct scanout active`; no overlay placement or overlay commit |
 | Buffer updates | Play, pause, seek, and scrub the video | No flicker, stale bands, or tearing |
-| Chrome overlap | `Super+S` (Control Center) | Overlay deactivates; `overlay offload inactive; compositing` |
+| Chrome overlap | `Super+S` (Control Center) | Overlay deactivates; `plane bypass inactive; compositing` |
 | Overview | `Super+O` | Overlay deactivates; full scene repaints |
 | Window switcher | `Super+Tab` | Overlay deactivates; switcher previews remain complete |
 | Screenshot | `tessera display capture /tmp/overlay-active.png` | Capture includes the overlay content; overlay temporarily deactivates |
@@ -281,7 +249,7 @@ Candidate policy rejection labels come from
 | `scene-feedback` | Attention pulse, modal dim, or transition | Wait for the transition; dismiss the modal or attention request |
 | `not-opaque` | Alpha or incomplete opaque region | Use XRGB or a full opaque region |
 | `unsupported-mapping` | Non-normal buffer transform, viewport source outside the buffer, or a surface whose composited rect is not the window rect (for example CSD shadows) | Use a client without buffer rotation or client-side decorations |
-| `color-managed` | Plane cannot express the surface color transform | Disable the color-managed path for now |
+| `color-mismatch` | The output needs conversion, the client uses ICC, or YUV encoding and range are unproven | Verify composition preserves the client color. Repeat with matching parametric primaries and transfer. |
 | `chrome-overlap` | Dock/panel/menu intersects the candidate | Hide chrome or use the work area |
 | `software-cursor-overlap` | No hardware cursor plane while cursor is visible | Check cursor-plane allocation |
 | `outside-output` | Rectangle is not wholly inside one output | Move the window |
@@ -321,8 +289,7 @@ drm_info > /tmp/drm-info.txt
 
 ## Exit Criteria
 
-Removing the `TESSERA_OVERLAY_OFFLOAD` gate and enabling overlay offload by
-default may happen only after:
+Record the following for each driver and output configuration.
 
 - [ ] Activation and deactivation work on at least one real KMS driver.
 - [ ] A floating offloaded window keeps a correct shadow, and focus changes
@@ -341,11 +308,6 @@ default may happen only after:
       callbacks stalled behind the overlay path.
 - [ ] The remaining `kms-rejected` and policy rejection counts are understood
       and documented.
-
-The architecture is already ratified by
-[ADR-0235](../adr/0235-overlay-offload-is-a-topmost-opaque-single-surface-candidate.md);
-this runbook is the hardware gate for changing the default policy from
-`Disabled` to enabled.
 
 ## Video Underlay
 
@@ -366,9 +328,11 @@ Requirements:
   Primary's writable `zpos` can be raised;
 - per-output render targets (not the union-scanout fallback).
 
-The most direct trigger is a video player that renders through a
-`wl_subsurface`, which ADR-0235 rejects as `not-single-surface` but underlay
-accepts:
+Use a player with a `wl_subsurface` and check its submitted fourcc. An RGB
+subsurface with matching color is eligible. A native YUV buffer should stay
+composited until the backend can prove its encoding and range. A fixed
+Primary plane below every overlay also requires composition for covered video.
+For example, this command exercises the subsurface path when supported.
 
 ```bash
 mpv --no-config --vo=dmabuf-wayland --wayland-app-id=mpv /path/to/video.mkv &
@@ -377,16 +341,16 @@ mpv --no-config --vo=dmabuf-wayland --wayland-app-id=mpv /path/to/video.mkv &
 Inspect:
 
 ```bash
-grep -nE 'underlay candidate accepted|video underlay unavailable|overlay offload (active|inactive)' "$LOG"
+grep -nE 'underlay candidate accepted|video underlay unavailable|video underlay active|plane bypass inactive' "$LOG"
 ```
 
 | Scenario | Action | Expected |
 | --- | --- | --- |
-| Activation (fast path) | A browser `<video>` or `mpv --vo=dmabuf-wayland` with `content_type` video | `underlay candidate accepted by policy`; video plays with zero compositor redraws of its region |
+| Activation (fast path) | A matching RGB subsurface with `content_type` video | `underlay candidate accepted by policy`; video plays with zero compositor redraws of its region |
 | Activation (untagged) | A player that never sets `wp_content_type_v1` | Underlay engages after roughly half a second of steady playback, not on the first frame |
 | Controls above the hole | Hover the player to reveal controls/subtitles | Controls and subtitles draw normally over the video; no black band, no clipped video |
 | Glass veto | Dock or Control Center overlapping the video | Underlay is refused (`backdrop-overlap`); the video composites normally and the glass shows real content, never black |
-| Pause | Pause playback and wait | Underlay disengages after the idle timeout and Primary returns to opaque `XRGB` |
+| Pause (untagged RGB) | Pause playback and trigger a fresh assessment after the idle timeout | Underlay disengages and Primary returns to opaque `XRGB` |
 | Resize or move | Drag or resize the video window | Underlay disengages during the change and re-engages only after the geometry settles; no flicker loop |
 | Fallback | A driver that refuses the hole-punched set | One `kms-rejected`/`primary-alpha-unsupported`, then stable composition; never repeated attempts |
 | Overview / switcher / capture / lock | `Super+O`, `Super+Tab`, `tessera display capture`, `Super+L` | Underlay deactivates and each scene renders the video normally |

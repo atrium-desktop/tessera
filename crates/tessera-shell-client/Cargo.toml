@@ -22,6 +22,8 @@ chrome-control-center = ["tessera-shell/chrome-control-center"]
 [[bin]]
 name = "tessera-shell"
 path = "src/main.rs"
+# The executable has no public API and shares its rustdoc path with the shell library.
+doc = false
 
 [dependencies]
 ash.workspace = true

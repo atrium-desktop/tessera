@@ -6,7 +6,7 @@
 //! waiting on it. Every decision is local to shell UI: a failing shell never
 //! affects input, clients or presentation.
 
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -313,6 +313,18 @@ pub(super) fn hot_zone_slot(
     }
 }
 
+/// Dismiss the sheet grab without affecting Pivot. Targeted close commands
+/// can arrive after a switch, so each addresses only its own surface.
+pub(super) fn close_sheets(server: &mut tessera_wayland::Server) {
+    use tessera_wayland::{ShellCommand, ShellPresentMode, ShellSurface};
+    for surface in [ShellSurface::ControlCenter, ShellSurface::Notifications] {
+        server.send_shell_command(&ShellCommand::Present {
+            surface,
+            mode: ShellPresentMode::Close,
+        });
+    }
+}
+
 /// Toggle the compositor's overview. Opening it closes the shell's sheets,
 /// which the overview's scene would otherwise hide while they keep the
 /// keyboard.
@@ -321,15 +333,11 @@ pub(super) fn toggle_overview(
     server: &mut tessera_wayland::Server,
 ) {
     if !shell.overview_active() {
-        for surface in [
-            tessera_wayland::ShellSurface::ControlCenter,
-            tessera_wayland::ShellSurface::Pivot,
-        ] {
-            server.send_shell_command(&tessera_wayland::ShellCommand::Present {
-                surface,
-                mode: tessera_wayland::ShellPresentMode::Close,
-            });
-        }
+        close_sheets(server);
+        server.send_shell_command(&tessera_wayland::ShellCommand::Present {
+            surface: tessera_wayland::ShellSurface::Pivot,
+            mode: tessera_wayland::ShellPresentMode::Close,
+        });
     }
     shell.toggle_overview();
 }
@@ -411,6 +419,13 @@ impl super::CompositorRuntime<'_> {
             if edge_changed {
                 self.shell
                     .set_hot_zones(hot_zone_policy(self.config.as_ref(), dock));
+                if self
+                    .config
+                    .as_ref()
+                    .is_none_or(|c| c.hot_zones.bindings.is_none())
+                {
+                    self.publish_settings();
+                }
             }
             self.shell
                 .set_dock_expanded_elsewhere(dock.is_some_and(|dock| dock.expanded));
@@ -446,29 +461,11 @@ fn spawn_with_endpoint(mut command: Command, stream: UnixStream) -> std::io::Res
         // public `WAYLAND_DISPLAY` would give it a second, ordinary one.
         .env_remove("WAYLAND_DISPLAY");
     super::session::configure_supervised_child(&mut command, super::session::SUPERVISED_UI_NICE);
-    inherit_wayland_socket(&mut command, stream.as_raw_fd());
+    super::session::inherit_wayland_socket(&mut command, stream.as_raw_fd());
     let child = command.spawn();
     // The parent's copy closes here; the child holds the only other end.
     drop(stream);
     child
-}
-
-/// Pass `fd` to the child as `WAYLAND_SOCKET`. Only this descriptor loses
-/// close-on-exec, and only in the child.
-fn inherit_wayland_socket(command: &mut Command, fd: RawFd) {
-    use std::os::unix::process::CommandExt;
-    command.env("WAYLAND_SOCKET", fd.to_string());
-    // SAFETY: `pre_exec` runs between fork and exec; `fcntl` is
-    // async-signal-safe and the closure allocates nothing.
-    unsafe {
-        command.pre_exec(move || {
-            let flags = libc::fcntl(fd, libc::F_GETFD);
-            if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
 }
 
 #[cfg(test)]

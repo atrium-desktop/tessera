@@ -61,6 +61,7 @@ pub enum ActorCapability {
     WriteSettingsPreferences,
     WriteSettingsIdle,
     WriteSettingsDock,
+    WriteSettingsHotZones,
     WriteSettingsWallpaper,
 
     // Notifications
@@ -288,6 +289,12 @@ impl ActorCapability {
                     namespace: SettingNamespace::Idle,
                 },
             ),
+            Self::WriteSettingsHotZones => (
+                Action::SettingsWrite,
+                Resource::Setting {
+                    namespace: SettingNamespace::HotZones,
+                },
+            ),
             Self::WriteSettingsDock => (
                 Action::SettingsWrite,
                 Resource::Setting {
@@ -386,12 +393,13 @@ impl ActorCapability {
     }
 
     /// All orthogonal settings-write capabilities.
-    pub const ALL_SETTINGS_WRITE: [Self; 6] = [
+    pub const ALL_SETTINGS_WRITE: [Self; 7] = [
         Self::WriteSettingsInput,
         Self::WriteSettingsDisplay,
         Self::WriteSettingsPreferences,
         Self::WriteSettingsIdle,
         Self::WriteSettingsDock,
+        Self::WriteSettingsHotZones,
         Self::WriteSettingsWallpaper,
     ];
 
@@ -465,6 +473,7 @@ impl ActorCapability {
             "writesettingsdisplay" => Self::WriteSettingsDisplay,
             "writesettingspreferences" => Self::WriteSettingsPreferences,
             "writesettingsidle" => Self::WriteSettingsIdle,
+            "writesettingshotzones" => Self::WriteSettingsHotZones,
             "writesettingsdock" => Self::WriteSettingsDock,
             "writesettingswallpaper" => Self::WriteSettingsWallpaper,
             "notify" => Self::Notify,
@@ -541,6 +550,7 @@ impl ActorCapability {
             Self::WriteSettingsPreferences => "Modify desktop preferences",
             Self::WriteSettingsIdle => "Modify idle settings",
             Self::WriteSettingsDock => "Modify dock settings",
+            Self::WriteSettingsHotZones => "Modify hot zone bindings",
             Self::WriteSettingsWallpaper => "Modify wallpaper settings",
             Self::Notify => "Send notifications",
             Self::DismissNotification => "Dismiss notifications",

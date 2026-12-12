@@ -6,17 +6,19 @@ Materials describe how a surface participates in the product hierarchy.
 Elevation is a semantic role, not a freely chosen shadow. A surface selects one
 surface role based on its function.
 
-The product paints every chrome body. The compositor draws no material behind
-chrome: there is no backdrop capture, no blur operator, and no per-pixel optics-ui
-shader anywhere in a frame (ADR-0213). A surface's per-frame cost is therefore
-proportional to the pixels it covers, which is what lets chrome sit on screen all
-day on a laptop panel.
+Every chrome body resolves through the single appearance triad
+`(ColorScheme, Material, Contrast)` inside `tessera-design` (ADR-0252,
+ADR-0253). `Opaque` (solid) is the default material: one rounded-rect fill plus
+an analytic GPU elevation shadow (`optics_ui::Shadow`) with no backdrop capture
+and no wireframe border. Backdrop-sampling materials (`Frosted`, `LiquidGlass`)
+opt into the compositor's backdrop pipeline when selected and permitted by
+power and contrast ceilings.
 
 ## Surface roles
 
-A role resolves to an opaque fill, a hairline boundary, a corner radius, and a
-shadow in logical pixels. Roles name where a surface sits in the hierarchy, never
-how expensive a material it wears.
+A role resolves to a fill, a material- and contrast-driven edge policy, a
+corner radius, and a scheme-tuned analytic shadow in logical pixels. Roles name
+where a surface sits in the hierarchy, never how expensive a material it wears.
 
 | Role | Use |
 |------|-----|
@@ -32,24 +34,26 @@ how expensive a material it wears.
 and therefore needs a separating shadow. Ask it instead of testing for a role by
 name.
 
-## Separation is painted
+## Separation is analytic shadow + tonal lift
 
-A floating body still has to read as floating, and it cannot buy that from a blur.
-`materials::elevation_halo` returns two inflated rounded fills at low alpha,
-outermost first, drawn beneath the body: a soft edge from two fills, with no
-sampling radius. `materials::place_floating` places the halo and the body
-together, so no surface can emit one without the other.
+Floating chrome separates from arbitrary desktop content via analytic GPU
+shadows (`materials::elevation_shadow` attached by `materials::place_floating`)
+and surface tone — not by drawing a `1 px` box around solid surfaces. Shadow
+alpha is tuned per color scheme (deeper in dark appearance so dark surfaces
+lift cleanly off dark windows; softer in light appearance). Explicit borders
+are reserved for materials without an optical shader rim (`Translucent`,
+`Frosted`) and for `Contrast::High`.
 
 ## Elevation rules
 
-- Choose a surface role by function. Do not assemble local shadow or fill tuples
-  for a static surface.
-- Keep content cards within their parent body. A nested floating body is not a
-  generic elevation step.
-- A body must be opaque enough to read on its own fill: alpha at least 236. There
-  is no effect behind it to lean on.
-- Text-bearing surfaces take the palettes' highest-contrast body rather than
-  boosting an effect: a menu floats over arbitrary content and carries text.
+- Choose a surface role by function and place it through
+  `materials::surface` + `materials::place_floating`. Do not hard-code
+  `border_width: 1.0` or local shadow tuples in components.
+- Keep content cards and Control Center tiles borderless in normal contrast;
+  differentiate nested levels through tonal steps (`surface` vs
+  `surface_recessed` vs `selection_surface`).
+- Text-bearing surfaces (`SurfaceRole::Menu`) take the palette's highest-opacity
+  body in every material so text stays legible over arbitrary content.
 - Use the modal veil for modal scope, not to compensate for insufficient text
   contrast inside a panel.
 

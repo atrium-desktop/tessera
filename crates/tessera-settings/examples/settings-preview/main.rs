@@ -24,7 +24,7 @@ Development-only inspection host for Tessera Settings (ADR-0278).
 Starts a wire-level mock compositor IPC server so Settings can be inspected,
 interacted with, and pixel-captured without launching a compositor.
 
-Pages: display, input, power, appearance, dock, accessibility, users,
+Pages: display, input, power, appearance, dock, hot-zones, accessibility, users,
        window-rules
 
 Options:

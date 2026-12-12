@@ -1,12 +1,11 @@
 //! The panel role state the shell requests each frame (ADR-0297): input
-//! region, keyboard mode, work-area reservation, the dock's edge, minimize
-//! targets and live previews. Every value is double-buffered by the
-//! compositor and applies with the frame's commit; only changes are sent.
+//! region, keyboard mode, work-area reservation, the dock's edge, and minimize
+//! targets. Every value is double-buffered by the compositor and applies with
+//! the frame's commit; only changes are sent.
 
 use tessera_desktop::dock::DockPosition;
 use tessera_desktop::window::WindowId;
 use tessera_shell::Shell;
-use tessera_shell::component::LivePreviewPresentation;
 use wayland_client::QueueHandle;
 use wayland_client::protocol::{wl_compositor::WlCompositor, wl_surface::WlSurface};
 
@@ -22,7 +21,6 @@ pub struct Wanted {
     dock: (DockPosition, bool),
     immersive: bool,
     minimize_targets: Vec<u8>,
-    previews: Vec<u8>,
 }
 
 /// Compute what this frame's chrome needs of the role.
@@ -40,7 +38,6 @@ pub fn wanted(shell: &Shell, display: (f32, f32), dock_position: DockPosition) -
         dock: (dock_position, shell.dock_expanded()),
         immersive: shell.immersive_active(),
         minimize_targets: encode_minimize_targets(&shell.minimize_targets(display)),
-        previews: encode_previews(&shell.live_preview_presentations()),
     }
 }
 
@@ -97,10 +94,6 @@ impl RoleState {
             panel.set_minimize_targets(wanted.minimize_targets.clone());
             changed = true;
         }
-        if sent.is_none_or(|sent| sent.previews != wanted.previews) {
-            panel.set_live_previews(wanted.previews.clone());
-            changed = true;
-        }
         self.sent = Some(wanted);
         changed
     }
@@ -131,9 +124,8 @@ fn integral_region(rects: &[optics_ui::Rect]) -> Vec<(i32, i32, i32, i32)> {
         .collect()
 }
 
-/// The protocol's maxima; anything beyond is dropped, never sent to fail.
+/// The protocol's maximum; anything beyond is dropped, never sent to fail.
 const MAX_MINIMIZE_TARGETS: usize = 256;
-const MAX_LIVE_PREVIEWS: usize = 32;
 
 /// `set_minimize_targets` records: u64 window id, then x, y, width, height.
 fn encode_minimize_targets(targets: &[(WindowId, tessera_primitives::Rect)]) -> Vec<u8> {
@@ -150,49 +142,6 @@ fn encode_minimize_targets(targets: &[(WindowId, tessera_primitives::Rect)]) -> 
         }
     }
     bytes
-}
-
-/// `set_live_previews` records: u64 window id, the preview rectangle, then
-/// corner radius, opacity and content brightness.
-fn encode_previews(presentations: &[LivePreviewPresentation]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    let cards = presentations.iter().flat_map(|presentation| {
-        presentation
-            .cards
-            .iter()
-            .map(move |card| (presentation, card))
-    });
-    for (presentation, card) in cards.take(MAX_LIVE_PREVIEWS) {
-        let rect = card.geometry.preview;
-        bytes.extend(card.window.0.to_le_bytes());
-        for value in [
-            rect.origin.x,
-            rect.origin.y,
-            rect.size.w.max(0),
-            rect.size.h.max(0),
-        ] {
-            bytes.extend(value.to_le_bytes());
-        }
-        let brightness = tessera_shell::component::preview::content_brightness(
-            presentation.focused,
-            card.window,
-            presentation.inactive_content_brightness,
-        );
-        for value in [
-            sanitize(card.corner_radius),
-            sanitize(presentation.visibility),
-            sanitize(brightness),
-        ] {
-            bytes.extend(value.to_le_bytes());
-        }
-    }
-    bytes
-}
-
-/// The protocol refuses non-finite values; a degenerate animation value is
-/// drawn as zero instead of ending the connection.
-fn sanitize(value: f32) -> f32 {
-    if value.is_finite() { value } else { 0.0 }
 }
 
 #[cfg(test)]
@@ -230,47 +179,5 @@ mod tests {
             encode_minimize_targets(&flood).len(),
             MAX_MINIMIZE_TARGETS * 24
         );
-    }
-
-    #[test]
-    fn previews_carry_per_card_brightness_and_finite_values() {
-        use tessera_shell::component::PreviewCard;
-        use tessera_shell::layout::window_switcher::Card;
-        let rect = tessera_primitives::Rect::new(10, 20, 30, 40);
-        let card = |window| PreviewCard {
-            window: WindowId(window),
-            geometry: Card {
-                outer: rect,
-                preview: rect,
-                label: rect,
-            },
-            corner_radius: 6.0,
-        };
-        let presentation = LivePreviewPresentation {
-            panel: rect,
-            cards: vec![card(1), card(2)],
-            focused: Some(WindowId(1)),
-            inactive_content_brightness: 0.5,
-            visibility: f32::NAN,
-        };
-        let bytes = encode_previews(&[presentation]);
-        assert_eq!(bytes.len(), 2 * 36);
-        let brightness = |record: usize| {
-            f32::from_le_bytes(
-                bytes[record * 36 + 32..record * 36 + 36]
-                    .try_into()
-                    .unwrap(),
-            )
-        };
-        let opacity = |record: usize| {
-            f32::from_le_bytes(
-                bytes[record * 36 + 28..record * 36 + 32]
-                    .try_into()
-                    .unwrap(),
-            )
-        };
-        assert_eq!(brightness(0), 1.0, "the focused card is not dimmed");
-        assert_eq!(brightness(1), 0.5);
-        assert_eq!(opacity(0), 0.0, "a non-finite value is sent as zero");
     }
 }

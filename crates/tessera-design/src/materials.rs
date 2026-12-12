@@ -16,6 +16,44 @@ use optics_ui::{
 use crate::Design;
 use crate::tokens::SurfaceRole;
 
+/// Which edge of a callout surface carries its G2-filleted pointer beak.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum CalloutBeakSide {
+    #[default]
+    None = 0,
+    Bottom = 1,
+    Top = 2,
+    Left = 3,
+    Right = 4,
+}
+
+impl CalloutBeakSide {
+    #[must_use]
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::None),
+            1 => Some(Self::Bottom),
+            2 => Some(Self::Top),
+            3 => Some(Self::Left),
+            4 => Some(Self::Right),
+            _ => None,
+        }
+    }
+}
+
+/// Optional G2-filleted pointer beak on a floating backdrop body (logical pixels).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CalloutBeak {
+    pub side: CalloutBeakSide,
+    /// Offset of the beak center along the facing edge, relative to body center.
+    pub offset: f32,
+    /// Nominal base width of the beak.
+    pub width: f32,
+    /// Outward protrusion height from the body edge to the rounded tip.
+    pub height: f32,
+}
+
 /// One chrome body a backdrop-sampling material must fill (ADR-0253).
 ///
 /// Logical output pixels, the space chrome is laid out in. `opacity` is the
@@ -25,7 +63,11 @@ use crate::tokens::SurfaceRole;
 pub struct BackdropBody {
     pub bounds: Rect,
     pub radius: f32,
+    /// Continuous corner curvature blend in `[0.0, 1.0]` (`1.0` = G2 squircle).
+    pub curvature: f32,
     pub opacity: f32,
+    /// Optional G2-filleted pointer beak attached to one edge of the body.
+    pub beak: Option<CalloutBeak>,
 }
 
 thread_local! {
@@ -57,7 +99,14 @@ pub fn record_backdrop_bodies<R>(build: impl FnOnce() -> R) -> (R, Vec<BackdropB
     (result, bodies)
 }
 
-fn report_backdrop_body(design: &Design, bounds: Rect, radius: f32, opacity: f32) {
+fn report_backdrop_body(
+    design: &Design,
+    bounds: Rect,
+    radius: f32,
+    curvature: f32,
+    opacity: f32,
+    beak: Option<CalloutBeak>,
+) {
     if !design.material.samples_backdrop() || opacity <= 0.0 || bounds.w <= 0.0 || bounds.h <= 0.0 {
         return;
     }
@@ -66,10 +115,26 @@ fn report_backdrop_body(design: &Design, bounds: Rect, radius: f32, opacity: f32
             bodies.push(BackdropBody {
                 bounds,
                 radius,
+                curvature: curvature.clamp(0.0, 1.0),
                 opacity: opacity.min(1.0),
+                beak,
             });
         }
     });
+}
+
+/// Report a G2 callout body (rounded rect + optional pointer beak) to the active
+/// [`record_backdrop_bodies`] ledger so backdrop-sampling materials (Frosted,
+/// LiquidGlass) evaluate the identical silhouette beneath custom-painted chrome.
+pub fn report_backdrop_callout(
+    design: &Design,
+    bounds: Rect,
+    radius: f32,
+    curvature: f32,
+    opacity: f32,
+    beak: Option<CalloutBeak>,
+) {
+    report_backdrop_body(design, bounds, radius, curvature, opacity, beak);
 }
 
 /// Base layout for absolutely-placed tessera surfaces.
@@ -104,28 +169,14 @@ pub fn chrome_place(rect: Rect, layout: LayoutOpts) -> PlaceOpts {
     }
 }
 
-/// The flat material used by compact menus and popovers.
-#[must_use]
-pub fn popover(design: &Design) -> LayoutOpts {
-    LayoutOpts {
-        bg: design.colors.popover_surface,
-        border: design.colors.popover_border,
-        border_width: design.strokes.hairline,
-        corner_radii: CornerRadii::uniform(design.radii.popover),
-        padding: Insets::ZERO,
-        ..surface_layout()
-    }
-}
-
-/// The complete body of a floating chrome panel.
+/// The surface body for a semantic [`SurfaceRole`].
 ///
-/// This is the whole surface — fill, hairline, corners — because the
-/// compositor no longer draws a material beneath chrome. A panel's cost is one
-/// rounded-rect fill; there is no capture to sample and no shader to run, which
-/// is what lets chrome sit on screen at a steady frame time.
+/// Fill, edge policy (border color and width), and corner radius all come from
+/// [`Design::surfaces`], so every chrome body obeys the active `(ColorScheme,
+/// Material, Contrast)` triad uniformly.
 #[must_use]
-pub fn panel(design: &Design) -> LayoutOpts {
-    let style = design.surfaces.for_role(SurfaceRole::FloatingPanel);
+pub fn surface(design: &Design, role: SurfaceRole) -> LayoutOpts {
+    let style = design.surfaces.for_role(role);
     LayoutOpts {
         bg: style.body,
         border: style.border,
@@ -135,6 +186,26 @@ pub fn panel(design: &Design) -> LayoutOpts {
         cross: Align::Center,
         ..surface_layout()
     }
+}
+
+/// The body used by compact menus and popovers (`SurfaceRole::Menu`).
+#[must_use]
+pub fn popover(design: &Design) -> LayoutOpts {
+    let style = design.surfaces.for_role(SurfaceRole::Menu);
+    LayoutOpts {
+        bg: style.body,
+        border: style.border,
+        border_width: style.border_width,
+        corner_radii: CornerRadii::uniform(style.radius),
+        padding: Insets::ZERO,
+        ..surface_layout()
+    }
+}
+
+/// The complete body of a floating chrome panel (`SurfaceRole::FloatingPanel`).
+#[must_use]
+pub fn panel(design: &Design) -> LayoutOpts {
+    surface(design, SurfaceRole::FloatingPanel)
 }
 
 /// Analytic elevation shadow for a floating body (Optics v0.0.92, ADR-0180).
@@ -178,16 +249,38 @@ pub fn elevation_shadow(design: &Design, role: SurfaceRole, bounds: Rect, opacit
     )
 }
 
+/// Optics's outer analytic Gaussian shadow expansion around the offset body
+/// rect (`1.5 * blur + spread + 2.0`, matching `optics-ui` damage tracking).
+const fn shadow_halo_expand(blur: f32, spread: f32) -> f32 {
+    1.5 * blur.max(0.0) + spread.max(0.0) + 2.0
+}
+
+/// Scalar reach of `role`'s analytic elevation shadow past its body on any
+/// side, in logical pixels. Used by components whose damage footprint pads a
+/// layout band uniformly (Control Center, Toasts).
+#[must_use]
+pub fn elevation_halo_reach(design: &Design, role: SurfaceRole) -> f32 {
+    if !role.floats() {
+        return 0.0;
+    }
+    let style = design.surfaces.for_role(role);
+    if style.shadow_alpha <= 0.0 || style.shadow_blur <= 0.0 {
+        return 0.0;
+    }
+    (shadow_halo_expand(style.shadow_blur, 0.0) + style.shadow_offset_y.abs()).ceil()
+}
+
 /// Union of `bounds` and the outer extent of its analytic elevation shadow.
 ///
-/// Used by chrome components that report their own compositor damage band.
+/// Matches Optics's actual Gaussian shadow quad expansion so compositor damage
+/// bands never clip the outer tail of a floating surface's shadow.
 #[must_use]
 pub fn elevation_bounds(design: &Design, role: SurfaceRole, bounds: Rect, opacity: f32) -> Rect {
     let shadow = elevation_shadow(design, role, bounds, opacity);
     if shadow.blur <= 0.0 || shadow.color.components().3 == 0 {
         return bounds;
     }
-    let reach = shadow.blur + shadow.spread.max(0.0);
+    let reach = shadow_halo_expand(shadow.blur, shadow.spread);
     let sx0 = bounds.x + shadow.offset_x - reach;
     let sy0 = bounds.y + shadow.offset_y - reach;
     let sx1 = bounds.x + bounds.w + shadow.offset_x + reach;
@@ -210,6 +303,10 @@ pub fn elevation_bounds(design: &Design, role: SurfaceRole, bounds: Rect, opacit
 /// caller already supplied an explicit shadow), so Optics draws the halo under
 /// the body's exact rounded-rect silhouette with no extra scene nodes.
 ///
+/// Compensates for an active `Frame::set_opacity` so callers that fade via
+/// `frame.set_opacity(alpha)` and also pass `alpha` as `opacity` get a linear
+/// shadow fade (`alpha`) instead of a squared fade (`alpha²`).
+///
 /// Under a backdrop-sampling material the body is also reported to the
 /// active [`record_backdrop_bodies`] ledger, which is how the compositor
 /// learns where its frost goes.
@@ -224,9 +321,22 @@ pub fn place_floating(
     place: impl FnOnce(&mut optics_ui::Frame),
 ) {
     if body.shadow.blur <= 0.0 && body.shadow.color == Color::TRANSPARENT {
-        body.shadow = elevation_shadow(design, role, bounds, opacity);
+        let frame_opacity = frame.opacity();
+        let shadow_opacity = if frame_opacity > 0.001 {
+            (opacity / frame_opacity).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        body.shadow = elevation_shadow(design, role, bounds, shadow_opacity);
     }
-    report_backdrop_body(design, bounds, body.corner_radii.max_radius(), opacity);
+    report_backdrop_body(
+        design,
+        bounds,
+        body.corner_radii.max_radius(),
+        body.corner_curvature,
+        opacity,
+        None,
+    );
     frame.place(id, &chrome_place(bounds, body), place);
 }
 
@@ -246,7 +356,14 @@ pub fn place_body(
     body: LayoutOpts,
     place: impl FnOnce(&mut optics_ui::Frame),
 ) {
-    report_backdrop_body(design, bounds, body.corner_radii.max_radius(), opacity);
+    report_backdrop_body(
+        design,
+        bounds,
+        body.corner_radii.max_radius(),
+        body.corner_curvature,
+        opacity,
+        None,
+    );
     frame.place(id, &chrome_place(bounds, body), place);
 }
 
@@ -283,14 +400,21 @@ pub fn card(design: &Design) -> LayoutOpts {
     }
 }
 
-/// The opaque elevated surface of the control center's own canvas (ADR-0176).
+/// The elevated surface of the Control Center's floating cards (ADR-0176),
+/// obeying the shell's active material and contrast edge policy.
 #[must_use]
-pub fn canvas_panel(colors: &crate::ControlCenterColors) -> LayoutOpts {
+pub fn canvas_panel(design: &Design, colors: &crate::ControlCenterColors) -> LayoutOpts {
+    let style = design.surfaces.for_role(SurfaceRole::Sheet);
+    let (border, border_width) = if style.border_width > 0.0 {
+        (colors.border, style.border_width)
+    } else {
+        (Color::TRANSPARENT, 0.0)
+    };
     LayoutOpts {
         bg: colors.surface,
-        border: colors.border,
-        border_width: 1.0,
-        corner_radii: CornerRadii::uniform(16.0),
+        border,
+        border_width,
+        corner_radii: CornerRadii::uniform(style.radius),
         padding: Insets::ZERO,
         ..surface_layout()
     }
@@ -363,20 +487,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn popover_material_preserves_the_existing_surface_values() {
-        let material = popover(&Design::dark());
-        let colors = Design::dark().colors;
-        // A popover is a flat body: near-opaque so it reads over any content
-        // without a backdrop effect to lean on.
-        assert_eq!(material.bg, colors.popover_surface);
-        assert_eq!(material.border, colors.popover_border);
-        assert_eq!(material.border_width, 1.0);
+    fn popover_material_follows_menu_surface_role() {
+        let opaque = Design::dark();
+        let material = popover(&opaque);
+        assert_eq!(material.bg, opaque.colors.popover_surface);
+        assert_eq!(material.border, Color::TRANSPARENT);
+        assert_eq!(material.border_width, 0.0);
         assert_eq!(material.corner_radii, CornerRadii::uniform(12.0));
         assert_eq!(material.padding, Insets::ZERO);
+
+        let frosted = opaque.with_material(tessera_desktop::settings::Material::Frosted);
+        let frosted_popover = popover(&frosted);
+        assert_eq!(frosted_popover.border, frosted.colors.popover_border);
+        assert_eq!(frosted_popover.border_width, frosted.strokes.hairline);
+
+        let hc = opaque.with_contrast(tessera_desktop::settings::Contrast::High);
+        let hc_popover = popover(&hc);
+        assert_eq!(hc_popover.border, hc.colors.high_contrast_border);
+        assert_eq!(hc_popover.border_width, hc.strokes.hairline);
     }
 
     #[test]
-    fn panel_material_carries_the_whole_flat_body() {
+    fn panel_and_surface_factories_follow_material_and_contrast_policy() {
         let dark = Design::dark();
         let material = panel(&dark);
         let style = dark.surfaces.for_role(SurfaceRole::FloatingPanel);
@@ -386,10 +518,23 @@ mod tests {
             255,
             "the opaque material is opaque"
         );
-        assert_eq!(material.border, style.border);
-        assert_eq!(material.border_width, dark.strokes.hairline);
+        assert_eq!(material.border, Color::TRANSPARENT);
+        assert_eq!(material.border_width, 0.0);
         assert_eq!(material.corner_radii, CornerRadii::uniform(18.0));
         assert_eq!(material.cross, Align::Center);
+
+        let dock = surface(&dark, SurfaceRole::Dock);
+        assert_eq!(dock.bg, dark.dock.bar_surface_expanded);
+        assert_eq!(dock.border_width, 0.0);
+
+        let glass = dark.with_material(tessera_desktop::settings::Material::LiquidGlass);
+        assert_eq!(surface(&glass, SurfaceRole::Dock).border_width, 0.0);
+
+        let frosted = dark.with_material(tessera_desktop::settings::Material::Frosted);
+        assert_eq!(
+            surface(&frosted, SurfaceRole::Dock).border_width,
+            frosted.strokes.hairline
+        );
     }
 
     fn body_at(x: f32) -> Rect {
@@ -406,7 +551,7 @@ mod tests {
         for material in tessera_desktop::settings::Material::ALL {
             let design = Design::dark().with_material(material);
             let ((), bodies) = record_backdrop_bodies(|| {
-                report_backdrop_body(&design, body_at(0.0), 18.0, 1.0);
+                report_backdrop_body(&design, body_at(0.0), 18.0, 0.0, 1.0, None);
             });
             assert_eq!(
                 bodies.len(),
@@ -420,9 +565,9 @@ mod tests {
     fn a_recording_reports_visible_bodies_in_paint_order_and_nothing_after() {
         let design = Design::dark().with_material(tessera_desktop::settings::Material::Frosted);
         let ((), bodies) = record_backdrop_bodies(|| {
-            report_backdrop_body(&design, body_at(0.0), 18.0, 1.0);
-            report_backdrop_body(&design, body_at(200.0), 12.0, 0.0);
-            report_backdrop_body(&design, body_at(400.0), 12.0, 1.5);
+            report_backdrop_body(&design, body_at(0.0), 18.0, 0.0, 1.0, None);
+            report_backdrop_body(&design, body_at(200.0), 12.0, 0.0, 0.0, None);
+            report_backdrop_body(&design, body_at(400.0), 12.0, 1.0, 1.5, None);
         });
         assert_eq!(
             bodies,
@@ -430,18 +575,22 @@ mod tests {
                 BackdropBody {
                     bounds: body_at(0.0),
                     radius: 18.0,
-                    opacity: 1.0
+                    curvature: 0.0,
+                    opacity: 1.0,
+                    beak: None,
                 },
                 BackdropBody {
                     bounds: body_at(400.0),
                     radius: 12.0,
-                    opacity: 1.0
+                    curvature: 1.0,
+                    opacity: 1.0,
+                    beak: None,
                 },
             ],
             "a faded-out body casts no frost, and opacity is clamped"
         );
         // Outside a recording a body is drawn and not reported anywhere.
-        report_backdrop_body(&design, body_at(0.0), 18.0, 1.0);
+        report_backdrop_body(&design, body_at(0.0), 18.0, 0.0, 1.0, None);
         let ((), after) = record_backdrop_bodies(|| ());
         assert!(after.is_empty(), "no body leaks into the next frame");
     }
@@ -450,11 +599,11 @@ mod tests {
     fn a_nested_recording_does_not_steal_the_outer_bodies() {
         let design = Design::dark().with_material(tessera_desktop::settings::Material::LiquidGlass);
         let (inner, outer) = record_backdrop_bodies(|| {
-            report_backdrop_body(&design, body_at(0.0), 18.0, 1.0);
+            report_backdrop_body(&design, body_at(0.0), 18.0, 0.0, 1.0, None);
             let ((), inner) = record_backdrop_bodies(|| {
-                report_backdrop_body(&design, body_at(200.0), 18.0, 1.0);
+                report_backdrop_body(&design, body_at(200.0), 18.0, 0.0, 1.0, None);
             });
-            report_backdrop_body(&design, body_at(400.0), 18.0, 1.0);
+            report_backdrop_body(&design, body_at(400.0), 18.0, 0.0, 1.0, None);
             inner
         });
         assert_eq!(inner.len(), 1);
@@ -478,7 +627,17 @@ mod tests {
         assert!(alpha > 0, "floating body casts a visible analytic shadow");
         assert_eq!((r, g, b), (0, 0, 0), "dark shadow is neutral black");
         let outer = elevation_bounds(&design, SurfaceRole::Dock, bounds, 1.0);
-        assert!(outer.w > bounds.w && outer.h > bounds.h);
+        let expected_expand = 1.5 * style.shadow_blur + 2.0;
+        assert!((bounds.x - outer.x - expected_expand).abs() < 0.01);
+        assert!(
+            ((outer.y + outer.h)
+                - (bounds.y + bounds.h)
+                - (expected_expand + style.shadow_offset_y))
+                .abs()
+                < 0.01
+        );
+        assert!(elevation_halo_reach(&design, SurfaceRole::Dock) >= expected_expand);
+        assert_eq!(elevation_halo_reach(&design, SurfaceRole::Tile), 0.0);
     }
 
     #[test]
@@ -564,18 +723,25 @@ mod tests {
     }
 
     #[test]
-    fn canvas_panel_material_is_opaque_in_both_schemes() {
-        for colors in [
-            crate::ControlCenterColors::dark(),
-            crate::ControlCenterColors::light(),
-        ] {
-            let material = canvas_panel(&colors);
+    fn canvas_panel_material_follows_design_edge_policy_in_both_schemes() {
+        for design in [Design::dark(), Design::light()] {
+            let colors = design.control_center_colors();
+            let material = canvas_panel(&design, &colors);
             assert_eq!(material.bg, colors.surface);
-            assert_eq!(material.border, colors.border);
-            assert_eq!(material.border_width, 1.0);
-            assert_eq!(material.corner_radii, CornerRadii::uniform(16.0));
+            assert_eq!(material.border, Color::TRANSPARENT);
+            assert_eq!(material.border_width, 0.0);
+            assert_eq!(
+                material.corner_radii,
+                CornerRadii::uniform(design.radii.panel_lg)
+            );
             assert_eq!(material.padding, Insets::ZERO);
             assert_eq!(material.bg.components().3, 255);
+
+            let hc = design.with_contrast(tessera_desktop::settings::Contrast::High);
+            let hc_colors = hc.control_center_colors();
+            let hc_material = canvas_panel(&hc, &hc_colors);
+            assert_eq!(hc_material.border, hc_colors.border);
+            assert_eq!(hc_material.border_width, hc.strokes.hairline);
         }
     }
 

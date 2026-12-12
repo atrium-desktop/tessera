@@ -191,9 +191,27 @@ impl FrameStages {
     }
 }
 
+/// Physical pixel counts for acquired render targets. Direct scanout and
+/// plane-only flips have no target and contribute zero to all three counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FramePixels {
+    pub damage: u64,
+    pub repaint: u64,
+    pub target: u64,
+}
+
+impl FramePixels {
+    pub fn accumulate(&mut self, sample: Self) {
+        self.damage = self.damage.saturating_add(sample.damage);
+        self.repaint = self.repaint.saturating_add(sample.repaint);
+        self.target = self.target.saturating_add(sample.target);
+    }
+}
+
 /// Complete, zero-allocation timing profile of one rendered/presented frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FrameProfile {
+    pub pixels: FramePixels,
     /// Total wall-clock execution time of `render_and_present` in microseconds.
     pub total_us: u32,
     /// Wall-clock interval since the previous render start in microseconds.
@@ -297,6 +315,7 @@ pub struct FrameTelemetrySummary {
     pub path_counts_total: FramePathCounts,
     /// Rolling-window frame counts by presentation/bypass path.
     pub path_counts_window: FramePathCounts,
+    pub pixels_window: FramePixels,
     /// Rolling-window average total frame execution time in microseconds.
     pub avg_us: u32,
     /// Rolling-window 50th percentile execution time in microseconds.
@@ -345,6 +364,11 @@ impl FrameTelemetry {
     pub const fn new() -> Self {
         Self {
             window: [FrameProfile {
+                pixels: FramePixels {
+                    damage: 0,
+                    repaint: 0,
+                    target: 0,
+                },
                 total_us: 0,
                 interval_us: 0,
                 stages: FrameStages {
@@ -437,6 +461,7 @@ impl FrameTelemetry {
         let mut commit_sum: u64 = 0;
         let mut sync_wait_sum: u64 = 0;
         let mut stage_max = FrameStages::default();
+        let mut pixels_window = FramePixels::default();
         let mut path_counts_window = FramePathCounts::default();
 
         for (slot, profile) in sorted
@@ -447,6 +472,7 @@ impl FrameTelemetry {
             *slot = profile.total_us;
             total_sum += profile.total_us as u64;
             path_counts_window.increment(profile.path);
+            pixels_window.accumulate(profile.pixels);
 
             let s = &profile.stages;
             dispatch_to_render_sum += s.dispatch_to_render_us as u64;
@@ -520,6 +546,7 @@ impl FrameTelemetry {
             last_path: self.last_path,
             path_counts_total: self.path_counts_total,
             path_counts_window,
+            pixels_window,
             avg_us,
             p50_us,
             p95_us,
@@ -546,6 +573,7 @@ mod tests {
 
     fn sample_profile(total_us: u32, commit_us: u32, path: FramePath) -> FrameProfile {
         FrameProfile {
+            pixels: FramePixels::default(),
             total_us,
             interval_us: 8_333,
             stages: FrameStages {
@@ -561,6 +589,40 @@ mod tests {
             path,
             flags: FrameFlags::DAMAGE_FULL,
         }
+    }
+
+    #[test]
+    fn pixel_totals_follow_the_same_rolling_window_as_bypass_counts() {
+        let mut telemetry = FrameTelemetry::new();
+        let mut frame = sample_profile(100, 10, FramePath::Composited);
+        frame.pixels.accumulate(FramePixels {
+            damage: 10,
+            repaint: 15,
+            target: 100,
+        });
+        frame.pixels.accumulate(FramePixels {
+            damage: 20,
+            repaint: 30,
+            target: 200,
+        });
+        telemetry.record(frame, 8333, 0, 0);
+        let direct = sample_profile(20, 10, FramePath::DirectScanout);
+        for _ in 1..FRAME_WINDOW_CAPACITY {
+            telemetry.record(direct, 8333, 0, 0);
+        }
+        assert_eq!(
+            telemetry.summary(8333, 0).pixels_window,
+            FramePixels {
+                damage: 30,
+                repaint: 45,
+                target: 300
+            }
+        );
+        telemetry.record(direct, 8333, 0, 0);
+        assert_eq!(
+            telemetry.summary(8333, 0).pixels_window,
+            FramePixels::default()
+        );
     }
 
     #[test]
@@ -635,6 +697,7 @@ mod tests {
         let mut flags = FrameFlags::DAMAGE_FULL;
         flags.insert(FrameFlags::HAD_WAIT_IDLE);
         let profile = FrameProfile {
+            pixels: FramePixels::default(),
             total_us: 250_000,
             interval_us: 8_333,
             stages: FrameStages {

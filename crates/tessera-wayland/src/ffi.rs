@@ -1134,7 +1134,8 @@ pub struct tessera_shell_v1_interface_impl {
 
 /// `tessera_shell_panel_v1`: destroy, ack_configure, set_reservation,
 /// set_keyboard_interactivity, session_action, open_builtin, set_dock,
-/// set_immersive, set_minimize_targets, set_live_previews, pong.
+/// set_immersive, set_minimize_targets, set_live_previews, pong,
+/// set_backdrop_bodies, set_paint_bounds, set_buffer_rect, set_backdrop_shapes.
 #[repr(C)]
 pub struct tessera_shell_panel_v1_interface_impl {
     pub destroy: unsafe extern "C" fn(*mut wl_client, *mut wl_resource),
@@ -1152,6 +1153,7 @@ pub struct tessera_shell_panel_v1_interface_impl {
     pub set_paint_bounds:
         unsafe extern "C" fn(*mut wl_client, *mut wl_resource, i32, i32, u32, u32),
     pub set_buffer_rect: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, i32, i32, u32, u32),
+    pub set_backdrop_shapes: unsafe extern "C" fn(*mut wl_client, *mut wl_resource, *mut wl_array),
 }
 
 /// `ext_session_lock_manager_v1`: destroy, lock.

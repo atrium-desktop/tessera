@@ -117,6 +117,7 @@ impl ActorScope {
             Cap::SetWindowAlwaysOnTop,
             Cap::Close,
             Cap::SwitchWorkspace,
+            Cap::ToggleOverview,
             Cap::LaunchApp,
             Cap::DismissNotification,
         ]);

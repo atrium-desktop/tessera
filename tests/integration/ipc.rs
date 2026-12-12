@@ -55,6 +55,9 @@ struct TestHandler {
     settings_connections: Mutex<Vec<u64>>,
     refusals: Mutex<Vec<(u64, tessera_protocol::JournalMutation, String)>>,
     scopes: Mutex<HashMap<String, Scope>>,
+    discarded_observations: Mutex<Vec<String>>,
+    capture_view_interrupted: std::sync::atomic::AtomicBool,
+    deny_window_capture_at_delivery: std::sync::atomic::AtomicBool,
     capture_delay_ms: AtomicU64,
     capture_security_active: std::sync::atomic::AtomicBool,
     stream_starts: AtomicU64,
@@ -123,6 +126,9 @@ impl TestHandler {
             settings_connections: Mutex::new(Vec::new()),
             refusals: Mutex::new(Vec::new()),
             scopes: Mutex::new(test_scopes()),
+            discarded_observations: Mutex::new(Vec::new()),
+            capture_view_interrupted: std::sync::atomic::AtomicBool::new(false),
+            deny_window_capture_at_delivery: std::sync::atomic::AtomicBool::new(false),
             capture_delay_ms: AtomicU64::new(0),
             capture_security_active: std::sync::atomic::AtomicBool::new(true),
             stream_starts: AtomicU64::new(0),
@@ -189,6 +195,9 @@ impl TestHandler {
             settings_connections: Mutex::new(Vec::new()),
             refusals: Mutex::new(Vec::new()),
             scopes: Mutex::new(test_scopes()),
+            discarded_observations: Mutex::new(Vec::new()),
+            capture_view_interrupted: std::sync::atomic::AtomicBool::new(false),
+            deny_window_capture_at_delivery: std::sync::atomic::AtomicBool::new(false),
             capture_delay_ms: AtomicU64::new(0),
             capture_security_active: std::sync::atomic::AtomicBool::new(true),
             stream_starts: AtomicU64::new(0),
@@ -431,6 +440,7 @@ impl Handler for TestHandler {
                 snapshot.preferences = preferences;
             }
             SettingsAction::SetIdle { settings } => snapshot.idle = settings,
+            SettingsAction::SetHotZones { bindings } => snapshot.hot_zones.bindings = bindings,
             SettingsAction::SetDock { settings } => snapshot.dock = settings,
             SettingsAction::SetWallpaper { settings } => snapshot.wallpaper = settings,
         }
@@ -804,6 +814,16 @@ impl Handler for TestHandler {
         self.wallpapers.lock().unwrap().push((conn_id, path));
         Ok(())
     }
+    fn actor_view_current(
+        &self,
+        _principal: Option<&tessera_authority::authority::ActorPrincipal>,
+        _domain: tessera_authority::interaction_domain::InteractionDomainId,
+        cursor: &str,
+    ) -> bool {
+        matches!(cursor, "view-a" | "view-b")
+            && !self.capture_view_interrupted.load(Ordering::Relaxed)
+    }
+
     fn capture_interaction_domain(
         &self,
         _conn_id: u64,
@@ -849,12 +869,19 @@ impl Handler for TestHandler {
     fn capture_window(
         &self,
         _conn_id: u64,
-        _subject: Option<&str>,
+        subject: Option<&str>,
         window: WindowId,
     ) -> Result<tessera_ipc::CaptureWindowPayload, String> {
         std::thread::sleep(std::time::Duration::from_millis(
             self.capture_delay_ms.load(Ordering::Relaxed),
         ));
+        if self.deny_window_capture_at_delivery.load(Ordering::Relaxed) {
+            self.grants.lock().unwrap().push((
+                subject.unwrap().into(),
+                ActorCapability::CaptureWindow,
+                false,
+            ));
+        }
         Ok(tessera_ipc::CaptureWindowPayload {
             capture: tessera_protocol::WindowCapture {
                 window,
@@ -867,6 +894,18 @@ impl Handler for TestHandler {
             png: vec![6u8, 5, 4],
         })
     }
+    fn discard_observation(
+        &self,
+        _conn_id: u64,
+        _subject: Option<&str>,
+        token: &tessera_protocol::ObservationToken,
+    ) {
+        self.discarded_observations
+            .lock()
+            .unwrap()
+            .push(token.0.clone());
+    }
+
     fn observe_interaction_domain(
         &self,
         _conn_id: u64,

@@ -37,6 +37,9 @@ pub fn drain(shell: &mut Shell) -> Vec<Intent> {
     if let Some(id) = shell.take_switch_workspace() {
         command(Command::SwitchWorkspaceTo { id });
     }
+    if shell.take_toggle_overview() {
+        command(Command::ToggleOverview);
+    }
     let builtin = shell.take_open_builtin().map(|app| match app {
         tessera_desktop::app::BuiltInApplication::ScreenshotSelector => Builtin::ScreenshotSelector,
     });

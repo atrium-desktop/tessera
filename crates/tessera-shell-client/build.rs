@@ -1,6 +1,9 @@
 //! Link the Wayland client library and preserve local Optics rpaths.
 
 fn main() {
+    // The scanner reads this XML from a sibling crate at macro expansion.
+    // Cargo otherwise has no dependency edge from this client to the file.
+    println!("cargo:rerun-if-changed=../tessera-wayland-protocols/protocols/tessera-shell-v1.xml");
     let mut local_link_dirs = Vec::new();
     for var in [
         "DEP_OPTICS_UI_LINK_PATHS",

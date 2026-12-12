@@ -200,14 +200,13 @@ pub struct OverlayFormatInfo {
 
 /// Compositor-visible capabilities of one KMS overlay plane.
 ///
-/// This is deliberately a value snapshot: the composition root can plan a
-/// candidate without learning about DRM property handles, and the backend
-/// still owns the complete-set `TEST_ONLY` proof.
+/// Borrow the current inventory for the duration of the plan. DRM owns the
+/// handles, the modifier lists and the complete-set `TEST_ONLY` proof.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OverlayPlaneInfo {
+pub struct OverlayPlaneInfo<'a> {
     /// Connector name of the output whose CRTC this plane can drive.
-    pub output: String,
-    pub formats: Vec<OverlayFormatInfo>,
+    pub output: &'a str,
+    pub formats: &'a [OverlayFormatInfo],
     pub zpos: Option<(u64, u64)>,
     pub alpha: bool,
     pub in_fence_fd: bool,
@@ -219,10 +218,15 @@ pub struct OverlayPlaneInfo {
     pub primary_zpos_for_underlay: Option<u32>,
     /// Alpha formats (`ARGB8888`/`ABGR2101010` class) and modifiers supported
     /// by this output's Primary plane for hole-punched underlay commits.
-    pub primary_alpha_formats: Vec<OverlayFormatInfo>,
+    pub primary_alpha_formats: &'a [OverlayFormatInfo],
 }
 
-impl OverlayPlaneInfo {
+impl OverlayPlaneInfo<'_> {
+    /// A single plane must satisfy all constraints simultaneously.
+    pub fn accepts_buffer(&self, fourcc: u32, modifier: u64, needs_fence: bool) -> bool {
+        (!needs_fence || self.in_fence_fd) && self.supports(fourcc, modifier)
+    }
+
     pub fn supports(&self, fourcc: u32, modifier: u64) -> bool {
         self.formats
             .iter()
@@ -787,13 +791,13 @@ impl Host {
         }
     }
 
-    /// Overlay planes discovered on the active DRM outputs, as value
-    /// snapshots. Nested presentation owns no KMS planes and returns empty.
-    pub fn overlay_planes(&self) -> Vec<OverlayPlaneInfo> {
-        match self {
-            Self::Nested(_) => Vec::new(),
-            Self::Drm(host) => host.overlay_planes(),
-        }
+    /// Borrow DRM capabilities without cloning per-plane modifier tables.
+    pub fn overlay_planes(&self) -> impl Iterator<Item = OverlayPlaneInfo<'_>> {
+        let drm = match self {
+            Self::Nested(_) => None,
+            Self::Drm(host) => Some(host),
+        };
+        drm.into_iter().flat_map(|host| host.overlay_planes())
     }
 
     /// Tell the backend which transform the compositor applies to each output
@@ -1153,8 +1157,8 @@ mod tests {
     #[test]
     fn overlay_plane_support_matches_format_and_modifier_pair() {
         let plane = OverlayPlaneInfo {
-            output: "DP-1".into(),
-            formats: vec![OverlayFormatInfo {
+            output: "DP-1",
+            formats: &[OverlayFormatInfo {
                 fourcc: 0x34325258,
                 modifiers: vec![0, 7],
             }],
@@ -1164,12 +1168,19 @@ mod tests {
             fb_damage_clips: false,
             underlay_zpos: None,
             primary_zpos_for_underlay: None,
-            primary_alpha_formats: Vec::new(),
+            primary_alpha_formats: &[],
         };
         assert!(plane.supports(0x34325258, 0));
         assert!(plane.supports(0x34325258, 7));
         assert!(!plane.supports(0x34325258, 9));
         assert!(!plane.supports(0x34325241, 0));
+        assert!(plane.accepts_buffer(0x34325258, 7, true));
+        let no_fence = OverlayPlaneInfo {
+            in_fence_fd: false,
+            ..plane
+        };
+        assert!(!no_fence.accepts_buffer(0x34325258, 7, true));
+        assert!(no_fence.accepts_buffer(0x34325258, 7, false));
     }
 
     #[test]

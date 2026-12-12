@@ -2,13 +2,9 @@
 
 Tessera has no status bar. The top of the screen belongs to windows, and status
 appears only when you ask for it or when it changes: the Glance HUD on demand,
-and transient readings when a value changes (ADR-0213, ADR-0214, ADR-0255). Every related daily interaction
-stays in one sheet, the Control Center (ADR-0080, ADR-0081, ADR-0083,
-ADR-0115, ADR-0239). The sheet is the display-and-control surface for
-desktop-computer behavior: the state and controls of the daily-use domains —
-sound, displays, network and Bluetooth, power, the session, notifications, the
-tray, and your account persona. Persistent settings live in the Settings
-application. It is not a console for the compositor itself.
+and transient readings when a value changes (ADR-0213, ADR-0214, ADR-0255).
+Open Control Center for quick settings and the tray, or Notifications for message history.
+Persistent settings live in the Settings application.
 
 ## Glance at Status
 
@@ -28,7 +24,7 @@ Raise it any of three ways:
   The HUD shows where you landed.
 - Move the pointer against the middle of the top screen edge (the bottom edge
   when the Dock is on top). This Hot Zone can be moved or removed under
-  [Hot Zones](../reference/config.md#hot-zones).
+  [Settings → Hot Zones](../reference/settings.md#hot-zones).
 
 To change a setting the HUD shows, open the Control Center.
 
@@ -54,36 +50,32 @@ With the default `warn_at = [20, 5]` you get a reading at 20% and a barrier at
 
 ## Read Notification Popups
 
-New notifications appear as a stack of small floating cards at the top-right,
-newest on top, drawn in the same chrome material as the Control Center. A popup
-is display-only
-— it never captures clicks — and disappears on its own after three seconds.
-The notification itself is not gone: it stays in the Control Center's
-notifications list for up to an hour, where you can dismiss it. Do Not Disturb
-suppresses popups while the list keeps accumulating.
+New messages appear at the top right by default, newest first. Move
+Notifications to another edge in [Settings → Hot Zones](../reference/settings.md#hot-zones)
+and popups follow it. A bottom-edge stack grows upward. Each popup stays for
+three seconds and lets clicks pass through. Popups and notification history
+use the same rounded cards and slide in from the same edge. Both respect
+reduced motion. Opening history clears pending popups. Messages received
+while history is open or Do Not Disturb is enabled go straight to history.
 
-A notification is not a reading, and the two never share a surface. A
-notification is a message from somewhere else that you may want to act on, so
-it is queued, readable, and dismissible. A reading is the machine acknowledging a
-change, so it is transient and takes no input.
+## Switch between Control Center and Notifications
 
-## Open the Control Center
+Press `Super+S` for Control Center or `Super+N` for Notifications. You can
+also use the last slot on the top edge or the top-right corner. Left-click
+for Control Center and right-click for Notifications. Rest the pointer
+there to see a reminder. The corner works on narrow screens too.
 
-Press `Super+S`, swipe down on the touchpad with four fingers, or press the
-Dock's reading cell. The Control Center opens as a sheet against the right
-edge of the screen; the desktop and the Dock stay visible beside it. It has
-two cards:
+Only one sheet opens at a time. Use the bell in Control Center or the
+sliders button in Notifications to switch. The bell highlights when history
+has entries. Switching sheets keeps your messages.
 
-- **Controls** (right): your persona, the Settings, Lock, and Power buttons,
-  then toggles, sliders, and now playing. The work-mode switch and tray stay
-  pinned in the card's footer, so only the controls above them scroll on a
-  short screen.
-- **Notifications** (left of controls, or under them on a narrow screen): the
-  time and date over your notification list.
+A four-finger swipe down or a press on the Dock's reading cell opens Control
+Center. The tray and idle controls stay pinned as the middle of the sheet
+scrolls on a short display.
 
-Close it with `Super+S` again, `Escape`, a click anywhere outside the cards,
-or a four-finger swipe up. `Escape` closes one layer at a time — a tray menu,
-the power menu, a detail page — before it closes the sheet.
+Press the active shortcut again, swipe up with four fingers, or click outside
+to close the sheet. `Escape` first dismisses a tray menu, power menu or detail
+page if one is open.
 
 Bind a different key with a `[[keybind]]` entry whose action is
 `control_center`:
@@ -104,6 +96,7 @@ notifications with `tessera notification send "Summary" "Body"`.
 The header shows your avatar (a photo, a live 3D VRM model, or your
 initials), display name, and `@user · host`. Its buttons:
 
+- **Notifications** opens message history.
 - **⚙ Settings** opens the Settings application and closes the sheet.
 - **🔒 Lock** locks the session.
 - **⏻ Power** reveals **Suspend**, **Restart**, and **Power off**. Each asks
@@ -116,14 +109,29 @@ Hover a button to see its name.
 - **Wi-Fi** and **Bluetooth** tiles toggle their radio; their chevron opens
   the network or device list.
 - **Cast** opens the list of wireless displays.
-- **Do Not Disturb** (bell) suppresses popups while keeping the list.
+- **Do Not Disturb** (crossed-out bell) suppresses popups while keeping the list.
 - **Dark Mode** (moon or sun) switches the desktop color scheme.
-- **Sound**, **Brightness**, **Microphone**, and **Keyboard** sliders appear
-  only when the hardware or sound server answers. The sound and microphone
-  icons mute; their chevrons open the audio page.
+- Each row shows an icon, a level control and a percentage. Click the speaker
+  or microphone icon to mute it. Hover over the icon to see its name.
+  The chevrons open the audio page.
+- **Display** and **Keyboard** brightness share a row when both are available
+  and fit. Stepped keyboard backlights show the supported levels.
 - **Now playing** appears while a media player is running.
-- **Work mode** chooses how the session behaves when idle; hover a segment for
-  its behavior.
+
+## Choose what happens when idle
+
+**When Idle** shows battery percentage, charging status and power saver when
+reported. The selected mode describes what the session does when left alone.
+Hover another mode to preview its behavior before choosing it.
+
+| Mode | Idle behavior |
+| --- | --- |
+| Balanced | Follows the configured dim, lock, display-off and sleep stages |
+| Stay Awake | Allows dimming and keeps the session unlocked |
+| Dashboard | Allows dimming and locking while keeping the display on |
+
+These choices apply to the current session. They leave the system power
+profile and low-battery warnings unchanged.
 
 ## Choose the Audio Output
 
@@ -147,10 +155,9 @@ empty page. From a terminal, `tessera system status` lists the same inventory an
 
 ## Choose the Microphone and See When It Is Live
 
-The same page carries the capture side (ADR-0216). The microphone fader sits
-above the output list and is labelled with the microphone applications will use;
-its leading glyph is a mute toggle, separate from the sound (playback) mute so
-that silencing one can never silence the other by mistake.
+The audio page shows the current input device above the microphone slider
+when the sound server reports its name (ADR-0216). Click the microphone
+icon to mute capture independently of playback.
 
 Below the fader, the **Inputs** list appears when the server reports more than
 one microphone — the built-in array, a headset mic, a USB microphone or
@@ -158,13 +165,10 @@ interface, a connected Bluetooth headset. Clicking another row asks the server t
 route new capture streams there; the check mark moves only once the server says
 it did.
 
-When any program is holding a microphone open, a **Microphone in use** marker
-appears at the top of the page and the fader's label switches to the same
-wording. That marker is a reading, not a setting: it reports a live link in the
-sound server's own graph, so a browser tab, a recorder, and a sandboxed agent all
-raise it identically, and it disappears only when the capture does. Recording a
-window *with sound* captures the speakers' monitor rather than a microphone and
-does not raise it.
+When a program holds a microphone open, the microphone icon turns red.
+Hover over it to see **Microphone in use**. The same message stays visible
+at the top of the audio page until capture ends. Recording only the sound
+from a window leaves this indicator off.
 
 From a terminal, `tessera system status` prints the capture level, the server's
 mute, and whether anything is recording, and `tessera system mic-mute`,
@@ -197,17 +201,17 @@ One detail page shows at a time, below the header. **Back** or `Escape` returns 
 
 ## Edit Persistent Settings
 
-Persistent settings — displays, input, power, appearance, the Dock, and
-accessibility — live in the **Settings** application. Open it from the
+Persistent settings — displays, input, power, appearance, the Dock,
+hot zones and accessibility — live in the **Settings** application. Open it from the
 header's ⚙ button, the launcher, or a terminal (`tessera-settings display`).
 See the [Settings Reference](../reference/settings.md).
 
 ## Activate a Tray Item
 
-The tray row sits at the bottom of the controls card. Left-click an item to
-activate it; right-click to open its context menu above the icon. Items that expose a dbusmenu `Menu` object path render
-the menu in place with submenu navigation; all others fall back to the
-specification's `SecondaryActivate`.
+Hover a tray icon at the bottom of Control Center to see the app name.
+Left-click to activate the app or open its menu if it requests menu-only
+interaction. Right-click to open the context menu. Apps without a menu
+receive a secondary click.
 
 When the icons exceed the row, the lane paginates: the chevron at each end
 turns one whole page, and the chevron at an end you cannot reach (the leading
@@ -218,11 +222,13 @@ since the cell it belonged to is no longer on screen.
 
 ## Dismiss Notifications
 
-Notifications list as cards — app, summary, and the first line of the body —
-newest first. Click a card to dismiss it, or **Clear all** to dismiss every
-one. The list scrolls and has no row cap: entries stay for up to an hour
-after they were posted, long after their three-second popup has disappeared.
-Do Not Disturb suppresses popups while keeping the list.
+Press `Super+N` to read messages, newest first. Each card shows the app,
+summary and first body line. Up to five cards appear at once. Inset cards
+underneath the last message indicate more entries. Scroll, press the up or
+down arrow key, or use the header arrows to page through history.
+
+Click **×** to dismiss one message or **Clear all** to dismiss every message,
+including those outside the visible stack. Messages stay for up to an hour.
 
 Four-finger swipes are compositor-owned and never reach applications. See
 [System Shortcuts](../reference/keyboard-shortcuts.md) for the complete

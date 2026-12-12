@@ -1585,7 +1585,7 @@ pub(super) fn build_output(
     .into_iter()
     .filter_map(|fourcc| {
         let modifiers = plane_modifiers(card, choice.plane, fourcc).ok()?;
-        (!modifiers.is_empty()).then_some(super::planes::OverlayFormatCapabilities {
+        (!modifiers.is_empty()).then_some(crate::host::OverlayFormatInfo {
             fourcc: fourcc as u32,
             modifiers,
         })

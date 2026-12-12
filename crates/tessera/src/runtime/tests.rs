@@ -67,6 +67,40 @@ fn logical_capture_region_scales_to_physical_pixels() {
 }
 
 #[test]
+fn directed_capture_points_round_trip_through_the_renderers_actual_crop() {
+    use tessera_authority::authority::CaptureImageMapping;
+    for scale_milli in [1000, 1250, 1333, 1500, 1750, 2000] {
+        let scale = scale_milli as f32 / 1000.0;
+        for offset in 0..8 {
+            let crop = logical_rect_to_physical(
+                tessera_primitives::Rect::new(offset, 7 - offset, 17, 11),
+                scale,
+                1920,
+                1080,
+            );
+            let mapping = CaptureImageMapping {
+                physical_origin: crop.origin,
+                scale_milli,
+                output_transform: 0,
+                raster_width: crop.size.w as u32,
+                raster_height: crop.size.h as u32,
+            };
+            for x in 0..crop.size.w {
+                for y in 0..crop.size.h {
+                    let (lx, ly) = mapping.pixel_to_logical_output(x, y).unwrap();
+                    assert!(
+                        (lx * f64::from(scale) - f64::from(crop.origin.x + x) - 0.5).abs() < 1e-10
+                    );
+                    assert!(
+                        (ly * f64::from(scale) - f64::from(crop.origin.y + y) - 0.5).abs() < 1e-10
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn interaction_domain_capture_region_is_intersected_in_logical_space() {
     assert_eq!(
         clamp_logical_region(tessera_primitives::Rect::new(-10, 5, 30, 40), 100, 30),
@@ -136,6 +170,29 @@ fn capture_security_generation_invalidates_pre_lock_frames() {
     assert!(worker.permits(locked));
     worker.set_allowed(false);
     assert!(worker.security_generation() > locked);
+}
+
+#[test]
+fn reclaim_and_vt_loss_invalidate_a_reserved_capture_even_after_reentry() {
+    let worker = CaptureWorker::spawn().unwrap();
+    for suspend in [false, true] {
+        assert!(worker.reserve());
+        let submitted = worker.security_generation();
+        if suspend {
+            worker.set_allowed(false);
+            assert!(!worker.permits(submitted));
+            worker.set_allowed(true);
+        } else {
+            worker.invalidate_security_context();
+        }
+        assert!(!worker.permits(submitted));
+        assert!(
+            !worker.reserve(),
+            "old work must retain the bounded lane until completion"
+        );
+        worker.release();
+        assert!(worker.permits(worker.security_generation()));
+    }
 }
 
 #[test]

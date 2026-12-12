@@ -1,22 +1,6 @@
-//! The Control Center: a sheet anchored to the right edge of the output.
-//!
-//! Two cards make up the sheet (see the `layout` module):
-//!
-//! - the **controls** card — the persona header with Settings, Lock, and Power
-//!   actions; connectivity and preference tiles; the sound, brightness,
-//!   microphone, and keyboard-backlight controls; the now-playing card; the
-//!   work-mode switch; and the tray row. Wi-Fi, Bluetooth, Cast, and Sound
-//!   drill into a detail page in place, with a Back affordance.
-//! - the **notifications** card — the wall clock and date over the
-//!   notification list, newest first, with dismiss-one and clear-all.
-//!
-//! The sheet floats over the live desktop: no full-output canvas, no scrim, no
-//! backdrop capture. Its paint is bounded by its cards, so its cost follows its
-//! area (ADR-0213) and its damage is the cards' footprint. It opens with
-//! `Super+S`, a four-finger swipe down, or a press on the Dock's reading cells,
-//! and closes on `Escape`, a press outside the cards, the same keybinding, or a
-//! four-finger swipe up. While presented it owns the pointer and keyboard, so a
-//! dismissing press never leaks into the window beneath it.
+//! Control Center (Super+S) and Notifications (Super+N) share a modal
+//! input grab and resolve placement from their edge bindings. Only one sheet is visible at a time.
+//! Switching clears transient controls and releases discovery sessions.
 //!
 //! Persistent settings are not edited here. They belong to the Settings
 //! application (`tessera-settings`), which the header's gear opens; the sheet
@@ -36,13 +20,17 @@
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 
-use crate::widgets::motion::{Spring, SpringParams};
+use crate::components::{
+    notifications::center::NotificationCenter,
+    sheet::{HEADER_BUTTON, REVEAL_SPRING, SheetLayout, display_label, sheet_layout},
+};
+use crate::widgets::motion::Spring;
 use crate::widgets::tiered::TieredIndicator;
 use optics_ui::{Align, Color, Frame, Input, LayoutOpts, Rect};
 use tessera_avatar::persona::{Portrait, PortraitConfig, PortraitWatcher, Profile};
 use tessera_design::tokens::TypeScale;
 use tessera_design::{AvatarRole, ControlCenterColors, Design, SurfaceRole, materials, themes};
-use tessera_desktop::notify::Notification;
+use tessera_desktop::hot_zone::{SheetAnchor, SheetAnchors};
 use tessera_desktop::notify::NotificationQueue;
 use tessera_desktop::power::PowerMode;
 use tessera_desktop::settings::DesktopPreferences;
@@ -62,7 +50,6 @@ mod mpris;
 mod rendering;
 mod tray_shelf;
 
-use layout::{SheetLayout, sheet_layout};
 use mpris::{MediaCommand, MediaHandle};
 use rendering::*;
 
@@ -77,14 +64,15 @@ const HEADER_H: f32 = 48.0;
 const SESSION_STRIP_H: f32 = 40.0;
 /// One tile row in the toggle grid.
 const TILE_H: f32 = 58.0;
-const TILE_GAP: f32 = 10.0;
-/// One fader card: a 24px title row, an 8px gap, a 20px trough, and 10px of
-/// padding above and below.
-const FADER_H: f32 = 72.0;
+const TILE_GAP: f32 = 8.0;
+/// One inline level row, including the pointer target around the track.
+const FADER_H: f32 = 40.0;
+const FADER_PAD: f32 = 4.0;
 /// The now-playing card.
 const MEDIA_H: f32 = 92.0;
 /// The work-mode segmented control.
-const WORK_MODE_H: f32 = 40.0;
+const SEGMENTS_H: f32 = 40.0;
+const WORK_MODE_H: f32 = SEGMENTS_H + 52.0;
 /// One tray cell: the hover plate / hit area around the icon. A pager chevron
 /// is the same size, so turning a page never demands more precision than
 /// pressing the icon beside it (ADR-0221).
@@ -92,29 +80,15 @@ const TRAY_CELL: f32 = 40.0;
 /// The SNI glyph itself, centered in the cell.
 const TRAY_ICON: f32 = 22.0;
 /// Horizontal rhythm between tray slots (ADR-0221).
-const TRAY_GAP: f32 = 10.0;
+const TRAY_GAP: f32 = 4.0;
 /// Inset between the tray capsule and its icons.
-const TRAY_PAD: f32 = 8.0;
+const TRAY_PAD: f32 = 6.0;
 /// The tray row: one cell plus the capsule's inset.
 const TRAY_ROW_H: f32 = TRAY_CELL + TRAY_PAD * 2.0;
 /// A detail page never collapses below this, so its list has room to read.
 const DETAIL_MIN_H: f32 = 520.0;
-/// A header icon button.
-const HEADER_BUTTON: f32 = 36.0;
 /// Space a scrolling column leaves for its scrollbar.
 const SCROLL_GUTTER: f32 = 12.0;
-
-// ---- notifications card rhythm --------------------------------------------
-
-/// The clock block: hero time over the date.
-const CLOCK_BLOCK_H: f32 = 76.0;
-/// The "Notifications · Clear all" row.
-const LIST_HEADER_H: f32 = 36.0;
-/// One notification card: app line, summary, and a one-line body.
-const NOTIFICATION_H: f32 = 72.0;
-const NOTIFICATION_GAP: f32 = 8.0;
-/// The empty state.
-const EMPTY_LIST_H: f32 = 64.0;
 
 /// The panel explicitly owns its VRM composition. Keeping the parameters here
 /// lets another host choose a different crop without changing the VRM
@@ -132,9 +106,6 @@ const MENU_HEADER_HEIGHT: f32 = 23.0;
 const MENU_SEP_GAP: f32 = 4.0;
 const MENU_SEPARATOR_HEIGHT: f32 = MENU_SEP_GAP * 2.0 + 1.0;
 
-/// Reveal spring (ADR-0176, ADR-0178): critically damped, so the fade and the
-/// slide approach their endpoint from one side only.
-const REVEAL_SPRING: SpringParams = SpringParams::critically_damped(480.0);
 const REVEAL_SETTLE_VALUE_EPS: f32 = 0.004;
 const REVEAL_SETTLE_VELOCITY_EPS: f32 = 0.04;
 /// Frames the sheet keeps reporting its footprint after its reveal settles
@@ -143,6 +114,12 @@ const REVEAL_SETTLE_VELOCITY_EPS: f32 = 0.04;
 const RETIRE_FRAMES: u8 = 4;
 /// Delay before a hovered icon button's tooltip starts to appear.
 const TOOLTIP_DELAY: f32 = 0.45;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sheet {
+    Controls,
+    Notifications,
+}
 
 /// What the controls card shows below its header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,12 +134,16 @@ pub(crate) enum Page {
 /// An icon-only control whose name is shown as a tooltip on hover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tip {
+    Notifications,
     Settings,
     Lock,
     Power,
     DoNotDisturb,
     DarkMode,
+    Sound,
+    Microphone,
     WorkMode(usize),
+    Tray(usize),
 }
 
 /// One SNI cell to draw this frame, distilled from the tray snapshot.
@@ -171,6 +152,7 @@ pub(crate) struct SniCell {
     key: String,
     title: String,
     has_menu: bool,
+    item_is_menu: bool,
     textured: bool,
 }
 
@@ -180,6 +162,7 @@ struct TrayCellVisual {
     key: String,
     title: String,
     has_menu: bool,
+    item_is_menu: bool,
     texture: Option<*mut optics_ui::sys::optics_gfx_image>,
     fallback: Option<*mut optics_ui::sys::optics_gfx_image>,
 }
@@ -193,6 +176,9 @@ struct MenuSnapshotCache {
 
 pub struct ControlCenter {
     open: bool,
+    surface: Sheet,
+    /// A release changed the content after its widgets were built.
+    rebuild: bool,
     /// Reveal spring (0 = hidden, 1 = presented) driving the cards' fade and
     /// slide. A spring, not an exponential follow, so convergence is bounded
     /// and the frame loop can prove when it has settled (ADR-0172).
@@ -223,9 +209,8 @@ pub struct ControlCenter {
     avatar_watcher: Option<PortraitWatcher>,
     avatar_warned: bool,
     icons: IconSet,
-    notifications: Arc<Mutex<NotificationQueue>>,
-    /// Notification list cache keyed by the queue's revision.
-    notification_cache: Option<(u64, Arc<Vec<Notification>>)>,
+    center: NotificationCenter,
+    anchors: SheetAnchors,
     tray: Option<TrayProjection>,
     /// Session-bus MPRIS source. The worker owns all D-Bus calls.
     media: Option<MediaHandle>,
@@ -251,6 +236,8 @@ pub struct ControlCenter {
     kbd_backlight_preview: Option<usize>,
     /// The icon control under the pointer and how long it has been there.
     tip: Option<(Tip, Rect)>,
+    tip_seen: bool,
+    tray_tip: String,
     tip_dwell: f32,
     tip_reveal: f32,
     /// The action whose system-level confirmation is pending; the runtime owns
@@ -315,6 +302,8 @@ impl ControlCenter {
     fn bare(notifications: Arc<Mutex<NotificationQueue>>) -> ControlCenter {
         ControlCenter {
             open: false,
+            surface: Sheet::Controls,
+            rebuild: false,
             reveal: Spring::new(0.0),
             retire_frames: 0,
             page: Page::Main,
@@ -331,8 +320,8 @@ impl ControlCenter {
             avatar_watcher: None,
             avatar_warned: false,
             icons: IconSet::default(),
-            notifications,
-            notification_cache: None,
+            center: NotificationCenter::new(notifications),
+            anchors: SheetAnchors::default(),
             tray: None,
             media: None,
             menu_open_for: None,
@@ -352,11 +341,13 @@ impl ControlCenter {
             kbd_backlight_indicator: TieredIndicator::default(),
             kbd_backlight_preview: None,
             tip: None,
+            tip_seen: false,
+            tray_tip: String::new(),
             tip_dwell: 0.0,
             tip_reveal: 0.0,
             power_pending_confirm: None,
             frame_prepared: false,
-            sheet: sheet_layout((0.0, 0.0), Reserved::default(), 1.0, 1.0),
+            sheet: sheet_layout((0.0, 0.0), Reserved::default(), 1.0, SheetAnchor::default()),
             display: (0.0, 0.0),
             wifi_input_ssid: None,
             wifi_input_passphrase: String::new(),
@@ -394,17 +385,32 @@ impl ControlCenter {
 
     /// Reach of the cards' elevation halo beyond their bodies.
     fn halo_reach(&self) -> f32 {
-        let style = self.design.surfaces.for_role(SurfaceRole::FloatingPanel);
-        style.shadow_blur + style.shadow_offset_y.abs()
+        materials::elevation_halo_reach(&self.design, SurfaceRole::Sheet)
     }
 
-    fn open_sheet(&mut self) {
+    fn present(&mut self, surface: Sheet, toggle: bool, out: &mut ChromeEvents) {
+        if self.open && self.surface == surface {
+            if toggle {
+                self.close(out);
+            }
+            return;
+        }
+        if self.open {
+            self.close(out);
+        }
+        let previous = self.anchor();
+        self.surface = surface;
+        if previous != self.anchor() && !self.reduced_motion {
+            self.reveal.snap_to(0.0);
+        }
+        self.center.scroll = 0.0;
         self.open = true;
         self.page = Page::Main;
-        if let Some(name) = self
-            .avatar
-            .as_mut()
-            .and_then(|avatar| avatar.play_random_action().map(str::to_owned))
+        if surface == Sheet::Controls
+            && let Some(name) = self
+                .avatar
+                .as_mut()
+                .and_then(|avatar| avatar.play_random_action().map(str::to_owned))
         {
             log::debug!("control-center: playing avatar action {name:?}");
         }
@@ -471,6 +477,7 @@ impl ControlCenter {
         // output canvas session opens, so offscreen submissions never
         // interleave with output render passes.
         if self.open
+            && self.surface == Sheet::Controls
             && self.avatar.as_ref().is_some_and(Portrait::is_animated)
             && let Some(avatar) = &mut self.avatar
             && let Err(error) = avatar.advance(dt)
@@ -535,6 +542,17 @@ impl ControlCenter {
                 }
             }
         }
+    }
+
+    fn navigation_state(&self) -> (Sheet, Page, bool, usize, usize, usize) {
+        (
+            self.surface,
+            self.page,
+            self.session_open,
+            self.tray_page,
+            self.menu_path.len(),
+            self.center.scroll.round() as usize,
+        )
     }
 
     fn reveal_target(&self) -> f32 {
@@ -612,7 +630,9 @@ impl ControlCenter {
     }
 
     fn avatar_animating(&self) -> bool {
-        (self.open && self.avatar.as_ref().is_some_and(Portrait::is_animated))
+        (self.open
+            && self.surface == Sheet::Controls
+            && self.avatar.as_ref().is_some_and(Portrait::is_animated))
             || self.avatar_reload_pending()
     }
 
@@ -626,6 +646,21 @@ impl ControlCenter {
 
     fn microphone_visible(&self) -> bool {
         self.status.microphone_volume.is_some() || !self.status.audio_inputs.is_empty()
+    }
+
+    /// Reserve the scrollbar gutter even before overflow is known, so
+    /// crossing the scroll threshold never changes the row count.
+    fn pair_backlights(&self) -> bool {
+        let width = sheet_layout(self.display, self.reserved, 1.0, self.anchor())
+            .card
+            .w;
+        self.status.brightness.is_some()
+            && self.status.kbd_brightness.is_some()
+            && self
+                .status
+                .kbd_brightness_tiers()
+                .is_none_or(|tiers| tiers.len() <= 4)
+            && (self.display.0 == 0.0 || width - layout::CARD_PAD * 2.0 - SCROLL_GUTTER >= 328.0)
     }
 
     /// The controls card's height when nothing constrains it.
@@ -645,13 +680,13 @@ impl ControlCenter {
             self.status.volume.is_some(),
             self.status.brightness.is_some(),
             self.microphone_visible(),
-            self.status.kbd_brightness.is_some(),
+            self.status.kbd_brightness.is_some() && !self.pair_backlights(),
         ]
         .into_iter()
         .filter(|visible| *visible)
         .count();
         if faders > 0 {
-            sections.push(FADER_H * faders as f32 + TILE_GAP * (faders - 1) as f32);
+            sections.push(FADER_H * faders as f32 + FADER_PAD * 2.0);
         }
         if self.media_visible() {
             sections.push(MEDIA_H);
@@ -665,46 +700,28 @@ impl ControlCenter {
             + layout::CARD_PAD * 2.0
     }
 
-    /// The notifications card's height when nothing constrains it.
-    fn notifications_natural_height(&mut self) -> f32 {
-        let count = self.notification_snapshot().len();
-        let list = if count == 0 {
-            EMPTY_LIST_H
-        } else {
-            NOTIFICATION_H * count as f32 + NOTIFICATION_GAP * (count - 1) as f32
-        };
-        CLOCK_BLOCK_H
-            + layout::SECTION_GAP
-            + LIST_HEADER_H
-            + NOTIFICATION_GAP
-            + list
-            + layout::CARD_PAD * 2.0
+    fn anchor(&self) -> SheetAnchor {
+        match self.surface {
+            Sheet::Controls => self.anchors.controls,
+            Sheet::Notifications => self.anchors.notifications,
+        }
     }
 
     /// Resolve and cache the sheet for `display`.
     fn resolve_sheet(&mut self, display: (f32, f32)) -> SheetLayout {
-        let controls = self.controls_natural_height();
-        let notifications = self.notifications_natural_height();
         self.display = display;
-        self.sheet = sheet_layout(display, self.reserved, controls, notifications);
+        let height = match self.surface {
+            Sheet::Controls => self.controls_natural_height(),
+            Sheet::Notifications => {
+                let available = sheet_layout(display, self.reserved, f32::MAX, self.anchor());
+                self.center.natural_height(available.card.h)
+            }
+        };
+        self.sheet = sheet_layout(display, self.reserved, height, self.anchor());
         self.sheet
     }
 
     // ---- shared sources ------------------------------------------------
-
-    /// Clone the notification queue, memoized on its revision.
-    fn notification_snapshot(&mut self) -> Arc<Vec<Notification>> {
-        let queue = self.notifications.lock().unwrap_or_else(|e| e.into_inner());
-        let revision = queue.revision();
-        match &self.notification_cache {
-            Some((cached, list)) if *cached == revision => Arc::clone(list),
-            _ => {
-                let list = Arc::new(queue.snapshot());
-                self.notification_cache = Some((revision, Arc::clone(&list)));
-                list
-            }
-        }
-    }
 
     fn send_tray_command(&self, command: TrayCommand) {
         if let Some(tray) = &self.tray {
@@ -752,6 +769,7 @@ impl ControlCenter {
                 key: cell.key,
                 title: cell.title,
                 has_menu: cell.has_menu,
+                item_is_menu: cell.item_is_menu,
                 textured: cell.textured,
             })
             .collect()
@@ -812,7 +830,7 @@ impl Chrome for ControlCenter {
         }
         let sheet = self.resolve_sheet(display);
 
-        // A press outside both cards and any open popover dismisses the sheet.
+        // A press outside the active sheet and any open popover dismisses the sheet.
         let on_popover = self
             .open_popover_bounds()
             .is_some_and(|rect| contains(rect, cursor.0, cursor.1));
@@ -825,26 +843,38 @@ impl Chrome for ControlCenter {
         // spring; layering `ease_out_cubic` on top double-eased enters and
         // inverted exits into a sluggish-start slam-shut.
         let reveal = self.reveal().clamp(0.0, 1.0);
-        let slide = (1.0 - reveal) * layout::REVEAL_SLIDE;
-        let shift = |rect: Rect| Rect {
-            x: rect.x + slide,
-            ..rect
-        };
+        let shifted = sheet.shifted(reveal);
 
         // optics-ui stamps every built node with the context opacity, so one switch
         // fades a card's text, icons, images, and controls together.
-        self.tip = None;
+        self.tip_seen = false;
         f.set_opacity(reveal);
-        self.render_controls_card(f, shift(sheet.controls), cursor, i18n, out);
-        if sheet.notifications_visible() {
-            self.render_notifications_card(f, shift(sheet.notifications), i18n, out);
+        if self.open && self.surface == Sheet::Notifications && sheet.contains(cursor.0, cursor.1) {
+            self.center
+                .scroll_by(sheet.anchor, -raw.scroll_y, -raw.scroll_pixels_y);
+        }
+        let before = self.navigation_state();
+        match self.surface {
+            Sheet::Controls => self.render_controls_card(f, shifted.card, cursor, i18n, out),
+            Sheet::Notifications => {
+                if self
+                    .center
+                    .render(f, shifted, i18n, out, &self.design, &self.icons)
+                {
+                    self.present(Sheet::Controls, false, out);
+                }
+            }
         }
         if self.menu_open_for.is_some()
             && let Some(menu) = self.menu_snapshot()
             && Some(&menu.key) == self.menu_open_for.as_ref()
         {
-            self.render_tray_menu(f, &menu, display, cursor, pressed);
+            self.render_tray_menu(f, &menu, display, cursor, pressed, i18n);
         }
+        if !self.tip_seen || self.menu_open_for.is_some() {
+            self.tip = None;
+        }
+        self.rebuild = before != self.navigation_state();
         self.render_tip(f, i18n);
         f.set_opacity(1.0);
     }
@@ -856,6 +886,17 @@ impl Chrome for ControlCenter {
     fn key_char(&mut self, kc: &KeyChar, out: &mut ChromeEvents) {
         if !self.open {
             return;
+        }
+        if self.surface == Sheet::Notifications {
+            match kc.keysym {
+                tessera_primitives::input::XKB_KEY_Up => {
+                    self.center.scroll_by(self.anchor(), -1., 0.)
+                }
+                tessera_primitives::input::XKB_KEY_Down => {
+                    self.center.scroll_by(self.anchor(), 1., 0.)
+                }
+                _ => {}
+            }
         }
         if self.wifi_key_char(kc, out) {
             return;
@@ -878,22 +919,31 @@ impl Chrome for ControlCenter {
 
     fn command(&mut self, command: &ChromeCommand<'_>, out: &mut ChromeEvents) {
         match command {
-            ChromeCommand::ToggleControlCenter => {
-                if self.open {
-                    self.close(out);
-                } else {
-                    self.open_sheet();
-                }
+            ChromeCommand::ToggleControlCenter => self.present(Sheet::Controls, true, out),
+            ChromeCommand::OpenControlCenter => self.present(Sheet::Controls, false, out),
+            ChromeCommand::ToggleNotifications => self.present(Sheet::Notifications, true, out),
+            ChromeCommand::OpenNotifications => self.present(Sheet::Notifications, false, out),
+            ChromeCommand::CloseNotifications
+                if self.open && self.surface == Sheet::Notifications =>
+            {
+                self.close(out)
             }
-            ChromeCommand::CloseControlCenter | ChromeCommand::DismissModal if self.open => {
+            ChromeCommand::CloseControlCenter if self.open && self.surface == Sheet::Controls => {
+                self.close(out)
+            }
+            ChromeCommand::DismissModal if self.open => {
                 self.close(out);
             }
             _ => {}
         }
     }
 
+    fn notification_center_active(&self) -> bool {
+        self.surface == Sheet::Notifications && self.presented()
+    }
+
     fn control_center_active(&self) -> bool {
-        self.presented()
+        self.surface == Sheet::Controls && self.presented()
     }
 
     /// While presented the sheet owns the whole pointer: a press outside the
@@ -947,6 +997,7 @@ impl Chrome for ControlCenter {
             ChromeUpdate::SystemStatus(status) => self.status = status.clone(),
             ChromeUpdate::Appearance(design) => self.design = *design,
             ChromeUpdate::Settings(snapshot) => {
+                self.anchors = snapshot.hot_zones.sheet_anchors();
                 self.preferences = Some(snapshot.preferences.clone());
             }
             ChromeUpdate::SpaceUse(space_use) => {
@@ -969,6 +1020,7 @@ impl Chrome for ControlCenter {
 
     fn anim_pending(&self) -> bool {
         !self.reveal_settled()
+            || (self.open && self.rebuild)
             || self.avatar_animating()
             || (self.presented() && self.interaction_anim_pending())
     }
@@ -990,17 +1042,23 @@ impl Chrome for ControlCenter {
 }
 
 impl ControlCenter {
-    /// Every pixel the sheet may change: both cards with their halo and reveal
+    /// Every pixel the sheet may change: the active card with its halo and reveal
     /// slide, plus the tray popover.
     fn footprint(&self) -> Option<Vec<Rect>> {
-        let mut rects = self.sheet.footprint(self.halo_reach());
+        let mut rects = vec![self.sheet.footprint(self.halo_reach())];
         if self.menu_open_for.is_some()
             && let Some(key) = self.menu_open_for.as_deref()
             && let Some(cache) = &self.menu_cache
             && let Some(menu) = cache.menu.as_ref().filter(|menu| menu.key == key)
             && let Some(visible) = tray::visible_children(&menu.root, &self.menu_path)
         {
-            rects.push(menu_bounds(self.menu_owner, visible, self.display));
+            let bounds = menu_bounds(self.menu_owner, visible, self.display);
+            rects.push(materials::elevation_bounds(
+                &self.design,
+                SurfaceRole::Menu,
+                bounds,
+                1.0,
+            ));
         }
         Some(rects)
     }

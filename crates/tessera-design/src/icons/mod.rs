@@ -3,7 +3,7 @@
 //! Since Optics v0.0.88 (Optics ADR-0174) optics-ui bundles no icon pack:
 //! only the four chevrons stay built in, and every other glyph is vector
 //! geometry the host registers on each `optics_ui` context. Tessera owns the
-//! glyphs its chrome draws here, as precompiled 24×24 stroke commands
+//! glyphs its chrome draws here, as precompiled 24×24 path commands
 //! (`glyphs`), so nothing parses SVG at runtime.
 //!
 //! Registration is per context and must happen before anything else
@@ -71,11 +71,13 @@ pub enum Glyph {
     BluetoothOff,
     /// A keyboard with three illumination rays: the keyboard backlight.
     KeyboardBacklight,
+    /// A macOS-style application window frame with titlebar and traffic-light dots.
+    AppWindow,
 }
 
 impl Glyph {
     /// Every glyph, in registration order.
-    pub const ALL: [Glyph; 44] = [
+    pub const ALL: [Glyph; 45] = [
         Glyph::AlertTriangle,
         Glyph::BatteryCharging,
         Glyph::Bell,
@@ -120,6 +122,7 @@ impl Glyph {
         Glyph::Zap,
         Glyph::BluetoothOff,
         Glyph::KeyboardBacklight,
+        Glyph::AppWindow,
     ];
 
     /// The Bluetooth glyph for a radio that is on (`true`) or off.
@@ -185,6 +188,7 @@ impl Glyph {
             Glyph::Zap => glyphs::ZAP,
             Glyph::BluetoothOff => glyphs::BLUETOOTH_OFF,
             Glyph::KeyboardBacklight => glyphs::KEYBOARD_BACKLIGHT,
+            Glyph::AppWindow => glyphs::APP_WINDOW,
         }
     }
 }
@@ -237,10 +241,10 @@ impl std::fmt::Display for InstallError {
 
 impl std::error::Error for InstallError {}
 
-/// One stroked path in the foreground colour, as every glyph is drawn. The
-/// command encoding is documented in [`glyphs`].
-fn vector_icon(cmds: &[glyphs::Cmd]) -> VectorIcon {
-    let path = cmds
+/// Build a foreground path from the command encoding in [`glyphs`].
+fn vector_icon(glyph: Glyph) -> VectorIcon {
+    let path = glyph
+        .commands()
         .iter()
         .fold(IconPath::new(), |path, &(kind, p)| match kind {
             0 => path.move_to(p[0], p[1]),
@@ -251,7 +255,10 @@ fn vector_icon(cmds: &[glyphs::Cmd]) -> VectorIcon {
             5 => path.circle(p[0], p[1], p[2]),
             _ => path.rect(p[0], p[1], p[2], p[3]),
         });
-    VectorIcon::new().stroke(path)
+    match glyph {
+        Glyph::Wifi => VectorIcon::new().fill(path),
+        _ => VectorIcon::new().stroke(path),
+    }
 }
 
 /// Register every [`Glyph`] on a freshly created `ui` context.
@@ -261,7 +268,7 @@ pub fn install(ui: &mut Ui) -> Result<(), InstallError> {
     let mut ids = [IconId::NONE; Glyph::ALL.len()];
     for glyph in Glyph::ALL {
         ids[glyph as usize] = ui
-            .register_icon(&vector_icon(glyph.commands()))
+            .register_icon(&vector_icon(glyph))
             .ok_or(InstallError::Rejected(glyph))?;
     }
     let expected = IDS.get_or_init(|| ids);

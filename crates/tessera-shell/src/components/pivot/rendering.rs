@@ -31,6 +31,7 @@ pub const ICON_SIZE: f32 = 36.0;
 pub const BROWSE_TILE_W: f32 = 98.0;
 pub const BROWSE_TILE_H: f32 = 88.0;
 pub const BROWSE_COLS: usize = 6;
+pub const BROWSE_ROWS: usize = 3;
 
 /// Icon presentation representation.
 pub enum ItemIcon {
@@ -68,7 +69,7 @@ pub fn panel_rect(
 
     let content_height = if query_empty {
         let count = state.category_indices(state.active_category).len();
-        let rows = count.div_ceil(BROWSE_COLS).clamp(1, 3);
+        let rows = count.div_ceil(BROWSE_COLS).clamp(1, BROWSE_ROWS);
         42.0 + (rows as f32 * BROWSE_TILE_H) + 16.0
     } else {
         let count = content_count.min(MAX_VISIBLE_RESULTS);
@@ -182,8 +183,7 @@ pub fn render_pivot(
     let panel = panel_rect(state, display, search_items.len(), progress);
 
     let type_scale = design.typography;
-    let mut panel_mat = materials::panel(design);
-    panel_mat.bg = design.colors.panel_surface;
+    let panel_mat = materials::surface(design, tessera_design::SurfaceRole::ProminentPanel);
 
     materials::place_floating(
         frame,
@@ -308,7 +308,6 @@ pub fn render_pivot(
 
     if !query_empty {
         let capacity = MAX_VISIBLE_RESULTS;
-        let range = 0..search_items.len().min(capacity);
 
         if search_items.is_empty() {
             frame.place(
@@ -343,7 +342,16 @@ pub fn render_pivot(
             let selection_clamped = state
                 .search_selection
                 .min(search_items.len().saturating_sub(1));
-            for (visible_pos, item) in search_items[range].iter().enumerate() {
+            let max_scroll = search_items.len().saturating_sub(capacity);
+            let mut start = state.search_scroll.min(max_scroll);
+            if selection_clamped < start {
+                start = selection_clamped;
+            } else if selection_clamped >= start + capacity {
+                start = selection_clamped + 1 - capacity;
+            }
+            state.search_scroll = start;
+            let end = (start + capacity).min(search_items.len());
+            for (visible_pos, item) in search_items[start..end].iter().enumerate() {
                 let row = Rect {
                     x: panel.x,
                     y: panel.y + SEARCH_HEIGHT + visible_pos as f32 * RESULT_HEIGHT,
@@ -354,7 +362,7 @@ pub fn render_pivot(
                 if pressed && hovered {
                     chosen_action = Some(item.action.clone());
                 }
-                let selected = visible_pos == selection_clamped;
+                let selected = (start + visible_pos) == selection_clamped;
                 let text_w = (row.w - 190.0).max(1.0);
                 let name = ellipsize(frame, &item.title, type_scale.body, text_w);
                 let subtitle = item
@@ -492,6 +500,7 @@ pub fn render_pivot(
             if pressed && hovered {
                 state.active_category = cat;
                 state.browse_selection = 0;
+                state.browse_scroll_row = 0;
             }
             frame.place(
                 &format!("tessera-pivot-cat-{i}"),
@@ -527,7 +536,26 @@ pub fn render_pivot(
 
         let cat_items = state.category_indices(state.active_category);
         let grid_y = cat_row_y + 36.0;
-        for (pos, &app_index) in cat_items.iter().take(BROWSE_COLS * 3).enumerate() {
+        let total_rows = cat_items.len().div_ceil(BROWSE_COLS);
+        let max_scroll_row = total_rows.saturating_sub(BROWSE_ROWS);
+        let selection_clamped = state
+            .browse_selection
+            .min(cat_items.len().saturating_sub(1));
+        let selected_row = selection_clamped / BROWSE_COLS;
+        let mut scroll_row = state.browse_scroll_row.min(max_scroll_row);
+        if selected_row < scroll_row {
+            scroll_row = selected_row;
+        } else if selected_row >= scroll_row + BROWSE_ROWS {
+            scroll_row = selected_row + 1 - BROWSE_ROWS;
+        }
+        state.browse_scroll_row = scroll_row;
+        let start = scroll_row * BROWSE_COLS;
+        for (pos, &app_index) in cat_items
+            .iter()
+            .skip(start)
+            .take(BROWSE_COLS * BROWSE_ROWS)
+            .enumerate()
+        {
             let col = pos % BROWSE_COLS;
             let row = pos / BROWSE_COLS;
             let tile = Rect {
@@ -537,7 +565,7 @@ pub fn render_pivot(
                 h: BROWSE_TILE_H,
             };
             let hovered = state.is_open() && contains(tile, cursor.0, cursor.1);
-            let selected = pos == state.browse_selection;
+            let selected = !cat_items.is_empty() && (start + pos) == selection_clamped;
             if pressed && hovered {
                 chosen_action = Some(PivotAction::LaunchApp(app_index));
             }

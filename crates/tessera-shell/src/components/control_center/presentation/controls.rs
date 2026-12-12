@@ -15,17 +15,14 @@ impl ControlCenter {
     ) {
         let hud = self.panel_colors();
         let design = self.design;
-        let body = LayoutOpts {
-            corner_radii: optics_ui::CornerRadii::uniform(design.radii.panel_lg),
-            ..materials::canvas_panel(&hud)
-        };
+        let body = materials::canvas_panel(&design, &hud);
         materials::place_floating(
             f,
             "control-center-controls",
-            SurfaceRole::FloatingPanel,
+            SurfaceRole::Sheet,
             &design,
             rect,
-            1.0,
+            f.opacity(),
             body,
             |f| {
                 f.column().with_opts(&sized(rect.w, rect.h)).show(|_| {});
@@ -48,8 +45,8 @@ impl ControlCenter {
             i18n,
             out,
         );
-        if !self.open {
-            // A header action (Settings, Lock) closed the sheet this frame.
+        if !self.open || self.surface != Sheet::Controls {
+            // A header action closed controls or switched to Notifications.
             return;
         }
         y += HEADER_H + layout::SECTION_GAP;
@@ -102,7 +99,7 @@ impl ControlCenter {
         f.set_theme(themes::hud(&hud));
         // A capped card scrolls; its column then leaves a gutter so the
         // scrollbar never sits on top of a tile's disclosure.
-        let scrolls = self.controls_natural_height() > self.sheet.controls.h + 0.5;
+        let scrolls = self.controls_natural_height() > self.sheet.card.h + 0.5;
         let column_w = if scrolls {
             (content.w - SCROLL_GUTTER).max(1.0)
         } else {
@@ -144,12 +141,15 @@ impl ControlCenter {
         f.place(
             "control-center-work-mode",
             &chrome_place(work_mode, transparent()),
-            |f| self.render_work_mode(f, work_mode.w, i18n, out),
+            |f| self.render_work_mode(f, work_mode, i18n, out),
         );
         f.set_theme(original);
         match tray {
             Some(anchor) => self.render_tray_shelf_cells(f, anchor, &cells, 1.0, cursor, i18n),
             None => {
+                if let Some(key) = self.menu_open_for.take() {
+                    self.close_menu(key);
+                }
                 self.tray_shelf = None;
                 self.tray_page = 0;
             }
@@ -219,7 +219,7 @@ impl ControlCenter {
                     "control-center-bluetooth",
                     i18n.text(Message::Bluetooth),
                     &bt_sub,
-                    Glyph::Bluetooth.id(),
+                    Glyph::bluetooth(bt_on).id(),
                     bt_on,
                     (half, TILE_H),
                     hud,
@@ -256,16 +256,10 @@ impl ControlCenter {
                     f,
                     "control-center-dnd",
                     i18n.text(Message::DoNotDisturb),
-                    None,
-                    if dnd_on {
-                        Glyph::BellOff.id()
-                    } else {
-                        Glyph::Bell.id()
-                    },
+                    Glyph::BellOff.id(),
                     dnd_on,
                     (quarter, TILE_H),
                     hud,
-                    type_scale,
                 );
                 if dnd.clicked {
                     out.system_actions
@@ -280,7 +274,6 @@ impl ControlCenter {
                     f,
                     "control-center-dark-mode",
                     i18n.text(Message::DarkMode),
-                    None,
                     if dark_on {
                         Glyph::Moon.id()
                     } else {
@@ -289,7 +282,6 @@ impl ControlCenter {
                     dark_on,
                     (quarter, TILE_H),
                     hud,
-                    type_scale,
                 );
                 if dark.clicked
                     && let Some(action) = self.color_scheme_toggle(dark_on)
@@ -338,11 +330,23 @@ impl ControlCenter {
     ) {
         let status = self.status.clone();
         let disclosure = Self::audio_output_disclosure_visible(&status);
+        if status.volume.is_none()
+            && status.brightness.is_none()
+            && !self.microphone_visible()
+            && status.kbd_brightness.is_none()
+        {
+            return;
+        }
         let mut open_sound = false;
+        let (border, border_width) = hud.tile_border(false);
         f.column()
             .with_opts(&LayoutOpts {
                 width,
-                gap: TILE_GAP,
+                padding: optics_ui::Insets::xy(0.0, FADER_PAD),
+                bg: hud.surface_recessed,
+                corner_radii: optics_ui::CornerRadii::uniform(20.0),
+                border,
+                border_width,
                 cross: Align::Stretch,
                 ..Default::default()
             })
@@ -357,10 +361,10 @@ impl ControlCenter {
                             Message::Sound
                         }),
                         volume_icon(&status),
-                        true,
+                        Some(hud.text),
                         status.volume,
                         (0, 100),
-                        (width, FADER_H),
+                        width,
                         if status.muted {
                             hud.text_muted
                         } else {
@@ -370,6 +374,9 @@ impl ControlCenter {
                         type_scale,
                         disclosure.then_some(i18n.text(Message::Output)),
                     );
+                    if let Some(rect) = sound.icon_hovered {
+                        self.hover_tip(Tip::Sound, rect);
+                    }
                     if sound.icon_clicked {
                         out.system_actions.push(SystemAction::ToggleMute);
                     }
@@ -377,27 +384,6 @@ impl ControlCenter {
                         out.system_actions.push(SystemAction::SetVolume { level });
                     }
                     open_sound |= sound.expand_clicked;
-                }
-
-                if status.brightness.is_some() {
-                    let brightness = render_horizontal_fader(
-                        f,
-                        "control-center-brightness",
-                        i18n.text(Message::Brightness),
-                        Glyph::Sun.id(),
-                        false,
-                        status.brightness,
-                        (1, 100),
-                        (width, FADER_H),
-                        hud.text,
-                        hud,
-                        type_scale,
-                        None,
-                    );
-                    if let Some(level) = brightness.level {
-                        out.system_actions
-                            .push(SystemAction::SetBrightness { level });
-                    }
                 }
 
                 // The capture fader is its own row with its own mute: silencing
@@ -417,10 +403,14 @@ impl ControlCenter {
                         "control-center-microphone",
                         label,
                         microphone_icon(&status),
-                        true,
+                        Some(if status.microphone_active {
+                            self.design.colors.critical
+                        } else {
+                            hud.text
+                        }),
                         status.microphone_volume,
                         (0, 100),
-                        (width, FADER_H),
+                        width,
                         if status.microphone_muted {
                             hud.text_muted
                         } else {
@@ -430,6 +420,9 @@ impl ControlCenter {
                         type_scale,
                         disclosure.then_some(i18n.text(Message::Inputs)),
                     );
+                    if let Some(rect) = mic.icon_hovered {
+                        self.hover_tip(Tip::Microphone, rect);
+                    }
                     if mic.icon_clicked {
                         out.system_actions.push(SystemAction::ToggleMicrophoneMute);
                     }
@@ -440,59 +433,106 @@ impl ControlCenter {
                     open_sound |= mic.expand_clicked;
                 }
 
-                // The keyboard backlight follows the hardware's granularity
-                // (ADR-0168): stepped hardware gets tiers, a fine dimmer a
-                // fader.
-                if let Some(level) = status.kbd_brightness {
-                    if let Some(tiers) = status.kbd_brightness_tiers() {
-                        let tiers: Vec<Tier> = tiers
-                            .iter()
-                            .map(|level| Tier::new(format!("{level}%"), *level))
-                            .collect();
-                        let outcome = render_kbd_backlight_tiers(
-                            f,
-                            "control-center-kbd-backlight",
-                            i18n.text(Message::Keyboard),
-                            &tiers,
-                            self.kbd_backlight_index(),
-                            &self.kbd_backlight_indicator,
-                            (width, FADER_H),
-                            hud,
-                            type_scale,
-                        );
-                        // A held press scrubs the highlight; releasing off the
-                        // control cancels the preview.
-                        self.kbd_backlight_preview = if outcome.dragging {
-                            outcome.hovered
-                        } else {
-                            None
-                        };
-                        if let Some(index) = outcome.clicked
-                            && let Some(level) = tiers.get(index).map(|tier| tier.value)
-                        {
-                            out.system_actions
-                                .push(SystemAction::SetKeyboardBrightness { level });
-                        }
+                let paired = self.pair_backlights();
+                let mut backlights = |f: &mut Frame| {
+                    let width = if paired {
+                        (width - TILE_GAP) * 0.5
                     } else {
-                        let kbd = render_horizontal_fader(
+                        width
+                    };
+                    if status.brightness.is_some() {
+                        let brightness = render_horizontal_fader(
                             f,
-                            "control-center-kbd-backlight",
-                            i18n.text(Message::Keyboard),
-                            Glyph::KeyboardBacklight.id(),
-                            false,
-                            Some(level),
-                            (0, 100),
-                            (width, FADER_H),
+                            "control-center-brightness",
+                            i18n.text(Message::Brightness),
+                            Glyph::Sun.id(),
+                            None,
+                            status.brightness,
+                            (1, 100),
+                            width,
                             hud.text,
                             hud,
                             type_scale,
                             None,
                         );
-                        if let Some(level) = kbd.level {
+                        if let Some(level) = brightness.level {
                             out.system_actions
-                                .push(SystemAction::SetKeyboardBrightness { level });
+                                .push(SystemAction::SetBrightness { level });
                         }
                     }
+
+                    // The keyboard backlight follows the hardware's granularity
+                    // (ADR-0168): stepped hardware gets tiers, a fine dimmer a
+                    // fader.
+                    if let Some(level) = status.kbd_brightness {
+                        if let Some(tiers) = status.kbd_brightness_tiers() {
+                            let tiers: Vec<Tier> = tiers
+                                .iter()
+                                .map(|level| {
+                                    Tier::new(
+                                        format!("{} {level}%", i18n.text(Message::Keyboard)),
+                                        *level,
+                                    )
+                                })
+                                .collect();
+                            let outcome = render_kbd_backlight_tiers(
+                                f,
+                                "control-center-kbd-backlight",
+                                &tiers,
+                                // A preview can already be under the pointer on release.
+                                // Only the confirmed hardware step is a no-op.
+                                status.kbd_brightness_tier_index(),
+                                &self.kbd_backlight_indicator,
+                                width,
+                                hud,
+                                type_scale,
+                            );
+                            // A held press scrubs the highlight; releasing off the
+                            // control cancels the preview.
+                            self.kbd_backlight_preview = if outcome.dragging {
+                                outcome.hovered
+                            } else {
+                                None
+                            };
+                            if let Some(index) = outcome.clicked
+                                && let Some(level) = tiers.get(index).map(|tier| tier.value)
+                            {
+                                out.system_actions
+                                    .push(SystemAction::SetKeyboardBrightness { level });
+                            }
+                        } else {
+                            let kbd = render_horizontal_fader(
+                                f,
+                                "control-center-kbd-backlight",
+                                i18n.text(Message::Keyboard),
+                                Glyph::KeyboardBacklight.id(),
+                                None,
+                                Some(level),
+                                (0, 100),
+                                width,
+                                hud.text,
+                                hud,
+                                type_scale,
+                                None,
+                            );
+                            if let Some(level) = kbd.level {
+                                out.system_actions
+                                    .push(SystemAction::SetKeyboardBrightness { level });
+                            }
+                        }
+                    }
+                };
+                if paired {
+                    f.row()
+                        .with_opts(&LayoutOpts {
+                            width,
+                            height: FADER_H,
+                            gap: TILE_GAP,
+                            ..Default::default()
+                        })
+                        .show(backlights);
+                } else {
+                    backlights(f);
                 }
             });
         if open_sound {
@@ -507,7 +547,15 @@ impl ControlCenter {
 /// view; only the toggles, faders, and now-playing card scroll.
 pub(crate) fn split_main_footer(area: Rect, has_tray: bool) -> (Rect, Rect, Option<Rect>) {
     let (above_tray, tray) = split_tray_row(area, has_tray);
-    let work_h = WORK_MODE_H.min(above_tray.h);
+    // Preserve a usable scrolling viewport on short screens. Mode hints
+    // remain available on hover when the summary line has to collapse.
+    let work_h = if above_tray.h >= WORK_MODE_H + TILE_H + layout::SECTION_GAP {
+        WORK_MODE_H
+    } else if above_tray.h >= SEGMENTS_H + 26.0 + TILE_H + layout::SECTION_GAP {
+        SEGMENTS_H + 26.0
+    } else {
+        SEGMENTS_H.min(above_tray.h)
+    };
     let content_h = (above_tray.h - work_h - layout::SECTION_GAP).max(1.0);
     (
         Rect {

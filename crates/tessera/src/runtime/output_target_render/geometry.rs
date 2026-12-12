@@ -1,7 +1,5 @@
 use super::*;
 
-/// Clip union-physical damage to one target and translate it into target-local
-/// `FrameDamage`. `None` means this target has no changed pixels.
 /// The size an output's scene is drawn at: its target mode, or the upright
 /// extent for a transformed output (ADR-0273).
 pub(super) fn drawing_size(
@@ -13,6 +11,29 @@ pub(super) fn drawing_size(
     } else {
         let (w, h) = output.geometry.upright_size();
         (w.max(1) as u32, h.max(1) as u32)
+    }
+}
+
+/// A prepared baseline exists only for one unrotated output at the origin.
+/// Keep the normal path borrowed and transform the physical delta once.
+pub(super) fn scanout_damage<'a>(
+    drawing: &'a FrameDamage,
+    transform: tessera_primitives::Transform,
+    mode: (u32, u32),
+    scale: f32,
+    startup: Option<&[tessera_primitives::Rect]>,
+) -> std::borrow::Cow<'a, FrameDamage> {
+    use std::borrow::Cow;
+    if transform != tessera_primitives::Transform::Normal {
+        Cow::Owned(rotate_frame_damage(drawing, transform, mode))
+    } else if let Some(rects) = startup {
+        Cow::Owned(tessera_composite::presentation::logical_rects_to_frame(
+            rects.to_vec(),
+            scale,
+            mode,
+        ))
+    } else {
+        Cow::Borrowed(drawing)
     }
 }
 
@@ -54,6 +75,8 @@ pub(super) fn apply_output_transform(
     }
 }
 
+/// Clip union-physical damage to one target and translate it into target-local
+/// `FrameDamage`. `None` means this target has no changed pixels.
 pub(super) fn target_damage_frame(
     damage: &FrameDamage,
     source: tessera_primitives::Rect,

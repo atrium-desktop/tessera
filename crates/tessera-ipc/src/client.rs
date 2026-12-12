@@ -972,17 +972,29 @@ impl Client {
     pub fn lookup_actor_action(
         &mut self,
         interaction_domain: tessera_authority::interaction_domain::InteractionDomainId,
-        action_id: u64,
+        key: tessera_protocol::ActorActionKey,
     ) -> io::Result<tessera_protocol::ActionDisposition> {
         write_msg(
             &mut self.stream,
             &Request::LookupActorAction {
                 interaction_domain,
-                action_id,
+                key,
             },
         )?;
         match read_msg::<_, Response>(&mut self.stream)? {
-            Response::ActorActionDisposition { disposition } => Ok(disposition),
+            Response::ActorActionDisposition { disposition } => {
+                if let tessera_protocol::ActionDisposition::Dispatched { receipt } = &disposition
+                    && (receipt.compositor_lifetime != key.compositor_lifetime
+                        || receipt.action_id != key.action_id
+                        || receipt.interaction_domain != interaction_domain)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "action receipt does not match requested key and domain",
+                    ));
+                }
+                Ok(disposition)
+            }
             Response::Error { message } => Err(io::Error::other(message)),
             other => Err(io::Error::new(
                 io::ErrorKind::InvalidData,

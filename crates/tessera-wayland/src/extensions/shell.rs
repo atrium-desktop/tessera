@@ -97,6 +97,7 @@ pub enum ShellHotZoneSlot {
 pub enum ShellSurface {
     ControlCenter = 0,
     Pivot = 1,
+    Notifications = 2,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,43 +132,61 @@ pub struct ShellDock {
     pub expanded: bool,
 }
 
-/// A client window the compositor draws live into the panel.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ShellLivePreview {
-    pub window: tessera_desktop::window::WindowId,
-    /// Panel-local logical rectangle.
-    pub rect: tessera_primitives::Rect,
-    pub corner_radius: f32,
-    pub opacity: f32,
-    pub brightness: f32,
-}
-
-/// A rounded backdrop body reported in logical panel coordinates.
+/// A rounded (or G2 callout) backdrop body reported in logical panel coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShellBackdropBody {
     pub bounds: [f32; 4],
     pub radius: f32,
     pub opacity: f32,
+    pub curvature: f32,
+    pub beak_side: u8,
+    pub beak_offset: f32,
+    pub beak_width: f32,
+    pub beak_height: f32,
 }
 
-fn parse_backdrop_bodies(bytes: &[u8]) -> Option<Vec<ShellBackdropBody>> {
-    const RECORD_SIZE: usize = 6 * size_of::<f32>();
-    if !bytes.len().is_multiple_of(RECORD_SIZE) || bytes.len() / RECORD_SIZE > 32 {
+fn parse_backdrop_bodies<const FIELDS: usize>(bytes: &[u8]) -> Option<Vec<ShellBackdropBody>> {
+    // Only the opcode identifies the format. Both layouts admit 264 bytes.
+    let record_size = FIELDS * size_of::<f32>();
+    if !bytes.len().is_multiple_of(record_size) || bytes.len() / record_size > 32 {
         return None;
     }
     bytes
-        .chunks_exact(RECORD_SIZE)
+        .chunks_exact(record_size)
         .map(|record| {
-            let [x, y, w, h, radius, opacity] =
-                std::array::from_fn(|index| read_f32(record, index * size_of::<f32>()));
-            if ![x, y, w, h, radius, opacity]
-                .into_iter()
-                .all(f32::is_finite)
+            let mut fields = [0.0; 11];
+            for (index, field) in fields[..FIELDS].iter_mut().enumerate() {
+                *field = read_f32(record, index * size_of::<f32>());
+            }
+            let [
+                x,
+                y,
+                w,
+                h,
+                radius,
+                opacity,
+                curvature,
+                beak_side_f,
+                beak_offset,
+                beak_width,
+                beak_height,
+            ] = fields;
+            if !fields.into_iter().all(f32::is_finite)
                 || !(-32768.0..=32768.0).contains(&x)
                 || !(-32768.0..=32768.0).contains(&y)
                 || !(0.0 < w && w <= 32768.0 && 0.0 < h && h <= 32768.0)
                 || !(0.0..=512.0).contains(&radius)
                 || !(0.0..=1.0).contains(&opacity)
+                || !(0.0..=1.0).contains(&curvature)
+                || !(-32768.0..=32768.0).contains(&beak_offset)
+                || !(0.0..=512.0).contains(&beak_width)
+                || !(0.0..=128.0).contains(&beak_height)
+            {
+                return None;
+            }
+            let beak_side_rounded = beak_side_f.round();
+            if (beak_side_f - beak_side_rounded).abs() > 0.001
+                || !(0.0..=4.0).contains(&beak_side_rounded)
             {
                 return None;
             }
@@ -175,6 +194,11 @@ fn parse_backdrop_bodies(bytes: &[u8]) -> Option<Vec<ShellBackdropBody>> {
                 bounds: [x, y, w, h],
                 radius,
                 opacity,
+                curvature,
+                beak_side: beak_side_rounded as u8,
+                beak_offset,
+                beak_width,
+                beak_height,
             })
         })
         .collect()
@@ -182,9 +206,7 @@ fn parse_backdrop_bodies(bytes: &[u8]) -> Option<Vec<ShellBackdropBody>> {
 
 /// Record sizes and bounds of the array requests.
 const MINIMIZE_RECORD: usize = 8 + 4 * 4;
-const PREVIEW_RECORD: usize = 8 + 4 * 4 + 3 * 4;
 const MAX_MINIMIZE_TARGETS: usize = 256;
-const MAX_LIVE_PREVIEWS: usize = 32;
 
 fn read_u64(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or([0; 8]))
@@ -220,38 +242,6 @@ pub(crate) fn parse_minimize_targets(
                 tessera_desktop::window::WindowId(read_u64(record, 0)),
                 read_rect(record, 8)?,
             ))
-        })
-        .collect()
-}
-
-/// Parse `set_live_previews` records; `None` for a malformed array or a
-/// non-finite value.
-pub(crate) fn parse_live_previews(bytes: &[u8]) -> Option<Vec<ShellLivePreview>> {
-    if !bytes.len().is_multiple_of(PREVIEW_RECORD)
-        || bytes.len() / PREVIEW_RECORD > MAX_LIVE_PREVIEWS
-    {
-        return None;
-    }
-    bytes
-        .chunks_exact(PREVIEW_RECORD)
-        .map(|record| {
-            let rect = read_rect(record, 8)?;
-            let corner_radius = read_f32(record, 24);
-            let opacity = read_f32(record, 28);
-            let brightness = read_f32(record, 32);
-            if ![corner_radius, opacity, brightness]
-                .iter()
-                .all(|value| value.is_finite())
-            {
-                return None;
-            }
-            Some(ShellLivePreview {
-                window: tessera_desktop::window::WindowId(read_u64(record, 0)),
-                rect,
-                corner_radius: corner_radius.clamp(0.0, 512.0),
-                opacity: opacity.clamp(0.0, 1.0),
-                brightness: brightness.clamp(0.0, 1.0),
-            })
         })
         .collect()
 }
@@ -314,8 +304,6 @@ pub(crate) struct ShellPanelRec {
     pending_minimize_targets:
         Option<Vec<(tessera_desktop::window::WindowId, tessera_primitives::Rect)>>,
     minimize_targets: Vec<(tessera_desktop::window::WindowId, tessera_primitives::Rect)>,
-    pending_live_previews: Option<Vec<ShellLivePreview>>,
-    live_previews: Vec<ShellLivePreview>,
     pending_backdrop_bodies: Option<Vec<ShellBackdropBody>>,
     committed_backdrop_bodies: Option<Vec<ShellBackdropBody>>,
     backdrop_bodies: Vec<ShellBackdropBody>,
@@ -348,11 +336,12 @@ static SHELL_PANEL_IMPL: ffi::tessera_shell_panel_v1_interface_impl =
         set_dock: shell_panel_set_dock,
         set_immersive: shell_panel_set_immersive,
         set_minimize_targets: shell_panel_set_minimize_targets,
-        set_live_previews: shell_panel_set_live_previews,
+        set_live_previews: shell_panel_ignore_previews,
         pong: shell_panel_pong,
-        set_backdrop_bodies: shell_panel_set_backdrop_bodies,
+        set_backdrop_bodies: shell_panel_set_backdrop_bodies::<6>,
         set_paint_bounds: shell_panel_set_paint_bounds,
         set_buffer_rect: shell_panel_set_buffer_rect,
+        set_backdrop_shapes: shell_panel_set_backdrop_bodies::<11>,
     };
 
 /// Whether `client` is the connection attached for the current shell
@@ -454,8 +443,6 @@ unsafe extern "C" fn shell_get_panel(
             immersive: false,
             pending_minimize_targets: None,
             minimize_targets: Vec::new(),
-            pending_live_previews: None,
-            live_previews: Vec::new(),
             pending_backdrop_bodies: None,
             committed_backdrop_bodies: None,
             backdrop_bodies: Vec::new(),
@@ -708,28 +695,15 @@ unsafe extern "C" fn shell_panel_set_minimize_targets(
     }
 }
 
-unsafe extern "C" fn shell_panel_set_live_previews(
+// Retain the original request slot without granting any preview access.
+unsafe extern "C" fn shell_panel_ignore_previews(
     _client: *mut ffi::wl_client,
-    resource: *mut ffi::wl_resource,
-    array: *mut ffi::wl_array,
+    _resource: *mut ffi::wl_resource,
+    _array: *mut ffi::wl_array,
 ) {
-    unsafe {
-        let record = ffi::wl_resource_get_user_data(resource) as *mut ShellPanelRec;
-        if record.is_null() {
-            return;
-        }
-        match parse_live_previews(array_bytes(array)) {
-            Some(previews) => (*record).pending_live_previews = Some(previews),
-            None => ffi::wl_resource_post_error(
-                resource,
-                ffi::TESSERA_SHELL_PANEL_V1_ERROR_INVALID_ARRAY,
-                c"malformed set_live_previews array".as_ptr(),
-            ),
-        }
-    }
 }
 
-unsafe extern "C" fn shell_panel_set_backdrop_bodies(
+unsafe extern "C" fn shell_panel_set_backdrop_bodies<const FIELDS: usize>(
     _client: *mut ffi::wl_client,
     resource: *mut ffi::wl_resource,
     array: *mut ffi::wl_array,
@@ -739,12 +713,12 @@ unsafe extern "C" fn shell_panel_set_backdrop_bodies(
         if record.is_null() {
             return;
         }
-        match parse_backdrop_bodies(array_bytes(array)) {
+        match parse_backdrop_bodies::<FIELDS>(array_bytes(array)) {
             Some(bodies) => (*record).pending_backdrop_bodies = Some(bodies),
             None => ffi::wl_resource_post_error(
                 resource,
                 ffi::TESSERA_SHELL_PANEL_V1_ERROR_INVALID_ARRAY,
-                c"malformed set_backdrop_bodies array".as_ptr(),
+                c"malformed panel backdrop array".as_ptr(),
             ),
         }
     }
@@ -878,9 +852,6 @@ pub(crate) unsafe fn shell_panel_surface_committed(surface: *mut SurfaceRec) {
         if let Some(targets) = (*record).pending_minimize_targets.take() {
             (*record).minimize_targets = targets;
         }
-        if let Some(previews) = (*record).pending_live_previews.take() {
-            (*record).live_previews = previews;
-        }
         if let Some(bodies) = (*record).pending_backdrop_bodies.take() {
             (*record).committed_backdrop_bodies = Some(bodies);
         }
@@ -1001,7 +972,6 @@ unsafe fn retire(record: *mut ShellPanelRec) {
         (*record).dock = None;
         (*record).immersive = false;
         (*record).minimize_targets.clear();
-        (*record).live_previews.clear();
         (*state).shell_requests.clear();
         (*state).shell_revision = (*state).shell_revision.wrapping_add(1);
     }
@@ -1057,6 +1027,14 @@ pub(crate) fn shell_panel_presented(state: &State) -> Option<&SurfaceRec> {
 
 pub(crate) fn is_presented_shell_panel(state: &State, surface: *const SurfaceRec) -> bool {
     shell_panel_presented(state).is_some_and(|panel| std::ptr::eq(panel, surface))
+}
+
+pub(crate) fn is_shell_panel_surface(surface: *const SurfaceRec) -> bool {
+    !surface.is_null() && unsafe { !(*surface).shell_panel.is_null() }
+}
+
+pub(crate) fn shell_panel_holds_keyboard(state: &State) -> bool {
+    live_panel(state).is_some_and(|(record, _)| record.holds_keyboard)
 }
 
 impl crate::Server {
@@ -1210,6 +1188,11 @@ impl crate::Server {
                 );
             },
             ShellCommand::Present { surface, mode } => unsafe {
+                if *surface == ShellSurface::Notifications
+                    && ffi::wl_resource_get_version(resource) < 4
+                {
+                    return false;
+                }
                 ffi::wl_resource_post_event(
                     resource,
                     ffi::TESSERA_SHELL_PANEL_V1_PRESENT,
@@ -1228,7 +1211,10 @@ impl crate::Server {
                 ffi::wl_resource_post_event(resource, ffi::TESSERA_SHELL_PANEL_V1_DISMISS_MODAL);
             },
         }
-        unsafe { (*record).engaged = true };
+        unsafe {
+            (*record).engaged = true;
+            ffi::wl_display_flush_clients(self.state.display);
+        }
         true
     }
 
@@ -1305,24 +1291,6 @@ impl crate::Server {
     ) -> Vec<(tessera_desktop::window::WindowId, tessera_primitives::Rect)> {
         live_panel(&self.state)
             .map(|(record, _)| record.minimize_targets.clone())
-            .unwrap_or_default()
-    }
-
-    /// The live previews the presented panel committed, limited to windows
-    /// the physical user's seat controls. Empty while the panel is hidden.
-    pub fn shell_live_previews(&self) -> Vec<ShellLivePreview> {
-        if shell_panel_presented(&self.state).is_none() {
-            return Vec::new();
-        }
-        live_panel(&self.state)
-            .map(|(record, _)| {
-                record
-                    .live_previews
-                    .iter()
-                    .filter(|preview| self.human_controls_window(preview.window))
-                    .copied()
-                    .collect()
-            })
             .unwrap_or_default()
     }
 
@@ -1444,18 +1412,48 @@ mod tests {
 
     #[test]
     fn backdrop_arrays_reject_nonfinite_invalid_and_oversized_records() {
-        let record = |values: [f32; 6]| {
+        let record = |values: [f32; 11]| {
             values
                 .into_iter()
                 .flat_map(f32::to_le_bytes)
                 .collect::<Vec<_>>()
         };
-        let valid = record([0.0, -4.0, 48.0, 37.0, 6.0, 0.9]);
-        assert_eq!(parse_backdrop_bodies(&valid).unwrap().len(), 1);
-        assert!(parse_backdrop_bodies(&valid[..23]).is_none());
-        assert!(parse_backdrop_bodies(&valid.repeat(33)).is_none());
-        assert!(parse_backdrop_bodies(&record([f32::NAN, 0.0, 1.0, 1.0, 0.0, 1.0])).is_none());
-        assert!(parse_backdrop_bodies(&record([0.0, 0.0, -1.0, 1.0, 0.0, 1.0])).is_none());
+        let valid = record([0.0, -4.0, 48.0, 37.0, 6.0, 0.9, 1.0, 1.0, 0.0, 18.0, 6.5]);
+        let parsed = parse_backdrop_bodies::<11>(&valid).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].curvature, 1.0);
+        assert_eq!(parsed[0].beak_side, 1);
+        assert_eq!(parsed[0].beak_height, 6.5);
+        assert!(parse_backdrop_bodies::<11>(&valid[..43]).is_none());
+        assert!(parse_backdrop_bodies::<11>(&valid.repeat(33)).is_none());
+        assert!(
+            parse_backdrop_bodies::<11>(&record([
+                f32::NAN,
+                0.0,
+                1.0,
+                1.0,
+                0.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0
+            ]))
+            .is_none()
+        );
+        assert!(
+            parse_backdrop_bodies::<11>(&record([
+                0.0, 0.0, -1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0
+            ]))
+            .is_none()
+        );
+        assert!(
+            parse_backdrop_bodies::<11>(&record([
+                0.0, 0.0, 10.0, 10.0, 4.0, 1.0, 1.0, 5.0, 0.0, 10.0, 6.0
+            ]))
+            .is_none()
+        );
     }
 
     fn minimize_record(window: u64, rect: [i32; 4]) -> Vec<u8> {
@@ -1491,25 +1489,5 @@ mod tests {
         assert!(parse_minimize_targets(&minimize_record(1, [0, 0, -1, 4])).is_none());
         let flood = minimize_record(1, [0, 0, 1, 1]).repeat(MAX_MINIMIZE_TARGETS + 1);
         assert!(parse_minimize_targets(&flood).is_none());
-    }
-
-    #[test]
-    fn live_preview_records_clamp_and_refuse_non_finite_values() {
-        let mut bytes = minimize_record(3, [10, 20, 30, 40]);
-        for value in [12.0f32, 2.0, -1.0] {
-            bytes.extend(value.to_le_bytes());
-        }
-        let previews = parse_live_previews(&bytes).unwrap();
-        assert_eq!(previews[0].opacity, 1.0);
-        assert_eq!(previews[0].brightness, 0.0);
-        assert_eq!(
-            previews[0].rect,
-            tessera_primitives::Rect::new(10, 20, 30, 40)
-        );
-        let mut nan = minimize_record(3, [0, 0, 1, 1]);
-        for value in [0.0f32, f32::NAN, 1.0] {
-            nan.extend(value.to_le_bytes());
-        }
-        assert!(parse_live_previews(&nan).is_none());
     }
 }

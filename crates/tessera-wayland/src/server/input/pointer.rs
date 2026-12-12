@@ -581,26 +581,33 @@ impl Server {
             let pointer_surface = unsafe {
                 ffi::wl_resource_get_user_data(self.state.pointer_focus) as *mut SurfaceRec
             };
-            let root = unsafe { surface_root_toplevel(pointer_surface) };
-            if !root.is_null() {
-                let leaf = unsafe { activation_modal_target(root, &self.state) };
-                if leaf != root {
-                    let leaf_res = unsafe { (*leaf).resource };
-                    let leaf_id = unsafe { (*leaf).window.id };
-                    self.change_keyboard_focus(leaf_res);
-                    self.change_pointer_focus(leaf_res);
-                    self.trigger_attention_pulse(leaf_id);
-                    return;
+            // The shell panel governs its own keyboard focus exclusively
+            // through `tessera_shell_panel_v1.set_keyboard_interactivity`
+            // (ADR-0297). Clicking a non-interactive region (such as the Dock)
+            // must not steal focus from the active toplevel or overwrite
+            // `keyboard_restore` before exclusive mode is requested.
+            if !extensions::is_shell_panel_surface(pointer_surface) {
+                let root = unsafe { surface_root_toplevel(pointer_surface) };
+                if !root.is_null() {
+                    let leaf = unsafe { activation_modal_target(root, &self.state) };
+                    if leaf != root {
+                        let leaf_res = unsafe { (*leaf).resource };
+                        let leaf_id = unsafe { (*leaf).window.id };
+                        self.change_keyboard_focus(leaf_res);
+                        self.change_pointer_focus(leaf_res);
+                        self.trigger_attention_pulse(leaf_id);
+                        return;
+                    }
                 }
+                let keyboard_target = unsafe {
+                    xdg_role_aware_keyboard_target(
+                        pointer_surface,
+                        self.state.keyboard_focus,
+                        grabbed_popup,
+                    )
+                };
+                self.change_keyboard_focus(keyboard_target);
             }
-            let keyboard_target = unsafe {
-                xdg_role_aware_keyboard_target(
-                    pointer_surface,
-                    self.state.keyboard_focus,
-                    grabbed_popup,
-                )
-            };
-            self.change_keyboard_focus(keyboard_target);
         }
         if self.state.pointer_focus.is_null() {
             return;
@@ -752,12 +759,16 @@ impl Server {
         let shortcuts_inhibited =
             unsafe { extensions::keyboard_shortcuts_inhibited(self.state.as_mut()) };
         let locked = self.state.session_lock_phase.is_active();
+        let shell_captures_keyboard = self.state.active_seat == HUMAN_SEAT
+            && extensions::shell_panel_holds_keyboard(&self.state);
         let matched = if state.is_pressed() && !shortcuts_inhibited && !locked {
             keymap.and_then(|keymap| {
-                keymap.match_key(
-                    tessera_primitives::input::Mods(outcome.depressed),
-                    outcome.keysym,
-                )
+                let mods = tessera_primitives::input::Mods(outcome.depressed);
+                if shell_captures_keyboard {
+                    keymap.match_key_during_keyboard_capture(mods, outcome.keysym)
+                } else {
+                    keymap.match_key(mods, outcome.keysym)
+                }
             })
         } else {
             None

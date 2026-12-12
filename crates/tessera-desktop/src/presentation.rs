@@ -53,8 +53,7 @@ pub struct SurfacePresentation<'a> {
     /// `wp_viewport.set_destination`, in logical pixels.
     pub viewport_dst: Option<Size>,
     /// Whether the buffer's `DRM_FORMAT` is opaque by construction
-    /// (`XRGB8888`, `XBGR2101010`, …). Always false for SHM-backed surfaces,
-    /// whose pixels carry alpha.
+    /// (`XRGB8888`, `XBGR2101010`, …) or the SHM snapshot has opaque alpha.
     pub format_opaque: bool,
     /// Declared `wl_surface.set_opaque_region`, in surface-local coordinates.
     pub opaque_region: Option<&'a [Rect]>,

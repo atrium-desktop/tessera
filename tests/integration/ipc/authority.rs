@@ -548,7 +548,95 @@ fn interaction_domain_lifecycle_capture_and_lease_are_scoped_and_synchronous() {
         ]
     );
     assert_eq!(capture.png, vec![9, 8, 7]);
+    // A view interruption invalidates even a capture whose domain revision
+    // and effective scope still match at the writer.
+    handler
+        .capture_view_interrupted
+        .store(true, Ordering::Relaxed);
+    let err = client
+        .capture_interaction_domain(capture.interaction_domain, None)
+        .unwrap_err();
+    assert!(err.to_string().contains("authorization changed"), "{err}");
     assert_eq!(handler.interaction_domain_actions.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn interaction_domain_writer_checks_observations_and_placement_scope_before_delivery() {
+    use tessera_authority::interaction_domain::InteractionDomainId;
+    let path = scratch();
+    let handler = Arc::new(TestHandler::permissive(sample_windows()));
+    let _server = Server::start(&path, Arc::clone(&handler)).unwrap();
+    let requested = ConnectionCapabilities {
+        query: true,
+        control: false,
+        input: false,
+        session: false,
+        interaction_domain: true,
+    };
+    let mut client = Client::connect_scoped(&path, requested, "interaction_domain").unwrap();
+    let domain = InteractionDomainId(2);
+    // The handler returns a valid observation even while suspended. Only
+    // the writer sees the changed gate or the invalidated pre-lock cursor.
+    handler
+        .capture_security_active
+        .store(false, Ordering::Release);
+    let err = client.observe_interaction_domain(domain).unwrap_err();
+    assert!(err.to_string().contains("authorization changed"), "{err}");
+    handler
+        .capture_security_active
+        .store(true, Ordering::Release);
+    handler
+        .capture_view_interrupted
+        .store(true, Ordering::Relaxed);
+    assert!(client.observe_interaction_domain(domain).is_err());
+    handler
+        .capture_view_interrupted
+        .store(false, Ordering::Relaxed);
+    handler
+        .scopes
+        .lock()
+        .unwrap()
+        .get_mut("interaction_domain")
+        .unwrap()
+        .windows = Some(vec![WindowId(2)]);
+    assert!(client.observe_interaction_domain(domain).is_err());
+    // The fake capture deliberately lists window 1 only in placements.
+    assert!(client.capture_interaction_domain(domain, None).is_err());
+    assert_eq!(
+        *handler.discarded_observations.lock().unwrap(),
+        [
+            "b".repeat(64),
+            "b".repeat(64),
+            "b".repeat(64),
+            "a".repeat(64)
+        ]
+    );
+    assert_eq!(
+        handler
+            .capability_uses
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, cap, _, effect)| matches!(
+                cap,
+                ActorCapability::ObserveInteractionDomain
+                    | ActorCapability::CaptureInteractionDomain
+            ) && matches!(
+                effect,
+                tessera_protocol::Effect::Refused { .. }
+            ))
+            .count(),
+        4
+    );
+    handler
+        .scopes
+        .lock()
+        .unwrap()
+        .get_mut("interaction_domain")
+        .unwrap()
+        .windows = Some(vec![WindowId(1)]);
+    assert!(client.observe_interaction_domain(domain).is_ok());
+    assert!(client.capture_interaction_domain(domain, None).is_ok());
 }
 
 #[test]

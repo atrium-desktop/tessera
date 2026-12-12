@@ -1,18 +1,9 @@
 //! StatusNotifierItem (SNI) system tray service.
 //!
-//! The compositor acts as both the StatusNotifierWatcher and a
-//! StatusNotifierHost on the session bus: a dedicated worker setup owns the
-//! `org.kde.StatusNotifierWatcher` name, tracks every registered item, and
-//! mirrors them into a plain [`TraySnapshot`] the render thread reads. No
-//! async runtime is involved — two `std::thread`s (signal tracking and command
-//! dispatch) drive zbus's async API through `zbus::block_on` and share state
-//! through `Arc<Mutex<_>>` + `std::sync::mpsc`, per ADR-0021/0044.
-//!
-//! Failure is silent by design: without a session bus, or when another
-//! watcher already owns the name, [`spawn`] returns `None` and shell chrome
-//! simply shows no SNI icons. The composition root spawns the service once
-//! and shares the handle between the display-only HUD and the
-//! interactive Control Center (ADR-0080).
+//! The shell owns the watcher and host. Workers mirror items into a
+//! [`TraySnapshot`] and notify the event loop after publication. Without
+//! a session bus or when another watcher owns the name, [`spawn`] returns
+//! `None` and Control Center omits the tray.
 //!
 //! Items that expose a `com.canonical.dbusmenu` object path (the SNI `Menu`
 //! property) also receive host-rendered context menus: the worker fetches the
@@ -48,6 +39,8 @@ pub struct TrayItem {
     /// Whether the item exposes a dbusmenu `Menu` object path, i.e. whether
     /// right-click should be `ContextMenu` rather than `SecondaryActivate`.
     pub has_menu: bool,
+    /// The item requests a menu on primary activation.
+    pub item_is_menu: bool,
     /// Bumped whenever the pixmap bytes change; together with `key` this is
     /// the shell's texture-cache key.
     pub icon_generation: u64,
@@ -231,7 +224,13 @@ impl TrayHandle {
 /// `None` when the tray is unavailable (no session bus, or another watcher
 /// owns the name).
 pub fn spawn() -> Option<TrayHandle> {
-    watcher::spawn()
+    spawn_with_wake(|| {})
+}
+
+/// Notify the host after each published snapshot. The callback runs on a
+/// worker and must only signal the event loop, never read the tray.
+pub fn spawn_with_wake(wake: impl Fn() + Send + Sync + 'static) -> Option<TrayHandle> {
+    watcher::spawn(Box::new(wake))
 }
 
 /// Convert one `IconPixmap` payload to premultiplied BGRA8.
@@ -493,6 +492,7 @@ mod tests {
             icon: TrayIcon::None,
             status,
             has_menu: false,
+            item_is_menu: false,
             icon_generation: 0,
         };
         assert!(item(TrayStatus::Active).is_visible());

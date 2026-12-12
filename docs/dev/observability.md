@@ -112,7 +112,7 @@ RUST_LOG="info,tessera.damage=trace" TESSERA_LOG_FORMAT=json \
 |--------|-------|------------|
 | `tessera.damage.commit` | `commit.decision` | `surface`, `window`, `generation`, `buffer_set`, `damage_reported`, `geometry_revision`, `damage_space_changed`, `unknown_full`, `buffer_extent`, `frame_damage`, `surface_damage`, `buffer_damage`, `committed_damage`, `committed_full` |
 | `tessera.damage.shm` | `shm.snapshot` | `surface`, `window`, `generation`, `width`, `height`, `transform`, `buffer_scale`, `viewport_src`, `viewport_dst`, `surface_extent`, `damage_reported`, `unknown_full`, `geometry_revision`, `reason`, `surface_commit_rects`, `buffer_commit_rects`, `mapped` |
-| `tessera.damage.assess` | `damage.surface` / `damage.assess` | per-surface `id`, `generation`, `damage_full`, `damage_rects`, `placement`; aggregate `surfaces`, `rects`, `area` |
+| `tessera.damage.assess` | `damage.surface` / `damage.visibility` / `damage.assess` | per-surface `id`, `generation`, `damage_full`, `damage_rects`, `placement`; aggregate `surfaces`, `rects`, `area` |
 | `tessera.damage.upload` | `shm.upload` | `id`, `window`, `generation`, `full`, `damage_rects`, `mode` (`full`/`partial`/`none`), `box_*` |
 
 Every event carries `metric` and `count = 1`. A tracing layer can therefore
@@ -147,6 +147,71 @@ tessera system frame-stats --watch 500
 # Headless zero-window background JSONL recording during fullscreen direct-scanout tests
 tessera system frame-stats --watch 500 --json > /tmp/tessera-trace.jsonl &
 ```
+
+The **GPU targets** line compares the physical damage submitted at image
+acquisition with the repair scope of the acquired image. Both are percentages of all acquired
+target pixels over the last 256 frames, weighted by target size. Read
+`damage_px_window`, `repaint_px_window` and `target_px_window` in JSON.
+Each scope sums rectangle areas capped at the target size. A reused image can
+require older deltas too. A prepared static background can reduce initial
+damage to the foreground. An acquired canvas pass with an empty scope
+repaints its entire target. Direct scanout and plane-only flips contribute zero
+to all three counters. With no acquired targets the CLI omits the line.
+These values describe requested rendering work. Use the engine counters for
+GPU utilization and GPU timestamps for stage costs.
+
+To diagnose a covered video, log to a file with the observer hidden. Compare
+the same clip fullscreen, partially covered with an opaque window, and paused.
+Allow a full window of frames for each steady phase. Pausing can stop the
+window from advancing, so also check the cumulative frame count. For stable
+content commits, `tessera.damage.assess=trace` emits `damage.visibility`
+with `submitted_area` and `visible_area` before and after occlusion in logical
+pixels per surface. These sums precede region merging, scaling and per-image
+repair. They exclude structural changes and offloaded updates.
+
+#### Repeatable covered-video comparison
+
+Run both builds with the same output size, scale, frame rate and material.
+A nested session exercises composition in isolation. A DRM session can also
+switch presentation paths, so record the path counts with every sample.
+Use a private session with a 1280 × 720 output at scale 1 for this example.
+Set `RUST_LOG=info,tessera.damage.assess=trace,tessera::gpu_frame=trace` on
+the compositor and keep its logs outside the test display.
+
+```bash
+mpv --no-config --no-audio --no-osc --vo=gpu --gpu-context=wayland \
+    --hwdec=no 'av://lavfi:testsrc2=size=1280x720:rate=60' &
+foot --config=/dev/null --window-size-pixels=1050x580 sleep 90 &
+tessera --json window list
+```
+
+Place the player behind the terminal using their actual window IDs. The
+commands below assume the player mapped first as window 1 and Foot as 2.
+
+```bash
+tessera window geometry 1 0 0 1280 720
+tessera window geometry 2 29 26 1180 650
+tessera window focus 2
+tessera --json window list
+tessera --json system frame-stats --watch 500 > /tmp/tessera-covered.jsonl &
+```
+
+1. Confirm the client surface bounds in `damage.surface`. Foot can round its
+   size to a character grid. Let transitions settle and record at least 256
+   frames. Check whether `damage.visibility` excludes the opaque interior.
+   Compare `repaint_px` with `output_px`. The bounding box of four border
+   strips can still span the whole screen.
+2. Pause playback while the terminal stays in front. On an otherwise idle
+   display, confirm that the cumulative count stops advancing. A nonzero
+   rolling percentage can describe the last active frames.
+3. Resume playback and minimize the terminal. Check for stale pixels at the
+   former edges and confirm that a full-screen update covers the whole output.
+   Repeat with translucent content to verify that video shows through.
+4. Alternate build order, avoid compiling during measurement, and compare
+   medians. Keep the player, terminal and observer separate from the
+   compositor's process counters. This synthetic clip exercises presentation
+   and omits hardware video decoding. Native Chrome playback and KMS
+   activation require a separate [hardware run](../how-to/kms-overlay-validation.md).
 
 The dispatch-to-render stage measures elapsed time from host dispatch return to
 render start in the submitting iteration. The render execution total remains

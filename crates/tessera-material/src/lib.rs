@@ -52,6 +52,46 @@ impl Default for WarmupOpts {
     }
 }
 
+/// Facing edge for a G2 curvature-continuous callout pointer beak.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u32)]
+pub enum BeakSide {
+    #[default]
+    None = 0,
+    Bottom = 1,
+    Top = 2,
+    Left = 3,
+    Right = 4,
+}
+
+/// Optional G2-filleted pointer beak attached to one edge of a material body.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Beak {
+    pub side: BeakSide,
+    pub offset: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Beak {
+    fn to_raw(beak: Option<Self>) -> sys::tessera_material_beak {
+        match beak {
+            Some(b) if b.side != BeakSide::None && b.height > 0.0 => sys::tessera_material_beak {
+                side: b.side as u32,
+                offset: b.offset,
+                width: b.width,
+                height: b.height,
+            },
+            _ => sys::tessera_material_beak {
+                side: 0,
+                offset: 0.0,
+                width: 0.0,
+                height: 0.0,
+            },
+        }
+    }
+}
+
 // -----------------------------------------------------------------------------
 // Liquid Glass
 // -----------------------------------------------------------------------------
@@ -91,6 +131,7 @@ pub struct LiquidGlassGroup {
     pub curvature: Option<f32>,
     pub contact_ao: Option<f32>,
     pub ambient_fresnel: Option<f32>,
+    pub beak: Option<Beak>,
 }
 
 impl LiquidGlassGroup {
@@ -137,6 +178,7 @@ impl LiquidGlassGroup {
             curvature: sentinel(self.curvature),
             contact_ao: sentinel(self.contact_ao),
             ambient_fresnel: sentinel(self.ambient_fresnel),
+            beak: Beak::to_raw(self.beak),
         };
         RawGroup {
             group,
@@ -428,6 +470,8 @@ pub struct FrostedGroup {
     pub shadow_blur: f32,
     pub shadow_offset_y: f32,
     pub noise_intensity: Option<f32>,
+    pub curvature: f32,
+    pub beak: Option<Beak>,
 }
 
 impl FrostedGroup {
@@ -454,6 +498,8 @@ impl FrostedGroup {
             shadow_blur: self.shadow_blur,
             shadow_offset_y: self.shadow_offset_y,
             noise_intensity: sentinel(self.noise_intensity),
+            curvature: self.curvature.clamp(0.0, 1.0),
+            beak: Beak::to_raw(self.beak),
         }
     }
 }

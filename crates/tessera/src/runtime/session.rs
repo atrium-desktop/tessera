@@ -45,6 +45,25 @@ pub(crate) fn detach_from_frame_pin(command: &mut std::process::Command) {
     configure_supervised_child(command, 0);
 }
 
+/// Pass `fd` to a supervised child as `WAYLAND_SOCKET`. Only this descriptor
+/// loses close-on-exec, and only in the child process between `fork` and
+/// `exec`.
+pub(super) fn inherit_wayland_socket(command: &mut std::process::Command, fd: std::os::fd::RawFd) {
+    use std::os::unix::process::CommandExt;
+    command.env("WAYLAND_SOCKET", fd.to_string());
+    // SAFETY: `pre_exec` runs between fork and exec; `fcntl` is
+    // async-signal-safe and the closure allocates nothing.
+    unsafe {
+        command.pre_exec(move || {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
 /// Session variables every Wayland client of this compositor needs.
 const SESSION_VARS: [&str; 3] = ["WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP"];
 

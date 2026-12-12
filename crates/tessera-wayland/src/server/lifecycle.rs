@@ -582,7 +582,7 @@ impl Server {
             state.shell_global = ffi::checked_global_create(
                 display,
                 &ffi::tessera_shell_v1_interface,
-                3,
+                4,
                 data,
                 extensions::shell_bind,
             );

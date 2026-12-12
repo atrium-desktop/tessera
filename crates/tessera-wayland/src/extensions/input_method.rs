@@ -218,7 +218,9 @@ unsafe extern "C" fn input_method_manager_get(
             ffi::wl_resource_post_event(resource, ffi::ZWP_INPUT_METHOD_V2_UNAVAILABLE);
             return;
         }
-        if let Some((current, cursor_anchor)) = super::current_text_input_context(state, seat) {
+        if !(*state).session_lock_phase.is_active()
+            && let Some((current, cursor_anchor)) = super::current_text_input_context(state, seat)
+        {
             publish_text_input_state(resource, current, cursor_anchor);
         }
     }
@@ -251,6 +253,9 @@ pub(crate) unsafe fn route_text_input_state(
     cursor_anchor: Option<TextInputCursorAnchor>,
 ) -> bool {
     unsafe {
+        if (*state).session_lock_phase.is_active() && text_state.enabled {
+            return false;
+        }
         let input_method = active_input_method(state, seat);
         if input_method.is_null() {
             return false;
@@ -389,12 +394,15 @@ unsafe extern "C" fn input_method_commit(
         if !(*rec).active {
             return;
         }
+        let state = (*rec).state;
+        if state.is_null() || (*state).session_lock_phase.is_active() {
+            return;
+        }
         // A stale serial means the input method based this transaction on an
         // older text-input state. The protocol still requires the compositor
         // to apply the staged text edits; only the input-method object's
         // current state must remain unchanged, and this path does not mutate
         // that state.
-        let state = (*rec).state;
         let Some(_guard) = crate::ActiveSeatGuard::enter(&mut *state, (*rec).seat) else {
             return;
         };
@@ -624,6 +632,9 @@ pub(crate) unsafe fn input_method_grab_key(
     time: u32,
 ) -> bool {
     unsafe {
+        if (*state).session_lock_phase.is_active() {
+            return false;
+        }
         let seat = (*state).active_seat;
         let input_method = active_input_method(state, seat);
         if input_method.is_null() {
@@ -719,6 +730,9 @@ unsafe fn virtual_keyboard_authorized(
     unsafe {
         let rec = ffi::wl_resource_get_user_data(resource) as *mut VirtualKeyboardRec;
         if rec.is_null() || (*rec).state.is_null() {
+            return None;
+        }
+        if (*(*rec).state).session_lock_phase.is_active() {
             return None;
         }
         let input_method = active_input_method((*rec).state, (*rec).seat);
@@ -958,6 +972,9 @@ pub(crate) unsafe fn input_popup_resources(
     seat: SeatId,
 ) -> Vec<*mut ffi::wl_resource> {
     unsafe {
+        if state.is_null() || (*state).session_lock_phase.is_active() {
+            return Vec::new();
+        }
         let input_method = active_input_method(state, seat);
         if input_method.is_null() {
             return Vec::new();
@@ -993,9 +1010,78 @@ pub(crate) unsafe fn input_popup_surface_visible(surface: *const SurfaceRec) -> 
             return false;
         }
         let popup = (*surface).input_popup_surface as *mut InputPopupRec;
+        if !(*popup).state.is_null() && (*(*popup).state).session_lock_phase.is_active() {
+            return false;
+        }
         let input_method_rec =
             ffi::wl_resource_get_user_data((*popup).input_method) as *mut InputMethodRec;
         !input_method_rec.is_null() && (*input_method_rec).active
+    }
+}
+
+impl crate::Server {
+    /// Attach a new supervised Wayland input-method generation and return its
+    /// pre-authenticated client endpoint (ADR-0307).
+    ///
+    /// Any previous generation is disconnected first so at most one supervised
+    /// input method exists and its grabs, popups, and virtual keyboards are
+    /// cleanly retired. The connection is bound to
+    /// `Principal::component("tessera-input-method")`, granting strictly
+    /// `Action::InputInject` (`zwp_input_method_manager_v2` and
+    /// `zwp_virtual_keyboard_manager_v1`) while keeping the public socket
+    /// fail-closed.
+    pub fn connect_input_method_client(
+        &mut self,
+    ) -> std::io::Result<std::os::unix::net::UnixStream> {
+        self.disconnect_input_method_client();
+        let (server, client) = std::os::unix::net::UnixStream::pair()?;
+        let id = crate::server::attach_client(&mut self.state, server, None)?;
+        // SO_PEERCRED on a socket pair names its creator; the endpoint is
+        // handed to a child, so that PID is not its identity.
+        self.state.client_process_ids.remove(&id);
+        let raw = self
+            .state
+            .clients
+            .iter()
+            .find_map(|(raw, candidate)| (*candidate == id).then_some(*raw))
+            .ok_or_else(|| std::io::Error::other("input method client was not registered"))?;
+        let principal = tessera_authority::authority::Principal::component("tessera-input-method")
+            .map_err(std::io::Error::other)?;
+        self.set_client_principal(id, principal);
+        self.state.input_method_client = raw as *mut ffi::wl_client;
+        self.state.input_method_generation = self.state.input_method_generation.wrapping_add(1);
+        log::info!(
+            "[server] input method generation {} attached",
+            self.state.input_method_generation
+        );
+        Ok(client)
+    }
+
+    /// Disconnect the current supervised input-method generation, destroying
+    /// all of its protocol objects (input method, keyboard grab, popups,
+    /// virtual keyboards). No-op without one.
+    pub fn disconnect_input_method_client(&mut self) {
+        let client = self.state.input_method_client;
+        if client.is_null() {
+            return;
+        }
+        self.state.input_method_client = std::ptr::null_mut();
+        unsafe { ffi::wl_client_destroy(client) };
+        log::info!(
+            "[server] input method generation {} disconnected",
+            self.state.input_method_generation
+        );
+    }
+
+    /// Whether a supervised input-method generation is currently connected.
+    pub fn input_method_client_connected(&self) -> bool {
+        !self.state.input_method_client.is_null()
+    }
+
+    /// Monotonically increasing generation counter of the supervised input
+    /// method connection.
+    pub fn input_method_generation(&self) -> u64 {
+        self.state.input_method_generation
     }
 }
 
@@ -1221,5 +1307,67 @@ mod tests {
             input_popup_anchor(None, tessera_primitives::Point { x: 900, y: 70 }, size),
             tessera_primitives::Rect::new(900, 70, 640, 480)
         );
+    }
+
+    #[test]
+    fn connect_input_method_client_replaces_previous_generation_and_disconnects() {
+        use std::io::Read;
+
+        let mut server = crate::Server::new_without_listener().unwrap();
+        let mut first = server.connect_input_method_client().unwrap();
+        assert!(server.input_method_client_connected());
+        assert_eq!(server.input_method_generation(), 1);
+        assert!(server.state.client_process_ids.is_empty());
+
+        let mut second = server.connect_input_method_client().unwrap();
+        assert!(server.input_method_client_connected());
+        assert_eq!(server.input_method_generation(), 2);
+        // The retired generation received EOF immediately on replacement.
+        assert_eq!(first.read(&mut [0]).unwrap(), 0);
+
+        server.disconnect_input_method_client();
+        assert!(!server.input_method_client_connected());
+        assert_eq!(second.read(&mut [0]).unwrap(), 0);
+    }
+
+    #[test]
+    fn session_lock_suppresses_input_method_key_grab_and_popups() {
+        let mut state = State::new(std::ptr::null_mut());
+        state.session_lock_phase = crate::SessionLockPhase::Locked {
+            frame_pending: false,
+        };
+        let outcome = crate::keyboard::KeyOutcome {
+            keysym: 0,
+            depressed: 0,
+            latched: 0,
+            locked: 0,
+            group: 0,
+            utf8: None,
+        };
+        unsafe {
+            assert!(!input_method_grab_key(
+                &mut state,
+                30,
+                ButtonState::Pressed,
+                outcome,
+                0
+            ));
+            assert!(
+                input_popup_resources(
+                    &mut state,
+                    tessera_authority::interaction_domain::HUMAN_SEAT
+                )
+                .is_empty()
+            );
+            assert!(!route_text_input_state(
+                &mut state,
+                tessera_authority::interaction_domain::HUMAN_SEAT,
+                TextInputState {
+                    enabled: true,
+                    ..TextInputState::default()
+                },
+                None
+            ));
+        }
     }
 }

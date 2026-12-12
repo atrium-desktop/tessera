@@ -33,7 +33,7 @@
     protocols unchanged.
   </description>
 
-  <interface name="tessera_shell_v1" version="3">
+  <interface name="tessera_shell_v1" version="4">
     <description summary="shell role manager">
       Assigns the panel role to one wl_surface of the shell generation.
     </description>
@@ -60,7 +60,7 @@
     </request>
   </interface>
 
-  <interface name="tessera_shell_panel_v1" version="3">
+  <interface name="tessera_shell_panel_v1" version="4">
     <description summary="the shell's output-sized panel surface">
       The panel covers the primary output's logical rectangle, stacked above
       client windows and below compositor-owned chrome. A null buffer unmaps
@@ -182,16 +182,9 @@
     </request>
 
     <request name="set_live_previews">
-      <description summary="client windows the compositor draws into the panel">
-        An array of records, each a little-endian u64 window id, four i32
-        values (x, y, width, height) of the preview rectangle in panel-local
-        logical pixels, and three f32 values: corner radius, opacity and
-        content brightness. The compositor draws each window's live content
-        into its rectangle directly above the panel, clipped to the panel,
-        only while the panel is presented. Windows the user's seat does not
-        control are ignored; at most 32 records. Double-buffered: applied on
-        the next wl_surface.commit, so content and the shell's frame around
-        it change together.
+      <description summary="reserved for earlier shell clients">
+        The compositor ignores this obsolete request. Its opcode remains
+        reserved so existing clients can still send pong and panel geometry.
       </description>
       <arg name="previews" type="array"/>
     </request>
@@ -278,6 +271,7 @@
     <enum name="surface">
       <entry name="control_center" value="0"/>
       <entry name="pivot" value="1"/>
+      <entry name="notifications" value="2" since="4"/>
     </enum>
 
     <enum name="present_mode">
@@ -355,6 +349,19 @@
       <arg name="y" type="int"/>
       <arg name="width" type="uint"/>
       <arg name="height" type="uint"/>
+    </request>
+
+    <request name="set_backdrop_shapes" since="4">
+      <description summary="replace the panel's backdrop shapes">
+        The compositor applies this list with the next wl_surface.commit.
+        Each record holds eleven little-endian IEEE 754 floats: x, y, width,
+        height, corner radius, opacity, continuous curvature [0, 1], beak side
+        (0=none, 1=bottom, 2=top, 3=left, 4=right), beak offset along the
+        facing edge, beak width, and beak height in logical panel coordinates.
+        At most 32 bodies are allowed. An empty array clears the list.
+        The compositor chooses the backdrop material.
+      </description>
+      <arg name="bodies" type="array"/>
     </request>
   </interface>
 </protocol>

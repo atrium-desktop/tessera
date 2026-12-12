@@ -29,8 +29,9 @@ use tessera_design::Design;
 use tessera_desktop::window::Window;
 use tessera_desktop::workspace::WorkspaceSnapshot;
 use tessera_primitives::input::{
-    KeyChar, XKB_KEY_Down, XKB_KEY_Escape, XKB_KEY_ISO_Left_Tab, XKB_KEY_Left, XKB_KEY_Return,
-    XKB_KEY_Right, XKB_KEY_Tab, XKB_KEY_Up, key_action,
+    KeyAction, KeyChar, Mods, XKB_KEY_BackSpace, XKB_KEY_Down, XKB_KEY_Escape,
+    XKB_KEY_ISO_Left_Tab, XKB_KEY_KP_Enter, XKB_KEY_Left, XKB_KEY_Return, XKB_KEY_Right,
+    XKB_KEY_Tab, XKB_KEY_Up, key_action,
 };
 
 /// Frames the vacated panel band keeps being named after the close animation
@@ -71,6 +72,12 @@ pub struct Pivot {
     retire_band: Option<Rect>,
     /// Damage-only frames remaining after the close animation settles.
     retire_frames: u8,
+    /// Latest live window snapshot for search-result navigation and `Enter`
+    /// activation inside [`Chrome::key_char`].
+    windows: Vec<Window>,
+    /// Active shell localizer, mirrored from the latest render pass so
+    /// [`Chrome::key_char`] builds the exact same search items as `render`.
+    i18n: Localizer,
 }
 
 impl Deref for Pivot {
@@ -103,6 +110,8 @@ impl Pivot {
             last_band: None,
             retire_band: None,
             retire_frames: 0,
+            windows: Vec::new(),
+            i18n: Localizer::from_env(),
         }
     }
 
@@ -204,6 +213,55 @@ impl Pivot {
         let pinned = catalog.pinned.iter().map(|e| e.id.clone()).collect();
         self.state.update_apps(catalog.apps.clone(), pinned);
         self.icons = catalog.icons.clone();
+    }
+
+    fn sync_running_windows(&mut self) {
+        let running: Vec<(String, _)> = self
+            .windows
+            .iter()
+            .rev()
+            .filter(|w| w.state.activated)
+            .chain(self.windows.iter().rev().filter(|w| !w.state.activated))
+            .filter_map(|w| w.app_id.as_ref().map(|id| (id.clone(), w.id)))
+            .collect();
+        self.state.brain.set_running(running);
+    }
+
+    fn clamp_search_selection(&mut self, item_count: usize) {
+        if item_count == 0 {
+            self.state.search_selection = 0;
+            self.state.search_scroll = 0;
+            return;
+        }
+        self.state.search_selection = self.state.search_selection.min(item_count - 1);
+        let max_scroll = item_count.saturating_sub(rendering::MAX_VISIBLE_RESULTS);
+        self.state.search_scroll = self.state.search_scroll.min(max_scroll);
+        if self.state.search_selection < self.state.search_scroll {
+            self.state.search_scroll = self.state.search_selection;
+        } else if self.state.search_selection
+            >= self.state.search_scroll + rendering::MAX_VISIBLE_RESULTS
+        {
+            self.state.search_scroll =
+                self.state.search_selection + 1 - rendering::MAX_VISIBLE_RESULTS;
+        }
+    }
+
+    fn clamp_browse_selection(&mut self, item_count: usize) {
+        if item_count == 0 {
+            self.state.browse_selection = 0;
+            self.state.browse_scroll_row = 0;
+            return;
+        }
+        self.state.browse_selection = self.state.browse_selection.min(item_count - 1);
+        let total_rows = item_count.div_ceil(rendering::BROWSE_COLS);
+        let max_scroll_row = total_rows.saturating_sub(rendering::BROWSE_ROWS);
+        self.state.browse_scroll_row = self.state.browse_scroll_row.min(max_scroll_row);
+        let row = self.state.browse_selection / rendering::BROWSE_COLS;
+        if row < self.state.browse_scroll_row {
+            self.state.browse_scroll_row = row;
+        } else if row >= self.state.browse_scroll_row + rendering::BROWSE_ROWS {
+            self.state.browse_scroll_row = row + 1 - rendering::BROWSE_ROWS;
+        }
     }
 
     /// Build unified search items (delegates to [`rendering::build_search_items`]).
@@ -401,6 +459,10 @@ impl Chrome for Pivot {
     fn update(&mut self, update: ChromeUpdate<'_>) {
         match update {
             ChromeUpdate::AppCatalog(catalog) => self.update_app_catalog(catalog),
+            ChromeUpdate::Windows { windows, .. } => {
+                self.windows = windows.to_vec();
+                self.sync_running_windows();
+            }
             ChromeUpdate::ReducedMotion(reduced) => self.reduced_motion = reduced,
             ChromeUpdate::Appearance(design) => self.design = *design,
             _ => {}
@@ -417,16 +479,17 @@ impl Chrome for Pivot {
         match key.keysym {
             XKB_KEY_Escape => {
                 if !self.state.query().is_empty() {
-                    self.state.brain.open(); // clears query and selection
+                    self.state.brain.clear_query();
                     self.state.search_selection = 0;
+                    self.state.search_scroll = 0;
+                    out.scene_changed = true;
                 } else {
                     self.close();
                 }
-                self.motion.anim_active = true;
                 return;
             }
             XKB_KEY_Tab | XKB_KEY_ISO_Left_Tab => {
-                let forward = key.keysym == XKB_KEY_Tab;
+                let forward = key.keysym == XKB_KEY_Tab && !key.mods.has(Mods::SHIFT);
                 if self.state.query().is_empty() {
                     let cats = AppCategory::ALL;
                     let cur_pos = cats
@@ -440,12 +503,22 @@ impl Chrome for Pivot {
                     };
                     self.state.active_category = cats[next_pos];
                     self.state.browse_selection = 0;
-                } else if forward {
-                    self.state.search_selection += 1;
+                    self.state.browse_scroll_row = 0;
                 } else {
-                    self.state.search_selection = self.state.search_selection.saturating_sub(1);
+                    let len = self
+                        .build_search_items(self.state.query(), &self.windows, &self.i18n)
+                        .len();
+                    if len > 0 {
+                        self.clamp_search_selection(len);
+                        self.state.search_selection = if forward {
+                            (self.state.search_selection + 1) % len
+                        } else {
+                            (self.state.search_selection + len - 1) % len
+                        };
+                        self.clamp_search_selection(len);
+                    }
                 }
-                self.motion.anim_active = true;
+                out.scene_changed = true;
                 return;
             }
             _ => {}
@@ -458,33 +531,97 @@ impl Chrome for Pivot {
             match key.keysym {
                 XKB_KEY_Left => {
                     if len > 0 {
+                        self.clamp_browse_selection(len);
                         self.state.browse_selection = self.state.browse_selection.saturating_sub(1);
+                        self.clamp_browse_selection(len);
+                        out.scene_changed = true;
                     }
                     return;
                 }
                 XKB_KEY_Right => {
-                    if len > 0 && self.state.browse_selection + 1 < len {
-                        self.state.browse_selection += 1;
+                    if len > 0 {
+                        self.clamp_browse_selection(len);
+                        if self.state.browse_selection + 1 < len {
+                            self.state.browse_selection += 1;
+                            self.clamp_browse_selection(len);
+                            out.scene_changed = true;
+                        }
                     }
                     return;
                 }
                 XKB_KEY_Up => {
-                    if self.state.browse_selection >= rendering::BROWSE_COLS {
-                        self.state.browse_selection -= rendering::BROWSE_COLS;
+                    if len > 0 {
+                        self.clamp_browse_selection(len);
+                        if self.state.browse_selection >= rendering::BROWSE_COLS {
+                            self.state.browse_selection -= rendering::BROWSE_COLS;
+                            self.clamp_browse_selection(len);
+                            out.scene_changed = true;
+                        }
                     }
                     return;
                 }
                 XKB_KEY_Down => {
-                    if len > 0 && self.state.browse_selection + rendering::BROWSE_COLS < len {
-                        self.state.browse_selection += rendering::BROWSE_COLS;
+                    if len > 0 {
+                        self.clamp_browse_selection(len);
+                        let row = self.state.browse_selection / rendering::BROWSE_COLS;
+                        let total_rows = len.div_ceil(rendering::BROWSE_COLS);
+                        if row + 1 < total_rows {
+                            self.state.browse_selection =
+                                (self.state.browse_selection + rendering::BROWSE_COLS).min(len - 1);
+                            self.clamp_browse_selection(len);
+                            out.scene_changed = true;
+                        }
                     }
                     return;
                 }
-                XKB_KEY_Return => {
+                XKB_KEY_Return | XKB_KEY_KP_Enter => {
                     if let Some(&app_index) = cat_items.get(self.state.browse_selection) {
                         self.state
                             .execute_action(PivotAction::LaunchApp(app_index), out);
                         self.motion.anim_active = true;
+                        out.scene_changed = true;
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        } else {
+            // In search mode with text
+            match key.keysym {
+                XKB_KEY_Up => {
+                    let len = self
+                        .build_search_items(self.state.query(), &self.windows, &self.i18n)
+                        .len();
+                    self.clamp_search_selection(len);
+                    self.state.search_selection = self.state.search_selection.saturating_sub(1);
+                    self.clamp_search_selection(len);
+                    out.scene_changed = true;
+                    return;
+                }
+                XKB_KEY_Down => {
+                    let len = self
+                        .build_search_items(self.state.query(), &self.windows, &self.i18n)
+                        .len();
+                    if len > 0 {
+                        self.clamp_search_selection(len);
+                        self.state.search_selection =
+                            (self.state.search_selection + 1).min(len - 1);
+                        self.clamp_search_selection(len);
+                        out.scene_changed = true;
+                    }
+                    return;
+                }
+                XKB_KEY_Return | XKB_KEY_KP_Enter => {
+                    let items =
+                        self.build_search_items(self.state.query(), &self.windows, &self.i18n);
+                    if let Some(item) = items.get(
+                        self.state
+                            .search_selection
+                            .min(items.len().saturating_sub(1)),
+                    ) {
+                        self.state.execute_action(item.action.clone(), out);
+                        self.motion.anim_active = true;
+                        out.scene_changed = true;
                     }
                     return;
                 }
@@ -492,43 +629,58 @@ impl Chrome for Pivot {
             }
         }
 
-        // In search mode with text
-        match key.keysym {
-            XKB_KEY_Up => {
-                self.state.search_selection = self.state.search_selection.saturating_sub(1);
-                return;
-            }
-            XKB_KEY_Down => {
-                self.state.search_selection += 1;
-                return;
-            }
-            XKB_KEY_Return => {
-                let dummy_windows: Vec<Window> = Vec::new();
-                let items = self.build_search_items(
-                    self.state.query(),
-                    &dummy_windows,
-                    &Localizer::from_env(),
-                );
-                if let Some(item) = items.get(
-                    self.state
-                        .search_selection
-                        .min(items.len().saturating_sub(1)),
-                ) {
-                    self.state.execute_action(item.action.clone(), out);
-                    self.motion.anim_active = true;
-                    return;
+        // Command-modified shortcuts must never type stray printable UTF-8
+        // (xkbcommon still emits text under Alt/Super) or reset selection.
+        if key.mods.has(Mods::ALT) || key.mods.has(Mods::SUPER) {
+            return;
+        }
+        if key.mods.has(Mods::CTRL) {
+            match key.keysym {
+                XKB_KEY_BackSpace | 0x77 | 0x57 /* w / W */
+                    if !self.state.query().is_empty() =>
+                {
+                    self.state.brain.delete_word_backward();
+                    self.state.search_selection = 0;
+                    self.state.search_scroll = 0;
+                    out.scene_changed = true;
                 }
+                0x75 | 0x55 /* u / U */ if !self.state.query().is_empty() => {
+                    self.state.brain.clear_query();
+                    self.state.search_selection = 0;
+                    self.state.search_scroll = 0;
+                    out.scene_changed = true;
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // Edit the query only on printable characters and Backspace; bare
+        // modifiers, Left/Right in search mode, and unhandled keys must not
+        // clobber the user's current selection.
+        match key_action(key.keysym, key.ch) {
+            action @ KeyAction::Char(_) => {
+                let outcome = self.state.brain.handle(action);
+                self.state.search_selection = 0;
+                self.state.search_scroll = 0;
+                out.scene_changed = true;
+                if outcome.is_some() || !self.state.is_open() {
+                    self.motion.anim_active = true;
+                }
+                PivotState::emit(outcome, out);
+            }
+            action @ KeyAction::Backspace if !self.state.query().is_empty() => {
+                let outcome = self.state.brain.handle(action);
+                self.state.search_selection = 0;
+                self.state.search_scroll = 0;
+                out.scene_changed = true;
+                if outcome.is_some() || !self.state.is_open() {
+                    self.motion.anim_active = true;
+                }
+                PivotState::emit(outcome, out);
             }
             _ => {}
         }
-
-        // Append text to query
-        let outcome = self.state.brain.handle(key_action(key.keysym, key.ch));
-        self.state.search_selection = 0;
-        if outcome.is_some() || !self.state.is_open() {
-            self.motion.anim_active = true;
-        }
-        PivotState::emit(outcome, out);
     }
 
     fn render(
@@ -545,14 +697,18 @@ impl Chrome for Pivot {
         let down = raw.mouse_down.first().copied().unwrap_or(false);
         let pressed = down && !self.prev_down;
 
-        let running: Vec<(String, _)> = windows
-            .iter()
-            .rev()
-            .filter(|w| w.state.activated)
-            .chain(windows.iter().rev().filter(|w| !w.state.activated))
-            .filter_map(|w| w.app_id.as_ref().map(|id| (id.clone(), w.id)))
-            .collect();
-        self.state.brain.set_running(running);
+        let windows_same = self.windows.len() == windows.len()
+            && self.windows.iter().zip(windows).all(|(a, b)| {
+                a.id == b.id
+                    && a.app_id == b.app_id
+                    && a.title == b.title
+                    && a.state.activated == b.state.activated
+            });
+        if !windows_same {
+            self.windows = windows.to_vec();
+        }
+        self.i18n = *i18n;
+        self.sync_running_windows();
 
         if !self.frame_prepared {
             self.prepare_frame_state(input);
@@ -564,7 +720,13 @@ impl Chrome for Pivot {
             return;
         }
 
-        let panel = rendering::panel_rect(&self.state, display, 1, progress);
+        let content_count = if self.state.query().is_empty() {
+            0
+        } else {
+            self.build_search_items(self.state.query(), windows, i18n)
+                .len()
+        };
+        let panel = rendering::panel_rect(&self.state, display, content_count, progress);
         // Remember every band the panel actually paints while the reveal runs.
         // When the panel closes, its query is cleared, so recomputing the band
         // from the closed state could shrink it below the search-result panel
@@ -594,6 +756,7 @@ impl Chrome for Pivot {
         if let Some(act) = action {
             self.state.execute_action(act, out);
             self.motion.anim_active = true;
+            out.scene_changed = true;
         }
 
         self.prev_down = down;
@@ -803,5 +966,199 @@ mod tests {
 
         pivot.execute_action(PivotAction::AskAgent("summarize repo".into()), &mut events);
         assert_eq!(events.agent_prompt.as_deref(), Some("summarize repo"));
+    }
+
+    fn key(keysym: u32, ch: Option<char>, mods: Mods) -> KeyChar {
+        KeyChar { keysym, ch, mods }
+    }
+
+    #[test]
+    fn settled_pivot_rebuilds_on_keypresses_and_reduced_motion_open() {
+        let mut shell = crate::Shell::headless().unwrap();
+        shell.add(Box::new(Pivot::new()));
+        let mut catalog = AppCatalog::default();
+        catalog
+            .apps
+            .push(make_app("firefox.desktop", "Firefox", &["Network"]));
+        catalog
+            .apps
+            .push(make_app("foot.desktop", "Foot", &["System"]));
+        shell.set_app_catalog(catalog);
+
+        let display = (1280.0, 800.0);
+        let dt = 1.0 / 60.0;
+        let idle_input = || {
+            let mut input = Input::new(display, dt);
+            input.set_cursor(0.0, 0.0);
+            input
+        };
+
+        // Open and let the reveal animation settle completely.
+        shell.toggle_pivot();
+        for _ in 0..240 {
+            shell.prepare_frame(&idle_input());
+            let _ = shell.activate_scene();
+            let _ = shell.take_scene_changed();
+        }
+        assert!(
+            !shell.anim_pending(),
+            "open animation must be settled before testing static key input"
+        );
+        assert!(!shell.has_pending_scene());
+
+        // Every interactive key must rebuild the scene and produce damage even
+        // when the pointer does not move and the open spring is quiescent.
+        for (label, kc) in [
+            ("char f", key(b'f' as u32, Some('f'), Mods::NONE)),
+            ("down", key(XKB_KEY_Down, None, Mods::NONE)),
+            ("tab", key(XKB_KEY_Tab, None, Mods::NONE)),
+            ("backspace", key(XKB_KEY_BackSpace, None, Mods::NONE)),
+            ("char o", key(b'o' as u32, Some('o'), Mods::NONE)),
+            ("escape clear", key(XKB_KEY_Escape, None, Mods::NONE)),
+        ] {
+            shell.key_char(kc);
+            shell.prepare_frame(&idle_input());
+            assert!(
+                shell.has_pending_scene(),
+                "{label} must rebuild the settled Pivot scene"
+            );
+            let scene_changed = shell.take_scene_changed();
+            let damage = shell.chrome_damage_regions(display, scene_changed);
+            assert!(
+                damage.as_ref().is_none_or(|rects| !rects.is_empty()),
+                "{label} must produce non-empty damage"
+            );
+            let _ = shell.activate_scene();
+        }
+
+        // Opening Pivot under reduced motion must also build immediately.
+        shell.key_char(key(XKB_KEY_Escape, None, Mods::NONE));
+        for _ in 0..60 {
+            shell.prepare_frame(&idle_input());
+            let _ = shell.activate_scene();
+        }
+        shell.set_reduced_motion(true);
+        shell.prepare_frame(&idle_input());
+        let _ = shell.activate_scene();
+        shell.toggle_pivot();
+        shell.prepare_frame(&idle_input());
+        assert!(
+            shell.has_pending_scene(),
+            "opening Pivot with reduced motion must still build a scene"
+        );
+    }
+
+    #[test]
+    fn pivot_enter_focuses_live_windows_and_supports_kp_enter() {
+        let mut pivot = Pivot::new();
+        pivot.update_app_catalog(&AppCatalog {
+            apps: vec![make_app("slack.desktop", "Slack", &["Network"])],
+            ..Default::default()
+        });
+        let win = Window {
+            id: WindowId(77),
+            app_id: Some("slack".into()),
+            title: Some("Slack - General".into()),
+            ..Default::default()
+        };
+        pivot.update(ChromeUpdate::Windows {
+            windows: &[win],
+            identity_changed: true,
+            membership_changed: true,
+        });
+
+        // Dedicated `@` window mode: Enter must focus the matching window.
+        pivot.toggle();
+        let mut out = ChromeEvents::default();
+        pivot.key_char(&key(b'@' as u32, Some('@'), Mods::NONE), &mut out);
+        pivot.key_char(&key(XKB_KEY_KP_Enter, None, Mods::NONE), &mut out);
+        assert_eq!(out.clicked, Some(WindowId(77)));
+        assert!(!pivot.state.is_open());
+
+        // Unified search mode: row 0 is the live window, row 1 is the app.
+        pivot.toggle();
+        let mut out = ChromeEvents::default();
+        for c in ['s', 'l', 'a'] {
+            pivot.key_char(&key(c as u32, Some(c), Mods::NONE), &mut out);
+        }
+        pivot.key_char(&key(XKB_KEY_Return, None, Mods::NONE), &mut out);
+        assert_eq!(out.clicked, Some(WindowId(77)));
+        assert!(out.spawn.is_none());
+    }
+
+    #[test]
+    fn pivot_search_selection_clamps_scrolls_and_ignores_modifiers() {
+        let mut pivot = Pivot::new();
+        let apps: Vec<Entry> = (0..10)
+            .map(|i| make_app(&format!("app-{i}.desktop"), &format!("App {i}"), &[]))
+            .collect();
+        pivot.update_app_catalog(&AppCatalog {
+            apps,
+            ..Default::default()
+        });
+        pivot.toggle();
+        let mut out = ChromeEvents::default();
+
+        // Type "app" -> 10 apps + 1 "Ask Agent" = 11 items.
+        for c in ['a', 'p', 'p'] {
+            pivot.key_char(&key(c as u32, Some(c), Mods::NONE), &mut out);
+        }
+        // Pressing Down 20 times must clamp to index 10 and scroll the viewport.
+        for _ in 0..20 {
+            pivot.key_char(&key(XKB_KEY_Down, None, Mods::NONE), &mut out);
+        }
+        assert_eq!(pivot.state.search_selection, 10);
+        assert_eq!(
+            pivot.state.search_scroll,
+            11 - rendering::MAX_VISIBLE_RESULTS
+        );
+
+        // One Up press must immediately step back to 9 (no overshoot).
+        pivot.key_char(&key(XKB_KEY_Up, None, Mods::NONE), &mut out);
+        assert_eq!(pivot.state.search_selection, 9);
+
+        // Bare modifiers and Alt/Super shortcuts must neither insert stray
+        // characters nor reset search_selection.
+        pivot.key_char(&key(0xffe1 /* Shift_L */, None, Mods::SHIFT), &mut out);
+        pivot.key_char(&key(b'x' as u32, Some('x'), Mods::ALT), &mut out);
+        pivot.key_char(&key(b'y' as u32, Some('y'), Mods::SUPER), &mut out);
+        pivot.key_char(&key(XKB_KEY_Left, None, Mods::NONE), &mut out);
+        assert_eq!(pivot.state.query(), "app");
+        assert_eq!(pivot.state.search_selection, 9);
+
+        // Ctrl+W deletes a word; Ctrl+U clears the query.
+        pivot.key_char(&key(b' ' as u32, Some(' '), Mods::NONE), &mut out);
+        pivot.key_char(&key(b'1' as u32, Some('1'), Mods::NONE), &mut out);
+        assert_eq!(pivot.state.query(), "app 1");
+        pivot.key_char(&key(b'w' as u32, None, Mods::CTRL), &mut out);
+        assert_eq!(pivot.state.query(), "app ");
+        pivot.key_char(&key(b'u' as u32, None, Mods::CTRL), &mut out);
+        assert!(pivot.state.query().is_empty());
+    }
+
+    #[test]
+    fn pivot_browse_grid_scrolls_beyond_visible_rows() {
+        let mut pivot = Pivot::new();
+        let apps: Vec<Entry> = (0..25)
+            .map(|i| make_app(&format!("app-{i}.desktop"), &format!("App {i}"), &[]))
+            .collect();
+        pivot.update_app_catalog(&AppCatalog {
+            apps,
+            ..Default::default()
+        });
+        pivot.toggle();
+        let mut out = ChromeEvents::default();
+
+        for _ in 0..3 {
+            pivot.key_char(&key(XKB_KEY_Down, None, Mods::NONE), &mut out);
+        }
+        assert_eq!(pivot.state.browse_selection, 18);
+        assert_eq!(pivot.state.browse_scroll_row, 1);
+
+        // Down onto a shorter final row clamps to the last item.
+        pivot.key_char(&key(XKB_KEY_Right, None, Mods::NONE), &mut out);
+        pivot.key_char(&key(XKB_KEY_Down, None, Mods::NONE), &mut out);
+        assert_eq!(pivot.state.browse_selection, 24);
+        assert_eq!(pivot.state.browse_scroll_row, 2);
     }
 }

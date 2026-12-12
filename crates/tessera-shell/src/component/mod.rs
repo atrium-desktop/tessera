@@ -27,8 +27,10 @@ pub mod preview;
 mod text;
 
 pub use app_menu::AppMenu;
-pub use popup::{POPUP_GAP, POPUP_MARGIN, PopupSide, place_popup, place_popup_side};
-pub use preview::{LivePreviewPresentation, PreviewCard, WindowSwitcherPresentation};
+pub use popup::{
+    POPUP_GAP, POPUP_MARGIN, PopupSide, place_popup, place_popup_side, place_popup_side_with_gap,
+};
+pub use preview::{PreviewCard, WindowSwitcherPresentation};
 pub use text::{ellipsize, truncate};
 
 /// Localization vocabulary carried across the chrome contract.
@@ -527,6 +529,9 @@ pub struct ChromeEvents {
     /// The chrome asked to toggle the Pivot system intent surface this frame
     /// (e.g. clicking the dock's Pivot tile). Drained by the main loop.
     pub toggle_pivot: bool,
+    /// The chrome asked to toggle the Overview this frame (e.g. "Show All
+    /// Windows" from a Dock app context menu). Drained by the main loop.
+    pub toggle_overview: bool,
     /// Text to copy to the system clipboard (e.g. Pivot calculation result).
     pub clipboard_copy: Option<String>,
     /// Natural-language prompt dispatched from Pivot to the Agent Broker.
@@ -610,7 +615,7 @@ pub struct ChromeEvents {
     /// Ordered Interaction Domain lifecycle and authority mutations requested by trusted
     /// shell surfaces.
     pub interaction_domain_intents: Vec<InteractionDomainIntent>,
-    /// Hot Zone trigger activation emitted by the unified eight-zone Hot Zone
+    /// Hot Zone trigger activation emitted by the adaptive Hot Zone
     /// chrome when the user activates a bound edge or corner (ADR-0254).
     pub hot_zone_summon: Option<(
         tessera_desktop::hot_zone::HotZoneSlot,
@@ -640,6 +645,10 @@ pub enum ChromeCommand<'a> {
     ToggleOverview,
     CloseOverview,
     ToggleControlCenter,
+    OpenControlCenter,
+    ToggleNotifications,
+    OpenNotifications,
+    CloseNotifications,
     CloseControlCenter,
     StartWindowSwitcher,
     FinishWindowSwitcher,
@@ -737,7 +746,9 @@ pub enum ChromeUpdate<'a> {
     /// decorations that would float inside its field (the HUD chips) hide
     /// for its duration, while the dock below its work area stays.
     LauncherActive(bool),
-    /// Resolved eight-zone Hot Zone policy pushed on startup and live config
+    /// The retained list is visible. Discard any pending transient copies.
+    DismissBanners,
+    /// Resolved adaptive Hot Zone policy pushed on startup and live config
     /// reload (ADR-0254).
     HotZones(&'a tessera_desktop::hot_zone::HotZonePolicy),
     /// Whether the Dock is currently pinned/visible on its edge (so its bound
@@ -902,6 +913,16 @@ pub trait Chrome {
         false
     }
 
+    /// Either sheet owns the same modal input grab.
+    fn sheet_active(&self) -> bool {
+        self.control_center_active() || self.notification_center_active()
+    }
+
+    /// Whether the shared sheet is presenting retained notification history.
+    fn notification_center_active(&self) -> bool {
+        false
+    }
+
     /// Whether the component's overview mode is currently open. The main
     /// loop swaps the desktop scene for the overview thumbnail grid while
     /// this holds or the reveal animation is still running (see
@@ -940,13 +961,6 @@ pub trait Chrome {
         _order: &[tessera_desktop::window::WindowId],
         _selected: Option<tessera_desktop::window::WindowId>,
     ) -> Option<WindowSwitcherPresentation> {
-        None
-    }
-
-    /// Return a live client-preview popover prepared by this component.
-    /// Geometry is read after [`Chrome::prepare_frame`] and shared by the
-    /// compositor preview pass, shell rendering, and pointer hit-testing.
-    fn live_preview_presentation(&self) -> Option<LivePreviewPresentation> {
         None
     }
 

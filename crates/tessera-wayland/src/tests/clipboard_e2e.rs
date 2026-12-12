@@ -102,7 +102,13 @@ fn which(binary: &str) -> Option<std::path::PathBuf> {
 
 /// Compile the wl_data_device clipboard probe
 /// (`tests/fixtures/clipboard_probe.c`).
-fn clipboard_probe_binary() -> Option<std::path::PathBuf> {
+fn clipboard_probe_binary() -> Option<&'static std::path::Path> {
+    // Parallel tests must never relink the executable while a peer starts it.
+    static PROBE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    PROBE.get_or_init(build_clipboard_probe).as_deref()
+}
+
+fn build_clipboard_probe() -> Option<std::path::PathBuf> {
     let source = super::probe_source("clipboard_probe.c");
     let out = std::env::temp_dir().join(format!("tessera-clip-probe-{}", std::process::id()));
     std::fs::create_dir_all(&out).ok()?;
@@ -168,7 +174,7 @@ fn wl_paste_reads_a_wl_data_device_selection() {
 
     let (runtime_dir, mut server) = isolated_test_server();
 
-    let mut probe = std::process::Command::new(&bin)
+    let mut probe = std::process::Command::new(bin)
         .env("XDG_RUNTIME_DIR", runtime_dir.path())
         .env("WAYLAND_DISPLAY", "wayland-0")
         .stdout(std::process::Stdio::null())
@@ -270,7 +276,7 @@ fn focused_client_reads_a_wl_copy_selection() {
     let (runtime_dir, mut server) = isolated_test_server();
 
     // 1. The GUI client maps, takes focus, and listens on its data device.
-    let mut probe = std::process::Command::new(&bin)
+    let mut probe = std::process::Command::new(bin)
         .env("XDG_RUNTIME_DIR", runtime_dir.path())
         .env("WAYLAND_DISPLAY", "wayland-0")
         .arg("paste")

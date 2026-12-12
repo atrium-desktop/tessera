@@ -937,69 +937,6 @@ pub(super) fn draw_window_switcher_cards(
     canvas.restore();
 }
 
-/// Draw the live client windows the shell panel asked for (ADR-0297): each
-/// into its committed panel-local rectangle, above the panel's own pixels.
-/// Each card gets its own clip and mapping pass so a window's subsurfaces
-/// cannot bleed into a neighbouring card and unrelated windows are never
-/// redrawn over the popover. The server already limited the set to windows
-/// the physical user's seat controls and to a presented panel.
-pub(super) fn draw_live_preview_scenes(
-    canvas: &optics_gfx::CanvasCommands<'_>,
-    device: &optics_gfx::Device,
-    renderer: &mut tessera_composite::Renderer,
-    server: &tessera_wayland::Server,
-    windows: &[tessera_desktop::window::Window],
-    scale: f32,
-    previews: &[tessera_wayland::ShellLivePreview],
-) {
-    if previews.is_empty() {
-        return;
-    }
-    canvas.save();
-    if scale != 1.0 {
-        canvas.scale(scale, scale);
-    }
-    for preview in previews {
-        if preview.opacity <= 0.001 {
-            continue;
-        }
-        let Some(window) = windows.iter().find(|window| window.id == preview.window) else {
-            continue;
-        };
-        let card = tessera_shell::component::PreviewCard {
-            window: preview.window,
-            geometry: tessera_shell::layout::window_switcher::Card {
-                outer: preview.rect,
-                preview: preview.rect,
-                label: tessera_primitives::Rect::new(
-                    preview.rect.origin.x,
-                    preview.rect.origin.y,
-                    0,
-                    0,
-                ),
-            },
-            corner_radius: preview.corner_radius,
-        };
-        let target_set: std::collections::HashSet<_> = [preview.window].into_iter().collect();
-        let shm = server.client_preview_frames_for(&target_set);
-        let dmabuf = server.client_preview_dmabuf_frames_for(&target_set);
-        let surface_order = server.client_preview_frame_order_for(&target_set);
-        draw_preview_card_scene(
-            canvas,
-            device,
-            renderer,
-            &surface_order,
-            &shm,
-            &dmabuf,
-            window,
-            &card,
-            preview.opacity,
-            preview.brightness,
-        );
-    }
-    canvas.restore();
-}
-
 #[allow(clippy::too_many_arguments)]
 fn draw_preview_card_scene(
     canvas: &optics_gfx::CanvasCommands<'_>,

@@ -88,7 +88,12 @@ impl ControlCenter {
             .iter()
             .map(|cell| TrayCellVisual {
                 key: cell.key.clone(),
-                title: truncate(&cell.title, 12),
+                title: if cell.title.is_empty() {
+                    cell.key.clone()
+                } else {
+                    cell.title.clone()
+                },
+                item_is_menu: cell.item_is_menu,
                 has_menu: cell.has_menu,
                 texture: if cell.textured {
                     self.tray
@@ -104,19 +109,22 @@ impl ControlCenter {
 
         let cell_w = layout.cell_width();
         let surface = layout.surface;
-        let plate_radius = cell_w * 0.32;
+        let plate_radius = cell_w * 0.5;
 
         let original = f.theme();
+        f.set_theme(themes::hud(&hud));
 
         // Interactions are captured inside the layout closures and dispatched
         // after them: opening a popover or turning a page mutates `self`.
-        let mut activations: Vec<String> = Vec::new();
+        let mut activations = Vec::new();
         let mut secondary: Vec<(String, bool)> = Vec::new();
         let mut resolved: Vec<(String, Rect)> = Vec::new();
         let mut page_step: i32 = 0;
+        let mut hover = None;
 
         // The capsule: one recessed surface sized to the *occupied* slots, so a
         // two-icon tray is a small pill rather than a wide empty bar.
+        let (capsule_border, capsule_border_w) = hud.tile_border(false);
         f.place(
             "tessera-hud-tray-surface",
             &chrome_place(
@@ -124,8 +132,8 @@ impl ControlCenter {
                 LayoutOpts {
                     corner_radii: optics_ui::CornerRadii::uniform(surface.h * 0.5),
                     bg: hud.surface_recessed,
-                    border: hud.border,
-                    border_width: 1.0,
+                    border: capsule_border,
+                    border_width: capsule_border_w,
                     ..Default::default()
                 },
             ),
@@ -168,10 +176,10 @@ impl ControlCenter {
                                     // emphasis lerps `accent_surface_hover` in
                                     // behind the glyph. Only the menu-open
                                     // "selected" state is a resting background.
-                                    let (plate_bg, plate_border) = if is_open {
-                                        (hud.selection_surface, hud.accent.with_alpha(80))
+                                    let (plate_bg, (plate_border, plate_border_w)) = if is_open {
+                                        (hud.selection_surface, hud.tile_border(true))
                                     } else {
-                                        (Color::TRANSPARENT, Color::TRANSPARENT)
+                                        (Color::TRANSPARENT, (Color::TRANSPARENT, 0.0))
                                     };
                                     let texture = cell.texture;
                                     let fallback = cell.fallback;
@@ -189,16 +197,46 @@ impl ControlCenter {
                                             ),
                                             bg: plate_bg,
                                             border: plate_border,
-                                            border_width: if is_open { 1.0 } else { 0.0 },
+                                            border_width: plate_border_w,
                                             ..Default::default()
                                         })
                                         .id_label(&format!("tessera-hud-tray-item-{key}"), &title)
                                         .show(|f| {
                                             f.centered(cell_w, TRAY_CELL, |f| {
-                                                if let Some(icon) = texture.or(fallback) {
+                                                if let Some(icon) = texture {
+                                                    unsafe { f.image(icon, TRAY_ICON, TRAY_ICON) }
+                                                } else if let Some(initial) =
+                                                    cells[offset].title.trim().chars().next()
+                                                {
+                                                    // Distinguish apps whose icon themes are missing.
+                                                    f.row()
+                                                        .with_opts(&LayoutOpts {
+                                                            width: 26.0,
+                                                            height: 26.0,
+                                                            corner_radii:
+                                                                optics_ui::CornerRadii::uniform(
+                                                                    13.0,
+                                                                ),
+                                                            bg: hud.surface,
+                                                            ..Default::default()
+                                                        })
+                                                        .show(|f| {
+                                                            f.centered(26.0, 26.0, |f| {
+                                                                display_label(
+                                                                    f,
+                                                                    &initial.to_string(),
+                                                                    13.0,
+                                                                )
+                                                            });
+                                                        });
+                                                } else if let Some(icon) = fallback {
                                                     unsafe { f.image(icon, TRAY_ICON, TRAY_ICON) }
                                                 } else {
-                                                    f.spacer(0.0);
+                                                    f.icon(
+                                                        tessera_design::icons::Glyph::AppWindow
+                                                            .id(),
+                                                        TRAY_ICON,
+                                                    );
                                                 }
                                             });
                                         });
@@ -210,10 +248,15 @@ impl ControlCenter {
                                         key.clone(),
                                         drawn_or_declared(response.rect, layout.slot_rect(index)),
                                     ));
-                                    if response.clicked {
-                                        activations.push(key);
-                                    } else if response.right_clicked {
+                                    if response.hovered {
+                                        hover = Some((offset, response.rect, title));
+                                    }
+                                    if response.right_clicked
+                                        || (response.clicked && cell.item_is_menu && has_menu)
+                                    {
                                         secondary.push((key, has_menu));
+                                    } else if response.clicked {
+                                        activations.push((key, cell.item_is_menu));
                                     }
                                 }
                                 tray_shelf::ShelfSlot::Previous => {
@@ -256,9 +299,17 @@ impl ControlCenter {
         );
 
         f.set_theme(original);
+        if let Some((offset, rect, title)) = hover {
+            self.tray_tip = title;
+            self.hover_tip(Tip::Tray(offset), rect);
+        }
         let (x, y) = (cursor.0 as i32, cursor.1 as i32);
-        for key in activations {
-            self.send_tray_command(TrayCommand::Activate { key, x, y });
+        for (key, item_is_menu) in activations {
+            self.send_tray_command(if item_is_menu {
+                TrayCommand::ContextMenu { key, x, y }
+            } else {
+                TrayCommand::Activate { key, x, y }
+            });
         }
         for (key, has_menu) in secondary {
             // Items that expose a Menu object path get the host-rendered
@@ -273,7 +324,8 @@ impl ControlCenter {
                     .unwrap_or_else(|| layout.slot_rect(layout.first_item_slot()));
                 self.menu_owner = cell_rect;
                 self.menu_open_for = Some(key.clone());
-                self.menu_path.clear();
+                // visible_children skips the root sentinel when descending.
+                self.menu_path = vec![0];
                 self.menu_just_opened = true;
                 self.send_tray_command(TrayCommand::FetchMenu { key });
             } else {
@@ -393,6 +445,7 @@ impl ControlCenter {
         display: (f32, f32),
         cursor: (f32, f32),
         pressed: bool,
+        i18n: &Localizer,
     ) {
         // If a targeted submenu id no longer exists (the worker truncated the
         // tree on `LayoutUpdated`), pop back to the nearest valid level.
@@ -424,13 +477,18 @@ impl ControlCenter {
         let header_visible = self.menu_path.len() > 1;
         let mut action: Option<MenuRowAction> = None;
         f.set_theme(menu_theme);
-        materials::place_body(
+        let menu_body = LayoutOpts {
+            corner_radii: optics_ui::CornerRadii::uniform(self.design.radii.popover),
+            ..materials::canvas_panel(&self.design, &hud)
+        };
+        materials::place_floating(
             f,
             "tessera-hud-sni-menu",
+            SurfaceRole::Menu,
             &self.design,
             popover_bounds,
             1.0,
-            materials::canvas_panel(&hud),
+            menu_body,
             |f| {
                 f.column()
                     .with_opts(&LayoutOpts {
@@ -445,7 +503,7 @@ impl ControlCenter {
                         if header_visible {
                             f.size_next(inner_w, MENU_HEADER_HEIGHT);
                             f.push_id("hud-menu-back");
-                            if f.selectable("‹ Back", false) {
+                            if f.selectable(&format!("‹ {}", i18n.text(Message::Back)), false) {
                                 action = Some(MenuRowAction::Back);
                             }
                             f.pop_id();

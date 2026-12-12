@@ -933,6 +933,63 @@ mod tests {
     }
 
     #[test]
+    fn hot_zones_can_clear_the_shared_action_and_apply_once() {
+        use sys::optics_ui_role as role;
+        use tessera_desktop::hot_zone::{EdgePosition, HotZoneSlot};
+        let size = (1080., 820.);
+        let i18n = Localizer::new("en-US");
+        let mut host = connected();
+        assert!(host.navigate("hot-zones"));
+        let mut ui = optics_ui::Ui::headless().unwrap();
+        let idle = optics_ui::Input::new(size, 0.016);
+        present(&mut ui, &mut host, &idle, size, &i18n);
+        let nodes = present(&mut ui, &mut host, &idle, size, &i18n);
+        let action = nodes
+            .iter()
+            .find(|n| {
+                role_is(n, role::OPTICS_UI_ROLE_DISCLOSURE)
+                    && n.name == i18n.text(Message::Notifications)
+            })
+            .expect("right click opens Notifications");
+        let menu = click_at(&mut ui, &mut host, center(action), size, &i18n);
+        let empty = menu
+            .iter()
+            .find(|n| {
+                role_is(n, role::OPTICS_UI_ROLE_MENUITEM) && n.name == i18n.text(Message::ZoneEmpty)
+            })
+            .expect("choose Unassigned");
+        click_at(&mut ui, &mut host, center(empty), size, &i18n);
+        let nodes = present(&mut ui, &mut host, &idle, size, &i18n);
+        assert!(!host.has_outbox());
+        let apply = nodes
+            .iter()
+            .find(|n| {
+                role_is(n, role::OPTICS_UI_ROLE_BUTTON)
+                    && n.name == i18n.text(Message::SettingsApply)
+            })
+            .expect("an explicit edit");
+        click_at(&mut ui, &mut host, center(apply), size, &i18n);
+        let out = host.take_outbox();
+        let [
+            (
+                Some(1),
+                SettingsAction::SetHotZones {
+                    bindings: Some(bindings),
+                },
+            ),
+        ] = out.as_slice()
+        else {
+            panic!("unexpected edit {out:?}")
+        };
+        let shared = bindings
+            .iter()
+            .find(|b| b.slot == HotZoneSlot::Top && b.position == EdgePosition::End)
+            .unwrap();
+        assert_eq!(shared.secondary, None);
+        assert_eq!(bindings.len(), 6);
+    }
+
+    #[test]
     fn every_control_has_an_accessible_name_on_every_page() {
         use sys::optics_ui_role as role;
         let i18n = Localizer::new("en-US");
@@ -1465,7 +1522,7 @@ mod tests {
         assert!(host.visible_modules(&i18n).is_empty());
         assert!(!host.activate_first_result(&i18n));
         assert!(host.clear_search());
-        assert_eq!(host.visible_modules(&i18n).len(), 8);
+        assert_eq!(host.visible_modules(&i18n).len(), 9);
         assert!(!host.clear_search());
     }
 

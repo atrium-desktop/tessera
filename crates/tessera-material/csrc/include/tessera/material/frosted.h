@@ -37,6 +37,8 @@ typedef struct tessera_material_frosted_group {
     float shadow_blur;     /* Drop shadow blur radius in px */
     float shadow_offset_y; /* Drop shadow vertical offset */
     float noise_intensity; /* <0 = inherit desc value */
+    float curvature;       /* [0, 1] continuous curvature (squircle) blend factor */
+    tessera_material_beak beak; /* Optional G2-filleted callout beak */
 } tessera_material_frosted_group;
 
 #define TESSERA_MATERIAL_FROSTED_GROUP_INIT                                                         \
@@ -44,7 +46,9 @@ typedef struct tessera_material_frosted_group {
      .tint_color = 0xFFFFFFu,                                                                      \
      .tint_strength = -1.0f,                                                                       \
      .saturation = -1.0f,                                                                          \
-     .noise_intensity = -1.0f}
+     .noise_intensity = -1.0f,                                                                     \
+     .curvature = 0.0f,                                                                            \
+     .beak = {0u, 0.0f, 0.0f, 0.0f}}
 
 /* Dispatch-wide caller policy. */
 typedef struct tessera_material_frosted_desc {

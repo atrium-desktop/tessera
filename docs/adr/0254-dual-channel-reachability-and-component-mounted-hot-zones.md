@@ -11,6 +11,7 @@ negative_knowledge: true
 # 0254. Dual-Channel Reachability and Component-Mounted Eight-Zone Hot Zones
 
 - Status: Accepted
+- [ADR-0308](0308-adaptive-hot-zones-and-notification-placement.md) updates adaptive positions and secondary actions.
 - Date: 2026-11-25
 - Deciders: Tessera Maintainers
 - Supersedes: [ADR-0198](0198-collapsed-dock-capsule-hugs-its-edge-behind-an-independent-reveal-corridor.md) (the collapsed Dock capsule and its independent reveal corridor)

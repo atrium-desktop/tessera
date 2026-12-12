@@ -205,6 +205,7 @@ pub struct XkbKeyboard {
     context: xkb::Context,
     keymap: Option<xkb::Keymap>,
     state: Option<xkb::State>,
+    compose: Option<xkb::compose::State>,
     pub modifiers: Modifiers,
     pub active_layout: u32,
     pub layout_names: Vec<String>,
@@ -218,10 +219,20 @@ impl Default for XkbKeyboard {
 
 impl XkbKeyboard {
     pub fn new() -> Self {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let locale = std::env::var_os("LC_ALL")
+            .or_else(|| std::env::var_os("LC_CTYPE"))
+            .or_else(|| std::env::var_os("LANG"))
+            .unwrap_or_else(|| std::ffi::OsString::from("C"));
+        let compose =
+            xkb::compose::Table::new_from_locale(&context, &locale, xkb::compose::COMPILE_NO_FLAGS)
+                .ok()
+                .map(|table| xkb::compose::State::new(&table, xkb::compose::STATE_NO_FLAGS));
         Self {
-            context: xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
+            context,
             keymap: None,
             state: None,
+            compose,
             modifiers: Modifiers::default(),
             active_layout: 0,
             layout_names: Vec::new(),
@@ -291,6 +302,53 @@ impl XkbKeyboard {
             };
         }
         self.active_layout = group;
+    }
+
+    /// Whether the loaded keymap allows auto-repeat for this evdev keycode.
+    /// Modifier and lock keys return `false`.
+    pub fn key_repeats(&self, key: u32) -> bool {
+        let raw_code = key + 8;
+        self.keymap
+            .as_ref()
+            .is_none_or(|keymap| keymap.key_repeats(raw_code.into()))
+    }
+
+    /// Reset any in-progress dead-key / compose sequence (e.g. on focus loss).
+    pub fn reset_compose(&mut self) {
+        if let Some(compose) = self.compose.as_mut() {
+            compose.reset();
+        }
+    }
+
+    /// Translate a pressed `wl_keyboard::Event::Key` evdev keycode (`key + 8`
+    /// in XKB) through the active compose table. Returns `None` while a dead
+    /// key sequence is still composing or was cancelled.
+    pub fn compose_key_press(&mut self, key: u32, time: u32) -> Option<KeyEvent> {
+        let mut event = self.key_event(key, time);
+        let Some(compose) = self.compose.as_mut() else {
+            return Some(event);
+        };
+        if matches!(
+            compose.feed(event.keysym),
+            xkb::compose::FeedResult::Accepted
+        ) {
+            match compose.status() {
+                xkb::compose::Status::Composing => return None,
+                xkb::compose::Status::Cancelled => {
+                    compose.reset();
+                    return None;
+                }
+                xkb::compose::Status::Composed => {
+                    if let Some(sym) = compose.keysym() {
+                        event.keysym = sym;
+                    }
+                    event.utf8 = compose.utf8().filter(|s| !s.is_empty());
+                    compose.reset();
+                }
+                xkb::compose::Status::Nothing => {}
+            }
+        }
+        Some(event)
     }
 
     /// Translate a `wl_keyboard::Event::Key` evdev keycode (`key + 8` in XKB) into a [`KeyEvent`].

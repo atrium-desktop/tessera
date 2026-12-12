@@ -610,23 +610,27 @@ pub(crate) unsafe fn forward_text_input_event(
     }
 }
 
+// Raw zwp_text_input_v3 wire values. Check against generated client enums in tests.
+fn sensitive_text_field(purpose: u32, hints: u32) -> bool {
+    const PASSWORD: u32 = 8;
+    const PIN: u32 = 9;
+    const HIDDEN_TEXT: u32 = 0x40;
+    const SENSITIVE_DATA: u32 = 0x80;
+    matches!(purpose, PASSWORD | PIN) || hints & (HIDDEN_TEXT | SENSITIVE_DATA) != 0
+}
+
 /// Commit a bounded UTF-8 string directly via the active domain seat's live
 /// `zwp_text_input_v3` session on `target_window`, without touching any other
 /// seat's IME composition, surrounding text, or selection (Stage 4 / ADR-0299).
 ///
-/// Rejects missing/disabled text-input sessions and sensitive content purposes
-/// (`PASSWORD = 10`, `PIN = 11`) with an explicit error so callers fall back or
-/// report `UnsupportedInput` instead of silently dropping text.
+/// Reject missing, disabled or sensitive sessions before sending any event.
 pub(crate) unsafe fn commit_agent_text_on_seat(
     state: *mut State,
     target_window: tessera_desktop::window::WindowId,
     text: &str,
 ) -> Result<(), String> {
-    const CONTENT_PURPOSE_PASSWORD: u32 = 10;
-    const CONTENT_PURPOSE_PIN: u32 = 11;
-
-    if text.is_empty() {
-        return Err("commit text must not be empty".into());
+    if text.is_empty() || text.len() > tessera_authority::authority::MAX_COMMIT_TEXT_BYTES {
+        return Err("commit text length is out of range".into());
     }
     let c_text =
         CString::new(text).map_err(|_| "commit text must not contain NUL bytes".to_owned())?;
@@ -660,9 +664,9 @@ pub(crate) unsafe fn commit_agent_text_on_seat(
         }
         for &target in &targets {
             let rec = ffi::wl_resource_get_user_data(target) as *mut TextInputRec;
-            let purpose = (*rec).current.content_purpose;
-            if purpose == CONTENT_PURPOSE_PASSWORD || purpose == CONTENT_PURPOSE_PIN {
-                return Err("target text-input-v3 session is a password/PIN field".into());
+            let current = &(*rec).current;
+            if sensitive_text_field(current.content_purpose, current.content_hint) {
+                return Err("target text-input-v3 session is sensitive".into());
             }
         }
         for target in targets {
@@ -681,6 +685,33 @@ pub(crate) unsafe fn commit_agent_text_on_seat(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sensitive_fields_follow_the_wayland_wire_enums() {
+        use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
+            ContentHint as Hint, ContentPurpose as Purpose,
+        };
+        for purpose in [Purpose::Password, Purpose::Pin] {
+            assert!(sensitive_text_field(purpose as u32, 0));
+        }
+        for purpose in [
+            Purpose::Normal,
+            Purpose::Date,
+            Purpose::Time,
+            Purpose::Terminal,
+        ] {
+            assert!(!sensitive_text_field(
+                purpose as u32,
+                Hint::Multiline.bits()
+            ));
+            for hint in [Hint::HiddenText, Hint::SensitiveData] {
+                assert!(sensitive_text_field(
+                    purpose as u32,
+                    (hint | Hint::Multiline).bits()
+                ));
+            }
+        }
+    }
 
     #[test]
     fn commit_counter_advances_even_when_request_will_be_ignored() {

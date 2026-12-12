@@ -20,13 +20,17 @@ impl CompositorRuntime<'_> {
         }
         if !self.backdrop.available() {
             let scheme = design.scheme;
+            let contrast = design.contrast;
             log::warn!(
                 "appearance: material {} drawn as translucent (backdrop unavailable)",
                 design.material.as_str()
             );
             self.backdrop.release();
-            self.shell
-                .set_appearance(scheme, tessera_desktop::settings::Material::Translucent);
+            self.shell.set_appearance(
+                scheme,
+                tessera_desktop::settings::Material::Translucent,
+                contrast,
+            );
             // Settings explains it the way it explains every other ceiling.
             if let Some(resolution) = self.shell.material_resolution() {
                 self.shell
@@ -584,7 +588,7 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
     if parts.shell.take_lock() {
         parts.idle_process.lock_now();
     }
-    // Unified eight-zone Hot Zone activation (ADR-0254).
+    // Adaptive Hot Zone activation (ADR-0254).
     if let Some((slot, target)) = parts.shell.take_hot_zone_summon() {
         use tessera_desktop::hot_zone::HotZoneTarget;
         match target {
@@ -611,6 +615,12 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
                 );
                 let _ = parts.status_refresh_tx.try_send(());
             }
+            HotZoneTarget::Notifications => shell_client::present_shell_surface(
+                parts.shell,
+                parts.server,
+                tessera_wayland::ShellSurface::Notifications,
+                tessera_wayland::ShellPresentMode::Open,
+            ),
             HotZoneTarget::Pivot => shell_client::present_shell_surface(
                 parts.shell,
                 parts.server,
@@ -623,12 +633,7 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
                     parts.shell.toggle_overview();
                     changed = true;
                 }
-                parts
-                    .server
-                    .send_shell_command(&tessera_wayland::ShellCommand::Present {
-                        surface: tessera_wayland::ShellSurface::ControlCenter,
-                        mode: tessera_wayland::ShellPresentMode::Close,
-                    });
+                shell_client::close_sheets(parts.server);
                 if parts.server.toggle_show_desktop() {
                     changed = true;
                 }
@@ -646,6 +651,9 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
             tessera_wayland::ShellSurface::Pivot,
             tessera_wayland::ShellPresentMode::Toggle,
         );
+    }
+    if parts.shell.take_toggle_overview() {
+        shell_client::toggle_overview(parts.shell, parts.server);
     }
     // Launch the application the launcher's clicked row asked for.
     // The child is detached (setsid) and inherits the Wayland/XDG

@@ -4,7 +4,7 @@
 //! - Reveal & hide travels on a critically damped [`Spring`] (ζ = 1.0, ω₀² = 320.0)
 //!   driving a clean edge slide and opacity fade (no collapsed capsule morph).
 //! - Tile magnification wave travels on an under-damped [`Spring`] (ζ = 0.85, ω₀² = 900.0).
-//! - Tooltip/preview alpha decays/approaches via [`approach`].
+//! - Tooltip callout alpha decays/approaches via [`approach`].
 //! - Swapchain ring drain counter guarantees clean purges across all frames in flight.
 
 use std::collections::HashMap;
@@ -64,20 +64,16 @@ pub const SETTLED_DRAIN_FRAMES: u8 = 3;
 pub const AUTOHIDE_IDLE_TIMEOUT: f32 = 0.50;
 /// Snappy inactivity timeout in seconds when cursor leaves without interacting.
 pub const AUTOHIDE_QUICK_DISMISS_TIMEOUT: f32 = 0.15;
-/// Exit grace window (seconds) before dismissing an active Live Preview when
-/// the pointer briefly skims outside its boundary (ADR-0256).
-pub const PREVIEW_EXIT_GRACE_SECS: f32 = 0.22;
-/// Forgiveness margin (logical px) around an active Live Preview panel for
-/// keep-alive hit-testing (ADR-0256).
-pub const PREVIEW_FORGIVENESS_MARGIN: f32 = 10.0;
 
-/// Pointer dwell before an application name or live preview appears.
-pub const TOOLTIP_DWELL: f32 = 0.30;
-/// Exponential fade speed for the dock tooltip / preview popover.
-pub const TOOLTIP_FADE_SPEED: f32 = 18.0;
+/// Pointer dwell before an application name callout appears (snappy macOS timing).
+pub const TOOLTIP_DWELL: f32 = 0.06;
+/// Exponential fade speed for the dock tooltip callout.
+pub const TOOLTIP_FADE_SPEED: f32 = 22.0;
 pub const TOOLTIP_HEIGHT: f32 = 28.0;
-pub const TOOLTIP_GAP: f32 = 9.0;
-pub const TOOLTIP_BAND: f32 = TOOLTIP_HEIGHT + TOOLTIP_GAP;
+pub const TOOLTIP_BEAK_HEIGHT: f32 = 6.5;
+pub const TOOLTIP_BEAK_WIDTH: f32 = 18.0;
+pub const TOOLTIP_GAP: f32 = 4.0;
+pub const TOOLTIP_BAND: f32 = TOOLTIP_HEIGHT + TOOLTIP_BEAK_HEIGHT + TOOLTIP_GAP;
 
 /// Pointer travel (logical px) that promotes a held press into a drag.
 pub const DRAG_THRESHOLD: f32 = 6.0;
@@ -86,16 +82,16 @@ pub const HIT_HYSTERESIS_PX: f32 = 1.0;
 /// Distance from a screen edge within which an edge drag snaps the dock there.
 pub const EDGE_DRAG_PROXIMITY: f32 = 96.0;
 pub const DRAG_LIFT_SCALE: f32 = 1.12;
-
-/// Geometry for preview cards shown beside a running Dock tile.
-pub const PREVIEW_CARD_MAX_WIDTH: f32 = 224.0;
-pub const PREVIEW_CARD_MIN_WIDTH: f32 = 112.0;
-pub const PREVIEW_ASPECT: f32 = 0.62;
-pub const PREVIEW_LABEL_HEIGHT: f32 = 34.0;
-pub const PREVIEW_PANEL_PAD: f32 = 12.0;
-pub const PREVIEW_CARD_GAP: f32 = 10.0;
-pub const PREVIEW_PANEL_GAP: f32 = 12.0;
-pub const PREVIEW_SCREEN_MARGIN: f32 = 8.0;
+/// Perpendicular distance (logical px) past the Dock panel's inner edge at
+/// which dragging a pinned tile enters the macOS "Remove" tear-off state.
+pub const DRAG_REMOVE_ENTER_DISTANCE: f32 = 100.0;
+/// Hysteresis return distance (logical px) below which a torn-off tile snaps
+/// back into Dock reorder mode.
+pub const DRAG_REMOVE_EXIT_DISTANCE: f32 = 80.0;
+/// Dragged tile opacity once pulled into the "Remove" tear-off state.
+pub const DRAG_REMOVE_ICON_OPACITY: f32 = 0.48;
+/// Exponential fade speed for the drag-to-remove icon translucency and "Remove" callout.
+pub const DRAG_REMOVE_FADE_SPEED: f32 = 20.0;
 
 /// Motion dynamics state for the Dock.
 #[derive(Debug, Clone, PartialEq)]
@@ -106,7 +102,7 @@ pub struct DockMotion {
     pub settled_drain_frames: u8,
     /// Per-tile size springs keyed by tile key.
     pub sizes: HashMap<String, Spring>,
-    /// Application name tooltip / preview alpha in `[0.0, 1.0]`.
+    /// Application name tooltip callout alpha in `[0.0, 1.0]`.
     pub tooltip_alpha: f32,
     /// Whether any animation (reveal, magnification wave, or tooltip fade) is active.
     pub anim_active: bool,
@@ -174,7 +170,7 @@ impl DockMotion {
         spring.advance_substep(target, DOCK_SPRING, dt, 1.0 / 60.0, reduced_motion)
     }
 
-    /// Advance the tooltip/preview fade towards `target` (`0.0` or `1.0`).
+    /// Advance the tooltip callout fade towards `target` (`0.0` or `1.0`).
     pub fn advance_tooltip(&mut self, target: f32, dt: f32, reduced_motion: bool) {
         self.tooltip_alpha = approach(
             self.tooltip_alpha,

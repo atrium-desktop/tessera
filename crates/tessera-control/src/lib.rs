@@ -1603,6 +1603,17 @@ fn format_frame_stats_report(report: &FrameStatsReport) -> String {
         stats.stage_max.sync_wait_us as f64 / 1000.0,
     );
 
+    if stats.target_px_window > 0 {
+        use std::fmt::Write as _;
+        let pct = |px: u64| px as f64 * 100.0 / stats.target_px_window as f64;
+        let _ = write!(
+            out,
+            "\nGPU targets (window): damage {:.1}% | repaint {:.1}%",
+            pct(stats.damage_px_window),
+            pct(stats.repaint_px_window)
+        );
+    }
+
     let cpu_str = match (host.cpu_busy_pct, host.cpu_iowait_pct) {
         (Some(busy), Some(io)) => format!("{busy:.1}% (iowait {io:.1}%)"),
         (Some(busy), None) => format!("{busy:.1}%"),
@@ -2116,6 +2127,9 @@ mod tests {
                 composited: 10,
                 ..Default::default()
             },
+            damage_px_window: 125,
+            repaint_px_window: 250,
+            target_px_window: 1000,
             avg_us: 3_000,
             p50_us: 2_500,
             p95_us: 9_000,
@@ -2177,6 +2191,7 @@ mod tests {
         assert!(rendered.contains("frames: 100 (window: 100) | last_path: direct_scanout"));
         assert!(rendered.contains("missed: 5, 5.00%"));
         assert!(rendered.contains("direct 80% (80)"));
+        assert!(rendered.contains("GPU targets (window): damage 12.5% | repaint 25.0%"));
         assert!(rendered.contains("gpu 800/2350 MHz (compositor render 12.5%)"));
         assert!(rendered.contains("recent slow frames:"));
         assert!(rendered.contains("DP-1 (CRTC 42) | flip #5 | commit-to-flip 2.00ms"));

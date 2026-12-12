@@ -9,6 +9,7 @@ superseded_by: null
 # ADR-0062: Wayland input-method-v2 host integration
 
 - Status: Accepted
+- Amended by: [ADR-0307](0307-supervised-wayland-input-method-capability-handoff.md)
 - Date: 2026-07-28
 
 ## Context

@@ -99,6 +99,7 @@ typedef struct tessera_material_liquid_glass_group {
                               silhouette boundary; <0 = inherit desc value */
     float ambient_fresnel; /* [0, 1] 360-degree isotropic environmental Fresnel sheen;
                               <0 = inherit desc value */
+    tessera_material_beak beak; /* Optional G2-filleted callout beak */
 } tessera_material_liquid_glass_group;
 
 /* Neutral baseline for designated-initializer use: a single visible body
@@ -115,7 +116,8 @@ typedef struct tessera_material_liquid_glass_group {
      .saturation = -1.0f,                                                                          \
      .curvature = -1.0f,                                                                           \
      .contact_ao = -1.0f,                                                                          \
-     .ambient_fresnel = -1.0f}
+     .ambient_fresnel = -1.0f,                                                                     \
+     .beak = {0u, 0.0f, 0.0f, 0.0f}}
 
 /* Number of shapes this build supports per glass body (the dispatch
  * pushes one SDF per shape; the shader fuses them pairwise). Callers

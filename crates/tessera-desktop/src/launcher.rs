@@ -111,6 +111,34 @@ impl Launcher {
         &self.query
     }
 
+    /// Clear the current search query and reset selection while leaving the
+    /// launcher open.
+    pub fn clear_query(&mut self) {
+        self.query.clear();
+        self.selection = 0;
+    }
+
+    /// Delete the previous whitespace-delimited word from the search query.
+    pub fn delete_word_backward(&mut self) {
+        while self
+            .query
+            .chars()
+            .next_back()
+            .is_some_and(char::is_whitespace)
+        {
+            self.query.pop();
+        }
+        while self
+            .query
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_whitespace())
+        {
+            self.query.pop();
+        }
+        self.clamp_selection();
+    }
+
     /// The full entry set (for size reporting / fallback rendering).
     pub fn apps(&self) -> &[Entry] {
         &self.apps

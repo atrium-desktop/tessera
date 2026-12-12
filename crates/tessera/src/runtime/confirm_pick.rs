@@ -155,11 +155,7 @@ impl CompositorRuntime<'_> {
         if requests.is_empty() {
             return;
         }
-        self.server
-            .send_shell_command(&tessera_wayland::ShellCommand::Present {
-                surface: tessera_wayland::ShellSurface::ControlCenter,
-                mode: tessera_wayland::ShellPresentMode::Close,
-            });
+        shell_client::close_sheets(self.server);
         for action in requests {
             if self.prompts.pending_system_action.is_none() {
                 self.request_system_action_confirmation(action);

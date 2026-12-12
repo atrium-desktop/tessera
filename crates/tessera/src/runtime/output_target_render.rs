@@ -289,6 +289,7 @@ impl CompositorRuntime<'_> {
                         connector,
                         &FrameDamage::Full,
                         &FrameDamage::Full,
+                        &mut self.active_frame_profile.pixels,
                     );
                     let gpu = gpu_sample.is_some();
                     let render_start = std::time::Instant::now();
@@ -607,7 +608,6 @@ impl CompositorRuntime<'_> {
         last_committed_sprite_size: (u32, u32),
         mirror_cursor_dirty: bool,
         window_switcher: Option<&tessera_shell::component::WindowSwitcherPresentation>,
-        live_previews: &[tessera_wayland::ShellLivePreview],
     ) -> Result<PresentationOutcome, Box<dyn std::error::Error>> {
         let active_overlays = self.active_overlay_dmabufs();
         if active_overlays.len() != self.bypass.plane_state.len() {
@@ -670,10 +670,8 @@ impl CompositorRuntime<'_> {
                 .wallpaper
                 .as_ref()
                 .is_some_and(wallpaper::Wallpaper::has_model);
-        let drew_preview_sources = overview_active
-            || window_switcher.is_some()
-            || !live_previews.is_empty()
-            || self.server.workspace_slide_pending();
+        let drew_preview_sources =
+            overview_active || window_switcher.is_some() || self.server.workspace_slide_pending();
         let special_full = drew_preview_sources || model_active;
         let shell_composes = self.shell.requires_composition();
         let software_cursor = self.uses_software_cursor();
@@ -917,23 +915,21 @@ impl CompositorRuntime<'_> {
                         }
                     }
                     let drawing_damage = if upright_reset {
-                        FrameDamage::Full
+                        &FrameDamage::Full
                     } else {
-                        target_current_damage.clone()
+                        target_current_damage
                     };
-                    let gfx_damage = if let Some(foreground) = &startup_foreground {
-                        tessera_composite::presentation::logical_rects_to_frame(
-                            foreground.clone(),
-                            scale,
-                            target_mode,
-                        )
-                        .to_gfx_damage()
-                    } else if rotated {
-                        rotate_frame_damage(&drawing_damage, output_transform, target_mode)
-                            .to_gfx_damage()
-                    } else {
-                        target_current_damage.to_gfx_damage()
-                    };
+                    // The exact physical delta handed to the ring is also
+                    // the basis for telemetry. A primed startup slot can
+                    // require much less than the initial logical full damage.
+                    let target_delta = scanout_damage(
+                        drawing_damage,
+                        output_transform,
+                        target_mode,
+                        scale,
+                        startup_foreground.as_deref(),
+                    );
+                    let gfx_damage = target_delta.to_gfx_damage();
                     let acquire_start = std::time::Instant::now();
                     let acquire_result = group_targets.surfaces[idx]
                         .begin_frame_timeout_with_damage(acquire_timeout_ns, &gfx_damage);
@@ -968,7 +964,7 @@ impl CompositorRuntime<'_> {
                     self.damage.startup_backdrop = None;
                     let repaint = match frame.repaint_scope() {
                         Ok(scope) => {
-                            let dmg = FrameDamage::from_gfx_damage(scope);
+                            let dmg = FrameDamage::for_canvas_repaint(scope);
                             if matches!(dmg, FrameDamage::Full) {
                                 self.active_frame_profile.flags.insert(
                                     tessera_composite::presentation::FrameFlags::DAMAGE_FULL,
@@ -989,8 +985,9 @@ impl CompositorRuntime<'_> {
                     let gpu_sample = group_targets.meta[idx].gpu_timing.begin(
                         &frame,
                         connector,
-                        &drawing_damage,
+                        &target_delta,
                         &repaint,
+                        &mut self.active_frame_profile.pixels,
                     );
                     let gpu = gpu_sample.is_some();
                     gpu_timing::begin(gpu, &frame, c"recorded");
@@ -1000,7 +997,7 @@ impl CompositorRuntime<'_> {
                     // retained composition, then copies the slot's history.
                     let target_canvas_damage = frame_damage_scope(&repaint, target_mode);
                     let canvas_damage = if rotated {
-                        frame_damage_scope(&drawing_damage, mode)
+                        frame_damage_scope(drawing_damage, mode)
                     } else {
                         target_canvas_damage.clone()
                     };
@@ -1203,28 +1200,16 @@ impl CompositorRuntime<'_> {
                                 );
                             }
                             cpu.end_stage(CpuStage::DrawChrome);
-                            if is_primary {
-                                if let Some(presentation) = window_switcher {
-                                    draw_window_switcher_cards(
-                                        session,
-                                        self.device,
-                                        self.renderer,
-                                        self.server,
-                                        &self.windows.windows,
-                                        scale,
-                                        presentation,
-                                    );
-                                } else {
-                                    draw_live_preview_scenes(
-                                        session,
-                                        self.device,
-                                        self.renderer,
-                                        self.server,
-                                        &self.windows.windows,
-                                        scale,
-                                        live_previews,
-                                    );
-                                }
+                            if is_primary && let Some(presentation) = window_switcher {
+                                draw_window_switcher_cards(
+                                    session,
+                                    self.device,
+                                    self.renderer,
+                                    self.server,
+                                    &self.windows.windows,
+                                    scale,
+                                    presentation,
+                                );
                             }
                             session.save();
                             session.translate(-(origin.x as f32), -(origin.y as f32));
@@ -1338,7 +1323,7 @@ impl CompositorRuntime<'_> {
                         if let Some(frame_id) = gpu_sample {
                             log::trace!(target: "tessera::cpu_frame", "frame={frame_id} assessment={} output={connector} input_damage={} target_damage={} repaint={} needs_present={} preview={drew_preview_sources} model={model_active} upright_reset={upright_reset} backdrop={}",
                                 self.damage.assessment_sequence, gpu_timing::damage_kind(target_primary_damage),
-                                gpu_timing::damage_kind(&drawing_damage), gpu_timing::damage_kind(&repaint),
+                                gpu_timing::damage_kind(&target_delta), gpu_timing::damage_kind(&repaint),
                                 group_targets.meta[idx].needs_present, backdrop_plan.is_some());
                         }
                         res
@@ -1410,7 +1395,7 @@ impl CompositorRuntime<'_> {
                         // output's damage is rotated into it (ADR-0273).
                         mode: target_mode,
                         source_damage: if rotated {
-                            rotate_frame_damage(&drawing_damage, output_transform, target_mode)
+                            rotate_frame_damage(drawing_damage, output_transform, target_mode)
                         } else {
                             target_current_damage.clone()
                         },
@@ -1575,7 +1560,7 @@ impl CompositorRuntime<'_> {
                             }
                         };
                         let mirror_repaint = match frame.repaint_scope() {
-                            Ok(scope) => FrameDamage::from_gfx_damage(scope),
+                            Ok(scope) => FrameDamage::for_canvas_repaint(scope),
                             Err(error) => {
                                 log::warn!(
                                     "{}: mirror repaint_scope query failed for {connector}: {error}",
@@ -1589,6 +1574,7 @@ impl CompositorRuntime<'_> {
                             connector,
                             &mirror_current_damage,
                             &mirror_repaint,
+                            &mut self.active_frame_profile.pixels,
                         );
                         let gpu = gpu_sample.is_some();
                         let mirror_canvas_damage = frame_damage_scope(&mirror_repaint, mode);

@@ -15,6 +15,7 @@ Run every command below from the Tessera repository root.
 | Rust 1.89 or newer | The workspace uses edition 2024; `rust-toolchain.toml` pins the exact compiler, so `rustup` selects it for you |
 | Meson, Ninja, `pkg-config`, a C23 compiler, libclang, `slangc` (Slang 2026.17+), and `spirv-val` (SPIRV-Tools) | Meson builds Optics when no package is available; the shader tools are also required by Tessera's native shader crates (`build.rs` compiles them) |
 | Wayland client libraries, xkbcommon, libinput, libseat | Nested-host and input integration |
+| XKB keyboard layouts and X11 locale Compose tables | Dead keys and Compose sequences in the Wayland shell and settings client |
 | `libpng16`, `libturbojpeg`, `libwebp`, `librsvg-2.0` (>= 2.48), `cairo` development files | Screenshot encoding, wallpaper, theme assets, and cursors |
 
 ## Install the Optics native libraries
@@ -163,6 +164,13 @@ Release builds (`cargo build --locked --release --workspace`) link the Optics
 archives statically by default (pass `OPTICS_DYNAMIC=1` when packaging against
 shared system Optics libraries) and ship stripped binaries.
 
+Upgrade or roll back `tessera` and `tessera-shell` together while the desktop
+session is stopped. Panel protocol version 4 preserves earlier request
+numbers. An older peer uses simple rounded backdrops and lacks the
+notification history command. The compositor ignores the retired live
+preview request. If you install `tessera-mcp`, include it in the same upgrade. [Computer use](../reference/tessera-mcp.md)
+requires native IPC 40.
+
 The canonical logical prefix is `/usr`. Files under `system/` mirror the
 installed tree (`system/<path>` -> `/usr/<path>`, except `system/etc/<path>` ->
 `/etc/<path>`); files under `system/bin/` are `0755` and every other `system/`
@@ -247,7 +255,9 @@ Verify the installed systemd units, confirm the file capability is narrow
 limits (`Max realtime priority 50`, `Max nice priority 35`, `Max locked memory
 536870912`, `Max realtime timeout 1000000` after `tessera` tightens the 2 s
 user-manager ceiling), has zero residual capabilities after startup
-(`CapEff`/`CapPrm`/`CapInh` all `0000000000000000`), gives `session.slice`
+(`CapEff`/`CapPrm`/`CapInh` all `0000000000000000`), lets the shell claim its
+IPC scope (no `built-in scope 'tessera-shell' claim refused` in the journal),
+gives `session.slice`
 `cpu.weight=1000` against `app.slice`, and propagates `memory.low` across the
 full cgroup v2 ancestor chain:
 
@@ -258,6 +268,8 @@ getcap /usr/bin/tessera /usr/bin/tessera-shell
 grep -E 'Max realtime priority|Max nice priority|Max locked memory|Max realtime timeout' \
   "/proc/$(pgrep -x tessera)/limits"
 grep -E '^Cap(Inh|Prm|Eff|Amb):' "/proc/$(pgrep -x tessera)/status"
+readlink "/proc/$(pgrep -x tessera-shell)/exe"   # must print /usr/bin/tessera-shell
+journalctl --user -u tessera.service -b | grep -c "claim refused"   # must print 0
 cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/session.slice/cpu.weight"
 for dir in /sys/fs/cgroup/user.slice \
   "/sys/fs/cgroup/user.slice/user-$(id -u).slice" \
@@ -266,6 +278,15 @@ for dir in /sys/fs/cgroup/user.slice \
   printf '%s: memory.low=%s\n' "$dir" "$(cat "$dir/memory.low")"
 done
 ```
+
+For every locale in the desktop image, check the Compose table from a
+normal user session. For example, with the xkbcommon tools installed, run
+`xkbcli compile-compose --locale en_US.UTF-8 --test`. If it fails with
+`XKB-679`, include your distribution's X11 locale data in the image.
+The usual directory is `/usr/share/X11/locale`. A custom prefix can provide
+`XLOCALEDIR` pointing to the directory containing `compose.dir`, the locale
+aliases and the tables. Confirm that a dead acute followed by `e` produces
+`é` with a layout that supports dead keys.
 
 ### Start an installed session
 

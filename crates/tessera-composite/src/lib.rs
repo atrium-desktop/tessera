@@ -8,6 +8,7 @@
 /// (Optics ADR-0147).
 pub mod effects;
 
+#[cfg(test)]
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::os::fd::BorrowedFd;
@@ -27,11 +28,13 @@ const DRM_FORMAT_XBGR2101010: u32 = drm_fmt::DRM_FORMAT_XBGR2101010;
 const DRM_FORMAT_NV12: u32 = drm_fmt::DRM_FORMAT_NV12;
 const DRM_FORMAT_P010: u32 = drm_fmt::DRM_FORMAT_P010;
 
+mod surface_draw;
 mod surface_math;
 pub use surface_math::formats_with_modifiers;
 use surface_math::*;
 
-/// they change. Whole-texture uploads happen on first sight, size changes, and
+/// Retains imported and uploaded images between frames. Whole-texture
+/// uploads happen on first sight, size changes, and
 /// frames without usable damage; same-size frames with damage refresh only the
 /// damage bounding box (mirroring the server's incremental snapshot copy).
 /// Also tracks which (surface, format, modifier) tuples have already logged an
@@ -1263,7 +1266,6 @@ impl Renderer {
             };
             if cached.generation == f.generation
                 || cached.color != f.color
-                || f.geometry.transform != Transform::Normal
                 || cached.image.size() != (f.width as u32, f.height as u32)
             {
                 continue;
@@ -1435,84 +1437,25 @@ impl Renderer {
         let _uploads = device.uploads_begin();
         for f in frames.iter() {
             self.retire_dmabuf_surface(f.id);
-            // Upload gating has two layers:
-            //
-            // * WHEN to upload: only when the surface committed new
-            //   contents — the server bumps the generation on every
-            //   buffer attach — or when the cached texture's dimensions
-            //   no longer match the frame's. Damage rects persist until
-            //   the next commit, so they must never trigger an upload on
-            //   their own (a static surface would otherwise re-upload
-            //   every rendered frame).
-            //
-            // * HOW to upload (mirrors the server's incremental shm
-            //   copy): a same-size commit with usable damage refreshes
-            //   only the damage bounding box; an explicit `damage_full`,
-            //   a first frame, a resize, or a transform replaces the whole
-            //   texture. Empty damage with `damage_full == false` is a
-            //   visible no-op, not a full upload.
-            let (tex_w, tex_h) = transformed_dims(f.width, f.height, f.geometry.transform);
-            let dims_match = self
-                .cache
-                .get(&f.id)
-                .is_some_and(|c| c.image.size() == (tex_w as u32, tex_h as u32));
-            // A color-tag change leaves the pixels identical but requires a
-            // fresh, tagged texture — never the incremental path.
-            let tag_changed = self.cache.get(&f.id).is_some_and(|c| c.color != f.color);
-            let new_contents = tag_changed
-                || self
-                    .cache
-                    .get(&f.id)
-                    .is_none_or(|c| c.generation != f.generation);
-            if !dims_match || new_contents {
-                // Refresh strategy, cheapest first:
-                //
-                // 1. An upright, same-tag texture whose cached size still
-                //    matches can be refreshed **in place** with a full
-                //    `update_region`. The pixel copy is the same staging
-                //    upload `optics_gfx_image_create` performs, but it skips
-                //    re-allocating the VkImage, re-registering it in the
-                //    bindless heap, retiring the old texture through the
-                //    deferred-release queue, and the per-upload queue
-                //    submit churn that dominated CPU profiles for
-                //    continuously-updating SHM clients (terminals, browser
-                //    tabs) on HiDPI outputs. An explicit `damage_full`
-                //    rewrites the whole texture through this path.
-                // 2. Same conditions *plus* usable surface-local damage:
-                //    upload only the damage bounding box.
-                // 3. Anything else (first frame, resize, color-tag change,
-                //    rotated buffer): recreate through `optics_gfx_image_create`.
-                let upright = f.geometry.transform == Transform::Normal;
-                let in_place =
-                    dims_match && !tag_changed && upright && self.cache.contains_key(&f.id);
-                // Incremental refresh additionally requires the server to
-                // have supplied usable surface-local damage. The mapping is
-                // the exact inverse of the renderer's sampling pipeline —
-                // buffer transform, buffer scale, viewport source crop and
-                // destination stretch — not a bare scale factor. A crop has an
-                // origin; dropping it refreshes the wrong buffer pixels.
-                if in_place {
+            // Cache raw pixels in the same orientation as the Wayland buffer.
+            // plan_shm_upload maps damage back through the viewport and buffer
+            // transform. Changing the transform needs no new texture.
+            let cached = self.cache.get(&f.id);
+            let reusable = cached.is_some_and(|entry| {
+                entry.image.size() == (f.width as u32, f.height as u32) && entry.color == f.color
+            });
+            if !reusable || cached.is_none_or(|entry| entry.generation != f.generation) {
+                if reusable {
                     self.refresh_shm_texture(f, plan_shm_upload(f));
                 } else {
-                    // Apply the buffer transform on the CPU at upload time.
-                    // For the common case (Normal) this is a borrowed Cow
-                    // with no allocation; axis-swapping rotations return an
-                    // owned staging buffer. GPU-side transforms in gfx's
-                    // image shader are the long-term path.
-                    let transformed = transform_pixels(
-                        f.pixels,
-                        f.width as usize,
-                        f.height as usize,
-                        f.geometry.transform,
-                    );
                     let uploaded = {
                         let tag = self.image_color_tag(f.color.as_ref());
                         optics_gfx::Image::from_bytes_with_color_space(
                             device,
-                            tex_w as u32,
-                            tex_h as u32,
+                            f.width as u32,
+                            f.height as u32,
                             optics_gfx::Format::Bgra8Unorm,
-                            &transformed,
+                            f.pixels,
                             tag,
                         )
                     };
@@ -1533,214 +1476,15 @@ impl Renderer {
                 }
             }
             if let Some(entry) = self.cache.get(&f.id) {
-                let img = &entry.image;
-                let x = f.geometry.position.x as f32;
-                let y = f.geometry.position.y as f32;
-                // Apply wp_viewport and buffer_scale to compute the
-                // destination rectangle. Viewport source coordinates are
-                // after buffer transform *and scale*, so convert them back to
-                // buffer-pixel UVs using buffer_scale.
-                let (tw, th) = transformed_dims(f.width, f.height, f.geometry.transform);
-                let (mut dst_w, mut dst_h) = destination_size(
-                    (tw, th),
-                    f.geometry.viewport_src,
-                    f.geometry.viewport_dst,
-                    f.geometry.buffer_scale,
-                );
-                // wl_surface opaque regions are expressed in the surface's
-                // untransformed logical coordinate space. Preserve that
-                // extent before a window transition temporarily rescales the
-                // destination rectangle.
-                let surface_logical = (dst_w, dst_h);
-                // ADR-0029: an in-flight window transition draws the texture
-                // scaled to the interpolated size instead of the
-                // buffer-implied size. Mapped mode (overview) ignores it;
-                // the map owns placement.
-                if map.is_none()
-                    && let Some(size) = f.geometry.transition_size
-                {
-                    dst_w = size.w as f32;
-                    dst_h = size.h as f32;
+                surface_draw::Texture {
+                    image: &entry.image,
+                    geometry: &f.geometry,
+                    buffer: (f.width, f.height),
+                    format_opaque: f.format_opaque,
+                    opaque_region: f.opaque_region,
+                    window: f.window,
                 }
-                if let Some(map) = map {
-                    let natural = tessera_primitives::Rect::new(
-                        x as i32,
-                        y as i32,
-                        dst_w.max(1.0) as i32,
-                        dst_h.max(1.0) as i32,
-                    );
-                    let mapped = map(f.window, natural);
-                    if let Some(style) = mapped_style {
-                        let (brightness, alpha) = mapped_surface_modulation(style);
-                        let clip = style.rounded_clip;
-                        canvas.draw_image_with(
-                            img,
-                            (
-                                mapped.origin.x as f32,
-                                mapped.origin.y as f32,
-                                mapped.size.w as f32,
-                                mapped.size.h as f32,
-                            ),
-                            &optics_gfx::ImageDrawOpts {
-                                clip: Some((
-                                    clip.origin.x as f32,
-                                    clip.origin.y as f32,
-                                    clip.size.w as f32,
-                                    clip.size.h as f32,
-                                )),
-                                clip_radii: optics_gfx::CornerRadii::uniform(style.corner_radius),
-                                tint: optics_gfx::rgba(brightness, brightness, brightness, alpha),
-                                ..optics_gfx::ImageDrawOpts::default()
-                            },
-                        );
-                    } else {
-                        canvas.draw_image(
-                            img,
-                            mapped.origin.x as f32,
-                            mapped.origin.y as f32,
-                            mapped.size.w as f32,
-                            mapped.size.h as f32,
-                        );
-                    }
-                    continue;
-                }
-                if f.geometry.transition_opacity.is_some() || f.geometry.output_clip.is_some() {
-                    // Unified translucent / output-clipped blit: preserves
-                    // `viewport_src` UV cropping and applies `output_clip` so
-                    // Show Desktop corner flights never bleed across monitors.
-                    let src = f
-                        .geometry
-                        .viewport_src
-                        .map(|s| viewport_uv(s, (tw, th), f.geometry.buffer_scale));
-                    let clip = f.geometry.output_clip.map(|r| {
-                        (
-                            r.origin.x as f32,
-                            r.origin.y as f32,
-                            r.size.w as f32,
-                            r.size.h as f32,
-                        )
-                    });
-                    let opacity = f.geometry.transition_opacity.unwrap_or(1.0).clamp(0.0, 1.0);
-                    canvas.draw_image_with(
-                        img,
-                        (x, y, dst_w, dst_h),
-                        &optics_gfx::ImageDrawOpts {
-                            src,
-                            clip,
-                            opacity,
-                            ..optics_gfx::ImageDrawOpts::default()
-                        },
-                    );
-                    continue;
-                }
-                match f.geometry.viewport_src {
-                    _ if map.is_none() && f.geometry.minimize_warp.is_some() => {
-                        // Genie minimize flight: slice the window into
-                        // horizontal strips pinched toward the dock icon. The
-                        // opaque-region split is skipped for the few hundred
-                        // milliseconds the warp lasts.
-                        let warp = f.geometry.minimize_warp.expect("checked above");
-                        let (su, sv, sw, sh) = match f.geometry.viewport_src {
-                            Some(src) => viewport_uv(src, (tw, th), f.geometry.buffer_scale),
-                            None => (0.0, 0.0, 1.0, 1.0),
-                        };
-                        for strip in genie_strips(x, y, dst_w, dst_h, warp.target, warp.progress) {
-                            canvas.draw_image_with(
-                                img,
-                                (strip.dst_x, strip.dst_y, strip.dst_w, strip.dst_h),
-                                &optics_gfx::ImageDrawOpts {
-                                    src: Some((
-                                        su + sw * strip.src_u,
-                                        sv + sh * strip.src_v,
-                                        sw * strip.src_du,
-                                        sh * strip.src_dv,
-                                    )),
-                                    ..optics_gfx::ImageDrawOpts::default()
-                                },
-                            );
-                        }
-                    }
-                    Some(src) => {
-                        let (su, sv, sw, sh) = viewport_uv(src, (tw, th), f.geometry.buffer_scale);
-                        let can_split =
-                            f.geometry.transform == tessera_primitives::Transform::Normal;
-                        let (opaque, blended) = split_opaque_blit(
-                            (x, y, dst_w, dst_h),
-                            surface_logical,
-                            f.opaque_region,
-                            can_split,
-                        );
-                        for b in &opaque {
-                            canvas.draw_image_with(
-                                img,
-                                (b.dst_x, b.dst_y, b.dst_w, b.dst_h),
-                                &optics_gfx::ImageDrawOpts {
-                                    src: Some((
-                                        su + sw * b.src_u,
-                                        sv + sh * b.src_v,
-                                        sw * b.src_du,
-                                        sh * b.src_dv,
-                                    )),
-                                    opaque_only: true,
-                                    ..optics_gfx::ImageDrawOpts::default()
-                                },
-                            );
-                        }
-                        for b in &blended {
-                            canvas.draw_image_with(
-                                img,
-                                (b.dst_x, b.dst_y, b.dst_w, b.dst_h),
-                                &optics_gfx::ImageDrawOpts {
-                                    src: Some((
-                                        su + sw * b.src_u,
-                                        sv + sh * b.src_v,
-                                        sw * b.src_du,
-                                        sh * b.src_dv,
-                                    )),
-                                    ..optics_gfx::ImageDrawOpts::default()
-                                },
-                            );
-                        }
-                    }
-                    None => {
-                        // Split on the client's opaque_region so the pixels it
-                        // declares opaque use SRC-replace (no destination
-                        // readback) and only the translucent remainder pays the
-                        // source-over merge. SHM XRGB alpha is already forced
-                        // opaque at ingest, so SRC-replace is pixel-correct here
-                        // too. Opaque-region mapping is only well-defined without
-                        // a buffer transform.
-                        let can_split =
-                            f.geometry.transform == tessera_primitives::Transform::Normal;
-                        let (opaque, blended) = split_opaque_blit(
-                            (x, y, dst_w, dst_h),
-                            surface_logical,
-                            f.opaque_region,
-                            can_split,
-                        );
-                        for b in &opaque {
-                            canvas.draw_image_with(
-                                img,
-                                (b.dst_x, b.dst_y, b.dst_w, b.dst_h),
-                                &optics_gfx::ImageDrawOpts {
-                                    src: Some((b.src_u, b.src_v, b.src_du, b.src_dv)),
-                                    opaque_only: true,
-                                    ..optics_gfx::ImageDrawOpts::default()
-                                },
-                            );
-                        }
-                        for b in &blended {
-                            canvas.draw_image_with(
-                                img,
-                                (b.dst_x, b.dst_y, b.dst_w, b.dst_h),
-                                &optics_gfx::ImageDrawOpts {
-                                    src: Some((b.src_u, b.src_v, b.src_du, b.src_dv)),
-                                    ..optics_gfx::ImageDrawOpts::default()
-                                },
-                            );
-                        }
-                    }
-                }
+                .draw(canvas, map, mapped_style);
             }
         }
     }
@@ -1970,250 +1714,15 @@ impl Renderer {
                 }
             }
             if let Some(entry) = self.dmabuf_cache.get(&key) {
-                let img = &entry.image;
-                let x = f.geometry.position.x as f32;
-                let y = f.geometry.position.y as f32;
-                // Destination size from viewport + buffer_scale, mirroring
-                // the shm path. The dmabuf path does not CPU-stage the
-                // buffer transform, so post-transform dims equal the raw
-                // buffer dims here.
-                let (mut dst_w, mut dst_h) = destination_size(
-                    (f.width, f.height),
-                    f.geometry.viewport_src,
-                    f.geometry.viewport_dst,
-                    f.geometry.buffer_scale,
-                );
-                let surface_logical = (dst_w, dst_h);
-                // ADR-0029: an in-flight window transition draws the texture
-                // scaled to the interpolated size instead of the
-                // buffer-implied size. Mapped mode (overview) ignores it;
-                // the map owns placement.
-                if map.is_none()
-                    && let Some(size) = f.geometry.transition_size
-                {
-                    dst_w = size.w as f32;
-                    dst_h = size.h as f32;
+                surface_draw::Texture {
+                    image: &entry.image,
+                    geometry: &f.geometry,
+                    buffer: (f.width, f.height),
+                    format_opaque: drm_fmt::is_format_opaque(f.drm_format),
+                    opaque_region: f.opaque_region.as_deref(),
+                    window: f.window,
                 }
-                if let Some(map) = map {
-                    let natural = tessera_primitives::Rect::new(
-                        x as i32,
-                        y as i32,
-                        dst_w.max(1.0) as i32,
-                        dst_h.max(1.0) as i32,
-                    );
-                    let mapped = map(f.window, natural);
-                    if let Some(style) = mapped_style {
-                        let (brightness, alpha) = mapped_surface_modulation(style);
-                        let clip = style.rounded_clip;
-                        canvas.draw_image_with(
-                            img,
-                            (
-                                mapped.origin.x as f32,
-                                mapped.origin.y as f32,
-                                mapped.size.w as f32,
-                                mapped.size.h as f32,
-                            ),
-                            &optics_gfx::ImageDrawOpts {
-                                clip: Some((
-                                    clip.origin.x as f32,
-                                    clip.origin.y as f32,
-                                    clip.size.w as f32,
-                                    clip.size.h as f32,
-                                )),
-                                clip_radii: optics_gfx::CornerRadii::uniform(style.corner_radius),
-                                tint: optics_gfx::rgba(brightness, brightness, brightness, alpha),
-                                ..optics_gfx::ImageDrawOpts::default()
-                            },
-                        );
-                    } else if drm_fmt::is_format_opaque(f.drm_format)
-                        && f.geometry.viewport_src.is_none()
-                    {
-                        canvas.draw_image_with(
-                            img,
-                            (
-                                mapped.origin.x as f32,
-                                mapped.origin.y as f32,
-                                mapped.size.w as f32,
-                                mapped.size.h as f32,
-                            ),
-                            &optics_gfx::ImageDrawOpts {
-                                opaque_only: true,
-                                ..optics_gfx::ImageDrawOpts::default()
-                            },
-                        );
-                    } else {
-                        canvas.draw_image(
-                            img,
-                            mapped.origin.x as f32,
-                            mapped.origin.y as f32,
-                            mapped.size.w as f32,
-                            mapped.size.h as f32,
-                        );
-                    }
-                    continue;
-                }
-                if f.geometry.transition_opacity.is_some() || f.geometry.output_clip.is_some() {
-                    // Unified translucent / output-clipped blit (mirroring shm).
-                    let src = f
-                        .geometry
-                        .viewport_src
-                        .map(|s| viewport_uv(s, (f.width, f.height), f.geometry.buffer_scale));
-                    let clip = f.geometry.output_clip.map(|r| {
-                        (
-                            r.origin.x as f32,
-                            r.origin.y as f32,
-                            r.size.w as f32,
-                            r.size.h as f32,
-                        )
-                    });
-                    let opacity = f.geometry.transition_opacity.unwrap_or(1.0).clamp(0.0, 1.0);
-                    canvas.draw_image_with(
-                        img,
-                        (x, y, dst_w, dst_h),
-                        &optics_gfx::ImageDrawOpts {
-                            src,
-                            clip,
-                            opacity,
-                            ..optics_gfx::ImageDrawOpts::default()
-                        },
-                    );
-                    continue;
-                }
-                match f.geometry.viewport_src {
-                    _ if map.is_none() && f.geometry.minimize_warp.is_some() => {
-                        // Genie minimize flight, mirroring the shm path.
-                        let warp = f.geometry.minimize_warp.expect("checked above");
-                        let (su, sv, sw, sh) = match f.geometry.viewport_src {
-                            Some(src) => {
-                                viewport_uv(src, (f.width, f.height), f.geometry.buffer_scale)
-                            }
-                            None => (0.0, 0.0, 1.0, 1.0),
-                        };
-                        for strip in genie_strips(x, y, dst_w, dst_h, warp.target, warp.progress) {
-                            canvas.draw_image_with(
-                                img,
-                                (strip.dst_x, strip.dst_y, strip.dst_w, strip.dst_h),
-                                &optics_gfx::ImageDrawOpts {
-                                    src: Some((
-                                        su + sw * strip.src_u,
-                                        sv + sh * strip.src_v,
-                                        sw * strip.src_du,
-                                        sh * strip.src_dv,
-                                    )),
-                                    ..optics_gfx::ImageDrawOpts::default()
-                                },
-                            );
-                        }
-                    }
-                    Some(src) => {
-                        let (su, sv, sw, sh) =
-                            viewport_uv(src, (f.width, f.height), f.geometry.buffer_scale);
-                        if drm_fmt::is_format_opaque(f.drm_format) {
-                            // Alpha-free buffer with source-crop: still SRC-replace
-                            // and alpha-forced-opaque, so the undefined X bits are
-                            // never read as alpha and no framebuffer readback occurs.
-                            canvas.draw_image_with(
-                                img,
-                                (x, y, dst_w, dst_h),
-                                &optics_gfx::ImageDrawOpts {
-                                    src: Some((su, sv, sw, sh)),
-                                    opaque_only: true,
-                                    ..optics_gfx::ImageDrawOpts::default()
-                                },
-                            );
-                        } else {
-                            let can_split =
-                                f.geometry.transform == tessera_primitives::Transform::Normal;
-                            let (opaque, blended) = split_opaque_blit(
-                                (x, y, dst_w, dst_h),
-                                surface_logical,
-                                f.opaque_region.as_deref(),
-                                can_split,
-                            );
-                            for b in &opaque {
-                                canvas.draw_image_with(
-                                    img,
-                                    (b.dst_x, b.dst_y, b.dst_w, b.dst_h),
-                                    &optics_gfx::ImageDrawOpts {
-                                        src: Some((
-                                            su + sw * b.src_u,
-                                            sv + sh * b.src_v,
-                                            sw * b.src_du,
-                                            sh * b.src_dv,
-                                        )),
-                                        opaque_only: true,
-                                        ..optics_gfx::ImageDrawOpts::default()
-                                    },
-                                );
-                            }
-                            for b in &blended {
-                                canvas.draw_image_with(
-                                    img,
-                                    (b.dst_x, b.dst_y, b.dst_w, b.dst_h),
-                                    &optics_gfx::ImageDrawOpts {
-                                        src: Some((
-                                            su + sw * b.src_u,
-                                            sv + sh * b.src_v,
-                                            sw * b.src_du,
-                                            sh * b.src_dv,
-                                        )),
-                                        ..optics_gfx::ImageDrawOpts::default()
-                                    },
-                                );
-                            }
-                        }
-                    }
-                    None => {
-                        if drm_fmt::is_format_opaque(f.drm_format) {
-                            // Alpha-free buffer: the whole surface is SRC-replace and
-                            // alpha-forced-opaque, so the undefined X bits are never
-                            // read as alpha and no framebuffer readback occurs.
-                            canvas.draw_image_with(
-                                img,
-                                (x, y, dst_w, dst_h),
-                                &optics_gfx::ImageDrawOpts {
-                                    opaque_only: true,
-                                    ..optics_gfx::ImageDrawOpts::default()
-                                },
-                            );
-                        } else {
-                            // ARGB buffer: split on the client's opaque_region so the
-                            // pixels it declares opaque use SRC-replace (no
-                            // destination readback) and only the translucent remainder
-                            // pays the source-over merge. Opaque-region mapping is only
-                            // well-defined without a buffer transform.
-                            let can_split =
-                                f.geometry.transform == tessera_primitives::Transform::Normal;
-                            let (opaque, blended) = split_opaque_blit(
-                                (x, y, dst_w, dst_h),
-                                surface_logical,
-                                f.opaque_region.as_deref(),
-                                can_split,
-                            );
-                            for b in &opaque {
-                                canvas.draw_image_with(
-                                    img,
-                                    (b.dst_x, b.dst_y, b.dst_w, b.dst_h),
-                                    &optics_gfx::ImageDrawOpts {
-                                        src: Some((b.src_u, b.src_v, b.src_du, b.src_dv)),
-                                        opaque_only: true,
-                                        ..optics_gfx::ImageDrawOpts::default()
-                                    },
-                                );
-                            }
-                            for b in &blended {
-                                canvas.draw_image_with(
-                                    img,
-                                    (b.dst_x, b.dst_y, b.dst_w, b.dst_h),
-                                    &optics_gfx::ImageDrawOpts {
-                                        src: Some((b.src_u, b.src_v, b.src_du, b.src_dv)),
-                                        ..optics_gfx::ImageDrawOpts::default()
-                                    },
-                                );
-                            }
-                        }
-                    }
-                }
+                .draw(canvas, map, mapped_style);
             }
         }
     }

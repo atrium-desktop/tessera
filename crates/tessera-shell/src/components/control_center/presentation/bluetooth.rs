@@ -167,12 +167,16 @@ impl ControlCenter {
                                         for (idx, device) in
                                             status.bluetooth_devices.iter().enumerate()
                                         {
+                                            let (border, border_width) =
+                                                hud.tile_border(device.connected);
                                             let (connect_resp, _) = f.row().with_opts(&LayoutOpts {
                                                     width: area.w,
                                                     height: 48.0,
                                                     padding: optics_ui::Insets::all(8.0),
                                                     corner_radii: optics_ui::CornerRadii::uniform(12.0),
                                                     bg: hud.surface_recessed,
+                                                    border,
+                                                    border_width,
                                                     cross: Align::Center,
                                                     gap: 8.0,
                                                     ..Default::default()

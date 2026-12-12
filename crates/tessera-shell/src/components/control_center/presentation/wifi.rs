@@ -160,11 +160,8 @@ impl ControlCenter {
                                             } else {
                                                 hud.surface_recessed
                                             };
-                                            let card_border = if is_curr {
-                                                hud.accent.with_alpha(80)
-                                            } else {
-                                                hud.border.with_alpha(40)
-                                            };
+                                            let (card_border, card_border_w) =
+                                                hud.tile_border(is_curr);
 
                                             let row_id = format!("tessera-wifi-net-{idx}");
                                             let mut row_action_consumed = false;
@@ -175,7 +172,7 @@ impl ControlCenter {
                                                     corner_radii: optics_ui::CornerRadii::uniform(12.0),
                                                     bg: card_bg,
                                                     border: card_border,
-                                                    border_width: 1.0,
+                                                    border_width: card_border_w,
                                                     cross: Align::Center,
                                                     gap: 10.0,
                                                     ..Default::default()

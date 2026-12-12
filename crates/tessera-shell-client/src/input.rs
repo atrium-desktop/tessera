@@ -142,9 +142,17 @@ impl Keyboard {
         self.held = None;
     }
 
-    /// Resolve a key edge. A press yields its chrome event and arms repeat;
-    /// a release yields nothing and stops repeating that key.
-    pub fn key(&mut self, event: &KeyEvent, pressed: bool, now: Instant) -> Option<KeyChar> {
+    /// Resolve a key edge. A press yields its chrome event and arms repeat
+    /// when `repeatable` is true; a release yields nothing and stops repeating
+    /// that key. Non-repeatable keys (such as modifiers) never arm repeat or
+    /// disturb an already-held repeatable key.
+    pub fn key(
+        &mut self,
+        event: &KeyEvent,
+        pressed: bool,
+        repeatable: bool,
+        now: Instant,
+    ) -> Option<KeyChar> {
         if !pressed {
             if self
                 .held
@@ -160,11 +168,13 @@ impl Keyboard {
             ch: event.utf8.as_deref().and_then(single_printable),
             mods: Mods(self.depressed),
         };
-        self.held = (self.repeat.0 > 0).then(|| Held {
-            raw_code: event.raw_code,
-            key,
-            next: now + self.repeat.1,
-        });
+        if repeatable {
+            self.held = (self.repeat.0 > 0).then(|| Held {
+                raw_code: event.raw_code,
+                key,
+                next: now + self.repeat.1,
+            });
+        }
         Some(key)
     }
 
@@ -213,10 +223,12 @@ mod tests {
         let mut keyboard = Keyboard::default();
         keyboard.modifiers(Mods::SHIFT.0);
         let now = Instant::now();
-        let key = keyboard.key(&event(38, Some("A")), true, now).unwrap();
+        let key = keyboard
+            .key(&event(38, Some("A")), true, true, now)
+            .unwrap();
         assert_eq!(key.ch, Some('A'));
         assert!(key.mods.has(Mods::SHIFT));
-        assert!(keyboard.key(&event(38, None), false, now).is_none());
+        assert!(keyboard.key(&event(38, None), false, true, now).is_none());
         assert!(keyboard.next_repeat().is_none());
     }
 
@@ -224,7 +236,7 @@ mod tests {
     fn control_text_is_not_a_character() {
         let mut keyboard = Keyboard::default();
         let key = keyboard
-            .key(&event(9, Some("\u{1b}")), true, Instant::now())
+            .key(&event(9, Some("\u{1b}")), true, true, Instant::now())
             .unwrap();
         assert_eq!(key.ch, None);
     }
@@ -234,7 +246,7 @@ mod tests {
         let mut keyboard = Keyboard::default();
         keyboard.repeat_info(10, 500);
         let now = Instant::now();
-        keyboard.key(&event(22, None), true, now);
+        keyboard.key(&event(22, None), true, true, now);
         assert!(
             keyboard
                 .repeats(now + Duration::from_millis(499))
@@ -247,10 +259,33 @@ mod tests {
     }
 
     #[test]
+    fn non_repeatable_keys_never_arm_repeat_or_clobber_a_held_key() {
+        let mut keyboard = Keyboard::default();
+        keyboard.repeat_info(10, 500);
+        let now = Instant::now();
+        keyboard.key(&event(50, None), true, false, now);
+        assert!(keyboard.next_repeat().is_none());
+        assert!(keyboard.repeats(now + Duration::from_secs(2)).is_empty());
+
+        // Holding a repeatable key and pressing a modifier keeps repeating the
+        // original repeatable key.
+        keyboard.key(&event(22, Some("a")), true, true, now);
+        keyboard.key(
+            &event(50, None),
+            true,
+            false,
+            now + Duration::from_millis(100),
+        );
+        let due = keyboard.repeats(now + Duration::from_millis(500));
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].ch, Some('a'));
+    }
+
+    #[test]
     fn a_zero_rate_disables_repeat() {
         let mut keyboard = Keyboard::default();
         keyboard.repeat_info(0, 100);
-        keyboard.key(&event(22, None), true, Instant::now());
+        keyboard.key(&event(22, None), true, true, Instant::now());
         assert!(keyboard.next_repeat().is_none());
     }
 

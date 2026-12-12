@@ -36,8 +36,12 @@ pub struct ProductColors {
     /// Body of a floating chrome panel (dialogs, the switcher, the pivot,
     /// live previews, the Control Center, notifications).
     pub panel_surface: Color,
-    /// Hairline boundary of a floating chrome panel.
+    /// Hairline boundary of a floating chrome panel (used by translucent and
+    /// frosted materials that lack an optical shader rim).
     pub panel_border: Color,
+    /// High-contrast boundary drawn around floating chrome when
+    /// [`Contrast::High`] is active.
+    pub high_contrast_border: Color,
     pub application_surface: Color,
     pub application_text: Color,
     pub application_accent: Color,
@@ -81,9 +85,10 @@ impl ProductColors {
             menu_surface_hover: Color::rgba(255, 255, 255, 22),
             menu_surface_active: Color::rgba(255, 255, 255, 36),
             popover_surface: Color::rgba(44, 44, 46, 255),
-            popover_border: Color::rgba(255, 255, 255, 42),
-            panel_surface: Color::rgba(28, 28, 30, 255),
-            panel_border: Color::rgba(255, 255, 255, 34),
+            popover_border: Color::rgba(255, 255, 255, 34),
+            panel_surface: Color::rgba(30, 30, 34, 255),
+            panel_border: Color::rgba(255, 255, 255, 26),
+            high_contrast_border: Color::rgba(132, 132, 140, 255),
             application_surface: Color::rgba(25, 28, 40, 255),
             application_text: Color::rgba(244, 246, 252, 255),
             application_accent: Color::rgba(102, 156, 255, 255),
@@ -116,9 +121,10 @@ impl ProductColors {
             menu_surface_hover: Color::rgba(28, 32, 44, 12),
             menu_surface_active: Color::rgba(28, 32, 44, 22),
             popover_surface: Color::rgba(255, 255, 255, 255),
-            popover_border: Color::rgba(28, 32, 44, 30),
+            popover_border: Color::rgba(28, 32, 44, 26),
             panel_surface: Color::rgba(246, 246, 248, 255),
-            panel_border: Color::rgba(28, 32, 44, 30),
+            panel_border: Color::rgba(28, 32, 44, 24),
+            high_contrast_border: Color::rgba(118, 118, 126, 255),
             application_surface: Color::rgba(243, 245, 249, 255),
             application_text: Color::rgba(29, 33, 44, 255),
             application_accent: Color::rgba(43, 101, 232, 255),
@@ -152,6 +158,10 @@ pub struct ControlCenterColors {
     pub surface: Color,
     pub surface_recessed: Color,
     pub border: Color,
+    /// Stroke width for nested tiles and controls on a Control Center card.
+    /// Zero in normal contrast (tiles separate via tonal contrast alone);
+    /// `1.0` in [`Contrast::High`] to reinforce boundaries.
+    pub tile_border_width: f32,
     pub text: Color,
     pub text_muted: Color,
     pub accent: Color,
@@ -169,9 +179,10 @@ impl ControlCenterColors {
         Self {
             scheme: ColorScheme::Dark,
             background: Color::rgba(18, 18, 20, 255),
-            surface: Color::rgba(28, 28, 30, 255),
-            surface_recessed: Color::rgba(22, 22, 24, 255),
-            border: Color::rgba(255, 255, 255, 28),
+            surface: Color::rgba(30, 30, 34, 255),
+            surface_recessed: Color::rgba(20, 20, 23, 255),
+            border: Color::rgba(255, 255, 255, 26),
+            tile_border_width: 0.0,
             text: Color::rgba(242, 242, 247, 255),
             text_muted: Color::rgba(174, 174, 178, 255),
             accent: Color::rgba(10, 132, 255, 255),
@@ -190,8 +201,9 @@ impl ControlCenterColors {
             scheme: ColorScheme::Light,
             background: Color::rgba(242, 242, 247, 255),
             surface: Color::rgba(255, 255, 255, 255),
-            surface_recessed: Color::rgba(247, 247, 249, 255),
-            border: Color::rgba(60, 60, 67, 46),
+            surface_recessed: Color::rgba(240, 240, 244, 255),
+            border: Color::rgba(28, 32, 44, 24),
+            tile_border_width: 0.0,
             text: Color::rgba(29, 29, 31, 255),
             text_muted: Color::rgba(99, 99, 102, 255),
             accent: Color::rgba(0, 122, 255, 255),
@@ -200,6 +212,50 @@ impl ControlCenterColors {
             accent_foreground: Color::rgba(255, 255, 255, 255),
             control_track: Color::rgba(120, 120, 128, 48),
             control_knob: Color::rgba(255, 255, 255, 255),
+        }
+    }
+
+    /// Apply contrast policy to this palette. High contrast strengthens
+    /// borders, secondary text, and slider tracks, and turns on strokes for
+    /// nested tiles; normal contrast keeps nested tiles borderless.
+    #[must_use]
+    pub fn with_contrast(self, contrast: Contrast) -> Self {
+        if contrast != Contrast::High {
+            return self;
+        }
+        let (edge, text_muted, control_track) = if self.is_light() {
+            (
+                Color::rgba(118, 118, 126, 255),
+                Color::rgba(44, 44, 48, 255),
+                Color::rgba(150, 150, 158, 255),
+            )
+        } else {
+            (
+                Color::rgba(132, 132, 140, 255),
+                Color::rgba(222, 222, 228, 255),
+                Color::rgba(110, 110, 118, 255),
+            )
+        };
+        Self {
+            border: edge,
+            tile_border_width: 1.0,
+            text_muted,
+            control_track,
+            ..self
+        }
+    }
+
+    /// Stroke `(color, width)` for a nested tile or control inside a Control
+    /// Center card. Borderless in normal contrast; crisp hairline in
+    /// [`Contrast::High`].
+    #[must_use]
+    pub fn tile_border(&self, active: bool) -> (Color, f32) {
+        if self.tile_border_width <= 0.0 {
+            (Color::TRANSPARENT, 0.0)
+        } else if active {
+            (self.accent, self.tile_border_width)
+        } else {
+            (self.border, self.tile_border_width)
         }
     }
 
@@ -549,7 +605,7 @@ fn dark_dock_colors() -> DockColors {
         running_dot_active: Color::rgba(236, 238, 245, 255),
         running_dot_inactive: Color::rgba(200, 204, 220, 170),
         section_divider: Color::rgba(255, 255, 255, 80),
-        bar_surface_expanded: Color::rgba(30, 30, 32, 255),
+        bar_surface_expanded: Color::rgba(30, 30, 34, 255),
         bar_surface_collapsed: Color::rgba(58, 58, 60, 255),
     }
 }

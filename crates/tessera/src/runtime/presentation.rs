@@ -1031,11 +1031,6 @@ impl CompositorRuntime<'_> {
         // Normal DRM frames use one native target per physical output. The
         // union path remains for capture/screenshot frames and for complex
         // chrome states that still own union-coupled state.
-        let target_live_previews = if window_switcher.is_none() {
-            self.server.shell_live_previews()
-        } else {
-            Vec::new()
-        };
         if frame_capture.is_none()
             && self.capture.pending_capture.is_none()
             && self
@@ -1063,7 +1058,6 @@ impl CompositorRuntime<'_> {
                 last_committed_sprite_size,
                 mirror_cursor_dirty,
                 window_switcher.as_ref(),
-                &target_live_previews,
             );
             self.drain_shell_chrome_events();
             return outcome;
@@ -1135,10 +1129,16 @@ impl CompositorRuntime<'_> {
                 // repaint; the compositor no longer maintains a parallel
                 // per-image history.
                 let image_index = frame.image_index() as usize;
-                let repaint = FrameDamage::from_gfx_damage(frame.repaint_scope()?);
+                let repaint = FrameDamage::for_canvas_repaint(frame.repaint_scope()?);
                 let gpu = self
                     .gpu_timing
-                    .begin(&frame, "union", &damage, &repaint)
+                    .begin(
+                        &frame,
+                        "union",
+                        &damage,
+                        &repaint,
+                        &mut self.active_frame_profile.pixels,
+                    )
                     .is_some();
                 gpu_timing::begin(gpu, &frame, c"recorded");
                 // Exact physical render area of the currently open output
@@ -1152,11 +1152,6 @@ impl CompositorRuntime<'_> {
                 let render_geometry = RenderGeometry {
                     logical_size,
                     scale,
-                };
-                let live_previews = if window_switcher.is_none() {
-                    self.server.shell_live_previews()
-                } else {
-                    Vec::new()
                 };
                 // When an unoccluded fullscreen surface owns the output with
                 // no active transition, workspace slide, or overview, the
@@ -1261,7 +1256,6 @@ impl CompositorRuntime<'_> {
                 // `Server::acknowledge_presented_surface_damage`).
                 let drew_preview_sources = overview_active
                     || window_switcher.is_some()
-                    || !live_previews.is_empty()
                     || self.server.workspace_slide_pending();
 
                 let shell_requires_composition = self.shell.requires_composition();
@@ -1453,16 +1447,6 @@ impl CompositorRuntime<'_> {
                                         scale,
                                         presentation,
                                     );
-                                } else {
-                                    draw_live_preview_scenes(
-                                        &s2,
-                                        self.device,
-                                        self.renderer,
-                                        self.server,
-                                        &self.windows.windows,
-                                        scale,
-                                        &live_previews,
-                                    );
                                 }
                                 draw_client_overlays(
                                     &s2,
@@ -1518,8 +1502,7 @@ impl CompositorRuntime<'_> {
                     && !self.shell.screenshot_active()
                     && !self.capture.screenshot_freeze.active()
                     && !session_locked
-                    && window_switcher.is_none()
-                    && live_previews.is_empty();
+                    && window_switcher.is_none();
 
                 let overlay_session = if desktop_occluded {
                     gpu_timing::begin(gpu, &frame, c"desktop");
@@ -1725,28 +1708,19 @@ impl CompositorRuntime<'_> {
                     // top of the opaque FloatingPanel background (`#111622`, alpha=242)
                     // inside `card.geometry.preview` (above the disjoint bottom label
                     // strip `card.geometry.label`).
-                    if !session_locked && !self.capture.screenshot_freeze.active() {
-                        if let Some(presentation) = window_switcher.as_ref() {
-                            draw_window_switcher_cards(
-                                &active,
-                                self.device,
-                                self.renderer,
-                                self.server,
-                                &self.windows.windows,
-                                scale,
-                                presentation,
-                            );
-                        } else {
-                            draw_live_preview_scenes(
-                                &active,
-                                self.device,
-                                self.renderer,
-                                self.server,
-                                &self.windows.windows,
-                                scale,
-                                &live_previews,
-                            );
-                        }
+                    if !session_locked
+                        && !self.capture.screenshot_freeze.active()
+                        && let Some(presentation) = window_switcher.as_ref()
+                    {
+                        draw_window_switcher_cards(
+                            &active,
+                            self.device,
+                            self.renderer,
+                            self.server,
+                            &self.windows.windows,
+                            scale,
+                            presentation,
+                        );
                     }
 
                     active

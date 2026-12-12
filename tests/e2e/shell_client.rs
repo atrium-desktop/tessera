@@ -19,7 +19,21 @@ use tessera_desktop::notify::Notification;
 use tessera_desktop::window::Window;
 use tessera_ipc::{Handler, Server as IpcServer};
 
-struct ShellHandler;
+#[derive(Default)]
+struct ShellHandler {
+    settings: std::sync::Mutex<tessera_protocol::SettingsSnapshot>,
+}
+
+fn notification(id: u64) -> Notification {
+    Notification {
+        id,
+        summary: format!("Message {id}"),
+        body: "posted by the test".into(),
+        app_id: None,
+        external_id: None,
+        at_ms: 0,
+    }
+}
 
 impl Handler for ShellHandler {
     fn policy_caps(&self) -> tessera_protocol::ConnectionCapabilities {
@@ -43,13 +57,13 @@ impl Handler for ShellHandler {
     }
 
     fn settings(&self) -> tessera_protocol::SettingsSnapshot {
-        let mut snapshot = tessera_protocol::SettingsSnapshot::default();
+        let mut snapshot = self.settings.lock().unwrap().clone();
         snapshot.preferences.material = tessera_desktop::settings::Material::Frosted;
         snapshot
     }
 
     fn notifications(&self) -> Vec<Notification> {
-        Vec::new()
+        vec![notification(1)]
     }
 
     fn outputs(&self) -> Vec<tessera_desktop::output::OutputInfo> {
@@ -145,8 +159,8 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
         return;
     }
     let runtime = tempfile::tempdir().unwrap();
-    let ipc =
-        IpcServer::start(&runtime.path().join("tessera.sock"), Arc::new(ShellHandler)).unwrap();
+    let handler = Arc::new(ShellHandler::default());
+    let ipc = IpcServer::start(&runtime.path().join("tessera.sock"), Arc::clone(&handler)).unwrap();
     let mut server = tessera_wayland::Server::new_without_listener().unwrap();
     server.set_output_geometry(tessera_desktop::output::OutputGeometry {
         mode: tessera_desktop::output::OutputMode {
@@ -167,6 +181,9 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
         .env("XDG_STATE_HOME", runtime.path().join("state"))
         .env("XDG_CONFIG_HOME", runtime.path().join("config"))
         .env("HOME", runtime.path())
+        // Tray registration on the desktop bus can independently dirty an
+        // open Control Center. This fixture owns only the private IPC server.
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null")
         .env_remove("TESSERA_IPC_SOCKET")
         .env_remove("WAYLAND_DISPLAY")
         .env("WAYLAND_SOCKET", fd.to_string())
@@ -195,14 +212,14 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
     let bound = pump(&mut server, &mut shell, Duration::from_secs(10), |server| {
         server.shell_revision() != generation_revision
     });
-    if bound.is_none() {
-        let stderr = stderr_of(&shell);
-        if stderr.contains("Vulkan") || stderr.contains("gfx") {
-            eprintln!("skipping: the shell could not create a Vulkan device: {stderr}");
-            return;
-        }
-        panic!("tessera-shell exited before binding its panel: {stderr}");
-    }
+    // The software driver is present. A successful device startup also logs
+    // "Vulkan", so matching that text can hide later panel protocol failures.
+    assert_eq!(
+        bound,
+        Some(true),
+        "shell exited or timed out before binding its panel: {}",
+        stderr_of(&shell)
+    );
     // The persistent Dock maps the panel, reserves its edge and reports it.
     let docked = pump(&mut server, &mut shell, Duration::from_secs(10), |server| {
         server.shell_panel_presented()
@@ -268,27 +285,30 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
         "the Control Center must expand the Dock buffer and request its next frame: {}",
         stderr_of(&shell)
     );
-    // Order the snapshot after requests already queued by the opening frame.
-    assert!(server.ping_shell_client());
-    assert_eq!(
-        pump(&mut server, &mut shell, Duration::from_secs(2), |s| {
-            s.shell_liveness() != tessera_wayland::ShellLiveness::Awaiting
-        }),
-        Some(true)
-    );
-    let held = generation(&server);
-    for _ in 0..3 {
+    let heartbeat = |server: &mut tessera_wayland::Server, shell: &mut Shell| {
         assert!(server.ping_shell_client());
         assert_eq!(
-            pump(&mut server, &mut shell, Duration::from_secs(2), |s| {
+            pump(server, shell, Duration::from_secs(2), |s| {
                 s.shell_liveness() != tessera_wayland::ShellLiveness::Awaiting
             }),
             Some(true)
         );
+    };
+    // Expanding the input region sends wl_pointer.enter. The first pong
+    // can share its dispatch batch and precede the resulting hover repaint.
+    // A second ping, issued only after that pong, crosses the shell's tick.
+    // Keep frame callbacks withheld throughout both round trips.
+    heartbeat(&mut server, &mut shell);
+    heartbeat(&mut server, &mut shell);
+    assert!(server.frame_callbacks_pending());
+    let held = generation(&server);
+    for _ in 0..3 {
+        heartbeat(&mut server, &mut shell);
         assert_eq!(
             generation(&server),
             held,
-            "a heartbeat advanced the animation"
+            "a heartbeat advanced the animation: {}",
+            stderr_of(&shell)
         );
     }
     server.send_frame_callbacks(
@@ -317,37 +337,87 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
         "the closed Control Center retained its expanded buffer"
     );
 
-    // Notifications and presentation commands reach the shell without
-    // disturbing it.
+    // Observe the actual client geometry after live configuration changes.
+    // The retained snapshot by itself must never present a banner.
+    use tessera_desktop::hot_zone::{HotZoneBinding, HotZoneSlot, HotZoneTarget};
+    use tessera_wayland::{ShellCommand, ShellPresentMode, ShellSurface};
+    let cards = |s: &tessera_wayland::Server| {
+        s.shell_backdrop_bodies()
+            .iter()
+            .filter(|body| body.bounds[2] == 396. && body.bounds[3] == 78.)
+            .map(|body| body.bounds)
+            .collect::<Vec<_>>()
+    };
+    assert!(cards(&server).is_empty());
     ipc.broadcast(tessera_protocol::Event::Notified {
-        notification: Notification {
-            id: 1,
-            summary: "Shell end-to-end".into(),
-            body: "posted by the test".into(),
-            app_id: None,
-            external_id: None,
-            at_ms: 0,
-        },
+        notification: notification(1),
     });
-    for mode in [
-        tessera_wayland::ShellPresentMode::Open,
-        tessera_wayland::ShellPresentMode::Close,
-    ] {
-        assert!(
-            server.send_shell_command(&tessera_wayland::ShellCommand::Present {
-                surface: tessera_wayland::ShellSurface::ControlCenter,
-                mode,
-            })
-        );
-        assert_eq!(
-            pump_frames(&mut server, &mut shell, Duration::from_millis(300), |_| {
-                false
-            }),
-            Some(false),
-            "tessera-shell exited: {}",
-            stderr_of(&shell)
-        );
+    assert_eq!(
+        pump_frames(&mut server, &mut shell, Duration::from_secs(3), |s| {
+            cards(s).iter().any(|r| r[0] > 380. && r[1] < 20.)
+        }),
+        Some(true),
+        "no upper-right banner: {:?}",
+        server.shell_backdrop_bodies()
+    );
+    assert!(!server.shell_immersive());
+    {
+        let mut settings = handler.settings.lock().unwrap();
+        settings.revision = 1;
+        settings.hot_zones.bindings = Some(vec![HotZoneBinding::new(
+            HotZoneSlot::BottomLeft,
+            HotZoneTarget::Notifications,
+        )]);
     }
+    ipc.broadcast(tessera_protocol::Event::SettingsChanged { revision: 1 });
+    assert_eq!(
+        pump_frames(&mut server, &mut shell, Duration::from_secs(3), |s| {
+            cards(s).iter().any(|r| r[0] < 20. && r[1] > 350.)
+        }),
+        Some(true),
+        "the live banner missed the new anchor: {:?}",
+        server.shell_backdrop_bodies()
+    );
+    assert!(server.send_shell_command(&ShellCommand::Present {
+        surface: ShellSurface::Notifications,
+        mode: ShellPresentMode::Open
+    }));
+    assert_eq!(
+        pump_frames(&mut server, &mut shell, Duration::from_secs(5), |s| {
+            s.shell_immersive()
+                && cards(s).len() == 1
+                && cards(s)[0][0] < 20.
+                && cards(s)[0][1] > 300.
+        }),
+        Some(true),
+        "history did not follow the banner: {:?}",
+        server.shell_backdrop_bodies()
+    );
+    // A late close for the previous surface must leave the current one open.
+    assert!(server.send_shell_command(&ShellCommand::Present {
+        surface: ShellSurface::ControlCenter,
+        mode: ShellPresentMode::Close
+    }));
+    ipc.broadcast(tessera_protocol::Event::Notified {
+        notification: notification(2),
+    });
+    assert_eq!(
+        pump_frames(&mut server, &mut shell, Duration::from_millis(500), |s| !s
+            .shell_immersive()
+            || cards(s).len() != 1),
+        Some(false)
+    );
+    assert!(server.send_shell_command(&ShellCommand::Present {
+        surface: ShellSurface::Notifications,
+        mode: ShellPresentMode::Close
+    }));
+    assert_eq!(
+        pump_frames(&mut server, &mut shell, Duration::from_secs(2), |s| {
+            !s.shell_immersive() && cards(s).is_empty() && panel_size(s).1 <= dock_size.1
+        }),
+        Some(true),
+        "history replayed a consumed banner after closing"
+    );
 
     assert!(server.ping_shell_client());
     assert_eq!(

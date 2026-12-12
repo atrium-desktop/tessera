@@ -23,9 +23,9 @@ mod tests;
 
 pub use extensions::SecurityContextMetadata;
 pub use extensions::{
-    ShellBackdropBody, ShellCommand, ShellDock, ShellDockEdge, ShellHotZoneSlot, ShellLivePreview,
-    ShellLiveness, ShellOsd, ShellOsdKind, ShellPresentMode, ShellRequest, ShellReservation,
-    ShellSessionAction, ShellSurface,
+    ShellBackdropBody, ShellCommand, ShellDock, ShellDockEdge, ShellHotZoneSlot, ShellLiveness,
+    ShellOsd, ShellOsdKind, ShellPresentMode, ShellRequest, ShellReservation, ShellSessionAction,
+    ShellSurface,
 };
 pub(crate) use protocol::*;
 pub use server::{
@@ -2138,6 +2138,9 @@ pub(crate) struct State {
     pub(crate) shell_revision: u64,
     /// Requests from the current shell generation awaiting the runtime.
     pub(crate) shell_requests: std::collections::VecDeque<extensions::ShellRequest>,
+    /// Pre-authenticated supervised Wayland input-method connection (ADR-0307).
+    pub(crate) input_method_client: *mut ffi::wl_client,
+    pub(crate) input_method_generation: u64,
     pub(crate) session_lock: *mut c_void,
     pub(crate) session_lock_phase: SessionLockPhase,
     pub(crate) session_lock_epoch: u64,
@@ -2318,6 +2321,13 @@ unsafe extern "C" fn client_destroyed(listener: *mut ffi::wl_listener, _data: *m
                 log::info!(
                     "[server] shell generation {} disconnected",
                     state.shell_generation
+                );
+            }
+            if std::ptr::eq(state.input_method_client, record.client) {
+                state.input_method_client = std::ptr::null_mut();
+                log::info!(
+                    "[server] input method generation {} disconnected",
+                    state.input_method_generation
                 );
             }
             state.client_initial_interaction_domains.remove(&record.id);

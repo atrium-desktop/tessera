@@ -336,7 +336,6 @@ mod tests {
                 opaque: true,
                 source: Some(ScanoutSource::full(800, 600)),
                 scene_feedback: false,
-                color_managed: false,
             }),
             Some(&surface),
             OverlayPlaneFacts {

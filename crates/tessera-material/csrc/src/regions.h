@@ -49,6 +49,10 @@ static inline bool liquid_glass_group_is_valid(const tessera_material_liquid_gla
         return false;
     if (group->curvature > 1.0f || group->contact_ao > 1.0f || group->ambient_fresnel > 1.0f)
         return false;
+    if (group->beak.side > TESSERA_MATERIAL_BEAK_RIGHT || !isfinite(group->beak.offset) ||
+        !isfinite(group->beak.width) || !isfinite(group->beak.height) ||
+        group->beak.width < 0.0f || group->beak.height < 0.0f)
+        return false;
     for (uint32_t j = 0; j < group->shape_count; ++j) {
         if (!liquid_glass_finite_rect(group->shapes[j].bounds) ||
             !isfinite(group->shapes[j].corner_radius))
@@ -89,6 +93,17 @@ liquid_glass_group_dispatch_bounds(const tessera_material_liquid_glass_group *gr
         y0 = fminf(y0, second.y);
         x1 = fmaxf(x1, second.x + second.w);
         y1 = fmaxf(y1, second.y + second.h);
+    }
+    if (group->beak.side != TESSERA_MATERIAL_BEAK_NONE && isfinite(group->beak.height) &&
+        group->beak.height > 0.0f) {
+        if (group->beak.side == TESSERA_MATERIAL_BEAK_BOTTOM)
+            y1 += group->beak.height;
+        else if (group->beak.side == TESSERA_MATERIAL_BEAK_TOP)
+            y0 -= group->beak.height;
+        else if (group->beak.side == TESSERA_MATERIAL_BEAK_LEFT)
+            x0 -= group->beak.height;
+        else if (group->beak.side == TESSERA_MATERIAL_BEAK_RIGHT)
+            x1 += group->beak.height;
     }
 
     float pad = fmaxf(fmaxf(group->blend_radius, 0.0f), fmaxf(shadow_reach, 0.0f)) + 2.0f;

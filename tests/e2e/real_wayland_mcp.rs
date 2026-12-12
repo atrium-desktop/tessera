@@ -35,10 +35,12 @@
 //!    recovers the dispatched receipt, then `interaction_domain_reset` returns
 //!    control cleanly to `HUMAN_INTERACTION_DOMAIN`.
 
+mod applications;
+
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -236,6 +238,7 @@ struct RecordedWaylandEvents {
     pointer_buttons: Vec<(u32, u32)>,
     keyboard_keys: Vec<(u32, u32)>,
     committed_texts: Vec<String>,
+    saves: Vec<Result<(), std::io::ErrorKind>>,
 }
 
 struct RealClientState {
@@ -253,6 +256,7 @@ struct RealClientState {
     configured: bool,
     buffer_committed: bool,
     paint_buttons: bool,
+    save_path: Option<PathBuf>,
     pending_commit_text: Option<String>,
     events: Arc<Mutex<RecordedWaylandEvents>>,
 }
@@ -458,6 +462,22 @@ impl Dispatch<wl_pointer::WlPointer, ()> for RealClientState {
                     _ => 0,
                 };
                 ev.pointer_buttons.push((button, raw));
+                // The editor independently attempts a non-overwriting save.
+                // A second successful dispatch must surface a real file error.
+                if button == 0x110
+                    && raw == 0
+                    && let Some(path) = state.save_path.as_ref()
+                    && ev.pointer_motions.last().is_some_and(|(x, y)| {
+                        (40.0..200.0).contains(x) && (40.0..100.0).contains(y)
+                    })
+                {
+                    let result = std::fs::File::create_new(path).and_then(|mut f| {
+                        f.write_all(b"Draft\n")?;
+                        f.write_all(ev.committed_texts.concat().as_bytes())?;
+                        f.sync_all()
+                    });
+                    ev.saves.push(result.map_err(|err| err.kind()));
+                }
             }
             _ => {}
         }
@@ -574,8 +594,14 @@ fn commit_shm_buffer(state: &mut RealClientState, qh: &QueueHandle<RealClientSta
 use std::os::fd::AsRawFd;
 
 enum ClientCmd {
+    SetContent(
+        zwp_text_input_v3::ContentHint,
+        zwp_text_input_v3::ContentPurpose,
+        mpsc::Sender<()>,
+    ),
     SetEmptyInputRegion(mpsc::Sender<()>),
     RestoreFullInputRegion(mpsc::Sender<()>),
+    Sync(mpsc::Sender<()>),
     Stop,
 }
 
@@ -583,7 +609,7 @@ fn spawn_real_wayland_client(
     socket_path: PathBuf,
     title: &'static str,
     app_id: &'static str,
-    paint_buttons: bool,
+    save_path: Option<PathBuf>,
     cmd_rx: mpsc::Receiver<ClientCmd>,
 ) -> (
     Arc<Mutex<RecordedWaylandEvents>>,
@@ -614,7 +640,8 @@ fn spawn_real_wayland_client(
             xdg_toplevel: None,
             configured: false,
             buffer_committed: false,
-            paint_buttons,
+            paint_buttons: save_path.is_some(),
+            save_path,
             pending_commit_text: None,
             events: events_clone,
         };
@@ -649,6 +676,20 @@ fn spawn_real_wayland_client(
         loop {
             match cmd_rx.try_recv() {
                 Ok(ClientCmd::Stop) | Err(mpsc::TryRecvError::Disconnected) => break,
+                Ok(ClientCmd::Sync(ack)) => {
+                    queue
+                        .roundtrip(&mut state)
+                        .expect("sync client wire events");
+                    ack.send(()).unwrap();
+                }
+                Ok(ClientCmd::SetContent(hint, purpose, ack)) => {
+                    for ti in &state.text_inputs {
+                        ti.set_content_type(hint, purpose);
+                        ti.commit();
+                    }
+                    queue.roundtrip(&mut state).unwrap();
+                    ack.send(()).unwrap();
+                }
                 Ok(ClientCmd::SetEmptyInputRegion(ack)) => {
                     let comp = state.compositor.as_ref().unwrap();
                     let region = comp.create_region(&qh, ());
@@ -725,8 +766,14 @@ enum CompositorOp {
         actor: ActorBinding,
         scope: Scope,
         domain: InteractionDomainId,
-        action_id: u64,
+        key: tessera_protocol::ActorActionKey,
         reply: mpsc::Sender<Result<ActionDisposition, String>>,
+    },
+    ValidateCursor {
+        principal: Option<tessera_authority::authority::ActorPrincipal>,
+        domain: InteractionDomainId,
+        cursor: String,
+        reply: mpsc::Sender<bool>,
     },
     Wait {
         actor: ActorBinding,
@@ -736,6 +783,8 @@ enum CompositorOp {
         predicate: ActorWaitPredicate,
         reply: mpsc::Sender<Result<ActorWaitOutcome, String>>,
     },
+    ReclaimBeforeNextAction,
+    Close(WindowId),
     PhysicalTypeKeys {
         window: WindowId,
         codes: Vec<u32>,
@@ -763,16 +812,24 @@ fn spawn_real_wayland_compositor(
                 .join(server.socket());
         ready_tx.send(wl_socket_path).unwrap();
 
-        let mut observations = ObservationLeaseRegistry::new();
+        let mut observations = ObservationLeaseRegistry::try_new().unwrap();
         let lifetime = observations.compositor_lifetime();
         let mut dispositions = ActionDispositionRegistry::new(lifetime);
-        let change_log = ActorChangeLog::new(lifetime);
+        let mut change_log = ActorChangeLog::new(lifetime);
+        let mut reclaim_before_action = false;
         let keymap = tessera_desktop::keybind::Keymap::default();
 
         loop {
             server.dispatch();
+            // A toolkit waits for the previous frame before drawing its next state.
+            server.send_frame_callbacks(
+                server.monotonic_ms(),
+                tessera_wayland::PresentedSurfaces::All,
+            );
+            server.presentation_complete();
             match op_rx.recv_timeout(Duration::from_millis(5)) {
                 Ok(CompositorOp::Shutdown) => break,
+                Ok(CompositorOp::Close(id)) => server.close_toplevel(id),
                 Ok(CompositorOp::Windows(reply)) => {
                     let _ = reply.send(server.derive_visible_windows(None).windows);
                 }
@@ -940,7 +997,7 @@ fn spawn_real_wayland_compositor(
                         let mapping = CaptureImageMapping {
                             raster_width: rw,
                             raster_height: rh,
-                            crop_rect: crop,
+                            physical_origin: crop.origin,
                             scale_milli: 1000,
                             output_transform: 0,
                         };
@@ -974,12 +1031,27 @@ fn spawn_real_wayland_compositor(
                     })();
                     let _ = reply.send(res);
                 }
+                Ok(CompositorOp::ReclaimBeforeNextAction) => reclaim_before_action = true,
                 Ok(CompositorOp::Act {
                     actor,
                     scope,
                     intent,
                     reply,
                 }) => {
+                    // Simulate compositor input priority after IPC admission but before
+                    // dispatch, using the same plan as physical takeover without a shell.
+                    if std::mem::take(&mut reclaim_before_action) {
+                        let snapshot = server.interaction_domain_snapshot();
+                        server
+                            .transact_interaction_domains(
+                                Some(snapshot.revision),
+                                &snapshot.reclaim_mutations(),
+                            )
+                            .unwrap();
+                        observations.discard_all();
+                        change_log.invalidate_all();
+                        server.dispatch();
+                    }
                     let reserved_id = observations.peek_action_id(&actor, &intent.observation);
                     let outcome = (|| -> Result<ActInInteractionDomainOutcome, (Option<u64>, ActorActionRefusal)> {
                         let current = server
@@ -1092,19 +1164,31 @@ fn spawn_real_wayland_compositor(
                     actor,
                     scope,
                     domain,
-                    action_id,
+                    key,
                     reply,
                 }) => {
                     let res = dispositions
                         .lookup(
                             actor.principal.as_ref(),
                             domain,
-                            action_id,
+                            key,
                             |d| scope.permits_interaction_domain(d),
                             |w| scope.permits_window(w),
                         )
                         .map_err(str::to_owned);
                     let _ = reply.send(res);
+                }
+                Ok(CompositorOp::ValidateCursor {
+                    principal,
+                    domain,
+                    cursor,
+                    reply,
+                }) => {
+                    let _ = reply.send(
+                        change_log
+                            .validate_cursor(principal.as_ref(), domain, &cursor)
+                            .is_ok(),
+                    );
                 }
                 Ok(CompositorOp::Wait {
                     actor,
@@ -1344,7 +1428,7 @@ impl Handler for RealWaylandIpcHandler {
         _scope_name: Option<&str>,
         scope: Scope,
         interaction_domain: InteractionDomainId,
-        action_id: u64,
+        key: tessera_protocol::ActorActionKey,
     ) -> Result<ActionDisposition, String> {
         let (reply, rx) = mpsc::channel();
         self.tx
@@ -1352,11 +1436,28 @@ impl Handler for RealWaylandIpcHandler {
                 actor: Self::actor_binding(conn_id, subject),
                 scope,
                 domain: interaction_domain,
-                action_id,
+                key,
                 reply,
             })
             .map_err(|_| "compositor gone".to_owned())?;
         rx.recv().map_err(|_| "compositor gone".to_owned())?
+    }
+    fn actor_view_current(
+        &self,
+        principal: Option<&tessera_authority::authority::ActorPrincipal>,
+        domain: InteractionDomainId,
+        cursor: &str,
+    ) -> bool {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(CompositorOp::ValidateCursor {
+                principal: principal.cloned(),
+                domain,
+                cursor: cursor.to_owned(),
+                reply,
+            })
+            .is_ok()
+            && rx.recv().unwrap_or(false)
     }
     fn wait_for_interaction_domain_change(
         &self,
@@ -1390,7 +1491,6 @@ impl Handler for RealWaylandIpcHandler {
 
 struct McpAiClient {
     child: Child,
-    stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
 }
@@ -1406,20 +1506,26 @@ impl McpAiClient {
             .env("TESSERA_MCP_LABEL", "Real Wayland E2E AI")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .env("TESSERA_MCP_REVOKE_ON_EXIT", "false")
+            .env("TESSERA_MCP_TRACE", "1")
+            .stderr(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(runtime_dir.join("bridge.jsonl"))
+                    .unwrap(),
+            )
             .spawn()
             .expect("spawn tessera-mcp serve");
-        let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         Self {
             child,
-            stdin,
             stdout,
             next_id: 1,
         }
     }
 
-    fn request(&mut self, method: &str, mut params: Value) -> Value {
+    fn send_request(&mut self, method: &str, mut params: Value) {
         let id = self.next_id;
         self.next_id += 1;
         params.as_object_mut().unwrap().insert(
@@ -1435,11 +1541,23 @@ impl McpAiClient {
             "method": method,
             "params": params
         });
-        writeln!(self.stdin, "{msg}").unwrap();
-        self.stdin.flush().unwrap();
+        let stdin = self.child.stdin.as_mut().unwrap();
+        writeln!(stdin, "{msg}").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.send_request(method, params);
+        self.receive_response()
+    }
+
+    fn receive_response(&mut self) -> Value {
         let mut line = String::new();
         assert!(self.stdout.read_line(&mut line).unwrap() > 0);
-        serde_json::from_str(&line).unwrap()
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["jsonrpc"], "2.0");
+        assert_eq!(reply["id"], self.next_id - 1, "unexpected MCP response id");
+        reply
     }
 
     fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
@@ -1447,6 +1565,19 @@ impl McpAiClient {
             "tools/call",
             json!({ "name": name, "arguments": arguments }),
         )
+    }
+
+    fn finish(mut self) {
+        drop(self.child.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert!(status.success(), "bridge failed on EOF: {status}");
+                return;
+            }
+            assert!(Instant::now() < deadline, "bridge did not exit on EOF");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn kill_hard(mut self) {
@@ -1463,7 +1594,8 @@ impl Drop for McpAiClient {
 }
 
 fn tool_json(resp: &Value) -> Value {
-    assert!(resp.get("error").is_none(), "JSON-RPC error: {resp}");
+    assert!(resp.get("error").is_none(), "JSON-RPC request failed");
+    assert_eq!(resp["result"]["isError"], false, "MCP tool failed");
     let text = resp["result"]["content"]
         .as_array()
         .unwrap()
@@ -1471,10 +1603,19 @@ fn tool_json(resp: &Value) -> Value {
         .find(|item| item["type"] == "text")
         .and_then(|item| item["text"].as_str())
         .unwrap();
-    serde_json::from_str(text).unwrap()
+    let parsed: Value = serde_json::from_str(text).unwrap();
+    assert!(
+        parsed == resp["result"]["structuredContent"],
+        "MCP content mismatch"
+    );
+    parsed
 }
 
 fn ai_vision_find_green_save_button(resp: &Value) -> (i32, i32) {
+    green_target(resp).expect("green target in the directed capture")
+}
+
+fn green_target(resp: &Value) -> Option<(i32, i32)> {
     let img_b64 = resp["result"]["content"]
         .as_array()
         .unwrap()
@@ -1496,11 +1637,7 @@ fn ai_vision_find_green_save_button(resp: &Value) -> (i32, i32) {
             }
         }
     }
-    assert!(
-        count > 100,
-        "AI vision must locate green [Save] button in real Wayland client SHM buffer"
-    );
-    ((sum_x / count) as i32, (sum_y / count) as i32)
+    (count > 100).then(|| ((sum_x / count) as i32, (sum_y / count) as i32))
 }
 
 #[test]
@@ -1540,7 +1677,7 @@ fn e2e_real_wayland_windows_concurrent_human_typing_vision_click_and_chinese_tex
         wl_socket.clone(),
         "Real Wayland Mock Editor",
         "org.tessera.RealEditor",
-        true,
+        Some(root.join("document.txt")),
         editor_cmd_rx,
     );
     let (human_cmd_tx, human_cmd_rx) = mpsc::channel();
@@ -1548,7 +1685,7 @@ fn e2e_real_wayland_windows_concurrent_human_typing_vision_click_and_chinese_tex
         wl_socket,
         "Real Human Terminal",
         "org.tessera.RealTerminal",
-        false,
+        None,
         human_cmd_rx,
     );
 
@@ -1597,13 +1734,17 @@ fn e2e_real_wayland_windows_concurrent_human_typing_vision_click_and_chinese_tex
 
     // AI ensures its Agent Interaction Domain and transfers ONLY the Editor window!
     let _ensured = tool_json(&ai.call_tool("interaction_domain_ensure", json!({})));
+    let preview = tool_json(&ai.call_tool(
+        "interaction_domain_preview_transfer",
+        json!({"window_id": editor_win_id.0}),
+    ));
+    assert_eq!(
+        preview["transfer"]["expected_members"],
+        json!([editor_win_id.0])
+    );
     let transferred = tool_json(&ai.call_tool(
         "interaction_domain_transfer_window",
-        json!({
-            "window_id": editor_win_id.0,
-            "target": "agent",
-            "expected_members": [editor_win_id.0]
-        }),
+        preview["transfer"].clone(),
     ));
     assert_eq!(transferred["status"], "committed");
 
@@ -1614,7 +1755,19 @@ fn e2e_real_wayland_windows_concurrent_human_typing_vision_click_and_chinese_tex
     let action_id_1 = cap["action_id"].as_u64().unwrap();
     let (save_px, save_py) = ai_vision_find_green_save_button(&cap_resp);
 
-    // 6. Simultaneously, physical human types KEY_H (35) and KEY_I (23) into `RealHumanTerminal`!
+    // Submit the click and physical keyboard input without waiting on either reply.
+    ai.send_request(
+        "tools/call",
+        json!({
+            "name": "interaction_domain_act",
+            "arguments": {
+                "target_window_id": editor_win_id.0,
+                "observation_token": token1,
+                "coordinate_space": "capture_pixel",
+                "actions": [{"type": "click", "x": save_px, "y": save_py, "button": "left"}]
+            }
+        }),
+    );
     let (typed_tx, typed_rx) = mpsc::channel();
     comp_tx
         .send(CompositorOp::PhysicalTypeKeys {
@@ -1625,20 +1778,23 @@ fn e2e_real_wayland_windows_concurrent_human_typing_vision_click_and_chinese_tex
         .unwrap();
     typed_rx.recv().unwrap();
 
-    // 7. AI clicks the green [Save] button using `capture_pixel` coordinates!
-    let act1 = tool_json(&ai.call_tool(
-        "interaction_domain_act",
-        json!({
-            "target_window_id": editor_win_id.0,
-            "observation_token": token1,
-            "coordinate_space": "capture_pixel",
-            "actions": [
-                {"type": "click", "x": save_px, "y": save_py, "button": "left"}
-            ]
-        }),
-    ));
+    let act1 = tool_json(&ai.receive_response());
     assert_eq!(act1["disposition"], "dispatched");
     assert_eq!(act1["receipt"]["action_id"], action_id_1);
+    assert_eq!(act1["application_confirmed"], false);
+    assert!(cap["compositor_lifetime"].is_string());
+    assert_eq!(
+        act1["receipt"]["compositor_lifetime"],
+        cap["compositor_lifetime"]
+    );
+    let wait = tool_json(&ai.call_tool(
+        "interaction_domain_wait",
+        json!({
+            "after_cursor":act1["receipt"]["view_cursor"], "timeout_ms":0,
+            "predicate":{"type":"window_closed","window_id":editor_win_id.0}
+        }),
+    ));
+    assert_eq!(wait["outcome"]["status"], "timeout");
 
     // Wait briefly for the real Wayland client thread to read its socket events.
     let click_deadline = Instant::now() + Duration::from_secs(2);
@@ -1674,6 +1830,11 @@ fn e2e_real_wayland_windows_concurrent_human_typing_vision_click_and_chinese_tex
             ed_ev.pointer_buttons,
             vec![(0x110, 1), (0x110, 0)],
             "RealWaylandEditor must receive balanced BTN_LEFT press+release"
+        );
+        assert_eq!(ed_ev.saves, [Ok(())]);
+        assert_eq!(
+            std::fs::read(root.join("document.txt")).unwrap(),
+            b"Draft\n"
         );
         assert!(
             ed_ev.keyboard_keys.is_empty(),
@@ -1725,6 +1886,47 @@ fn e2e_real_wayland_windows_concurrent_human_typing_vision_click_and_chinese_tex
         "Human terminal must never receive Agent committed text"
     );
 
+    // The real v3 wire values are authoritative, including sensitive hints on ordinary fields.
+    use zwp_text_input_v3::{ContentHint as Hint, ContentPurpose as Purpose};
+    for (hint, purpose, allowed) in [
+        (Hint::empty(), Purpose::Password, false),
+        (Hint::empty(), Purpose::Pin, false),
+        (Hint::HiddenText, Purpose::Normal, false),
+        (Hint::SensitiveData, Purpose::Normal, false),
+        (Hint::empty(), Purpose::Date, true),
+        (Hint::empty(), Purpose::Time, true),
+    ] {
+        let (tx, rx) = mpsc::channel();
+        editor_cmd_tx
+            .send(ClientCmd::SetContent(hint, purpose, tx))
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let obs = tool_json(&ai.call_tool("interaction_domain_observe", json!({})));
+        let result = tool_json(&ai.call_tool(
+            "interaction_domain_act",
+            json!({
+                "target_window_id": editor_win_id.0,
+                "observation_token": obs["observation_token"],
+                "coordinate_space": "window_local",
+                "actions": [{"type":"commit_text","text": if allowed { "1" } else { "blocked" }}],
+            }),
+        ));
+        assert_eq!(
+            result["disposition"],
+            if allowed { "dispatched" } else { "refused" },
+            "{result}"
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while editor_events.lock().unwrap().committed_texts.len() < 3 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        editor_events.lock().unwrap().committed_texts,
+        ["你好 Tessera", "1", "1"]
+    );
+
     // 9. ADR-0300: Real `wl_surface.set_input_region` (empty region) committed
     //    WITHOUT a new buffer must invalidate a pending `capture_pixel` click
     //    with ZERO stale deliveries on the real Wayland client!
@@ -1766,19 +1968,97 @@ fn e2e_real_wayland_windows_concurrent_human_typing_vision_click_and_chinese_tex
         .unwrap();
     ack_rx.recv().unwrap();
 
-    // 10. Crash/restart recovery: hard-kill `tessera-mcp`, respawn, lookup receipt!
+    // Lose the second Save reply at the stdio boundary. The editor has new
+    // text but refuses to overwrite the first file. Never retry the action.
+    let second_capture = ai.call_tool("interaction_domain_capture", json!({}));
+    let (x, y) = ai_vision_find_green_save_button(&second_capture);
+    let second = tool_json(&second_capture);
+    ai.send_request(
+        "tools/call",
+        json!({
+            "name": "interaction_domain_act",
+            "arguments": {
+                "target_window_id": editor_win_id.0,
+                "observation_token": second["observation_token"],
+                "coordinate_space": "capture_pixel",
+                "actions": [{"type": "click", "x": x, "y": y, "button": "left"}]
+            }
+        }),
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while editor_events.lock().unwrap().saves.len() < 2 {
+        assert!(Instant::now() < deadline, "second save was never attempted");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     ai.kill_hard();
     let mut ai_reconnected =
         McpAiClient::spawn(&ipc_socket, &runtime_dir, &data_dir, "real-wl-agent-1");
     let lookup = tool_json(&ai_reconnected.call_tool(
         "interaction_domain_lookup",
-        json!({ "action_id": action_id_1 }),
+        json!({ "action_id": action_id_1, "compositor_lifetime": cap["compositor_lifetime"] }),
     ));
     assert_eq!(lookup["disposition"]["status"], "dispatched");
+    assert_eq!(
+        lookup["disposition"]["receipt"]["compositor_lifetime"],
+        cap["compositor_lifetime"]
+    );
     assert_eq!(lookup["disposition"]["receipt"]["action_id"], action_id_1);
 
+    let recovered = tool_json(&ai_reconnected.call_tool(
+        "interaction_domain_lookup",
+        json!({
+            "action_id": second["action_id"], "compositor_lifetime": second["compositor_lifetime"]
+        }),
+    ));
+    assert_eq!(recovered["disposition"]["status"], "dispatched");
+    assert_eq!(
+        editor_events.lock().unwrap().saves,
+        [Ok(()), Err(std::io::ErrorKind::AlreadyExists)]
+    );
+    assert_eq!(
+        std::fs::read(root.join("document.txt")).unwrap(),
+        b"Draft\n"
+    );
+
+    // Exercise a complete drag and shortcut before reclaiming a held batch.
+    let gesture = tool_json(&ai_reconnected.call_tool("interaction_domain_observe", json!({})));
+    let dispatched = tool_json(&ai_reconnected.call_tool(
+        "interaction_domain_act",
+        json!({
+            "target_window_id": editor_win_id.0,
+            "observation_token": gesture["observation_token"],
+            "coordinate_space": "window_local",
+            "actions": [
+                {"type":"pointer_button","x":210,"y":150,"state":"pressed","button":"left"},
+                {"type":"pointer_move","x":320,"y":180},
+                {"type":"pointer_button","state":"released","button":"left"},
+                {"type":"key","state":"pressed","code":29},
+                {"type":"key_press","code":30},
+                {"type":"key","state":"released","code":29}
+            ]
+        }),
+    ));
+    assert_eq!(dispatched["disposition"], "dispatched");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let events = editor_events.lock().unwrap();
+        if events.keyboard_keys.len() >= 4 {
+            assert_eq!(events.keyboard_keys, [(29, 1), (30, 1), (30, 0), (29, 0)]);
+            assert_eq!(events.pointer_buttons, [(0x110, 1), (0x110, 0)].repeat(3));
+            assert!(events.pointer_motions.contains(&(320.0, 180.0)));
+            break;
+        }
+        drop(events);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        human_events.lock().unwrap().keyboard_keys,
+        [(35, 1), (35, 0), (23, 1), (23, 0)]
+    );
+
     // 11. ADR-0299: Press button + hold Ctrl key on `RealWaylandEditor`, then
-    //     reclaim via `interaction_domain_reset` -> assert REAL balanced wire
+    //     reclaim ahead of queued input and assert balanced wire
     //     releases (`BTN_LEFT=0` and `KEY_LEFTCTRL=0`) arrive on the client!
     let obs_hold = tool_json(&ai_reconnected.call_tool("interaction_domain_observe", json!({})));
     let token_hold = obs_hold["observation_token"].as_str().unwrap().to_owned();
@@ -1789,52 +2069,75 @@ fn e2e_real_wayland_windows_concurrent_human_typing_vision_click_and_chinese_tex
             "observation_token": token_hold,
             "coordinate_space": "window_local",
             "actions": [
-                {"type": "pointer_button", "x": 100, "y": 70, "button": "left", "state": "pressed"},
+                {"type": "pointer_button", "x": 210, "y": 150, "button": "left", "state": "pressed"},
                 {"type": "key", "code": 29, "state": "pressed"}
             ]
         }),
     ));
     assert_eq!(act_hold["disposition"], "dispatched");
 
-    // Wait for pressed events to arrive on the real Wayland client before reclaim.
-    let hold_deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        let ev = editor_events.lock().unwrap();
-        if ev.pointer_buttons.last() == Some(&(0x110, 1))
-            && ev.keyboard_keys.last() == Some(&(29, 1))
-        {
-            break;
+    let sync_clients = || {
+        for client in [&editor_cmd_tx, &human_cmd_tx] {
+            let (ack, rx) = mpsc::channel();
+            client.send(ClientCmd::Sync(ack)).unwrap();
+            rx.recv_timeout(Duration::from_secs(2))
+                .expect("Wayland sync");
         }
-        assert!(
-            Instant::now() < hold_deadline,
-            "held press events did not arrive: {:?}",
-            *ev
-        );
-        drop(ev);
-        std::thread::sleep(Duration::from_millis(15));
+    };
+    sync_clients();
+    {
+        let editor = editor_events.lock().unwrap();
+        assert_eq!(editor.pointer_buttons.last(), Some(&(0x110, 1)));
+        assert_eq!(editor.keyboard_keys.last(), Some(&(29, 1)));
     }
 
-    // Reclaim while button and Ctrl key are held!
+    let queued = tool_json(&ai_reconnected.call_tool("interaction_domain_observe", json!({})));
+    comp_tx.send(CompositorOp::ReclaimBeforeNextAction).unwrap();
+    let blocked = tool_json(&ai_reconnected.call_tool(
+        "interaction_domain_act",
+        json!({
+            "target_window_id":editor_win_id.0,"observation_token":queued["observation_token"],
+            "coordinate_space":"window_local","actions":[{"type":"key_press","code":31}]
+        }),
+    ));
+    assert_eq!(blocked["disposition"], "refused");
+    let stale_wait = tool_json(&ai_reconnected.call_tool(
+        "interaction_domain_wait",
+        json!({
+            "after_cursor":queued["view_cursor"],"timeout_ms":0,
+            "predicate":{"type":"window_closed","window_id":editor_win_id.0}
+        }),
+    ));
+    assert_eq!(stale_wait["outcome"]["status"], "gap");
+    assert_eq!(
+        handler
+            .interaction_domains()
+            .interaction_groups
+            .iter()
+            .find(|g| g.windows.contains(&editor_win_id))
+            .unwrap()
+            .control_interaction_domain,
+        HUMAN_INTERACTION_DOMAIN
+    );
+    // A reset must neither be necessary for reclaim to release held input
+    // nor emit duplicate releases. Fence both clients before each assertion.
+    let assert_reclaimed = || {
+        sync_clients();
+        let editor = editor_events.lock().unwrap();
+        assert_eq!(
+            editor.keyboard_keys,
+            [(29, 1), (30, 1), (30, 0), (29, 0), (29, 1), (29, 0)]
+        );
+        assert_eq!(editor.pointer_buttons, [(0x110, 1), (0x110, 0)].repeat(4));
+        assert_eq!(
+            human_events.lock().unwrap().keyboard_keys,
+            [(35, 1), (35, 0), (23, 1), (23, 0)]
+        );
+    };
+    assert_reclaimed();
     let reset = tool_json(&ai_reconnected.call_tool("interaction_domain_reset", json!({})));
     assert_eq!(reset["status"], "revoked");
-
-    let release_deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        let ev = editor_events.lock().unwrap();
-        if ev.pointer_buttons.last() == Some(&(0x110, 0))
-            && ev.keyboard_keys.last() == Some(&(29, 0))
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < release_deadline,
-            "ADR-0299: reclaim must synthesize balanced wire releases on real Wayland client: {:?}",
-            *ev
-        );
-        drop(ev);
-        std::thread::sleep(Duration::from_millis(15));
-    }
-
+    assert_reclaimed();
     let final_snap = handler.interaction_domains();
     assert_eq!(
         final_snap
@@ -1850,9 +2153,9 @@ fn e2e_real_wayland_windows_concurrent_human_typing_vision_click_and_chinese_tex
     drop(ai_reconnected);
     let _ = editor_cmd_tx.send(ClientCmd::Stop);
     let _ = human_cmd_tx.send(ClientCmd::Stop);
-    let _ = editor_handle.join();
-    let _ = human_handle.join();
-    let _ = comp_tx.send(CompositorOp::Shutdown);
-    let _ = comp_handle.join();
+    editor_handle.join().unwrap();
+    human_handle.join().unwrap();
+    comp_tx.send(CompositorOp::Shutdown).unwrap();
+    comp_handle.join().unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }

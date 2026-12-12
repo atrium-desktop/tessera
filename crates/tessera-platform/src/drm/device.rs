@@ -1412,7 +1412,7 @@ impl DrmBackend {
     /// Replaces the framebuffer on an already-active KMS overlay plane without
     /// acquiring a Vulkan frame or rewriting the Primary plane. Activation,
     /// deactivation, geometry/plane changes, and Primary-damaged frames must
-    /// continue to flow through [`Self::present_render_targets_with_overlay`]
+    /// continue to flow through [`Self::present_render_targets_with_overlays`]
     /// or [`Self::present_with_overlay`].
     pub fn present_overlay_only(
         &mut self,

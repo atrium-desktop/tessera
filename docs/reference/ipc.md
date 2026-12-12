@@ -1,6 +1,6 @@
 # IPC Reference
 
-The tessera IPC is protocol version 38, carried as length-framed JSON over the
+The tessera IPC is protocol version 40, carried as length-framed JSON over the
 owner-only Unix socket at `$XDG_RUNTIME_DIR/tessera.sock`, or at
 `$TESSERA_IPC_SOCKET` when that is set (see [Socket Path](#socket-path)). Every connection starts
 with `Hello`; commands are accepted only after capability and scope checks.
@@ -93,13 +93,15 @@ survive; its execution session cannot.
 | `GetInteractionDomains` | `InteractionDomains` | `query`; Actor: `ObserveInteractionDomains` |
 | `GetSettings` | `Settings` with a revisioned snapshot | `query`; Actor: `ObserveSettings` |
 | `GetSystemStatus` | `SystemStatus` with a live snapshot | `query`; Actor: `ObserveSystem` |
-| `GetFrameStats` | `FrameStats` with `compositor_pid`, rolling 256-frame timing percentiles, KMS bypass path counts, stage averages/maximums, and recent watchdog stalls (ADR-0292) | `query`; Actor: `ObserveSystem` |
+| `GetFrameStats` | `FrameStats` with `compositor_pid`, rolling 256-frame timing percentiles, KMS bypass path counts, physical pixel totals for acquired targets (`damage_px_window`, `repaint_px_window`, `target_px_window`, default zero), stage averages/maximums, and recent watchdog stalls (ADR-0292) | `query`; Actor: `ObserveSystem` |
 | `InteractionDomain { action }` | `InteractionDomain` with a commit receipt | `interaction_domain` + explicit scope op |
 | `Settings { expected_revision, action }` | `SettingsApplied` with a commit receipt | `session` |
 | `CaptureOutput` | `CaptureOutput` | `control` + explicit scope op |
 | `CaptureInteractionDomain { interaction_domain, region }` | `CaptureInteractionDomain` | `interaction_domain` + `CaptureInteractionDomain` scope op |
 | `ObserveInteractionDomain { interaction_domain }` | `InteractionDomainObserved` | `query` + `ObserveInteractionDomain` scope op |
-| `ActInInteractionDomain { intent }` | `ActorActionCommitted` | `input` + `InjectInteractionDomainInput` scope op |
+| `ActInInteractionDomain { intent }` | `ActorActionCommitted`, `ActorActionRefused` or `ActorActionUncertain` | `input` + `InjectInteractionDomainInput` scope op |
+| `LookupActorAction { interaction_domain, key }` | `ActorActionDisposition` | `query` + `ObserveInteractionDomain` scope op |
+| `WaitForInteractionDomainChange { interaction_domain, after_cursor, predicate, timeout_ms }` | `InteractionDomainChangeWaited` | `query` + `ObserveInteractionDomain`, plus `CaptureInteractionDomain` for region updates |
 | `RequestResourceGrant { resource, ttl_ms, uses }` | `ResourceGranted` | matching Actor capability; exact-resource confirmation when gated or payment |
 | `ConsumeResourceGrant { id, resource }` | `ResourceGrantConsumed` | owning live Actor session and exact resource |
 | `RevokeResourceGrant { id }` | `ResourceGrantRevoked` | owning live Actor session |
@@ -372,6 +374,7 @@ compositor configuration.
 | Field | Type | Meaning |
 |-------|------|---------|
 | `revision` | unsigned integer | Monotonic settings revision. |
+| `hot_zones` | `HotZoneSettings` | Current `dock_position` and ordered `bindings`. A null list tracks defaults. An empty list disables perimeter triggers. |
 | `input` | `InputStatus` | Effective keyboard profile plus touchpad/mouse status: profile, detected devices, capabilities, configurability, and active absolute-device output mappings. |
 | `display` | `DisplayStatus` | Default topology, connected outputs (`role`, `role_source`, advertised modes, geometry), configurability, and the last apply error. |
 | `preferences` | `DesktopPreferences` | Complete effective desktop profile after configuration defaults and explicit startup overrides. |
@@ -415,6 +418,7 @@ Nonzero stage times must be strictly increasing in the order shown.
 | `SetDisplayTopology` | `auto`, `extend`, or `mirror` | Persist `[display] topology` and re-resolve connectors without an explicit role. |
 | `SetDesktopPreferences` | complete `DesktopPreferences` | Validate, atomically persist the `[appearance]` and preference-related `[ui]` fields, apply chrome and cursor policy, and refresh application icons. |
 | `SetIdle` | complete `IdleSettings` | Validate and atomically persist `[idle]`, then replace the supervised idle policy client. |
+| `SetHotZones` | `bindings` as an ordered array of `HotZoneBinding` or null | Requires protocol 39 and `WriteSettingsHotZones`. Validate and persist only the [binding list](config.md#hot-zones), then refresh active slots and sheet placement. |
 | `SetDock` | complete `DockSettings` | Validate, atomically persist the `[dock]` presentation fields, and apply the minimize flight style to the compositor. |
 
 The operation requires `session` plus a live privileged lease. It is refused
@@ -436,7 +440,7 @@ is active, provided the file still matches the preview baseline. An expired
 preview restores the previous live policy without writing the file.
 
 Display, input (keyboard repeat, mouse and touchpad motion and scrolling),
-desktop appearance, and idle power policy are settings domains in the current
+desktop appearance, Dock, hot zones, wallpaper and idle power policy are settings domains in the current
 snapshot. Accounts and window-rule modules remain unavailable until their
 authoritative services expose typed state and actions.
 See the [Settings Reference](settings.md#pages) and
@@ -584,6 +588,13 @@ after queuing appears as `Effect::Refused` in the mutation journal.
 
 ### Observation-bound Interaction Domain Actions
 
+Native protocol 40 is required for these operations and paired transfers
+([ADR-0309](../adr/0309-reviewed-handoff-and-computer-use-recovery.md)).
+In an agent `InteractionDomainAction::Transact`, every `TransferWindow`
+requires the reviewed `expected_revision` on the transaction and
+`expected_members` on the mutation. Supply the complete group including
+the selected window (1–256 members). A conflict requires a new preview.
+
 `ObserveInteractionDomain { interaction_domain }` returns an `InteractionDomainObservation` without framebuffer
 pixels. Its snapshot contains the Interaction Domain authority revision and
 compositor-owned observed windows. Each window carries its durable window id, application id,
@@ -609,18 +620,24 @@ attempt from a different Actor neither uses nor revokes the owning Actor's
 token.
 
 `ActInInteractionDomain { intent }` names the Interaction Domain, target window, observation token,
-and bounded actions (`actions: Vec<SyntheticInputAction>`). Compositor-owned window targets accept 1–64 prepared
+`coordinate_space` and bounded actions (`actions: Vec<ActorInputAction>`). Compositor-owned window targets accept 1–64 prepared
 actions. On the compositor main loop it atomically checks:
 
 - the token's connection, principal, Interaction Domain, and expiry;
 - the Actor's live capability ceiling, runtime grant, and resource allowlists;
 - unchanged Interaction Domain authority and target window state;
 - an active Interaction Domain seat and current interaction authority; and
-- that pointer positions remain inside the target window's surface extent.
+- the window-local bounds or the directed capture's mapping and receiving
+  surface. Capture coordinates index the original raster. The compositor
+  inverts the transform and scale at the physical pixel centre, including
+  the rounded readback offset.
 
 The complete batch is prepared and validated synchronously before delivery to the window surface.
 A successful `ActorActionCommitted` receipt contains `action_id`, `interaction_domain`,
-`target_window`, `authority_revision`, `actions_applied`, and `committed_mono_ms`.
+`target_window`, `authority_revision`, `actions_applied`, `committed_mono_ms`,
+`compositor_lifetime` and `view_cursor`. Each direct text action is limited
+to 4,000 UTF-8 bytes and requires an enabled, focused text-input-v3 target
+without sensitive hints or a password or PIN purpose.
 The transaction closes the observation-to-dispatch race; it does not roll
 back application business state after the application receives an event.
 
@@ -628,6 +645,17 @@ For `CaptureInteractionDomain`, the compositor refreshes the internal observatio
 only when the encoded capture passes its delivery-time lock and authority
 checks. GPU readback and PNG encoding therefore do not consume the advertised
 15-second client action window, and a disconnected Actor cannot refresh it.
+
+Save the observation's reserved key before dispatch. After a lost reply,
+send `LookupActorAction` with `key = { compositor_lifetime, action_id }`
+(both native u64). A different lifetime or expired history yields
+`unknown`. Reconcile unknown and uncertain outcomes without blind replay.
+
+`WaitForInteractionDomainChange` takes an opaque cursor and a deadline of
+0–30,000 ms. A wait may match a group join, window close or region update.
+Matched results and timeouts undergo another live authorization and cursor
+check at delivery. Re-observe after cancellation or a gap. A repaint alone
+cannot establish application success.
 
 ## Capture
 

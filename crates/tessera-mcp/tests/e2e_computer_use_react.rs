@@ -6,7 +6,7 @@
 //!
 //! Simulates a realistic vision-driven AI Agent interacting with a Mock Desktop
 //! Window:
-//! 1. Side-effect-free `server/discover` + `tools/list` (verifies v38 tools and
+//! 1. Side-effect-free `server/discover` + `tools/list` (verifies v40 tools and
 //!    retirement of `interaction_domain_input`).
 //! 2. `interaction_domain_ensure` + `interaction_domain_transfer_window` with
 //!    `expected_members` race rejection and retry (ADR-0299).
@@ -260,7 +260,7 @@ impl MockCompositorState {
                 HUMAN_INTERACTION_DOMAIN,
             )
             .expect("create two-toplevel editor group");
-        let observations = ObservationLeaseRegistry::new();
+        let observations = ObservationLeaseRegistry::try_new().unwrap();
         let lifetime = observations.compositor_lifetime();
         Self {
             model,
@@ -610,7 +610,10 @@ impl Handler for MockCompositorHandler {
         let mapping = CaptureImageMapping {
             raster_width: width,
             raster_height: height,
-            crop_rect,
+            physical_origin: Point {
+                x: (crop_rect.origin.x as f32 * 1.5).round() as i32,
+                y: (crop_rect.origin.y as f32 * 1.5).round() as i32,
+            },
             scale_milli: 1500,
             output_transform: 0,
         };
@@ -740,7 +743,7 @@ impl Handler for MockCompositorHandler {
         _scope_name: Option<&str>,
         scope: Scope,
         interaction_domain: InteractionDomainId,
-        action_id: u64,
+        key: tessera_protocol::ActorActionKey,
     ) -> Result<ActionDisposition, String> {
         let st = self.state.lock().unwrap();
         let actor = Self::actor_binding(conn_id, subject);
@@ -748,11 +751,25 @@ impl Handler for MockCompositorHandler {
             .lookup(
                 actor.principal.as_ref(),
                 interaction_domain,
-                action_id,
+                key,
                 |d| scope.permits_interaction_domain(d),
                 |w| scope.permits_window(w),
             )
             .map_err(str::to_owned)
+    }
+
+    fn actor_view_current(
+        &self,
+        principal: Option<&ActorPrincipal>,
+        domain: InteractionDomainId,
+        cursor: &str,
+    ) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .change_log
+            .validate_cursor(principal, domain, cursor)
+            .is_ok()
     }
 
     fn wait_for_interaction_domain_change(
@@ -944,7 +961,7 @@ fn e2e_ai_mcp_react_vision_occlusion_chinese_text_and_crash_recovery() {
 
     let mut ai = McpAiClient::spawn(&socket, &runtime_dir, &data_dir, "e2e-agent-1");
 
-    // 1. Discovery & tool catalog (v38 clean break)
+    // 1. Discovery & tool catalog (v40 clean break)
     let disc = ai.request("server/discover", json!({}));
     assert_eq!(disc["result"]["supportedVersions"], json!(["2026-07-28"]));
 
@@ -974,29 +991,28 @@ fn e2e_ai_mcp_react_vision_occlusion_chinese_text_and_crash_recovery() {
     let ensured = tool_json(&ai.call_tool("interaction_domain_ensure", json!({})));
     let domain_id = InteractionDomainId(ensured["interaction_domain_id"].as_u64().unwrap());
 
-    // Stale expected_members (only 101, missing sibling 102) must be rejected!
-    let bad_transfer = ai.call_tool(
-        "interaction_domain_transfer_window",
-        json!({
-            "window_id": EDITOR_WIN.0,
-            "target": "agent",
-            "expected_members": [EDITOR_WIN.0]
-        }),
-    );
-    assert!(
-        bad_transfer.get("error").is_some() || bad_transfer["result"]["isError"] == json!(true),
-        "membership race must be rejected: {bad_transfer}"
-    );
-
-    // Accurate expected_members ([101, 102]) succeeds atomically.
-    let ok_transfer = tool_json(&ai.call_tool(
-        "interaction_domain_transfer_window",
-        json!({
-            "window_id": EDITOR_WIN.0,
-            "target": "agent",
-            "expected_members": [EDITOR_WIN.0, EDITOR_SIBLING_WIN.0]
-        }),
+    let preview = tool_json(&ai.call_tool(
+        "interaction_domain_preview_transfer",
+        json!({"window_id": EDITOR_WIN.0}),
     ));
+    let transfer = &preview["transfer"];
+    assert_eq!(
+        transfer["expected_members"],
+        json!([EDITOR_WIN.0, EDITOR_SIBLING_WIN.0])
+    );
+    assert_eq!(transfer["target"], "agent");
+    for (field, value) in [
+        ("expected_members", json!([EDITOR_WIN.0])),
+        ("expected_members", json!([EDITOR_WIN.0, EDITOR_WIN.0])),
+        ("expected_revision", json!(0)),
+    ] {
+        let mut stale = transfer.clone();
+        stale[field] = value;
+        let rejected = ai.call_tool("interaction_domain_transfer_window", stale);
+        assert_eq!(rejected["result"]["isError"], true, "{rejected}");
+    }
+    let ok_transfer =
+        tool_json(&ai.call_tool("interaction_domain_transfer_window", transfer.clone()));
     assert_eq!(ok_transfer["status"], "committed");
 
     // 3. ReAct Loop #1: Capture -> Vision locates green [Save] -> Sibling repaints -> Click succeeds!
@@ -1125,9 +1141,19 @@ fn e2e_ai_mcp_react_vision_occlusion_chinese_text_and_crash_recovery() {
     //    and recover action_id_1 via `interaction_domain_lookup`!
     ai.kill_hard();
     let mut ai_reconnected = McpAiClient::spawn(&socket, &runtime_dir, &data_dir, "e2e-agent-1");
+    let wrong_lifetime = if cap1["compositor_lifetime"] == "1" {
+        "2"
+    } else {
+        "1"
+    };
+    let missing = tool_json(&ai_reconnected.call_tool(
+        "interaction_domain_lookup",
+        json!({"action_id": action_id_1, "compositor_lifetime": wrong_lifetime}),
+    ));
+    assert_eq!(missing["disposition"]["status"], "unknown");
     let lookup = tool_json(&ai_reconnected.call_tool(
         "interaction_domain_lookup",
-        json!({ "action_id": action_id_1 }),
+        json!({ "action_id": action_id_1, "compositor_lifetime": cap1["compositor_lifetime"] }),
     ));
     assert_eq!(lookup["disposition"]["status"], "dispatched");
     assert_eq!(lookup["disposition"]["receipt"]["action_id"], action_id_1);

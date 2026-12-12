@@ -71,18 +71,19 @@ typedef struct tessera_material_glass_body_row {
     uint32_t tint_color; /* 0xRRGGBB (top byte free) */
     uint32_t shape_count;
     uint32_t has_focus; /* 1 when focus_strength > 0 */
-    uint32_t reserved;
+    uint32_t beak_side; /* tessera_material_beak_side */
     /* Pad to TESSERA_MATERIAL_BODY_STRIDE. The shader's GlassBody pads identically: the row
      * stride is one number shared by both sides, and a mismatch reads the wrong
      * row. Asserted below on both the payload and the total. */
     uint32_t pad0[2];  /* payload 136 -> 144, matching 16-byte alignment of GlassBody (ADR-0156) */
-    uint32_t pad1[28]; /* 112 more -> 256 == TESSERA_MATERIAL_BODY_STRIDE */
+    float beak[4];     /* offset, width, height, reserved (16 bytes: 144 -> 160) */
+    uint32_t pad1[24]; /* 96 more -> 256 == TESSERA_MATERIAL_BODY_STRIDE */
 } tessera_material_glass_body_row;
 
 static_assert(offsetof(tessera_material_glass_body_row, pad0) == 136,
               "tessera_material_glass_body_row payload changed; re-pad the shader's GlassBody");
-static_assert(offsetof(tessera_material_glass_body_row, pad1) == 144,
-              "the shader 16-aligns GlassBody's payload to 144; keep the C row in step");
+static_assert(offsetof(tessera_material_glass_body_row, beak) == 144,
+              "the shader 16-aligns GlassBody's beak payload to 144; keep the C row in step");
 static_assert(sizeof(tessera_material_glass_body_row) == TESSERA_MATERIAL_BODY_STRIDE,
               "tessera_material_glass_body_row must be exactly TESSERA_MATERIAL_BODY_STRIDE bytes: "
               "the shader's "
@@ -237,6 +238,11 @@ tessera_material_glass_make_row(const tessera_material_liquid_glass_group *group
     row.light_y = policy->light_y;
     row.tint_color = group->tint_color & 0x00FFFFFFu;
     row.shape_count = group->shape_count;
+    row.beak_side = group->beak.side <= TESSERA_MATERIAL_BEAK_RIGHT ? group->beak.side : 0u;
+    row.beak[0] = isfinite(group->beak.offset) ? group->beak.offset : 0.0f;
+    row.beak[1] = isfinite(group->beak.width) ? fmaxf(group->beak.width, 0.0f) : 0.0f;
+    row.beak[2] = isfinite(group->beak.height) ? fmaxf(group->beak.height, 0.0f) : 0.0f;
+    row.beak[3] = 0.0f;
     return row;
 }
 

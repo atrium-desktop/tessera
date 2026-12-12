@@ -196,6 +196,7 @@ enum ToolKind {
     InteractionDomainStatus,
     InteractionDomainEnsure,
     InteractionDomainLaunchApp,
+    InteractionDomainPreviewTransfer,
     InteractionDomainTransferWindow,
     InteractionDomainSetState,
     InteractionDomainObserve,
@@ -207,8 +208,12 @@ enum ToolKind {
     WindowCapture,
 }
 
+pub(crate) fn known_tool(name: &str) -> bool {
+    ToolKind::from_name(name).is_some()
+}
+
 impl ToolKind {
-    const ALL: [Self; 25] = [
+    const ALL: [Self; 26] = [
         Self::DesktopSnapshot,
         Self::DesktopJournal,
         Self::AppsList,
@@ -225,6 +230,7 @@ impl ToolKind {
         Self::InteractionDomainStatus,
         Self::InteractionDomainEnsure,
         Self::InteractionDomainLaunchApp,
+        Self::InteractionDomainPreviewTransfer,
         Self::InteractionDomainTransferWindow,
         Self::InteractionDomainSetState,
         Self::InteractionDomainObserve,
@@ -265,6 +271,12 @@ impl ToolKind {
             }
             Self::DesktopJournal => {
                 return grant.capabilities.query && observes(ActorCapability::ObserveJournal);
+            }
+            Self::InteractionDomainPreviewTransfer => {
+                return grant.protocol_version
+                    >= tessera_protocol::COMPUTER_USE_MIN_PROTOCOL_VERSION
+                    && grant.capabilities.query
+                    && observes(ActorCapability::ObserveInteractionDomains);
             }
             Self::InteractionDomainStatus => {
                 return grant.capabilities.query
@@ -324,15 +336,17 @@ impl ToolKind {
             Self::DesktopSnapshot
             | Self::DesktopJournal
             | Self::AppsList
+            | Self::InteractionDomainPreviewTransfer
             | Self::InteractionDomainStatus => {
                 unreachable!("query tools returned above")
             }
         };
-        // RFC-0001: v38 computer-use operations are withheld when connected to
+        // RFC-0001: v40 computer-use operations are withheld when connected to
         // an older server revision rather than degrading silently.
         if matches!(
             self,
-            Self::InteractionDomainObserve
+            Self::InteractionDomainTransferWindow
+                | Self::InteractionDomainObserve
                 | Self::InteractionDomainCapture
                 | Self::InteractionDomainAct
                 | Self::InteractionDomainLookup
@@ -357,8 +371,13 @@ impl ToolKind {
                     | Self::InteractionDomainLookup
                     | Self::InteractionDomainWait
                     | Self::InteractionDomainReset
-                    | Self::WindowCapture
             ) {
+                // Every managed operation resolves the connector's domain through
+                // GetInteractionDomains before using its operation-specific grant.
+                grant.capabilities.query
+                    && observes(ActorCapability::ObserveInteractionDomains)
+                    && requestable
+            } else if self == Self::WindowCapture {
                 // Interaction Domain, input, and pixel-capture operations are never
                 // inherited from an omitted op allowlist; mirror the compositor's
                 // fail-closed rule. Runtime-gated operations stay advertised: calling
@@ -485,10 +504,17 @@ impl ToolKind {
                 false,
                 false,
             ),
+            Self::InteractionDomainPreviewTransfer => definition(
+                "interaction_domain_preview_transfer",
+                "After interaction_domain_ensure, preview every visible member of the window's group, the destination and mirror policy. Review the entire group with the user before passing transfer arguments to interaction_domain_transfer_window.",
+                id_schema("window_id"),
+                true,
+                false,
+            ),
             Self::InteractionDomainTransferWindow => definition(
                 "interaction_domain_transfer_window",
-                "Atomically transfer interaction authority for a window's interaction group into the Agent Interaction Domain or back to the human Interaction Domain. Pass expected_members (the previewed group window ids) to fail closed if group membership changed before commit. Human observation is retained by default when transferring to the Agent Interaction Domain.",
-                json!({"type":"object","properties":{"window_id":{"type":"integer","minimum":1},"target":{"type":"string","enum":["agent","human"]},"retain_source_as_observer":{"type":"boolean"},"expected_members":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"integer","minimum":1}}},"required":["window_id","target"],"additionalProperties":false}),
+                "Transfer a reviewed group. Use the transfer object from interaction_domain_preview_transfer. On conflict preview again and obtain fresh approval.",
+                json!({"type":"object","properties":{"window_id":{"type":"integer","minimum":1},"target":{"type":"string","enum":["agent","human"]},"retain_source_as_observer":{"type":"boolean"},"expected_revision":{"type":"integer","minimum":0},"expected_members":{"type":"array","uniqueItems":true,"minItems":1,"maxItems":256,"items":{"type":"integer","minimum":1}}},"required":["window_id","target","expected_revision","expected_members","retain_source_as_observer"],"additionalProperties":false}),
                 false,
                 false,
             ),
@@ -501,7 +527,7 @@ impl ToolKind {
             ),
             Self::InteractionDomainObserve => definition(
                 "interaction_domain_observe",
-                "Read compositor-owned window state and geometry for the Agent Interaction Domain without receiving pixels. Returns a short-lived, single-use observation token for interaction_domain_input.",
+                "Read compositor-owned window state and geometry for the Agent Interaction Domain without receiving pixels. Returns a short-lived, single-use observation token for interaction_domain_act.",
                 empty(),
                 true,
                 false,
@@ -515,7 +541,7 @@ impl ToolKind {
             ),
             Self::InteractionDomainAct => definition(
                 "interaction_domain_act",
-                "Atomically validate and dispatch a bounded input batch through the Agent Interaction Domain's independent seat (protocol v38). Supports window_local logical coordinates, capture_pixel coordinates bound to a directed capture, and direct text-input-v3 commit_text. Returns dispatch disposition (not application confirmation); use interaction_domain_lookup after reply loss and interaction_domain_wait to observe effects.",
+                "Atomically validate and dispatch a bounded input batch through the Agent Interaction Domain's independent seat (protocol v40). Supports window_local logical coordinates, capture_pixel coordinates bound to a directed capture, and direct text-input-v3 commit_text. Returns dispatch disposition (not application confirmation); use interaction_domain_lookup after reply loss and interaction_domain_wait to observe effects.",
                 act_schema(),
                 false,
                 false,
@@ -523,7 +549,10 @@ impl ToolKind {
             Self::InteractionDomainLookup => definition(
                 "interaction_domain_lookup",
                 "Look up the compositor-retained disposition (pending, refused, dispatched, uncertain, or unknown) of a pre-reserved action_id returned by interaction_domain_observe or interaction_domain_capture within the same compositor lifetime.",
-                id_schema("action_id"),
+                json!({"type":"object","properties":{
+                    "action_id":{"type":"integer","minimum":1},
+                    "compositor_lifetime":{"type":"string","pattern":"^[1-9][0-9]{0,19}$"}
+                },"required":["action_id","compositor_lifetime"],"additionalProperties":false}),
                 true,
                 false,
             ),
@@ -600,7 +629,7 @@ fn act_schema() -> Value {
                         {"type":"object","properties":{"type":{"const":"scroll"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"dx":{"type":"number","minimum":-1000,"maximum":1000},"dy":{"type":"number","minimum":-1000,"maximum":1000}},"required":["type","x","y","dx","dy"],"additionalProperties":false},
                         {"type":"object","properties":{"type":{"const":"key_press"},"code":{"type":"integer","minimum":0,"maximum":767,"description":"Linux evdev key code"}},"required":["type","code"],"additionalProperties":false},
                         {"type":"object","properties":{"type":{"const":"key"},"code":{"type":"integer","minimum":0,"maximum":767,"description":"Linux evdev key code"},"state":{"type":"string","enum":["pressed","released"]}},"required":["type","code","state"],"additionalProperties":false},
-                        {"type":"object","properties":{"type":{"const":"commit_text"},"text":{"type":"string","minLength":1,"maxLength":4096,"description":"UTF-8 text committed via the domain seat text-input-v3 session"}},"required":["type","text"],"additionalProperties":false}
+                        {"type":"object","properties":{"type":{"const":"commit_text"},"text":{"type":"string","minLength":1,"maxLength":tessera_authority::authority::MAX_COMMIT_TEXT_BYTES,"description":"Up to 4000 bytes of UTF-8 text committed via the domain seat text-input-v3 session"}},"required":["type","text"],"additionalProperties":false}
                     ]
                 }
             }
@@ -665,7 +694,7 @@ fn window_command(
     arguments: Value,
     command: impl FnOnce(WindowId) -> Command,
 ) -> Result<Command, PlatformError> {
-    let args: WindowArgs = parse(arguments)?;
+    let args: WindowIdArgs = parse(arguments)?;
     Ok(command(window_id(args.window_id)?))
 }
 
@@ -689,6 +718,12 @@ struct AppsArgs {
     query: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindowIdArgs {
+    window_id: u64,
 }
 
 #[derive(Deserialize)]
@@ -818,10 +853,9 @@ struct LaunchArgs {
 struct TransferArgs {
     window_id: u64,
     target: String,
-    #[serde(default)]
-    retain_source_as_observer: Option<bool>,
-    #[serde(default)]
-    expected_members: Option<Vec<u64>>,
+    retain_source_as_observer: bool,
+    expected_revision: u64,
+    expected_members: Vec<u64>,
 }
 
 #[derive(Deserialize)]
@@ -867,6 +901,7 @@ pub(crate) struct InputArgs {
 #[serde(deny_unknown_fields)]
 pub(crate) struct LookupArgs {
     pub(crate) action_id: u64,
+    pub(crate) compositor_lifetime: String,
 }
 
 #[derive(Deserialize)]
@@ -1030,8 +1065,10 @@ impl TryFrom<InputActionArgs> for tessera_protocol::ActorInputAction {
                 Ok(Self::Key { code, state })
             }
             InputActionArgs::CommitText { text } => {
-                if text.is_empty() || text.len() > 4_096 {
-                    return Err(invalid("commit_text length must be 1..=4096 bytes"));
+                if text.is_empty()
+                    || text.len() > tessera_authority::authority::MAX_COMMIT_TEXT_BYTES
+                {
+                    return Err(invalid("commit_text length must be 1..=4000 UTF-8 bytes"));
                 }
                 if text.bytes().any(|b| b == 0) {
                     return Err(invalid("commit_text must not contain NUL bytes"));
@@ -1199,11 +1236,17 @@ mod tests {
             Some(ToolKind::InteractionDomainWait)
         );
 
+        let missing_catalog = grant(Some(vec![ActorCapability::InjectInteractionDomainInput]));
+        assert!(!ToolKind::InteractionDomainAct.allowed(&missing_catalog));
         let scoped = grant(Some(vec![
+            ActorCapability::ObserveInteractionDomains,
+            ActorCapability::TransactInteractionDomain,
             ActorCapability::ObserveInteractionDomain,
             ActorCapability::CaptureInteractionDomain,
             ActorCapability::InjectInteractionDomainInput,
         ]));
+        assert!(ToolKind::InteractionDomainPreviewTransfer.allowed(&scoped));
+        assert!(ToolKind::InteractionDomainTransferWindow.allowed(&scoped));
         assert!(ToolKind::InteractionDomainObserve.allowed(&scoped));
         assert!(ToolKind::InteractionDomainCapture.allowed(&scoped));
         assert!(ToolKind::InteractionDomainAct.allowed(&scoped));
@@ -1213,10 +1256,12 @@ mod tests {
         assert!(!ToolKind::WindowCapture.allowed(&scoped));
         assert!(!ToolKind::LaunchApp.allowed(&scoped));
 
-        // RFC-0001: A v38 bridge connected to an older v37 server withholds v38
+        // RFC-0001: A v40 bridge connected to an older v39 server withholds v40
         // computer-use tools while keeping unrelated IPC tools available.
         let mut old_server = scoped;
         old_server.protocol_version = tessera_protocol::COMPUTER_USE_MIN_PROTOCOL_VERSION - 1;
+        assert!(!ToolKind::InteractionDomainPreviewTransfer.allowed(&old_server));
+        assert!(!ToolKind::InteractionDomainTransferWindow.allowed(&old_server));
         assert!(!ToolKind::InteractionDomainObserve.allowed(&old_server));
         assert!(!ToolKind::InteractionDomainCapture.allowed(&old_server));
         assert!(!ToolKind::InteractionDomainAct.allowed(&old_server));
@@ -1247,6 +1292,10 @@ mod tests {
     #[test]
     fn input_translation_is_bounded_and_validated() {
         use tessera_protocol::ActorInputAction;
+        let text = |text: String| ActorInputAction::try_from(InputActionArgs::CommitText { text });
+        assert!(text("é".repeat(2000)).is_ok());
+        assert!(text("é".repeat(2001)).is_err());
+        assert!(text("a\0b".into()).is_err());
         let action = InputActionArgs::Click {
             x: 10,
             y: 20,
@@ -1440,7 +1489,7 @@ mod tests {
         assert!(names.contains(&"window_capture"));
         assert!(names.contains(&"apps_list"));
         assert!(names.contains(&"launch_app"));
-        assert_eq!(names.len(), 25);
+        assert_eq!(names.len(), 26);
     }
 
     #[test]

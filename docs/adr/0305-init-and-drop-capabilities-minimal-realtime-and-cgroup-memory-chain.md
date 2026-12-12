@@ -44,6 +44,7 @@ ADR-0280 and ADR-0302 established delegated CPU scheduling limits, `VK_KHR_globa
 - **`tessera` CLI subcommands (`run_session_command`)**: Drop all capabilities fail-closed immediately before logging or IPC so one-shot commands never execute with `CAP_SYS_NICE`.
 - **`tessera` compositor**: Immediately after `Engine::new` creates the high-priority Vulkan device and `sched::arm_frame_thread_policy` elevates the main thread, call `tessera_env::capabilities::drop_all_and_log("compositor")?` (fail-closed if capabilities were present and `capset(2)` failed) **before** spawning any worker thread (`CaptureWorker`, `WallpaperLoader`, `tessera-ipc`, etc.), publishing the Wayland socket, or forking any child process.
 - **`tessera-shell`**: Create its high-priority Vulkan device (`Graphics::new`) immediately after connecting to `WAYLAND_SOCKET` and call `tessera_env::capabilities::drop_all_and_log("shell")?` (fail-closed) **before** spawning `Link`, `Scanner`, or `tray` threads.
+- After the sets are verified empty, restore `prctl(PR_SET_DUMPABLE, 1)`. Executing a file-capability binary clears the dumpable flag (`fs.suid_dumpable=0`), which makes `/proc/<pid>/exe` unreadable to every same-user process; the compositor then cannot resolve the shell's executable, refuses the executable-bound `tessera-shell` scope (ADR-0128), and the Dock and launcher receive no application catalog. With every capability gone the process holds no authority beyond its user, so the flag's reason no longer applies. `drop_all` restores it on both the dropped and already-empty paths.
 - If `CapInh != 0` was observed prior to dropping (e.g., mispackaged `+eip`), log an explicit warning directing packagers to `+ep`, while still clearing `Inheritable`, `Ambient`, `Permitted`, and `Effective` to zero.
 
 ### 2. Minimal Realtime Scope and Deferred Watchdog Arming
@@ -90,4 +91,5 @@ ADR-0280 and ADR-0302 established delegated CPU scheduling limits, `VK_KHR_globa
 
 ### Negative / Trade-offs
 - Installed binaries with `setcap cap_sys_nice+ep` execute with `AT_SECURE=1`, so glibc ignores `LD_LIBRARY_PATH`/`LD_PRELOAD` and the Vulkan loader ignores `VK_ICD_FILENAMES`/`VK_LAYER_PATH`. Packaging with `OPTICS_DYNAMIC=1` must install shared libraries into standard `ldconfig` search paths, and development binaries under `target/` should remain un-capped so debugging layers continue to work.
+- Both processes become ptrace-able by same-user processes (subject to Yama `ptrace_scope`) once initialization ends, exactly like every other process the user runs. Keeping them non-dumpable would break the kernel-verified executable binding that built-in IPC scopes depend on.
 - Three additional vendor drop-ins ship in `system/` to keep the cgroup v2 `MemoryLow` ancestor chain unbroken.

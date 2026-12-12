@@ -43,9 +43,12 @@ entirely to force re-pairing.
 
 ## Check the Grant
 
-With Tessera running:
+Run `target/release/tessera-mcp print-config` once and save that entry for
+your MCP client. With Tessera running, use the same generated ID for the
+checks and smoke test in this shell.
 
 ```bash
+export TESSERA_MCP_INSTANCE_ID='<ID from the saved entry>'
 target/release/tessera-mcp check
 ```
 
@@ -89,7 +92,8 @@ window and find its id with `tessera window`, then run:
 target/release/tessera-mcp smoke --input-window <window-id> --observe-seconds 10
 ```
 
-This opt-in probe temporarily transfers only that window, retains it as a
+This opt-in probe requires a single-window group. It temporarily transfers
+the window, retains it as a
 read-only mirror on the physical desktop, and applies one pointer move at
 its center. The user's XDG cursor does not move. Look for a semi-transparent
 mask over the mirror with an arrow cursor at its center and an
@@ -102,14 +106,8 @@ changes briefly even though cleanup is automatic.
 
 ## Configure the MCP Client
 
-Print a client configuration entry:
-
-```bash
-target/release/tessera-mcp print-config
-```
-
-The command prints an `[mcp.tessera]` entry using the current executable
-path and a random stable connector id:
+Use the entry saved during the grant check. Each run of `print-config`
+generates a different connector ID. The saved entry looks like this.
 
 ```toml
 [mcp.tessera]
@@ -132,16 +130,22 @@ Interaction Domain. A safe interaction loop is:
 1. `apps_list` resolves a real desktop id.
 2. `interaction_domain_launch_app` creates or recovers the bridge-managed
    Interaction Domain and queues the sandboxed launch.
-3. `interaction_domain_status` waits for the interaction group to appear.
+3. Check `interaction_domain_status` for the new interaction group.
 4. `interaction_domain_observe` reads stable window placements and geometry
    and returns a short-lived, single-use observation token.
 5. `interaction_domain_capture` observes the Interaction Domain's
    directed output pixels and returns a correlated observation token.
-6. `interaction_domain_input` passes the token, target window id, and
-   target-local physical actions. The compositor aborts if the observed state
-   changed and returns a commit receipt on success.
-7. a new observation, or a capture when necessary, verifies the
-   effect.
+6. Save `action_id` and the `compositor_lifetime` string. Call
+   `interaction_domain_act` with the token, target window ID, coordinate
+   space and actions. Use `capture_pixel` for original image coordinates.
+7. After reply loss, use `interaction_domain_lookup` with both saved values
+   before deciding what to do. Use `interaction_domain_wait` for changes
+   and verify the actual outcome with fresh evidence.
+
+To delegate a running app, first call `interaction_domain_ensure`. Then
+[preview and approve the entire group](../reference/tessera-mcp.md#review-a-transfer)
+before transferring it. Repeat the preview for the return to the human.
+A transferred process keeps its existing file and network access.
 
 The capture arrives as MCP image content, which the agent product forwards
 to the model directly. When a client exposes only capture metadata, pass
@@ -160,9 +164,8 @@ minimized, or on another workspace — ask the agent to:
 2. `window_capture` with one of those ids returns the window's real content
    as MCP image content plus a compatibility `image_path`.
 
-`window_capture` never carries an observation token and never feeds
-`interaction_domain_input`: pixels from the human desktop are observation
-only. The first call prompts you for a runtime grant, and the window set the
+`window_capture` supplies pixels for observation only. It cannot authorize
+`interaction_domain_act`. The first call prompts you for a runtime grant, and the window set the
 agent may capture is bounded by its approved scope. Popups extending past
 the window's own bounds are clipped from the image.
 

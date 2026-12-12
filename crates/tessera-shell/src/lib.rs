@@ -7,22 +7,23 @@ pub use crate::component::{
     AgentActivity, AppCatalog, AppPickParams, BatteryAlertParams, CapabilityPickParams,
     CapabilityPickResult, Chrome, ChromeCommand, ChromeEvents, ChromeUpdate,
     CompositionRequirements, ConfirmAnswer, ConfirmPickParams, CursorShape, Input,
-    InteractionDomainIntent, LivePreviewPresentation, MirrorMove, OsdKind, OsdParams, PickerMode,
-    PinAction, Reserved, ResourceStats, SecretPromptParams, SystemAction, SystemStatus,
-    WindowAction, WindowSwitcherPresentation,
+    InteractionDomainIntent, MirrorMove, OsdKind, OsdParams, PickerMode, PinAction, Reserved,
+    ResourceStats, SecretPromptParams, SystemAction, SystemStatus, WindowAction,
+    WindowSwitcherPresentation,
 };
 #[cfg(test)]
 use optics_ui::Frame;
 use optics_ui::Ui;
 pub use tessera_i18n::Localizer;
 
+pub(crate) mod callout;
 mod chrome;
 pub mod clock;
+pub use components::notifications::Toast;
 
 pub use chrome::{
     AgentFeedback, AppPicker, BatteryAlert, CapabilityPrompt, ConfirmPrompt, ControlledWindowGuard,
-    GlanceHud, HotZones, Overview, ScreenshotSelector, SecretPrompt, SystemOsd, Toast,
-    WindowSwitcher,
+    GlanceHud, HotZones, Overview, ScreenshotSelector, SecretPrompt, SystemOsd, WindowSwitcher,
 };
 
 pub mod accessibility;
@@ -227,7 +228,7 @@ pub struct Shell {
     /// Whether any component, layout, or model state changed requiring
     /// a new UI scene build (ADR-0210, INV-ARCH-103).
     dirty: bool,
-    /// Resolved eight-zone Hot Zone policy pushed on startup and config reload (ADR-0254).
+    /// Resolved adaptive Hot Zone policy pushed on startup and config reload (ADR-0254).
     hot_zones: tessera_desktop::hot_zone::HotZonePolicy,
     /// Last sampled input cursor coordinates to detect pointer motion.
     last_input_cursor: (f32, f32),
@@ -426,6 +427,7 @@ impl Shell {
     }
 
     fn broadcast_command(&mut self, command: ChromeCommand<'_>) {
+        self.dirty = true;
         let events = &mut self.events;
         for component in &mut self.components {
             component.command(&command, events);
@@ -530,8 +532,10 @@ impl Shell {
         &mut self,
         scheme: tessera_desktop::settings::ColorScheme,
         material: tessera_desktop::settings::Material,
+        contrast: tessera_desktop::settings::Contrast,
     ) {
-        let design = tessera_design::Design::for_appearance(scheme, material);
+        let design =
+            tessera_design::Design::for_appearance(scheme, material).with_contrast(contrast);
         if self.design != design {
             self.design = design;
             self.dirty = true;
@@ -608,9 +612,7 @@ impl Shell {
             || window_switcher_active
             || self.immersive_elsewhere
             || self.components.iter().any(|component| {
-                component.pivot_active()
-                    || component.control_center_active()
-                    || component.overview_active()
+                component.pivot_active() || component.sheet_active() || component.overview_active()
             });
         let dock_expanded = self.dock_expanded_elsewhere
             || self
@@ -958,7 +960,7 @@ impl Shell {
                 || self.immersive_elsewhere
                 || components.iter().any(|component| {
                     component.pivot_active()
-                        || component.control_center_active()
+                        || component.sheet_active()
                         || component.overview_active()
                 });
             let dock_expanded = self.dock_expanded_elsewhere
@@ -984,6 +986,10 @@ impl Shell {
                     }
                 });
             });
+            // An in-sheet bell press can switch to history during render.
+            if immersive_active {
+                self.dismiss_banners_in_history();
+            }
             let snapshot = std::rc::Rc::new(scene::Scene::capture(&mut self.ui)?);
             self.backdrop_bodies = backdrop_bodies;
             // Retain the scene that is about to be presented so a later failed

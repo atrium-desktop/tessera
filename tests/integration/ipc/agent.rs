@@ -287,6 +287,31 @@ fn grant_client(path: &std::path::Path, caps: ConnectionCapabilities) -> Client 
 }
 
 #[test]
+fn window_capture_honors_one_shot_consent_and_a_later_denial_before_delivery() {
+    let (mut handler, path) = grant_paired_handler(vec![], vec![ActorCapability::CaptureWindow]);
+    Arc::get_mut(&mut handler).unwrap().windows = sample_windows();
+    *handler.request_grant_result.lock().unwrap() = Ok(true);
+    let _server = Server::start(&path, Arc::clone(&handler)).unwrap();
+    let mut client = grant_client(
+        &path,
+        ConnectionCapabilities {
+            control: true,
+            ..ConnectionCapabilities::QUERY
+        },
+    );
+    assert_eq!(client.capture_window(WindowId(1)).unwrap().png, [6, 5, 4]);
+    handler
+        .deny_window_capture_at_delivery
+        .store(true, Ordering::Relaxed);
+    let error = client.capture_window(WindowId(1)).unwrap_err();
+    assert!(
+        error.to_string().contains("authorization changed"),
+        "{error}"
+    );
+    assert_eq!(handler.grant_calls.lock().unwrap().len(), 2);
+}
+
+#[test]
 fn askable_command_prompts_and_proceeds_on_grant() {
     let (handler, path) =
         grant_paired_handler(vec![ActorCapability::Focus], vec![ActorCapability::Close]);

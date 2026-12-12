@@ -138,6 +138,18 @@ pub(super) fn serve_connection<H: Handler + 'static>(
                         response.zeroize_sensitive();
                         result
                     }
+                    Outbound::Observation {
+                        observation,
+                        scope,
+                        authorized,
+                    } => {
+                        let response =
+                            scope.observation_response(&*writer_handler, &authorized, observation);
+                        write_msg(&mut w, &response)
+                    }
+                    Outbound::ActorWait(delivery) => {
+                        write_msg(&mut w, &delivery.response(&*writer_handler))
+                    }
                     Outbound::Event(e) => write_msg(&mut w, &e),
                     Outbound::JournalEvent(entry) => {
                         #[derive(serde::Serialize)]
@@ -165,14 +177,14 @@ pub(super) fn serve_connection<H: Handler + 'static>(
                         payload,
                         lease_deadline,
                         scope,
-                        via_grant,
+                        authorized,
                     } => write_interaction_domain_capture(
                         &mut w,
                         payload,
                         lease_deadline,
                         &*writer_handler,
                         &scope,
-                        via_grant,
+                        &authorized,
                     ),
                     Outbound::CaptureWindow {
                         payload,

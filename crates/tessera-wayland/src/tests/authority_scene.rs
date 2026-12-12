@@ -1189,3 +1189,79 @@ fn adr_0299_preview_rejects_membership_race_and_reclaim_clears_held_state() {
             .seat_controls_window(HUMAN_SEAT, win_a2)
     );
 }
+
+#[test]
+fn agent_input_outside_a_toplevel_requires_a_mapped_popup_of_that_target() {
+    use tessera_primitives::{
+        Point, WindowId,
+        input::{InputEvent, SyntheticInputAction},
+    };
+    let mut state = State::new(std::ptr::null_mut());
+    let caps = SeatCapabilities::POINTER_KEYBOARD;
+    let agent = state
+        .authority
+        .create_agent_interaction_domain("agent", caps);
+    state.seats.insert(
+        agent.seat,
+        Box::new(SeatRuntime::new(
+            agent.seat,
+            agent.interaction_domain,
+            agent.principal,
+            caps,
+        )),
+    );
+    let client = state.authority.register_client(None);
+    let window = WindowId(1);
+    state
+        .authority
+        .create_interaction_group(client, &[window], agent.interaction_domain)
+        .unwrap();
+
+    let mut root = Box::new(SurfaceRec::new(0x100usize as *mut ffi::wl_resource));
+    root.xdg_toplevel = root.resource;
+    root.mapped = true;
+    root.window.id = window;
+    root.position = Point { x: 60, y: 50 };
+    root.window.size = tessera_primitives::Size { w: 100, h: 100 };
+    let mut popup = Box::new(SurfaceRec::new(0x200usize as *mut ffi::wl_resource));
+    popup.xdg_popup = popup.resource;
+    popup.popup_parent = root.as_mut();
+    popup.mapped = true;
+    popup.width = 50;
+    popup.height = 50;
+    popup.position = Point { x: 30, y: 60 };
+    state.surfaces = vec![root.as_mut(), popup.as_mut()];
+    // Synthetic resources have no display to tear down.
+    let server = std::mem::ManuallyDrop::new(Server {
+        state: Box::new(state),
+        socket: String::new(),
+        runtime_dir: None,
+        interaction_domain_portals: Vec::new(),
+        epoch: std::time::Instant::now(),
+    });
+    let prepare = |x| {
+        server.prepare_agent_synthetic_input(
+            agent.seat,
+            window,
+            &[SyntheticInputAction::PointerMove {
+                position: Point { x, y: 20 },
+            }],
+        )
+    };
+    assert!(matches!(
+        prepare(-20).as_deref(),
+        Some([InputEvent::PointerMotion {
+            x: 40.0,
+            y: 70.0,
+            ..
+        }])
+    ));
+    assert!(prepare(-31).is_none());
+    popup.mapped = false;
+    assert!(prepare(-20).is_none());
+    popup.mapped = true;
+    let mut other = Box::new(SurfaceRec::new(0x300usize as *mut ffi::wl_resource));
+    other.xdg_toplevel = other.resource;
+    popup.popup_parent = other.as_mut();
+    assert!(prepare(-20).is_none());
+}

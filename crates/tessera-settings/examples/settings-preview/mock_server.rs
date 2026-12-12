@@ -347,6 +347,7 @@ fn apply_action(state: &mut State, action: SettingsAction) -> Result<(), String>
         SettingsAction::SetIdle { settings } => {
             state.snapshot.idle = settings;
         }
+        SettingsAction::SetHotZones { bindings } => state.snapshot.hot_zones.bindings = bindings,
         SettingsAction::SetDock { settings } => {
             state.snapshot.dock = settings;
         }
@@ -518,6 +519,7 @@ fn snapshot_desktop() -> SettingsSnapshot {
             pending_revert_seconds: None,
             ..DisplayStatus::default()
         },
+        hot_zones: Default::default(),
         material: Some(resolve_material(preferences.material, [])),
         preferences,
         idle: IdleSettings::default(),
@@ -625,6 +627,7 @@ fn snapshot_laptop() -> SettingsSnapshot {
             pending_revert_seconds: None,
             ..DisplayStatus::default()
         },
+        hot_zones: Default::default(),
         material: Some(material),
         preferences,
         idle: IdleSettings::default(),
@@ -660,6 +663,7 @@ fn snapshot_minimal() -> SettingsSnapshot {
             pending_revert_seconds: None,
             ..DisplayStatus::default()
         },
+        hot_zones: Default::default(),
         material: Some(resolve_material(preferences.material, [])),
         preferences,
         idle: IdleSettings::default(),

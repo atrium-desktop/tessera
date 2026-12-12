@@ -141,6 +141,7 @@ impl CompositorRuntime<'_> {
         self.capture.capture_worker.drain_wakeup();
         self.idle_process.maintain();
         self.shell_process.maintain(&mut *self.server);
+        self.input_method_process.maintain(&mut *self.server);
         self.execute_shell_requests();
         self.sync_shell_dock();
         self.evaluate_night_light();
@@ -1199,7 +1200,7 @@ impl CompositorRuntime<'_> {
             {
                 self.interaction_domains
                     .observations
-                    .discard(&request.intent.observation);
+                    .discard_for_actor(&request.actor, &request.intent.observation);
                 let refusal = tessera_protocol::ActorActionRefusal::SessionSuspended;
                 if let Some(action_id) = reserved_action_id {
                     self.live.record_actor_action_refused(
@@ -1229,7 +1230,7 @@ impl CompositorRuntime<'_> {
                         Err(error) => {
                             self.interaction_domains
                                 .observations
-                                .discard(&request.intent.observation);
+                                .discard_for_actor(&request.actor, &request.intent.observation);
                             return Err((
                                 reserved_action_id,
                                 tessera_protocol::ActorActionRefusal::UnsupportedInput {
@@ -1246,7 +1247,7 @@ impl CompositorRuntime<'_> {
                         Err(error) => {
                             self.interaction_domains
                                 .observations
-                                .discard(&request.intent.observation);
+                                .discard_for_actor(&request.actor, &request.intent.observation);
                             return Err((
                                 reserved_action_id,
                                 tessera_protocol::ActorActionRefusal::UnsupportedInput {

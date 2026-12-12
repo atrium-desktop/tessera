@@ -31,7 +31,7 @@ window opening.
     with the accessibility text scale, and a row whose control would crowd
     its title stacks the control beneath it.
   - `catalog` — the built-in modules in sidebar order: `display`, `input`,
-    `power`, `appearance`, `dock`, `accessibility`, and the not-yet-backed
+    `power`, `appearance`, `dock`, `hot-zones`, `accessibility`, and the not-yet-backed
     `users` and `window-rules` pages, which say so honestly.
   - `host` — `SettingsHost`, the window's model and layout: the categorized
     sidebar (a top bar with a page menu below 640 px), search over titles,

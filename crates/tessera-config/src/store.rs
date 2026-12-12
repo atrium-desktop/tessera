@@ -8,6 +8,10 @@ use super::*;
 /// representation without exposing it to the System Settings application.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConfigEdit {
+    /// Change the perimeter mapping without changing trigger timing.
+    SetHotZones {
+        bindings: Option<Vec<tessera_desktop::hot_zone::HotZoneBinding>>,
+    },
     /// Select the animation played when a window minimizes into the dock.
     SetDockMinimizeAnimation {
         style: tessera_desktop::dock::MinimizeAnimationStyle,
@@ -119,8 +123,22 @@ impl ConfigStore {
     }
 
     fn prepare_edit(&self, edit: ConfigEdit) -> Result<(Config, String), LoadError> {
+        let validate = |text: &str| {
+            Config::parse(text).map_err(|diagnostics| LoadError::Invalid {
+                path: self.path.clone(),
+                diagnostics,
+            })
+        };
         let mut document = editable_document(&self.path)?;
         match edit {
+            ConfigEdit::SetHotZones { bindings } => {
+                // Replacing the list could silently erase invalid bindings
+                // from a manual edit that the live reload rejected.
+                if document.contains_key("hot_zones") {
+                    validate(&document.to_string())?;
+                }
+                apply_hot_zones(&mut document, bindings.as_deref())
+            }
             ConfigEdit::SetDockMinimizeAnimation { style } => {
                 apply_dock_minimize_animation(&mut document, style)
             }
@@ -143,12 +161,94 @@ impl ConfigStore {
             }
         }
         let contents = document.to_string();
-        let config = Config::parse(&contents).map_err(|diagnostics| LoadError::Invalid {
-            path: self.path.clone(),
-            diagnostics,
-        })?;
+        let config = validate(&contents)?;
         Ok((config, contents))
     }
+}
+
+fn apply_hot_zones(
+    document: &mut DocumentMut,
+    bindings: Option<&[tessera_desktop::hot_zone::HotZoneBinding]>,
+) {
+    use tessera_desktop::hot_zone::{EdgePosition, HotZoneTrigger};
+    use toml_edit::{Array, ArrayOfTables, Item, Table, value};
+
+    if !document.contains_key("hot_zones") {
+        if bindings.is_none() {
+            return;
+        }
+        document["hot_zones"] = Item::Table(Table::new());
+    }
+    let zones = &mut document["hot_zones"];
+    // Inline tables cannot contain an array of tables. Normalize just this
+    // section, retaining the owner's proximity, dwell and any other keys.
+    if let Some(inline) = zones.as_inline_table_mut() {
+        *zones = Item::Table(std::mem::take(inline).into_table());
+    }
+    let Some(table) = zones.as_table_mut() else {
+        // Leave malformed input intact for the ordinary config validator.
+        return;
+    };
+    let previous = table
+        .remove("binding")
+        .and_then(|item| item.into_array_of_tables().ok());
+    let Some(bindings) = bindings else {
+        return;
+    };
+    if bindings.is_empty() {
+        table["binding"] = value(Array::new());
+        return;
+    }
+    let mut rows = ArrayOfTables::new();
+    for binding in bindings {
+        let mut row = previous
+            .as_ref()
+            .and_then(|rows| {
+                rows.iter().find(|row| {
+                    row.get("slot").and_then(Item::as_str) == Some(binding.slot.name())
+                        && row
+                            .get("position")
+                            .and_then(Item::as_str)
+                            .unwrap_or("center")
+                            == binding.position.name()
+                })
+            })
+            .cloned()
+            .unwrap_or_default();
+        // toml_edit sorts parsed tables by their old document position.
+        // Binding order controls sheet placement, so emit in requested order.
+        row.set_position(None);
+        // Preserve comments and formatting on unchanged fields.
+        for (key, entry) in [
+            ("slot", Some(binding.slot.name())),
+            (
+                "position",
+                (row.contains_key("position") || binding.position != EdgePosition::Center)
+                    .then(|| binding.position.name()),
+            ),
+            ("target", Some(binding.target.name())),
+            ("secondary", binding.secondary.map(|target| target.name())),
+            (
+                "trigger",
+                (row.contains_key("trigger")
+                    || binding.trigger != binding.target.capability().default_trigger)
+                    .then_some(match binding.trigger {
+                        HotZoneTrigger::Click => "click",
+                        HotZoneTrigger::Hover => "hover",
+                    }),
+            ),
+        ] {
+            if let Some(entry) = entry {
+                if row.get(key).and_then(Item::as_str) != Some(entry) {
+                    row[key] = value(entry);
+                }
+            } else {
+                row.remove(key);
+            }
+        }
+        rows.push(row);
+    }
+    table["binding"] = Item::ArrayOfTables(rows);
 }
 
 fn apply_idle(document: &mut DocumentMut, settings: IdleSettings) {

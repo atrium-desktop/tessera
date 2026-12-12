@@ -165,7 +165,7 @@ impl TrayShelfLayout {
     /// slots it contains cannot disagree about the horizontal metric.
     pub(super) fn surface_rect(&self) -> Rect {
         Rect {
-            x: self.anchor.x,
+            x: self.anchor.x + (self.anchor.w - self.surface_width()) * 0.5,
             y: self.anchor.y + self.anchor.h - self.row_height(),
             w: self.surface_width(),
             h: if self.visible_slots() == 0 {

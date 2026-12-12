@@ -5,9 +5,18 @@ use serde_json::{Value, json};
 use crate::BridgeConfig;
 use crate::tools::{PlatformError, TesseraPlatform, ToolCallResult, ToolDefinition};
 
+mod trace;
+
 const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
-const SERVER_INSTRUCTIONS: &str = "Use desktop_snapshot before desktop ids. The Agent Interaction Domain handle is bridge-managed: never ask for or invent a raw Interaction Domain id. Call interaction_domain_observe or interaction_domain_capture before interaction_domain_act; save the pre-reserved action_id and view_cursor. Use interaction_domain_lookup after reply loss and interaction_domain_wait to observe subsequent compositor changes; never automatically retry an uncertain outcome. Use window_capture with a window_id from desktop_snapshot to read one human-desktop window's real content; first use asks the user.";
+const SERVER_INSTRUCTIONS: &str = concat!(
+    "Use desktop_snapshot before desktop IDs. The bridge manages the Agent Interaction Domain ID. ",
+    "Call interaction_domain_ensure then interaction_domain_preview_transfer and confirm the whole group with the user before handoff. ",
+    "Call interaction_domain_observe or interaction_domain_capture before interaction_domain_act. ",
+    "Save action_id, compositor_lifetime and view_cursor. After reply loss use interaction_domain_lookup. ",
+    "Never automatically retry an uncertain outcome. Use interaction_domain_wait to observe compositor changes and verify application outcomes separately. ",
+    "Use window_capture with a window_id from desktop_snapshot for a human-desktop window. First use asks the user."
+);
 
 trait ToolHost {
     fn definitions(&mut self) -> Result<Vec<ToolDefinition>, PlatformError>;
@@ -106,6 +115,7 @@ fn serve_loop(
     reader: &mut dyn BufRead,
     writer: &mut dyn Write,
 ) -> Result<(), McpError> {
+    let mut trace = trace::Trace::from_env();
     loop {
         let line = match read_request_line(reader) {
             Ok(Some(line)) => line,
@@ -163,8 +173,16 @@ fn serve_loop(
             continue;
         }
         let id = id.expect("checked above");
+        let started = trace.as_ref().map(|_| std::time::Instant::now());
         let response = handle_request(host, id, method, &request);
-        write_json(writer, &response)?;
+        if let (Some(trace), Some(start)) = (&mut trace, started) {
+            let ready = std::time::Instant::now();
+            let result = write_json(writer, &response);
+            trace.record(&request, &response, start, ready, result.is_ok());
+            result?;
+        } else {
+            write_json(writer, &response)?;
+        }
     }
 }
 

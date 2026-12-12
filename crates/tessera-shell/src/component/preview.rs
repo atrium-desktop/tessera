@@ -46,17 +46,6 @@ pub struct WindowSwitcherPresentation {
     pub visibility: f32,
 }
 
-/// One compositor-rendered live-preview popover contributed by ordinary
-/// chrome, such as the group of running windows above a hovered Dock tile.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LivePreviewPresentation {
-    pub panel: tessera_primitives::Rect,
-    pub cards: Vec<PreviewCard>,
-    pub focused: Option<WindowId>,
-    pub inactive_content_brightness: f32,
-    pub visibility: f32,
-}
-
 /// Visual state of content hosted inside one preview panel body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewCardState {

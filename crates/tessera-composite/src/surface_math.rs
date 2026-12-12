@@ -106,17 +106,8 @@ pub fn formats_with_modifiers(device: &optics_gfx::Device) -> Vec<drm_fmt::Dmabu
 /// format table (e.g. to wire it into the compositor's modifier feedback).
 pub(crate) const ADVERTISED_FOURCCS: [u32; 8] = drm_fmt::ADVERTISED_FOURCCS;
 
-/// Apply a `wl_surface.set_buffer_transform` to tightly packed BGRA8/RGBA8
-/// pixels (4 bytes per pixel, no padding). Returns the transformed buffer
-/// and its new dimensions (swapped for the 90°/270° rotations).
-///
-/// This is the CPU-staging fallback. A GPU-side transform (per-vertex UVs
-/// in gfx's image fragment shader) is the long-term path; until that lands,
-/// the cost is one pixel copy per commit on transformed surfaces, which is
-/// negligible for the static-image case and acceptable for video.
-///
-/// `Normal` returns the input as a borrowed `Cow`, so the common case of
-/// "no transform" pays nothing.
+/// Independent CPU reference for pixel comparisons with GPU buffer transforms.
+#[cfg(test)]
 pub(crate) fn transform_pixels<'a>(
     src: &'a [u8],
     width: usize,
@@ -203,18 +194,8 @@ pub(crate) fn transformed_dims(width: i32, height: i32, transform: Transform) ->
     }
 }
 
-/// Compute the destination size (in logical pixels) at which a surface's
-/// buffer is drawn, given its post-transform buffer dimensions, buffer
-/// scale, and the optional `wp_viewport` source/destination pair.
-///
-/// Mirrors `weston_surface_update_size`:
-/// - `viewport_dst` set: used as-is (already in logical pixels).
-/// - `viewport_dst` unset, `viewport_src` set: source size (already in
-///   post-buffer-scale surface coordinates).
-/// - both unset: post-transform buffer dims / scale.
-///
-/// `scale <= 0` is treated as 1; the server validates `value >= 1` and
-/// `SurfaceGeometry::default` sets 1, so this is defence in depth.
+/// Independent extent calculation for placement agreement tests.
+#[cfg(test)]
 pub(crate) fn destination_size(
     post_transform_dims: (i32, i32),
     viewport_src: Option<tessera_primitives::Rect>,
@@ -357,145 +338,45 @@ pub(crate) fn genie_strips(
         .collect()
 }
 
-/// Split a full-surface blit into opaque and blended destination pieces using
-/// the client's `opaque_region` (surface-local logical coordinates).
-///
-/// When the region is usable — the surface has no buffer transform and no
-/// `wp_viewport` source-crop, the two cases where surface-local logical
-/// coordinates do not map 1:1 onto destination pixels — every pixel under an
-/// opaque rect is drawn with SRC-replace (no framebuffer readback) and only
-/// the genuinely translucent remainder is composited source-over. Each
-/// destination pixel is blitted exactly once: the non-opaque remainder is the
-/// set difference of the whole destination rect and the opaque rectangles.
-///
-/// `surface_logical` is the unscaled surface size used to turn surface-local
-/// coordinates into normalised UVs; it equals `dst` when scale/viewport are
-/// identity. An opaque rect that falls outside the surface is clipped to it;
-/// degenerate rects are dropped.
+/// Use the same bounded proof for opaque draws and damage subtraction.
+/// A region may extend past i32::MAX. Clip locally before translation and
+/// never combine separate islands into a rectangle spanning a transparent gap.
+pub(crate) fn largest_opaque_rect(
+    extent: (i32, i32),
+    declared: Option<&[tessera_primitives::Rect]>,
+) -> Option<tessera_primitives::Rect> {
+    const MAX_REGION_RECTS: usize = 64;
+    declared?
+        .iter()
+        .take(MAX_REGION_RECTS)
+        .filter_map(|r| {
+            let x = r.origin.x.max(0);
+            let y = r.origin.y.max(0);
+            let right = r.origin.x.saturating_add(r.size.w).min(extent.0);
+            let bottom = r.origin.y.saturating_add(r.size.h).min(extent.1);
+            (right > x && bottom > y)
+                .then(|| tessera_primitives::Rect::new(x, y, right - x, bottom - y))
+        })
+        .max_by_key(|r| i64::from(r.size.w) * i64::from(r.size.h))
+}
+
+/// Replace the proven opaque piece and blend the rest exactly once. Even a
+/// fragmented region needs at most five draws. UVs here are upright and
+/// relative to the cropped surface, before the final texture transform.
 pub(crate) fn split_opaque_blit(
     dst: (f32, f32, f32, f32),
-    surface_logical: (f32, f32),
+    extent: (i32, i32),
     opaque_region: Option<&[tessera_primitives::Rect]>,
-    can_split: bool,
-) -> (Vec<BlitRect>, Vec<BlitRect>) {
+) -> (Option<BlitRect>, Vec<BlitRect>) {
     let (dx, dy, dw, dh) = dst;
-    let (sw, sh) = surface_logical;
-    if !can_split || sw < 1.0 || sh < 1.0 || dw < 1.0 || dh < 1.0 {
-        return (
-            Vec::new(),
-            vec![BlitRect {
-                dst_x: dx,
-                dst_y: dy,
-                dst_w: dw,
-                dst_h: dh,
-                src_u: 0.0,
-                src_v: 0.0,
-                src_du: 1.0,
-                src_dv: 1.0,
-            }],
-        );
-    }
-    let region = match opaque_region {
-        Some(r) if !r.is_empty() => r,
-        _ => {
-            return (
-                Vec::new(),
-                vec![BlitRect {
-                    dst_x: dx,
-                    dst_y: dy,
-                    dst_w: dw,
-                    dst_h: dh,
-                    src_u: 0.0,
-                    src_v: 0.0,
-                    src_du: 1.0,
-                    src_dv: 1.0,
-                }],
-            );
-        }
+    let (sw, sh) = (extent.0.max(1) as f32, extent.1.max(1) as f32);
+    let whole = tessera_primitives::Rect::new(0, 0, extent.0, extent.1);
+    let opaque = largest_opaque_rect(extent, opaque_region);
+    let remainder = match opaque {
+        Some(r) if r == whole => Vec::new(),
+        Some(r) => whole.subtract(r),
+        None => vec![whole],
     };
-    // Opaque regions use integer surface-local logical coordinates. Avoid
-    // guessing when the computed surface extent is fractional: drawing the
-    // complete surface source-over is always correct, whereas rounding the
-    // region domain can duplicate or omit source texels.
-    let logical_w = sw.round() as i32;
-    let logical_h = sh.round() as i32;
-    if (sw - logical_w as f32).abs() > f32::EPSILON
-        || (sh - logical_h as f32).abs() > f32::EPSILON
-        || logical_w < 1
-        || logical_h < 1
-    {
-        return (
-            Vec::new(),
-            vec![BlitRect {
-                dst_x: dx,
-                dst_y: dy,
-                dst_w: dw,
-                dst_h: dh,
-                src_u: 0.0,
-                src_v: 0.0,
-                src_du: 1.0,
-                src_dv: 1.0,
-            }],
-        );
-    }
-
-    let whole_logical = tessera_primitives::Rect::new(0, 0, logical_w, logical_h);
-
-    // Build a non-overlapping union of the opaque region in *surface logical*
-    // coordinates. This is the coordinate space used by wl_surface's
-    // opaque_region. Keeping both the union and the remainder in this domain
-    // is essential at buffer_scale > 1: buffer pixels and surface pixels are
-    // not interchangeable.
-    let mut opaque_logical: Vec<tessera_primitives::Rect> = Vec::with_capacity(region.len());
-    for r in region {
-        let cx0 = r.origin.x.max(0).min(logical_w);
-        let cy0 = r.origin.y.max(0).min(logical_h);
-        // Regions are client supplied. Saturate the far edge before clipping
-        // so an extreme origin/extent cannot wrap (or panic in debug builds)
-        // before it reaches the surface bounds.
-        let cx1 = r.origin.x.saturating_add(r.size.w).max(0).min(logical_w);
-        let cy1 = r.origin.y.saturating_add(r.size.h).max(0).min(logical_h);
-        if cx1 <= cx0 || cy1 <= cy0 {
-            continue;
-        }
-        let clipped = tessera_primitives::Rect::new(cx0, cy0, cx1 - cx0, cy1 - cy0);
-        let mut additions = vec![clipped];
-        for existing in &opaque_logical {
-            let mut next = Vec::new();
-            for piece in additions.drain(..) {
-                next.extend(piece.subtract(*existing));
-            }
-            additions = next;
-        }
-        opaque_logical.extend(additions);
-    }
-    if opaque_logical.is_empty() {
-        return (
-            Vec::new(),
-            vec![BlitRect {
-                dst_x: dx,
-                dst_y: dy,
-                dst_w: dw,
-                dst_h: dh,
-                src_u: 0.0,
-                src_v: 0.0,
-                src_du: 1.0,
-                src_dv: 1.0,
-            }],
-        );
-    }
-    // Remainder = whole logical surface minus the opaque union. Mapping both
-    // sets through the same normalised transform makes them cover the
-    // destination exactly once, including transitions that rescale `dst`.
-    let mut remainder = vec![whole_logical];
-    for o in &opaque_logical {
-        let mut next = Vec::new();
-        for piece in remainder.drain(..) {
-            next.extend(piece.subtract(*o));
-        }
-        remainder = next;
-    }
-
     let map_piece = |p: tessera_primitives::Rect| {
         let u = p.origin.x as f32 / sw;
         let v = p.origin.y as f32 / sh;
@@ -512,7 +393,7 @@ pub(crate) fn split_opaque_blit(
             src_dv: dv,
         }
     };
-    let opaque = opaque_logical.into_iter().map(map_piece).collect();
+    let opaque = opaque.map(map_piece);
     let blended = remainder.into_iter().map(map_piece).collect();
     (opaque, blended)
 }

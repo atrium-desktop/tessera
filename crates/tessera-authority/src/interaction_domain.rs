@@ -270,6 +270,24 @@ pub struct InteractionDomainSnapshot {
     pub interaction_groups: Vec<InteractionGroup>,
 }
 
+impl InteractionDomainSnapshot {
+    /// Trusted physical reclaim acts on whole groups, even without a running shell.
+    /// Pair this plan with the snapshot revision when committing the transaction.
+    pub fn reclaim_mutations(&self) -> Vec<InteractionDomainMutation> {
+        self.interaction_groups
+            .iter()
+            .filter(|group| group.control_interaction_domain != HUMAN_INTERACTION_DOMAIN)
+            .filter_map(|group| group.windows.first().copied())
+            .map(|window| InteractionDomainMutation::TransferWindow {
+                window,
+                target: HUMAN_INTERACTION_DOMAIN,
+                retain_source_as_observer: false,
+                expected_members: None,
+            })
+            .collect()
+    }
+}
+
 /// Placement of one observed window on an Interaction Domain's directed virtual output.
 ///
 /// `output_rect` is in virtual-output logical coordinates. `surface_size` is

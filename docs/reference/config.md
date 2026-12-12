@@ -16,7 +16,7 @@ It submits revisioned, typed settings transactions to the compositor, which vali
 all configuration writes, and applies live state. Dock pin changes use the
 same serialized path.
 
-`tessera-config::ConfigStore` translates the accepted dock, input, output,
+`tessera-config::ConfigStore` translates the accepted dock, hot zone, input, output,
 desktop-preference, and idle-policy edits into TOML. Each edit preserves
 comments and unrelated keys, validates the complete resulting schema, flushes
 a temporary file in the same directory, and atomically replaces the
@@ -33,7 +33,7 @@ untouched.
 | `[display]` | table | `topology = "mirror"` | Default extend-or-mirror policy for connectors without an explicit role. See [Displays](#displays). |
 | `[layout]` | table | gaps `8`, master_ratio `0.5` | Tiling policy parameters. See [Layout](#layout). |
 | `[dock]` | table | automatic pins | Applications pinned to the dock. See [Dock](#dock). |
-| `[hot_zones]` | table | Dock, Glance HUD, Overview and Control Center zones; 48 px proximity; 140 ms dwell | Screen-edge and corner triggers that summon chrome surfaces. See [Hot Zones](#hot-zones). |
+| `[hot_zones]` | table | Dock, Glance HUD, Overview, Control Center and Notifications zones, 48 px proximity; 140 ms dwell | Screen-edge and corner triggers that summon chrome surfaces. See [Hot Zones](#hot-zones). |
 | `[ui]` | table | `hicolor` icons, `default` 24 px cursor, borderless windows, full motion | Desktop-wide UI and window-presentation policy. See [UI](#ui). |
 | `[input.keyboard]`, `[input.mouse]`, `[input.touchpad]`, `[[input.mapping]]` | tables | repeat 25/250 ms, neutral mouse, natural touchpad, no bindings | Keyboard repeat, mouse/touchpad motion, and absolute-device output bindings. See [Input](#input). |
 | `[wallpaper]` | table | built-in image | Image, video, 3D, or multi-plane parallax wallpaper. See [Wallpaper](#wallpaper). |
@@ -855,8 +855,23 @@ generic application glyph.
 
 ## Hot Zones
 
-The `[hot_zones]` table binds chrome surfaces to the eight screen-perimeter
-slots ([ADR-0254](../adr/0254-dual-channel-reachability-and-component-mounted-hot-zones.md)).
+Use [Settings → Hot Zones](settings.md#hot-zones) to edit the bindings.
+Applying changes leaves the proximity and dwell values below intact.
+
+The `[hot_zones]` table binds actions to positions along all four edges and
+to individual corners ([ADR-0308](../adr/0308-adaptive-hot-zones-and-notification-placement.md)).
+Each edge adapts to its own length in logical pixels after display scaling.
+Positions run left to right across horizontal edges and top to bottom along
+vertical edges.
+
+| Edge length | Available positions in order |
+|-------------|------------------------------|
+| Below 800 | `center` |
+| 800 to 1199 | `start`, `center`, `end` |
+| 1200 to 1799 | `start`, `before`, `center`, `after`, `end` |
+| 1800 and above | `start`, `near-start`, `before`, `center`, `after`, `near-end`, `end` |
+
+A position that no longer fits stays dormant until the edge grows again.
 An unbound slot is inert and never draws. Moving the pointer within
 `proximity_px` of a bound slot fades in a thin affordance flush with the
 screen edge. Only a narrow strip against the edge itself triggers, so window
@@ -876,7 +891,9 @@ Each `[[hot_zones.binding]]` entry has these fields:
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `slot` | string | required | `top`, `bottom`, `left`, `right`, `top-left`, `top-right`, `bottom-left`, or `bottom-right`. |
-| `target` | string | required | The surface to summon (see the table below). |
+| `position` | string | `center` | A named position along an edge. Omit for corners. |
+| `target` | string | required | The primary action. |
+| `secondary` | string | omitted | A different action for right-click. Requires a click trigger. |
 | `trigger` | string | the target's default | `hover` fires after `hover_dwell_ms`; `click` fires on a press and release inside the trigger strip without dragging. |
 
 | Target | Allowed slots | Default trigger | Effect |
@@ -884,37 +901,47 @@ Each `[[hot_zones.binding]]` entry has these fields:
 | `dock` | edges only | `hover` | Reveals the Dock on the slot's edge. |
 | `glance-hud` | any | `hover` | Shows the read-only Glance HUD (clock, workspace, system readings). |
 | `overview` | any | `click` | Toggles the window and workspace overview. |
-| `control-center` | `left`, `right`, and corners | `click` | Opens the Control Center; re-triggering does not close it. |
+| `control-center` | any | `click` | Opens Control Center. |
+| `notifications` | any | `click` | Opens notification history. |
+| `show-desktop` | any | `click` | Shows the desktop. |
 | `pivot` | any | `click` | Toggles Pivot. |
 
 Without explicit bindings, the defaults follow `[dock] position`. The Dock
 takes its own edge, and the Glance HUD takes `top`, or `bottom` when the dock
-is on top. Overview takes `top-left`, and the Control Center takes `right`, or
-`top-right` when the dock is on the right.
+is on top. Overview takes `top-left` and Show Desktop takes `bottom-right`.
+The `end` position on the top edge and the `top-right` corner share a
+mapping. Left-click opens Control Center and right-click opens Notifications.
+Resting the pointer on either trigger for 450 ms reveals a hint. On screens
+narrower than 800 logical pixels the corner remains available.
 
-Validation rejects a file that binds one slot twice, binds the dock to more
-than one slot, or mounts a target on a slot outside its allowed slots. Two
-consequences of replacing the defaults are worth knowing. A `dock` binding on
-another edge moves the Dock to that edge when it is summoned. A list without a
-`dock` binding leaves an autohidden Dock with no pointer route back on screen.
+Each sheet follows its first primary binding, then its first secondary
+binding, with the upper right as the fallback. This placement applies to
+keyboard shortcuts too. Banners always follow Notifications. To separate
+the sheets, give each a primary binding on the desired edge.
+
+Validation rejects duplicate positions on the same edge, duplicate corners,
+multiple Dock bindings and unsupported targets. A Dock binding on another
+edge moves the Dock there when summoned. Omitting the Dock leaves an
+autohidden Dock without a pointer trigger. Set `binding = []` under
+`[hot_zones]` to disable all perimeter triggers.
+
+This example keeps the bottom Dock and places both sheets at the top right.
 
 ```toml
-[hot_zones]
-proximity_px = 48.0
-hover_dwell_ms = 140
-
 [[hot_zones.binding]]
 slot = "bottom"
 target = "dock"
 
 [[hot_zones.binding]]
-slot = "top-left"
-target = "overview"
+slot = "top"
+position = "end"
+target = "control-center"
+secondary = "notifications"
 
 [[hot_zones.binding]]
 slot = "top-right"
 target = "control-center"
-trigger = "hover"
+secondary = "notifications"
 ```
 
 ## Status readings
@@ -928,9 +955,9 @@ belongs to windows. Its readings now live where the question is asked.
 - **Charge, link state, and device state** are transient system readings
   (ADR-0214): a small surface above the Dock, shown for a couple of seconds when
   a value changes. It captures no pointer and no keyboard and keeps no history.
-- **Notification history and every former status-bar interaction** stay in the
-  Control Center (`Super+S`, or a four-finger touchpad swipe down; see
-  [Key Bindings](#key-bindings) and [System Shortcuts](keyboard-shortcuts.md)).
+- **Notification history** opens with `Super+N`. The tray and quick settings
+  live in Control Center (`Super+S` or a four-finger touchpad swipe down).
+  See [Key Bindings](#key-bindings) and [System Shortcuts](keyboard-shortcuts.md).
 
 `[hud]` is no longer a recognized table. A configuration that still carries it is
 rejected with a diagnostic rather than silently honoured, so a stale setting
@@ -1153,7 +1180,8 @@ Letters (`a`–`z`, lowercased), digits (`0`–`9`), and the common controls:
 |------|---------|--------|
 | `pivot` | `togglepivot`, `prism`, `toggleprism`, `spotlight`, `launcher`, `togglelauncher`, `apps` | Open or close the Pivot system intent surface (ADR-0151) |
 | `overview` | `toggleoverview` | Open or close the window and workspace overview |
-| `control_center` | `controlcenter` | Open or close the Control Center (quick controls, detail pages, tray, notifications) |
+| `control_center` | `controlcenter` | Open or close the Control Center (quick controls, detail pages, tray) |
+| `notifications` | — | Open or close notification history |
 | `close` | `closefocused` | Close the focused toplevel |
 | `cycle` | `next` | Move focus to the next toplevel; while `Super` remains held, show the live preview strip |
 | `prev` | `previous`, `cycleback` | Move focus to the previous toplevel; while `Super` remains held, show the live preview strip |
@@ -1180,6 +1208,7 @@ configured:
 | `Super+Space` | `pivot` |
 | `Super+O` | `overview` |
 | `Super+S` | `control_center` |
+| `Super+N` | `notifications` |
 | `Super+Q` | `close` |
 | `Super+Right` | `workspace_next` |
 | `Super+Left` | `workspace_prev` |

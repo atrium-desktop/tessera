@@ -2362,6 +2362,9 @@ fn frame_stats_request_and_response_roundtrip() {
             cursor_only: 5,
             other: 0,
         },
+        damage_px_window: 125,
+        repaint_px_window: 250,
+        target_px_window: 1000,
         avg_us: 2_400,
         p50_us: 2_100,
         p95_us: 6_200,
@@ -2424,5 +2427,33 @@ fn frame_stats_request_and_response_roundtrip() {
     match decoded {
         Response::FrameStats { snapshot: out } => assert_eq!(out, snapshot),
         other => panic!("expected FrameStats response, got {other:?}"),
+    }
+}
+
+#[test]
+fn paired_handoff_requires_the_preview_even_over_native_ipc() {
+    let transfer = |expected_revision, expected_members| InteractionDomainAction::Transact {
+        expected_revision,
+        mutations: vec![InteractionDomainMutation::TransferWindow {
+            window: WindowId(7),
+            target: InteractionDomainId(2),
+            retain_source_as_observer: true,
+            expected_members,
+        }],
+    };
+    let members = Some([WindowId(7), WindowId(9)].into());
+    let reviewed = transfer(Some(12), members.clone());
+    assert!(reviewed.validate_agent_transfer(PROTOCOL_VERSION).is_ok());
+    assert!(
+        reviewed
+            .validate_agent_transfer(COMPUTER_USE_MIN_PROTOCOL_VERSION - 1)
+            .is_err()
+    );
+    for invalid in [
+        transfer(None, members),
+        transfer(Some(12), None),
+        transfer(Some(12), Some([WindowId(9)].into())),
+    ] {
+        assert!(invalid.validate_agent_transfer(PROTOCOL_VERSION).is_err());
     }
 }

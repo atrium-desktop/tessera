@@ -143,6 +143,14 @@ unsafe extern "C" fn session_lock_manager_lock(
         if (*state).drag.is_some() {
             crate::cancel_drag(state, true);
         }
+        // Deactivate any active input method immediately so candidate popups
+        // and composition state clear before the lock screen takes input.
+        super::route_text_input_state(
+            state,
+            tessera_authority::interaction_domain::HUMAN_SEAT,
+            tessera_primitives::input::TextInputState::default(),
+            None,
+        );
         if (*state).output_infos.is_empty() {
             // With no active outputs there is no sensitive scanout to replace.
             // The ext-session-lock presentation condition is vacuously met.

@@ -80,13 +80,14 @@ pub use security_context::SecurityContextMetadata;
 pub(crate) use security_context::*;
 pub(crate) use session_lock::*;
 pub use shell::{
-    ShellBackdropBody, ShellCommand, ShellDock, ShellDockEdge, ShellHotZoneSlot, ShellLivePreview,
-    ShellLiveness, ShellOsd, ShellOsdKind, ShellPresentMode, ShellRequest, ShellReservation,
-    ShellSessionAction, ShellSurface,
+    ShellBackdropBody, ShellCommand, ShellDock, ShellDockEdge, ShellHotZoneSlot, ShellLiveness,
+    ShellOsd, ShellOsdKind, ShellPresentMode, ShellRequest, ShellReservation, ShellSessionAction,
+    ShellSurface,
 };
 pub(crate) use shell::{
-    is_presented_shell_panel, is_shell_client, shell_bind, shell_panel_buffer_promoted,
-    shell_panel_presented, shell_panel_surface_committed, shell_panel_surface_destroyed,
+    is_presented_shell_panel, is_shell_client, is_shell_panel_surface, shell_bind,
+    shell_panel_buffer_promoted, shell_panel_holds_keyboard, shell_panel_presented,
+    shell_panel_surface_committed, shell_panel_surface_destroyed,
 };
 pub(crate) use single_pixel_buffer::*;
 pub(crate) use tablet::*;

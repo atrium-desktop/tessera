@@ -89,110 +89,168 @@ pub(super) fn write_output_capture<H: Handler>(
     }
 }
 
+impl LiveScopeBinding {
+    // Grant prompts only occur at admission. A one-shot grant leaves no
+    // stored decision. Revocation also interrupts the view before a regrant.
+    fn still_allowed(
+        &self,
+        handler: &impl Handler,
+        before: AuthorizationDecision,
+        now: AuthorizationDecision,
+    ) -> bool {
+        match (before, now) {
+            (
+                AuthorizationDecision::Permit | AuthorizationDecision::Ask(_),
+                AuthorizationDecision::Permit,
+            ) => true,
+            (AuthorizationDecision::Ask(op), AuthorizationDecision::Ask(current))
+                if current == op =>
+            {
+                self.principal
+                    .as_deref()
+                    .is_some_and(|p| handler.grant_for(p, op) != Some(false))
+            }
+            _ => false,
+        }
+    }
+
+    fn can_deliver_observation(
+        &self,
+        handler: &impl Handler,
+        authorized: &Scope,
+        observation: &InteractionDomainObservation,
+        capability: ActorCapability,
+        placements: &[tessera_authority::interaction_domain::InteractionDomainWindowPlacement],
+    ) -> bool {
+        let Some(live) = self.resolve(handler) else {
+            return false;
+        };
+        let snapshot = &observation.snapshot;
+        let domain = snapshot.interaction_domain;
+        let permitted = |id| authorized.permits_window(id) && live.permits_window(id);
+        let current = handler.interaction_domains();
+        current.revision == snapshot.authority_revision
+            && current.interaction_domains.iter().any(|d| {
+                d.id == domain
+                    && d.state
+                        == tessera_authority::interaction_domain::InteractionDomainState::Active
+            })
+            && snapshot.windows.iter().all(|w| permitted(w.id))
+            && placements.iter().all(|p| permitted(p.window))
+            && self.still_allowed(
+                handler,
+                authorized.decide_interaction_domain_capability(domain, capability),
+                live.decide_interaction_domain_capability(domain, capability),
+            )
+            && self.can_deliver_view(handler, domain, &observation.view_cursor)
+    }
+
+    pub(super) fn observation_response(
+        &self,
+        handler: &impl Handler,
+        authorized: &Scope,
+        observation: InteractionDomainObservation,
+    ) -> Response {
+        let capability = ActorCapability::ObserveInteractionDomain;
+        let response =
+            if self.can_deliver_observation(handler, authorized, &observation, capability, &[]) {
+                Response::InteractionDomainObserved { observation }
+            } else {
+                handler.discard_observation(
+                    self.connection_id,
+                    self.principal.as_deref(),
+                    &observation.token,
+                );
+                Response::Error {
+                    message:
+                        "Interaction Domain observation authorization changed before final delivery"
+                            .into(),
+                }
+            };
+        audit_capability_response(
+            handler,
+            self,
+            capability,
+            tessera_protocol::journal::CapabilityUseAction::Observe,
+            &response,
+        );
+        response
+    }
+
+    fn can_deliver_view(
+        &self,
+        handler: &impl Handler,
+        domain: tessera_authority::interaction_domain::InteractionDomainId,
+        cursor: &str,
+    ) -> bool {
+        handler.capture_security_active()
+            && handler.authorize_actor_session(self.session).is_ok()
+            && handler
+                .authorize_agent_interaction_domain_capture(self.principal.as_deref(), domain)
+                .is_ok()
+            && handler.actor_view_current(self.principal.as_ref(), domain, cursor)
+    }
+}
+
 pub(super) fn write_interaction_domain_capture<H: Handler>(
     stream: &mut UnixStream,
     mut payload: CaptureInteractionDomainPayload,
     lease_deadline: std::time::Instant,
     handler: &H,
     scope: &LiveScopeBinding,
-    via_grant: bool,
+    authorized: &Scope,
 ) -> io::Result<()> {
-    match crate::blob::SealedBlob::new(&payload.png) {
-        Ok(_blob) if std::time::Instant::now() >= lease_deadline => {
-            audit_capability_effect(
-                handler,
-                scope,
-                ActorCapability::CaptureInteractionDomain,
-                tessera_protocol::journal::CapabilityUseAction::Capture,
-                tessera_protocol::journal::Effect::Refused {
-                    reason: "Interaction Domain capture delivery refused".into(),
-                },
-            );
-            write_msg(
-                stream,
-                &Response::Error {
-                    message:
-                        "privileged capability lease expired before Interaction Domain capture delivery"
-                            .into(),
-                },
-            )
-        }
-        Ok(blob) => {
-            let snapshot = handler.interaction_domains();
-            let capture_allowed = scope.resolve(handler).is_some_and(|scope| {
-                if via_grant {
-                    scope.asks(ActorCapability::CaptureInteractionDomain)
-                        && scope.permits_interaction_domain_capture_target(
-                            payload.capture.interaction_domain,
-                        )
-                } else {
-                    scope.permits_interaction_domain_capture(payload.capture.interaction_domain)
-                }
-            });
-            let authorized = handler.capture_security_active()
-                && capture_allowed
-                && snapshot.revision == payload.capture.revision
-                && snapshot
-                    .interaction_domains
-                    .iter()
-                    .any(|interaction_domain| {
-                        interaction_domain.id == payload.capture.interaction_domain
-                            && interaction_domain.state
-                                == tessera_authority::interaction_domain::InteractionDomainState::Active
-                    });
-            if !authorized {
+    let capture = &payload.capture;
+    let blob = crate::blob::SealedBlob::new(&payload.png);
+    let message = if std::time::Instant::now() >= lease_deadline {
+        "privileged capability lease expired before Interaction Domain capture delivery".to_owned()
+    } else if capture.interaction_domain != capture.observation.snapshot.interaction_domain
+        || capture.revision != capture.observation.snapshot.authority_revision
+        || !scope.can_deliver_observation(
+            handler,
+            authorized,
+            &capture.observation,
+            ActorCapability::CaptureInteractionDomain,
+            &capture.placements,
+        )
+    {
+        "Interaction Domain capture authorization changed before final delivery".to_owned()
+    } else {
+        match blob {
+            Ok(blob) => {
+                payload.capture.png_bytes = blob.len();
                 audit_capability_effect(
                     handler,
                     scope,
                     ActorCapability::CaptureInteractionDomain,
                     tessera_protocol::journal::CapabilityUseAction::Capture,
-                    tessera_protocol::journal::Effect::Refused {
-                        reason: "Interaction Domain capture delivery refused".into(),
-                    },
+                    tessera_protocol::journal::Effect::Applied,
                 );
-                return write_msg(
+                write_msg(
                     stream,
-                    &Response::Error {
-                        message:
-                            "Interaction Domain capture authorization changed before final delivery"
-                                .into(),
+                    &Response::CaptureInteractionDomain {
+                        capture: payload.capture,
                     },
-                );
+                )?;
+                return blob.send(stream);
             }
-            payload.capture.png_bytes = blob.len();
-            audit_capability_effect(
-                handler,
-                scope,
-                ActorCapability::CaptureInteractionDomain,
-                tessera_protocol::journal::CapabilityUseAction::Capture,
-                tessera_protocol::journal::Effect::Applied,
-            );
-            write_msg(
-                stream,
-                &Response::CaptureInteractionDomain {
-                    capture: payload.capture,
-                },
-            )?;
-            blob.send(stream)
+            Err(error) => format!("prepare Interaction Domain capture transfer: {error}"),
         }
-        Err(error) => {
-            audit_capability_effect(
-                handler,
-                scope,
-                ActorCapability::CaptureInteractionDomain,
-                tessera_protocol::journal::CapabilityUseAction::Capture,
-                tessera_protocol::journal::Effect::Refused {
-                    reason: "Interaction Domain capture delivery refused".into(),
-                },
-            );
-            write_msg(
-                stream,
-                &Response::Error {
-                    message: format!("prepare Interaction Domain capture transfer: {error}"),
-                },
-            )
-        }
-    }
+    };
+    handler.discard_observation(
+        scope.connection_id,
+        scope.principal.as_deref(),
+        &capture.observation.token,
+    );
+    let response = Response::Error { message };
+    audit_capability_response(
+        handler,
+        scope,
+        ActorCapability::CaptureInteractionDomain,
+        tessera_protocol::journal::CapabilityUseAction::Capture,
+        &response,
+    );
+    write_msg(stream, &response)
 }
 
 pub(super) fn write_window_capture<H: Handler>(
@@ -223,17 +281,20 @@ pub(super) fn write_window_capture<H: Handler>(
             )
         }
         Ok(blob) => {
-            let capture_allowed = scope.resolve(handler).is_some_and(|scope| {
-                if via_grant {
-                    scope.asks(ActorCapability::CaptureWindow)
-                        && scope.permits_window(payload.capture.window)
-                } else {
-                    scope.decide_window_capture(payload.capture.window)
-                        == tessera_protocol::schema::AuthorizationDecision::Permit
-                }
-            });
+            let before = if via_grant {
+                AuthorizationDecision::Ask(ActorCapability::CaptureWindow)
+            } else {
+                AuthorizationDecision::Permit
+            };
             let authorized = handler.capture_security_active()
-                && capture_allowed
+                && handler.authorize_actor_session(scope.session).is_ok()
+                && scope.resolve(handler).is_some_and(|live| {
+                    scope.still_allowed(
+                        handler,
+                        before,
+                        live.decide_window_capture(payload.capture.window),
+                    )
+                })
                 && handler.window_capture_target_exists(payload.capture.window);
             if !authorized {
                 audit_capability_effect(
@@ -403,4 +464,58 @@ pub(super) fn write_stream_started(
         crate::blob::send_fd(stream, fd.as_raw_fd())?;
     }
     Ok(())
+}
+
+/// A wait can sit in the handler and then in the outbound queue. Authorize the
+/// precise fact again here, without prompting or broadening the original scope.
+#[derive(Debug)]
+pub(super) struct ActorWaitDelivery {
+    pub(super) binding: LiveScopeBinding,
+    pub(super) authorized: Scope,
+    pub(super) domain: tessera_authority::interaction_domain::InteractionDomainId,
+    pub(super) predicate: tessera_protocol::ActorWaitPredicate,
+    pub(super) outcome: tessera_protocol::ActorWaitOutcome,
+}
+
+impl ActorWaitDelivery {
+    pub(super) fn response(self, handler: &impl Handler) -> Response {
+        use tessera_protocol::ActorWaitOutcome;
+        let outcome = if self.allowed(handler) {
+            self.outcome
+        } else {
+            ActorWaitOutcome::Cancelled {
+                reason: "authorization changed before wait delivery".into(),
+            }
+        };
+        Response::InteractionDomainChangeWaited { outcome }
+    }
+
+    fn allowed(&self, handler: &impl Handler) -> bool {
+        use tessera_protocol::ActorWaitOutcome;
+        let (cursor, fact) = match &self.outcome {
+            ActorWaitOutcome::Matched { fact, view_cursor } => (view_cursor, Some(fact)),
+            ActorWaitOutcome::Timeout { view_cursor } => (view_cursor, None),
+            ActorWaitOutcome::Cancelled { .. } | ActorWaitOutcome::Gap { .. } => return true,
+        };
+        let Some(live) = self.binding.resolve(handler) else {
+            return false;
+        };
+        let still_allowed = |op| {
+            self.binding.still_allowed(
+                handler,
+                self.authorized
+                    .decide_interaction_domain_capability(self.domain, op),
+                live.decide_interaction_domain_capability(self.domain, op),
+            )
+        };
+        still_allowed(ActorCapability::ObserveInteractionDomain)
+            && (!self.predicate.requires_pixel_grant()
+                || still_allowed(ActorCapability::CaptureInteractionDomain))
+            && fact.is_none_or(|fact| {
+                tessera_authority::authority::fact_matches_predicate(fact, &self.predicate, &|w| {
+                    self.authorized.permits_window(w) && live.permits_window(w)
+                })
+            })
+            && self.binding.can_deliver_view(handler, self.domain, cursor)
+    }
 }

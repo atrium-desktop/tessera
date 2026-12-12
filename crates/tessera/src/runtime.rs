@@ -21,6 +21,7 @@ mod gpu_timing;
 mod icon_upload;
 mod idle;
 mod input;
+mod input_method;
 mod interaction_domain;
 mod ipc;
 mod iteration;
@@ -462,7 +463,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         icons: icon_cache.as_icon_set(),
         position: tessera_desktop::dock::DockPosition::default(),
     });
-    // Unified eight-zone perimeter Hot Zones (ADR-0254): owns edge/corner
+    // Adaptive perimeter Hot Zones (ADR-0254): owns edge/corner
     // proximity reveal and Hover/Click summoning for mounted chrome surfaces.
     // Until the shell reports its dock edge, the configured edge places the
     // dock's hot zone.
@@ -728,6 +729,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let grant_store = GrantStore::load(data_home.join("tessera/grants.json"));
     let journal_broadcaster = tessera_ipc::JournalBroadcaster::default();
     let agent_lockdown = config.as_ref().is_none_or(|config| config.agent.lockdown);
+    let observations = ObservationRegistry::try_new()?;
     let live = std::sync::Arc::new(LiveState::new(
         LiveChannels {
             commands: ipc_cmd_tx,
@@ -751,6 +753,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             confirm_pick_controls: confirm_pick_control_tx,
             capability_pick_controls: capability_pick_control_tx,
         },
+        observations.compositor_lifetime(),
         capture_worker.delivery_gate(),
         std::sync::Arc::clone(&notif_queue),
         std::sync::Arc::clone(&journal),
@@ -772,6 +775,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_default(),
     );
     let settings_snapshot = tessera_protocol::SettingsSnapshot {
+        hot_zones: settings::hot_zone_settings(config.as_ref(), &shell),
         revision: settings_revision,
         input: system_status.input.clone(),
         display: system_status.display.clone(),
@@ -858,6 +862,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let shell_process = shell_client::ShellProcess::new(child_spawner::ChildSpawner::new(
         capture_worker.wake_handle(),
     )?);
+    // The configured Wayland input-method daemon (ADR-0307) receives a
+    // pre-authenticated WAYLAND_SOCKET and is supervised for the lifetime of
+    // this runtime.
+    let input_method_process = input_method::InputMethodProcess::new(
+        config
+            .as_ref()
+            .and_then(|config| config.input_method.effective_command())
+            .map(<[String]>::to_vec),
+        child_spawner::ChildSpawner::new(capture_worker.wake_handle())?,
+    );
     let space_use = tessera_desktop::window::SpaceUse::default();
     let published_space_use = None;
     let windows = tessera_wayland::Derived::default();
@@ -972,7 +986,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             pending_interaction_domain_capture,
             interaction_domain_damage_sequence,
             agent_activity_sequence,
-            observations: ObservationRegistry::with_lifetime(live.compositor_lifetime()),
+            observations,
             previous_agent_suspended,
             automatically_paused_interaction_domains,
             last_interaction_domain_revision,
@@ -1028,6 +1042,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         last_shell_dock: None,
         idle_process,
         shell_process,
+        input_method_process,
         published_notifications_revision: None,
         quit_requested,
         ingress: IpcIngress {

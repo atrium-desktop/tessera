@@ -32,10 +32,11 @@ struct GlassBody {
     uint tint_color;
     uint shape_count;
     uint has_focus;
-    uint reserved;
+    uint beak_side;
     /* Pad to TESSERA_MATERIAL_BODY_STRIDE (256 bytes). */
     uint pad0[2]; /* payload 136 -> 144: 16-align */
-    float4 pad1[7]; /* 112 more -> 256 = TESSERA_MATERIAL_BODY_STRIDE */
+    float4 beak;  /* offset, width, height, reserved (144 -> 160) */
+    float4 pad1[6]; /* 96 more -> 256 = TESSERA_MATERIAL_BODY_STRIDE */
 };
 
 struct LiquidGlassPush {
@@ -126,12 +127,70 @@ float smooth_union(float a, float b, float radius)
     return optics_gfx_smooth_union(float2(a, b), radius, h);
 }
 
+float smin_cubic(float a, float b, float k)
+{
+    if (k <= 0.001f) return min(a, b);
+    float h = max(k - abs(a - b), 0.0f) / k;
+    return min(a, b) - h * h * h * k * (1.0f / 6.0f);
+}
+
+float2 smin_cubic_grad(float2 ga, float2 gb, float a, float b, float k)
+{
+    if (k <= 0.001f) return (a < b) ? ga : gb;
+    float h = max(k - abs(a - b), 0.0f) / k;
+    float w = (a < b) ? (1.0f - 0.5f * h * h) : (0.5f * h * h);
+    float2 g = ga * w + gb * (1.0f - w);
+    float len = length(g);
+    return (len > 1e-12f) ? g / len : ga;
+}
+
+float3 beak_sample(float2 p, GlassBody b, float aa)
+{
+    float2 half_extent = squircle_half(b.shape0);
+    float2 centre = squircle_centre(b.shape0);
+    float offset = b.beak.x;
+    float height = b.beak.z;
+    float2 uv;
+    if (b.beak_side == 1u) {
+        uv = float2(p.x - (centre.x + offset), p.y - (centre.y + half_extent.y));
+    } else if (b.beak_side == 2u) {
+        uv = float2(p.x - (centre.x + offset), (centre.y - half_extent.y) - p.y);
+    } else if (b.beak_side == 3u) {
+        uv = float2(p.y - (centre.y + offset), (centre.x - half_extent.x) - p.x);
+    } else {
+        uv = float2(p.y - (centre.y + offset), p.x - (centre.x + half_extent.x));
+    }
+    float r_tip = height * 0.25f;
+    float s = height * 0.92f;
+    float reach = s * 1.41421356f - r_tip * 0.41421356f;
+    float v_c = height - reach;
+    float2 q = float2(uv.x, uv.y - v_c);
+    float2 rot = float2(q.x + q.y, -q.x + q.y) * 0.70710678f;
+    float3 sr = optics_gfx_sdf_rrect_sample(rot, float2(s, s), float4(r_tip), 0.0f, aa);
+    float2 guv = float2(sr.y - sr.z, sr.y + sr.z) * 0.70710678f;
+    float2 g;
+    if (b.beak_side == 1u) {
+        g = float2(guv.x, guv.y);
+    } else if (b.beak_side == 2u) {
+        g = float2(guv.x, -guv.y);
+    } else if (b.beak_side == 3u) {
+        g = float2(-guv.y, guv.x);
+    } else {
+        g = float2(guv.y, guv.x);
+    }
+    return float3(sr.x, g.x, g.y);
+}
+
 float glass_sdf(float2 p, GlassBody b)
 {
     float cur = b.curvature;
     float d = squircle_sdf(p, b.shape0, b.radius0, cur);
     if (b.shape_count > 1u) {
         d = smooth_union(d, squircle_sdf(p, b.shape1, b.radius1, cur), b.blend_radius);
+    }
+    if (b.beak_side >= 1u && b.beak_side <= 4u && b.beak.z > 0.001f) {
+        float db = beak_sample(p, b, 1.0f).x;
+        d = smin_cubic(d, db, b.beak.z * 0.55f);
     }
     return d;
 }
@@ -141,11 +200,19 @@ float2 glass_normal(float2 p, GlassBody b, float aa)
     float cur = b.curvature;
     float3 s0 = optics_gfx_sdf_rrect_sample(p - squircle_centre(b.shape0), squircle_half(b.shape0),
                                             float4(b.radius0), cur, aa);
-    if (b.shape_count <= 1u) return s0.yz;
-
-    float3 s1 = optics_gfx_sdf_rrect_sample(p - squircle_centre(b.shape1), squircle_half(b.shape1),
-                                            float4(b.radius1), cur, aa);
-    return optics_gfx_smooth_union_gradient(s0.yz, s1.yz, float2(s0.x, s1.x), b.blend_radius);
+    float d = s0.x;
+    float2 g = s0.yz;
+    if (b.shape_count > 1u) {
+        float3 s1 = optics_gfx_sdf_rrect_sample(p - squircle_centre(b.shape1), squircle_half(b.shape1),
+                                                float4(b.radius1), cur, aa);
+        g = optics_gfx_smooth_union_gradient(g, s1.yz, float2(d, s1.x), b.blend_radius);
+        d = smooth_union(d, s1.x, b.blend_radius);
+    }
+    if (b.beak_side >= 1u && b.beak_side <= 4u && b.beak.z > 0.001f) {
+        float3 sb = beak_sample(p, b, aa);
+        g = smin_cubic_grad(g, sb.yz, d, sb.x, b.beak.z * 0.55f);
+    }
+    return g;
 }
 
 float focus_field(float2 p, GlassBody b)

@@ -101,8 +101,9 @@ pub trait Handler: Send + Sync {
     /// failure reason: an EACCES marks a non-dumpable claimant, which
     /// operators must distinguish from an allowlist mismatch. Built-in
     /// scope claimants are platform components and must stay dumpable —
-    /// clearing the flag (e.g. PR_SET_DUMPABLE=0) severs their own
-    /// binding.
+    /// clearing the flag (e.g. PR_SET_DUMPABLE=0, or an exec of a
+    /// `setcap` binary, which `tessera_env::capabilities::drop_all` undoes)
+    /// severs their own binding.
     fn peer_executable(&self, pid: u32) -> Option<std::path::PathBuf> {
         let link = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
         let text = link.to_str()?;
@@ -414,6 +415,17 @@ pub trait Handler: Send + Sync {
         _effect: tessera_protocol::journal::Effect,
     ) {
     }
+    /// Recheck the ordering boundary before writing a queued change or cursor.
+    /// Handlers supporting waits or directed captures must establish view continuity.
+    fn actor_view_current(
+        &self,
+        _principal: Option<&tessera_authority::authority::ActorPrincipal>,
+        _domain: tessera_authority::interaction_domain::InteractionDomainId,
+        _cursor: &str,
+    ) -> bool {
+        false
+    }
+
     /// Live lock/VT security gate checked by the writer immediately before it
     /// attaches a capture memfd.
     fn capture_security_active(&self) -> bool {
@@ -536,7 +548,7 @@ pub trait Handler: Send + Sync {
         _scope_name: Option<&str>,
         _scope: Scope,
         _interaction_domain: tessera_authority::interaction_domain::InteractionDomainId,
-        _action_id: u64,
+        _key: tessera_protocol::ActorActionKey,
     ) -> Result<tessera_protocol::ActionDisposition, String> {
         Err("Actor action receipt lookup unsupported".into())
     }
@@ -564,8 +576,8 @@ pub trait Handler: Send + Sync {
             .iter()
             .any(|candidate| candidate.id == window)
     }
-    /// Revoke a syntactically plausible observation token after an action is
-    /// refused before main-loop dispatch. Implementations must verify the
+    /// Revoke an undelivered observation or a syntactically plausible token
+    /// after an action is refused before main-loop dispatch. Implementations must verify the
     /// connection and Actor binding rather than treating the token as a
     /// globally revocable identifier.
     fn discard_observation(

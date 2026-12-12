@@ -185,6 +185,47 @@ pub struct Config {
     /// starve the desktop.
     #[serde(default)]
     pub compositor: CompositorConfig,
+
+    /// Supervised Wayland input-method daemon configuration (ADR-0307),
+    /// written as `[input_method]`.
+    #[serde(default)]
+    pub input_method: InputMethodConfig,
+}
+
+/// The `[input_method]` section (ADR-0307): supervised Wayland input-method
+/// daemon launched with a pre-authenticated `WAYLAND_SOCKET`.
+///
+/// The compositor grants `Action::InputInject` (`zwp_input_method_manager_v2`
+/// and `zwp_virtual_keyboard_manager_v1`) exclusively to this supervised
+/// endpoint while keeping the public `WAYLAND_DISPLAY` socket fail-closed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputMethodConfig {
+    /// Enable or disable the supervised input-method daemon without clearing
+    /// `command`. Defaults to `true`; an empty `command` disables launch.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Executable and arguments (`argv`) of the Wayland input-method daemon,
+    /// e.g. `["typio"]` or `["/usr/bin/typio", "-v"]`. Empty disables launch.
+    #[serde(default)]
+    pub command: Vec<String>,
+}
+
+impl Default for InputMethodConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            command: Vec::new(),
+        }
+    }
+}
+
+impl InputMethodConfig {
+    /// Returns the configured argv when supervised input-method launch is
+    /// enabled and non-empty.
+    pub fn effective_command(&self) -> Option<&[String]> {
+        (self.enabled && !self.command.is_empty()).then_some(self.command.as_slice())
+    }
 }
 
 /// The `[network]` section: which live network service owns the host's
@@ -1029,6 +1070,10 @@ pub struct DockConfig {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HotZoneBindingConfig {
+    #[serde(default)]
+    pub position: tessera_desktop::hot_zone::EdgePosition,
+    #[serde(default)]
+    pub secondary: Option<tessera_desktop::hot_zone::HotZoneTarget>,
     pub slot: tessera_desktop::hot_zone::HotZoneSlot,
     pub target: tessera_desktop::hot_zone::HotZoneTarget,
     /// Optional trigger mode override; defaults to the target component's
@@ -1037,7 +1082,7 @@ pub struct HotZoneBindingConfig {
     pub trigger: Option<tessera_desktop::hot_zone::HotZoneTrigger>,
 }
 
-/// The `[hot_zones]` section: eight-zone screen perimeter triggers (ADR-0254).
+/// The `[hot_zones]` section: adaptive screen perimeter triggers (ADR-0308).
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HotZonesConfig {
@@ -1049,7 +1094,7 @@ pub struct HotZonesConfig {
     #[serde(default = "default_hot_zone_hover_dwell_ms")]
     pub hover_dwell_ms: u32,
     /// Explicit slot-to-component bindings (`[[hot_zones.binding]]`). When
-    /// `None`, the compositor uses the default four-surface mapping seeded
+    /// `None`, the compositor uses the default perimeter mapping seeded
     /// with `[dock] position`.
     #[serde(default, rename = "binding")]
     pub bindings: Option<Vec<HotZoneBindingConfig>>,
@@ -1088,6 +1133,8 @@ impl HotZonesConfig {
                     .iter()
                     .map(|entry| tessera_desktop::hot_zone::HotZoneBinding {
                         slot: entry.slot,
+                        position: entry.position,
+                        secondary: entry.secondary,
                         target: entry.target,
                         trigger: entry
                             .trigger
@@ -1149,6 +1196,16 @@ impl HotZonesConfig {
                         ),
                     ));
                 }
+                tessera_desktop::hot_zone::HotZoneValidationError::CornerPosition => diagnostics
+                    .push(Diagnostic::new(
+                        Some("hot_zones.binding.position".into()),
+                        "only edges support multiple positions",
+                    )),
+                tessera_desktop::hot_zone::HotZoneValidationError::InvalidSecondary => diagnostics
+                    .push(Diagnostic::new(
+                        Some("hot_zones.binding.secondary".into()),
+                        "secondary requires a click binding with a different primary target",
+                    )),
                 tessera_desktop::hot_zone::HotZoneValidationError::DuplicateDockBinding => {
                     diagnostics.push(Diagnostic::new(
                         Some("hot_zones.binding".into()),

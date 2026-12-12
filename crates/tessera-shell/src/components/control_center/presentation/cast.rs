@@ -132,8 +132,8 @@ impl ControlCenter {
                                             padding: optics_ui::Insets::all(12.0),
                                             corner_radii: optics_ui::CornerRadii::uniform(12.0),
                                             bg: hud.surface_recessed,
-                                            border: hud.border,
-                                            border_width: 1.0,
+                                            border: hud.tile_border(false).0,
+                                            border_width: hud.tile_border(false).1,
                                             cross: Align::Start,
                                             gap: 3.0,
                                             ..Default::default()
@@ -156,6 +156,8 @@ impl ControlCenter {
                                                 padding: optics_ui::Insets::all(12.0),
                                                 corner_radii: optics_ui::CornerRadii::uniform(12.0),
                                                 bg: hud.surface_recessed,
+                                                border: hud.tile_border(false).0,
+                                                border_width: hud.tile_border(false).1,
                                                 cross: Align::Start,
                                                 gap: 3.0,
                                                 ..Default::default()
@@ -185,8 +187,8 @@ impl ControlCenter {
                                                     padding: optics_ui::Insets::all(10.0),
                                                     corner_radii: optics_ui::CornerRadii::uniform(12.0),
                                                     bg: hud.selection_surface,
-                                                    border: hud.accent.with_alpha(80),
-                                                    border_width: 1.0,
+                                                    border: hud.tile_border(true).0,
+                                                    border_width: hud.tile_border(true).1,
                                                     cross: Align::Center,
                                                     gap: 10.0,
                                                     ..Default::default()
@@ -315,6 +317,8 @@ impl ControlCenter {
                                                 padding: optics_ui::Insets::all(16.0),
                                                 corner_radii: optics_ui::CornerRadii::uniform(12.0),
                                                 bg: hud.surface_recessed,
+                                                border: hud.tile_border(false).0,
+                                                border_width: hud.tile_border(false).1,
                                                 cross: Align::Center,
                                                 gap: 6.0,
                                                 ..Default::default()
@@ -343,6 +347,8 @@ impl ControlCenter {
                                                     padding: optics_ui::Insets::all(8.0),
                                                     corner_radii: optics_ui::CornerRadii::uniform(12.0),
                                                     bg: hud.surface_recessed,
+                                                    border: hud.tile_border(false).0,
+                                                    border_width: hud.tile_border(false).1,
                                                     cross: Align::Center,
                                                     gap: 10.0,
                                                     ..Default::default()
@@ -444,8 +450,8 @@ impl ControlCenter {
                                             padding: optics_ui::Insets::all(12.0),
                                             corner_radii: optics_ui::CornerRadii::uniform(12.0),
                                             bg: hud.surface_recessed,
-                                            border: hud.border,
-                                            border_width: 1.0,
+                                            border: hud.tile_border(false).0,
+                                            border_width: hud.tile_border(false).1,
                                             cross: Align::Start,
                                             gap: 10.0,
                                             ..Default::default()

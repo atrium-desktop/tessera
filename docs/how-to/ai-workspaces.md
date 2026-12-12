@@ -114,12 +114,13 @@ In `tessera-mcp`, call `interaction_domain_observe` to receive the Interaction D
 and a short-lived observation token. Each window includes its durable window
 id, application id, title, state, bounds, local surface size, and revision.
 
-To act, pass that single-use token to `interaction_domain_input` with the selected
-target window and bounded physical input actions. The compositor consumes the token and aborts
-the complete batch if the connection, principal, Interaction Domain authority, target
-window, seat, or coordinates changed. Obtain a new observation before every
-dependent action. A successful response contains a committed action receipt;
-a queued response or old screenshot is not sufficient evidence.
+Use `interaction_domain_act` with that token, a target window, the
+`window_local` coordinate space and a bounded input batch. For image
+coordinates use the token from `interaction_domain_capture` and choose
+`capture_pixel`. Save the compositor lifetime string and action ID before
+dispatch. Use both with `interaction_domain_lookup` after losing a reply.
+Observe again before each dependent action and independently verify the
+application result. See the [computer-use contract](../reference/tessera-mcp.md#observe-act-and-reconcile).
 
 Capture the directed virtual output without exposing physical-desktop chrome
 or another Interaction Domain:

@@ -203,12 +203,18 @@ impl CompositorRuntime<'_> {
             None
         };
         let chrome_deadline = merge_wakes(self.shell.next_animation_deadline(), preview_wait);
-        // Shell supervision also runs when there is no visual work (ADR-0297).
+        // Shell and input-method supervision also run when there is no visual
+        // work (ADR-0297, ADR-0307).
         let shell_supervision_wait = self
             .shell_process
             .next_deadline()
             .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()));
         let chrome_deadline = merge_wakes(chrome_deadline, shell_supervision_wait);
+        let input_method_supervision_wait = self
+            .input_method_process
+            .next_deadline(self.server.session_locked())
+            .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()));
+        let chrome_deadline = merge_wakes(chrome_deadline, input_method_supervision_wait);
         // Staged slow-client dma-buf commits wake via Wayland epoll on their
         // `sync_file` fd with zero polling; this only supplies the bounded
         // safety deadline (or a 2 ms probe for unmaterialized future syncobj points).
@@ -775,6 +781,9 @@ fn frame_stats_snapshot_from_summary(
         last_path: summary.last_path.as_str().to_owned(),
         path_counts_total: frame_path_counts_to_wire(summary.path_counts_total),
         path_counts_window: frame_path_counts_to_wire(summary.path_counts_window),
+        damage_px_window: summary.pixels_window.damage,
+        repaint_px_window: summary.pixels_window.repaint,
+        target_px_window: summary.pixels_window.target,
         avg_us: summary.avg_us,
         p50_us: summary.p50_us,
         p95_us: summary.p95_us,

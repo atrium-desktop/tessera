@@ -14,7 +14,7 @@
 //! opaque or translucent shell pays for none of it ([INV-MAT-05]).
 
 use super::*;
-use tessera_design::materials::BackdropBody;
+use tessera_design::materials::{BackdropBody, CalloutBeak, CalloutBeakSide};
 use tessera_desktop::settings::Material;
 use tessera_primitives::Rect;
 
@@ -44,7 +44,9 @@ pub(super) struct PlacedBody {
     pub(super) w: f32,
     pub(super) h: f32,
     pub(super) radius: f32,
+    pub(super) curvature: f32,
     pub(super) opacity: f32,
+    pub(super) beak: Option<tessera_material::Beak>,
     /// The body padded by the material's sampling reach and clamped to the
     /// output: every pixel whose change can alter what this body shows.
     pub(super) reach: Rect,
@@ -52,11 +54,24 @@ pub(super) struct PlacedBody {
 
 impl PlacedBody {
     fn covered(&self) -> Rect {
-        let x0 = self.x.floor() as i32;
-        let y0 = self.y.floor() as i32;
-        let x1 = (self.x + self.w).ceil() as i32;
-        let y1 = (self.y + self.h).ceil() as i32;
-        Rect::new(x0, y0, x1 - x0, y1 - y0)
+        let mut x0 = self.x;
+        let mut y0 = self.y;
+        let mut x1 = self.x + self.w;
+        let mut y1 = self.y + self.h;
+        if let Some(beak) = self.beak {
+            match beak.side {
+                tessera_material::BeakSide::Bottom => y1 += beak.height,
+                tessera_material::BeakSide::Top => y0 -= beak.height,
+                tessera_material::BeakSide::Left => x0 -= beak.height,
+                tessera_material::BeakSide::Right => x1 += beak.height,
+                tessera_material::BeakSide::None => {}
+            }
+        }
+        let ix0 = x0.floor() as i32;
+        let iy0 = y0.floor() as i32;
+        let ix1 = x1.ceil() as i32;
+        let iy1 = y1.ceil() as i32;
+        Rect::new(ix0, iy0, ix1 - ix0, iy1 - iy0)
     }
 }
 
@@ -91,10 +106,20 @@ pub(super) fn plan_desktop(
         .iter()
         .map(|body| {
             let [x, y, w, h] = body.bounds;
+            let beak = CalloutBeakSide::from_u8(body.beak_side)
+                .filter(|side| *side != CalloutBeakSide::None && body.beak_height > 0.0)
+                .map(|side| CalloutBeak {
+                    side,
+                    offset: body.beak_offset,
+                    width: body.beak_width,
+                    height: body.beak_height,
+                });
             BackdropBody {
                 bounds: optics_ui::Rect { x, y, w, h },
                 radius: body.radius,
+                curvature: body.curvature,
                 opacity: body.opacity,
+                beak,
             }
         })
         .chain(compositor_bodies.iter().copied())
@@ -138,19 +163,44 @@ pub(super) fn plan(
             body.bounds.w,
             body.bounds.h,
             body.radius,
+            body.curvature,
         ]
         .iter()
         .all(|value| value.is_finite());
         if !finite || body.bounds.w <= 0.0 || body.bounds.h <= 0.0 || body.opacity <= 0.0 {
             continue;
         }
+        let beak = body.beak.and_then(|beak| {
+            let side = match beak.side {
+                CalloutBeakSide::None => return None,
+                CalloutBeakSide::Bottom => tessera_material::BeakSide::Bottom,
+                CalloutBeakSide::Top => tessera_material::BeakSide::Top,
+                CalloutBeakSide::Left => tessera_material::BeakSide::Left,
+                CalloutBeakSide::Right => tessera_material::BeakSide::Right,
+            };
+            if !beak.offset.is_finite()
+                || !beak.width.is_finite()
+                || !beak.height.is_finite()
+                || beak.height <= 0.0
+            {
+                return None;
+            }
+            Some(tessera_material::Beak {
+                side,
+                offset: beak.offset * scale,
+                width: beak.width.max(0.0) * scale,
+                height: beak.height * scale,
+            })
+        });
         let mut placed_body = PlacedBody {
             x: body.bounds.x * scale,
             y: body.bounds.y * scale,
             w: body.bounds.w * scale,
             h: body.bounds.h * scale,
             radius: body.radius.max(0.0) * scale,
+            curvature: body.curvature.clamp(0.0, 1.0),
             opacity: body.opacity.min(1.0),
+            beak,
             reach: Rect::new(0, 0, 0, 0),
         };
         let covered = placed_body.covered();
@@ -305,6 +355,8 @@ impl BackdropPlan {
                     shadow_blur: 0.0,
                     shadow_offset_y: 0.0,
                     noise_intensity: None,
+                    curvature: body.curvature,
+                    beak: body.beak,
                 }
             })
             .collect()
@@ -334,9 +386,10 @@ impl BackdropPlan {
                     frost_strength: None,
                     tint_strength: Some(0.0),
                     saturation: None,
-                    curvature: None,
+                    curvature: Some(body.curvature),
                     contact_ao: None,
                     ambient_fresnel: None,
+                    beak: body.beak,
                 }
             })
             .collect()
@@ -663,7 +716,9 @@ mod tests {
         BackdropBody {
             bounds: optics_ui::Rect { x, y, w, h },
             radius: 18.0,
+            curvature: 0.0,
             opacity: 1.0,
+            beak: None,
         }
     }
 

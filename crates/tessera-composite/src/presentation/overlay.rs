@@ -13,11 +13,11 @@
 //! users. Notifications, menus, shadows, wallpaper, always-on-top bands, and
 //! chrome are never candidates.
 //!
-//! The composition root may evaluate this policy for audit even when overlay
-//! presentation is disabled. Only `TESSERA_OVERLAY_OFFLOAD=1` promotes the
-//! accepted plan into `Host::present_with_overlay`; evaluation never allocates
-//! a plane by itself.
+//! Auto presentation offers eligible candidates to the DRM backend. The
+//! composite-only diagnostic policy skips plane promotion (ADR-0291).
 
+use super::scanout::plane_color_matches;
+use tessera_desktop::output::ColorPipeline;
 use tessera_desktop::window::WindowId;
 use tessera_primitives::Rect;
 use tessera_primitives::ScanoutSource;
@@ -41,7 +41,7 @@ pub enum OverlayRejectReason {
     SceneFeedback,
     NotOpaque,
     UnsupportedMapping,
-    ColorManaged,
+    ColorMismatch,
     ChromeOverlap,
     SoftwareCursorOverlap,
     OutsideOutput,
@@ -68,7 +68,7 @@ impl OverlayRejectReason {
             Self::SceneFeedback => "scene-feedback",
             Self::NotOpaque => "not-opaque",
             Self::UnsupportedMapping => "unsupported-mapping",
-            Self::ColorManaged => "color-managed",
+            Self::ColorMismatch => "color-mismatch",
             Self::ChromeOverlap => "chrome-overlap",
             Self::SoftwareCursorOverlap => "software-cursor-overlap",
             Self::OutsideOutput => "outside-output",
@@ -108,6 +108,8 @@ pub struct OverlaySceneFacts {
     pub software_cursor_overlaps_candidate: bool,
     /// Physical output rectangle in compositor space.
     pub output: Rect,
+    /// Encoding of the physical output receiving this plane.
+    pub output_pipeline: ColorPipeline,
 }
 
 /// Facts about the candidate surface and its placement.
@@ -127,9 +129,6 @@ pub struct OverlaySurfaceFacts {
     /// dimming, attention pulse, focus affordance). Such feedback lives in
     /// Primary and would be hidden by an overlay plane.
     pub scene_feedback: bool,
-    /// Whether the surface needs a compositor color conversion that the plane
-    /// cannot express. `false` is the only accepted value for now.
-    pub color_managed: bool,
 }
 
 /// Facts about the overlay plane the backend could use.
@@ -422,8 +421,8 @@ pub fn plan_overlay(
             plausible_candidate,
         );
     }
-    if surface.color_managed {
-        return OverlayPlan::composite(OverlayRejectReason::ColorManaged, plausible_candidate);
+    if !plane_color_matches(candidate, scene.output_pipeline) {
+        return OverlayPlan::composite(OverlayRejectReason::ColorMismatch, plausible_candidate);
     }
     if scene.chrome_overlaps_candidate {
         return OverlayPlan::composite(OverlayRejectReason::ChromeOverlap, plausible_candidate);
@@ -630,7 +629,6 @@ mod tests {
             opaque: true,
             source: Some(ScanoutSource::full(640, 480)),
             scene_feedback: false,
-            color_managed: false,
         }
     }
 
@@ -734,7 +732,7 @@ mod tests {
     }
 
     #[test]
-    fn test_inv_arch_129_overlay_rejects_translucent_unmappable_or_color_managed() {
+    fn test_inv_arch_129_overlay_rejects_translucent_unmappable_or_modulated() {
         let mut facts = surface();
         facts.opaque = false;
         let plan = plan_overlay(scene(), Some(facts), Some(&candidate()), plane());
@@ -758,14 +756,36 @@ mod tests {
             plan.rejection().map(|rejection| rejection.reason),
             Some(OverlayRejectReason::SceneFeedback)
         );
+    }
 
-        let mut facts = surface();
-        facts.color_managed = true;
-        let plan = plan_overlay(scene(), Some(facts), Some(&candidate()), plane());
-        assert_eq!(
-            plan.rejection().map(|rejection| rejection.reason),
-            Some(OverlayRejectReason::ColorManaged)
-        );
+    #[test]
+    fn test_inv_arch_129_overlay_matches_direct_and_underlay_color_policy() {
+        use tessera_primitives::color::ContentColor;
+        let srgb = ContentColor::Parametric(ContentColor::SRGB);
+        let pq = ContentColor::Parametric(ColorPipeline::Hdr.output_color());
+        let icc = ContentColor::Icc(std::sync::Arc::from(&b"icc"[..]));
+        for (pipeline, color, accepted) in [
+            (ColorPipeline::Sdr, None, true),
+            (ColorPipeline::Sdr, Some(srgb.clone()), true),
+            (ColorPipeline::SdrDeepColor, Some(srgb.clone()), true),
+            (ColorPipeline::Hdr, Some(pq.clone()), true),
+            (ColorPipeline::Sdr, Some(pq), false),
+            (ColorPipeline::Hdr, Some(srgb), false),
+            (ColorPipeline::Hdr, None, false),
+            (ColorPipeline::Sdr, Some(icc), false),
+        ] {
+            let mut buffer = candidate();
+            buffer.color = color;
+            let scene = OverlaySceneFacts {
+                output_pipeline: pipeline,
+                ..scene()
+            };
+            let plan = plan_overlay(scene, Some(surface()), Some(&buffer), plane());
+            assert_eq!(
+                plan.rejection().map(|r| r.reason),
+                (!accepted).then_some(OverlayRejectReason::ColorMismatch)
+            );
+        }
     }
 
     #[test]
@@ -949,13 +969,14 @@ mod tests {
             opaque in any::<bool>(),
             identity in any::<bool>(),
             feedback in any::<bool>(),
-            color_managed in any::<bool>(),
+            hdr_output in any::<bool>(),
             chrome_overlap in any::<bool>(),
             cursor_overlap in any::<bool>(),
             plane_available in any::<bool>(),
             format_supported in any::<bool>(),
         ) {
             let scene = OverlaySceneFacts {
+                output_pipeline: if hdr_output { ColorPipeline::Hdr } else { ColorPipeline::Sdr },
                 candidate_is_topmost: topmost,
                 dma_buf_surfaces_for_window: dma_count,
                 shm_surfaces_for_window: shm_count,
@@ -971,7 +992,6 @@ mod tests {
                 opaque,
                 source: identity.then(|| ScanoutSource::full(640, 480)),
                 scene_feedback: feedback,
-                color_managed,
             };
             let capabilities = OverlayPlaneFacts {
                 available: plane_available,
@@ -989,7 +1009,7 @@ mod tests {
                 prop_assert!(opaque);
                 prop_assert!(identity);
                 prop_assert!(!feedback);
-                prop_assert!(!color_managed);
+                prop_assert!(!hdr_output);
                 prop_assert!(!chrome_overlap);
                 prop_assert!(!cursor_overlap);
                 prop_assert!(plane_available);

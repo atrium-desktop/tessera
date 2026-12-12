@@ -239,19 +239,34 @@ visible. The cursor is a cursor output layer, never a generic overlay: it
 needs asynchronous position updates and hotspot semantics that overlay planes
 do not provide.
 
-Overlay availability is not proof that content can be offloaded. Overlay
-allocation is disabled by default; the explicit validation path still
-allocates nothing until the complete plane set — not one candidate at a time —
-passes one atomic `TEST_ONLY` request. Validation covers z-order, plane type,
-alpha, color, scaling, format, modifier, damage, and explicit synchronization.
-A rejected candidate is composited; partial scanout is forbidden.
+The runtime checks all planes on the candidate output. A single plane must
+accept the buffer format, modifier and any acquire fence together. The
+backend validates the complete plane set in an atomic request before use.
+
+### Visible desktop damage
+
+On the ordinary desktop a stable surface update only needs to repaint its
+visible part. The damage tracker subtracts guaranteed opaque interiors higher
+in the mixed SHM and DMA-BUF paint order. It leaves room for filtering at
+edges and conservatively repaints on movement, opacity changes and restacking.
+The server retains unpresented damage until it is consumed. A hidden update
+can therefore skip a frame and still appear when uncovered. Preview and
+offload paths have their own damage requirements.
+
+Both SHM and DMA-BUF textures retain raw buffer orientation. Drawing applies
+the Wayland buffer transform and viewport to the same logical placement used
+for damage. Opaque-region optimization selects the largest clipped rectangle
+among the first 64 entries and blends the remainder. Disconnected islands
+never establish opacity in the gap between them. See [ADR-0310](../adr/0310-visible-damage-and-overlay-color.md)
+for the coverage rules. Use [`tessera system frame-stats`](cli.md#live-system-commands)
+to compare GPU target damage and repaint percentages.
 
 ### Overlay Candidate Policy
 
 The candidate contract is deliberately narrow (ADR-0235): at most one overlay
 per output, and it must be a topmost, single-surface, fully opaque dma-buf
 toplevel whose buffer mapping a plane can express, inside one output, not overlapped by
-chrome or a software cursor, and free of color management, transitions,
+chrome or a software cursor, and free of color conversions, transitions,
 attention or modal feedback, captures, streams, overview, window-switcher, and
 session-lock state.
 
@@ -282,11 +297,11 @@ has no compositor framebuffer underneath an overlay, so direct primary and
 overlay never coexist in one frame. The backend rejects that combination even
 if the runtime regresses.
 
-The planner always runs under debug logging as an audit: it gathers the live
-candidate facts, records rejection reasons through `OverlayTelemetry`, and for
-a policy-accepted candidate runs a complete-set Primary + Cursor + Overlay
-`TEST_ONLY` probe. The probe imports the client buffer, validates the atomic
-request, and releases the import without committing or arming a page flip.
+All three bypass paths compare RGB primaries and transfer with the target
+output. Explicit sRGB on an SDR output can qualify. ICC and mismatches
+require composition. YUV buffers also require composition until the backend
+can program and validate both the matrix and the range. Debug logging
+reports policy decisions under the selected presentation mode.
 
 Under the default `TESSERA_PRESENTATION_MODE=auto` policy (ADR-0291), an
 accepted topmost single-surface candidate excludes its client surface from the
@@ -369,8 +384,8 @@ topmost single-surface window. Both are **enabled by default** under
 `TESSERA_PRESENTATION_MODE=auto` (ADR-0291); `TESSERA_PRESENTATION_MODE=composite`
 disables all hardware plane bypasses.
 
-Underlay engages through a dual signal: `wp_content_type_v1` "video" (or a YUV
-buffer) engages immediately, and an untagged RGB subsurface engages only after
+For color-compatible RGB, `wp_content_type_v1` "video" signals immediate
+activity. An untagged RGB subsurface engages only after
 sustained in-place updates (about 15 fps for half a second), leaving Primary
 opaque `XRGB` for static content. Any glass/blur backdrop region that overlaps
 the candidate vetoes the underlay, because a blur sampling a transparent hole

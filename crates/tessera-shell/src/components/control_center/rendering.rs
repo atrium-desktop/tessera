@@ -12,7 +12,7 @@ pub(super) enum MenuRowAction {
 pub(super) use crate::widgets::geom::contains;
 pub(super) use crate::widgets::shapes::render_disc;
 pub(super) use crate::widgets::shapes::render_ring;
-pub(super) use crate::widgets::tiered::{Tier, TieredIndicator, TieredOutcome, tiered_control};
+pub(super) use crate::widgets::tiered::{Tier, TieredIndicator, TieredOutcome, tiered_level};
 
 pub(super) fn volume_icon(status: &SystemStatus) -> IconId {
     if status.muted || status.volume.unwrap_or(0) == 0 {
@@ -37,115 +37,37 @@ pub(super) fn microphone_icon(status: &SystemStatus) -> IconId {
     }
 }
 
-/// A high-density compact quick toggle tile (1 column wide in a 4-column Bento grid).
-/// Used by simple boolean switches like Dark Mode and Do Not Disturb, keeping
-/// spatial efficiency high without dominating valuable control center real estate.
-#[allow(clippy::too_many_arguments)]
+/// Icon-only preference buttons use a single tonal surface.
 pub(super) fn render_compact_quick_toggle_tile(
     f: &mut Frame,
     id: &str,
     title: &str,
-    subtitle: Option<&str>,
     icon: IconId,
     active: bool,
     size: (f32, f32),
     hud: ControlCenterColors,
-    type_scale: TypeScale,
 ) -> optics_ui::Response {
     let original = f.theme();
-    // A tile too narrow for its label shows only its glyph; the label stays
-    // its accessible name and the caller shows it as a tooltip.
-    let label_w = (size.0 - 16.0 - 32.0 - 8.0).max(0.0);
-    let icon_only = f.measure_text(title, type_scale.label).width > label_w;
-    let (bg, border, border_width, icon_bg, icon_fg, text_fg, sub_fg) = if active {
-        (
-            hud.selection_surface,
-            hud.accent.with_alpha(80),
-            1.0,
-            hud.accent,
-            Color::rgba(255, 255, 255, 255),
-            hud.text,
-            hud.accent,
-        )
-    } else {
-        (
-            hud.surface_recessed,
-            hud.border,
-            1.0,
-            hud.surface,
-            hud.text_muted,
-            hud.text,
-            hud.text_muted,
-        )
-    };
-
-    f.set_theme(themes::hud(&hud).with_fg(text_fg));
+    let (border, border_width) = hud.tile_border(active);
+    f.set_theme(themes::hud(&hud).with_fg(if active { hud.accent } else { hud.text_muted }));
     let (response, _) = f
         .row()
         .with_opts(&LayoutOpts {
             width: size.0,
             height: size.1,
-            padding: optics_ui::Insets::all(8.0),
-            corner_radii: optics_ui::CornerRadii::uniform(16.0),
-            cross: Align::Center,
-            gap: 8.0,
-            bg,
+            corner_radii: optics_ui::CornerRadii::uniform(20.0),
+            bg: if active {
+                hud.selection_surface
+            } else {
+                hud.surface_recessed
+            },
             border,
             border_width,
             ..Default::default()
         })
         .id_label(id, title)
         .show(|f| {
-            if icon_only {
-                f.flex(1.0);
-                f.spacer(0.0);
-            }
-            f.column()
-                .with_opts(&LayoutOpts {
-                    width: 32.0,
-                    height: 32.0,
-                    corner_radii: optics_ui::CornerRadii::uniform(16.0),
-                    bg: icon_bg,
-                    cross: Align::Center,
-                    ..Default::default()
-                })
-                .show(|f| {
-                    f.flex(1.0);
-                    f.spacer(0.0);
-                    f.set_theme(themes::hud(&hud).with_fg(icon_fg));
-                    f.icon(icon, 16.0);
-                    f.flex(1.0);
-                    f.spacer(0.0);
-                });
-            if icon_only {
-                f.flex(1.0);
-                f.spacer(0.0);
-                return;
-            }
-            f.column()
-                .with_opts(&LayoutOpts {
-                    width: label_w,
-                    height: 34.0,
-                    gap: 1.0,
-                    cross: Align::Start,
-                    ..Default::default()
-                })
-                .show(|f| {
-                    f.flex(1.0);
-                    f.spacer(0.0);
-                    f.set_theme(themes::hud(&hud).with_fg(text_fg));
-                    let fitted_title =
-                        crate::component::ellipsize(f, title, type_scale.label, label_w);
-                    display_label(f, &fitted_title, type_scale.label);
-                    if let Some(sub) = subtitle {
-                        f.set_theme(themes::hud(&hud).with_fg(sub_fg));
-                        let fitted_sub =
-                            crate::component::ellipsize(f, sub, type_scale.caption, label_w);
-                        display_label(f, &fitted_sub, type_scale.caption);
-                    }
-                    f.flex(1.0);
-                    f.spacer(0.0);
-                });
+            f.centered(size.0, size.1, |f| f.icon(icon, 22.0));
         });
     f.set_theme(original);
     response
@@ -163,29 +85,13 @@ pub(super) fn render_expandable_quick_toggle_tile(
     type_scale: TypeScale,
 ) -> (bool, bool) {
     let original = f.theme();
-    let (bg, border, border_width, icon_bg, icon_fg, text_fg, sub_fg) = if active {
-        (
-            hud.selection_surface,
-            hud.accent.with_alpha(80),
-            1.0,
-            hud.accent,
-            Color::rgba(255, 255, 255, 255),
-            hud.text,
-            hud.accent,
-        )
+    let (border, border_width) = hud.tile_border(active);
+    let (bg, icon_fg) = if active {
+        (hud.selection_surface, hud.accent)
     } else {
-        (
-            hud.surface_recessed,
-            hud.border,
-            1.0,
-            hud.surface,
-            hud.text_muted,
-            hud.text,
-            hud.text_muted,
-        )
+        (hud.surface_recessed, hud.text_muted)
     };
-
-    f.set_theme(themes::hud(&hud).with_fg(text_fg));
+    f.set_theme(themes::hud(&hud).with_fg(icon_fg));
     let chevron_id = format!("{id}-chevron");
     let mut chevron_clicked = false;
 
@@ -195,7 +101,7 @@ pub(super) fn render_expandable_quick_toggle_tile(
             width: size.0,
             height: size.1,
             padding: optics_ui::Insets::all(10.0),
-            corner_radii: optics_ui::CornerRadii::uniform(16.0),
+            corner_radii: optics_ui::CornerRadii::uniform(20.0),
             cross: Align::Center,
             gap: 8.0,
             bg,
@@ -205,27 +111,10 @@ pub(super) fn render_expandable_quick_toggle_tile(
         })
         .id_label(id, title)
         .show(|f| {
-            // Icon
-            f.column()
-                .with_opts(&LayoutOpts {
-                    width: 36.0,
-                    height: 36.0,
-                    corner_radii: optics_ui::CornerRadii::uniform(18.0),
-                    bg: icon_bg,
-                    cross: Align::Center,
-                    ..Default::default()
-                })
-                .show(|f| {
-                    f.flex(1.0);
-                    f.spacer(0.0);
-                    f.set_theme(themes::hud(&hud).with_fg(icon_fg));
-                    f.icon(icon, 18.0);
-                    f.flex(1.0);
-                    f.spacer(0.0);
-                });
-
-            // Labels
-            let label_w = (size.0 - 20.0 - 36.0 - 8.0 - 28.0 - 8.0).max(1.0);
+            f.icon(icon, 22.0);
+            let label_w = (size.0 - 20.0 - 22.0 - 8.0 - 28.0 - 8.0).max(1.0);
+            let title = ellipsize(f, title, type_scale.body, label_w);
+            let subtitle = ellipsize(f, subtitle, type_scale.footnote, label_w);
             f.column()
                 .with_opts(&LayoutOpts {
                     width: label_w,
@@ -237,10 +126,14 @@ pub(super) fn render_expandable_quick_toggle_tile(
                 .show(|f| {
                     f.flex(1.0);
                     f.spacer(0.0);
-                    f.set_theme(themes::hud(&hud).with_fg(text_fg));
-                    display_label(f, title, type_scale.body);
-                    f.set_theme(themes::hud(&hud).with_fg(sub_fg));
-                    display_label(f, subtitle, type_scale.footnote);
+                    f.set_theme(themes::hud(&hud).with_fg(hud.text));
+                    display_label(f, &title, type_scale.body);
+                    f.set_theme(themes::hud(&hud).with_fg(if active {
+                        hud.text
+                    } else {
+                        hud.text_muted
+                    }));
+                    secondary_label(f, &subtitle, type_scale.footnote);
                     f.flex(1.0);
                     f.spacer(0.0);
                 });
@@ -259,7 +152,7 @@ pub(super) fn render_expandable_quick_toggle_tile(
                 .show(|f| {
                     f.flex(1.0);
                     f.spacer(0.0);
-                    f.set_theme(themes::hud(&hud).with_fg(sub_fg));
+                    f.set_theme(themes::hud(&hud).with_fg(icon_fg));
                     f.icon(Icon::ChevronRight, 16.0);
                     f.flex(1.0);
                     f.spacer(0.0);
@@ -274,14 +167,71 @@ pub(super) fn render_expandable_quick_toggle_tile(
     (toggle_clicked, chevron_clicked)
 }
 
-/// The outcome of one [`render_horizontal_fader`] frame.
+/// Inline level controls share the same leading icon and fixed value column.
+/// The track keeps its width when the reading changes from 9% to 100%.
+const LEVEL_ICON: f32 = 30.0;
+const LEVEL_PAD: f32 = 7.0;
+const LEVEL_GAP: f32 = 6.0;
+const LEVEL_VALUE: f32 = 34.0;
+const LEVEL_DISCLOSURE: f32 = 26.0;
+
+/// The chevron has space inside its hit target. A percentage at the end
+/// of a row needs the full inset to sit clear of the rounded corner.
+fn level_row(width: f32, disclosure: bool) -> (LayoutOpts, f32) {
+    let padding = optics_ui::Insets {
+        left: LEVEL_PAD,
+        right: if disclosure {
+            LEVEL_PAD
+        } else {
+            layout::CARD_PAD
+        },
+        top: 0.0,
+        bottom: 0.0,
+    };
+    let trailing = if disclosure {
+        LEVEL_GAP + LEVEL_DISCLOSURE
+    } else {
+        0.0
+    };
+    let fixed =
+        padding.left + padding.right + LEVEL_ICON + LEVEL_VALUE + LEVEL_GAP * 2.0 + trailing;
+    let row = LayoutOpts {
+        width,
+        height: FADER_H,
+        padding,
+        gap: LEVEL_GAP,
+        cross: Align::Center,
+        ..Default::default()
+    };
+    (row, (width - fixed).max(1.0))
+}
+
+#[test]
+fn end_of_row_percentages_keep_the_card_inset_at_compact_widths() {
+    for width in [160.0, 178.0, 364.0] {
+        let (row, track) = level_row(width, false);
+        let value_end = row.padding.left + LEVEL_ICON + row.gap + track + row.gap + LEVEL_VALUE;
+        assert_eq!(width - value_end, layout::CARD_PAD);
+        assert_eq!(width - value_end, row.padding.right);
+        assert!(track >= 60.0);
+    }
+}
+
+fn level_value(f: &mut Frame, value: Option<u8>, type_scale: TypeScale) {
+    let text = value.map_or_else(|| "—".to_owned(), |v| format!("{v}%"));
+    f.row()
+        .width(LEVEL_VALUE)
+        .height(LEVEL_ICON)
+        .align(Align::End)
+        .cross(Align::Center)
+        .show(|f| display_label(f, &text, type_scale.footnote));
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct FaderOutcome {
-    /// A new level committed this frame (only when a slider drag moved).
     pub level: Option<u8>,
-    /// The leading icon was pressed — the mute toggle on the sound fader.
     pub icon_clicked: bool,
-    /// The trailing disclosure was pressed — "show me the outputs".
+    pub icon_hovered: Option<Rect>,
     pub expand_clicked: bool,
 }
 
@@ -290,18 +240,14 @@ pub(super) fn render_horizontal_fader(
     id: &str,
     label: &str,
     icon: IconId,
-    icon_clickable: bool,
+    // Only audio controls have a mute button. Its colour also signals live capture.
+    mute_button: Option<Color>,
     value: Option<u8>,
     range: (u8, u8),
-    size: (f32, f32),
+    width: f32,
     fill: Color,
     hud: ControlCenterColors,
     type_scale: TypeScale,
-    // The accessible name of the disclosure, or `None` to omit it. A name
-    // rather than a flag: the sound fader opens the output picker and the
-    // microphone fader opens the same page for its input half, so a shared
-    // "Output" name would misdescribe one of them to an assistive surface
-    // (ADR-0216).
     disclosure: Option<&str>,
 ) -> FaderOutcome {
     let original = f.theme();
@@ -316,195 +262,96 @@ pub(super) fn render_horizontal_fader(
         } else {
             hud.text_muted
         })
-        .with_slider_track_thickness(10.0)
+        .with_slider_track_thickness(6.0)
         .with_slider_knob_size(16.0);
     f.set_theme(theme);
-    let mut changed = false;
-    let mut icon_clicked = false;
-    let mut expand_clicked = false;
+    let mut outcome = FaderOutcome::default();
+    let (row, track_width) = level_row(width, disclosure.is_some());
+    f.row().with_opts(&row).show(|f| {
+        if let Some(color) = mute_button {
+            f.set_theme(theme.with_fg(color));
+            let (response, _) = f
+                .row()
+                .width(LEVEL_ICON)
+                .height(LEVEL_ICON)
+                .id_label(&format!("{id}-icon-btn"), label)
+                .show(|f| f.centered(LEVEL_ICON, LEVEL_ICON, |f| f.icon(icon, 19.0)));
+            outcome.icon_clicked = response.clicked;
+            outcome.icon_hovered = response.hovered.then_some(response.rect);
+            f.set_theme(theme);
+        } else {
+            f.centered(LEVEL_ICON, LEVEL_ICON, |f| f.icon(icon, 19.0));
+        }
 
-    f.column()
-        .with_opts(&LayoutOpts {
-            width: size.0,
-            height: size.1,
-            // 8px between the title row and the trough. With the 10px pad the
-            // card's content budget is 24 + 8 + 20 = 52px, which the caller's
-            // height must cover (see `fader_h` in the Quick Controls grid). The
-            // old 6px gap left the trough crowding the card's bottom rim.
-            gap: 8.0,
-            padding: optics_ui::Insets::all(10.0),
-            corner_radii: optics_ui::CornerRadii::uniform(16.0),
-            bg: hud.surface_recessed,
-            border: hud.border,
-            border_width: 1.0,
-            cross: Align::Stretch,
-            ..Default::default()
-        })
-        .show(|f| {
-            f.row()
-                .with_opts(&LayoutOpts {
-                    width: (size.0 - 20.0).max(1.0),
-                    height: 24.0,
-                    cross: Align::Center,
-                    gap: 8.0,
-                    ..Default::default()
-                })
+        // Optics uses the prefix as the slider's accessible name. Its skin
+        // paints just the track and thumb.
+        f.size_next(track_width, LEVEL_ICON);
+        if f.slider(
+            &format!("{label}##{id}"),
+            &mut level,
+            range.0 as f32,
+            range.1 as f32,
+        ) && enabled
+        {
+            outcome.level = Some(level.round().clamp(range.0 as f32, range.1 as f32) as u8);
+        }
+        level_value(f, outcome.level.or(value), type_scale);
+        if let Some(name) = disclosure {
+            outcome.expand_clicked = f
+                .row()
+                .width(LEVEL_DISCLOSURE)
+                .height(LEVEL_ICON)
+                .id_label(&format!("{id}-expand-btn"), name)
                 .show(|f| {
-                    if icon_clickable {
-                        let (resp, _) = f
-                            .row()
-                            .with_opts(&LayoutOpts {
-                                width: 28.0,
-                                height: 24.0,
-                                cross: Align::Center,
-                                corner_radii: optics_ui::CornerRadii::uniform(6.0),
-                                bg: Color::TRANSPARENT,
-                                ..Default::default()
-                            })
-                            .id_label(&format!("{id}-icon-btn"), label)
-                            .show(|f| {
-                                f.icon(icon, 18.0);
-                            });
-                        if resp.clicked {
-                            icon_clicked = true;
-                        }
-                    } else {
-                        f.icon(icon, 18.0);
-                    }
-                    display_label(f, label, type_scale.body);
-                    f.flex(1.0);
-                    f.spacer(0.0);
-                    display_label(
-                        f,
-                        &value
-                            .map(|v| format!("{v}%"))
-                            .unwrap_or_else(|| "--".to_string()),
-                        type_scale.footnote,
-                    );
-                    if let Some(disclosure) = disclosure {
-                        // The disclosure is its own pressable region, so a
-                        // click that opens the device list never also lands on
-                        // the trough beneath it.
-                        let (resp, _) = f
-                            .row()
-                            .with_opts(&LayoutOpts {
-                                width: 28.0,
-                                height: 24.0,
-                                cross: Align::Center,
-                                corner_radii: optics_ui::CornerRadii::uniform(6.0),
-                                bg: Color::TRANSPARENT,
-                                ..Default::default()
-                            })
-                            .id_label(
-                                &format!("{id}-expand-btn"), // Distinct from the fader's own name: an assistive
-                                // surface would otherwise read the card's label
-                                // twice ("Sound, Sound").
-                                disclosure,
-                            )
-                            .show(|f| {
-                                f.flex(1.0);
-                                f.spacer(0.0);
-                                f.icon(Icon::ChevronRight, 16.0);
-                                f.flex(1.0);
-                                f.spacer(0.0);
-                            });
-                        if resp.clicked {
-                            expand_clicked = true;
-                        }
-                    }
-                });
-
-            f.size_next((size.0 - 20.0).max(40.0), 20.0);
-            changed = f.slider(
-                &format!("##{id}"),
-                &mut level,
-                range.0 as f32,
-                range.1 as f32,
-            );
-        });
+                    f.centered(LEVEL_DISCLOSURE, LEVEL_ICON, |f| {
+                        f.icon(Icon::ChevronRight, 16.0)
+                    })
+                })
+                .0
+                .clicked;
+        }
+    });
     f.set_theme(original);
-    FaderOutcome {
-        level: (changed && enabled)
-            .then(|| level.round().clamp(range.0 as f32, range.1 as f32) as u8),
-        icon_clicked,
-        expand_clicked,
-    }
+    outcome
 }
 
-/// A tiered control card: the icon + label header shared with
-/// [`render_horizontal_fader`], with a discrete segmented selector beneath it
-/// instead of a continuous trough. Used for controls whose hardware exposes
-/// fixed steps (keyboard backlight, ADR-0168).
-///
-/// Returns the frame's [`TieredOutcome`]: the caller decides whether to commit
-/// (`clicked`), preview a drag (`dragging` + `hovered`), or ignore it.
-#[allow(clippy::too_many_arguments)]
+/// Discrete backlights get one mark per hardware step and one live reading.
 pub(super) fn render_kbd_backlight_tiers(
     f: &mut Frame,
     id: &str,
-    label: &str,
     tiers: &[Tier],
     active: usize,
     indicator: &TieredIndicator,
-    size: (f32, f32),
+    width: f32,
     hud: ControlCenterColors,
     type_scale: TypeScale,
 ) -> TieredOutcome {
     let original = f.theme();
-    let pad = 10.0;
-    let inner_w = (size.0 - pad * 2.0).max(1.0);
-    let theme = themes::hud(&hud).with_fg(hud.text);
+    let theme = themes::hud(&hud);
     f.set_theme(theme);
-    let mut outcome = TieredOutcome::default();
-
-    f.column()
-        .with_opts(&LayoutOpts {
-            width: size.0,
-            height: size.1,
-            gap: 8.0,
-            padding: optics_ui::Insets::all(pad),
-            corner_radii: optics_ui::CornerRadii::uniform(16.0),
-            bg: hud.surface_recessed,
-            border: hud.border,
-            border_width: 1.0,
-            cross: Align::Stretch,
-            ..Default::default()
-        })
-        .show(|f| {
-            f.row()
-                .with_opts(&LayoutOpts {
-                    width: inner_w,
-                    height: 24.0,
-                    cross: Align::Center,
-                    gap: 8.0,
-                    ..Default::default()
-                })
-                .show(|f| {
-                    f.icon(Glyph::KeyboardBacklight.id(), 18.0);
-                    display_label(f, label, type_scale.body);
-                    f.flex(1.0);
-                    f.spacer(0.0);
-                    display_label(
-                        f,
-                        &tiers
-                            .get(active)
-                            .map(|tier| tier.label.clone())
-                            .unwrap_or_else(|| "--".to_string()),
-                        type_scale.footnote,
-                    );
-                });
-
-            outcome = tiered_control(
-                f,
-                id,
-                tiers,
-                active,
-                indicator,
-                hud,
-                type_scale.footnote,
-                (inner_w, 20.0),
-            );
+    let (row, track_width) = level_row(width, false);
+    let (_, outcome) = f.row().with_opts(&row).show(|f| {
+        f.centered(LEVEL_ICON, LEVEL_ICON, |f| {
+            f.icon(Glyph::KeyboardBacklight.id(), 19.0)
         });
+        let outcome = tiered_level(
+            f,
+            id,
+            tiers,
+            active,
+            indicator,
+            hud,
+            (track_width, LEVEL_ICON),
+        );
+        f.set_theme(theme);
+        let reading = if outcome.dragging {
+            outcome.hovered.unwrap_or(active)
+        } else {
+            outcome.clicked.unwrap_or(active)
+        };
+        level_value(f, tiers.get(reading).map(|t| t.value), type_scale);
+        outcome
+    });
     f.set_theme(original);
     outcome
 }
@@ -556,24 +403,12 @@ pub(super) fn menu_bounds(owner: Rect, visible: &[MenuNode], display: (f32, f32)
 
 // ---- display typography (ADR-0080 refresh) -------------------------------
 
-/// Weight of the panel's display typography. optics-ui draws text at the theme's
-/// regular weight (`text_weight = 0`); the bold 600–700 range reads as the
-/// game-HUD voice the panel wants for its labels.
-pub(super) const DISPLAY_WEIGHT: f32 = 700.0;
-
-/// A bold compact label: measures and draws at [`DISPLAY_WEIGHT`] in the
-/// engine's default sans-serif family, so centered and right-aligned runs
-/// stay geometrically exact. This is the panel's standard label call —
-/// plain `label_compact_sized` inside the panel is a review flag.
-pub(super) fn display_label(f: &mut Frame, text: &str, size: f32) {
+pub(super) fn secondary_label(f: &mut Frame, text: &str, size: f32) {
     f.label_with(
         text,
         &optics_ui::LabelOpts {
             size,
-            weight: DISPLAY_WEIGHT,
             ..Default::default()
         },
     );
 }
-
-// ---- network surface charts ----------------------------------------------

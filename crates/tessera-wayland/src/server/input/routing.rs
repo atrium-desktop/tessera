@@ -401,26 +401,41 @@ impl Server {
             return None;
         }
         let to_global = |local: tessera_primitives::Point| -> Option<(f32, f32)> {
-            if local.x < 0 || local.y < 0 || local.x >= size.w || local.y >= size.h {
-                return None;
-            }
-            let x = origin.x.checked_add(local.x)?;
-            let y = origin.y.checked_add(local.y)?;
+            let in_root = local.x >= 0 && local.y >= 0 && local.x < size.w && local.y < size.h;
+            let x = origin.x.checked_add(local.x)? as f32;
+            let y = origin.y.checked_add(local.y)? as f32;
             let mut hit = std::ptr::null_mut();
-            unsafe { Self::hit_test_tree(&*rec, x as f32, y as f32, &mut hit, 0) };
+            if in_root {
+                unsafe { Self::hit_test_tree(&*rec, x, y, &mut hit, 0) };
+            }
+            // xdg_popup roots are separate from the wl_subsurface tree. A
+            // validated image point may lie beyond the toplevel's geometry.
+            // Physical and window-local input retain their original bounds.
+            if hit.is_null() && !require_physical_visibility && seat != HUMAN_SEAT {
+                for ptr in self.state.live_surfaces() {
+                    let popup = unsafe { &*ptr };
+                    if popup.mapped
+                        && !popup.xdg_popup.is_null()
+                        && unsafe { surface_root_toplevel(ptr) } == rec
+                    {
+                        Self::hit_test_tree(popup, x, y, &mut hit, 0);
+                        if !hit.is_null() {
+                            // The popup tree is already pinned to this target root.
+                            return Some((x, y));
+                        }
+                    }
+                }
+            }
             if hit.is_null() {
                 return None;
             }
             let hit_rec = unsafe { ffi::wl_resource_get_user_data(hit) as *mut SurfaceRec };
             let root = unsafe { surface_root_toplevel(hit_rec) };
-            (root == rec).then_some((x as f32, y as f32))
+            (root == rec).then_some((x, y))
         };
 
         // Validate the complete action list before emitting any event.
         for action in actions.iter().copied() {
-            if let Some(position) = action.pointer_position() {
-                to_global(position)?;
-            }
             match action {
                 SyntheticInputAction::Click { button, .. }
                 | SyntheticInputAction::PointerButton { button, .. }
@@ -446,6 +461,7 @@ impl Server {
             }
         }
 
+        // Translation checks every coordinate before returning the batch.
         let mut events = Vec::with_capacity(actions.len() * 3);
         for action in actions.iter().copied() {
             match action {

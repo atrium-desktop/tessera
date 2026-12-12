@@ -16,7 +16,7 @@ use tessera_desktop::window::WindowId;
 use tessera_primitives::{ContentType, Rect, ScanoutSource, SurfaceDmabuf};
 
 use super::overlay::OverlayPlacement;
-use super::scanout::scanout_color_matches;
+use super::scanout::{is_yuv_fourcc, plane_color_matches};
 
 /// Sustained in-place cadence window for untagged RGB subsurfaces (ADR-0277).
 const HYSTERESIS_WINDOW: Duration = Duration::from_millis(500);
@@ -25,28 +25,6 @@ const HYSTERESIS_MIN_UPDATES: usize = 8;
 /// Idle timeout before an untagged RGB underlay disengages and returns Primary
 /// to opaque (`XRGB`) scanning.
 const HYSTERESIS_IDLE_TIMEOUT: Duration = Duration::from_millis(1_500);
-
-/// Whether a DRM fourcc is a YUV video format (ADR-0275, ADR-0277 fast path).
-pub fn is_yuv_fourcc(fourcc: u32) -> bool {
-    // Little-endian DRM fourcc codes: NV12, NV21, NV16, P010, P012, P016,
-    // YUYV, UYVY, YUV420, YVU420, YUV422, YUV444, XYUV8888.
-    matches!(
-        fourcc,
-        0x3231_564E // NV12
-            | 0x3132_564E // NV21
-            | 0x3631_564E // NV16
-            | 0x3031_3050 // P010
-            | 0x3231_3050 // P012
-            | 0x3631_3050 // P016
-            | 0x5659_5559 // YUYV
-            | 0x5956_5955 // UYVY
-            | 0x3231_5559 // YU12 / YUV420
-            | 0x3231_5659 // YV12 / YVU420
-            | 0x3631_5559 // YU16 / YUV422
-            | 0x3432_5559 // YU24 / YUV444
-            | 0x5655_5958 // XVYU / XYUV8888
-    )
-}
 
 #[derive(Debug, Clone)]
 struct SurfaceActivityEntry {
@@ -381,7 +359,7 @@ pub fn plan_underlay(
     if facts.source.is_none() {
         return UnderlayPlan::rejected(UnderlayRejectReason::UnsupportedMapping);
     }
-    if !scanout_color_matches(surface.color.as_ref(), scene.output_pipeline) {
+    if !plane_color_matches(surface, scene.output_pipeline) {
         return UnderlayPlan::rejected(UnderlayRejectReason::ColorMismatch);
     }
     if scene.backdrop_overlaps_candidate {

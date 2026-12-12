@@ -296,6 +296,15 @@ impl Handler for CtlHandler {
         }
     }
 
+    fn actor_view_current(
+        &self,
+        _principal: Option<&tessera_authority::authority::ActorPrincipal>,
+        _domain: tessera_authority::interaction_domain::InteractionDomainId,
+        cursor: &str,
+    ) -> bool {
+        cursor == "view-0"
+    }
+
     fn capture_interaction_domain(
         &self,
         _conn_id: u64,

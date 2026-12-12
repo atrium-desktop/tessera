@@ -15,7 +15,7 @@ private `tessera_shell_v1` panel role.
   component draws.
 - Report the role state the compositor's policy follows: the input region,
   keyboard interactivity, the work-area reservation, the Dock's edge, minimize
-  targets and live-preview rectangles, all applied with the frame's commit.
+  targets and backdrop shapes, all applied with the frame's commit.
 - Read compositor state and act through the IPC socket under the
   `tessera-shell` scope; lock and power transitions go over the panel role.
 - Own the Dock's persistent state (`$XDG_STATE_HOME/tessera/dock_state.json`),

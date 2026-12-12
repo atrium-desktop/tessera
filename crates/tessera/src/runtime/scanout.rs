@@ -2,8 +2,8 @@ use super::*;
 use tessera_composite::presentation::OverlayPlan;
 use tessera_composite::presentation::OverlayPlaneFacts;
 use tessera_composite::presentation::OverlaySceneFacts;
-use tessera_composite::presentation::OverlaySurfaceFacts;
 use tessera_composite::presentation::logical_rect_to_physical;
+use tessera_composite::presentation::{OverlaySurfaceFacts, UnderlayPlaneFacts};
 
 // Direct-scanout policy — scene eligibility, candidate evaluation,
 // plane-ownership state, and rejection telemetry — is a pure evaluation
@@ -362,16 +362,23 @@ impl CompositorRuntime<'_> {
         scale: f32,
         excluded_outputs: &std::collections::BTreeSet<String>,
     ) -> Vec<UnderlayAudit> {
-        let live_ids: Vec<usize> = sets.dmabuf.iter().map(|frame| frame.id).collect();
-        underlay_activity.retain_surfaces(&live_ids);
-        if sets.dmabuf.is_empty() {
+        // Fixed-z hardware cannot put a plane below Primary. Avoid building
+        // the blur plan and tracking video cadence on those outputs.
+        if sets.dmabuf.is_empty()
+            || !self
+                .host
+                .overlay_planes()
+                .any(|plane| plane.supports_underlay() && !excluded_outputs.contains(plane.output))
+        {
+            underlay_activity.clear();
             return Vec::new();
         }
+        let live_ids: Vec<usize> = sets.dmabuf.iter().map(|frame| frame.id).collect();
+        underlay_activity.retain_surfaces(&live_ids);
         let outputs = self.server.output_infos();
-        let planes = self.host.overlay_planes();
         let backdrop_plan = backdrop::plan_desktop(&self.shell, self.server, scale, physical_size);
         let now = std::time::Instant::now();
-        let mut accepted = Vec::new();
+        let mut audits = std::collections::BTreeMap::new();
         let mut assigned_outputs = excluded_outputs.clone();
 
         // Walk windows topmost-first so the most prominent active video wins
@@ -436,33 +443,36 @@ impl CompositorRuntime<'_> {
                     })
                 });
                 let output_pipeline = self.host.output_color_pipeline(&output_info.connector);
-                let plane = planes.iter().find(|plane| {
-                    plane.output == output_info.connector && plane.supports_underlay()
-                });
-                let primary_alpha_supported = plane.is_some_and(|plane| {
-                    let Some(output_target) = self.output_targets.get(&output_info.connector)
-                    else {
-                        return false;
-                    };
-                    let Some(target_modifier) = output_target.surface.dmabuf_modifier() else {
-                        return false;
-                    };
-                    let alpha_fourcc = match output_target.format {
-                        optics_gfx::Format::Rgb10a2Unorm => 0x3033_4241, // ABGR2101010
-                        optics_gfx::Format::Rgba8Unorm => 0x3432_4241,   // ABGR8888
-                        _ => 0x3432_5241,                                // ARGB8888
-                    };
-                    plane.supports_primary_alpha(alpha_fourcc, target_modifier)
-                });
-                let underlay_zpos = plane.and_then(|plane| plane.underlay_zpos);
-                let primary_zpos = plane.and_then(|plane| plane.primary_zpos_for_underlay);
-                let kms_rejected = self.bypass.overlay_rejections.is_rejected(
+                let Some(output_target) = self.output_targets.get(&output_info.connector) else {
+                    continue;
+                };
+                let Some(target_modifier) = output_target.surface.dmabuf_modifier() else {
+                    continue;
+                };
+                use tessera_primitives::dmabuf::{
+                    DRM_FORMAT_ABGR8888, DRM_FORMAT_ABGR2101010, DRM_FORMAT_ARGB8888,
+                };
+                let alpha_fourcc = match output_target.format {
+                    optics_gfx::Format::Rgb10a2Unorm => DRM_FORMAT_ABGR2101010,
+                    optics_gfx::Format::Rgba8Unorm => DRM_FORMAT_ABGR8888,
+                    optics_gfx::Format::Bgra8Unorm => DRM_FORMAT_ARGB8888,
+                    _ => continue,
+                };
+                let mut plane = underlay_plane_facts(
+                    self.host
+                        .overlay_planes()
+                        .filter(|p| p.output == output_info.connector),
+                    (alpha_fourcc, target_modifier),
+                    (frame.drm_format, frame.modifier),
+                    frame.acquire_fence >= 0,
+                );
+                plane.kms_rejected = self.bypass.overlay_rejections.is_rejected(
                     &tessera_composite::presentation::OverlayProofKey::new(
                         window.id,
                         frame,
                         &output_info.connector,
                         local_target,
-                        underlay_zpos,
+                        plane.underlay_zpos,
                     ),
                 );
                 let plan = tessera_composite::presentation::plan_underlay(
@@ -487,32 +497,27 @@ impl CompositorRuntime<'_> {
                         video_active,
                     }),
                     Some(frame),
-                    tessera_composite::presentation::UnderlayPlaneFacts {
-                        underlay_zpos,
-                        primary_zpos,
-                        primary_alpha_supported,
-                        format_supported: plane.is_some_and(|plane| {
-                            plane
-                                .formats
-                                .iter()
-                                .any(|format| format.fourcc == frame.drm_format)
-                        }),
-                        modifier_supported: plane
-                            .is_some_and(|plane| plane.supports(frame.drm_format, frame.modifier)),
-                        kms_rejected,
-                    },
+                    plane,
                 );
+                // Keep a rejection for diagnostics only until an accepted
+                // candidate wins. Rejected windows must never reserve a CRTC.
+                let name = output_info.connector.as_str();
                 if plan.is_accepted() {
                     assigned_outputs.insert(output_info.connector.clone());
-                    accepted.push(UnderlayAudit {
+                } else if audits.contains_key(name) {
+                    continue;
+                }
+                audits.insert(
+                    name,
+                    UnderlayAudit {
                         plan,
                         output: Some(output_info.connector.clone()),
                         target: local_target,
-                    });
-                }
+                    },
+                );
             }
         }
-        accepted
+        audits.into_values().collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -636,8 +641,15 @@ impl CompositorRuntime<'_> {
         let opaque = candidate.is_some_and(|frame| {
             tessera_desktop::presentation::SurfacePresentation::from_dmabuf(frame).is_opaque()
         });
-        let color_managed = candidate.is_some_and(|frame| frame.color.is_some());
-        let mut plane_facts = self.overlay_plane_facts(output_name.as_deref(), candidate);
+        let mut plane_facts = candidate.map_or_else(OverlayPlaneFacts::default, |frame| {
+            overlay_plane_facts(
+                self.host.overlay_planes(),
+                &output_info.connector,
+                frame.drm_format,
+                frame.modifier,
+                frame.acquire_fence >= 0,
+            )
+        });
         let chrome_area = optics_gfx::CanvasRenderArea {
             x: physical_target.origin.x as f32,
             y: physical_target.origin.y as f32,
@@ -696,6 +708,7 @@ impl CompositorRuntime<'_> {
                 chrome_overlaps_candidate,
                 software_cursor_overlaps_candidate: software_cursor_visible,
                 output: output_rect,
+                output_pipeline: self.host.output_color_pipeline(&output_info.connector),
             },
             Some(OverlaySurfaceFacts {
                 window: window.id,
@@ -706,7 +719,6 @@ impl CompositorRuntime<'_> {
                 // rect (ADR-0269); only pixel-modulating feedback blocks.
                 scene_feedback: tessera_composite::window_modulates_own_pixels(window)
                     || self.server.show_desktop_in_effect(),
-                color_managed,
             }),
             candidate,
             plane_facts,
@@ -715,36 +727,6 @@ impl CompositorRuntime<'_> {
             plan,
             output: output_name,
             target: local_target,
-        }
-    }
-
-    fn overlay_plane_facts(
-        &self,
-        output: Option<&str>,
-        candidate: Option<&tessera_primitives::SurfaceDmabuf>,
-    ) -> OverlayPlaneFacts {
-        let planes = self.host.overlay_planes();
-        let plane = output.and_then(|output| planes.iter().find(|plane| plane.output == output));
-        let format_supported = candidate.is_some_and(|candidate| {
-            plane.is_some_and(|plane| {
-                plane
-                    .formats
-                    .iter()
-                    .any(|format| format.fourcc == candidate.drm_format)
-            })
-        });
-        let modifier_supported = candidate.is_some_and(|candidate| {
-            plane.is_some_and(|plane| plane.supports(candidate.drm_format, candidate.modifier))
-        });
-        OverlayPlaneFacts {
-            available: plane.is_some(),
-            format_supported,
-            modifier_supported,
-            // Driver default order keeps cursor above overlay; an explicit
-            // zpos is chosen only when the cursor plane's value is known.
-            // The backend still validates the range in TEST_ONLY.
-            zpos: None,
-            kms_rejected: false,
         }
     }
 
@@ -857,5 +839,130 @@ impl CompositorRuntime<'_> {
             active.zpos,
         );
         self.bypass.overlay_rejections.record(key);
+    }
+}
+
+/// Keep the most complete proof from a single plane. In a tie prefer the
+/// first plane, matching DRM's allocation order.
+fn underlay_plane_facts<'a>(
+    planes: impl Iterator<Item = tessera_platform::host::OverlayPlaneInfo<'a>>,
+    primary: (u32, u64),
+    buffer: (u32, u64),
+    needs_fence: bool,
+) -> UnderlayPlaneFacts {
+    let mut best = UnderlayPlaneFacts::default();
+    for p in planes.filter(|p| p.underlay_zpos.is_some()) {
+        let facts = UnderlayPlaneFacts {
+            underlay_zpos: p.underlay_zpos,
+            primary_zpos: p.primary_zpos_for_underlay,
+            primary_alpha_supported: p.supports_primary_alpha(primary.0, primary.1),
+            format_supported: p.formats.iter().any(|f| f.fourcc == buffer.0),
+            modifier_supported: p.accepts_buffer(buffer.0, buffer.1, needs_fence),
+            kms_rejected: false,
+        };
+        if facts.primary_alpha_supported && facts.modifier_supported {
+            return facts;
+        }
+        if best.underlay_zpos.is_none()
+            || (facts.primary_alpha_supported, facts.format_supported)
+                > (best.primary_alpha_supported, best.format_supported)
+        {
+            best = facts;
+        }
+    }
+    best
+}
+
+/// Keep evidence for rejection diagnostics, but require all constraints to
+/// hold on one physical plane before accepting a format/modifier pair.
+fn overlay_plane_facts<'a>(
+    planes: impl Iterator<Item = tessera_platform::host::OverlayPlaneInfo<'a>>,
+    output: &str,
+    fourcc: u32,
+    modifier: u64,
+    needs_fence: bool,
+) -> OverlayPlaneFacts {
+    let mut facts = OverlayPlaneFacts::default();
+    for plane in planes.filter(|p| p.output == output && (!needs_fence || p.in_fence_fd)) {
+        facts.available = true;
+        facts.format_supported |= plane.formats.iter().any(|format| format.fourcc == fourcc);
+        if plane.supports(fourcc, modifier) {
+            facts.modifier_supported = true;
+            break;
+        }
+    }
+    facts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tessera_platform::host::{OverlayFormatInfo, OverlayPlaneInfo};
+
+    #[test]
+    fn overlay_checks_every_plane_without_combining_capabilities() {
+        let formats = [OverlayFormatInfo {
+            fourcc: 1,
+            modifiers: vec![9],
+        }];
+        let eligible = OverlayPlaneInfo {
+            output: "DP-1",
+            formats: &formats,
+            zpos: None,
+            alpha: false,
+            in_fence_fd: true,
+            fb_damage_clips: false,
+            underlay_zpos: None,
+            primary_zpos_for_underlay: None,
+            primary_alpha_formats: &[],
+        };
+        let partial = [
+            OverlayPlaneInfo {
+                formats: &[],
+                ..eligible
+            },
+            OverlayPlaneInfo {
+                output: "DP-2",
+                ..eligible
+            },
+            OverlayPlaneInfo {
+                in_fence_fd: false,
+                ..eligible
+            },
+        ];
+        let rejected = overlay_plane_facts(partial.iter().cloned(), "DP-1", 1, 9, true);
+        assert!(rejected.available);
+        assert!(!rejected.modifier_supported);
+        assert!(
+            overlay_plane_facts(partial.iter().cloned(), "DP-1", 1, 9, false).modifier_supported
+        );
+        let below = OverlayPlaneInfo {
+            underlay_zpos: Some(0),
+            primary_zpos_for_underlay: Some(1),
+            primary_alpha_formats: &formats,
+            ..eligible
+        };
+        let unsupported = [
+            OverlayPlaneInfo {
+                primary_alpha_formats: &[],
+                ..below
+            },
+            OverlayPlaneInfo {
+                in_fence_fd: false,
+                ..below
+            },
+        ];
+        let facts = underlay_plane_facts(unsupported.iter().cloned(), (1, 9), (1, 9), true);
+        assert!(facts.primary_alpha_supported);
+        assert!(!facts.modifier_supported);
+        let facts =
+            underlay_plane_facts(unsupported.into_iter().chain([below]), (1, 9), (1, 9), true);
+        assert!(facts.primary_alpha_supported && facts.modifier_supported);
+        assert_eq!(
+            (facts.underlay_zpos, facts.primary_zpos),
+            (Some(0), Some(1))
+        );
+        let planes = partial.into_iter().chain([eligible]);
+        assert!(overlay_plane_facts(planes, "DP-1", 1, 9, true).modifier_supported);
     }
 }

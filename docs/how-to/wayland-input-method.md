@@ -1,53 +1,73 @@
 # How to Run a Wayland Input Method
 
 tessera supports native Wayland input methods on the physical seat. Applications
-publish editor state through `zwp_text_input_manager_v3`; an input-method
-daemon consumes that state through `zwp_input_method_manager_v2` and may use
-`zwp_virtual_keyboard_manager_v1` for unhandled keys.
+publish editor state through `zwp_text_input_manager_v3`; a compositor-supervised
+input-method daemon consumes that state through `zwp_input_method_manager_v2`
+and uses `zwp_virtual_keyboard_manager_v1` for unhandled keys.
 
-## Check Protocol Availability
+## Security Model
 
-Run the registry inspection inside the tessera session:
+The public `WAYLAND_DISPLAY` socket is fail-closed for privileged Wayland
+globals: `wayland-info` on `WAYLAND_DISPLAY` advertises
+`zwp_text_input_manager_v3`, while intentionally hiding
+`zwp_input_method_manager_v2` and `zwp_virtual_keyboard_manager_v1` from
+ordinary and sandboxed clients.
 
-```bash
-wayland-info | rg \
-  'zwp_(text_input_manager_v3|input_method_manager_v2|virtual_keyboard_manager_v1)'
+Instead, tessera launches your configured input-method daemon over a private,
+pre-authenticated `WAYLAND_SOCKET` (with `WAYLAND_DISPLAY` stripped) carrying
+strictly `Action::InputInject`. Standard Wayland input methods (`typio`,
+`fcitx5`, `ibus`, `squeekboard`) consume `WAYLAND_SOCKET` automatically through
+`libwayland-client` with no daemon changes required.
+
+## Configure the Input Method
+
+Add an `[input_method]` section to `~/.config/tessera/config.toml`:
+
+```toml
+[input_method]
+command = ["typio"]
 ```
 
-The output must contain all three interfaces. If the input-method or
-virtual-keyboard manager is absent after updating tessera, restart the compositor.
-Wayland globals belong to the running compositor process and do not appear
-through live configuration reload.
+You may pass arguments or an absolute path (for example
+`command = ["/usr/bin/typio", "-v"]`), or temporarily disable launch without
+removing `command` by setting `enabled = false`.
 
-## Start the Input Method
+Changes to `[input_method]` hot-reload automatically: tessera cleanly stops the
+previous daemon with `SIGTERM` (allowing engines such as Rime to flush user
+dictionaries) before launching the replacement.
 
-Start one input-method daemon after the compositor is ready. For Typio with a
-Rime engine:
+## Disable Standalone User Units
+
+If you previously enabled a standalone `systemd --user` unit for your input
+method, disable it so two daemon instances do not compete for the same runtime
+socket or engine state:
 
 ```bash
-typio -v -E /path/to/typio-engine-rime
+systemctl --user disable --now typio.service
 ```
 
-Typio's startup log should report that it bound
-`zwp_input_method_manager_v2` and `zwp_virtual_keyboard_manager_v1`. Focus a
-native Wayland text field and confirm that the log reports activation, a
-keyboard keymap, and a popup anchor rectangle.
+## Verify Operation
 
-Only one input method can own a seat. A second daemon receives the protocol's
-`unavailable` event. Stop the existing daemon before replacing it.
+Check the compositor journal:
 
-## Check Application Compatibility
+```bash
+journalctl --user -u tessera.service -g 'input_method|typio' -n 50
+```
 
-Use a native Wayland application that implements
-`zwp_text_input_manager_v3`. X11 applications are outside tessera's supported
-scope, and a native application without text-input-v3 continues to receive
-ordinary keyboard events but cannot provide caret or surrounding-text state
-to the input method.
+You should see tessera attach an input-method generation and start `typio`, and
+`typio` should bind `zwp_input_method_manager_v2` and
+`zwp_virtual_keyboard_manager_v1` without reporting `NotPresent`.
 
-Interaction Domain applications may use text-input-v3, but Interaction Domain registries do not expose
-the privileged input-method or virtual-keyboard manager globals. This prevents
-a sandboxed client from claiming the host input-method role or injecting
-keyboard events.
+## Application Compatibility & Session Lock
 
-The protocol and authority decisions are recorded in
-[ADR-0062](../adr/0062-wayland-input-method-v2-host-integration.md).
+- Use a native Wayland application that implements `zwp_text_input_manager_v3`.
+  X11 applications are outside tessera's supported scope.
+- Interaction Domain and `wp_security_context_v1` sandboxed applications may
+  use `zwp_text_input_manager_v3`, while never seeing `zwp_input_method_manager_v2`
+  or `zwp_virtual_keyboard_manager_v1`.
+- While the session lock is active, hardware keystrokes bypass the input method
+  keyboard grab, virtual keyboards are ignored, and IME popups are suppressed.
+
+The protocol and capability-handoff decisions are recorded in
+[ADR-0062](../adr/0062-wayland-input-method-v2-host-integration.md) and
+[ADR-0307](../adr/0307-supervised-wayland-input-method-capability-handoff.md).

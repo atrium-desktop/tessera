@@ -11,7 +11,8 @@ application does not also receive the shortcut.
 | `Super+Space` | Open or close Pivot, the application search and system intent surface |
 | `Super`, `Super` (double tap) | Show the Glance HUD: time, workspace position, and system readings. Two bare taps within 300 ms; any other key or pointer button in between cancels it |
 | `Super+O` | Open or close the window and workspace overview (`Escape` also closes it) |
-| `Super+S` | Open or close the Control Center (quick controls, detail pages, tray, notifications) |
+| `Super+S` | Open or close the Control Center (quick controls, detail pages, tray) |
+| `Super+N` | Open or close Notifications |
 | `Super+Q` | Close the focused toplevel |
 | `Super+Tab` | Focus the next toplevel and show the live switcher while `Super` remains held |
 | `Super+Shift+Tab` | Focus the previous toplevel and show the live switcher while `Super` remains held |
@@ -39,7 +40,7 @@ edges, so it stays reachable even when a modal dialog owns the keyboard and
 a stuck dialog cannot hold the session hostage. Like the VT-switch chords it
 is compositor-owned and not a configurable `[[keybind]]` entry.
 
-The Pivot and Control Center toggles, `Super+L`, `Print`, and the
+The Pivot, Control Center and Notifications toggles, `Super+L`, `Print`, and the
 quit shortcuts remain available while trusted Tessera chrome owns the keyboard.
 No global shortcut runs while the session is locked or while the focused client
 has active keyboard-shortcut inhibition. A locked session owns the keyboard
@@ -106,14 +107,17 @@ the bottom, the defaults are:
 
 | Zone | Trigger | Effect |
 |------|---------|--------|
-| Bottom edge | Rest the pointer | Reveal a hidden Dock |
-| Top edge | Rest the pointer | Show the Glance HUD |
+| Bottom edge center | Rest the pointer | Reveal a hidden Dock |
+| Top edge center | Rest the pointer | Show the Glance HUD |
 | Top-left corner | Click | Open or close the overview |
-| Right edge | Click | Open the Control Center |
+| Last top-edge slot or top-right corner | Left-click | Open Control Center |
+| Last top-edge slot or top-right corner | Right-click | Open Notifications |
+| Bottom-right corner | Click | Show the desktop |
 
-The defaults follow `[dock] position`, and every zone is silent while a
-fullscreen window owns the output. Rebind or remove zones with
-[`[hot_zones]`](config.md#hot-zones).
+On displays below 800 logical pixels wide, use the top-right corner or the
+keyboard shortcuts. The defaults follow `[dock] position`. Every zone is silent while a
+fullscreen window owns the output. Rebind or remove zones in
+[Settings → Hot Zones](settings.md#hot-zones) or with [`[hot_zones]`](config.md#hot-zones).
 
 ## Configuration
 

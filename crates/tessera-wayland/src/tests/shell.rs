@@ -569,20 +569,182 @@ fn exclusive_keyboard_interactivity_moves_focus_and_returns_it() {
 }
 
 #[test]
+fn clicking_shell_panel_without_exclusive_keyboard_does_not_steal_focus() {
+    let mut server = shell_server();
+    let stream = server.connect_shell_client().unwrap();
+    let mut client = Client::new(&mut server, stream);
+    let mut panel = bind_panel(&mut server, &mut client);
+    panel.map(&mut server, &mut client);
+    panel.input_region(&client, &[(0, 0, 100, 100)]);
+    panel.surface.commit();
+    assert!(client.roundtrip(&mut server));
+
+    server.pointer_motion(10.0, 10.0, 0.0, 0.0, 0.0, 0.0);
+    server.pointer_button(0x110, tessera_primitives::input::ButtonState::Pressed);
+    server.pointer_button(0x110, tessera_primitives::input::ButtonState::Released);
+    assert!(
+        server.state.keyboard_focus.is_null(),
+        "clicking a non-exclusive shell panel must not steal keyboard focus"
+    );
+}
+
+#[test]
+fn exclusive_shell_keyboard_restricts_global_keybindings() {
+    use tessera_desktop::keybind::{Action, Keymap};
+    use tessera_primitives::input::{ButtonState, InputEvent, KEY_LEFTMETA};
+
+    let mut server = shell_server();
+    let stream = server.connect_shell_client().unwrap();
+    let mut client = Client::new(&mut server, stream);
+    let mut panel = bind_panel(&mut server, &mut client);
+    panel.map(&mut server, &mut client);
+    panel
+        .panel
+        .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    panel.surface.commit();
+    assert!(client.roundtrip(&mut server));
+
+    let keymap = Keymap::defaults();
+    // Hold Super, then press Q (evdev 16) -> CloseFocused must be suppressed
+    // while the shell panel owns exclusive keyboard focus.
+    let actions = server.forward_input(
+        &[
+            InputEvent::Key {
+                code: KEY_LEFTMETA,
+                state: ButtonState::Pressed,
+            },
+            InputEvent::Key {
+                code: 16, // KEY_Q
+                state: ButtonState::Pressed,
+            },
+            InputEvent::Key {
+                code: 16,
+                state: ButtonState::Released,
+            },
+        ],
+        &keymap,
+    );
+    assert!(
+        actions.is_empty(),
+        "non-modal binding Super+Q must not fire while shell holds exclusive keyboard: {actions:?}"
+    );
+
+    // Super+Space (evdev 57) -> TogglePivot remains reachable.
+    let actions = server.forward_input(
+        &[
+            InputEvent::Key {
+                code: 57, // KEY_SPACE
+                state: ButtonState::Pressed,
+            },
+            InputEvent::Key {
+                code: 57,
+                state: ButtonState::Released,
+            },
+            InputEvent::Key {
+                code: KEY_LEFTMETA,
+                state: ButtonState::Released,
+            },
+        ],
+        &keymap,
+    );
+    assert_eq!(actions, vec![Action::TogglePivot]);
+}
+
+#[test]
+fn panel_requests_preserve_released_opcodes_and_signatures() {
+    let interface = unsafe { &ffi::tessera_shell_panel_v1_interface };
+    for (opcode, name, signature) in [
+        (9, "set_live_previews", "a"),
+        (10, "pong", "u"),
+        (11, "set_backdrop_bodies", "a"),
+        (12, "set_paint_bounds", "2iiuu"),
+        (13, "set_buffer_rect", "3iiuu"),
+        (14, "set_backdrop_shapes", "4a"),
+    ] {
+        assert!(opcode < interface.method_count as usize);
+        // SAFETY: the generated static method table owns both C strings.
+        unsafe {
+            let method = &*interface.methods.add(opcode);
+            assert_eq!(
+                std::ffi::CStr::from_ptr(method.name).to_bytes(),
+                name.as_bytes()
+            );
+            assert_eq!(
+                std::ffi::CStr::from_ptr(method.signature).to_bytes(),
+                signature.as_bytes()
+            );
+        }
+    }
+}
+
+#[test]
+fn legacy_panels_keep_their_backdrop_format_and_never_get_new_surface_values() {
+    for version in 1..=3 {
+        let mut server = shell_server();
+        let stream = server.connect_shell_client().unwrap();
+        let mut client = Client::new(&mut server, stream);
+        // Cap the registry advertisement as an older client would at bind time.
+        let (_, _, advertised) = client
+            .peer
+            .globals
+            .iter_mut()
+            .find(|(_, name, _)| name == "tessera_shell_v1")
+            .unwrap();
+        assert_eq!(*advertised, 4);
+        *advertised = version;
+        let mut panel = bind_panel(&mut server, &mut client);
+        assert_eq!(panel.panel.version(), version);
+        panel.map(&mut server, &mut client);
+        panel.panel.set_live_previews(Vec::new());
+        // Eleven old records and six extended records have the same byte count.
+        let wire = [14.0_f32, 12.5, 80.0, 40.0, 8.0, 0.75]
+            .into_iter()
+            .cycle()
+            .take(66)
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        panel.panel.set_backdrop_bodies(wire);
+        panel.surface.commit();
+        assert!(client.roundtrip(&mut server));
+        let bodies = server.shell_backdrop_bodies();
+        assert_eq!(bodies.len(), 11);
+        assert!(bodies.iter().all(|body| body.radius == 8.0
+            && body.opacity == 0.75
+            && body.curvature == 0.0
+            && body.beak_side == 0));
+        assert!(!server.send_shell_command(&ShellCommand::Present {
+            surface: ShellSurface::Notifications,
+            mode: ShellPresentMode::Open,
+        }));
+        assert!(server.ping_shell_client());
+        assert!(client.roundtrip(&mut server));
+        panel.panel.pong(*client.peer.pings.last().unwrap());
+        assert!(client.roundtrip(&mut server));
+        assert_eq!(client.peer.others, 0);
+    }
+}
+
+#[test]
 fn backdrop_bodies_follow_the_presented_panel_commit() {
     let mut server = shell_server();
     let stream = server.connect_shell_client().unwrap();
     let mut client = Client::new(&mut server, stream);
     let mut panel = bind_panel(&mut server, &mut client);
     panel.map(&mut server, &mut client);
+    assert_eq!(panel.panel.version(), 4);
+    assert!(server.send_shell_command(&ShellCommand::Present {
+        surface: ShellSurface::Notifications,
+        mode: ShellPresentMode::Open,
+    }));
     let bounds = [14.0_f32, 12.5, 80.0, 40.0];
     let wire = bounds
         .into_iter()
-        .chain([8.0, 0.75])
+        .chain([8.0, 0.75, 1.0, 1.0, 0.0, 18.0, 6.5])
         .flat_map(f32::to_le_bytes)
         .collect();
-    panel.panel.set_backdrop_bodies(wire);
+    panel.panel.set_backdrop_shapes(wire);
     assert!(client.roundtrip(&mut server));
+    assert_eq!(client.peer.others, 1);
     assert!(server.shell_backdrop_bodies().is_empty());
 
     panel.surface.commit();
@@ -593,6 +755,11 @@ fn backdrop_bodies_follow_the_presented_panel_commit() {
             bounds,
             radius: 8.0,
             opacity: 0.75,
+            curvature: 1.0,
+            beak_side: 1,
+            beak_offset: 0.0,
+            beak_width: 18.0,
+            beak_height: 6.5,
         }]
     );
 
@@ -648,8 +815,8 @@ fn a_late_panel_buffer_waits_for_its_fence_without_blocking_the_desktop() {
         }
         panel.panel.set_buffer_rect(x, 0, 64, 48);
         panel.panel.set_paint_bounds(x, 0, 64, 48);
-        panel.panel.set_backdrop_bodies(
-            [x as f32, 0.0, 64.0, 48.0, 4.0, 1.0]
+        panel.panel.set_backdrop_shapes(
+            [x as f32, 0.0, 64.0, 48.0, 4.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
                 .into_iter()
                 .flat_map(f32::to_le_bytes)
                 .collect(),
@@ -935,7 +1102,7 @@ fn session_requests_reach_the_runtime_and_die_with_their_generation() {
 }
 
 #[test]
-fn test_inv_shell_previews_name_only_user_controlled_windows() {
+fn test_inv_shell_role_state_is_double_buffered_and_cleared_on_disconnect() {
     use protocol::tessera_shell_panel_v1::Edge;
     let mut server = shell_server();
     let stream = server.connect_shell_client().unwrap();
@@ -947,17 +1114,9 @@ fn test_inv_shell_previews_name_only_user_controlled_windows() {
     for value in [10i32, 700, 48, 48] {
         target.extend(value.to_le_bytes());
     }
-    let mut preview = 41u64.to_le_bytes().to_vec();
-    for value in [100i32, 100, 200, 120] {
-        preview.extend(value.to_le_bytes());
-    }
-    for value in [8.0f32, 1.0, 1.0] {
-        preview.extend(value.to_le_bytes());
-    }
     panel.panel.set_dock(Edge::Left, 1);
     panel.panel.set_immersive(1);
     panel.panel.set_minimize_targets(target);
-    panel.panel.set_live_previews(preview);
     assert!(client.roundtrip(&mut server));
     assert_eq!(server.shell_dock(), None, "double-buffered until commit");
     assert!(!server.shell_immersive());
@@ -980,9 +1139,6 @@ fn test_inv_shell_previews_name_only_user_controlled_windows() {
         )]
     );
     assert!(server.shell_immersive());
-    // Window 41 does not exist, so the user's seat controls no such window:
-    // a shell cannot make the compositor draw content it names at will.
-    assert!(server.shell_live_previews().is_empty());
 
     server.disconnect_shell_client();
     server.dispatch();

@@ -158,7 +158,25 @@ impl CompositorRuntime<'_> {
         let mut sampled = Vec::with_capacity(
             client_sets.shm.len() + overlay.len() + lock.len() + client_sets.dmabuf.len(),
         );
-        let damage = self.damage.client_damage.assess_with_overlay_split(
+        // Only the ordinary desktop pass has this stacking. Preview layers
+        // and transitions can sample pixels outside a surface's placement.
+        use tessera_composite::presentation::DesktopOcclusion;
+        let stack = if client_sets.shm.len() + client_sets.dmabuf.len() >= 2
+            && offloaded_surface_ids.is_empty()
+            && !server.session_locked()
+            && !server.show_desktop_in_effect()
+            && !server.transitions_pending()
+            && !self.shell.overview_active()
+            && self.shell.overview_progress() <= 0.001
+            && !self.shell.window_switcher_active()
+        {
+            let order =
+                server.client_surface_frame_order_with(&client_sets.visible, &client_sets.occluded);
+            DesktopOcclusion::from_stack(&order, &client_sets.shm, &client_sets.dmabuf)
+        } else {
+            DesktopOcclusion::default()
+        };
+        let damage = self.damage.client_damage.assess_scene(
             client_sets
                 .shm
                 .iter()
@@ -172,6 +190,7 @@ impl CompositorRuntime<'_> {
                 .chain(panel_dmabuf.iter().map(as_damage_frame))
                 .inspect(|frame| sampled.push(frame.id())),
             offloaded_surface_ids,
+            &stack,
         );
         (damage, sampled)
     }

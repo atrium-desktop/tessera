@@ -469,6 +469,8 @@ pub(super) struct CompositorRuntime<'engine> {
     pub(super) idle_process: session::IdleProcess,
     /// The supervised desktop shell process (ADR-0297).
     pub(super) shell_process: shell_client::ShellProcess,
+    /// The supervised Wayland input-method daemon (ADR-0307).
+    pub(super) input_method_process: input_method::InputMethodProcess,
     /// The notification-history revision last announced over IPC.
     pub(super) published_notifications_revision: Option<u64>,
     pub(super) quit_requested: bool,

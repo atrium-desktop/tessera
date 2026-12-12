@@ -182,7 +182,7 @@ impl Chrome for SystemOsd {
         let params = &reading.params;
 
         frame.set_opacity(opacity);
-        let mut body = materials::panel(&design);
+        let mut body = materials::surface(&design, SurfaceRole::Chip);
         body.corner_radii = optics_ui::CornerRadii::uniform(design.radii.card);
         materials::place_floating(
             frame,
@@ -379,14 +379,16 @@ impl Chrome for SystemOsd {
             return None;
         }
         let rect = Self::rect_for(display);
-        // The painted halo reaches past the body; repaint the whole envelope.
-        let style = self.design.surfaces.for_role(SurfaceRole::Chip);
-        let spread = style.shadow_blur;
+        let halo = materials::elevation_bounds(&self.design, SurfaceRole::Chip, rect, 1.0);
+        let x0 = halo.x.max(0.0);
+        let y0 = halo.y.max(0.0);
+        let x1 = (halo.x + halo.w).min(display.0);
+        let y1 = (halo.y + halo.h).min(display.1);
         Some(vec![Rect {
-            x: (rect.x - spread).max(0.0),
-            y: (rect.y - spread + style.shadow_offset_y).max(0.0),
-            w: rect.w + spread * 2.0,
-            h: rect.h + spread * 2.0,
+            x: x0,
+            y: y0,
+            w: (x1 - x0).max(0.0),
+            h: (y1 - y0).max(0.0),
         }])
     }
 }

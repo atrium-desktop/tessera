@@ -1,4 +1,4 @@
-//! Opt-in GPU samples for compositor-owned presentation surfaces.
+//! Pixel counters and opt-in GPU samples for compositor-owned presentation surfaces.
 
 use super::FrameDamage;
 use optics_gfx::Frame;
@@ -8,6 +8,7 @@ use std::{
     num::NonZeroU64,
     sync::atomic::{AtomicU64, Ordering},
 };
+use tessera_composite::presentation::FramePixels;
 
 const LOG_TARGET: &str = "tessera::gpu_frame";
 pub(super) const CPU_TARGET: &str = "tessera::cpu_frame";
@@ -112,7 +113,18 @@ impl GpuTiming {
         target: &str,
         damage: &FrameDamage,
         repaint: &FrameDamage,
+        pixels: &mut FramePixels,
     ) -> Option<NonZeroU64> {
+        let (width, height) = frame.surface_size();
+        let output_px = u64::from(width) * u64::from(height);
+        let damage_px = damage_pixels(damage, output_px);
+        let repaint_px = damage_pixels(repaint, output_px);
+        pixels.accumulate(FramePixels {
+            damage: damage_px,
+            repaint: repaint_px,
+            target: output_px,
+        });
+
         let gpu_trace = log::log_enabled!(target: LOG_TARGET, log::Level::Trace);
         if !gpu_trace
             && !log::log_enabled!(target: CPU_TARGET, log::Level::Trace)
@@ -163,15 +175,13 @@ impl GpuTiming {
                 }
             }
         }
-        let (width, height) = frame.surface_size();
-        let output_px = u64::from(width) * u64::from(height);
         let id = NonZeroU64::new(NEXT_SAMPLE.fetch_add(1, Ordering::Relaxed))?;
         let (repaint_rects, repaint_bbox_px) = damage_shape(repaint, output_px);
         *pending = Some(Sample {
             record_start_mono_us,
             id,
-            damage_px: damage_pixels(damage, output_px),
-            repaint_px: damage_pixels(repaint, output_px),
+            damage_px,
+            repaint_px,
             repaint_rects,
             repaint_bbox_px,
             output_px,

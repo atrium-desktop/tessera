@@ -184,6 +184,13 @@ impl CompositorRuntime<'_> {
                 .map(|config| config.idle)
                 .unwrap_or_default(),
         );
+        self.input_method_process.reconfigure(
+            self.config
+                .as_ref()
+                .and_then(|config| config.input_method.effective_command())
+                .map(<[String]>::to_vec),
+            &mut *self.server,
+        );
         // Theme selection follows the same live-reload contract as the
         // rest of the effective desktop-preferences snapshot.
         if icon_theme != effective_desktop_preferences(self.config.as_ref()).icon_theme {
@@ -336,6 +343,9 @@ impl CompositorRuntime<'_> {
             }
             SettingsAction::SetIdle { settings } => ConfigEdit::SetIdle {
                 settings: *settings,
+            },
+            SettingsAction::SetHotZones { bindings } => ConfigEdit::SetHotZones {
+                bindings: bindings.clone(),
             },
             SettingsAction::SetDock { settings } => ConfigEdit::SetDockMinimizeAnimation {
                 style: settings.minimize_animation,
@@ -522,6 +532,32 @@ pub(super) struct PendingSettings {
     reply: Option<MutationReply<tessera_protocol::SettingsReceipt>>,
 }
 
+/// Distinguish a deliberately empty mapping from the dynamic defaults.
+/// In default mode publish the actual Dock edge, including live changes.
+pub(super) fn hot_zone_settings(
+    config: Option<&tessera_config::Config>,
+    shell: &tessera_shell::Shell,
+) -> tessera_desktop::hot_zone::HotZoneSettings {
+    use tessera_desktop::hot_zone::HotZoneSettings;
+    let policy = shell.hot_zone_policy();
+    if let Some(config) = config
+        && config.hot_zones.bindings.is_some()
+    {
+        HotZoneSettings {
+            dock_position: config.dock.position,
+            bindings: Some(policy.bindings.clone()),
+        }
+    } else {
+        HotZoneSettings {
+            dock_position: policy
+                .dock_slot()
+                .and_then(|s| s.as_dock_position())
+                .unwrap_or_default(),
+            bindings: None,
+        }
+    }
+}
+
 pub(super) fn publish_settings_parts(
     revision: u64,
     status: &tessera_shell::component::SystemStatus,
@@ -531,6 +567,7 @@ pub(super) fn publish_settings_parts(
     ipc: &Option<tessera_ipc::Server>,
 ) {
     let snapshot = tessera_protocol::SettingsSnapshot {
+        hot_zones: hot_zone_settings(config, shell),
         revision,
         input: status.input.clone(),
         display: status.display.clone(),

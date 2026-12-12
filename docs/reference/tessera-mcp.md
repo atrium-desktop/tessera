@@ -45,7 +45,7 @@ evidence report.
 
 With `--input-window`, `smoke` additionally requires `TransactInteractionDomain`,
 `ObserveInteractionDomain`, and `InjectInteractionDomainInput`. It accepts only an explicitly selected,
-visible, human-controlled window; transfers that window while retaining the
+visible, human-controlled window in a single-window group. It transfers that window while retaining the
 human as an observer; obtains a window observation; commits one
 observation-bound, target-local pointer move at its center; waits for the
 matching `ActorAction` journal entry; and restores the window to the human
@@ -74,6 +74,7 @@ toast or a queued response alone is not proof that an operation was applied.
 | `TESSERA_MCP_INTERACTION_DOMAIN_LABEL` | `Tessera Agent` | Cosmetic label used for this bridge's Agent Interaction Domain; 1–128 bytes. Recovery also requires the authenticated subject binding. |
 | `TESSERA_MCP_DATA_DIR` | `$XDG_DATA_HOME/tessera-mcp` | Durable directory for the pairing identity. Without a resolvable data directory the identity is session-only and every start re-pairs. |
 | `TESSERA_MCP_IPC_TIMEOUT_SECS` | `5` | Per-connection handshake and I/O timeout for query calls; valid range `1..=60`. Mutation calls that may block on a grant prompt use a 360-second bound. |
+| `TESSERA_MCP_TRACE` | disabled | Set to `1` to write one JSON timing record per recognized Interaction Domain tool call to stderr. |
 | `TESSERA_MCP_REVOKE_ON_EXIT` | `false` | Revoke the managed Interaction Domain after graceful MCP EOF. Prefer explicit `interaction_domain_reset`; enabling this may wait for runtime consent during shutdown. |
 
 The connector has no provider or credential variables. Interaction Domain recovery files
@@ -154,10 +155,44 @@ environment = { TESSERA_MCP_INSTANCE_ID = "stable-random-connector-id" }
 With the server key `tessera`, an MCP client that namespaces tools exposes
 the public tool names as `mcp__tessera__<tool>`.
 
+## Computer-use diagnostics
+
+Set `TESSERA_MCP_TRACE=1` on the bridge process. Drain stderr into a private
+file or a bounded log collector. Keep stdout exclusively for MCP. The bridge
+emits a `tessera-mcp-v1` record after each recognized `interaction_domain_*`
+tool reply write attempt. Ordinary diagnostics may also appear on stderr.
+The qualification runner requires a clean stream and rejects sequence gaps.
+
+- `seq` starts at one per process. `start_us` is relative to the start of
+  the serving loop. `call_us` measures handling through response construction,
+  including any grant prompt. `write_us` covers JSON serialization, writing
+  and flushing. A blocked reader increases this last value.
+- `written` reports the write result. `outcome` reports the RPC or tool
+  disposition, including wait gaps, timeouts and action refusals. Successful
+  transport cannot confirm an application effect. Check the application.
+- Captures report `image_bytes` and `attached`. Typed refusals may include
+  a `refusal` code. The timing records omit request arguments and IDs, window
+  titles, text, paths, tokens, pixels and free-form error details.
+
+For native timing set `RUST_LOG=info,tessera::computer_use=trace` on Tessera.
+The `capture_worker` event records queue delay, batch position and reservation.
+The `capture` event reports concurrent requests at admission, elapsed time
+and success up to the worker reply. Delivery still requires the final
+authority check. `interrupt_domain` and `interrupt_all` count cancelled
+waiters. Native timestamps use monotonic nanoseconds. These logs are
+diagnostics and cannot replace the mutation journal. Limit access to the
+full compositor log, which can include other desktop data.
+
+See [computer-use qualification](../explanation/computer-use-roadmap.md#repeatable-qualification)
+for commands and evidence requirements.
+
 ## Tools
 
-Operations marked ▲ are in the platform dangerous set: the first use of the
-tool prompts for a runtime grant (once / session / always).
+Operations marked ▲ can prompt for a runtime grant (once / session /
+always). All `interaction_domain_*` tools require `query` and a pregranted
+`ObserveInteractionDomains` to locate the connector's managed domain.
+The table lists each tool's operation. Native protocol 40 gates preview,
+transfer, observe, capture, act, lookup and wait.
 
 | Connector-local name | Required capability / operation | Contract |
 |----------------------|---------------------------------|----------|
@@ -177,17 +212,38 @@ tool prompts for a runtime grant (once / session / always).
 | `interaction_domain_status` | `query` / `ObserveInteractionDomains` | Inspect the bridge-managed Interaction Domain without creating it. |
 | `interaction_domain_ensure` ▲ | `interaction_domain` / `CreateInteractionDomain` | Create or recover the private Agent Interaction Domain. |
 | `interaction_domain_launch_app` ▲ | `interaction_domain` / `LaunchInInteractionDomain` | Launch a catalogued application in its sandbox. |
-| `interaction_domain_transfer_window` ▲ | `interaction_domain` / `TransactInteractionDomain` | Transfer authority only to the agent or the human Interaction Domain. |
+| `interaction_domain_preview_transfer` | `query` / `ObserveInteractionDomains` | Show the scoped group and proposed transfer after ensure (protocol 40). |
+| `interaction_domain_transfer_window` ▲ | Preview permissions plus `interaction_domain` / `TransactInteractionDomain` | Commit the reviewed group and revision to the agent or human Interaction Domain (protocol 40). |
 | `interaction_domain_set_state` ▲ | `interaction_domain` / `TransactInteractionDomain` | Pause or resume with an optimistic receipt. |
-| `interaction_domain_observe` ▲ | `query` / `ObserveInteractionDomain` | Return scoped window state, geometry, pre-reserved `action_id`, `compositor_lifetime`, `view_cursor`, and a short-lived observation token (protocol 38). |
-| `interaction_domain_capture` ▲ | `interaction_domain` / `CaptureInteractionDomain` | Return directed PNG image content, a compatibility path, placements, revision, pre-reserved `action_id`, `compositor_lifetime`, `view_cursor`, and the correlated observation (protocol 38). |
-| `interaction_domain_act` ▲ | `input` / `InjectInteractionDomainInput` | Revalidate the observation and scene mapping and dispatch bounded input (`window_local`, `capture_pixel`, or `commit_text`) through the Interaction Domain seat (protocol 38; replaces retired `interaction_domain_input`). |
-| `interaction_domain_lookup` ▲ | `query` / `ObserveInteractionDomain` | Look up the retained disposition (`pending`, `refused`, `dispatched`, `uncertain`, or `unknown`) of a pre-reserved `action_id` within the current compositor lifetime (protocol 38). |
-| `interaction_domain_wait` ▲ | `query` / `ObserveInteractionDomain` | Wait after an opaque `view_cursor` for a scoped compositor change (`toplevel_joined_group`, `window_closed`, or `window_region_updated`) with a bounded deadline (protocol 38). |
+| `interaction_domain_observe` ▲ | `query` / `ObserveInteractionDomain` | Return scoped window state, geometry, pre-reserved `action_id`, `compositor_lifetime`, `view_cursor`, and a short-lived observation token (protocol 40). |
+| `interaction_domain_capture` ▲ | `interaction_domain` / `CaptureInteractionDomain` | Return directed PNG image content, a compatibility path, placements, revision, pre-reserved `action_id`, `compositor_lifetime`, `view_cursor`, and the correlated observation (protocol 40). |
+| `interaction_domain_act` ▲ | `input` / `InjectInteractionDomainInput` | Revalidate the observation and scene mapping and dispatch bounded input (`window_local`, `capture_pixel`, or `commit_text`) through the Interaction Domain seat (protocol 40). |
+| `interaction_domain_lookup` ▲ | `query` / `ObserveInteractionDomain` | Look up the retained disposition (`pending`, `refused`, `dispatched`, `uncertain`, or `unknown`) by reserved `action_id` and original `compositor_lifetime` (protocol 40). |
+| `interaction_domain_wait` ▲ | `query` / `ObserveInteractionDomain` | Wait after an opaque `view_cursor` for a scoped compositor change (`toplevel_joined_group`, `window_closed`, or `window_region_updated`) with a bounded deadline (protocol 40). |
 | `interaction_domain_reset` ▲ | `interaction_domain` / `RevokeInteractionDomain` | Revoke and atomically return controlled groups to the human Interaction Domain. |
 | `window_capture` ▲ | `control` / `CaptureWindow` | Return one window's real PNG content, a compatibility path, and its geometry, whether the window is visible, occluded, minimized, or on another workspace. |
 
-`interaction_domain_transfer_window` accepts `agent` or `human` as its `target`.
+### Review a transfer
+
+Call `interaction_domain_ensure`, then `interaction_domain_preview_transfer`
+with `{"window_id":42}`. Review the returned group and its windows with the
+user. Windows on one Wayland connection may move together. Pass the
+approved `transfer` object to `interaction_domain_transfer_window` unchanged.
+
+```json
+{
+  "window_id": 42, "target": "agent", "retain_source_as_observer": true,
+  "expected_revision": 17, "expected_members": [42, 43]
+}
+```
+
+Preview again for the return to `human`. Each transfer requires the
+reviewed revision and exact membership (1–256 distinct IDs including the
+target window). A stale revision or incomplete view fails closed. Never
+substitute a newer revision without reviewing the group again.
+
+### Observe, act and reconcile
+
 `interaction_domain_act` requires `target_window_id`, `observation_token`,
 `coordinate_space` (`window_local` or `capture_pixel`), and 1–64 `actions`.
 Obtain the single-use token and pre-reserved `action_id` from
@@ -196,7 +252,10 @@ authenticated IPC connection. `capture_pixel` requires a directed capture
 observation carrying immutable scene mapping; topology-only observations cannot
 authorize image-space clicks. Supported actions are `pointer_move`, `click`,
 `pointer_button`, `scroll`, `key_press`, `key`, and `commit_text` (direct
-UTF-8 submission over the domain seat's live `text-input-v3` session). Explicit
+UTF-8 submission of 1–4,000 bytes over the domain seat's enabled, focused
+`text-input-v3` session). Password, PIN, hidden and sensitive fields refuse
+direct text. Use the original returned raster for pixel coordinates and
+undo any model-side resize first. Explicit
 button and key events take `pressed` or `released`. Buttons are `left`, `right`,
 `middle`, `side`, or `extra`. Key codes use Linux evdev values from 0 through
 767. The compositor rechecks the live grant, observation, scene continuity,
@@ -204,23 +263,37 @@ seat, target state and bounds before dispatch. A dispatched reply carries
 `disposition = "dispatched"`, `scene_change_observed = false`,
 `application_confirmed = false`, and the compositor's dispatch receipt. A
 pre-dispatch rejection carries `disposition = "refused"` and a typed `refusal`.
-Use `interaction_domain_lookup` after reply loss and `interaction_domain_wait`
-to observe subsequent scene or group changes; application completion requires
-separate evidence.
+Save the observation's `action_id` and `compositor_lifetime` before sending
+input. Pass both to `interaction_domain_lookup` after reply loss, for example
+`{"action_id":7,"compositor_lifetime":"18446744073709551610"}`. Preserve
+the lifetime as a decimal string. A compositor restart or eviction can
+yield `unknown`. For `unknown` or `uncertain`, inspect fresh state and
+reconcile the possible effects before acting again.
+
+Use `interaction_domain_wait` with `after_cursor`, a predicate and
+`timeout_ms` (0–30,000). A region update requires pixel access. Results
+are rechecked before delivery. After a gap or cancellation, obtain a new
+observation once authorized. Verify the application outcome independently,
+for example by checking the saved document.
 
 Window, workspace, tiling, and notification tools return `status =
 "committed"`, `verified = true`, and the compositor's per-op transaction
-receipt (protocol 28). Only `launch_app` and `toggle_overview` respond with
-`status = "queued"`, which is not proof of applied state; use a fresh
-snapshot or journal to verify them. Interaction Domain lifecycle and authority
+receipt (protocol 28). `launch_app`, `interaction_domain_launch_app` and `toggle_overview`
+respond with `status = "queued"`. Use a fresh snapshot or journal to verify
+their effects. Interaction Domain lifecycle and authority
 transactions return committed receipts; `interaction_domain_act` reports
 explicit dispatch disposition without the ambiguous `verified` flag.
 
 ## Capture Compatibility
 
 Window observations expose compositor state. The separately granted
-directed capture adds the application's rendered content. Input consumes
-the correlated observation token and checks the current grant and scene.
+directed capture adds the application's rendered content. Before writing a
+queued observation or directed image, the compositor rechecks the session,
+lock state, view cursor, authority revision and window permissions. If a
+window or placement falls outside the admitted or current scope, it refuses
+the reply and discards the token. Input consumes the correlated observation
+token and checks the current grant and scene. Obtain a fresh observation
+after an interruption. Data already delivered to a client cannot be recalled.
 
 The connector emits standard MCP `image` content and JSON metadata, which
 the agent product forwards to the model as image input. It also atomically

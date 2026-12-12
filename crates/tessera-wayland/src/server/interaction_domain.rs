@@ -1413,6 +1413,9 @@ impl Server {
                 self.rehit_pointer_after_stack_change();
             }
         }
+        unsafe {
+            ffi::wl_display_flush_clients(self.state.display);
+        }
         if self.state.session_lock_phase.is_active() {
             // The compositor-rendered opaque fallback is sufficient after the
             // bounded grace period even if the locker has not mapped every

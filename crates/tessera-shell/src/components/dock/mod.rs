@@ -6,7 +6,7 @@
 //! Follows the Model-Motion-View (MMV) architecture (ADR-0174):
 //! - [`state`]: Headless state machine (apps, drag-reorder, four-edge layout, autohide).
 //! - [`motion`]: Motion dynamics powered by `optics_ui::motion` (slide/fade & magnification springs).
-//! - [`rendering`]: Pure presentation projection onto optics-ui Frame, Live Previews, and elevation.
+//! - The private `rendering` module draws the Dock, callouts and shadows.
 
 mod hover_preview;
 pub mod interaction;
@@ -27,9 +27,8 @@ pub(crate) use tessera_design::materials::{chrome_place, surface_layout};
 pub(crate) use tessera_design::{Design, SurfaceRole, materials};
 
 pub(crate) use crate::component::{
-    AppCatalog, AppMenu, Chrome, ChromeEvents, ChromeUpdate, CursorShape, IconSet,
-    LivePreviewPresentation, Localizer, Message, PinAction, PopupSide, PreviewCard, Reserved,
-    ellipsize, preview,
+    AppCatalog, AppMenu, Chrome, ChromeEvents, ChromeUpdate, CursorShape, IconSet, Localizer,
+    Message, PinAction, PopupSide, Reserved, ellipsize,
 };
 pub(crate) use tessera_desktop::app::Entry;
 pub(crate) use tessera_desktop::dock::DockPosition;
@@ -41,13 +40,12 @@ pub use motion::{
     AUTOHIDE_IDLE_TIMEOUT, AUTOHIDE_QUICK_DISMISS_TIMEOUT, DOCK_BASELINE_INSET, DOCK_DOT,
     DOCK_DOT_STADIUM, DOCK_EDGE_MARGIN, DOCK_PAD, DOCK_PANEL_HEIGHT, DOCK_REVEAL_SLIDE_OFFSET,
     DOCK_REVEAL_SPRING, DOCK_SECTION_GAP, DOCK_SPRING, DOCK_TILE, DOCK_TILE_BIRTH, DOCK_TILE_GAP,
-    DOCK_TILE_MAX, DRAG_LIFT_SCALE, DRAG_THRESHOLD, DockMotion, EDGE_DRAG_PROXIMITY,
-    HIT_HYSTERESIS_PX, MAGNIFY_RADIUS_TILES, PREVIEW_ASPECT, PREVIEW_CARD_GAP,
-    PREVIEW_CARD_MAX_WIDTH, PREVIEW_CARD_MIN_WIDTH, PREVIEW_EXIT_GRACE_SECS,
-    PREVIEW_FORGIVENESS_MARGIN, PREVIEW_LABEL_HEIGHT, PREVIEW_PANEL_GAP, PREVIEW_PANEL_PAD,
-    PREVIEW_SCREEN_MARGIN, REVEAL_SETTLE_VALUE_EPS, REVEAL_SETTLE_VELOCITY_EPS,
-    SETTLED_DRAIN_FRAMES, SPRING_DAMPING, SPRING_OVERSHOOT_MARGIN, SPRING_STIFFNESS, TOOLTIP_BAND,
-    TOOLTIP_DWELL, TOOLTIP_FADE_SPEED, TOOLTIP_GAP, TOOLTIP_HEIGHT, detect_cursor_retreat,
+    DOCK_TILE_MAX, DRAG_LIFT_SCALE, DRAG_REMOVE_ENTER_DISTANCE, DRAG_REMOVE_EXIT_DISTANCE,
+    DRAG_REMOVE_FADE_SPEED, DRAG_REMOVE_ICON_OPACITY, DRAG_THRESHOLD, DockMotion,
+    EDGE_DRAG_PROXIMITY, HIT_HYSTERESIS_PX, MAGNIFY_RADIUS_TILES, REVEAL_SETTLE_VALUE_EPS,
+    REVEAL_SETTLE_VELOCITY_EPS, SETTLED_DRAIN_FRAMES, SPRING_DAMPING, SPRING_OVERSHOOT_MARGIN,
+    SPRING_STIFFNESS, TOOLTIP_BAND, TOOLTIP_BEAK_HEIGHT, TOOLTIP_BEAK_WIDTH, TOOLTIP_DWELL,
+    TOOLTIP_FADE_SPEED, TOOLTIP_GAP, TOOLTIP_HEIGHT, detect_cursor_retreat,
 };
 pub use state::{DockApp, DockState, DropSection, PressState, PressTarget};
 
@@ -158,21 +156,23 @@ pub struct Dock {
     pub hovered_tile: Option<String>,
     pub hover_elapsed: f32,
     pub tooltip_tile: Option<String>,
-    pub live_preview: Option<LivePreviewPresentation>,
     pub hover_surface_bounds: Option<Rect>,
-    pub hover_owner_bounds: Option<Rect>,
-    pub hovered_preview: Option<tessera_desktop::window::WindowId>,
-    /// Exit grace timer keeping an open Live Preview alive briefly when the
-    /// pointer skims outside its boundary (ADR-0256).
-    pub preview_exit_grace: f32,
-    /// Retained damage footprint for active or recently dismissed hover surfaces (tooltip / preview).
+    /// Retained damage footprint for active or recently dismissed hover tooltips.
     pub hover_damage_rect: Option<tessera_primitives::Rect>,
-    /// Damage footprint of the context menu.
+    /// Damage footprint of the context menu (union across retirement frames).
     pub menu_damage_rect: Option<tessera_primitives::Rect>,
-    /// Ring slots still holding the dismissed context menu (ADR-0227).
+    /// Exact live context-menu envelope from the most recent render, used to
+    /// shrink `menu_damage_rect` cleanly after retirement frames drain.
+    pub menu_last_envelope: Option<tessera_primitives::Rect>,
+    /// Ring slots still holding a dismissed or shrunk context menu (ADR-0227).
     pub menu_retire_frames: u8,
     /// Swapchain ring drain frames remaining after a hover surface closes or moves.
     pub hover_drain_frames: u8,
+    /// Ring slots still holding a finished or cancelled floating tile drag (ADR-0227).
+    pub drag_retire_frames: u8,
+    /// Smooth fade `[0.0, 1.0]` for the macOS drag-away-to-remove icon translucency
+    /// and floating `"Remove"` G2 callout bubble.
+    pub drag_remove_progress: f32,
     /// Whether an immersive modal or overlay owns the output.
     pub launcher_active: bool,
     pub reduced_motion: bool,
@@ -229,15 +229,14 @@ impl Dock {
             hovered_tile: None,
             hover_elapsed: 0.0,
             tooltip_tile: None,
-            live_preview: None,
             hover_surface_bounds: None,
-            hover_owner_bounds: None,
-            hovered_preview: None,
-            preview_exit_grace: 0.0,
             hover_damage_rect: None,
             menu_damage_rect: None,
+            menu_last_envelope: None,
             menu_retire_frames: 0,
             hover_drain_frames: 0,
+            drag_retire_frames: 0,
+            drag_remove_progress: 0.0,
             launcher_active: false,
             reduced_motion: false,
             tile_cache: RefCell::new(TileCache {
@@ -326,7 +325,11 @@ impl Dock {
     pub fn request_dismiss(&mut self) {
         self.dismiss_latched = true;
         self.autohide_idle = AUTOHIDE_IDLE_TIMEOUT;
+        if self.press.as_ref().is_some_and(|p| p.dragging) {
+            self.drag_retire_frames = 5;
+        }
         self.press = None;
+        self.drag_remove_progress = 0.0;
     }
 
     /// Whether the dock adaptively hides (when a window is maximized or overlaps the dock).
@@ -343,7 +346,7 @@ impl Dock {
         self.space_use == SpaceUse::Fullscreen
     }
 
-    /// The side of a tile its context menu, tooltip, and previews open toward.
+    /// The side of a tile its context menu and hover callout open toward.
     #[must_use]
     pub fn popup_side_for(position: DockPosition) -> PopupSide {
         match position {
@@ -506,20 +509,6 @@ impl Dock {
             + DOCK_SECTION_GAP * 0.5
     }
 
-    /// Magnification axis coordinate along the strip's long axis.
-    pub(crate) fn magnification_axis(
-        over_hover_surface: bool,
-        over_rest_bounds: bool,
-        owner_rest_centre: Option<f32>,
-        cursor_axis: f32,
-    ) -> f32 {
-        if over_hover_surface && !over_rest_bounds {
-            owner_rest_centre.unwrap_or(cursor_axis)
-        } else {
-            cursor_axis
-        }
-    }
-
     /// Magnification target size for a tile given its centre and active axis.
     pub(crate) fn magnification_target(in_band: bool, magnify_axis: f32, tile_centre: f32) -> f32 {
         let factor = if in_band {
@@ -609,7 +598,7 @@ impl Dock {
         let mut interactive =
             extend_panel_with_overshoot(self.position, live_panel, overshoot, display);
 
-        let idle_timeout = if self.dock_interacted || self.live_preview.is_some() {
+        let idle_timeout = if self.dock_interacted {
             AUTOHIDE_IDLE_TIMEOUT
         } else {
             AUTOHIDE_QUICK_DISMISS_TIMEOUT
@@ -709,14 +698,6 @@ impl Dock {
 
     /// Retain all windows across all workspaces.
     pub fn update_all_windows(&mut self, windows: &[Window]) {
-        if self.live_preview.as_ref().is_some_and(|presentation| {
-            presentation
-                .cards
-                .iter()
-                .any(|card| !windows.iter().any(|window| window.id == card.window))
-        }) {
-            self.dismiss_hover_surface();
-        }
         self.all_windows = windows.to_vec();
         if !self.app_menu.is_open() {
             self.menu_tile = None;
@@ -732,19 +713,24 @@ impl Dock {
         self.motion.tooltip_alpha = 0.0;
     }
 
-    /// Dismiss popups, preview panels, and tooltips.
+    /// Dismiss popups, active drags, and hover callouts.
     pub fn dismiss_transient_ui(&mut self) {
         if self.app_menu.is_open() {
             if let Some(disp) = self.last_display
-                && let Some(bounds) = self.app_menu.bounds(disp)
+                && let Some(envelope) = self.app_menu.damage_bounds(disp)
             {
-                Self::record_menu_damage(&mut self.menu_damage_rect, bounds);
+                Self::record_menu_damage(&mut self.menu_damage_rect, envelope);
             }
             self.menu_retire_frames = 5;
         }
+        if self.press.as_ref().is_some_and(|p| p.dragging) {
+            self.drag_retire_frames = 5;
+        }
         self.app_menu.dismiss();
         self.menu_tile = None;
+        self.menu_last_envelope = None;
         self.press = None;
+        self.drag_remove_progress = 0.0;
         self.hovered_tile = None;
         self.hover_elapsed = 0.0;
         self.tooltip_tile = None;
@@ -769,20 +755,24 @@ impl Dock {
         }
     }
 
-    pub(crate) fn record_menu_damage(
-        menu_damage_rect: &mut Option<tessera_primitives::Rect>,
-        bounds: Rect,
-    ) {
+    pub(crate) fn envelope_to_damage_rect(bounds: Rect) -> tessera_primitives::Rect {
         let x0 = bounds.x.floor();
         let y0 = bounds.y.floor();
         let x1 = (bounds.x + bounds.w).ceil();
         let y1 = (bounds.y + bounds.h).ceil();
-        let padded = tessera_primitives::Rect::new(
+        tessera_primitives::Rect::new(
             x0 as i32,
             y0 as i32,
             (x1 - x0).max(1.0) as i32,
             (y1 - y0).max(1.0) as i32,
-        );
+        )
+    }
+
+    pub(crate) fn record_menu_damage(
+        menu_damage_rect: &mut Option<tessera_primitives::Rect>,
+        bounds: Rect,
+    ) {
+        let padded = Self::envelope_to_damage_rect(bounds);
         *menu_damage_rect = Some(match *menu_damage_rect {
             Some(existing) => existing.union(padded),
             None => padded,
@@ -808,7 +798,7 @@ impl Dock {
         *hover_drain_frames = SETTLED_DRAIN_FRAMES;
     }
 
-    /// Dismiss active preview popover.
+    /// Dismiss active hover tooltip and record its vacated damage footprint.
     pub fn dismiss_hover_surface(&mut self) {
         if let Some(bounds) = self.hover_surface_bounds.take() {
             Self::record_hover_surface_damage(
@@ -817,131 +807,6 @@ impl Dock {
                 bounds,
             );
         }
-        self.live_preview = None;
-        self.hover_owner_bounds = None;
-        self.hovered_preview = None;
-        self.preview_exit_grace = 0.0;
-    }
-
-    /// Check if cursor is over the hover surface (with forgiveness margin for
-    /// Live Previews), its owner tile, or the trapezoidal Safe Corridor
-    /// connecting the owner to the full facing edge of the preview panel
-    /// (`[INV-DOCK-PREVIEW-01]`, ADR-0256).
-    /// Rectangles covering every point [`Self::hover_surface_contains`]
-    /// accepts: the padded hover surface, its owning tile, and the bridge
-    /// between them, which contains the Safe Corridor trapezoid.
-    #[must_use]
-    pub fn hover_surface_region(&self) -> Vec<Rect> {
-        let Some(surface) = self.hover_surface_bounds else {
-            return Vec::new();
-        };
-        let margin = if self.live_preview.is_some() {
-            PREVIEW_FORGIVENESS_MARGIN
-        } else {
-            0.0
-        };
-        let padded_surface = Rect {
-            x: surface.x - margin,
-            y: surface.y - margin,
-            w: surface.w + margin * 2.0,
-            h: surface.h + margin * 2.0,
-        };
-        let mut region = vec![padded_surface];
-        if let Some(owner) = self.hover_owner_bounds {
-            region.push(owner);
-            region.extend(gap_bridge(padded_surface, owner));
-        }
-        // `hover_surface_contains` accepts the far edges too; a region is
-        // half-open, so each rectangle owns one more logical pixel.
-        region
-            .into_iter()
-            .map(|rect| Rect {
-                w: rect.w + 1.0,
-                h: rect.h + 1.0,
-                ..rect
-            })
-            .collect()
-    }
-
-    pub fn hover_surface_contains(&self, x: f32, y: f32) -> bool {
-        let Some(surface) = self.hover_surface_bounds else {
-            return false;
-        };
-        let margin = if self.live_preview.is_some() {
-            PREVIEW_FORGIVENESS_MARGIN
-        } else {
-            0.0
-        };
-        let padded_surface = Rect {
-            x: surface.x - margin,
-            y: surface.y - margin,
-            w: surface.w + margin * 2.0,
-            h: surface.h + margin * 2.0,
-        };
-        let contains_rect =
-            |rect: Rect| x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
-        if contains_rect(padded_surface) {
-            return true;
-        }
-        let Some(owner) = self.hover_owner_bounds else {
-            return false;
-        };
-        if contains_rect(owner) {
-            return true;
-        }
-        if gap_bridge(padded_surface, owner).is_some_and(contains_rect) {
-            return true;
-        }
-        // Safe Corridor trapezoid: covers diagonal transit from the owning tile
-        // to the outer cards of a wide multi-instance preview panel.
-        self.live_preview.is_some()
-            && in_trapezoid_corridor((x, y), owner, padded_surface, self.position)
-    }
-
-    /// Whether the pointer is inside the Safe Triangle aiming from `last_cursor`
-    /// toward the active Live Preview panel, freezing neighbour tile switches
-    /// during diagonal transit (`[INV-DOCK-PREVIEW-01]`, ADR-0256).
-    #[must_use]
-    pub fn pointer_aiming_at_preview(&self, cursor: (f32, f32)) -> bool {
-        if self.live_preview.is_none() {
-            return false;
-        }
-        let Some(surface) = self.hover_surface_bounds else {
-            return false;
-        };
-        let Some(last) = self.last_cursor else {
-            return false;
-        };
-        let margin = PREVIEW_FORGIVENESS_MARGIN;
-        let (a, b, moving_toward) = match self.position {
-            DockPosition::Bottom => (
-                (surface.x - margin, surface.y + surface.h + margin),
-                (
-                    surface.x + surface.w + margin,
-                    surface.y + surface.h + margin,
-                ),
-                cursor.1 < last.1,
-            ),
-            DockPosition::Top => (
-                (surface.x - margin, surface.y - margin),
-                (surface.x + surface.w + margin, surface.y - margin),
-                cursor.1 > last.1,
-            ),
-            DockPosition::Left => (
-                (surface.x - margin, surface.y - margin),
-                (surface.x - margin, surface.y + surface.h + margin),
-                cursor.0 > last.0,
-            ),
-            DockPosition::Right => (
-                (surface.x + surface.w + margin, surface.y - margin),
-                (
-                    surface.x + surface.w + margin,
-                    surface.y + surface.h + margin,
-                ),
-                cursor.0 < last.0,
-            ),
-        };
-        moving_toward && point_in_triangle(cursor, last, a, b)
     }
 
     /// The current frame's tile strip.
@@ -1271,99 +1136,6 @@ impl Dock {
     }
 }
 
-/// The rectangular air gap between two rects separated along one axis.
-fn gap_bridge(a: Rect, b: Rect) -> Option<Rect> {
-    let horizontal_span = |x0: f32, x1: f32, y: f32, h: f32| Rect {
-        x: x0,
-        y,
-        w: x1 - x0,
-        h,
-    };
-    let min_x = a.x.min(b.x);
-    let max_x = (a.x + a.w).max(b.x + b.w);
-    let min_y = a.y.min(b.y);
-    let max_y = (a.y + a.h).max(b.y + b.h);
-
-    if a.y + a.h <= b.y {
-        Some(horizontal_span(min_x, max_x, a.y + a.h, b.y - (a.y + a.h)))
-    } else if b.y + b.h <= a.y {
-        Some(horizontal_span(min_x, max_x, b.y + b.h, a.y - (b.y + b.h)))
-    } else if a.x + a.w <= b.x {
-        Some(Rect {
-            x: a.x + a.w,
-            y: min_y,
-            w: b.x - (a.x + a.w),
-            h: max_y - min_y,
-        })
-    } else if b.x + b.w <= a.x {
-        Some(Rect {
-            x: b.x + b.w,
-            y: min_y,
-            w: a.x - (b.x + b.w),
-            h: max_y - min_y,
-        })
-    } else {
-        None
-    }
-}
-
-/// Check whether `p` lies inside the trapezoidal transit corridor between the
-/// owning tile's base and the full facing edge of `surface` (ADR-0256).
-fn in_trapezoid_corridor(
-    p: (f32, f32),
-    owner: Rect,
-    surface: Rect,
-    position: DockPosition,
-) -> bool {
-    match position {
-        DockPosition::Bottom => {
-            let y_top = surface.y + surface.h;
-            let y_bot = owner.y + owner.h;
-            if p.1 < y_top || p.1 > y_bot || y_bot <= y_top {
-                return false;
-            }
-            let t = (p.1 - y_top) / (y_bot - y_top);
-            let left = surface.x + (owner.x - surface.x) * t;
-            let right =
-                (surface.x + surface.w) + ((owner.x + owner.w) - (surface.x + surface.w)) * t;
-            p.0 >= left && p.0 <= right
-        }
-        DockPosition::Top => {
-            let y_top = owner.y;
-            let y_bot = surface.y;
-            if p.1 < y_top || p.1 > y_bot || y_bot <= y_top {
-                return false;
-            }
-            let t = (p.1 - y_top) / (y_bot - y_top);
-            let left = owner.x + (surface.x - owner.x) * t;
-            let right = (owner.x + owner.w) + ((surface.x + surface.w) - (owner.x + owner.w)) * t;
-            p.0 >= left && p.0 <= right
-        }
-        DockPosition::Left => {
-            let x_left = owner.x;
-            let x_right = surface.x;
-            if p.0 < x_left || p.0 > x_right || x_right <= x_left {
-                return false;
-            }
-            let t = (p.0 - x_left) / (x_right - x_left);
-            let top = owner.y + (surface.y - owner.y) * t;
-            let bot = (owner.y + owner.h) + ((surface.y + surface.h) - (owner.y + owner.h)) * t;
-            p.1 >= top && p.1 <= bot
-        }
-        DockPosition::Right => {
-            let x_left = surface.x + surface.w;
-            let x_right = owner.x + owner.w;
-            if p.0 < x_left || p.0 > x_right || x_right <= x_left {
-                return false;
-            }
-            let t = (p.0 - x_left) / (x_right - x_left);
-            let top = surface.y + (owner.y - surface.y) * t;
-            let bot = (surface.y + surface.h) + ((owner.y + owner.h) - (surface.y + surface.h)) * t;
-            p.1 >= top && p.1 <= bot
-        }
-    }
-}
-
 /// Extend a panel rectangle to its anchored screen edge and inward by
 /// `overshoot` to cover magnified tile protrusion.
 fn extend_panel_with_overshoot(
@@ -1421,17 +1193,4 @@ fn union_rect(a: Rect, b: Rect) -> Rect {
 
 pub(crate) fn rect_contains_half_open(rect: Rect, point: (f32, f32)) -> bool {
     point.0 >= rect.x && point.1 >= rect.y && point.0 < rect.x + rect.w && point.1 < rect.y + rect.h
-}
-
-/// 2D point-in-triangle test using signed cross products.
-fn point_in_triangle(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
-    let sign = |p1: (f32, f32), p2: (f32, f32), p3: (f32, f32)| {
-        (p1.0 - p3.0) * (p2.1 - p3.1) - (p2.0 - p3.0) * (p1.1 - p3.1)
-    };
-    let d1 = sign(p, a, b);
-    let d2 = sign(p, b, c);
-    let d3 = sign(p, c, a);
-    let has_neg = (d1 < 0.0) || (d2 < 0.0) || (d3 < 0.0);
-    let has_pos = (d1 > 0.0) || (d2 > 0.0) || (d3 > 0.0);
-    !(has_neg && has_pos)
 }

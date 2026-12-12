@@ -19,7 +19,7 @@
 //!
 //! The input half additionally carries a **capture indicator**: when any client
 //! holds a live link from a microphone, that is reported here, in the page and
-//! in the microphone fader's own label. It is drawn from
+//! by the highlighted microphone icon on the main page. It is drawn from
 //! [`SystemStatus::microphone_active`], an observation of the server's link
 //! graph, so it is true for a browser tab or an agent session alike — chrome
 //! never infers it from its own bookkeeping.
@@ -199,19 +199,23 @@ impl ControlCenter {
             // zero would claim the machine has no microphone.
             return;
         }
-        let default_name = status
-            .default_audio_input()
-            .map(|input| input.description.clone())
-            .unwrap_or_else(|| i18n.text(Message::Microphone).to_owned());
+        if let Some(input) = status.default_audio_input() {
+            let name = ellipsize(f, &input.description, type_scale.footnote, area.w);
+            render_section(f, area.w, &name, type_scale, hud);
+        }
         let microphone = render_horizontal_fader(
             f,
             "tessera-hud-audio-mic",
-            &default_name,
+            i18n.text(Message::Microphone),
             super::super::rendering::microphone_icon(status),
-            true,
+            Some(if status.microphone_active {
+                self.design.colors.critical
+            } else {
+                hud.text
+            }),
             status.microphone_volume,
             (0, 100),
-            (area.w, 72.0),
+            area.w,
             if status.microphone_muted {
                 hud.text_muted
             } else {
@@ -249,6 +253,7 @@ fn render_capture_banner(
     type_scale: TypeScale,
     emphasis: Color,
 ) {
+    let (border, border_width) = hud.tile_border(false);
     f.set_theme(themes::hud(hud).with_fg(emphasis));
     f.row()
         .with_opts(&LayoutOpts {
@@ -256,8 +261,8 @@ fn render_capture_banner(
             height: CAPTURE_BANNER_H,
             corner_radii: optics_ui::CornerRadii::uniform(10.0),
             bg: hud.surface_recessed,
-            border: hud.border,
-            border_width: 1.0,
+            border,
+            border_width,
             padding: optics_ui::Insets::all(8.0),
             cross: Align::Center,
             gap: 6.0,
@@ -317,6 +322,7 @@ fn render_output_rows(
         .show(|f| {
             for (idx, output) in status.audio_outputs.iter().enumerate() {
                 let is_default = output.is_default;
+                let (border, border_width) = hud.tile_border(is_default);
                 let (row, _) = f
                     .row()
                     .with_opts(&LayoutOpts {
@@ -325,6 +331,8 @@ fn render_output_rows(
                         padding: optics_ui::Insets::all(8.0),
                         corner_radii: optics_ui::CornerRadii::uniform(12.0),
                         bg: hud.surface_recessed,
+                        border,
+                        border_width,
                         cross: Align::Center,
                         gap: 8.0,
                         ..Default::default()
@@ -381,6 +389,7 @@ fn render_input_rows(
         .show(|f| {
             for (idx, input) in status.audio_inputs.iter().enumerate() {
                 let is_default = input.is_default;
+                let (border, border_width) = hud.tile_border(is_default);
                 let (row, _) = f
                     .row()
                     .with_opts(&LayoutOpts {
@@ -389,6 +398,8 @@ fn render_input_rows(
                         padding: optics_ui::Insets::all(8.0),
                         corner_radii: optics_ui::CornerRadii::uniform(12.0),
                         bg: hud.surface_recessed,
+                        border,
+                        border_width,
                         cross: Align::Center,
                         gap: 8.0,
                         ..Default::default()

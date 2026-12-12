@@ -26,6 +26,8 @@ pub enum Action {
     ToggleOverview,
     /// Open or close the modal control center (ADR-0080).
     ToggleControlCenter,
+    /// Open or close notification history.
+    ToggleNotifications,
     /// Close the currently focused toplevel.
     CloseFocused,
     /// Move keyboard focus to the next mapped toplevel (forward).
@@ -72,6 +74,7 @@ impl Action {
             self,
             Action::TogglePivot
                 | Action::ToggleControlCenter
+                | Action::ToggleNotifications
                 | Action::ShowGlanceHud
                 | Action::Screenshot
                 | Action::Lock
@@ -108,7 +111,8 @@ impl Keymap {
                 kb(Mods::SUPER, b' ' as u32, Action::TogglePivot),
                 kb(Mods::SUPER, 0x6f, Action::ToggleOverview), /* 'o' */
                 kb(Mods::SUPER, 0x73, Action::ToggleControlCenter), /* 's' */
-                kb(Mods::SUPER, 0x71, Action::CloseFocused),   /* 'q' */
+                kb(Mods::SUPER, b'n' as u32, Action::ToggleNotifications),
+                kb(Mods::SUPER, 0x71, Action::CloseFocused), /* 'q' */
                 kb(Mods::SUPER, 0xff53, Action::WorkspaceNext), /* Right */
                 kb(Mods::SUPER, 0xff51, Action::WorkspacePrev), /* Left */
                 kb(Mods::SUPER, 0xffc8, Action::ToggleFullscreen), /* F11 */
@@ -203,6 +207,7 @@ pub fn action_from_name(s: &str) -> Option<Action> {
         | "togglelauncher" | "apps" => Action::TogglePivot,
         "overview" | "toggleoverview" => Action::ToggleOverview,
         "control_center" | "controlcenter" => Action::ToggleControlCenter,
+        "notifications" => Action::ToggleNotifications,
         "close" | "closefocused" => Action::CloseFocused,
         "cycle" | "next" => Action::CycleFocus,
         "prev" | "previous" | "cycleback" => Action::CycleFocusBack,
@@ -516,6 +521,18 @@ mod tests {
             Some(Action::ToggleFullscreen)
         );
         assert_eq!(action_from_name("maximize"), None);
+    }
+
+    #[test]
+    fn notification_shortcut_switches_even_during_shell_capture() {
+        assert_eq!(
+            action_from_name("notifications"),
+            Some(Action::ToggleNotifications)
+        );
+        assert_eq!(
+            Keymap::defaults().match_key_during_keyboard_capture(Mods::SUPER, b'n' as u32),
+            Some(Action::ToggleNotifications)
+        );
     }
 
     #[test]

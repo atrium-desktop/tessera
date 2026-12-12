@@ -174,6 +174,7 @@ impl Server {
                 width: surface.width,
                 height: surface.height,
                 generation: surface.generation,
+                format_opaque: surface.shm_opaque,
                 pixels: &surface.pixels,
                 geometry,
                 damage: &surface.committed_damage,
@@ -430,6 +431,7 @@ impl Server {
                 width: s.width,
                 height: s.height,
                 generation: s.generation,
+                format_opaque: s.shm_opaque,
                 pixels: &s.pixels,
                 geometry: tessera_primitives::SurfaceGeometry {
                     position: tessera_primitives::Point {

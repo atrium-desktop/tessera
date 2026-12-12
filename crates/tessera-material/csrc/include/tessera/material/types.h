@@ -54,6 +54,23 @@ typedef enum tessera_material_quality : uint32_t {
     TESSERA_MATERIAL_QUALITY_OPAQUE_FALLBACK = 2,
 } tessera_material_quality;
 
+/* Facing edge for a G2 curvature-continuous callout pointer beak. */
+typedef enum tessera_material_beak_side : uint32_t {
+    TESSERA_MATERIAL_BEAK_NONE = 0,
+    TESSERA_MATERIAL_BEAK_BOTTOM = 1,
+    TESSERA_MATERIAL_BEAK_TOP = 2,
+    TESSERA_MATERIAL_BEAK_LEFT = 3,
+    TESSERA_MATERIAL_BEAK_RIGHT = 4,
+} tessera_material_beak_side;
+
+/* Optional pointer beak fused smoothly onto one edge of a material body. */
+typedef struct tessera_material_beak {
+    uint32_t side; /* tessera_material_beak_side */
+    float offset;  /* offset from body center along facing edge (capture px) */
+    float width;   /* nominal base width (capture px) */
+    float height;  /* outward protrusion from body edge to rounded tip (capture px) */
+} tessera_material_beak;
+
 /*
  * A material's output: a slab-sized image plus where it belongs.
  *

@@ -340,6 +340,20 @@ impl Default for DesktopPreferences {
 }
 
 impl DesktopPreferences {
+    /// Effective contrast preference combining `[appearance] contrast` and
+    /// `[accessibility.visual] high_contrast`.
+    ///
+    /// Every surface that adjusts borders or material ceilings for high
+    /// contrast reads this helper so the two settings never drift.
+    #[must_use]
+    pub fn effective_contrast(&self) -> Contrast {
+        if self.contrast == Contrast::High || self.accessibility.visual.high_contrast {
+            Contrast::High
+        } else {
+            Contrast::Normal
+        }
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
         if !self.text_scale.is_finite() || !(0.5..=3.0).contains(&self.text_scale) {
             return Err("text scale is outside 0.5..=3.0");
@@ -592,6 +606,9 @@ impl Default for WallpaperSettings {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SettingsSnapshot {
+    /// The perimeter mapping used by Settings, sheet shortcuts and banners.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub hot_zones: crate::hot_zone::HotZoneSettings,
     pub revision: u64,
     pub input: InputStatus,
     pub display: DisplayStatus,
@@ -628,6 +645,10 @@ pub enum SettingsAction {
     },
     SetIdle {
         settings: IdleSettings,
+    },
+    /// Replace only the perimeter bindings, retaining dwell and proximity.
+    SetHotZones {
+        bindings: Option<Vec<crate::hot_zone::HotZoneBinding>>,
     },
     SetDock {
         settings: DockSettings,
@@ -680,6 +701,10 @@ impl SettingsAction {
             Self::SetDisplayTopology { .. } | Self::ConfirmDisplay => Ok(()),
             Self::SetDesktopPreferences { preferences } => preferences.validate(),
             Self::SetIdle { settings } => settings.validate(),
+            Self::SetHotZones {
+                bindings: Some(bindings),
+            } => crate::hot_zone::HotZonePolicy::validate_bindings(bindings)
+                .map_err(|_| "invalid hot zone bindings"),
             Self::SetWallpaper { settings } => {
                 if !["image", "video", "3d", "parallax"].contains(&settings.mode.as_str()) {
                     return Err("wallpaper mode must be 'image', 'video', '3d', or 'parallax'");
@@ -1003,5 +1028,18 @@ mod tests {
         let serialized = serde_json::to_string(&prefs).unwrap();
         let round_tripped: DesktopPreferences = serde_json::from_str(&serialized).unwrap();
         assert_eq!(round_tripped, prefs);
+    }
+
+    #[test]
+    fn effective_contrast_unifies_appearance_and_accessibility_flags() {
+        let mut prefs = DesktopPreferences::default();
+        assert_eq!(prefs.effective_contrast(), Contrast::Normal);
+
+        prefs.contrast = Contrast::High;
+        assert_eq!(prefs.effective_contrast(), Contrast::High);
+
+        prefs.contrast = Contrast::Normal;
+        prefs.accessibility.visual.high_contrast = true;
+        assert_eq!(prefs.effective_contrast(), Contrast::High);
     }
 }

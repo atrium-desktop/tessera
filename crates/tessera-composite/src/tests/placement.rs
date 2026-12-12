@@ -1,7 +1,7 @@
 //! `[INV-ARCH-92]` Placement is the single mapping authority.
 //!
-//! Three sites resolve where a surface lands on the output: the renderer's
-//! blit (`destination_size`, this module), the damage pass
+//! Three sites resolve where a surface lands on the output: the independent
+//! reference (`destination_size`, this module), drawing and damage
 //! (`SurfacePlacement::resolve`, `presentation::damage`), and the
 //! ownership/occlusion query (`SurfacePresentation::logical_extent`,
 //! `tessera-desktop`). A damage rectangle that disagrees with the drawn
@@ -15,11 +15,7 @@ use super::*;
 use presentation::SurfacePlacement;
 use tessera_primitives::{Rect, Size, SurfaceGeometry, Transform};
 
-/// The renderer's destination extent, modelled exactly as the draw path
-/// computes it: `destination_size` for the base extent, then the
-/// transition override applied afterwards (see the `transition_size` arm in
-/// `draw_client_scene`, which rewrites `dst_w`/`dst_h` when a transition is
-/// in flight and no placement map owns the rect).
+/// Independent reference for upright placement with optional transitions.
 fn renderer_extent(geometry: &SurfaceGeometry, width: i32, height: i32) -> (i32, i32) {
     let (tw, th) = transformed_dims(width, height, geometry.transform);
     let (w, h) = destination_size(

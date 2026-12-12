@@ -114,13 +114,13 @@ decide, as typed messages rather than IPC:
   expanded)` places the dock's hot zone and stands it down while the dock is
   shown; `set_immersive` stands edge chrome down while Pivot or the Control
   Center is open; `set_minimize_targets` aims the minimize animation;
-  `set_live_previews` asks the compositor to draw named client windows into
-  rectangles of the panel. `set_backdrop_bodies` reports the rounded bodies
-  of the frame about to present. Record arrays are bounded and parsed strictly; a
-  malformed array is a protocol error. The compositor draws a preview only
-  while the panel is presented and only for a window the physical user's
-  seat controls, so the shell cannot make it render content of its
-  choosing.
+  `set_backdrop_bodies` reports rounded rectangles. Version 4 adds
+  `set_backdrop_shapes` for curvature and callouts. The request opcode
+  identifies the format because both layouts can occupy the same number
+  of bytes. A newer shell sends six floats per body to older compositors.
+  Only version 4 panels receive `present` for notification history.
+  The compositor reserves the old `set_live_previews` request number and
+  ignores its payload. It never samples client pixels for this request.
 - **Event:** `summon_dock(slot)` when the compositor's hot zone summons the
   dock.
 - **Heartbeat:** `ping(serial)` and `pong(serial)` check the panel's
@@ -189,7 +189,7 @@ history, presented by the Control Center, not re-toasted.
 | SystemOsd, GlanceHud, BatteryAlert | Shell (migrated) | Ordinary transient presentation, triggered by panel command events |
 | Control Center and the SNI tray host | Shell (migrated) | Ordinary UI over IPC state and actions; power and lock through panel requests |
 | Pivot | Shell (migrated) | Application discovery, search and dispatch; its window list focuses through IPC |
-| Dock | Shell (migrated) for pixels, layout, pins and their persistence; compositor for the work-area policy, hot zones, minimize animation and live-preview content | Previews sample the scene and stay compositor-rendered at a validated rectangle |
+| Dock | Shell (migrated) for pixels, layout, pins and their persistence; compositor for the work-area policy, hot zones, minimize animation | The retired preview request has no rendering effect |
 | Overview, WindowSwitcher | Compositor | Live scene sampling |
 | AgentFeedback, ControlledWindowGuard | Compositor | Trusted Agent and Interaction Domain presentation |
 | ScreenshotSelector and pickers, AppPicker, SecretPrompt, ConfirmPrompt, CapabilityPrompt | Compositor | Trusted consent and capture |
@@ -231,9 +231,11 @@ device.
   `tessera-platform`, `tessera-composite` or `tessera`. Enforced by the
   `check-boundaries` capability edges in `xtask/dependency-policy.toml`.
 - `[INV-ARCH-179] Shell Live Previews Name Only User-Controlled Windows`:
-  the compositor draws a shell-requested live preview only while the panel
-  is presented and only for a window the physical user's seat controls.
-  Enforced by `test_inv_shell_previews_name_only_user_controlled_windows`.
+  the compositor no longer draws live previews for any shell request.
+  The reserved handler ignores the array. The tests
+  `panel_requests_preserve_released_opcodes_and_signatures` and
+  `legacy_panels_keep_their_backdrop_format_and_never_get_new_surface_values`
+  check the retained slot and earlier protocol versions.
 
 ## Consequences
 

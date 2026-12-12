@@ -13,6 +13,7 @@ use wayland_client::{
         wl_seat::{self, Capability, WlSeat},
     },
 };
+use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{self, ZwpTextInputV3};
 
 use crate::app::App;
 
@@ -125,17 +126,29 @@ impl Dispatch<WlKeyboard, ()> for App {
             wl_keyboard::Event::Keymap { fd, size, .. } => {
                 app.xkb.load_keymap(fd.as_fd(), size);
             }
-            wl_keyboard::Event::Leave { .. } => app.keyboard.left(),
+            wl_keyboard::Event::Leave { .. } => {
+                app.keyboard.left();
+                app.xkb.reset_compose();
+            }
             wl_keyboard::Event::Key {
                 key,
                 state: WEnum::Value(state),
                 time,
                 ..
             } => {
-                let event = app.xkb.key_event(key, time);
+                let pressed = state == KeyState::Pressed;
+                let repeatable = app.xkb.key_repeats(key);
+                let event = if pressed {
+                    let Some(event) = app.xkb.compose_key_press(key, time) else {
+                        return;
+                    };
+                    event
+                } else {
+                    app.xkb.key_event(key, time)
+                };
                 if let Some(chrome_key) =
                     app.keyboard
-                        .key(&event, state == KeyState::Pressed, Instant::now())
+                        .key(&event, pressed, repeatable, Instant::now())
                 {
                     app.deliver_key(chrome_key);
                 }
@@ -153,6 +166,39 @@ impl Dispatch<WlKeyboard, ()> for App {
             }
             wl_keyboard::Event::RepeatInfo { rate, delay } => {
                 app.keyboard.repeat_info(rate, delay);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpTextInputV3, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_text_input_v3::Event::Enter { .. } => {
+                app.text_input_focused = true;
+                app.pending_ime_commit = None;
+                app.sync_text_input();
+            }
+            zwp_text_input_v3::Event::Leave { .. } => {
+                app.text_input_focused = false;
+                app.text_input_enabled = false;
+                app.pending_ime_commit = None;
+            }
+            zwp_text_input_v3::Event::CommitString { text } => {
+                app.pending_ime_commit = text;
+            }
+            zwp_text_input_v3::Event::Done { .. } => {
+                if let Some(text) = app.pending_ime_commit.take() {
+                    app.deliver_text(&text);
+                }
             }
             _ => {}
         }

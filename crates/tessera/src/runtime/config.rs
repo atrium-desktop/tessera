@@ -59,7 +59,7 @@ pub(super) fn material_ceilings(
         max: RENDERER_MATERIAL_CEILING,
         reason: MaterialCeilingReason::Renderer,
     }];
-    if preferences.contrast == Contrast::High || preferences.accessibility.visual.high_contrast {
+    if preferences.effective_contrast() == Contrast::High {
         ceilings.push(MaterialCeiling {
             max: Material::Opaque,
             reason: MaterialCeilingReason::HighContrast,
@@ -102,7 +102,11 @@ pub(super) fn apply_appearance(
         );
     }
     shell.set_material_resolution(resolved);
-    shell.set_appearance(preferences.color_scheme, resolved.effective);
+    shell.set_appearance(
+        preferences.color_scheme,
+        resolved.effective,
+        preferences.effective_contrast(),
+    );
     changed
 }
 
@@ -359,10 +363,6 @@ pub(super) fn apply_config_snapshot(
         server.set_display_topology(c.display_topology());
         server.set_keyboard_repeat(c.input.keyboard);
         server.set_keyboard_accessibility(c.accessibility.keyboard);
-        shell.set_hot_zones(super::shell_client::hot_zone_policy(
-            Some(c),
-            server.shell_dock(),
-        ));
     } else {
         server.set_remember_window_positions(true);
         server.set_minimize_animation(tessera_desktop::dock::MinimizeAnimationStyle::default());
@@ -374,8 +374,11 @@ pub(super) fn apply_config_snapshot(
         server.set_display_topology(tessera_desktop::output::DisplayTopology::default());
         server.set_keyboard_repeat(tessera_primitives::input::KeyboardConfig::default());
         server.set_keyboard_accessibility(preferences.accessibility.keyboard);
-        shell.set_hot_zones(tessera_desktop::hot_zone::HotZonePolicy::default());
     }
+    shell.set_hot_zones(super::shell_client::hot_zone_policy(
+        config,
+        server.shell_dock(),
+    ));
     cursor_cache.set_preferences(preferences.cursor_theme, preferences.cursor_size);
 }
 

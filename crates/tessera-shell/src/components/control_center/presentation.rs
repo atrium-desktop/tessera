@@ -14,7 +14,6 @@ mod cast;
 pub(super) mod controls;
 mod header;
 mod media;
-pub(super) mod notifications;
 mod tray_panel;
 mod wifi;
 mod work_mode;
@@ -137,8 +136,10 @@ impl ControlCenter {
     /// Record the icon control under the pointer this frame; the tooltip
     /// appears after a short dwell.
     pub(super) fn hover_tip(&mut self, tip: Tip, anchor: Rect) {
+        self.tip_seen = true;
         if self.tip.map(|(current, _)| current) != Some(tip) {
             self.tip_dwell = 0.0;
+            self.tip_reveal = 0.0;
         }
         self.tip = Some((tip, anchor));
     }
@@ -153,10 +154,22 @@ impl ControlCenter {
             return;
         }
         let text = match tip {
+            Tip::Notifications => i18n.text(Message::Notifications),
+            Tip::Tray(_) => &self.tray_tip,
             Tip::Settings => i18n.text(Message::Settings),
             Tip::Lock => i18n.text(Message::LockNow),
             Tip::Power => i18n.text(Message::PowerAndSession),
             Tip::DoNotDisturb => i18n.text(Message::DoNotDisturb),
+            Tip::Sound => i18n.text(if self.status.muted {
+                Message::Muted
+            } else {
+                Message::Sound
+            }),
+            Tip::Microphone => i18n.text(if self.status.microphone_active {
+                Message::MicrophoneInUse
+            } else {
+                Message::Microphone
+            }),
             Tip::DarkMode => i18n.text(Message::DarkMode),
             Tip::WorkMode(index) => PowerMode::ALL
                 .get(index)
@@ -165,15 +178,20 @@ impl ControlCenter {
         };
         let hud = self.panel_colors();
         let type_scale = self.design.typography;
-        let width = (measure(f, text, type_scale.footnote) + 20.0).max(48.0);
-        let card = self.sheet.controls;
+        let card = self.sheet.card;
+        let text = ellipsize(f, text, type_scale.footnote, (card.w - 32.0).max(1.0));
+        let width = (measure(f, &text, type_scale.footnote) + 20.0).max(48.0);
         let x = (anchor.x + anchor.w * 0.5 - width * 0.5).clamp(
             card.x + 4.0,
             (card.x + card.w - width - 4.0).max(card.x + 4.0),
         );
         let rect = Rect {
             x,
-            y: anchor.y + anchor.h + 6.0,
+            y: if anchor.y + anchor.h + 32.0 <= card.y + card.h {
+                anchor.y + anchor.h + 6.0
+            } else {
+                anchor.y - 32.0
+            },
             w: width,
             h: 26.0,
         };
@@ -181,21 +199,19 @@ impl ControlCenter {
         f.set_opacity(self.tip_reveal * original_opacity);
         let original = f.theme();
         f.set_theme(themes::hud(&hud));
-        f.place(
+        let mut tip_body = materials::surface(&self.design, SurfaceRole::Tooltip);
+        tip_body.corner_radii = optics_ui::CornerRadii::uniform(8.0);
+        materials::place_floating(
+            f,
             "control-center-tooltip",
-            &chrome_place(
-                rect,
-                LayoutOpts {
-                    corner_radii: optics_ui::CornerRadii::uniform(8.0),
-                    bg: hud.surface_recessed,
-                    border: hud.border,
-                    border_width: 1.0,
-                    ..Default::default()
-                },
-            ),
+            SurfaceRole::Tooltip,
+            &self.design,
+            rect,
+            self.tip_reveal * original_opacity,
+            tip_body,
             |f| {
                 f.centered(rect.w, rect.h, |f| {
-                    display_label(f, text, type_scale.footnote);
+                    display_label(f, &text, type_scale.footnote);
                 });
             },
         );

@@ -1,10 +1,6 @@
-//! Unit tests for the pure four-edge Dock, Hot Zone integration, Live Preview
-//! Safe Corridor, and window-level Preview Card actions (ADR-0254, ADR-0255, ADR-0256).
+//! Unit tests for the pure four-edge macOS-style Dock, Hot Zone integration,
+//! G2 callout hover label, and context menu (ADR-0254, ADR-0255).
 
-use super::rendering::{
-    PreviewCardAction, live_preview_layout, preview_card_action_hit, preview_card_close_rect,
-    preview_card_pin_rect,
-};
 use super::*;
 use crate::component::ChromeCommand;
 use tessera_desktop::app::{ApplicationTarget, Entry};
@@ -126,7 +122,27 @@ fn fullscreen_silences_dock_completely() {
 }
 
 #[test]
-fn multi_instance_preview_safe_corridor_protects_diagonal_transit() {
+fn hover_tooltip_is_non_interactive_and_never_captures_pointer() {
+    let mut dock = Dock::new();
+    dock.position = DockPosition::Bottom;
+    let display = (1920.0, 1080.0);
+    let ws = tessera_desktop::workspace::WorkspaceSnapshot {
+        outputs: Vec::new(),
+    };
+    dock.hover_surface_bounds = Some(Rect {
+        x: 900.0,
+        y: 940.0,
+        w: 120.0,
+        h: TOOLTIP_HEIGHT + TOOLTIP_BEAK_HEIGHT,
+    });
+
+    // Hover callout labels are purely informational like macOS: they do not
+    // intercept pointer events above the Dock bar.
+    assert!(!dock.captures_pointer(960.0, 954.0, display, &[], &ws));
+}
+
+#[test]
+fn open_context_menu_and_beak_stay_inside_input_region() {
     let mut dock = Dock::new();
     dock.position = DockPosition::Bottom;
     let display = (1920.0, 1080.0);
@@ -136,86 +152,17 @@ fn multi_instance_preview_safe_corridor_protects_diagonal_transit() {
         w: 56.0,
         h: 56.0,
     };
-    let windows = vec![WindowId(1), WindowId(2), WindowId(3), WindowId(4)];
-    let presentation = live_preview_layout(
-        &dock.design,
-        display,
-        owner,
-        &windows,
-        1.0,
-        DockPosition::Bottom,
-    );
-    let panel = Rect {
-        x: presentation.panel.origin.x as f32,
-        y: presentation.panel.origin.y as f32,
-        w: presentation.panel.size.w as f32,
-        h: presentation.panel.size.h as f32,
-    };
-    dock.hover_owner_bounds = Some(owner);
-    dock.hover_surface_bounds = Some(panel);
-    dock.live_preview = Some(presentation);
-
-    // Midpoint on a diagonal line from the owning icon centre to the far-left card.
-    let start = (owner.x + owner.w * 0.5, owner.y + owner.h * 0.5);
-    let far_left_target = (panel.x + 20.0, panel.y + panel.h - 4.0);
-    let mid = (
-        (start.0 + far_left_target.0) * 0.5,
-        (start.1 + far_left_target.1) * 0.5,
-    );
-
+    dock.app_menu
+        .open("TextEdit", None, [WindowId(1)], owner, None);
+    let bounds = dock
+        .app_menu
+        .bounds(display)
+        .expect("open menu must report bounds including beak");
     assert!(
-        dock.hover_surface_contains(mid.0, mid.1),
-        "diagonal transit point {mid:?} must stay inside Safe Corridor"
+        bounds.y + bounds.h <= owner.y,
+        "menu callout + beak must open above a bottom dock icon"
     );
-
-    // Aiming from `start` toward `mid` must engage Safe Triangle neighbour freeze.
-    dock.last_cursor = Some(start);
-    assert!(
-        dock.pointer_aiming_at_preview(mid),
-        "pointer moving diagonally toward wide preview must freeze neighbour switching"
-    );
-}
-
-#[test]
-fn preview_card_pin_and_close_actions_bind_to_exact_window_id() {
-    let design = Design::dark();
-    let display = (1920.0, 1080.0);
-    let owner = Rect {
-        x: 932.0,
-        y: 1006.0,
-        w: 56.0,
-        h: 56.0,
-    };
-    let presentation = live_preview_layout(
-        &design,
-        display,
-        owner,
-        &[WindowId(10), WindowId(20)],
-        1.0,
-        DockPosition::Bottom,
-    );
-    let card2 = &presentation.cards[1];
-    let outer = Rect {
-        x: card2.geometry.outer.origin.x as f32,
-        y: card2.geometry.outer.origin.y as f32,
-        w: card2.geometry.outer.size.w as f32,
-        h: card2.geometry.outer.size.h as f32,
-    };
-    let pin = preview_card_pin_rect(outer);
-    let close = preview_card_close_rect(outer);
-
-    assert_eq!(
-        preview_card_action_hit(&presentation, pin.x + pin.w * 0.5, pin.y + pin.h * 0.5),
-        Some(PreviewCardAction::ToggleAlwaysOnTop(WindowId(20)))
-    );
-    assert_eq!(
-        preview_card_action_hit(
-            &presentation,
-            close.x + close.w * 0.5,
-            close.y + close.h * 0.5
-        ),
-        Some(PreviewCardAction::Close(WindowId(20)))
-    );
+    crate::tests::assert_input_region_covers_capture(&dock, display);
 }
 
 #[test]
@@ -277,15 +224,10 @@ fn the_input_region_covers_every_captured_point_on_every_edge() {
         dock.position = position;
         crate::tests::assert_input_region_covers_capture(&dock, display);
 
-        // An open hover surface with its corridor.
+        // An open context menu anchored to the dock edge.
         let owner = dock.pointer_bounds(display);
-        dock.hover_owner_bounds = Some(owner);
-        dock.hover_surface_bounds = Some(Rect {
-            x: 400.0,
-            y: 300.0,
-            w: 300.0,
-            h: 160.0,
-        });
+        dock.app_menu.set_side(Dock::popup_side_for(position));
+        dock.app_menu.open("A", None, [WindowId(1)], owner, None);
         crate::tests::assert_input_region_covers_capture(&dock, display);
     }
 }
@@ -458,4 +400,338 @@ fn dock_tiles_use_preloaded_default_icon_without_glyph_fallback() {
         dock.icons.get(crate::component::LAUNCHER_ICON_LIGHT_KEY),
         Some(default_ptr)
     );
+}
+
+#[test]
+fn drag_away_from_dock_enters_remove_with_hysteresis_on_all_four_edges() {
+    let display = (1920.0, 1080.0);
+    let panel_extent = DOCK_EDGE_MARGIN + DOCK_PANEL_HEIGHT;
+    let bottom_rest = Dock::rest_bounds(4, 4, DockPosition::Bottom, display);
+    let top_rest = Dock::rest_bounds(4, 4, DockPosition::Top, display);
+    let left_rest = Dock::rest_bounds(4, 4, DockPosition::Left, display);
+    let right_rest = Dock::rest_bounds(4, 4, DockPosition::Right, display);
+
+    // Bottom dock: inner edge is y = 1080 - 78 = 1002.
+    let bottom_inner = display.1 - panel_extent;
+    assert!(!DockState::drag_away_to_remove(
+        DockPosition::Bottom,
+        (960.0, bottom_inner - DRAG_REMOVE_ENTER_DISTANCE + 5.0),
+        bottom_rest,
+        display,
+        false,
+    ));
+    assert!(DockState::drag_away_to_remove(
+        DockPosition::Bottom,
+        (960.0, bottom_inner - DRAG_REMOVE_ENTER_DISTANCE - 1.0),
+        bottom_rest,
+        display,
+        false,
+    ));
+    // Hysteresis keeps Remove active between exit and enter thresholds.
+    assert!(DockState::drag_away_to_remove(
+        DockPosition::Bottom,
+        (960.0, bottom_inner - DRAG_REMOVE_EXIT_DISTANCE - 1.0),
+        bottom_rest,
+        display,
+        true,
+    ));
+    assert!(!DockState::drag_away_to_remove(
+        DockPosition::Bottom,
+        (960.0, bottom_inner - DRAG_REMOVE_EXIT_DISTANCE + 5.0),
+        bottom_rest,
+        display,
+        true,
+    ));
+    // Pushing against the anchored screen bezel beneath the Dock never removes.
+    assert!(!DockState::drag_away_to_remove(
+        DockPosition::Bottom,
+        (960.0, display.1),
+        bottom_rest,
+        display,
+        false,
+    ));
+    // Dragging slightly past the right end stays in reorder; dragging far past enters Remove.
+    assert!(!DockState::drag_away_to_remove(
+        DockPosition::Bottom,
+        (bottom_rest.x + bottom_rest.w + 20.0, 1040.0),
+        bottom_rest,
+        display,
+        false,
+    ));
+    assert!(DockState::drag_away_to_remove(
+        DockPosition::Bottom,
+        (
+            bottom_rest.x + bottom_rest.w + DRAG_REMOVE_ENTER_DISTANCE + 1.0,
+            1040.0
+        ),
+        bottom_rest,
+        display,
+        false,
+    ));
+    // Diagonal tear-off (60, 80) => hypot 100 enters Remove.
+    assert!(DockState::drag_away_to_remove(
+        DockPosition::Bottom,
+        (bottom_rest.x - 60.0, bottom_inner - 80.5),
+        bottom_rest,
+        display,
+        false,
+    ));
+
+    // Top, Left, Right symmetry.
+    assert!(DockState::drag_away_to_remove(
+        DockPosition::Top,
+        (960.0, panel_extent + DRAG_REMOVE_ENTER_DISTANCE + 1.0),
+        top_rest,
+        display,
+        false,
+    ));
+    assert!(DockState::drag_away_to_remove(
+        DockPosition::Left,
+        (panel_extent + DRAG_REMOVE_ENTER_DISTANCE + 1.0, 540.0),
+        left_rest,
+        display,
+        false,
+    ));
+    assert!(DockState::drag_away_to_remove(
+        DockPosition::Right,
+        (
+            display.0 - panel_extent - DRAG_REMOVE_ENTER_DISTANCE - 1.0,
+            540.0
+        ),
+        right_rest,
+        display,
+        false,
+    ));
+}
+
+#[test]
+fn dragging_pinned_tile_away_and_releasing_removes_it_from_dock() {
+    let mut dock = Dock::new();
+    let display = (1920.0, 1080.0);
+    let a = sample_entry("org.tessera.Alpha", "Alpha");
+    let b = sample_entry("org.tessera.Beta", "Beta");
+    dock.update_app_catalog(&AppCatalog {
+        apps: vec![a.clone(), b.clone()],
+        pinned: vec![a, b],
+        icons: IconSet::default(),
+        position: DockPosition::Bottom,
+    });
+    let tiles = Dock::frame_tiles(
+        &dock.tile_cache,
+        &dock.apps,
+        &dock.all_apps,
+        &dock.icons,
+        dock.catalog_revision,
+        &dock.all_windows,
+        Some("Applications"),
+    )
+    .clone();
+    let n = tiles.len();
+    let pinned_count = tiles.iter().filter(|t| t.pinned).count();
+
+    // Arm press on pinned tile "Alpha" (strip index 1) and drag slightly right of
+    // the last pinned tile: must stay in Pinned reorder (never silently unpin).
+    dock.press = Some(PressState {
+        origin: (960.0, 1040.0),
+        target: PressTarget::PinnedTile(tiles[1].key.clone()),
+        dragging: false,
+        section: DropSection::Pinned,
+        insert: None,
+        start_position: DockPosition::Bottom,
+    });
+    let mut events = ChromeEvents::default();
+    let rest = Dock::rest_bounds(n, pinned_count, DockPosition::Bottom, display);
+    let reorder_outcome = dock.handle_press_and_drag(
+        &tiles,
+        true,
+        false,
+        (rest.x + rest.w + 15.0, 1040.0),
+        display,
+        display.0,
+        rest.x + rest.w + 15.0,
+        n,
+        pinned_count,
+        &mut events,
+    );
+    assert_eq!(reorder_outcome.drag_section, Some(DropSection::Pinned));
+    // Active drag reports full-output damage so the floating tile & callout repaint cleanly.
+    assert!(dock.damage_regions(&[], display).is_none());
+
+    // Now pull far upward into the macOS "Remove" tear-off zone.
+    let drag_y =
+        display.1 - (DOCK_EDGE_MARGIN + DOCK_PANEL_HEIGHT) - DRAG_REMOVE_ENTER_DISTANCE - 40.0;
+    let outcome = dock.handle_press_and_drag(
+        &tiles,
+        true,
+        false,
+        (960.0, drag_y),
+        display,
+        display.0,
+        960.0,
+        n,
+        pinned_count,
+        &mut events,
+    );
+    assert_eq!(outcome.drag_strip, Some(1));
+    assert_eq!(outcome.drag_section, Some(DropSection::Remove));
+
+    // Releasing in Remove unpins Alpha, emits dock_reorder with only Beta, and
+    // keeps drag_retire_frames armed so the floating icon/callout retire cleanly.
+    let release = dock.handle_press_and_drag(
+        &tiles,
+        false,
+        true,
+        (960.0, drag_y),
+        display,
+        display.0,
+        960.0,
+        n,
+        pinned_count,
+        &mut events,
+    );
+    assert!(release.suppress_release_click);
+    assert!(release.apps_changed);
+    assert!(release.drag_ended);
+    assert!(dock.damage_pending());
+    assert!(dock.damage_regions(&[], display).is_none());
+    assert!(dock.painted_regions(&[], display).is_none());
+    assert_eq!(
+        events.dock_reorder,
+        Some(vec!["org.tessera.Beta".to_string()])
+    );
+    assert!(events.scene_changed);
+    assert_eq!(dock.apps.len(), 1);
+    assert_eq!(dock.apps[0].entry.id, "org.tessera.Beta");
+}
+
+#[test]
+fn escape_cancels_active_drag_without_removing_app_and_retires_damage() {
+    let mut dock = Dock::new();
+    let display = (1920.0, 1080.0);
+    let a = sample_entry("org.tessera.Alpha", "Alpha");
+    dock.update_app_catalog(&AppCatalog {
+        apps: vec![a.clone()],
+        pinned: vec![a],
+        icons: IconSet::default(),
+        position: DockPosition::Bottom,
+    });
+    dock.press = Some(PressState {
+        origin: (960.0, 1040.0),
+        target: PressTarget::PinnedTile("app:org.tessera.Alpha".to_string()),
+        dragging: true,
+        section: DropSection::Remove,
+        insert: None,
+        start_position: DockPosition::Bottom,
+    });
+    dock.drag_remove_progress = 1.0;
+
+    assert!(dock.captures_keyboard());
+    let mut events = ChromeEvents::default();
+    dock.key_char(
+        &KeyChar {
+            keysym: 0xff1b, // Escape
+            ch: None,
+            mods: tessera_primitives::input::Mods::default(),
+        },
+        &mut events,
+    );
+    assert!(dock.press.is_none());
+    assert_eq!(dock.drag_remove_progress, 0.0);
+    assert_eq!(dock.apps.len(), 1, "Escape must not unpin the app");
+    assert!(events.scene_changed);
+    assert!(dock.damage_pending());
+    assert!(dock.damage_regions(&[], display).is_none());
+}
+
+#[test]
+fn submenu_close_retires_damage_without_infinite_scene_changed_loop() {
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let i18n = Localizer::new("en-US");
+    let ws = tessera_desktop::workspace::WorkspaceSnapshot {
+        outputs: Vec::new(),
+    };
+    let mut dock = Dock::new();
+    let a = sample_entry("org.tessera.Alpha", "Alpha");
+    dock.update_app_catalog(&AppCatalog {
+        apps: vec![a.clone()],
+        pinned: vec![a],
+        icons: IconSet::default(),
+        position: DockPosition::Bottom,
+    });
+    let windows = [sample_window(1, "org.tessera.Alpha", "Doc")];
+    dock.update_all_windows(&windows);
+
+    let display = (1280.0, 800.0);
+    let owner = Rect {
+        x: 612.0,
+        y: 726.0,
+        w: 56.0,
+        h: 56.0,
+    };
+    dock.app_menu.open(
+        "Alpha",
+        None,
+        [WindowId(1)],
+        owner,
+        Some(PinAction::Unpin("org.tessera.Alpha".into())),
+    );
+    dock.menu_tile = Some("app:org.tessera.Alpha".into());
+
+    let mut input = Input::default();
+    input.set_display_size(display.0, display.1);
+    input.set_cursor(640.0, 750.0);
+    let mut events = ChromeEvents::default();
+    ui.frame(&input, |f| {
+        dock.render(f, &input, &windows, &ws, &i18n, &mut events);
+    });
+    let main_env = dock
+        .menu_last_envelope
+        .expect("main menu envelope recorded");
+
+    // Open Options submenu via keyboard Right after hovering Options.
+    let bounds = dock.app_menu.bounds(display).unwrap();
+    input.set_cursor(bounds.x + 20.0, bounds.y + 42.0);
+    ui.frame(&input, |f| {
+        dock.render(f, &input, &windows, &ws, &i18n, &mut events);
+    });
+    // Move onto a non-Options row to close submenu if it opened, or explicitly
+    // drive via key_char to open & close deterministically.
+    dock.app_menu.key_char(&KeyChar {
+        keysym: 0xff54, // Down
+        ch: None,
+        mods: tessera_primitives::input::Mods::default(),
+    });
+    ui.frame(&input, |f| {
+        dock.render(f, &input, &windows, &ws, &i18n, &mut events);
+    });
+    dock.app_menu.key_char(&KeyChar {
+        keysym: 0xff53, // Right -> open Options submenu if on Options
+        ch: None,
+        mods: tessera_primitives::input::Mods::default(),
+    });
+    ui.frame(&input, |f| {
+        dock.render(f, &input, &windows, &ws, &i18n, &mut events);
+    });
+    dock.app_menu.key_char(&KeyChar {
+        keysym: 0xff51, // Left -> close submenu
+        ch: None,
+        mods: tessera_primitives::input::Mods::default(),
+    });
+    ui.frame(&input, |f| {
+        dock.render(f, &input, &windows, &ws, &i18n, &mut events);
+    });
+
+    // After draining retirement frames with stationary cursor, scene_changed must
+    // settle to false and menu_damage_rect must shrink back to main_env.
+    for _ in 0..8 {
+        events = ChromeEvents::default();
+        ui.frame(&input, |f| {
+            dock.render(f, &input, &windows, &ws, &i18n, &mut events);
+        });
+    }
+    assert!(
+        !events.scene_changed,
+        "idle open menu must not emit scene_changed forever after submenu closes"
+    );
+    assert_eq!(dock.menu_damage_rect, Some(main_env));
 }

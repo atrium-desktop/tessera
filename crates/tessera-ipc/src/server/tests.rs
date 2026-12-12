@@ -2099,6 +2099,14 @@ impl Handler for ComputerUseTestHandler {
     fn resolve_scope(&self, name: &str) -> Option<Scope> {
         (name == "cu-test").then(|| self.scope.clone())
     }
+    fn actor_view_current(
+        &self,
+        _principal: Option<&tessera_authority::authority::ActorPrincipal>,
+        _domain: tessera_authority::interaction_domain::InteractionDomainId,
+        _cursor: &str,
+    ) -> bool {
+        true
+    }
     fn act_in_interaction_domain(
         &self,
         _conn_id: u64,
@@ -2131,11 +2139,11 @@ impl Handler for ComputerUseTestHandler {
         _scope_name: Option<&str>,
         _scope: Scope,
         _interaction_domain: tessera_authority::interaction_domain::InteractionDomainId,
-        action_id: u64,
+        key: tessera_protocol::ActorActionKey,
     ) -> Result<tessera_protocol::ActionDisposition, String> {
         Ok(tessera_protocol::ActionDisposition::Uncertain {
             applied_count: 1,
-            reason: format!("action {action_id} partial"),
+            reason: format!("action {} partial", key.action_id),
         })
     }
     fn wait_for_interaction_domain_change(
@@ -2171,7 +2179,7 @@ impl Handler for ComputerUseTestHandler {
 }
 
 #[test]
-fn v37_client_is_rejected_before_mutation_on_v38_computer_use_ops() {
+fn v39_client_is_rejected_before_mutation_on_v40_computer_use_ops() {
     use tessera_authority::interaction_domain::InteractionDomainId;
     use tessera_protocol::{ActorCoordinateSpace, ActorInputAction, ObservationToken};
     let handler = ComputerUseTestHandler {
@@ -2213,11 +2221,11 @@ fn v37_client_is_rejected_before_mutation_on_v38_computer_use_ops() {
                 std::process::id(),
             )
         });
-        // Negotiate v37 (pre-cutover).
+        // Negotiate v39 (pre-cutover).
         write_msg(
             &mut client,
             &Request::Hello {
-                version: 37,
+                version: 39,
                 caps: handler.policy_caps(),
                 scope: Some("cu-test".into()),
                 lease: Some(tessera_protocol::LeaseRequest::default()),
@@ -2227,7 +2235,7 @@ fn v37_client_is_rejected_before_mutation_on_v38_computer_use_ops() {
         )
         .unwrap();
         match recv_response(&rx) {
-            Response::Hello { version, .. } => assert_eq!(version, 37),
+            Response::Hello { version, .. } => assert_eq!(version, 39),
             other => panic!("expected Hello, got {other:?}"),
         }
 
@@ -2251,7 +2259,10 @@ fn v37_client_is_rejected_before_mutation_on_v38_computer_use_ops() {
             },
             Request::LookupActorAction {
                 interaction_domain: domain,
-                action_id: 1,
+                key: tessera_protocol::ActorActionKey {
+                    compositor_lifetime: 42,
+                    action_id: 1,
+                },
             },
             Request::WaitForInteractionDomainChange {
                 interaction_domain: domain,
@@ -2277,14 +2288,14 @@ fn v37_client_is_rejected_before_mutation_on_v38_computer_use_ops() {
         assert_eq!(
             handler.act_calls.load(Ordering::SeqCst),
             0,
-            "old v37 client must fail before reaching act handler"
+            "old v39 client must fail before reaching act handler"
         );
         drop(client);
     });
 }
 
 #[test]
-fn v38_typed_refusal_uncertain_lookup_and_wait_pixel_grant_enforced() {
+fn v40_typed_refusal_uncertain_lookup_and_wait_pixel_grant_enforced() {
     use tessera_authority::interaction_domain::InteractionDomainId;
     use tessera_protocol::{ActorCoordinateSpace, ActorInputAction, ObservationToken};
     // Grant ObserveInteractionDomain + InjectInteractionDomainInput, but NOT CaptureInteractionDomain.
@@ -2384,7 +2395,10 @@ fn v38_typed_refusal_uncertain_lookup_and_wait_pixel_grant_enforced() {
             &mut client,
             &Request::LookupActorAction {
                 interaction_domain: domain,
-                action_id: 12,
+                key: tessera_protocol::ActorActionKey {
+                    compositor_lifetime: 42,
+                    action_id: 12,
+                },
             },
         )
         .unwrap();
@@ -2430,8 +2444,13 @@ fn v38_typed_refusal_uncertain_lookup_and_wait_pixel_grant_enforced() {
             },
         )
         .unwrap();
+        let Outbound::ActorWait(delivery) =
+            rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap()
+        else {
+            panic!("wait must pass through the delivery check");
+        };
         assert!(matches!(
-            recv_response(&rx),
+            delivery.response(handler),
             Response::InteractionDomainChangeWaited {
                 outcome: tessera_protocol::ActorWaitOutcome::Matched {
                     fact: tessera_protocol::ActorChangeFact::WindowClosed { .. },
@@ -2797,4 +2816,73 @@ fn inject_output_input_enforces_output_id_scope_allowlist() {
         }
         drop(client);
     });
+}
+
+#[test]
+fn wait_delivery_rechecks_window_and_pixel_access_after_queueing() {
+    use tessera_protocol::{ActorChangeFact, ActorWaitOutcome, ActorWaitPredicate};
+    let window = tessera_primitives::WindowId(7);
+    let region = tessera_primitives::Rect::new(2, 3, 5, 6);
+    let scope = Scope {
+        ops: Some(vec![
+            ActorCapability::ObserveInteractionDomain,
+            ActorCapability::CaptureInteractionDomain,
+        ]),
+        windows: Some(vec![window]),
+        ..Scope::default()
+    };
+    let delivery = || writer::ActorWaitDelivery {
+        binding: LiveScopeBinding {
+            connection_id: 9,
+            session: tessera_authority::authority::ActorSessionId(1),
+            name: Some("cu-test".into()),
+            principal: None,
+            delegated_subject: None,
+            fallback: Scope::default(),
+        },
+        domain: tessera_authority::interaction_domain::InteractionDomainId(2),
+        authorized: scope.clone(),
+        predicate: ActorWaitPredicate::WindowRegionUpdated { window, region },
+        outcome: ActorWaitOutcome::Matched {
+            fact: ActorChangeFact::WindowRegionUpdated { window, region },
+            view_cursor: "cursor".into(),
+        },
+    };
+    let mut handler = ComputerUseTestHandler {
+        act_calls: AtomicU64::new(0),
+        scope: scope.clone(),
+    };
+    assert!(matches!(
+        delivery().response(&handler),
+        Response::InteractionDomainChangeWaited {
+            outcome: ActorWaitOutcome::Matched { .. }
+        }
+    ));
+    for narrowed in [
+        Scope {
+            windows: Some(Vec::new()),
+            ..scope.clone()
+        },
+        Scope {
+            ops: Some(vec![ActorCapability::ObserveInteractionDomain]),
+            ..scope.clone()
+        },
+        Scope {
+            ops: Some(vec![ActorCapability::CaptureInteractionDomain]),
+            ..scope.clone()
+        },
+        Scope {
+            interaction_domains: Some(Vec::new()),
+            ..scope.clone()
+        },
+    ] {
+        let pending = delivery();
+        handler.scope = narrowed;
+        assert!(matches!(
+            pending.response(&handler),
+            Response::InteractionDomainChangeWaited {
+                outcome: ActorWaitOutcome::Cancelled { .. }
+            }
+        ));
+    }
 }

@@ -32,7 +32,6 @@ fn surface() -> OverlaySurfaceFacts {
         opaque: true,
         source: Some(tessera_primitives::ScanoutSource::full(640, 480)),
         scene_feedback: false,
-        color_managed: false,
     }
 }
 
@@ -262,4 +261,51 @@ fn unified_presentation_policy_and_per_output_plane_state_contract() {
     memo.clear_output("DP-1");
     assert!(!memo.is_rejected(&key_dp1));
     assert!(memo.is_rejected(&key_dp2));
+}
+
+#[test]
+fn desktop_occlusion_tracks_mixed_buffers_and_yields_to_plane_ownership() {
+    use tessera_composite::presentation::{
+        ClientDamage, ClientDamageTracker, DesktopOcclusion, SurfaceDamageFrame,
+    };
+    let mut video = candidate();
+    let declared = [rect(0, 0, i32::MAX, i32::MAX)];
+    let terminal = tessera_primitives::SurfacePixels {
+        id: 22,
+        window: Some(WindowId(8)),
+        width: 320,
+        height: 240,
+        generation: 1,
+        pixels: &[],
+        format_opaque: false,
+        geometry: Default::default(),
+        damage: &[],
+        damage_full: false,
+        opaque_region: Some(&declared),
+        color: None,
+    };
+    let mut tracker = ClientDamageTracker::default();
+    let mut assess = |video: &SurfaceDmabuf, offloaded: &[usize]| {
+        let stack = DesktopOcclusion::from_stack(
+            &[video.id, terminal.id],
+            std::slice::from_ref(&terminal),
+            std::slice::from_ref(video),
+        );
+        let frames: [&dyn SurfaceDamageFrame; 2] = [&terminal, video];
+        tracker.assess_scene(frames, offloaded, &stack)
+    };
+    assess(&video, &[]);
+    video.generation += 1;
+    video.damage = vec![rect(10, 10, 40, 40), rect(480, 240, 80, 80)];
+    assert_eq!(
+        assess(&video, &[]).total,
+        ClientDamage::Area(vec![rect(480, 240, 80, 80)])
+    );
+    // Rebuild Primary on the ownership change. Subsequent video commits
+    // belong only to the plane, including the part obscured by the terminal.
+    assert_ne!(assess(&video, &[video.id]).primary_only, ClientDamage::None);
+    video.generation += 1;
+    let split = assess(&video, &[video.id]);
+    assert_eq!(split.primary_only, ClientDamage::None);
+    assert_eq!(split.total, ClientDamage::Area(video.damage.clone()));
 }

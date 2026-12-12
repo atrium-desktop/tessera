@@ -609,7 +609,10 @@ fn hot_zones_config_validates_slots_and_component_capabilities() {
     );
     assert_eq!(
         policy
-            .binding_for(tessera_desktop::hot_zone::HotZoneSlot::BottomRight)
+            .binding_for(
+                tessera_desktop::hot_zone::HotZoneSlot::BottomRight,
+                tessera_desktop::hot_zone::EdgePosition::Center
+            )
             .map(|b| (b.target, b.trigger)),
         Some((
             tessera_desktop::hot_zone::HotZoneTarget::ShowDesktop,
@@ -2255,4 +2258,263 @@ fn removed_dev_table_is_rejected_by_name() {
         message.contains("dev") || message.contains("unknown"),
         "diagnostic must name the removed table: {message}"
     );
+}
+
+#[test]
+fn input_method_defaults_to_disabled_without_command() {
+    let cfg = Config::parse("schema_version = 2\n").unwrap();
+    assert!(cfg.input_method.enabled);
+    assert!(cfg.input_method.command.is_empty());
+    assert_eq!(cfg.input_method.effective_command(), None);
+}
+
+#[test]
+fn input_method_parses_bare_program_and_absolute_path_with_args() {
+    let cfg = Config::parse(
+        "schema_version = 2\n\
+         [input_method]\n\
+         command = [\"typio\", \"-v\"]\n",
+    )
+    .unwrap();
+    assert_eq!(
+        cfg.input_method.effective_command(),
+        Some(&["typio".to_owned(), "-v".to_owned()][..])
+    );
+
+    let disabled = Config::parse(
+        "schema_version = 2\n\
+         [input_method]\n\
+         enabled = false\n\
+         command = [\"/usr/bin/typio\"]\n",
+    )
+    .unwrap();
+    assert_eq!(disabled.input_method.effective_command(), None);
+}
+
+#[test]
+fn input_method_rejects_empty_and_relative_program_paths() {
+    let empty = Config::parse(
+        "schema_version = 2\n\
+         [input_method]\n\
+         command = [\"   \"]\n",
+    )
+    .expect_err("whitespace-only program must fail validation");
+    assert_eq!(empty[0].field.as_deref(), Some("input_method.command.0"));
+
+    let relative = Config::parse(
+        "schema_version = 2\n\
+         [input_method]\n\
+         command = [\"./typio\"]\n",
+    )
+    .expect_err("relative path program must fail validation");
+    assert_eq!(relative[0].field.as_deref(), Some("input_method.command.0"));
+}
+
+#[test]
+fn config_store_set_input_preserves_input_method_section() {
+    let dir =
+        std::env::temp_dir().join(format!("tessera-config-im-preserve-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("config.toml");
+    std::fs::write(
+        &path,
+        "schema_version = 2\n\
+         [input_method]\n\
+         command = [\"typio\"]\n",
+    )
+    .unwrap();
+    let store = ConfigStore::new(&path);
+    store
+        .apply(ConfigEdit::SetInput {
+            touchpad: TouchpadConfig::default(),
+            mouse: tessera_primitives::input::MouseConfig::default(),
+            keyboard: tessera_primitives::input::KeyboardConfig::default(),
+            mappings: Vec::new(),
+        })
+        .unwrap();
+    let loaded = store.load().unwrap().unwrap();
+    assert_eq!(
+        loaded.input_method.effective_command(),
+        Some(&["typio".to_owned()][..])
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hot_zone_positions_and_secondary_actions_resolve_stable_sheet_anchors() {
+    use tessera_desktop::{
+        dock::DockPosition,
+        hot_zone::{EdgePosition, SheetAnchor},
+    };
+    let config = Config::parse(
+        r#"
+schema_version = 2
+[[hot_zones.binding]]
+slot = "right"
+position = "near-end"
+target = "control-center"
+secondary = "notifications"
+
+[[hot_zones.binding]]
+slot = "right"
+position = "start"
+target = "notifications"
+
+[[hot_zones.binding]]
+slot = "bottom-left"
+target = "notifications"
+"#,
+    )
+    .unwrap();
+    let policy = config.hot_zones.resolve(config.dock.position);
+    let anchors = policy.sheet_anchors();
+    assert_eq!(
+        anchors.controls,
+        SheetAnchor {
+            edge: DockPosition::Right,
+            position: EdgePosition::NearEnd
+        }
+    );
+    assert_eq!(
+        anchors.notifications,
+        SheetAnchor {
+            edge: DockPosition::Right,
+            position: EdgePosition::Start
+        }
+    );
+
+    let empty = Config::parse("schema_version = 2\n[hot_zones]\nbinding = []").unwrap();
+    assert!(
+        empty
+            .hot_zones
+            .resolve(empty.dock.position)
+            .bindings
+            .is_empty()
+    );
+}
+
+#[test]
+fn hot_zone_rejects_conflicting_positions_and_invalid_secondary_actions() {
+    for binding in [
+        "slot='top-right'\nposition='end'\ntarget='notifications'",
+        "slot='left'\ntarget='notifications'\nsecondary='notifications'",
+        "slot='bottom'\ntarget='glance-hud'\nsecondary='control-center'",
+        "slot='top-left'\ntarget='control-center'\nsecondary='dock'",
+        "slot='right'\ntarget='control-center'\nposition='end'\n[[hot_zones.binding]]\nslot='right'\ntarget='notifications'\nposition='end'",
+    ] {
+        assert!(
+            Config::parse(&format!(
+                "schema_version=2\n[[hot_zones.binding]]\n{binding}"
+            ))
+            .is_err(),
+            "{binding}"
+        );
+    }
+}
+
+#[test]
+fn hot_zone_edits_round_trip_custom_empty_and_default_mappings() {
+    use tessera_desktop::hot_zone::{
+        EdgePosition, HotZoneBinding, HotZoneSlot, HotZoneTarget, HotZoneTrigger,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.toml");
+    let store = ConfigStore::new(&path);
+    for section in [
+        "[hot_zones]\nproximity_px=35.0\nhover_dwell_ms=160",
+        "hot_zones={proximity_px=35.0,hover_dwell_ms=160}",
+        "hot_zones.proximity_px=35.0\nhot_zones.hover_dwell_ms=160",
+        "hot_zones={proximity_px=35.0,hover_dwell_ms=160,binding=[{slot='left',target='dock'}]}",
+        "[hot_zones]\nproximity_px=35.0\nhover_dwell_ms=160\n[[hot_zones.binding]]\nslot='left'\ntarget='dock'\nposition='center' # position\ntrigger='hover' # trigger",
+    ] {
+        std::fs::write(
+            &path,
+            format!("schema_version=2\n{section}\n[dock]\nposition='left' # keep me\n"),
+        )
+        .unwrap();
+        let bindings = vec![
+            HotZoneBinding {
+                position: EdgePosition::NearEnd,
+                secondary: Some(HotZoneTarget::Notifications),
+                trigger: HotZoneTrigger::Click,
+                ..HotZoneBinding::new(HotZoneSlot::Bottom, HotZoneTarget::GlanceHud)
+            },
+            HotZoneBinding::new(HotZoneSlot::Left, HotZoneTarget::Dock),
+        ];
+        store
+            .apply(ConfigEdit::SetHotZones {
+                bindings: Some(bindings.clone()),
+            })
+            .unwrap();
+        let config = store.load().unwrap().unwrap();
+        assert_eq!(
+            config.hot_zones.resolve(config.dock.position).bindings,
+            bindings
+        );
+        let reversed = vec![bindings[1], bindings[0]];
+        store
+            .apply(ConfigEdit::SetHotZones {
+                bindings: Some(reversed.clone()),
+            })
+            .unwrap();
+        assert_eq!(
+            store
+                .load()
+                .unwrap()
+                .unwrap()
+                .hot_zones
+                .resolve(config.dock.position)
+                .bindings,
+            reversed
+        );
+        let saved = std::fs::read_to_string(&path).unwrap();
+        if section.contains("# position") {
+            assert!(saved.contains("position='center' # position"));
+            assert!(saved.contains("trigger='hover' # trigger"));
+        }
+        assert!(
+            store
+                .apply(ConfigEdit::SetHotZones {
+                    bindings: Some(vec![bindings[0]; 2])
+                })
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        store
+            .apply(ConfigEdit::SetHotZones {
+                bindings: Some(vec![]),
+            })
+            .unwrap();
+        assert_eq!(
+            store.load().unwrap().unwrap().hot_zones.bindings,
+            Some(vec![])
+        );
+        store
+            .apply(ConfigEdit::SetHotZones { bindings: None })
+            .unwrap();
+        let config = store.load().unwrap().unwrap();
+        assert_eq!(config.hot_zones.bindings, None);
+        assert_eq!(config.hot_zones.proximity_px, 35.);
+        assert_eq!(config.hot_zones.hover_dwell_ms, 160);
+        assert_eq!(
+            config.hot_zones.resolve(config.dock.position).dock_slot(),
+            Some(HotZoneSlot::Left)
+        );
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("# keep me")
+        );
+    }
+}
+
+#[test]
+fn resetting_hot_zones_does_not_erase_an_invalid_binding_on_disk() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.toml");
+    let contents = "schema_version=2\n[[hot_zones.binding]]\nslot='top'\ntarget='unknown'\n";
+    std::fs::write(&path, contents).unwrap();
+    let result = ConfigStore::new(&path).apply(ConfigEdit::SetHotZones { bindings: None });
+    assert!(matches!(result, Err(LoadError::Invalid { .. })));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), contents);
 }

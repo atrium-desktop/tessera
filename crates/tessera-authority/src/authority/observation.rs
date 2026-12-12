@@ -13,7 +13,8 @@ const MAX_LIVE_OBSERVATIONS: usize = 1024;
 const MAX_RETAINED_WINDOWS: usize = 4_096;
 const MAX_RETAINED_SCENE_SURFACES: usize = 8_192;
 const MAX_SCENE_SURFACES_PER_LEASE: usize = 512;
-const MAX_COMMIT_TEXT_BYTES: usize = 4_096;
+/// UTF-8 payload bound with room for the Wayland message header and string framing.
+pub const MAX_COMMIT_TEXT_BYTES: usize = 4_000;
 const DEFAULT_MAX_OBSERVATIONS_PER_ACTOR: usize = 64;
 
 /// One authenticated Actor bound to a live broker connection.
@@ -250,8 +251,8 @@ impl std::error::Error for ActorActionRefusal {}
 pub struct CaptureImageMapping {
     pub raster_width: u32,
     pub raster_height: u32,
-    /// Logical crop rectangle in the Interaction Domain's directed virtual output.
-    pub crop_rect: Rect,
+    /// Rounded origin of the actual readback crop in untransformed physical pixels.
+    pub physical_origin: Point,
     /// Virtual output scale in thousandths (e.g. `1000` = 1x, `1250` = 1.25x, `2000` = 2x).
     pub scale_milli: u32,
     /// Wayland `wl_output::transform` value (`0..=7`).
@@ -270,8 +271,9 @@ impl CaptureImageMapping {
     ) -> Result<(f64, f64), ActorActionRefusal> {
         if self.raster_width == 0
             || self.raster_height == 0
-            || self.crop_rect.size.w <= 0
-            || self.crop_rect.size.h <= 0
+            || self.physical_origin.x < 0
+            || self.physical_origin.y < 0
+            || self.output_transform > 7
             || self.scale_milli == 0
         {
             return Err(ActorActionRefusal::MissingCaptureMapping);
@@ -286,20 +288,23 @@ impl CaptureImageMapping {
         let cy = py as f64 + 0.5;
 
         // Undo wl_output::transform (0..=7) to recover unrotated crop-local raster coordinates.
-        let (ux, uy, uw, uh) = match self.output_transform & 0x7 {
-            0 => (cx, cy, w, h),         // Normal
-            1 => (cy, w - cx, h, w),     // 90 CCW -> invert 90 CW
-            2 => (w - cx, h - cy, w, h), // 180
-            3 => (h - cy, cx, h, w),     // 270 CCW -> invert 270 CW
-            4 => (w - cx, cy, w, h),     // Flipped
-            5 => (h - cy, w - cx, h, w), // Flipped90
-            6 => (cx, h - cy, w, h),     // Flipped180
-            // 7, Flipped270: the only value left after the `& 0x7` mask.
-            _ => (cy, cx, h, w),
+        let (ux, uy) = match self.output_transform {
+            0 => (cx, cy),         // Normal
+            1 => (cy, w - cx),     // 90 CCW -> invert 90 CW
+            2 => (w - cx, h - cy), // 180
+            3 => (h - cy, cx),     // 270 CCW -> invert 270 CW
+            4 => (w - cx, cy),     // Flipped
+            5 => (h - cy, w - cx), // Flipped90
+            6 => (cx, h - cy),     // Flipped180
+            // 7, Flipped270: validated above.
+            _ => (cy, cx),
         };
 
-        let lx = self.crop_rect.origin.x as f64 + (ux / uw) * self.crop_rect.size.w as f64;
-        let ly = self.crop_rect.origin.y as f64 + (uy / uh) * self.crop_rect.size.h as f64;
+        // Invert the exact f32 scale applied to the render canvas. Interpolating
+        // across the requested logical crop loses the rounded pixel offset.
+        let scale = f64::from(self.scale_milli as f32 / 1000.0);
+        let lx = (f64::from(self.physical_origin.x) + ux) / scale;
+        let ly = (f64::from(self.physical_origin.y) + uy) / scale;
         Ok((lx, ly))
     }
 }
@@ -411,29 +416,13 @@ impl DirectedSceneSnapshot {
         None
     }
 
-    /// Collect the ordered covering composition above `surface_index` that intersects
-    /// `surfaces[surface_index].output_rect`. Any change here means occlusion or stacking
-    /// over the receiving surface's visible footprint changed (ADR-0300 Invariant 3).
-    pub fn covering_footprint(
-        &self,
-        surface_index: usize,
-    ) -> Vec<(u64, WindowId, bool, Rect, u64)> {
-        let Some(target) = self.surfaces.get(surface_index) else {
-            return Vec::new();
-        };
-        self.surfaces[surface_index + 1..]
+    /// Include content changes on click-through overlays, even when the
+    /// receiving surface and the overlay geometry remain unchanged.
+    fn covering_footprint(&self, index: usize) -> impl Iterator<Item = &ObservedSurfaceRecord> {
+        let target = self.surfaces[index].output_rect;
+        self.surfaces[index + 1..]
             .iter()
-            .filter(|above| rects_intersect(target.output_rect, above.output_rect))
-            .map(|above| {
-                (
-                    above.surface_id,
-                    above.root_window,
-                    above.is_popup,
-                    above.output_rect,
-                    above.state_generation,
-                )
-            })
-            .collect()
+            .filter(move |above| rects_intersect(target, above.output_rect))
     }
 }
 
@@ -578,12 +567,6 @@ pub struct ObservationLeaseRegistry {
     compositor_lifetime: u64,
 }
 
-impl Default for ObservationLeaseRegistry {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[derive(Debug)]
 pub struct ValidatedActorAction {
     pub action_id: u64,
@@ -593,32 +576,21 @@ pub struct ValidatedActorAction {
     pub resolved_actions: Vec<ResolvedActorAction>,
 }
 
-fn random_u64() -> u64 {
-    let mut bytes = [0u8; 8];
-    if let Ok(mut file) = std::fs::File::open("/dev/urandom")
-        && std::io::Read::read_exact(&mut file, &mut bytes).is_ok()
-    {
-        let value = u64::from_le_bytes(bytes);
-        return if value == 0 { 1 } else { value };
-    }
-    1
-}
-
 impl ObservationLeaseRegistry {
-    pub fn new() -> Self {
-        Self::with_lifetime(random_u64())
-    }
-
-    pub fn with_lifetime(compositor_lifetime: u64) -> Self {
-        Self {
+    /// Allocate one nonzero namespace for this compositor and its receipt and wait tables.
+    pub fn try_new() -> std::io::Result<Self> {
+        let mut source = std::fs::File::open("/dev/urandom")?;
+        let mut bytes = [0u8; 8];
+        std::io::Read::read_exact(&mut source, &mut bytes)?;
+        let compositor_lifetime = u64::from_le_bytes(bytes);
+        if compositor_lifetime == 0 {
+            return Err(std::io::Error::other("invalid compositor lifetime"));
+        }
+        Ok(Self {
             leases: BTreeMap::new(),
             next_action_id: 0,
-            compositor_lifetime: if compositor_lifetime == 0 {
-                1
-            } else {
-                compositor_lifetime
-            },
-        }
+            compositor_lifetime,
+        })
     }
 
     pub fn compositor_lifetime(&self) -> u64 {
@@ -1035,7 +1007,10 @@ fn verify_receiving_surface_continuity(
     if cur_surface.content_generation != obs_surface.content_generation {
         return Err(ActorActionRefusal::ReceivingSurfaceChanged);
     }
-    if observed_scene.covering_footprint(obs_idx) != current_scene.covering_footprint(cur_idx) {
+    if observed_scene
+        .covering_footprint(obs_idx)
+        .ne(current_scene.covering_footprint(cur_idx))
+    {
         return Err(ActorActionRefusal::OccludedOrPopupChanged);
     }
     Ok(cur_local)
@@ -1132,7 +1107,7 @@ mod tests {
 
     #[test]
     fn observation_is_actor_bound_and_single_use() {
-        let mut registry = ObservationLeaseRegistry::new();
+        let mut registry = ObservationLeaseRegistry::try_new().unwrap();
         let owner = actor(1, "agent-a");
         let other = actor(2, "agent-b");
         let snap = snapshot(4);
@@ -1167,13 +1142,41 @@ mod tests {
     }
 
     #[test]
+    fn cropped_pixel_centres_invert_the_physical_readback_for_every_transform() {
+        // Logical x=2 at 125% rounds to a physical offset of 3. The same
+        // source pixel (3,0) must hit column 5 for every raster orientation.
+        for (transform, (x, y)) in [
+            (3, 0),
+            (2, 3),
+            (6, 2),
+            (0, 6),
+            (6, 0),
+            (2, 6),
+            (3, 2),
+            (0, 3),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mapping = CaptureImageMapping {
+                raster_width: if transform % 2 == 0 { 10 } else { 3 },
+                raster_height: if transform % 2 == 0 { 3 } else { 10 },
+                physical_origin: Point { x: 3, y: 1 },
+                scale_milli: 1250,
+                output_transform: transform as u32,
+            };
+            assert_eq!(mapping.pixel_to_logical_output(x, y), Ok((5.2, 1.2)));
+        }
+    }
+
+    #[test]
     fn adr_0300_capture_pixel_round_trip_fractional_scale_and_rotated_edges() {
         // 1.25x fractional scale on a 90-degree rotated cropped capture:
         // logical crop: (100, 50, 200x100) -> unrotated raster 250x125 -> rotated 90 raster 125x250.
         let mapping = CaptureImageMapping {
             raster_width: 125,
             raster_height: 250,
-            crop_rect: Rect::new(100, 50, 200, 100),
+            physical_origin: Point { x: 125, y: 63 },
             scale_milli: 1250,
             output_transform: 1, // 90 deg
         };
@@ -1182,8 +1185,8 @@ mod tests {
             let (lx, ly) = mapping
                 .pixel_to_logical_output(x, y)
                 .expect("corner in bounds");
-            assert!((100.0..300.0).contains(&lx));
-            assert!((50.0..150.0).contains(&ly));
+            assert_eq!(lx, if y == 0 { 100.4 } else { 299.6 });
+            assert_eq!(ly, if x == 0 { 150.0 } else { 50.8 });
         }
         // Coordinates just outside all 4 edges are rejected with OutOfBounds.
         for (x, y) in [(-1, 0), (125, 0), (0, -1), (0, 250)] {
@@ -1195,13 +1198,29 @@ mod tests {
     }
 
     #[test]
+    fn click_through_overlay_repaint_invalidates_an_observed_target() {
+        let mut scene = two_sibling_scene(None, 1, 1, 1, true);
+        scene.surfaces[2].has_custom_input_region = true;
+        let mut repainted = scene.clone();
+        repainted.surfaces[2].content_generation += 1;
+        assert_eq!(
+            verify_receiving_surface_continuity(WindowId(7), &scene, &scene, 70.0, 80.0),
+            Ok(Point { x: 70, y: 80 })
+        );
+        assert_eq!(
+            verify_receiving_surface_continuity(WindowId(7), &scene, &repainted, 70.0, 80.0),
+            Err(ActorActionRefusal::OccludedOrPopupChanged)
+        );
+    }
+
+    #[test]
     fn adr_0300_sibling_repaint_allowed_but_popup_input_region_and_buffer_change_rejected() {
-        let mut registry = ObservationLeaseRegistry::new();
+        let mut registry = ObservationLeaseRegistry::try_new().unwrap();
         let owner = actor(1, "agent-a");
         let mapping = Some(CaptureImageMapping {
             raster_width: 1200,
             raster_height: 900,
-            crop_rect: Rect::new(0, 0, 800, 600),
+            physical_origin: Point { x: 0, y: 0 },
             scale_milli: 1500,
             output_transform: 0,
         });

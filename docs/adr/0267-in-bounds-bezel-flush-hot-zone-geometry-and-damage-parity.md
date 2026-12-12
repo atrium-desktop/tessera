@@ -11,6 +11,7 @@ negative_knowledge: true
 # 0267. In-Bounds Bezel-Flush Hot Zone Geometry, Per-Corner Analytic SDF, and Exact Damage Parity
 
 - Status: Accepted
+- [ADR-0308](0308-adaptive-hot-zones-and-notification-placement.md) updates the position of each edge tab.
 - Date: 2026-11-27
 - Deciders: Tessera Maintainers
 - Amends: [ADR-0254](0254-dual-channel-reachability-and-component-mounted-hot-zones.md)

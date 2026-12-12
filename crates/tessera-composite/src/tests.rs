@@ -1,5 +1,6 @@
 use super::*;
 
+mod occlusion;
 mod placement;
 
 fn painted(
@@ -406,6 +407,7 @@ fn shm_frame<'a>(
     damage_full: bool,
 ) -> SurfacePixels<'a> {
     SurfacePixels {
+        format_opaque: false,
         id: 1,
         window: None,
         width,
@@ -568,16 +570,12 @@ fn destination_size_clamps_nonpositive_scale() {
 #[test]
 fn opaque_split_uses_surface_coordinates_at_hidpi_scale() {
     let region = [tessera_primitives::Rect::new(0, 0, 1536, 960)];
-    let (opaque, blended) = split_opaque_blit(
-        (0.0, 0.0, 1536.0, 960.0),
-        (1536.0, 960.0),
-        Some(&region),
-        true,
-    );
+    let (opaque, blended) =
+        split_opaque_blit((0.0, 0.0, 1536.0, 960.0), (1536, 960), Some(&region));
 
     assert_eq!(
         opaque,
-        vec![BlitRect {
+        Some(BlitRect {
             dst_x: 0.0,
             dst_y: 0.0,
             dst_w: 1536.0,
@@ -586,7 +584,7 @@ fn opaque_split_uses_surface_coordinates_at_hidpi_scale() {
             src_v: 0.0,
             src_du: 1.0,
             src_dv: 1.0,
-        }]
+        })
     );
     assert!(blended.is_empty());
 }
@@ -602,10 +600,9 @@ fn opaque_split_saturates_extreme_client_rect_edges() {
         100,
         100,
     )];
-    let (opaque, blended) =
-        split_opaque_blit((0.0, 0.0, 128.0, 64.0), (128.0, 64.0), Some(&region), true);
+    let (opaque, blended) = split_opaque_blit((0.0, 0.0, 128.0, 64.0), (128, 64), Some(&region));
 
-    assert!(opaque.is_empty());
+    assert!(opaque.is_none());
     assert_eq!(
         blended,
         vec![BlitRect {
@@ -626,22 +623,18 @@ fn opaque_split_saturates_extreme_client_rect_edges() {
 #[test]
 fn opaque_split_scales_destination_without_rescaling_source_uv() {
     let region = [tessera_primitives::Rect::new(0, 0, 1536, 120)];
-    let (opaque, blended) = split_opaque_blit(
-        (10.0, 20.0, 3072.0, 1920.0),
-        (1536.0, 960.0),
-        Some(&region),
-        true,
-    );
+    let (opaque, blended) =
+        split_opaque_blit((10.0, 20.0, 3072.0, 1920.0), (1536, 960), Some(&region));
 
-    assert_eq!(opaque.len(), 1);
-    assert_eq!(opaque[0].dst_x, 10.0);
-    assert_eq!(opaque[0].dst_y, 20.0);
-    assert_eq!(opaque[0].dst_w, 3072.0);
-    assert_eq!(opaque[0].dst_h, 240.0);
-    assert_eq!(opaque[0].src_u, 0.0);
-    assert_eq!(opaque[0].src_v, 0.0);
-    assert_eq!(opaque[0].src_du, 1.0);
-    assert_eq!(opaque[0].src_dv, 0.125);
+    let opaque = opaque.unwrap();
+    assert_eq!(opaque.dst_x, 10.0);
+    assert_eq!(opaque.dst_y, 20.0);
+    assert_eq!(opaque.dst_w, 3072.0);
+    assert_eq!(opaque.dst_h, 240.0);
+    assert_eq!(opaque.src_u, 0.0);
+    assert_eq!(opaque.src_v, 0.0);
+    assert_eq!(opaque.src_du, 1.0);
+    assert_eq!(opaque.src_dv, 0.125);
 
     assert_eq!(blended.len(), 1);
     assert_eq!(blended[0].dst_y, 260.0);

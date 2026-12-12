@@ -1,5 +1,3 @@
-#[cfg(test)]
-pub(super) use super::hover_preview::*;
 pub(crate) use super::motion::detect_cursor_retreat;
 use super::*;
 
@@ -25,6 +23,8 @@ impl Chrome for Dock {
             self.dismiss_transient_ui();
             self.menu_retire_frames = 0;
             self.menu_damage_rect = None;
+            self.menu_last_envelope = None;
+            self.drag_retire_frames = 0;
             self.motion.reveal = SpringState::new(0.0);
             self.autohide_idle = AUTOHIDE_IDLE_TIMEOUT;
             self.anim_active = false;
@@ -63,7 +63,7 @@ impl Chrome for Dock {
         // is rebuilt only when the window set, the catalog, or the localized
         // label changes.
         let application_label = i18n.text(Message::Applications);
-        let tiles: Vec<Tile> = Self::frame_tiles(
+        let mut tiles: Vec<Tile> = Self::frame_tiles(
             &self.tile_cache,
             &self.apps,
             &self.all_apps,
@@ -73,8 +73,8 @@ impl Chrome for Dock {
             Some(application_label),
         )
         .clone();
-        let n = tiles.len();
-        let pinned_count = tiles.iter().filter(|t| t.pinned).count();
+        let mut n = tiles.len();
+        let mut pinned_count = tiles.iter().filter(|t| t.pinned).count();
         let position = self.position;
         let vertical = position.is_vertical();
         // The strip's long axis: x for a bottom dock, y for a side dock.
@@ -82,19 +82,11 @@ impl Chrome for Dock {
         let axis_disp = if vertical { disp.y } else { disp.x };
         let cursor_axis = if vertical { cursor.y } else { cursor.x };
 
-        // Drop eased sizes for tiles no longer present so the map does not
-        // grow unbounded across long sessions.
-        let live_keys: std::collections::HashSet<&str> =
-            tiles.iter().map(|t| t.key.as_str()).collect();
-        self.sizes.retain(|key, _| live_keys.contains(key.as_str()));
-
         // ---- press & drag state machines --------------------------------
         // The press itself is armed after hit-testing below; this block
         // promotes an already-armed press past the drag threshold, drives
         // the live drag preview, and commits on the release edge. Clicks
         // fire on release (never on press) so the threshold gets first say.
-        // Only disjoint fields are mutated while the tile strip borrow is
-        // live — no `&mut self` calls here.
         let pressed_edge = down && !self.prev_down;
         let released_edge = !down && self.prev_down;
         let drag = self.handle_press_and_drag(
@@ -109,34 +101,72 @@ impl Chrome for Dock {
             pinned_count,
             out,
         );
+        // Apply any drag commit (remove, pin, or reorder) immediately so this
+        // very frame renders the updated strip with zero 1-frame flash-back
+        // and every `tile.app` index remains valid for `self.apps`.
+        if drag.apps_changed {
+            self.apply_pending_order();
+            tiles = Self::frame_tiles(
+                &self.tile_cache,
+                &self.apps,
+                &self.all_apps,
+                &self.icons,
+                self.catalog_revision,
+                &self.all_windows,
+                Some(application_label),
+            )
+            .clone();
+            n = tiles.len();
+            pinned_count = tiles.iter().filter(|t| t.pinned).count();
+        }
+
+        // Drop eased sizes for tiles no longer present so the map does not
+        // grow unbounded across long sessions.
+        let live_keys: std::collections::HashSet<&str> =
+            tiles.iter().map(|t| t.key.as_str()).collect();
+        self.sizes.retain(|key, _| live_keys.contains(key.as_str()));
+
         let drag_strip = drag.drag_strip;
         let drag_section = drag.drag_section;
         let drag_insert = drag.drag_insert;
 
         let drag_active = self.press.as_ref().is_some_and(|press| press.dragging);
+        if drag_active {
+            self.drag_retire_frames = 0;
+        } else if !drag.drag_ended && self.drag_retire_frames > 0 {
+            self.drag_retire_frames -= 1;
+        }
+        let drag_removing = drag_active && drag_section == Some(DropSection::Remove);
+        let remove_target = if drag_removing { 1.0 } else { 0.0 };
+        if drag_active {
+            self.drag_remove_progress = crate::widgets::motion::approach(
+                self.drag_remove_progress,
+                remove_target,
+                DRAG_REMOVE_FADE_SPEED,
+                dt,
+                self.reduced_motion,
+            );
+            if remove_target == 0.0 && self.drag_remove_progress < 0.01 {
+                self.drag_remove_progress = 0.0;
+            }
+        } else {
+            self.drag_remove_progress = 0.0;
+        }
 
         let effective_autohide = self.effective_autohide();
 
         let live_interactive = self.live_interactive_bounds((disp.x, disp.y));
-        let cursor_in_display =
-            cursor.x >= 0.0 && cursor.y >= 0.0 && cursor.x <= disp.x && cursor.y <= disp.y;
-        let over_hover_surface =
-            cursor_in_display && self.hover_surface_contains(cursor.x, cursor.y);
 
         // Click outside an expanded autohiding dock dismisses it immediately (Escape hatch).
         if effective_autohide && self.autohide_reveal() > 0.05 && pressed_edge {
             let inside_panel = rect_contains_half_open(live_interactive, (cursor.x, cursor.y));
             let inside_menu = self.app_menu.contains(cursor.x, cursor.y, (disp.x, disp.y));
-            if !inside_panel && !over_hover_surface && !inside_menu {
+            if !inside_panel && !inside_menu {
                 out.scene_changed |= self.dismiss_expanded_autohide();
             }
         }
 
-        // Pointer activation band for magnification. A visible hover surface
-        // independently keeps autohide revealed and preserves magnification
-        // while the pointer travels from the icon into a live preview card.
-        let over_hover_surface =
-            cursor_in_display && self.hover_surface_contains(cursor.x, cursor.y);
+        // Pointer activation band for magnification.
         let over_rest_bounds = rect_contains_half_open(live_interactive, (cursor.x, cursor.y));
         // The resting rectangle must stay inert while hidden. It is
         // enabled for magnification only after the Dock has begun revealing
@@ -145,26 +175,15 @@ impl Chrome for Dock {
         let in_band = !self.launcher_active
             && !self.collapse_pending
             && !drag_active
-            && (over_rest_bounds || over_hover_surface)
+            && over_rest_bounds
             && (!effective_autohide || self.autohide_reveal() >= 0.2);
 
         let autohide_moving = self.was_autohide_animating;
 
         // ---- contiguous reflow layout -------------------------------------
-        // Unlike a fixed-rest dock, the bar widens to fit the magnified tiles
-        // and neighbouring tiles spread apart around the cursor — the classic
-        // macOS squeeze-and-lift. Because the total width changes, centres are
-        // derived *from* the eased widths rather than from fixed slots, so the
-        // cursor → tile mapping tracks the live layout.
-        //
-        // First ease each tile's size toward its magnification target. A
-        // first-seen key springs up from DOCK_TILE_BIRTH (grow-in) instead of
-        // snapping to rest size.
         let eased = self.step_magnification_wave(
             &tiles,
             in_band,
-            over_hover_surface,
-            over_rest_bounds,
             cursor_axis,
             axis_disp,
             n,
@@ -208,7 +227,7 @@ impl Chrome for Dock {
         // Re-anchor every frame so it follows the tile's live spring geometry.
         out.scene_changed |= self.reanchor_app_menu(&tiles, &icon_rects);
 
-        let dock_material = materials::panel(&self.design);
+        let dock_material = materials::surface(&self.design, SurfaceRole::Dock);
         f.set_opacity(surface_progress);
         materials::place_floating(
             f,
@@ -261,6 +280,36 @@ impl Chrome for Dock {
             &geometry.centres,
         );
 
+        // macOS drag-away-to-remove feedback: float the G2 "Remove" callout
+        // bubble directly above the translucent dragged icon.
+        if let Some(dragged) = drag_strip
+            && self.drag_remove_progress > 0.01
+        {
+            let owner = icon_rects[dragged];
+            let side = if owner.y >= TOOLTIP_BAND + 12.0 {
+                PopupSide::Above
+            } else {
+                PopupSide::Below
+            };
+            let remove_label = i18n.text(Message::Remove);
+            let layout = super::hover_preview::tooltip_layout(
+                f,
+                &self.design,
+                remove_label,
+                owner,
+                (disp.x, disp.y),
+                side,
+            );
+            super::hover_preview::render_tooltip(
+                f,
+                "tessera-dock-drag-remove",
+                &self.design,
+                remove_label,
+                layout,
+                self.drag_remove_progress,
+            );
+        }
+
         let right_pressed = !self.launcher_active
             && input
                 .as_raw()
@@ -287,71 +336,54 @@ impl Chrome for Dock {
             out,
         );
 
-        self.update_hover_surfaces(
-            f,
-            &tiles,
-            &icon_rects,
-            hit,
-            over_hover_surface,
-            (cursor.x, cursor.y),
-            (disp.x, disp.y),
-            position,
-            dt,
-        );
+        self.update_hover_surfaces(f, &tiles, &icon_rects, hit, (disp.x, disp.y), position);
 
         self.app_menu.set_design(self.design);
         // The menu's vacated footprint stays owned until the retirement budget
         // expires, not until the next render: the frame that dismisses the menu
-        // only repaints the image it happened to acquire, and the other ring
-        // images would otherwise show it again (ADR-0227).
-        if !self.app_menu.is_open() && self.menu_retire_frames == 0 {
-            self.menu_damage_rect = None;
-        }
+        // (or collapses its `Options ▸` submenu) only repaints the image it
+        // happened to acquire, and the other ring images would otherwise show
+        // it again (ADR-0227).
         let menu_was_open = self.app_menu.is_open();
         let menu_bounds_before = menu_was_open
-            .then(|| self.app_menu.bounds((disp.x, disp.y)))
+            .then(|| self.app_menu.damage_bounds((disp.x, disp.y)))
             .flatten();
         self.app_menu.render(f, input, &self.all_windows, i18n, out);
         let menu_now_open = self.app_menu.is_open();
-        if !menu_now_open && menu_was_open {
-            self.menu_tile = None;
-            // `AppMenu::render` closes itself on a click outside it or when its
-            // owned windows all vanished. Both are structural changes with no
-            // animation and no host snapshot behind them, so the shell has to be
-            // told or the popup's pixels stay on screen forever.
-            if let Some(bounds) = menu_bounds_before {
-                Self::record_menu_damage(&mut self.menu_damage_rect, bounds);
-                self.menu_retire_frames = 5;
-            }
-            out.scene_changed = true;
-        } else if menu_was_open && self.menu_retire_frames > 0 {
-            self.menu_retire_frames = 0;
-        }
-        if menu_now_open {
-            self.menu_retire_frames = 0;
-        }
-        if self.menu_retire_frames > 0 {
-            self.menu_retire_frames -= 1;
-        }
-        // The popup follows its tile, and a tile rides the magnification spring.
-        // When the anchor rect moves, the pixels at the previous rect still hold
-        // the old frame; record that band so the vacated area repaints too. This
-        // is the same discipline `record_hover_surface_damage` applies to the
-        // tooltip and live-preview popovers.
-        if menu_now_open && let Some(bounds) = self.app_menu.bounds((disp.x, disp.y)) {
-            let damaging = tessera_primitives::Rect::new(
-                bounds.x.floor() as i32,
-                bounds.y.floor() as i32,
-                bounds.w.ceil().max(1.0) as i32,
-                bounds.h.ceil().max(1.0) as i32,
-            );
-            let moved = self.menu_damage_rect != Some(damaging);
-            Self::record_menu_damage(&mut self.menu_damage_rect, bounds);
-            // A travelling popup must repaint the band it vacated, which no
-            // animation predicate reports: the tile's spring is the animating
-            // element, not the menu.
-            if moved {
+        if !menu_now_open {
+            self.menu_last_envelope = None;
+            if menu_was_open {
+                self.menu_tile = None;
+                // `AppMenu::render` closes itself on a click outside it or when
+                // its owned windows all vanished. Tell the shell so the popup's
+                // pixels retire cleanly across all swapchain slots.
+                if let Some(envelope) = menu_bounds_before {
+                    Self::record_menu_damage(&mut self.menu_damage_rect, envelope);
+                    self.menu_retire_frames = 5;
+                }
                 out.scene_changed = true;
+            } else if self.menu_retire_frames > 0 {
+                self.menu_retire_frames -= 1;
+                if self.menu_retire_frames == 0 {
+                    self.menu_damage_rect = None;
+                }
+            } else {
+                self.menu_damage_rect = None;
+            }
+        } else if let Some(envelope) = self.app_menu.damage_bounds((disp.x, disp.y)) {
+            let damaging = Self::envelope_to_damage_rect(envelope);
+            if self.menu_last_envelope != Some(damaging) {
+                self.menu_last_envelope = Some(damaging);
+                Self::record_menu_damage(&mut self.menu_damage_rect, envelope);
+                self.menu_retire_frames = 5;
+                out.scene_changed = true;
+            } else if self.menu_retire_frames > 0 {
+                self.menu_retire_frames -= 1;
+                if self.menu_retire_frames == 0 {
+                    self.menu_damage_rect = Some(damaging);
+                }
+            } else {
+                self.menu_damage_rect = Some(damaging);
             }
         }
 
@@ -432,17 +464,34 @@ impl Chrome for Dock {
         self.autohide_stepped_in_prepass = true;
     }
 
-    fn live_preview_presentation(&self) -> Option<LivePreviewPresentation> {
-        self.live_preview.clone()
-    }
-
     fn captures_keyboard(&self) -> bool {
-        self.app_menu.is_open()
+        self.app_menu.is_open() || self.press.as_ref().is_some_and(|p| p.dragging)
     }
 
-    fn key_char(&mut self, key: &KeyChar, _out: &mut ChromeEvents) {
+    fn key_char(&mut self, key: &KeyChar, out: &mut ChromeEvents) {
+        if self.app_menu.is_open() {
+            let before = self
+                .last_display
+                .and_then(|disp| self.app_menu.damage_bounds(disp));
+            if self.app_menu.key_char(key) {
+                if !self.app_menu.is_open() {
+                    self.menu_tile = None;
+                    self.menu_last_envelope = None;
+                    if let Some(envelope) = before {
+                        Self::record_menu_damage(&mut self.menu_damage_rect, envelope);
+                        self.menu_retire_frames = 5;
+                    }
+                }
+                out.scene_changed = true;
+                return;
+            }
+        }
         if matches!(key_action(key.keysym, key.ch), KeyAction::Escape) {
+            let had_drag = self.press.as_ref().is_some_and(|p| p.dragging);
             self.dismiss_transient_ui();
+            if had_drag {
+                out.scene_changed = true;
+            }
             if self.effective_autohide() && self.autohide_reveal() > 0.0 {
                 self.request_dismiss();
                 self.anim_active = true;
@@ -458,7 +507,7 @@ impl Chrome for Dock {
             return false;
         }
         let effective_autohide = self.effective_autohide();
-        let idle_timeout = if self.dock_interacted || self.live_preview.is_some() {
+        let idle_timeout = if self.dock_interacted {
             AUTOHIDE_IDLE_TIMEOUT
         } else {
             AUTOHIDE_QUICK_DISMISS_TIMEOUT
@@ -475,33 +524,31 @@ impl Chrome for Dock {
             && self.autohide_idle > 0.0
             && self.autohide_idle < idle_timeout;
         let drag_active = self.press.as_ref().is_some_and(|p| p.dragging);
-        self.anim_active
-            || idle_counting
-            || self.preview_exit_grace > 0.0
-            || self.motion.anim_pending(target, drag_active)
+        self.anim_active || idle_counting || self.motion.anim_pending(target, drag_active)
     }
 
     fn damage_pending(&self) -> bool {
         self.menu_retire_frames > 0
             || self.motion.settled_drain_frames > 0
             || self.hover_drain_frames > 0
+            || self.drag_retire_frames > 0
     }
 
     /// The dock answers for its own hover reaction with the footprint it already
     /// publishes for its animations.
     ///
     /// Moving the pointer over the bar is the most common thing that happens to
-    /// a desktop, and everything it can change — a magnified tile, the name
-    /// bubble, a live preview, the context menu — is a region this component
-    /// already reports per frame through [`Chrome::damage_regions`]. Without
-    /// this answer the host has to treat "the pointer is over the dock" as "the
-    /// whole output may have changed", so a mouse crossing the bar repainted the
-    /// entire screen at the panel refresh rate.
+    /// a desktop, and everything it can change — a magnified tile, the G2 name
+    /// callout, the context menu — is a region this component already reports
+    /// per frame through [`Chrome::damage_regions`]. Without this answer the
+    /// host has to treat "the pointer is over the dock" as "the whole output
+    /// may have changed", so a mouse crossing the bar repainted the entire
+    /// screen at the panel refresh rate.
     ///
-    /// A held drag is the exception: it previews across the strip and can travel
-    /// to another screen edge, which the strip footprint does not contain. It
-    /// keeps the conservative full-output answer rather than claiming a bound it
-    /// cannot honour.
+    /// A held drag (and its swapchain retirement window) is the exception: the
+    /// floating dragged icon and `"Remove"` callout can travel anywhere on the
+    /// output, so it keeps the conservative full-output answer rather than
+    /// claiming a bound it cannot honour.
     fn pointer_damage_regions(
         &self,
         _x: f32,
@@ -510,14 +557,17 @@ impl Chrome for Dock {
         windows: &[Window],
         _workspaces: &WorkspaceSnapshot,
     ) -> Option<Vec<Rect>> {
-        if self.press.as_ref().is_some_and(|press| press.dragging) {
+        if self.press.as_ref().is_some_and(|press| press.dragging) || self.drag_retire_frames > 0 {
             return None;
         }
         self.damage_regions(windows, display)
     }
 
     fn damage_regions(&self, _windows: &[Window], display: (f32, f32)) -> Option<Vec<Rect>> {
-        if self.fullscreen_locked() {
+        if self.fullscreen_locked()
+            || self.press.as_ref().is_some_and(|press| press.dragging)
+            || self.drag_retire_frames > 0
+        {
             return None;
         }
         // The magnify wave, reveal morph, and spring overshoot all stay
@@ -565,23 +615,6 @@ impl Chrome for Dock {
                 hover_rect.size.h as f32,
             );
         }
-        // A live-preview panel animates open above the strip (or beside it
-        // for a side dock); its panel rect is computed for presentation each
-        // frame, so the union with the strip covers both the panel and the
-        // strip it emerges from, including the floating-panel shadow halo.
-        if let Some(preview) = self.live_preview_presentation() {
-            let style = self.design.surfaces.for_role(SurfaceRole::FloatingPanel);
-            let fringe = 2.0 * style.shadow_blur.max(0.0) + style.shadow_offset_y.abs() + 4.0;
-            let x0 = (preview.panel.origin.x as f32 - fringe).floor().max(0.0);
-            let y0 = (preview.panel.origin.y as f32 - fringe).floor().max(0.0);
-            let x1 = (preview.panel.origin.x as f32 + preview.panel.size.w as f32 + fringe)
-                .ceil()
-                .min(display.0);
-            let y1 = (preview.panel.origin.y as f32 + preview.panel.size.h as f32 + fringe)
-                .ceil()
-                .min(display.1);
-            Dock::push_damage(&mut regions, x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0));
-        }
         // The tile context menu floats above the strip (or beside it on a side
         // dock) and is part of this component's painted output. `menu_damage_rect`
         // additionally carries the band it vacated while its anchor tile moved, so
@@ -595,44 +628,14 @@ impl Chrome for Dock {
                 menu.size.h as f32,
             );
         }
-        // Tooltips and newly-opened live previews float inward from the
-        // magnified tile envelope (`rect = self.capture_footprint(display)`)
-        // while their dwell fade runs. Measuring outward from `rect` (which
-        // already accounts for `DOCK_TILE_MAX * SPRING_OVERSHOOT_MARGIN`) plus
-        // the surface's shadow halo guarantees the top/side cap of the bubble
-        // or opening preview panel is never clipped on the first frame before
-        // `render()` populates `hover_damage_rect`.
-        if self.tooltip_alpha() > 0.001
-            && let Some(key) = self.tooltip_tile.as_ref()
-        {
-            let opens_live_preview = self.live_preview.is_some()
-                || Self::frame_tiles(
-                    &self.tile_cache,
-                    &self.apps,
-                    &self.all_apps,
-                    &self.icons,
-                    self.catalog_revision,
-                    &self.all_windows,
-                    None,
-                )
-                .iter()
-                .any(|tile| &tile.key == key && !tile.windows.is_empty());
-            let reach = if opens_live_preview {
-                let style = self.design.surfaces.for_role(SurfaceRole::FloatingPanel);
-                let fringe = 2.0 * style.shadow_blur.max(0.0) + style.shadow_offset_y.abs() + 4.0;
-                PREVIEW_PANEL_GAP
-                    + PREVIEW_PANEL_PAD * 2.0
-                    + PREVIEW_CARD_MAX_WIDTH * PREVIEW_ASPECT
-                    + PREVIEW_LABEL_HEIGHT
-                    + fringe
+        // Tooltips float inward from the magnified tile envelope while fading.
+        if self.tooltip_alpha() > 0.001 && self.tooltip_tile.is_some() {
+            let style = self.design.surfaces.for_role(SurfaceRole::Tooltip);
+            let fringe = 2.0 * style.shadow_blur.max(0.0) + style.shadow_offset_y.abs() + 4.0;
+            let reach = if self.position.is_vertical() {
+                TOOLTIP_GAP + TOOLTIP_BEAK_HEIGHT + 224.0 + fringe
             } else {
-                let style = self.design.surfaces.for_role(SurfaceRole::Tooltip);
-                let fringe = 2.0 * style.shadow_blur.max(0.0) + style.shadow_offset_y.abs() + 4.0;
-                if self.position.is_vertical() {
-                    TOOLTIP_GAP + 224.0 + fringe
-                } else {
-                    TOOLTIP_BAND + fringe
-                }
+                TOOLTIP_BAND + fringe
             };
             let band = match self.position {
                 DockPosition::Top => {
@@ -671,11 +674,12 @@ impl Chrome for Dock {
     }
 
     fn painted_regions(&self, windows: &[Window], display: (f32, f32)) -> Option<Vec<Rect>> {
-        if self.press.as_ref().is_some_and(|press| press.dragging) {
-            // The dragged tile follows the pointer beyond the dock strip.
+        if self.press.as_ref().is_some_and(|press| press.dragging) || self.drag_retire_frames > 0 {
+            // The dragged tile and "Remove" callout follow the pointer beyond
+            // the dock strip, and must retire cleanly across swapchain slots.
             return None;
         }
-        // The retained strip, tooltip, menu and preview are included even
+        // The retained strip, hover callout, and context menu are included even
         // while stationary, together with their shadow and magnification reach.
         self.damage_regions(windows, display)
     }
@@ -689,6 +693,7 @@ impl Chrome for Dock {
             && self.motion.settled_drain_frames == 0
             && self.menu_retire_frames == 0
             && self.hover_drain_frames == 0
+            && self.drag_retire_frames == 0
         {
             return false;
         }
@@ -757,9 +762,6 @@ impl Chrome for Dock {
         if self.app_menu.contains(x, y, display) {
             return true;
         }
-        if self.hover_surface_contains(x, y) {
-            return true;
-        }
         let effective_autohide = self.effective_autohide();
         if effective_autohide && self.autohide_reveal() <= 0.001 {
             return false;
@@ -780,8 +782,7 @@ impl Chrome for Dock {
         if self.press.as_ref().is_some_and(|press| press.dragging) {
             return crate::component::full_output_region(true, display);
         }
-        let mut region: Vec<Rect> = self.app_menu.bounds(display).into_iter().collect();
-        region.extend(self.hover_surface_region());
+        let mut region: Vec<Rect> = self.app_menu.input_rects(display);
         let effective_autohide = self.effective_autohide();
         if effective_autohide && self.autohide_reveal() <= 0.001 {
             return region;
@@ -868,7 +869,8 @@ impl Dock {
             0.0
         };
         let bar_len =
-            DockState::strip_length(eased.iter().copied(), DOCK_TILE_GAP, DOCK_PAD) + extra;
+            DockState::strip_length(order.iter().map(|&i| eased[i]), DOCK_TILE_GAP, DOCK_PAD)
+                + extra;
         let bar_axis_origin = (axis_disp - bar_len) * 0.5;
         let centres = strip_centres(eased, order, bar_axis_origin, section_slot, section_gap);
         let surface_progress = if effective_autohide {
@@ -944,7 +946,7 @@ impl Dock {
         let vertical = position.is_vertical();
         let axis_disp = if vertical { display.1 } else { display.0 };
         let cursor_axis = if vertical { cursor.1 } else { cursor.0 };
-        let (n, pinned_count, rest_bounds, owner_centre, tile_keys) = {
+        let (n, pinned_count, rest_bounds, tile_keys) = {
             let tiles = Self::frame_tiles(
                 &self.tile_cache,
                 &self.apps,
@@ -957,18 +959,12 @@ impl Dock {
             let n = tiles.len();
             let pinned_count = tiles.iter().filter(|t| t.pinned).count();
             let rest_bounds = Self::rest_bounds(n, pinned_count, position, display);
-            let owner_centre = self
-                .tooltip_tile
-                .as_ref()
-                .or(self.hovered_tile.as_ref())
-                .and_then(|key| tiles.iter().position(|t| &t.key == key))
-                .map(|owner_idx| Self::rest_centre_estimate(owner_idx, n, pinned_count, axis_disp));
             let keys = if self.sizes.is_empty() {
                 Vec::new()
             } else {
                 tiles.iter().map(|t| t.key.clone()).collect()
             };
-            (n, pinned_count, rest_bounds, owner_centre, keys)
+            (n, pinned_count, rest_bounds, keys)
         };
         let live_interactive = self.live_interactive_bounds(display);
         // Out-of-display sentinel coordinates (e.g. `wl_pointer.leave` -> AWAY)
@@ -977,11 +973,8 @@ impl Dock {
         // `last_cursor` with them.
         let cursor_in_display =
             cursor.0 >= 0.0 && cursor.1 >= 0.0 && cursor.0 <= display.0 && cursor.1 <= display.1;
-        let over_hover_surface =
-            cursor_in_display && self.hover_surface_contains(cursor.0, cursor.1);
-        let aiming_at_preview = cursor_in_display && self.pointer_aiming_at_preview(cursor);
 
-        let idle_timeout = if self.dock_interacted || self.live_preview.is_some() {
+        let idle_timeout = if self.dock_interacted {
             AUTOHIDE_IDLE_TIMEOUT
         } else {
             AUTOHIDE_QUICK_DISMISS_TIMEOUT
@@ -992,20 +985,14 @@ impl Dock {
             && (!effective_autohide || self.autohide_reveal() > 0.001)
             && rect_contains_half_open(live_interactive, cursor);
 
-        // ADR-0256: Never misclassify pointer movement toward an active Live
-        // Preview (or inside the preview Safe Corridor) as retreating from Dock.
         let retreating = effective_autohide
             && cursor_in_display
-            && !over_hover_surface
-            && !aiming_at_preview
-            && self.live_preview.is_none()
             && self.autohide_reveal() > 0.001
             && self.autohide_reveal() < 0.999
             && detect_cursor_retreat(position, cursor, self.last_cursor, rest_bounds);
         self.last_cursor = cursor_in_display.then_some(cursor);
 
-        let keeps_revealed =
-            (over_dock_trigger || over_hover_surface || aiming_at_preview) && !retreating;
+        let keeps_revealed = over_dock_trigger && !retreating;
         let menu_open = self.app_menu.is_open();
         let locked = self.interaction_locked();
 
@@ -1034,7 +1021,7 @@ impl Dock {
             || self.dismiss_latched
             || (effective_autohide && self.autohide_reveal() < 0.2)
         {
-            if self.hover_surface_bounds.is_some() || self.live_preview.is_some() {
+            if self.hover_surface_bounds.is_some() {
                 self.dismiss_hover_surface();
             }
             self.tooltip_tile = None;
@@ -1049,13 +1036,6 @@ impl Dock {
         }
         self.was_autohide_animating = !is_settled;
 
-        // The dismissal block above may have cleared `hover_surface_bounds`.
-        // `render` recomputes `over_hover_surface` after its equivalent
-        // teardown for exactly this reason; the pre-pass must observe the same
-        // post-dismissal value or the two disagree about `in_band` and the
-        // magnification wave desyncs for a frame (ADR-0171, ADR-0180).
-        let over_hover_surface = self.hover_surface_contains(cursor.0, cursor.1);
-
         // Advance tile magnification springs in the pre-pass whenever tiles are
         // already initialized so `body_rect` (`visual_panel_bounds`)
         // and `damage_regions` observe the exact same frame-T geometry as `render`.
@@ -1066,18 +1046,9 @@ impl Dock {
             let in_band = !self.launcher_active
                 && !self.collapse_pending
                 && !drag_active
-                && (over_rest_bounds || over_hover_surface)
+                && over_rest_bounds
                 && (!effective_autohide || self.autohide_reveal() >= 0.2);
-            let magnify_axis = Self::magnification_axis(
-                over_hover_surface,
-                over_rest_bounds,
-                if over_hover_surface && !over_rest_bounds {
-                    owner_centre
-                } else {
-                    None
-                },
-                cursor_axis,
-            );
+            let magnify_axis = cursor_axis;
             let mut eased = Vec::with_capacity(tile_keys.len());
             for (i, key) in tile_keys.iter().enumerate() {
                 let target = Self::magnification_target(
@@ -1153,8 +1124,8 @@ impl Dock {
         self.motion.anim_active = self.anim_active;
     }
 
-    /// Whether the hover dwell timer or the tooltip / live-preview fade is
-    /// actively advancing and requires the compositor frame clock to keep ticking.
+    /// Whether the hover dwell timer or the tooltip callout fade is actively
+    /// advancing and requires the compositor frame clock to keep ticking.
     pub(super) fn hover_surface_animating(&self) -> bool {
         if self.app_menu.is_open() {
             return false;
@@ -1408,23 +1379,5 @@ pub(super) fn tile_opts() -> LayoutOpts {
         padding: optics_ui::Insets::ZERO,
         cross: Align::Center,
         ..surface_layout()
-    }
-}
-
-pub(super) fn core_rect(rect: Rect) -> tessera_primitives::Rect {
-    tessera_primitives::Rect::new(
-        rect.x.round() as i32,
-        rect.y.round() as i32,
-        rect.w.round().max(1.0) as i32,
-        rect.h.round().max(1.0) as i32,
-    )
-}
-
-pub(super) fn to_ui_rect(rect: tessera_primitives::Rect) -> Rect {
-    Rect {
-        x: rect.origin.x as f32,
-        y: rect.origin.y as f32,
-        w: rect.size.w as f32,
-        h: rect.size.h as f32,
     }
 }

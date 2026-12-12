@@ -14,6 +14,8 @@ pub(super) struct DragOutcome {
     pub(super) drag_strip: Option<usize>,
     pub(super) drag_insert: Option<usize>,
     pub(super) drag_section: Option<DropSection>,
+    pub(super) apps_changed: bool,
+    pub(super) drag_ended: bool,
 }
 
 impl Dock {
@@ -26,10 +28,11 @@ impl Dock {
         tiles: &[Tile],
     ) -> (Vec<usize>, usize) {
         match (drag_strip, drag_section) {
-            (Some(dragged), Some(DropSection::Transient)) if tiles[dragged].pinned => {
-                let mut order: Vec<usize> = (0..n).filter(|slot| *slot != dragged).collect();
-                order.insert((pinned_count - 1).min(order.len()), dragged);
-                (order, pinned_count - 1)
+            (Some(dragged), Some(DropSection::Remove)) if tiles[dragged].pinned => {
+                // Close the vacated slot in the Dock bar while the icon is
+                // pulled away into the macOS "Remove" tear-off zone.
+                let order: Vec<usize> = (0..n).filter(|slot| *slot != dragged).collect();
+                (order, pinned_count.saturating_sub(1))
             }
             (Some(dragged), Some(DropSection::Pinned)) => {
                 let insert = drag_insert.unwrap_or(0);
@@ -65,9 +68,14 @@ impl Dock {
 
     pub(super) fn dismiss_expanded_autohide(&mut self) -> bool {
         let had_menu = self.app_menu.is_open();
+        if self.press.as_ref().is_some_and(|p| p.dragging) {
+            self.drag_retire_frames = 5;
+        }
         self.app_menu.dismiss();
         self.menu_tile = None;
+        self.menu_last_envelope = None;
         self.press = None;
+        self.drag_remove_progress = 0.0;
         self.hovered_tile = None;
         self.hover_elapsed = 0.0;
         self.tooltip_tile = None;
@@ -79,9 +87,6 @@ impl Dock {
                 bounds,
             );
         }
-        self.live_preview = None;
-        self.hover_owner_bounds = None;
-        self.hovered_preview = None;
         self.dismiss_latched = true;
         self.autohide_idle = AUTOHIDE_IDLE_TIMEOUT;
         self.anim_active = true;
@@ -116,6 +121,8 @@ impl Dock {
         let mut drag_strip: Option<usize> = None;
         let mut drag_insert: Option<usize> = None;
         let mut drag_section: Option<DropSection> = None;
+        let mut apps_changed = false;
+        let mut drag_ended = false;
 
         if let Some(mut press) = self.press.take() {
             let mut keep_press = true;
@@ -146,12 +153,27 @@ impl Dock {
                                     if tiles[strip].pinned && tiles[strip].app.is_some() =>
                                 {
                                     drag_strip = Some(strip);
-                                    let section = Self::drop_section_at(
-                                        cursor_axis,
+                                    let rest_bounds = Self::rest_bounds(
                                         n,
                                         pinned_count,
-                                        axis_disp,
+                                        self.position,
+                                        (disp.x, disp.y),
                                     );
+                                    let removing = DockState::drag_away_to_remove(
+                                        self.position,
+                                        (cursor.x, cursor.y),
+                                        rest_bounds,
+                                        (disp.x, disp.y),
+                                        press.section == DropSection::Remove,
+                                    );
+                                    // Within tear-off distance of the Dock a pinned tile always
+                                    // reorders cleanly in the pinned strip (never silently
+                                    // unpins without showing the translucent "Remove" feedback).
+                                    let section = if removing {
+                                        DropSection::Remove
+                                    } else {
+                                        DropSection::Pinned
+                                    };
                                     press.section = section;
                                     drag_section = Some(section);
                                     if section == DropSection::Pinned {
@@ -178,7 +200,11 @@ impl Dock {
                                 }
                                 // The dragged tile vanished mid-gesture (a
                                 // window or catalog change): cancel the press.
-                                _ => keep_press = false,
+                                _ => {
+                                    keep_press = false;
+                                    drag_ended = true;
+                                    self.drag_retire_frames = 5;
+                                }
                             }
                         }
                         PressTarget::Panel => {
@@ -225,7 +251,11 @@ impl Dock {
                                         press.insert = None;
                                     }
                                 }
-                                _ => keep_press = false,
+                                _ => {
+                                    keep_press = false;
+                                    drag_ended = true;
+                                    self.drag_retire_frames = 5;
+                                }
                             }
                         }
                     }
@@ -235,6 +265,8 @@ impl Dock {
                 released_target = Some(press.target.clone());
                 if press.dragging {
                     suppress_release_click = true;
+                    drag_ended = true;
+                    self.drag_retire_frames = 5;
                     match &press.target {
                         PressTarget::PinnedTile(key) => {
                             let strip = tiles.iter().position(|tile| &tile.key == key);
@@ -256,12 +288,15 @@ impl Dock {
                                             if Self::move_element(&mut ids, strip - 1, insert) {
                                                 out.dock_reorder = Some(ids.clone());
                                                 self.pending_order = Some(ids);
+                                                out.scene_changed = true;
+                                                apps_changed = true;
                                             }
                                         }
                                     }
-                                    // Dropped past the divider: unpin. A still
-                                    // running app reappears as a transient tile.
-                                    DropSection::Transient => {
+                                    // Pulled away from the Dock into the macOS "Remove"
+                                    // zone: unpin. A still running app reappears as a
+                                    // transient tile.
+                                    DropSection::Transient | DropSection::Remove => {
                                         let id = self.apps[ai].entry.id.clone();
                                         let ids: Vec<String> = self
                                             .apps
@@ -270,8 +305,12 @@ impl Dock {
                                             .filter(|entry| entry != &id)
                                             .collect();
                                         self.apps.retain(|app| app.entry.id != id);
+                                        self.catalog_revision =
+                                            self.catalog_revision.wrapping_add(1);
                                         out.dock_reorder = Some(ids.clone());
                                         self.pending_order = Some(ids);
+                                        out.scene_changed = true;
+                                        apps_changed = true;
                                     }
                                 }
                             }
@@ -307,8 +346,11 @@ impl Dock {
                                         entry,
                                     },
                                 );
+                                self.catalog_revision = self.catalog_revision.wrapping_add(1);
                                 out.dock_reorder = Some(ids.clone());
                                 self.pending_order = Some(ids);
+                                out.scene_changed = true;
+                                apps_changed = true;
                             }
                         }
                     }
@@ -324,6 +366,8 @@ impl Dock {
             drag_strip,
             drag_insert,
             drag_section,
+            apps_changed,
+            drag_ended,
         }
     }
 
@@ -332,8 +376,6 @@ impl Dock {
         &mut self,
         tiles: &[Tile],
         in_band: bool,
-        over_hover_surface: bool,
-        over_rest_bounds: bool,
         cursor_axis: f32,
         axis_disp: f32,
         n: usize,
@@ -347,28 +389,7 @@ impl Dock {
         // Track per-tile (target, velocity) so the anim-pending check below can
         // tell when every spring has fully rested.
         let mut unsettled = false;
-
-        // When the pointer is within the hover surface (popover preview, tooltip,
-        // or the air-gap bridge leading to it), lock the magnification axis to the
-        // owner tile's resting centre instead of following the live cursor. This
-        // keeps the originating app icon at peak magnification as a prominent
-        // provenance anchor and prevents the Dock underneath from wiggling or
-        // reflowing as the pointer moves across preview cards.
-        let owner_centre = if over_hover_surface && !over_rest_bounds {
-            self.tooltip_tile
-                .as_ref()
-                .or(self.hovered_tile.as_ref())
-                .and_then(|key| tiles.iter().position(|t| &t.key == key))
-                .map(|owner_idx| Self::rest_centre_estimate(owner_idx, n, pinned_count, axis_disp))
-        } else {
-            None
-        };
-        let magnify_axis = Self::magnification_axis(
-            over_hover_surface,
-            over_rest_bounds,
-            owner_centre,
-            cursor_axis,
-        );
+        let magnify_axis = cursor_axis;
 
         let prestepped = self.sizes_stepped_in_prepass;
         self.sizes_stepped_in_prepass = false;
@@ -421,22 +442,17 @@ impl Dock {
             }
             self.was_magnific_animating = unsettled;
         }
-        // An active drag keeps frames ticking: the preview follows the cursor
-        // even when every spring has rested. The hover tooltip / live-preview
-        // dwell and fade also tick frames so `render` never clobbers the
-        // pre-pass animation state before `update_animation_state`.
+        // An active drag keeps frames ticking: the floating dragged icon
+        // follows the cursor even when every spring has rested. The hover
+        // callout dwell and fade also tick frames so `render` never clobbers
+        // the pre-pass animation state before `update_animation_state`.
         self.anim_active =
             unsettled || autohide_moving || drag_active || self.hover_surface_animating();
         self.motion.anim_active = self.anim_active;
 
-        // The drop-preview permutation: during a tile drag the dragged tile
-        // still occupies a strip slot (the bar length is unchanged), but the
-        // other tiles shift aside to open the insertion gap at the preview
-        // slot. The Launchpad holds slot 0. A pinned tile re-enters within
-        // the pinned range; dragged past the divider it previews as the
-        // first transient tile; a transient tile dragged into the pinned
-        // range previews at the hovered pinned slot. `section_slot` is where
-        // the transient section begins in preview order.
+        // The drop-preview permutation: during a reorder drag the dragged tile
+        // opens an insertion gap at the preview slot; pulled away into the
+        // macOS "Remove" zone its vacated slot closes in the bar.
         eased
     }
 
@@ -461,10 +477,10 @@ impl Dock {
         let centre = |i: usize| centres[i];
         let dock_colors = self.design.dock;
         if content_progress > 0.01 {
-            // The drained content fades through the optics-ui opacity switch;
-            // restored after the section divider below.
+            // Paint stationary strip icons first, then the floating dragged tile
+            // last so it always renders above the bar and neighbouring icons.
             f.set_opacity(content_progress);
-            for (i, t) in tiles.iter().enumerate() {
+            let paint_tile = |f: &mut Frame, i: usize, t: &Tile, opacity: f32| {
                 let s = icon_rects[i].w;
                 let cx = icon_rects[i].x + s * 0.5;
                 let cy = icon_rects[i].y + s * 0.5;
@@ -480,12 +496,14 @@ impl Dock {
                     t.icon.or_else(|| self.icons.default_icon())
                 };
                 if let Some(ptr) = icon {
+                    f.set_opacity(opacity);
                     let icon_id = format!("tessera-dock-icon-{}", t.key);
                     f.place(&icon_id, &chrome_place(rect, tile_opts()), |f| {
                         // The pointer crosses from the binary's gfx binding type to
                         // optics-ui's ABI-identical optics_gfx_image.
                         unsafe { f.image(ptr as *mut optics_ui::sys::optics_gfx_image, s, s) }
                     });
+                    f.set_opacity(content_progress);
                 }
 
                 if t.running && Some(i) != drag_strip {
@@ -541,6 +559,18 @@ impl Dock {
                             .show(|_| {});
                     });
                 }
+            };
+            for (i, t) in tiles.iter().enumerate() {
+                if Some(i) == drag_strip {
+                    continue;
+                }
+                paint_tile(f, i, t, content_progress);
+            }
+            if let Some(dragged) = drag_strip
+                && let Some(t) = tiles.get(dragged)
+            {
+                let fade = 1.0 - (1.0 - DRAG_REMOVE_ICON_OPACITY) * self.drag_remove_progress;
+                paint_tile(f, dragged, t, content_progress * fade);
             }
         }
 
@@ -589,10 +619,6 @@ impl Dock {
             );
         }
         f.set_opacity(1.0);
-
-        // Preview cards keep press-edge activation (no drag gesture starts
-        // on them); the per-frame pressed flag is not cleared by the host,
-        // so the button-level transition was tracked at the top of render.
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -619,86 +645,11 @@ impl Dock {
             x: cursor.0,
             y: cursor.1,
         };
-        let previous_hovered_preview = self.hovered_preview;
-        let preview_hit = self
-            .live_preview
-            .as_ref()
-            .and_then(|presentation| live_preview_hit(presentation, cursor.x, cursor.y));
-        self.hovered_preview = preview_hit.filter(|id| {
-            self.all_windows
-                .iter()
-                .find(|window| window.id == *id)
-                .is_some_and(|window| !window.read_only)
-        });
-        self.anim_active |= self.hovered_preview != previous_hovered_preview;
-        let preview_action_hit = self
-            .live_preview
-            .as_ref()
-            .and_then(|presentation| preview_card_action_hit(presentation, cursor.x, cursor.y));
-        let clicked_preview = pressed_edge && !menu_was_open && self.hovered_preview.is_some();
-        if clicked_preview {
-            self.dock_interacted = true;
-            if let Some(action) = preview_action_hit {
-                match action {
-                    PreviewCardAction::ToggleAlwaysOnTop(id) => {
-                        if let Some(window) = self.all_windows.iter().find(|w| w.id == id)
-                            && !window.read_only
-                        {
-                            out.window_actions.push(
-                                crate::component::WindowAction::SetAlwaysOnTop(
-                                    id,
-                                    !window.always_on_top,
-                                ),
-                            );
-                            out.scene_changed = true;
-                        }
-                    }
-                    PreviewCardAction::Close(id) => {
-                        out.window_actions
-                            .push(crate::component::WindowAction::Close(id));
-                        out.scene_changed = true;
-                    }
-                }
-            } else {
-                out.clicked = self.hovered_preview;
-                self.hovered_tile = None;
-                self.hover_elapsed = 0.0;
-                self.tooltip_tile = None;
-                self.reset_tooltip_fade();
-                self.dismiss_hover_surface();
-            }
-        }
-
-        // ADR-0256: Right-clicking an individual Live Preview card opens a
-        // window-scoped context menu bound unambiguously to that WindowId.
-        let right_clicked_preview = right_pressed
-            && self.press.is_none()
-            && self.hovered_preview.is_some()
-            && self.live_preview.is_some();
-        if right_clicked_preview
-            && let Some(win_id) = self.hovered_preview
-            && let Some(card) = self
-                .live_preview
-                .as_ref()
-                .and_then(|p| p.cards.iter().find(|c| c.window == win_id))
-        {
-            let card_rect = to_ui_rect(card.geometry.outer);
-            let label = self
-                .all_windows
-                .iter()
-                .find(|w| w.id == win_id)
-                .and_then(|w| w.title.clone().or_else(|| w.app_id.clone()))
-                .unwrap_or_else(|| i18n.text(Message::UntitledWindow).to_string());
-            self.dock_interacted = true;
-            self.app_menu.open(label, None, [win_id], card_rect, None);
-            self.menu_tile = None;
-            out.scene_changed = true;
-        }
 
         // Arm the press lifecycle: a pinned-app tile press may become a
         // reorder drag; a press on empty panel space may become an edge
         // drag. Anything else stays a pending click.
-        if pressed_edge && !menu_was_open && !clicked_preview && self.press.is_none() {
+        if pressed_edge && !menu_was_open && self.press.is_none() {
             if let Some(i) = hit {
                 let tile = &tiles[i];
                 let target = if tile.pinned && tile.app.is_some() {
@@ -762,7 +713,6 @@ impl Dock {
         }
 
         if right_pressed
-            && !right_clicked_preview
             && self.press.is_none()
             && let Some(i) = hit
         {
@@ -777,9 +727,17 @@ impl Dock {
                     // resolved to an enumerated desktop entry at build time.
                     tile.pin_entry.clone().map(PinAction::Pin)
                 };
+                let entry = tile
+                    .app
+                    .map(|app| self.apps[app].entry.clone())
+                    .or_else(|| {
+                        tile.pin_entry
+                            .as_deref()
+                            .and_then(|id| self.all_apps.iter().find(|e| e.id == id).cloned())
+                    });
                 self.app_menu.open(
                     tile.label.clone(),
-                    tile.app.map(|app| self.apps[app].entry.clone()),
+                    entry,
                     tile.windows.iter().copied(),
                     icon_rects[i],
                     pin_action,
@@ -792,9 +750,7 @@ impl Dock {
             }
         }
 
-        // Reveal an app name or running-window previews after a short dwell.
-        // Once open, the popover retains its owner while the pointer crosses
-        // the gap above the Dock and enters a preview card.
+        let _ = i18n;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -804,56 +760,14 @@ impl Dock {
         tiles: &[Tile],
         icon_rects: &[Rect],
         hit: Option<usize>,
-        over_hover_surface: bool,
-        cursor: (f32, f32),
         disp: (f32, f32),
         position: DockPosition,
-        dt: f32,
     ) {
-        let cursor = Point2D {
-            x: cursor.0,
-            y: cursor.1,
-        };
         let disp = Point2D {
             x: disp.0,
             y: disp.1,
         };
-        // ADR-0256: While a Live Preview is open and the pointer is inside its
-        // Safe Corridor or aiming toward it (Safe Triangle), freeze `hovered_tile`
-        // so diagonal transit across adjacent tiles never swaps or destroys it.
-        let aiming_at_preview = self.pointer_aiming_at_preview((cursor.x, cursor.y));
-        let hold_preview_owner = self.live_preview.is_some()
-            && self.tooltip_tile.is_some()
-            && (over_hover_surface || aiming_at_preview);
-
-        let raw_hovered_tile = if hold_preview_owner {
-            self.preview_exit_grace = 0.0;
-            self.tooltip_tile.clone()
-        } else {
-            hit.map(|i| tiles[i].key.clone()).or_else(|| {
-                over_hover_surface
-                    .then(|| self.tooltip_tile.clone())
-                    .flatten()
-            })
-        };
-
-        // Brief exit grace window when pointer briefly skims outside an active
-        // Live Preview (not onto another tile): keeps the preview steady.
-        let hovered_tile = if raw_hovered_tile.is_none()
-            && self.live_preview.is_some()
-            && self.tooltip_tile.is_some()
-        {
-            self.preview_exit_grace += dt;
-            if self.preview_exit_grace < PREVIEW_EXIT_GRACE_SECS {
-                self.tooltip_tile.clone()
-            } else {
-                self.preview_exit_grace = 0.0;
-                None
-            }
-        } else {
-            self.preview_exit_grace = 0.0;
-            raw_hovered_tile
-        };
+        let hovered_tile = hit.map(|i| tiles[i].key.clone());
 
         if self.hovered_tile != hovered_tile {
             self.hovered_tile = hovered_tile;
@@ -873,84 +787,31 @@ impl Dock {
                     bounds,
                 );
             }
-            self.live_preview = None;
-            self.hover_owner_bounds = None;
-            self.hovered_preview = None;
         }
-        // The bubble's dwell and fade are advanced in `prepare_frame`, before
-        // the damage assessment runs (ADR-0217). Advancing them here could not
-        // work: `prepare_frame` recomputes `anim_active` on the next frame
-        // before anything reads it, so an `|=` written in `render` is
-        // unreachable, and the timer gating the bubble never advanced when
-        // nothing else was moving.
 
         if let Some((index, tile)) = self
             .tooltip_tile
             .as_ref()
             .and_then(|key| tiles.iter().enumerate().find(|(_, tile)| &tile.key == key))
         {
-            // Once the popover exists, freeze its owner geometry. The Dock's
-            // magnification spring can keep settling underneath it, but the
-            // compositor preview, glass body, labels, and pointer bridge must
-            // remain on one exact rectangle instead of chasing that spring a
-            // frame apart.
-            let owner = self.hover_owner_bounds.unwrap_or(icon_rects[index]);
-            self.hover_owner_bounds = Some(owner);
+            let owner = icon_rects[index];
             let side = Self::popup_side_for(position);
-            if tile.windows.is_empty() {
-                let rect = tooltip_rect(
-                    f,
-                    &self.design,
-                    &tile.label,
-                    owner,
-                    (disp.x, disp.y),
-                    self.tooltip_alpha(),
-                    side,
-                );
-                self.hover_surface_bounds = Some(rect);
-                Self::record_hover_surface_damage(
-                    &mut self.hover_damage_rect,
-                    &mut self.hover_drain_frames,
-                    rect,
-                );
-                self.live_preview = None;
-                self.hovered_preview = None;
-                render_tooltip(f, &self.design, &tile.label, rect, self.tooltip_alpha());
-            } else {
-                let mut presentation = live_preview_layout(
-                    &self.design,
-                    (disp.x, disp.y),
-                    owner,
-                    &tile.windows,
-                    self.tooltip_alpha(),
-                    position,
-                );
-                let panel_rect = to_ui_rect(presentation.panel);
-                self.hover_surface_bounds = Some(panel_rect);
-                Self::record_hover_surface_damage(
-                    &mut self.hover_damage_rect,
-                    &mut self.hover_drain_frames,
-                    panel_rect,
-                );
-                let previous_hovered_preview = self.hovered_preview;
-                self.hovered_preview =
-                    live_preview_hit(&presentation, cursor.x, cursor.y).filter(|id| {
-                        self.all_windows
-                            .iter()
-                            .find(|window| window.id == *id)
-                            .is_some_and(|window| !window.read_only)
-                    });
-                self.anim_active |= self.hovered_preview != previous_hovered_preview;
-                presentation.focused = self.hovered_preview;
-                render_live_preview_chrome(
-                    f,
-                    &self.design,
-                    &presentation,
-                    &self.all_windows,
-                    self.hovered_preview,
-                );
-                self.live_preview = Some(presentation);
-            }
+            let layout =
+                tooltip_layout(f, &self.design, &tile.label, owner, (disp.x, disp.y), side);
+            let damage = render_tooltip(
+                f,
+                "tessera-dock-app-name",
+                &self.design,
+                &tile.label,
+                layout,
+                self.tooltip_alpha(),
+            );
+            self.hover_surface_bounds = Some(layout.outer);
+            Self::record_hover_surface_damage(
+                &mut self.hover_damage_rect,
+                &mut self.hover_drain_frames,
+                damage,
+            );
         } else {
             if let Some(bounds) = self.hover_surface_bounds.take() {
                 Self::record_hover_surface_damage(
@@ -959,9 +820,6 @@ impl Dock {
                     bounds,
                 );
             }
-            self.live_preview = None;
-            self.hover_owner_bounds = None;
-            self.hovered_preview = None;
             if self.hover_drain_frames > 0 {
                 self.hover_drain_frames -= 1;
                 if self.hover_drain_frames == 0 {
@@ -969,11 +827,6 @@ impl Dock {
                 }
             }
         }
-        // `update_hover_surfaces` is the authoritative pass that resolves
-        // `self.hovered_tile` against the painted tile geometry; fold
-        // `hover_surface_animating()` here so `Runtime::update_animation_state`
-        // (called at the end of `render_and_present`) sees `anim_pending() == true`
-        // on the very frame the pointer lands on a tile or while the bubble fades.
         self.anim_active |= self.hover_surface_animating();
     }
 }

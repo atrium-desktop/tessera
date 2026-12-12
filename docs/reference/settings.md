@@ -28,6 +28,7 @@ and `Ctrl+V` pastes from any other client.
 | `power` | System | Explicit Apply button | Tessera idle policy, session lock, output power, and logind sleep |
 | `appearance` | Personalization | Explicit Apply button | Tessera desktop preferences and portal projection |
 | `dock` | Personalization | Instant | Tessera `[dock]` configuration |
+| `hot-zones` | Personalization | Explicit Apply button | Tessera [hot zone bindings](config.md#hot-zones) |
 | `accessibility` | Personalization | Instant | Tessera accessibility preferences |
 | `users` | System | Explicit | Not available yet; needs an AccountsService and authorization adapter |
 | `window-rules` | System | Explicit | Not available yet; needs a revisioned window-rule backend |
@@ -35,6 +36,29 @@ and `Ctrl+V` pastes from any other client.
 Pages without a backend stay listed and say so, so the page set does not
 change shape with the build. Search matches each page's title, its id, and
 its keywords.
+
+## Hot Zones
+
+Open **Settings → Hot Zones** or run `tessera-settings hot-zones`.
+Choose an edge and position, or choose a corner. Set **Main action** to
+**Unassigned** to let clicks pass through and disable hover at that spot.
+A click binding can have a different **Right-click action**. Hover
+bindings perform one action after a dwell.
+
+The default **Top → End** and **Top right** bindings open Control Center
+on left-click and Notifications on right-click. To move Notifications
+and its popups together, assign Notifications as the main action at the
+desired position. The first main assignment determines placement, followed
+by the first right-click assignment and finally the top end. Clear earlier
+main assignments if needed. The Dock can have one trigger. Clear it before
+moving it to another edge.
+
+The available positions follow the primary display's logical size. An
+inactive saved position stays editable and resumes working when it fits.
+Choose **Apply** to save all edits together or **Revert** to discard them.
+**Restore defaults** followed by **Apply** returns to the built-in layout
+that follows the Dock. Clearing every assignment instead disables all
+perimeter triggers. Keyboard shortcuts remain available in either case.
 
 ## Settings Transactions
 
@@ -75,7 +99,8 @@ scope claim is refused has nothing it may observe and reports the refusal.
 
 | Surface | Access | Scope |
 |---------|--------|-------|
-| Control Center | `Super+S`; also over IPC | Wi-Fi, Bluetooth, Cast, Do Not Disturb, color scheme, volume, brightness, microphone, keyboard backlight, work mode, tray, notifications |
+| Control Center | `Super+S`, left-click the shared edge or use IPC | Wi-Fi, Bluetooth, Cast, Do Not Disturb, color scheme, volume, brightness, microphone, keyboard backlight, work mode, tray |
+| Notifications | `Super+N` or right-click the shared edge or top-right corner | Read and dismiss messages |
 
 Live controls change service state, not persistent configuration. Their wire
 schema is in [live system controls](ipc.md#live-system-controls).
@@ -83,4 +108,4 @@ schema is in [live system controls](ipc.md#live-system-controls).
 [ADR-0238](../adr/0238-settings-is-a-standalone-application-behind-its-own-scope.md)
 records the move to a standalone application and the Settings scope;
 [ADR-0239](../adr/0239-the-control-center-is-a-right-anchored-sheet.md)
-records the Control Center sheet.
+records the Control Center sheet. [ADR-0308](../adr/0308-adaptive-hot-zones-and-notification-placement.md) describes shared edge bindings.

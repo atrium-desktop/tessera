@@ -81,6 +81,9 @@ struct DomainChangeRing {
 pub struct ActorChangeLog {
     compositor_lifetime: u64,
     domains: BTreeMap<InteractionDomainId, DomainChangeRing>,
+    // Cursors can precede the first recorded event. Reserve a fresh sequence
+    // even for those domains when all views are interrupted.
+    floor: u64,
 }
 
 impl ActorChangeLog {
@@ -88,6 +91,7 @@ impl ActorChangeLog {
         Self {
             compositor_lifetime,
             domains: BTreeMap::new(),
+            floor: 0,
         }
     }
 
@@ -101,14 +105,54 @@ impl ActorChangeLog {
         principal: Option<&ActorPrincipal>,
         domain: InteractionDomainId,
     ) -> String {
-        let seq = self.domains.get(&domain).map_or(0, |r| r.next_seq);
+        let seq = self.domains.get(&domain).map_or(self.floor, |r| r.next_seq);
         encode_cursor(self.compositor_lifetime, domain, principal, seq)
+    }
+
+    /// Retire all cursors, including those issued before the first event.
+    pub fn invalidate_all(&mut self) {
+        self.floor = self
+            .domains
+            .values()
+            .map(|ring| ring.next_seq)
+            .max()
+            .unwrap_or(self.floor)
+            .saturating_add(1);
+        self.domains.clear();
+    }
+
+    /// A pause or loss of a group interrupts the old view even after resume.
+    pub fn invalidate_domain(&mut self, domain: InteractionDomainId) {
+        let ring = self.domains.entry(domain).or_default();
+        ring.next_seq = ring.next_seq.max(self.floor).saturating_add(1);
+        ring.oldest_seq = ring.next_seq.saturating_add(1);
+        ring.entries.clear();
+    }
+
+    /// Recheck a cursor at the writer boundary, including time spent queued.
+    pub fn validate_cursor(
+        &self,
+        principal: Option<&ActorPrincipal>,
+        domain: InteractionDomainId,
+        cursor: &str,
+    ) -> Result<u64, String> {
+        let seq = decode_cursor(cursor, self.compositor_lifetime, domain, principal)?;
+        let (oldest, newest) = self
+            .domains
+            .get(&domain)
+            .map_or((self.floor, self.floor), |r| {
+                (r.oldest_seq.saturating_sub(1), r.next_seq)
+            });
+        if !(oldest..=newest).contains(&seq) {
+            return Err("view history interrupted or expired; fresh observation required".into());
+        }
+        Ok(seq)
     }
 
     /// Record a compositor-ordered change fact for `domain` and return its sequence number.
     pub fn record(&mut self, domain: InteractionDomainId, fact: ActorChangeFact) -> u64 {
         let ring = self.domains.entry(domain).or_default();
-        ring.next_seq = ring.next_seq.saturating_add(1);
+        ring.next_seq = ring.next_seq.max(self.floor).saturating_add(1);
         let seq = ring.next_seq;
         if ring.entries.len() >= MAX_RETAINED_CHANGES_PER_DOMAIN {
             ring.entries.pop_front();
@@ -134,23 +178,10 @@ impl ActorChangeLog {
         predicate: &ActorWaitPredicate,
         permits_window: impl Fn(WindowId) -> bool,
     ) -> Result<Option<(ActorChangeFact, String)>, String> {
-        let after_seq = decode_cursor(after_cursor, self.compositor_lifetime, domain, principal)?;
+        let after_seq = self.validate_cursor(principal, domain, after_cursor)?;
         let Some(ring) = self.domains.get(&domain) else {
-            return if after_seq == 0 {
-                Ok(None)
-            } else {
-                Err("view cursor is ahead of domain change history".into())
-            };
+            return Ok(None);
         };
-        if after_seq > ring.next_seq {
-            return Err("view cursor is ahead of domain change history".into());
-        }
-        if !ring.entries.is_empty() && after_seq.saturating_add(1) < ring.oldest_seq {
-            return Err(
-                "view cursor fell behind retained change history; fresh observation required"
-                    .into(),
-            );
-        }
         for entry in &ring.entries {
             if entry.seq <= after_seq {
                 continue;
@@ -204,20 +235,17 @@ fn rects_intersect(a: Rect, b: Rect) -> bool {
     a.origin.x < bx2 && ax2 > b.origin.x && a.origin.y < by2 && ay2 > b.origin.y
 }
 
-fn principal_tag(principal: Option<&ActorPrincipal>) -> &str {
-    principal.map_or("_local", ActorPrincipal::as_str)
-}
-
 fn encode_cursor(
     lifetime: u64,
     domain: InteractionDomainId,
     principal: Option<&ActorPrincipal>,
     seq: u64,
 ) -> String {
+    // Empty is reserved for local callers. ActorPrincipal permits ':'.
     format!(
-        "v1:{lifetime}:{}:{}:{seq}",
+        "v2/{lifetime}/{}/{}/{seq}",
         domain.0,
-        principal_tag(principal)
+        principal.map_or("", ActorPrincipal::as_str)
     )
 }
 
@@ -227,43 +255,63 @@ fn decode_cursor(
     expected_domain: InteractionDomainId,
     expected_principal: Option<&ActorPrincipal>,
 ) -> Result<u64, String> {
-    let mut parts = cursor.splitn(5, ':');
-    let version = parts
-        .next()
-        .ok_or_else(|| "invalid view cursor".to_owned())?;
-    if version != "v1" {
-        return Err("unsupported view cursor version".into());
-    }
-    let lifetime: u64 = parts
-        .next()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| "invalid view cursor lifetime".to_owned())?;
-    if lifetime != expected_lifetime {
-        return Err("view cursor belongs to a previous compositor lifetime".into());
-    }
-    let domain_id: u64 = parts
-        .next()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| "invalid view cursor domain".to_owned())?;
-    if domain_id != expected_domain.0 {
-        return Err("view cursor belongs to a different interaction domain".into());
-    }
-    let p_tag = parts
-        .next()
-        .ok_or_else(|| "invalid view cursor principal".to_owned())?;
-    if p_tag != principal_tag(expected_principal) {
-        return Err("view cursor belongs to a different principal".into());
-    }
-    let seq: u64 = parts
-        .next()
-        .and_then(|s| s.parse().ok())
+    let seq = cursor
+        .rsplit_once('/')
+        .and_then(|(_, s)| s.parse().ok())
         .ok_or_else(|| "invalid view cursor sequence".to_owned())?;
+    if cursor != encode_cursor(expected_lifetime, expected_domain, expected_principal, seq) {
+        return Err("view cursor does not belong to this compositor, domain and principal".into());
+    }
     Ok(seq)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_distinguishes_local_callers_and_valid_principal_names() {
+        let log = ActorChangeLog::new(9);
+        let domain = InteractionDomainId(1);
+        for name in ["agent:editor", "_local"] {
+            let actor = ActorPrincipal::new(name).unwrap();
+            let cursor = log.current_cursor(Some(&actor), domain);
+            assert_eq!(log.validate_cursor(Some(&actor), domain, &cursor), Ok(0));
+            assert!(log.validate_cursor(None, domain, &cursor).is_err());
+        }
+    }
+
+    #[test]
+    fn interruption_breaks_pre_event_and_retained_cursors_even_after_resume() {
+        let mut log = ActorChangeLog::new(7);
+        let domain = InteractionDomainId(2);
+        let before = log.current_cursor(None, domain);
+        log.invalidate_all();
+        assert!(log.validate_cursor(None, domain, &before).is_err());
+        log.record(
+            domain,
+            ActorChangeFact::WindowClosed {
+                window: WindowId(3),
+            },
+        );
+        let cursor = log.current_cursor(None, domain);
+        let other = log.current_cursor(None, InteractionDomainId(3));
+        log.invalidate_domain(domain);
+        assert!(log.validate_cursor(None, domain, &cursor).is_err());
+        assert!(
+            log.validate_cursor(None, InteractionDomainId(3), &other)
+                .is_ok()
+        );
+        let resumed = log.current_cursor(None, domain);
+        log.record(
+            domain,
+            ActorChangeFact::WindowClosed {
+                window: WindowId(4),
+            },
+        );
+        assert!(log.validate_cursor(None, domain, &cursor).is_err());
+        assert!(log.validate_cursor(None, domain, &resumed).is_ok());
+    }
 
     #[test]
     fn change_log_catches_immediate_commits_and_detects_overflow_gaps() {

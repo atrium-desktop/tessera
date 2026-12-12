@@ -1,4 +1,4 @@
-//! Unified eight-zone screen perimeter Hot Zones (ADR-0254).
+//! Adaptive perimeter Hot Zones (ADR-0308).
 //!
 //! Renders bezel-flush visual affordances along the four screen edges (right
 //! angles against the physical edge, continuous curvature on the desktop-facing
@@ -9,9 +9,9 @@
 //!   is outside every bound slot's proximity band; submits zero damage and
 //!   requests zero animation frames.
 //! - `[INV-HOTZONE-02]` Mutual exclusion: edge slots strictly avoid corner
-//!   spans, and each slot binds at most one target component.
+//!   spans, and each position has at most one binding.
 //! - `[INV-HOTZONE-04]` Fullscreen silence: under `SpaceUse::Fullscreen`, all
-//!   eight slots remain hidden and non-interactive.
+//!   slots remain hidden and non-interactive.
 
 use optics_ui::{CornerRadii, Frame, Input, LayoutOpts, Rect};
 use tessera_design::{Design, materials};
@@ -20,13 +20,13 @@ use tessera_desktop::hot_zone::{
 };
 use tessera_desktop::window::{SpaceUse, Window};
 use tessera_desktop::workspace::WorkspaceSnapshot;
-use tessera_i18n::Localizer;
+use tessera_i18n::{Localizer, Message};
 
 use crate::component::{Chrome, ChromeEvents, ChromeUpdate};
 use crate::widgets::geom::contains;
 use crate::widgets::motion::approach;
 
-/// Maximum visual length of a centred edge Hot Zone tab (logical px).
+/// Maximum visual length of an edge Hot Zone tab (logical px).
 pub const EDGE_TAB_LENGTH: f32 = 128.0;
 /// Visual thickness of a revealed edge tab protruding inward from the bezel.
 pub const EDGE_TAB_THICKNESS: f32 = 6.0;
@@ -51,6 +51,8 @@ pub const CORNER_TRIGGER_SIZE: f32 = 10.0;
 
 /// Exponential approach speed for proximity reveal/hide.
 const REVEAL_RATE: f32 = 16.0;
+/// A two-action click target only describes its buttons after deliberate rest.
+const HINT_DELAY_SECS: f32 = 0.45;
 /// Bounded swapchain retirement drain frames after a zone fully hides (ADR-0227).
 const RETIRE_DRAIN_FRAMES: u8 = 4;
 
@@ -60,20 +62,212 @@ struct SlotRuntime {
     in_trigger: bool,
     dwell_secs: f32,
     hover_latched: bool,
-    press_armed: bool,
+    armed_button: Option<usize>,
     retire_frames: u8,
     dirty: bool,
 }
 
-/// The unified eight-zone Hot Zone chrome component.
+/// One geometry calculation drives painting, hit testing, hints and damage.
+/// No geometry exists for a slot the current logical edge cannot accommodate.
+#[derive(Clone, Copy, Debug)]
+struct Zone {
+    slot: HotZoneSlot,
+    display: (f32, f32),
+    center: f32,
+    span: f32,
+}
+
+impl Zone {
+    fn resolve(binding: HotZoneBinding, display: (f32, f32)) -> Option<Self> {
+        let slot = binding.slot;
+        if display.0.min(display.1) < CORNER_ARC_RADIUS * 2.0 {
+            return None;
+        }
+        if slot.is_corner() {
+            return Some(Self {
+                slot,
+                display,
+                center: 0.0,
+                span: 0.0,
+            });
+        }
+        let length = if matches!(slot, HotZoneSlot::Top | HotZoneSlot::Bottom) {
+            display.0
+        } else {
+            display.1
+        };
+        let center = length * binding.position.fraction(length)?;
+        let span = EDGE_TAB_LENGTH
+            .min(2.0 * (center.min(length - center) - CORNER_ARC_RADIUS - CORNER_EDGE_CLEARANCE));
+        (span > 0.0).then_some(Self {
+            slot,
+            display,
+            center,
+            span,
+        })
+    }
+
+    fn shape(self, thickness: f32, r: f32) -> (Rect, CornerRadii) {
+        let (w, h) = self.display;
+        let x = self.center - self.span * 0.5;
+        let t = thickness;
+        let radius = t.min(EDGE_TAB_INNER_RADIUS);
+        use HotZoneSlot::*;
+        match self.slot {
+            Top => (
+                Rect {
+                    x,
+                    y: 0.0,
+                    w: self.span,
+                    h: t,
+                },
+                CornerRadii::bottom(radius),
+            ),
+            Bottom => (
+                Rect {
+                    x,
+                    y: h - t,
+                    w: self.span,
+                    h: t,
+                },
+                CornerRadii::top(radius),
+            ),
+            Left => (
+                Rect {
+                    x: 0.0,
+                    y: x,
+                    w: t,
+                    h: self.span,
+                },
+                CornerRadii::right(radius),
+            ),
+            Right => (
+                Rect {
+                    x: w - t,
+                    y: x,
+                    w: t,
+                    h: self.span,
+                },
+                CornerRadii::left(radius),
+            ),
+            TopLeft => (
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: r,
+                    h: r,
+                },
+                CornerRadii::new(0.0, 0.0, r, 0.0),
+            ),
+            TopRight => (
+                Rect {
+                    x: w - r,
+                    y: 0.0,
+                    w: r,
+                    h: r,
+                },
+                CornerRadii::new(0.0, 0.0, 0.0, r),
+            ),
+            BottomLeft => (
+                Rect {
+                    x: 0.0,
+                    y: h - r,
+                    w: r,
+                    h: r,
+                },
+                CornerRadii::new(0.0, r, 0.0, 0.0),
+            ),
+            BottomRight => (
+                Rect {
+                    x: w - r,
+                    y: h - r,
+                    w: r,
+                    h: r,
+                },
+                CornerRadii::new(r, 0.0, 0.0, 0.0),
+            ),
+        }
+    }
+    fn paint(self, reveal: f32) -> (Rect, CornerRadii) {
+        self.shape(EDGE_TAB_THICKNESS * reveal, CORNER_ARC_RADIUS * reveal)
+    }
+    fn trigger(self) -> Rect {
+        self.shape(EDGE_TRIGGER_DEPTH, CORNER_TRIGGER_SIZE).0
+    }
+    fn near(self, (x, y): (f32, f32), proximity: f32) -> bool {
+        let (w, h) = self.display;
+        if x < 0.0 || y < 0.0 || x > w || y > h {
+            return false;
+        }
+        let p = proximity.max(EDGE_TRIGGER_DEPTH);
+        if self.slot.is_corner() {
+            let dx = if matches!(self.slot, HotZoneSlot::TopLeft | HotZoneSlot::BottomLeft) {
+                x
+            } else {
+                w - x
+            };
+            let dy = if matches!(self.slot, HotZoneSlot::TopLeft | HotZoneSlot::TopRight) {
+                y
+            } else {
+                h - y
+            };
+            return dx * dx + dy * dy <= p * p;
+        }
+        let (along, depth) = match self.slot {
+            HotZoneSlot::Top => (x, y),
+            HotZoneSlot::Bottom => (x, h - y),
+            HotZoneSlot::Left => (y, x),
+            _ => (y, w - x),
+        };
+        depth <= p && (along - self.center).abs() <= self.span * 0.5
+    }
+    fn damage(self) -> Rect {
+        let r = self.paint(1.0).0;
+        let x = (r.x - 2.0).floor().max(0.0);
+        let y = (r.y - 2.0).floor().max(0.0);
+        Rect {
+            x,
+            y,
+            w: (r.x + r.w + 2.0).ceil().min(self.display.0) - x,
+            h: (r.y + r.h + 2.0).ceil().min(self.display.1) - y,
+        }
+    }
+    fn hint(self) -> Rect {
+        let r = self.trigger();
+        let w = (self.display.0 - 32.0).clamp(1.0, 228.0);
+        let h = 60.0;
+        Rect {
+            x: (r.x + r.w * 0.5 - w * 0.5).clamp(16.0, (self.display.0 - w - 16.0).max(16.0)),
+            y: (r.y + r.h * 0.5 - h * 0.5).clamp(28.0, (self.display.1 - h - 28.0).max(28.0)),
+            w,
+            h,
+        }
+    }
+}
+
+fn target_label(target: HotZoneTarget) -> Message {
+    match target {
+        HotZoneTarget::ControlCenter => Message::ControlCenter,
+        HotZoneTarget::Notifications => Message::Notifications,
+        HotZoneTarget::Dock => Message::Dock,
+        HotZoneTarget::GlanceHud => Message::ZoneGlance,
+        HotZoneTarget::Overview => Message::ZoneOverview,
+        HotZoneTarget::Pivot => Message::Applications,
+        HotZoneTarget::ShowDesktop => Message::ZoneShowDesktop,
+    }
+}
+
+/// Per-binding interaction state. Unbound positions allocate no runtime.
 pub struct HotZones {
     policy: HotZonePolicy,
-    slots: [SlotRuntime; 8],
+    slots: Vec<SlotRuntime>,
+    display: (f32, f32),
+    retired: Vec<(Rect, u8)>,
     space_use: SpaceUse,
     dock_expanded: bool,
     launcher_active: bool,
     reduced_motion: bool,
-    prev_down: bool,
+    prev_down: [bool; 2],
     visual_dirty: bool,
     pending_summon: Option<(HotZoneSlot, HotZoneTarget)>,
     design: Design,
@@ -89,13 +283,15 @@ impl HotZones {
     #[must_use]
     pub fn new(policy: HotZonePolicy) -> Self {
         Self {
+            slots: vec![SlotRuntime::default(); policy.bindings.len()],
             policy,
-            slots: std::array::from_fn(|_| SlotRuntime::default()),
+            display: (0.0, 0.0),
+            retired: Vec::new(),
             space_use: SpaceUse::Available,
             dock_expanded: false,
             launcher_active: false,
             reduced_motion: false,
-            prev_down: false,
+            prev_down: [false; 2],
             visual_dirty: false,
             pending_summon: None,
             design: Design::dark(),
@@ -104,22 +300,29 @@ impl HotZones {
 
     /// Replace the active Hot Zone policy (startup or live config reload).
     pub fn set_policy(&mut self, policy: HotZonePolicy) {
-        self.policy = policy;
-        self.pending_summon = None;
-        for slot_kind in HotZoneSlot::ALL {
-            let idx = Self::slot_index(slot_kind);
-            let still_bound = self.policy.binding_for(slot_kind).is_some();
-            let slot = &mut self.slots[idx];
-            slot.dwell_secs = 0.0;
-            slot.hover_latched = false;
-            slot.press_armed = false;
-            if !still_bound && slot.reveal > 0.0 {
-                slot.reveal = 0.0;
-                slot.in_trigger = false;
-                slot.retire_frames = RETIRE_DRAIN_FRAMES;
-            }
+        if self.policy == policy {
+            return;
         }
+        self.retire_layout();
+        self.slots
+            .resize(policy.bindings.len(), SlotRuntime::default());
+        self.policy = policy;
         self.visual_dirty = true;
+    }
+
+    fn retire_layout(&mut self) {
+        for (&binding, runtime) in self.policy.bindings.iter().zip(&mut self.slots) {
+            if (runtime.reveal > 0.002 || runtime.retire_frames > 0 || runtime.dirty)
+                && let Some(zone) = Zone::resolve(binding, self.display)
+            {
+                self.retired.push((zone.damage(), RETIRE_DRAIN_FRAMES));
+                if binding.secondary.is_some() {
+                    self.retired.push((zone.hint(), RETIRE_DRAIN_FRAMES));
+                }
+            }
+            *runtime = SlotRuntime::default();
+        }
+        self.pending_summon = None;
     }
 
     #[must_use]
@@ -127,18 +330,17 @@ impl HotZones {
         &self.policy
     }
 
-    #[inline]
-    const fn slot_index(slot: HotZoneSlot) -> usize {
-        match slot {
-            HotZoneSlot::Top => 0,
-            HotZoneSlot::Bottom => 1,
-            HotZoneSlot::Left => 2,
-            HotZoneSlot::Right => 3,
-            HotZoneSlot::TopLeft => 4,
-            HotZoneSlot::TopRight => 5,
-            HotZoneSlot::BottomLeft => 6,
-            HotZoneSlot::BottomRight => 7,
-        }
+    #[cfg(test)]
+    fn runtime(&self, slot: HotZoneSlot) -> &SlotRuntime {
+        let index = self
+            .policy
+            .bindings
+            .iter()
+            .position(|b| {
+                b.slot == slot && b.position == tessera_desktop::hot_zone::EdgePosition::Center
+            })
+            .unwrap();
+        &self.slots[index]
     }
 
     /// Whether `binding` is currently suppressed (fullscreen, modal launcher,
@@ -147,344 +349,8 @@ impl HotZones {
         if self.space_use == SpaceUse::Fullscreen || self.launcher_active {
             return true;
         }
-        if binding.target == HotZoneTarget::Dock && self.dock_expanded {
-            return true;
-        }
-        false
-    }
-
-    /// Effective centred length of an edge tab on `axis_len`, guaranteed never
-    /// to enter the corner spans (`[INV-HOTZONE-02]`).
-    #[must_use]
-    pub fn edge_span(axis_len: f32) -> f32 {
-        let reserved = (CORNER_ARC_RADIUS + CORNER_EDGE_CLEARANCE) * 2.0;
-        let max_len = (axis_len - reserved).max(0.0);
-        EDGE_TAB_LENGTH.min(max_len)
-    }
-
-    /// Clipped visible bounding box of a revealed Hot Zone slot inside the
-    /// output, used for damage reporting and geometry verification.
-    #[must_use]
-    pub fn visual_bounds(slot: HotZoneSlot, display: (f32, f32)) -> Rect {
-        match slot {
-            HotZoneSlot::Top => {
-                let w = Self::edge_span(display.0);
-                Rect {
-                    x: (display.0 - w) * 0.5,
-                    y: 0.0,
-                    w,
-                    h: EDGE_TAB_THICKNESS,
-                }
-            }
-            HotZoneSlot::Bottom => {
-                let w = Self::edge_span(display.0);
-                Rect {
-                    x: (display.0 - w) * 0.5,
-                    y: (display.1 - EDGE_TAB_THICKNESS).max(0.0),
-                    w,
-                    h: EDGE_TAB_THICKNESS,
-                }
-            }
-            HotZoneSlot::Left => {
-                let h = Self::edge_span(display.1);
-                Rect {
-                    x: 0.0,
-                    y: (display.1 - h) * 0.5,
-                    w: EDGE_TAB_THICKNESS,
-                    h,
-                }
-            }
-            HotZoneSlot::Right => {
-                let h = Self::edge_span(display.1);
-                Rect {
-                    x: (display.0 - EDGE_TAB_THICKNESS).max(0.0),
-                    y: (display.1 - h) * 0.5,
-                    w: EDGE_TAB_THICKNESS,
-                    h,
-                }
-            }
-            HotZoneSlot::TopLeft => Rect {
-                x: 0.0,
-                y: 0.0,
-                w: CORNER_ARC_RADIUS,
-                h: CORNER_ARC_RADIUS,
-            },
-            HotZoneSlot::TopRight => Rect {
-                x: (display.0 - CORNER_ARC_RADIUS).max(0.0),
-                y: 0.0,
-                w: CORNER_ARC_RADIUS,
-                h: CORNER_ARC_RADIUS,
-            },
-            HotZoneSlot::BottomLeft => Rect {
-                x: 0.0,
-                y: (display.1 - CORNER_ARC_RADIUS).max(0.0),
-                w: CORNER_ARC_RADIUS,
-                h: CORNER_ARC_RADIUS,
-            },
-            HotZoneSlot::BottomRight => Rect {
-                x: (display.0 - CORNER_ARC_RADIUS).max(0.0),
-                y: (display.1 - CORNER_ARC_RADIUS).max(0.0),
-                w: CORNER_ARC_RADIUS,
-                h: CORNER_ARC_RADIUS,
-            },
-        }
-    }
-
-    /// Bezel-flush trigger hitbox (`[INV-HOTZONE-02]`): tightly hugs the
-    /// physical screen boundary so it never overlaps interior window buttons.
-    #[must_use]
-    pub fn trigger_hitbox(slot: HotZoneSlot, display: (f32, f32)) -> Rect {
-        match slot {
-            HotZoneSlot::Top => {
-                let w = Self::edge_span(display.0);
-                Rect {
-                    x: (display.0 - w) * 0.5,
-                    y: 0.0,
-                    w,
-                    h: EDGE_TRIGGER_DEPTH,
-                }
-            }
-            HotZoneSlot::Bottom => {
-                let w = Self::edge_span(display.0);
-                Rect {
-                    x: (display.0 - w) * 0.5,
-                    y: (display.1 - EDGE_TRIGGER_DEPTH).max(0.0),
-                    w,
-                    h: EDGE_TRIGGER_DEPTH,
-                }
-            }
-            HotZoneSlot::Left => {
-                let h = Self::edge_span(display.1);
-                Rect {
-                    x: 0.0,
-                    y: (display.1 - h) * 0.5,
-                    w: EDGE_TRIGGER_DEPTH,
-                    h,
-                }
-            }
-            HotZoneSlot::Right => {
-                let h = Self::edge_span(display.1);
-                Rect {
-                    x: (display.0 - EDGE_TRIGGER_DEPTH).max(0.0),
-                    y: (display.1 - h) * 0.5,
-                    w: EDGE_TRIGGER_DEPTH,
-                    h,
-                }
-            }
-            HotZoneSlot::TopLeft => Rect {
-                x: 0.0,
-                y: 0.0,
-                w: CORNER_TRIGGER_SIZE,
-                h: CORNER_TRIGGER_SIZE,
-            },
-            HotZoneSlot::TopRight => Rect {
-                x: (display.0 - CORNER_TRIGGER_SIZE).max(0.0),
-                y: 0.0,
-                w: CORNER_TRIGGER_SIZE,
-                h: CORNER_TRIGGER_SIZE,
-            },
-            HotZoneSlot::BottomLeft => Rect {
-                x: 0.0,
-                y: (display.1 - CORNER_TRIGGER_SIZE).max(0.0),
-                w: CORNER_TRIGGER_SIZE,
-                h: CORNER_TRIGGER_SIZE,
-            },
-            HotZoneSlot::BottomRight => Rect {
-                x: (display.0 - CORNER_TRIGGER_SIZE).max(0.0),
-                y: (display.1 - CORNER_TRIGGER_SIZE).max(0.0),
-                w: CORNER_TRIGGER_SIZE,
-                h: CORNER_TRIGGER_SIZE,
-            },
-        }
-    }
-
-    /// Proximity detection region: entering this region reveals the visual
-    /// affordance smoothly without capturing pointer events.
-    #[must_use]
-    pub fn proximity_contains(
-        slot: HotZoneSlot,
-        cursor: (f32, f32),
-        display: (f32, f32),
-        proximity_px: f32,
-    ) -> bool {
-        let p = proximity_px.max(EDGE_TRIGGER_DEPTH);
-        match slot {
-            HotZoneSlot::Top => {
-                let w = Self::edge_span(display.0);
-                let x0 = ((display.0 - w) * 0.5 - p * 0.5).max(CORNER_ARC_RADIUS);
-                let x1 = ((display.0 + w) * 0.5 + p * 0.5).min(display.0 - CORNER_ARC_RADIUS);
-                cursor.0 >= x0 && cursor.0 <= x1 && cursor.1 >= 0.0 && cursor.1 <= p
-            }
-            HotZoneSlot::Bottom => {
-                let w = Self::edge_span(display.0);
-                let x0 = ((display.0 - w) * 0.5 - p * 0.5).max(CORNER_ARC_RADIUS);
-                let x1 = ((display.0 + w) * 0.5 + p * 0.5).min(display.0 - CORNER_ARC_RADIUS);
-                cursor.0 >= x0
-                    && cursor.0 <= x1
-                    && cursor.1 >= (display.1 - p).max(0.0)
-                    && cursor.1 <= display.1
-            }
-            HotZoneSlot::Left => {
-                let h = Self::edge_span(display.1);
-                let y0 = ((display.1 - h) * 0.5 - p * 0.5).max(CORNER_ARC_RADIUS);
-                let y1 = ((display.1 + h) * 0.5 + p * 0.5).min(display.1 - CORNER_ARC_RADIUS);
-                cursor.1 >= y0 && cursor.1 <= y1 && cursor.0 >= 0.0 && cursor.0 <= p
-            }
-            HotZoneSlot::Right => {
-                let h = Self::edge_span(display.1);
-                let y0 = ((display.1 - h) * 0.5 - p * 0.5).max(CORNER_ARC_RADIUS);
-                let y1 = ((display.1 + h) * 0.5 + p * 0.5).min(display.1 - CORNER_ARC_RADIUS);
-                cursor.1 >= y0
-                    && cursor.1 <= y1
-                    && cursor.0 >= (display.0 - p).max(0.0)
-                    && cursor.0 <= display.0
-            }
-            HotZoneSlot::TopLeft => {
-                let dx = cursor.0.max(0.0);
-                let dy = cursor.1.max(0.0);
-                dx * dx + dy * dy <= p * p
-            }
-            HotZoneSlot::TopRight => {
-                let dx = (display.0 - cursor.0).max(0.0);
-                let dy = cursor.1.max(0.0);
-                dx * dx + dy * dy <= p * p
-            }
-            HotZoneSlot::BottomLeft => {
-                let dx = cursor.0.max(0.0);
-                let dy = (display.1 - cursor.1).max(0.0);
-                dx * dx + dy * dy <= p * p
-            }
-            HotZoneSlot::BottomRight => {
-                let dx = (display.0 - cursor.0).max(0.0);
-                let dy = (display.1 - cursor.1).max(0.0);
-                dx * dx + dy * dy <= p * p
-            }
-        }
-    }
-
-    /// Exact in-bounds paint rectangle and per-corner radii for a bezel-flush
-    /// edge tab or corner arc (ADR-0254 / ADR-0267).
-    ///
-    /// Every rect lies strictly inside `[0, display.0] × [0, display.1]` and
-    /// inside [`Self::visual_bounds`], so `optics-ui` never clamps it inward
-    /// and partial-damage scissors never slice the painted shape in half.
-    /// Bezel-facing corners carry `0.0` radius (crisp 90° right angles) while
-    /// desktop-facing corners carry smooth continuous curvature evaluated
-    /// directly by `optics-gfx`'s per-corner analytic squircle SDF.
-    fn bezel_flush_geometry(
-        slot: HotZoneSlot,
-        display: (f32, f32),
-        reveal: f32,
-    ) -> (Rect, CornerRadii) {
-        let t = (EDGE_TAB_THICKNESS * reveal).max(0.0);
-        let r_edge = t.min(EDGE_TAB_INNER_RADIUS);
-        match slot {
-            HotZoneSlot::Top => {
-                let w = Self::edge_span(display.0);
-                (
-                    Rect {
-                        x: (display.0 - w) * 0.5,
-                        y: 0.0,
-                        w,
-                        h: t,
-                    },
-                    CornerRadii::bottom(r_edge),
-                )
-            }
-            HotZoneSlot::Bottom => {
-                let w = Self::edge_span(display.0);
-                (
-                    Rect {
-                        x: (display.0 - w) * 0.5,
-                        y: (display.1 - t).max(0.0),
-                        w,
-                        h: t,
-                    },
-                    CornerRadii::top(r_edge),
-                )
-            }
-            HotZoneSlot::Left => {
-                let h = Self::edge_span(display.1);
-                (
-                    Rect {
-                        x: 0.0,
-                        y: (display.1 - h) * 0.5,
-                        w: t,
-                        h,
-                    },
-                    CornerRadii::right(r_edge),
-                )
-            }
-            HotZoneSlot::Right => {
-                let h = Self::edge_span(display.1);
-                (
-                    Rect {
-                        x: (display.0 - t).max(0.0),
-                        y: (display.1 - h) * 0.5,
-                        w: t,
-                        h,
-                    },
-                    CornerRadii::left(r_edge),
-                )
-            }
-            HotZoneSlot::TopLeft => {
-                let r = (CORNER_ARC_RADIUS * reveal).max(0.0);
-                (
-                    Rect {
-                        x: 0.0,
-                        y: 0.0,
-                        w: r,
-                        h: r,
-                    },
-                    CornerRadii::new(0.0, 0.0, r, 0.0),
-                )
-            }
-            HotZoneSlot::TopRight => {
-                let r = (CORNER_ARC_RADIUS * reveal).max(0.0);
-                (
-                    Rect {
-                        x: (display.0 - r).max(0.0),
-                        y: 0.0,
-                        w: r,
-                        h: r,
-                    },
-                    CornerRadii::new(0.0, 0.0, 0.0, r),
-                )
-            }
-            HotZoneSlot::BottomLeft => {
-                let r = (CORNER_ARC_RADIUS * reveal).max(0.0);
-                (
-                    Rect {
-                        x: 0.0,
-                        y: (display.1 - r).max(0.0),
-                        w: r,
-                        h: r,
-                    },
-                    CornerRadii::new(0.0, r, 0.0, 0.0),
-                )
-            }
-            HotZoneSlot::BottomRight => {
-                let r = (CORNER_ARC_RADIUS * reveal).max(0.0);
-                (
-                    Rect {
-                        x: (display.0 - r).max(0.0),
-                        y: (display.1 - r).max(0.0),
-                        w: r,
-                        h: r,
-                    },
-                    CornerRadii::new(r, 0.0, 0.0, 0.0),
-                )
-            }
-        }
-    }
-
-    fn padded_damage_rect(slot: HotZoneSlot, display: (f32, f32)) -> Rect {
-        let mut bounds = Self::visual_bounds(slot, display);
-        bounds.x = (bounds.x - 2.0).max(0.0);
-        bounds.y = (bounds.y - 2.0).max(0.0);
-        bounds.w = (bounds.w + 4.0).min(display.0 - bounds.x);
-        bounds.h = (bounds.h + 4.0).min(display.1 - bounds.y);
-        bounds
+        // A shared target must stay available for its other button.
+        self.dock_expanded && binding.target == HotZoneTarget::Dock && binding.secondary.is_none()
     }
 
     fn dwell_threshold(&self) -> f32 {
@@ -514,13 +380,20 @@ impl HotZones {
     fn advance_slots(&mut self, cursor: (f32, f32), display: (f32, f32), dt: f32) {
         let proximity = self.policy.proximity_px;
         let dwell_threshold = self.dwell_threshold();
-        let bindings = self.policy.bindings.clone();
+        self.retired.retain_mut(|(_, frames)| {
+            *frames -= 1;
+            *frames > 0
+        });
+        if self.display != display {
+            self.retire_layout();
+            self.display = display;
+        }
         let visual_dirty = std::mem::take(&mut self.visual_dirty);
-        for slot in HotZoneSlot::ALL {
-            let idx = Self::slot_index(slot);
-            let binding = bindings.iter().copied().find(|b| b.slot == slot);
-            let suppressed = binding.is_some_and(|b| self.is_suppressed(b));
-            let active = binding.is_some() && !suppressed;
+        for (idx, &binding) in self.policy.bindings.iter().enumerate() {
+            let Some(zone) = Zone::resolve(binding, display) else {
+                continue;
+            };
+            let suppressed = self.is_suppressed(binding);
             let runtime = &mut self.slots[idx];
             let prev_reveal = runtime.reveal;
             let prev_in_trigger = runtime.in_trigger;
@@ -542,18 +415,20 @@ impl HotZones {
                 runtime.in_trigger = false;
                 runtime.dwell_secs = 0.0;
                 runtime.hover_latched = false;
-                runtime.press_armed = false;
+                runtime.armed_button = None;
                 continue;
             }
 
-            let target = if active && Self::proximity_contains(slot, cursor, display, proximity) {
+            let target = if zone.near(cursor, proximity) {
                 1.0
             } else {
                 0.0
             };
-            let in_trigger =
-                active && contains(Self::trigger_hitbox(slot, display), cursor.0, cursor.1);
+            let in_trigger = contains(zone.trigger(), cursor.0, cursor.1);
             runtime.in_trigger = in_trigger;
+            if !in_trigger {
+                runtime.armed_button = None;
+            }
 
             let was_visible = prev_reveal > 0.002;
             runtime.reveal = approach(prev_reveal, target, REVEAL_RATE, dt, self.reduced_motion);
@@ -568,28 +443,28 @@ impl HotZones {
                 runtime.retire_frames = 0;
             }
 
-            if let Some(binding) = binding {
-                if binding.trigger == HotZoneTrigger::Hover {
-                    if in_trigger {
-                        if !runtime.hover_latched {
-                            runtime.dwell_secs += dt;
-                            if runtime.dwell_secs >= dwell_threshold {
-                                runtime.hover_latched = true;
-                                runtime.dwell_secs = dwell_threshold;
+            if binding.trigger == HotZoneTrigger::Hover || binding.secondary.is_some() {
+                let dwell_threshold = if binding.trigger == HotZoneTrigger::Hover {
+                    dwell_threshold
+                } else {
+                    HINT_DELAY_SECS
+                };
+                if in_trigger {
+                    if !runtime.hover_latched {
+                        runtime.dwell_secs += dt;
+                        if runtime.dwell_secs >= dwell_threshold {
+                            runtime.hover_latched = true;
+                            runtime.dwell_secs = dwell_threshold;
+                            if binding.trigger == HotZoneTrigger::Hover {
                                 self.pending_summon = Some((binding.slot, binding.target));
                             }
                         }
-                    } else {
-                        runtime.dwell_secs = 0.0;
-                        runtime.hover_latched = false;
                     }
+                } else {
+                    runtime.dwell_secs = 0.0;
+                    runtime.hover_latched = false;
                 }
-            } else {
-                runtime.dwell_secs = 0.0;
-                runtime.hover_latched = false;
-                runtime.press_armed = false;
             }
-
             if (runtime.reveal - prev_reveal).abs() > 1e-4
                 || runtime.in_trigger != prev_in_trigger
                 || (runtime.dwell_secs - prev_dwell).abs() > 1e-4
@@ -624,7 +499,7 @@ impl Chrome for HotZones {
                         slot.in_trigger = false;
                         slot.dwell_secs = 0.0;
                         slot.hover_latched = false;
-                        slot.press_armed = false;
+                        slot.armed_button = None;
                     }
                 }
             }
@@ -676,7 +551,7 @@ impl Chrome for HotZones {
         input: &Input,
         _windows: &[Window],
         _workspaces: &WorkspaceSnapshot,
-        _i18n: &Localizer,
+        i18n: &Localizer,
         out: &mut ChromeEvents,
     ) {
         if let Some(summon) = self.pending_summon.take() {
@@ -689,37 +564,45 @@ impl Chrome for HotZones {
             return;
         }
         let cursor = (raw.cursor.x, raw.cursor.y);
-        let down = raw.mouse_down[0];
-        let pressed = down && !self.prev_down;
-        let released = !down && self.prev_down;
+        let down = [raw.mouse_down[0], raw.mouse_down[1]];
+        let pressed = [0, 1].map(|i| raw.mouse_pressed[i] || down[i] && !self.prev_down[i]);
+        let released = [0, 1].map(|i| raw.mouse_released[i] || !down[i] && self.prev_down[i]);
         self.prev_down = down;
 
         let dwell_threshold = self.dwell_threshold();
-        let bindings = self.policy.bindings.clone();
-
-        for binding in bindings {
-            let idx = Self::slot_index(binding.slot);
+        for (idx, &binding) in self.policy.bindings.iter().enumerate() {
+            let Some(zone) = Zone::resolve(binding, display) else {
+                continue;
+            };
             if self.is_suppressed(binding) {
-                self.slots[idx].press_armed = false;
+                self.slots[idx].armed_button = None;
                 continue;
             }
 
-            let in_trigger = contains(
-                Self::trigger_hitbox(binding.slot, display),
-                cursor.0,
-                cursor.1,
-            );
+            let in_trigger = contains(zone.trigger(), cursor.0, cursor.1);
             let runtime = &mut self.slots[idx];
 
             if binding.trigger == HotZoneTrigger::Click {
-                if pressed && in_trigger {
-                    runtime.press_armed = true;
-                }
-                if released {
-                    if runtime.press_armed && in_trigger {
-                        out.hot_zone_summon = Some((binding.slot, binding.target));
+                if !in_trigger || (down[0] || pressed[0]) && (down[1] || pressed[1]) {
+                    runtime.armed_button = None;
+                } else {
+                    let targets = [Some(binding.target), binding.secondary];
+                    for (button, target) in targets.into_iter().enumerate() {
+                        let Some(target) = target else { continue };
+                        if target == HotZoneTarget::Dock && self.dock_expanded {
+                            if runtime.armed_button == Some(button) {
+                                runtime.armed_button = None;
+                            }
+                            continue;
+                        }
+                        if pressed[button] {
+                            runtime.armed_button = Some(button);
+                        }
+                        if released[button] && runtime.armed_button == Some(button) {
+                            runtime.armed_button = None;
+                            out.hot_zone_summon = Some((binding.slot, target));
+                        }
                     }
-                    runtime.press_armed = false;
                 }
             }
 
@@ -728,8 +611,7 @@ impl Chrome for HotZones {
                 continue;
             }
 
-            let (paint_rect, corner_radii) =
-                Self::bezel_flush_geometry(binding.slot, display, reveal);
+            let (paint_rect, corner_radii) = zone.paint(reveal);
             if paint_rect.w <= 0.0 || paint_rect.h <= 0.0 {
                 continue;
             }
@@ -745,7 +627,7 @@ impl Chrome for HotZones {
                 .with_alpha(alpha);
 
             frame.place(
-                &format!("tessera-hot-zone-{}", binding.slot.name()),
+                &format!("tessera-hot-zone-{idx}"),
                 &materials::chrome_place(
                     paint_rect,
                     LayoutOpts {
@@ -759,6 +641,54 @@ impl Chrome for HotZones {
                 ),
                 |_| {},
             );
+            if let Some(secondary) = binding.secondary
+                && runtime.hover_latched
+                && in_trigger
+            {
+                let bounds = zone.hint();
+                let old = frame.theme();
+                let hud = self.design.control_center_colors();
+                let theme = tessera_design::themes::hud(&hud);
+                frame.place(
+                    "hot-zone-sheet-hint",
+                    &materials::chrome_place(
+                        bounds,
+                        materials::surface(&self.design, tessera_design::SurfaceRole::Tooltip),
+                    ),
+                    |f| {
+                        f.column()
+                            .with_opts(&LayoutOpts {
+                                width: bounds.w,
+                                height: bounds.h,
+                                padding: optics_ui::Insets::all(10.0),
+                                ..Default::default()
+                            })
+                            .show(|f| {
+                                for (button, sheet) in [
+                                    (Message::AgentClick, target_label(binding.target)),
+                                    (Message::AgentRightClick, target_label(secondary)),
+                                ] {
+                                    f.row()
+                                        .with_opts(&LayoutOpts {
+                                            width: bounds.w - 20.0,
+                                            height: 20.0,
+                                            cross: optics_ui::Align::Center,
+                                            ..Default::default()
+                                        })
+                                        .show(|f| {
+                                            f.set_theme(theme);
+                                            f.label(i18n.text(sheet));
+                                            f.flex(1.0);
+                                            f.spacer(0.0);
+                                            f.set_theme(theme.with_fg(hud.text_muted));
+                                            f.label(i18n.text(button));
+                                        });
+                                }
+                            });
+                    },
+                );
+                frame.set_theme(old);
+            }
         }
     }
 
@@ -779,7 +709,8 @@ impl Chrome for HotZones {
         self.policy.bindings.iter().any(|&binding| {
             binding.trigger == HotZoneTrigger::Click
                 && !self.is_suppressed(binding)
-                && contains(Self::trigger_hitbox(binding.slot, display), x, y)
+                && Zone::resolve(binding, display)
+                    .is_some_and(|zone| contains(zone.trigger(), x, y))
         })
     }
 
@@ -787,36 +718,49 @@ impl Chrome for HotZones {
         if self.space_use == SpaceUse::Fullscreen || self.launcher_active {
             return false;
         }
-        self.policy.bindings.iter().any(|&binding| {
-            if self.is_suppressed(binding) {
-                return false;
-            }
-            let rt = &self.slots[Self::slot_index(binding.slot)];
-            let hover_waiting =
-                binding.trigger == HotZoneTrigger::Hover && rt.in_trigger && !rt.hover_latched;
-            (rt.reveal > 0.002 && rt.reveal < 0.998)
-                || (rt.dwell_secs > 0.0 && !rt.hover_latched)
-                || hover_waiting
-        })
+        self.policy
+            .bindings
+            .iter()
+            .zip(&self.slots)
+            .any(|(&binding, rt)| {
+                if self.is_suppressed(binding) {
+                    return false;
+                }
+
+                let waiting = (binding.trigger == HotZoneTrigger::Hover
+                    || binding.secondary.is_some())
+                    && rt.in_trigger
+                    && !rt.hover_latched;
+                (rt.reveal > 0.002 && rt.reveal < 0.998) || waiting
+            })
     }
 
     fn damage_pending(&self) -> bool {
-        self.slots.iter().any(|rt| rt.retire_frames > 0 || rt.dirty)
+        !self.retired.is_empty()
+            || self.slots.iter().any(|rt| rt.retire_frames > 0 || rt.dirty)
             || self.pending_summon.is_some()
     }
 
     fn requires_composition(&self) -> bool {
-        self.slots
-            .iter()
-            .any(|rt| rt.reveal > 0.002 || rt.retire_frames > 0 || rt.dirty)
+        !self.retired.is_empty()
+            || self
+                .slots
+                .iter()
+                .any(|rt| rt.reveal > 0.002 || rt.retire_frames > 0 || rt.dirty)
     }
 
     fn damage_regions(&self, _windows: &[Window], display: (f32, f32)) -> Option<Vec<Rect>> {
-        let mut regions = Vec::new();
-        for slot in HotZoneSlot::ALL {
-            let rt = &self.slots[Self::slot_index(slot)];
-            if rt.reveal > 0.002 || rt.retire_frames > 0 || rt.dirty {
-                regions.push(Self::padded_damage_rect(slot, display));
+        let mut regions: Vec<_> = self.retired.iter().map(|(rect, _)| *rect).collect();
+        for (&binding, rt) in self.policy.bindings.iter().zip(&self.slots) {
+            if (rt.reveal > 0.002 || rt.retire_frames > 0 || rt.dirty)
+                && let Some(zone) = Zone::resolve(binding, display)
+            {
+                regions.push(zone.damage());
+                if binding.secondary.is_some()
+                    && (rt.hover_latched || rt.dirty || rt.retire_frames > 0)
+                {
+                    regions.push(zone.hint());
+                }
             }
         }
         Some(regions)
@@ -839,16 +783,15 @@ impl Chrome for HotZones {
             return Some(Vec::new());
         }
         let mut regions = Vec::new();
-        for &binding in &self.policy.bindings {
+        for (&binding, rt) in self.policy.bindings.iter().zip(&self.slots) {
             if !self.is_suppressed(binding)
-                && (Self::proximity_contains(
-                    binding.slot,
-                    (x, y),
-                    display,
-                    self.policy.proximity_px,
-                ) || contains(Self::trigger_hitbox(binding.slot, display), x, y))
+                && let Some(zone) = Zone::resolve(binding, display)
+                && (zone.near((x, y), self.policy.proximity_px) || contains(zone.trigger(), x, y))
             {
-                regions.push(Self::padded_damage_rect(binding.slot, display));
+                regions.push(zone.damage());
+                if binding.secondary.is_some() && rt.hover_latched {
+                    regions.push(zone.hint());
+                }
             }
         }
         Some(regions)
@@ -871,24 +814,33 @@ mod tests {
     }
 
     #[test]
-    fn all_eight_slots_are_pairwise_disjoint() {
-        let display = (1920.0, 1080.0);
-        for (i, &a) in HotZoneSlot::ALL.iter().enumerate() {
-            for &b in &HotZoneSlot::ALL[i + 1..] {
-                assert!(
-                    !rects_overlap(
-                        HotZones::visual_bounds(a, display),
-                        HotZones::visual_bounds(b, display)
-                    ),
-                    "visual bounds of {a:?} and {b:?} must not overlap"
-                );
-                assert!(
-                    !rects_overlap(
-                        HotZones::trigger_hitbox(a, display),
-                        HotZones::trigger_hitbox(b, display)
-                    ),
-                    "trigger hitboxes of {a:?} and {b:?} must not overlap"
-                );
+    fn adaptive_slots_are_pairwise_disjoint() {
+        use tessera_desktop::hot_zone::EdgePosition::*;
+        for display in [
+            (640., 480.),
+            (800., 600.),
+            (1280., 900.),
+            (1920., 1080.),
+            (1080., 2560.),
+        ] {
+            let mut zones: Vec<Zone> = Vec::new();
+            for slot in HotZoneSlot::ALL {
+                for position in [Start, NearStart, Before, Center, After, NearEnd, End] {
+                    if slot.is_corner() && position != Center {
+                        continue;
+                    }
+                    let b = HotZoneBinding {
+                        position,
+                        ..HotZoneBinding::new(slot, HotZoneTarget::Overview)
+                    };
+                    if let Some(zone) = Zone::resolve(b, display) {
+                        for other in &zones {
+                            assert!(!rects_overlap(zone.paint(1.0).0, other.paint(1.0).0));
+                            assert!(!rects_overlap(zone.trigger(), other.trigger()));
+                        }
+                        zones.push(zone);
+                    }
+                }
             }
         }
     }
@@ -903,9 +855,11 @@ mod tests {
             h: display.1,
         };
         for slot in HotZoneSlot::ALL {
-            let bounds = HotZones::visual_bounds(slot, display);
+            let zone =
+                Zone::resolve(HotZoneBinding::new(slot, HotZoneTarget::Overview), display).unwrap();
+            let bounds = zone.paint(1.0).0;
             for reveal in [0.05_f32, 0.25, 0.5, 1.0] {
-                let (rect, radii) = HotZones::bezel_flush_geometry(slot, display, reveal);
+                let (rect, radii) = zone.paint(reveal);
                 assert!(
                     rect_contained_in(rect, viewport),
                     "{slot:?} at reveal={reveal} overflowed viewport: {rect:?}"
@@ -969,15 +923,12 @@ mod tests {
         for _ in 0..4 {
             hz.advance_slots((960.0, 10.0), display, 0.05);
         }
-        assert!(hz.slots[HotZones::slot_index(HotZoneSlot::Top)].reveal > 0.5);
-        assert_eq!(
-            hz.slots[HotZones::slot_index(HotZoneSlot::Bottom)].reveal,
-            0.0
-        );
+        assert!(hz.runtime(HotZoneSlot::Top).reveal > 0.5);
+        assert_eq!(hz.runtime(HotZoneSlot::Bottom).reveal, 0.0);
         assert!(hz.requires_composition());
 
         hz.update(ChromeUpdate::SpaceUse(SpaceUse::Fullscreen));
-        assert_eq!(hz.slots[HotZones::slot_index(HotZoneSlot::Top)].reveal, 0.0);
+        assert_eq!(hz.runtime(HotZoneSlot::Top).reveal, 0.0);
         assert!(!hz.anim_pending());
     }
 
@@ -988,12 +939,12 @@ mod tests {
         for _ in 0..8 {
             hz.advance_slots((960.0, 1070.0), display, 0.05);
         }
-        assert!(hz.slots[HotZones::slot_index(HotZoneSlot::Bottom)].reveal > 0.8);
+        assert!(hz.runtime(HotZoneSlot::Bottom).reveal > 0.8);
 
         // Expanding the Dock suppresses the Bottom hot zone immediately.
         hz.update(ChromeUpdate::DockExpanded(true));
         hz.advance_slots((960.0, 1070.0), display, 0.016);
-        let rt = &hz.slots[HotZones::slot_index(HotZoneSlot::Bottom)];
+        let rt = hz.runtime(HotZoneSlot::Bottom);
         assert_eq!(rt.reveal, 0.0);
         assert_eq!(rt.retire_frames, RETIRE_DRAIN_FRAMES);
         assert!(!hz.anim_pending());
@@ -1010,7 +961,13 @@ mod tests {
     fn hover_dwell_advances_in_prepare_frame_and_keeps_accent_boost_when_latched() {
         let mut hz = HotZones::default();
         let display = (1920.0, 1080.0);
-        let binding = hz.policy.binding_for(HotZoneSlot::Top).unwrap();
+        let binding = hz
+            .policy
+            .binding_for(
+                HotZoneSlot::Top,
+                tessera_desktop::hot_zone::EdgePosition::Center,
+            )
+            .unwrap();
         let threshold = hz.dwell_threshold();
 
         // Dwell inside top edge trigger past threshold.
@@ -1024,7 +981,7 @@ mod tests {
             Some((HotZoneSlot::Top, HotZoneTarget::GlanceHud))
         );
         // Accent boost remains 1.0 on the summon frame (no colour flicker back to neutral).
-        let rt = &hz.slots[HotZones::slot_index(HotZoneSlot::Top)];
+        let rt = hz.runtime(HotZoneSlot::Top);
         assert!(rt.hover_latched);
         assert_eq!(HotZones::dwell_boost_for(binding, rt, threshold), 1.0);
     }
@@ -1065,10 +1022,7 @@ mod tests {
         hz.update(ChromeUpdate::ReducedMotion(true));
 
         hz.advance_slots((20.0, 20.0), display, 0.016);
-        assert_eq!(
-            hz.slots[HotZones::slot_index(HotZoneSlot::TopLeft)].reveal,
-            1.0
-        );
+        assert_eq!(hz.runtime(HotZoneSlot::TopLeft).reveal, 1.0);
         assert!(hz.damage_pending());
         assert_eq!(hz.damage_regions(&[], display).unwrap().len(), 1);
 
@@ -1090,6 +1044,31 @@ mod tests {
     }
 
     #[test]
+    fn shared_corner_waits_for_a_click_and_dispatches_both_buttons() {
+        let mut zones = HotZones::default();
+        zones.advance_slots((1918.0, 2.0), (1920.0, 1080.0), 0.5);
+        assert!(zones.pending_summon.is_none());
+        assert!(zones.runtime(HotZoneSlot::TopRight).hover_latched);
+        let mut shell = crate::Shell::headless().unwrap();
+        shell.add(Box::new(zones));
+        for (button, target) in [
+            (optics_ui::MouseButton::Left, HotZoneTarget::ControlCenter),
+            (optics_ui::MouseButton::Right, HotZoneTarget::Notifications),
+        ] {
+            for pressed in [true, false] {
+                let mut input = Input::new((1920.0, 1080.0), 0.016);
+                input.set_cursor(1918.0, 2.0);
+                input.set_mouse_down(button, pressed);
+                shell.frame_headless(&input);
+                assert_eq!(
+                    shell.take_hot_zone_summon(),
+                    (!pressed).then_some((HotZoneSlot::TopRight, target))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn bottom_right_hot_corner_click_emits_show_desktop_summon() {
         let mut shell = crate::Shell::headless().expect("headless shell");
         shell.add(Box::new(HotZones::default()));
@@ -1108,5 +1087,119 @@ mod tests {
             shell.take_hot_zone_summon(),
             Some((HotZoneSlot::BottomRight, HotZoneTarget::ShowDesktop))
         );
+    }
+
+    #[test]
+    fn shared_edge_opens_the_requested_sheet_only_on_release() {
+        let mut shell = crate::Shell::headless().unwrap();
+        shell.add(Box::new(HotZones::default()));
+        for (button, target) in [
+            (optics_ui::MouseButton::Left, HotZoneTarget::ControlCenter),
+            (optics_ui::MouseButton::Right, HotZoneTarget::Notifications),
+        ] {
+            for down in [true, false] {
+                let mut input = Input::new((1920., 1080.), 0.016);
+                input.set_cursor(1680., 1.);
+                input.set_mouse_down(button, down);
+                shell.frame_headless(&input);
+                assert_eq!(
+                    shell.take_hot_zone_summon(),
+                    (!down).then_some((HotZoneSlot::Top, target))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dormant_and_empty_positions_never_intercept_or_animate() {
+        let workspaces = WorkspaceSnapshot {
+            outputs: Vec::new(),
+        };
+        let mut zones = HotZones::default();
+        for (display, x) in [((1920., 1080.), 1200.), ((760., 900.), 665.)] {
+            zones.advance_slots((x, 1.), display, 0.5);
+            assert!(!zones.captures_pointer(x, 1., display, &[], &workspaces));
+            assert!(
+                !zones.anim_pending() && !zones.requires_composition() && !zones.damage_pending()
+            );
+            assert_eq!(
+                zones.pointer_damage_regions(x, 1., display, &[], &workspaces),
+                Some(vec![])
+            );
+            assert_eq!(zones.pending_summon, None);
+        }
+    }
+
+    #[test]
+    fn layout_changes_disarm_and_retire_the_old_tab_and_hint() {
+        let mut zones = HotZones::default();
+        let display = (1920., 1080.);
+        zones.advance_slots((1680., 1.), display, 0.5);
+        let old = zones.damage_regions(&[], display).unwrap();
+        assert_eq!(old.len(), 2);
+        let mut policy = zones.policy().clone();
+        policy.bindings.clear();
+        zones.set_policy(policy);
+        assert_eq!(zones.damage_regions(&[], display), Some(old));
+        for _ in 0..RETIRE_DRAIN_FRAMES {
+            zones.advance_slots((1680., 1.), display, 0.05);
+        }
+        assert_eq!(zones.damage_regions(&[], display), Some(vec![]));
+        assert!(!zones.requires_composition());
+    }
+
+    #[test]
+    fn resize_rebind_and_drag_out_cancel_a_press_even_if_the_pointer_returns() {
+        use optics_ui::MouseButton;
+        let mut zones = HotZones::default();
+        let mut ui = optics_ui::Ui::headless().unwrap();
+        let display = (1920., 1080.);
+        let workspaces = WorkspaceSnapshot {
+            outputs: Vec::new(),
+        };
+        let mut events = ChromeEvents::default();
+        let mut frame = |zones: &mut HotZones, size: (f32, f32), x: f32, down: bool| {
+            let mut input = Input::new(size, 0.016);
+            input.set_cursor(x, 1.);
+            input.set_mouse_down(MouseButton::Right, down);
+            zones.prepare_frame(&input, &[], &workspaces);
+            ui.frame(&input, |f| {
+                zones.render(
+                    f,
+                    &input,
+                    &[],
+                    &workspaces,
+                    &Localizer::default(),
+                    &mut events,
+                )
+            });
+            assert!(events.hot_zone_summon.is_none());
+        };
+        frame(&mut zones, display, 1680., true);
+        frame(&mut zones, display, 1250., true);
+        frame(&mut zones, display, 1680., false);
+        frame(&mut zones, display, 1680., true);
+        frame(&mut zones, (1600., 1080.), 1333., false);
+        frame(&mut zones, display, 1680., true);
+        let mut changed = zones.policy().clone();
+        changed
+            .bindings
+            .iter_mut()
+            .find(|b| b.slot == HotZoneSlot::Top && b.secondary.is_some())
+            .unwrap()
+            .secondary = Some(HotZoneTarget::Pivot);
+        zones.set_policy(changed);
+        frame(&mut zones, display, 1680., false);
+    }
+
+    #[test]
+    fn shared_hover_hint_survives_a_zero_time_first_frame_without_opening_anything() {
+        let mut zones = HotZones::default();
+        zones.update(ChromeUpdate::ReducedMotion(true));
+        zones.advance_slots((1680., 1.), (1920., 1080.), 0.);
+        assert!(zones.anim_pending());
+        zones.advance_slots((1680., 1.), (1920., 1080.), HINT_DELAY_SECS);
+        assert!(!zones.anim_pending());
+        assert_eq!(zones.pending_summon, None);
     }
 }

@@ -300,3 +300,104 @@ fn settings_mutation_requires_session_capability_and_is_audited() {
         )]
     ));
 }
+
+#[test]
+fn hot_zone_edits_require_their_own_scope_and_reject_conflicting_bindings() {
+    use tessera_desktop::hot_zone::{HotZoneBinding, HotZoneSlot, HotZoneTarget};
+    let path = scratch();
+    let handler = Arc::new(TestHandler::permissive(sample_windows()));
+    let _server = Server::start(&path, Arc::clone(&handler)).unwrap();
+    let caps = ConnectionCapabilities {
+        query: true,
+        session: true,
+        ..Default::default()
+    };
+    let binding = HotZoneBinding {
+        secondary: Some(HotZoneTarget::Notifications),
+        ..HotZoneBinding::new(HotZoneSlot::Right, HotZoneTarget::ControlCenter)
+    };
+    let edit = SettingsAction::SetHotZones {
+        bindings: Some(vec![binding]),
+    };
+    assert_eq!(
+        tessera_protocol::settings_action_capability(&edit),
+        ActorCapability::WriteSettingsHotZones
+    );
+    handler.scopes.lock().unwrap().insert(
+        "dock-only".into(),
+        Scope {
+            ops: Some(vec![ActorCapability::WriteSettingsDock]),
+            ..Default::default()
+        },
+    );
+    let mut limited = Client::connect_scoped(&path, caps, "dock-only").unwrap();
+    assert!(limited.apply_settings(Some(7), edit.clone()).is_err());
+    let mut owner = connect_owner(&path, caps);
+    assert!(
+        owner
+            .apply_settings(
+                Some(7),
+                SettingsAction::SetHotZones {
+                    bindings: Some(vec![binding, binding])
+                }
+            )
+            .is_err()
+    );
+    assert!(handler.settings_actions.lock().unwrap().is_empty());
+    assert_eq!(owner.apply_settings(Some(7), edit).unwrap().revision, 8);
+    assert_eq!(
+        owner.settings().unwrap().hot_zones.bindings,
+        Some(vec![binding])
+    );
+    assert_eq!(
+        owner
+            .apply_settings(Some(8), SettingsAction::SetHotZones { bindings: None })
+            .unwrap()
+            .revision,
+        9
+    );
+    assert_eq!(owner.settings().unwrap().hot_zones.bindings, None);
+}
+
+#[test]
+fn hot_zone_mutation_requires_protocol_39() {
+    use tessera_ipc::codec::{read_msg, write_msg};
+    use tessera_protocol::{Request, Response};
+    let path = scratch();
+    let handler = Arc::new(TestHandler::permissive(sample_windows()));
+    let _server = Server::start(&path, Arc::clone(&handler)).unwrap();
+    let mut stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    write_msg(
+        &mut stream,
+        &Request::Hello {
+            version: 38,
+            caps: ConnectionCapabilities {
+                session: true,
+                ..ConnectionCapabilities::QUERY
+            },
+            scope: Some(tessera_protocol::LOCAL_OWNER_ADMIN_SCOPE.into()),
+            lease: None,
+            agent: None,
+            delegated_subject: None,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        read_msg(&mut stream).unwrap(),
+        Response::Hello { .. }
+    ));
+    write_msg(
+        &mut stream,
+        &Request::Settings {
+            expected_revision: Some(7),
+            action: SettingsAction::SetHotZones { bindings: None },
+        },
+    )
+    .unwrap();
+    let response: Response = read_msg(&mut stream).unwrap();
+    assert!(
+        matches!(&response, Response::Error { message } if message.contains("protocol version 39")),
+        "{response:?}"
+    );
+    assert!(handler.settings_actions.lock().unwrap().is_empty());
+}

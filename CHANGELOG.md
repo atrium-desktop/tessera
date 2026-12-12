@@ -14,6 +14,36 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+### Added
+- **Computer-use qualification** includes private Wayland probes for a Qt
+  editor and Chrome, opt-in MCP timing records and paired DRM checks for
+  physical frame pacing during slow capture delivery.
+- **Settings → Hot Zones** (ADR-0308). Assign click, right-click and hover
+  actions around the display. Positions adapt to the logical edge length.
+  Saving bindings requires protocol 39 and `WriteSettingsHotZones`.
+
+### Changed
+- **Shell panel version 4** preserves the original request numbers and
+  adds shaped backdrops and a notification history command. Earlier panels
+  use rounded rectangles. The retired live preview request has no effect.
+- **Computer use requires native IPC 40** (ADR-0309). Upgrade the MCP
+  bridge and compositor together. Preview each group and pass its reviewed
+  revision and members on transfer. Retain the compositor lifetime string
+  alongside the action ID for recovery. Direct text rejects sensitive
+  fields and accepts at most 4,000 UTF-8 bytes per commit.
+- **Control Center and Notifications** share the last top-edge position
+  and the top-right corner. Left-click for compact controls and right-click
+  for history. Notification banners follow the history panel's placement
+  and motion. The idle selector explains each mode alongside battery status.
+
+### Fixed
+- **Dock and application launcher empty when `tessera-shell` has `cap_sys_nice+ep` (ADR-0305).**
+  Executing a file-capability binary clears the process's dumpable flag, so the
+  compositor could not read the shell's `/proc/<pid>/exe`. It refused the
+  executable-bound `tessera-shell` IPC scope, and the shell ran without its
+  application catalog. `tessera_env::capabilities::drop_all` now restores
+  `PR_SET_DUMPABLE=1` once every capability set is verified empty.
+
 ## [0.0.114] - 2026-12-11
 
 ### Added

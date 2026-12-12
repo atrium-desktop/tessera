@@ -406,17 +406,16 @@ impl CompositorRuntime<'_> {
                         // once per gesture so a long swipe cannot oscillate
                         // the sheet (ADR-0080).
                         if !swipe.control_center_fired && swipe.dy.abs() > STEP_PX {
-                            let mode = if swipe.dy > 0.0 {
-                                tessera_wayland::ShellPresentMode::Open
+                            if swipe.dy > 0.0 {
+                                shell_client::present_shell_surface(
+                                    &mut self.shell,
+                                    self.server,
+                                    tessera_wayland::ShellSurface::ControlCenter,
+                                    tessera_wayland::ShellPresentMode::Open,
+                                );
                             } else {
-                                tessera_wayland::ShellPresentMode::Close
-                            };
-                            shell_client::present_shell_surface(
-                                &mut self.shell,
-                                self.server,
-                                tessera_wayland::ShellSurface::ControlCenter,
-                                mode,
-                            );
+                                shell_client::close_sheets(self.server);
+                            }
                             swipe.control_center_fired = true;
                             let _ = self.probes.status_refresh_tx.try_send(());
                         }
@@ -468,6 +467,12 @@ impl CompositorRuntime<'_> {
                 tessera_wayland::ShellPresentMode::Toggle,
             ),
             Action::ToggleOverview => shell_client::toggle_overview(&mut self.shell, self.server),
+            Action::ToggleNotifications => shell_client::present_shell_surface(
+                &mut self.shell,
+                self.server,
+                tessera_wayland::ShellSurface::Notifications,
+                tessera_wayland::ShellPresentMode::Toggle,
+            ),
             Action::ToggleControlCenter => {
                 shell_client::present_shell_surface(
                     &mut self.shell,
@@ -1674,7 +1679,12 @@ impl CompositorRuntime<'_> {
                 let _ = request.reply.send(Err(error));
                 continue;
             }
-            if !self.capture.capture_worker.reserve() {
+            let reserved = self.capture.capture_worker.reserve();
+            log::trace!(target: "tessera::computer_use",
+                "capture_worker time_ns={} queue_us={} reserved={reserved} batch_slot={}",
+                tessera_wayland::monotonic_ns(),
+                (request.deadline - FRAME_REQUEST_TIMEOUT).elapsed().as_micros(), index + 1);
+            if !reserved {
                 let _ = request
                     .reply
                     .send(Err("another capture is still being processed".into()));
@@ -1699,7 +1709,10 @@ impl CompositorRuntime<'_> {
                     let mapping = tessera_authority::authority::CaptureImageMapping {
                         raster_width,
                         raster_height,
-                        crop_rect: context.region,
+                        physical_origin: prepared
+                            .readback
+                            .crop
+                            .map_or(tessera_primitives::Point { x: 0, y: 0 }, |crop| crop.origin),
                         scale_milli: context.scale_milli,
                         output_transform: 0,
                     };
@@ -1803,25 +1816,7 @@ impl CompositorRuntime<'_> {
     /// the ordinary Shell process is stalled or disconnected.
     pub(super) fn reclaim_all_delegated_groups(&mut self) {
         let snapshot = self.server.interaction_domain_snapshot();
-        let mutations: Vec<tessera_authority::interaction_domain::InteractionDomainMutation> =
-            snapshot
-                .interaction_groups
-                .iter()
-                .filter(|group| {
-                    group.control_interaction_domain
-                        != tessera_authority::interaction_domain::HUMAN_INTERACTION_DOMAIN
-                })
-                .filter_map(|group| {
-                    group.windows.iter().next().copied().map(|window| {
-                        tessera_authority::interaction_domain::InteractionDomainMutation::TransferWindow {
-                            window,
-                            target: tessera_authority::interaction_domain::HUMAN_INTERACTION_DOMAIN,
-                            retain_source_as_observer: false,
-                            expected_members: None,
-                        }
-                    })
-                })
-                .collect();
+        let mutations = snapshot.reclaim_mutations();
         if mutations.is_empty() {
             return;
         }

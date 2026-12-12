@@ -32,6 +32,11 @@ struct FrostedPush {
     float slab_origin_y;
     float capture_width;
     float capture_height;
+    float curvature;
+    float beak_offset;
+    float beak_width;
+    float beak_height;
+    uint beak_side;
 };
 [[vk::push_constant]] FrostedPush pc;
 
@@ -67,11 +72,46 @@ void store_source_over(uint2 pixel, float4 source)
     optics_gfx_bindless_storage[handle][pixel] = source + destination * (1.0 - source.a);
 }
 
-float rounded_rect_sdf(float2 p, float4 bounds, float requested_radius)
+float smin_cubic(float a, float b, float k)
+{
+    if (k <= 0.001f) return min(a, b);
+    float h = max(k - abs(a - b), 0.0f) / k;
+    return min(a, b) - h * h * h * k * (1.0f / 6.0f);
+}
+
+float beak_sdf(float2 p, float4 bounds, uint side, float offset, float height)
 {
     float2 half_extent = max(bounds.zw * 0.5, float2(0.001));
     float2 centre = bounds.xy + half_extent;
-    return optics_gfx_sdf_rrect(p - centre, half_extent, float4(requested_radius), 0.0f);
+    float2 uv;
+    if (side == 1u) {
+        uv = float2(p.x - (centre.x + offset), p.y - (centre.y + half_extent.y));
+    } else if (side == 2u) {
+        uv = float2(p.x - (centre.x + offset), (centre.y - half_extent.y) - p.y);
+    } else if (side == 3u) {
+        uv = float2(p.y - (centre.y + offset), (centre.x - half_extent.x) - p.x);
+    } else {
+        uv = float2(p.y - (centre.y + offset), p.x - (centre.x + half_extent.x));
+    }
+    float r_tip = height * 0.25f;
+    float s = height * 0.92f;
+    float reach = s * 1.41421356f - r_tip * 0.41421356f;
+    float v_c = height - reach;
+    float2 q = float2(uv.x, uv.y - v_c);
+    float2 rot = float2(q.x + q.y, -q.x + q.y) * 0.70710678f;
+    return optics_gfx_sdf_rrect(rot, float2(s, s), float4(r_tip), 0.0f);
+}
+
+float callout_sdf(float2 p, float4 bounds, float requested_radius, float curvature)
+{
+    float2 half_extent = max(bounds.zw * 0.5, float2(0.001));
+    float2 centre = bounds.xy + half_extent;
+    float d = optics_gfx_sdf_rrect(p - centre, half_extent, float4(requested_radius), curvature);
+    if (pc.beak_side >= 1u && pc.beak_side <= 4u && pc.beak_height > 0.001f) {
+        float db = beak_sdf(p, bounds, pc.beak_side, pc.beak_offset, pc.beak_height);
+        d = smin_cubic(d, db, pc.beak_height * 0.55f);
+    }
+    return d;
 }
 
 [numthreads(16, 16, 1)]
@@ -86,13 +126,13 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
     float2 p = float2(pixel) + float2(0.5) + float2(pc.slab_origin_x, pc.slab_origin_y);
     float2 uv = p / max(float2(pc.capture_width, pc.capture_height), float2(1.0));
 
-    float d = rounded_rect_sdf(p, pc.bounds, pc.corner_radius);
+    float d = callout_sdf(p, pc.bounds, pc.corner_radius, pc.curvature);
 
     // Drop shadow computation: solid inside shadow footprint (sd <= 0), Gaussian falloff outside (sd > 0)
     float shadow_cov = 0.0;
     if (pc.shadow_alpha > 0.001 && pc.shadow_blur > 0.0) {
         float2 sp = p - float2(0.0, pc.shadow_offset_y);
-        float sd = rounded_rect_sdf(sp, pc.bounds, pc.corner_radius);
+        float sd = callout_sdf(sp, pc.bounds, pc.corner_radius, pc.curvature);
         float sigma = max(pc.shadow_blur * 0.5, 0.5);
         shadow_cov = pc.shadow_alpha * (sd <= 0.0 ? 1.0 : exp(-0.5 * (sd * sd) / (sigma * sigma)));
     }

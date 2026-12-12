@@ -40,6 +40,8 @@ const IDLE_WAKE: Duration = Duration::from_secs(30);
 /// What the link reports to the shell.
 #[derive(Debug)]
 pub enum LinkEvent {
+    #[cfg(feature = "chrome-control-center")]
+    TrayChanged,
     Settings(Box<SettingsSnapshot>),
     SystemStatus(Box<SystemStatus>),
     Notified(Box<Notification>),

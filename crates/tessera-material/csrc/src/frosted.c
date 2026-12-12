@@ -150,11 +150,26 @@ static bool frosted_group_dispatch_bounds(const tessera_material_frosted_group *
     if (!group || !out || image_width == 0 || image_height == 0)
         return false;
     float pad = fmaxf(group->shadow_blur * 2.0f, 2.0f);
-    int64_t x0 = (int64_t)floorf(group->shape.bounds.x - pad);
-    int64_t y0 = (int64_t)floorf(group->shape.bounds.y - pad);
-    int64_t x1 = (int64_t)ceilf(group->shape.bounds.x + group->shape.bounds.w + pad);
-    int64_t y1 = (int64_t)ceilf(group->shape.bounds.y + group->shape.bounds.h + pad +
-                                fmaxf(group->shadow_offset_y, 0.0f));
+    float bx0 = group->shape.bounds.x;
+    float by0 = group->shape.bounds.y;
+    float bx1 = bx0 + group->shape.bounds.w;
+    float by1 = by0 + group->shape.bounds.h;
+    float bh = (group->beak.side != TESSERA_MATERIAL_BEAK_NONE && isfinite(group->beak.height) &&
+                group->beak.height > 0.0f)
+                   ? group->beak.height
+                   : 0.0f;
+    if (group->beak.side == TESSERA_MATERIAL_BEAK_BOTTOM)
+        by1 += bh;
+    else if (group->beak.side == TESSERA_MATERIAL_BEAK_TOP)
+        by0 -= bh;
+    else if (group->beak.side == TESSERA_MATERIAL_BEAK_LEFT)
+        bx0 -= bh;
+    else if (group->beak.side == TESSERA_MATERIAL_BEAK_RIGHT)
+        bx1 += bh;
+    int64_t x0 = (int64_t)floorf(bx0 - pad);
+    int64_t y0 = (int64_t)floorf(by0 - pad);
+    int64_t x1 = (int64_t)ceilf(bx1 + pad);
+    int64_t y1 = (int64_t)ceilf(by1 + pad + fmaxf(group->shadow_offset_y, 0.0f));
 
     x0 = x0 < 0 ? 0 : x0;
     y0 = y0 < 0 ? 0 : y0;
@@ -269,6 +284,11 @@ static void frosted_plan_record(void *raw, VkCommandBuffer cmd) {
                 .slab_origin_y = (float)p->slab_y,
                 .capture_width = (float)optics_gfx_image_width(p->input),
                 .capture_height = (float)optics_gfx_image_height(p->input),
+                .curvature = fminf(fmaxf(g->curvature, 0.0f), 1.0f),
+                .beak_offset = isfinite(g->beak.offset) ? g->beak.offset : 0.0f,
+                .beak_width = isfinite(g->beak.width) ? fmaxf(g->beak.width, 0.0f) : 0.0f,
+                .beak_height = isfinite(g->beak.height) ? fmaxf(g->beak.height, 0.0f) : 0.0f,
+                .beak_side = g->beak.side <= TESSERA_MATERIAL_BEAK_RIGHT ? g->beak.side : 0u,
             };
             uint32_t gx = tessera_material_groups(reg->width);
             uint32_t gy = tessera_material_groups(reg->height);

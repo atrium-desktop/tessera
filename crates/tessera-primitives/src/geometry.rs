@@ -532,6 +532,7 @@ impl SurfaceGeometry {
             || self.transition_size.is_some()
             || self.transition_opacity.is_some()
             || self.minimize_warp.is_some()
+            || self.output_clip.is_some()
             || buffer_width <= 0
             || buffer_height <= 0
         {
@@ -738,6 +739,9 @@ pub struct SurfacePixels<'a> {
     pub height: i32,
     pub generation: u64,
     pub pixels: &'a [u8],
+    /// True when the committed snapshot guarantees opaque alpha (XRGB or
+    /// opaque single-pixel content). Presentation opacity still applies.
+    pub format_opaque: bool,
     pub geometry: SurfaceGeometry,
     /// Damage rectangles accumulated since the last commit, in surface-local
     /// logical coordinates — the stable post-viewport extent. `damage_full`

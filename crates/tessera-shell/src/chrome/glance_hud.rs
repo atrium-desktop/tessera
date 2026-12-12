@@ -260,7 +260,7 @@ impl Chrome for GlanceHud {
 
         let design = self.design;
         frame.set_opacity(opacity);
-        let mut body = materials::panel(&design);
+        let mut body = materials::surface(&design, SurfaceRole::Chip);
         body.corner_radii = optics_ui::CornerRadii::uniform(GLANCE_HEIGHT * 0.5);
         materials::place_floating(
             frame,
@@ -333,16 +333,20 @@ impl Chrome for GlanceHud {
         if !self.active && self.retire_frames == 0 {
             return Some(Vec::new());
         }
-        let mut r = self
+        let rect = self
             .last_rect
             .unwrap_or_else(|| Self::pill_rect(display, 480.0));
-        // Pad for elevation halo.
-        let pad = 20.0;
-        r.x = (r.x - pad).max(0.0);
-        r.y = (r.y - pad).max(0.0);
-        r.w = (r.w + pad * 2.0).min(display.0 - r.x);
-        r.h = (r.h + pad * 2.0).min(display.1 - r.y);
-        Some(vec![r])
+        let halo = materials::elevation_bounds(&self.design, SurfaceRole::Chip, rect, 1.0);
+        let x0 = halo.x.max(0.0);
+        let y0 = halo.y.max(0.0);
+        let x1 = (halo.x + halo.w).min(display.0);
+        let y1 = (halo.y + halo.h).min(display.1);
+        Some(vec![Rect {
+            x: x0,
+            y: y0,
+            w: (x1 - x0).max(0.0),
+            h: (y1 - y0).max(0.0),
+        }])
     }
 
     fn captures_pointer(

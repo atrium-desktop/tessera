@@ -665,3 +665,34 @@ fn test_inv_arch_170_union_srgb_blit_into_hdr_target_encodes_pq_at_output_white(
         "350 nits ({p350:?}) must exceed 203 nits ({p203:?})"
     );
 }
+
+#[test]
+fn acquired_target_reports_its_physical_delta_and_actual_canvas_scope() {
+    use tessera_primitives::{Rect, Transform};
+    let startup = [Rect::new(2, 4, 16, 12)];
+    let delta = scanout_damage(
+        &FrameDamage::Full,
+        Transform::Normal,
+        (1280, 720),
+        2.0,
+        Some(&startup),
+    );
+    assert_eq!(*delta, FrameDamage::Area(vec![Rect::new(4, 8, 32, 24)]));
+    let rotated = scanout_damage(&delta, Transform::Rotate90, (720, 1280), 2.0, None);
+    assert_eq!(
+        *rotated,
+        FrameDamage::Area(vec![Rect::new(8, 1244, 24, 32)])
+    );
+    assert_eq!(
+        FrameDamage::for_canvas_repaint(rotated.to_gfx_damage()),
+        *rotated
+    );
+    assert_eq!(
+        FrameDamage::for_canvas_repaint(optics_gfx::Damage::None),
+        FrameDamage::Full
+    );
+    assert_eq!(
+        FrameDamage::from_gfx_damage(optics_gfx::Damage::None),
+        FrameDamage::None
+    );
+}

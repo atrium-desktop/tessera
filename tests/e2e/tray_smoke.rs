@@ -60,6 +60,29 @@ impl ObjectHandler for FakeItem {
                     .push(format!("ContextMenu({x},{y})"));
                 Ok(Vec::new())
             }
+            (Some("com.canonical.dbusmenu"), Some("AboutToShow")) => Ok(vec![Value::Bool(false)]),
+            (Some("com.canonical.dbusmenu"), Some("GetLayout")) => {
+                let label = Value::DictEntry(
+                    Box::new(Value::String("label".into())),
+                    Box::new(Value::Variant(Box::new(Value::String("_Open".into())))),
+                );
+                let child = Value::Struct(vec![
+                    Value::Int32(7),
+                    Value::Array("{sv}".into(), vec![label]),
+                    Value::Array("v".into(), vec![]),
+                ]);
+                let root = Value::Struct(vec![
+                    Value::Int32(0),
+                    Value::Array("{sv}".into(), vec![]),
+                    Value::Array("v".into(), vec![Value::Variant(Box::new(child))]),
+                ]);
+                Ok(vec![Value::Uint32(1), root])
+            }
+            (Some("com.canonical.dbusmenu"), Some("Event")) => {
+                let id = msg.body[0].as_i32().unwrap();
+                self.calls.lock().unwrap().push(format!("Event({id})"));
+                Ok(vec![])
+            }
             (Some("org.freedesktop.DBus.Properties"), Some("Get")) => {
                 let prop = msg.body.get(1).and_then(Value::as_str).unwrap_or("");
                 let val = match prop {
@@ -85,7 +108,10 @@ impl ObjectHandler for FakeItem {
                             ),
                         ])],
                     ),
-                    "Menu" => Value::ObjectPath(OwnedObjectPath::try_from("/").unwrap()),
+                    "Menu" => {
+                        Value::ObjectPath(OwnedObjectPath::try_from("/StatusNotifierItem").unwrap())
+                    }
+                    "ItemIsMenu" => Value::Bool(true),
                     _ => {
                         return Err((
                             "org.freedesktop.DBus.Error.UnknownProperty".into(),
@@ -117,7 +143,10 @@ fn wait_for(condition: impl Fn() -> bool) -> bool {
 #[test]
 #[ignore = "needs a session bus with a free StatusNotifierWatcher name"]
 fn watcher_registers_item_and_delivers_activate() {
-    let Some(tray) = tessera_shell::tray::spawn() else {
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+    let Some(tray) = tessera_shell::tray::spawn_with_wake(move || {
+        let _ = wake_tx.send(());
+    }) else {
         eprintln!("no session bus or watcher name taken; skipping");
         return;
     };
@@ -135,20 +164,6 @@ fn watcher_registers_item_and_delivers_activate() {
     );
     client.request_name("org.example.FakeItem").unwrap();
 
-    let stop = Arc::new(AtomicBool::new(false));
-    let worker_conn = client.clone();
-    let worker_stop = Arc::clone(&stop);
-    let _worker = std::thread::spawn(move || {
-        while !worker_stop.load(Ordering::Acquire) {
-            if worker_conn
-                .process_once(Some(Duration::from_millis(20)))
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
-
     let watcher = Proxy::new(
         &client,
         "org.kde.StatusNotifierWatcher",
@@ -164,6 +179,20 @@ fn watcher_registers_item_and_delivers_activate() {
         "registration waited for item properties"
     );
 
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_conn = client.clone();
+    let worker_stop = Arc::clone(&stop);
+    let worker = std::thread::spawn(move || {
+        while !worker_stop.load(Ordering::Acquire) {
+            if worker_conn
+                .process_once(Some(Duration::from_millis(20)))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+
     // The item shows up in the snapshot, mirrored from the fake properties.
     let key = "org.example.FakeItem/StatusNotifierItem";
     assert!(wait_for(|| {
@@ -175,6 +204,12 @@ fn watcher_registers_item_and_delivers_activate() {
             .any(|item| item.key == key && item.title == "Fake Item")
     }));
 
+    wake_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("registration wakes the shell");
+    wake_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("property publication wakes the shell");
     // A property-change signal must refresh the item on the watcher thread.
     // This also proves the signal loop can make blocking D-Bus reads without
     // nesting `block_on`.
@@ -204,7 +239,7 @@ fn watcher_registers_item_and_delivers_activate() {
         let item = snapshot.items.iter().find(|item| item.key == key).unwrap();
         assert_eq!(item.title, "Updated Item");
         assert!(item.is_visible());
-        assert!(!item.has_menu);
+        assert!(item.has_menu && item.item_is_menu);
         match &item.icon {
             TrayIcon::Pixmap(pixmap) => {
                 assert_eq!((pixmap.width, pixmap.height), (2, 2));
@@ -216,11 +251,18 @@ fn watcher_registers_item_and_delivers_activate() {
     }
 
     // The watcher's own property lists the registration.
-    let registered: Vec<String> = watcher
+    let reader = Connection::session().unwrap();
+    let properties = Proxy::new(
+        &reader,
+        "org.kde.StatusNotifierWatcher",
+        "/StatusNotifierWatcher",
+        "org.kde.StatusNotifierWatcher",
+    );
+    let registered: Vec<String> = properties
         .get_property("RegisteredStatusNotifierItems")
         .unwrap();
     assert!(registered.contains(&key.to_string()));
-    let host_registered: bool = watcher
+    let host_registered: bool = properties
         .get_property("IsStatusNotifierHostRegistered")
         .unwrap();
     assert!(host_registered);
@@ -237,8 +279,35 @@ fn watcher_registers_item_and_delivers_activate() {
         .unwrap()
         .contains(&"Activate(10,20)".to_string())));
 
+    wake_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("title update wakes the shell");
+    tray.send(TrayCommand::FetchMenu { key: key.into() })
+        .unwrap();
+    wake_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("menu publication wakes the shell");
+    {
+        let snapshot = tray.snapshot().lock().unwrap();
+        let menu = snapshot.menu.as_ref().unwrap();
+        let rows = tessera_shell::tray::visible_children(&menu.root, &[0]).unwrap();
+        assert_eq!(rows[0].label, "Open");
+        assert_eq!(rows[0].id, 7);
+    }
+    tray.send(TrayCommand::MenuEvent {
+        key: key.into(),
+        id: 7,
+    })
+    .unwrap();
+    assert!(wait_for(|| calls
+        .lock()
+        .unwrap()
+        .contains(&"Event(7)".to_string())));
+
     // When the item's connection drops, the watcher forgets it. The proxy
     // holds a connection clone, so it must go first.
+    stop.store(true, Ordering::Release);
+    worker.join().unwrap();
     drop(watcher);
     drop(client);
     assert!(wait_for(|| !tray

@@ -51,50 +51,80 @@ pub fn place_popup_side(
     display: (f32, f32),
     side: PopupSide,
 ) -> Rect {
-    if side == PopupSide::Above {
-        return place_popup(owner, size, display);
-    }
-    if side == PopupSide::Below {
-        let w = size.0.min((display.0 - POPUP_MARGIN * 2.0).max(1.0));
-        let h = size.1.min((display.1 - POPUP_MARGIN * 2.0).max(1.0));
-        let max_x = (display.0 - w - POPUP_MARGIN).max(POPUP_MARGIN);
-        let owner_centre = owner.x + owner.w * 0.5;
-        let x = (owner_centre - w * 0.5).clamp(POPUP_MARGIN, max_x);
-        let below = owner.y + owner.h + POPUP_GAP;
-        let above = owner.y - POPUP_GAP - h;
-        let y = if below + h <= display.1 - POPUP_MARGIN {
-            below
-        } else if above >= POPUP_MARGIN {
-            above
-        } else {
-            below.clamp(
-                POPUP_MARGIN,
-                (display.1 - h - POPUP_MARGIN).max(POPUP_MARGIN),
-            )
-        };
-        return Rect { x, y, w, h };
-    }
+    place_popup_side_with_gap(owner, size, display, side, POPUP_GAP)
+}
+
+/// Place a chrome popup beside its owner toward `side` with an explicit `gap`
+/// (e.g. `MENU_GAP + MENU_BEAK_HEIGHT` so a callout beak tip sits `MENU_GAP`
+/// away from the owner).
+pub fn place_popup_side_with_gap(
+    owner: Rect,
+    size: (f32, f32),
+    display: (f32, f32),
+    side: PopupSide,
+    gap: f32,
+) -> Rect {
     let w = size.0.min((display.0 - POPUP_MARGIN * 2.0).max(1.0));
     let h = size.1.min((display.1 - POPUP_MARGIN * 2.0).max(1.0));
-    let owner_centre = owner.y + owner.h * 0.5;
-    let max_y = (display.1 - h - POPUP_MARGIN).max(POPUP_MARGIN);
-    let y = (owner_centre - h * 0.5).clamp(POPUP_MARGIN, max_y);
-    let (preferred, fallback) = if side == PopupSide::Right {
-        (owner.x + owner.w + POPUP_GAP, owner.x - POPUP_GAP - w)
-    } else {
-        (owner.x - POPUP_GAP - w, owner.x + owner.w + POPUP_GAP)
-    };
-    let x = if preferred >= POPUP_MARGIN && preferred + w <= display.0 - POPUP_MARGIN {
-        preferred
-    } else if fallback >= POPUP_MARGIN && fallback + w <= display.0 - POPUP_MARGIN {
-        fallback
-    } else {
-        preferred.clamp(
-            POPUP_MARGIN,
-            (display.0 - w - POPUP_MARGIN).max(POPUP_MARGIN),
-        )
-    };
-    Rect { x, y, w, h }
+    match side {
+        PopupSide::Above => {
+            let max_x = (display.0 - w - POPUP_MARGIN).max(POPUP_MARGIN);
+            let owner_centre = owner.x + owner.w * 0.5;
+            let x = (owner_centre - w * 0.5).clamp(POPUP_MARGIN, max_x);
+            let above = owner.y - gap - h;
+            let below = owner.y + owner.h + gap;
+            let y = if above >= POPUP_MARGIN {
+                above
+            } else if below + h <= display.1 - POPUP_MARGIN {
+                below
+            } else {
+                above.clamp(
+                    POPUP_MARGIN,
+                    (display.1 - h - POPUP_MARGIN).max(POPUP_MARGIN),
+                )
+            };
+            Rect { x, y, w, h }
+        }
+        PopupSide::Below => {
+            let max_x = (display.0 - w - POPUP_MARGIN).max(POPUP_MARGIN);
+            let owner_centre = owner.x + owner.w * 0.5;
+            let x = (owner_centre - w * 0.5).clamp(POPUP_MARGIN, max_x);
+            let below = owner.y + owner.h + gap;
+            let above = owner.y - gap - h;
+            let y = if below + h <= display.1 - POPUP_MARGIN {
+                below
+            } else if above >= POPUP_MARGIN {
+                above
+            } else {
+                below.clamp(
+                    POPUP_MARGIN,
+                    (display.1 - h - POPUP_MARGIN).max(POPUP_MARGIN),
+                )
+            };
+            Rect { x, y, w, h }
+        }
+        PopupSide::Right | PopupSide::Left => {
+            let owner_centre = owner.y + owner.h * 0.5;
+            let max_y = (display.1 - h - POPUP_MARGIN).max(POPUP_MARGIN);
+            let y = (owner_centre - h * 0.5).clamp(POPUP_MARGIN, max_y);
+            let (preferred, fallback) = if side == PopupSide::Right {
+                (owner.x + owner.w + gap, owner.x - gap - w)
+            } else {
+                (owner.x - gap - w, owner.x + owner.w + gap)
+            };
+            let x = if preferred >= POPUP_MARGIN && preferred + w <= display.0 - POPUP_MARGIN {
+                preferred
+            } else if fallback >= POPUP_MARGIN && fallback + w <= display.0 - POPUP_MARGIN {
+                fallback
+            } else {
+                preferred.clamp(
+                    POPUP_MARGIN,
+                    (display.0 - w - POPUP_MARGIN).max(POPUP_MARGIN),
+                )
+            };
+            Rect { x, y, w, h }
+        }
+    }
 }
 
 #[cfg(test)]

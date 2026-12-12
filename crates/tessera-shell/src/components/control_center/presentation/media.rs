@@ -42,6 +42,7 @@ impl ControlCenter {
 
         let artist_label = ellipsize(f, &snapshot.artist, type_scale.footnote, text_max_w);
 
+        let (border, border_width) = hud.tile_border(false);
         f.set_theme(base_theme);
         f.column()
             .with_opts(&LayoutOpts {
@@ -51,8 +52,8 @@ impl ControlCenter {
                 padding: optics_ui::Insets::all(card_pad),
                 corner_radii: optics_ui::CornerRadii::uniform(16.0),
                 bg: hud.surface_recessed,
-                border: hud.border,
-                border_width: 1.0,
+                border,
+                border_width,
                 cross: Align::Stretch,
                 ..Default::default()
             })

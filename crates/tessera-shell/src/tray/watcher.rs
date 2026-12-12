@@ -1,22 +1,12 @@
-//! The StatusNotifierWatcher/Host D-Bus machinery.
+//! The shell hosts the StatusNotifierWatcher on the session bus.
 //!
-//! Three roles, all on the session bus:
+//! One blocking signal reader serves registration calls and tracks changes
+//! to items and menus. Initial property requests run on separate connections
+//! so registration can return before an item responds. The command worker
+//! also owns a separate connection for activation and dbusmenu requests.
 //!
-//! - the served `org.kde.StatusNotifierWatcher` interface (method calls are
-//!   dispatched by zbus's own internal executor; the handlers are async only
-//!   because that is what the served-interface API drives),
-//! - a signal thread that consumes a single blocking message iterator
-//!   (`NameOwnerChanged` for liveness, the item's `New*`/`PropertiesChanged`
-//!   signals for icon/status refreshes, and `LayoutUpdated` on any open
-//!   dbusmenu) and rewrites the shared snapshot,
-//! - a command thread that takes [`TrayCommand`]s off an mpsc channel and
-//!   invokes `Activate`/`SecondaryActivate`/`ContextMenu` on the item, plus
-//!   the dbusmenu `GetLayout`/`Event` methods when the shell requests a
-//!   host-rendered context menu.
-//!
-//! Everything the compositor touches crosses the thread boundary as plain
-//! values through `Arc<Mutex<Shared>>`; the compositor's render thread never
-//! blocks on D-Bus.
+//! Publishing a snapshot wakes the shell. The render thread never waits
+//! for a D-Bus response.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
@@ -51,6 +41,7 @@ struct ItemProps {
     icon: TrayIcon,
     status: TrayStatus,
     has_menu: bool,
+    item_is_menu: bool,
     /// dbusmenu object path (the SNI `Menu` property). `None` when the item
     /// exposes no menu or registers it as `/`.
     menu_path: Option<String>,
@@ -73,6 +64,7 @@ struct ItemEntry {
 struct Shared {
     items: HashMap<String, ItemEntry>,
     snapshot: Option<Arc<Mutex<TraySnapshot>>>,
+    wake: Option<Box<dyn Fn() + Send + Sync>>,
     /// The currently open dbusmenu popover (the worker refreshes it on
     /// `LayoutUpdated`, the render thread reads it under the snapshot lock).
     menu: Option<MenuState>,
@@ -112,6 +104,9 @@ impl Shared {
             menu: self.menu.clone(),
             menu_revision: self.menu_revision,
         };
+        if let Some(wake) = &self.wake {
+            wake();
+        }
     }
 }
 
@@ -152,6 +147,7 @@ fn apply_props(item: &mut TrayItem, props: ItemProps) {
     item.title = props.title;
     item.status = props.status;
     item.has_menu = props.has_menu;
+    item.item_is_menu = props.item_is_menu;
 }
 
 /// The served `org.kde.StatusNotifierWatcher` interface.
@@ -181,6 +177,7 @@ impl WatcherIface {
                 icon: TrayIcon::None,
                 status: TrayStatus::Active,
                 has_menu: false,
+                item_is_menu: false,
                 icon_generation: 0,
             };
             if let Some(previous) = shared.items.get(&key) {
@@ -199,13 +196,18 @@ impl WatcherIface {
             shared.republish();
         }
 
-        let refresh_conn = conn.clone();
+        // A cloned Connection shares the signal reader's blocking transport.
+        // An initial property query must be able to complete while it is idle.
         let shared = Arc::clone(&self.shared);
         let refresh_key = key.clone();
         let sender_owned = sender.to_string();
         let _ = thread::Builder::new()
             .name("sni-initial-properties".into())
             .spawn(move || {
+                let Ok(refresh_conn) = Connection::session() else {
+                    log::warn!("tray: could not connect to read properties for {refresh_key}");
+                    return;
+                };
                 let mut props = fetch_props_blocking(&refresh_conn, &destination, &path);
                 let menu_path = props.menu_path.clone();
                 let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -315,7 +317,9 @@ fn fetch_props_blocking(conn: &Connection, destination: &str, path: &str) -> Ite
     let icon_name: Option<String> = proxy.get_property("IconName").ok();
     let icon_pixmap: Option<Vec<(i32, i32, Vec<u8>)>> = proxy.get_property("IconPixmap").ok();
     let menu: Option<OwnedObjectPath> = proxy.get_property("Menu").ok();
-    build_props(id, title, status, icon_name, icon_pixmap, menu)
+    let mut props = build_props(id, title, status, icon_name, icon_pixmap, menu);
+    props.item_is_menu = proxy.get_property("ItemIsMenu").unwrap_or(false);
+    props
 }
 
 fn build_props(
@@ -359,12 +363,13 @@ fn build_props(
         icon,
         status,
         has_menu,
+        item_is_menu: false,
         menu_path,
     }
 }
 
 /// Start the watcher and both worker threads. See [`super::spawn`].
-pub(super) fn spawn() -> Option<TrayHandle> {
+pub(super) fn spawn(wake: Box<dyn Fn() + Send + Sync>) -> Option<TrayHandle> {
     let conn = match Connection::session() {
         Ok(conn) => conn,
         Err(error) => {
@@ -372,16 +377,24 @@ pub(super) fn spawn() -> Option<TrayHandle> {
             return None;
         }
     };
-    let shared = Arc::new(Mutex::new(Shared::default()));
+    let snapshot = Arc::new(Mutex::new(TraySnapshot::default()));
+    let shared = Arc::new(Mutex::new(Shared {
+        snapshot: Some(Arc::clone(&snapshot)),
+        wake: Some(wake),
+        ..Shared::default()
+    }));
     let iface = Arc::new(WatcherIface {
         shared: Arc::clone(&shared),
     });
     // Serve the interface before requesting the name so no registration can
     // arrive at a name we own but do not serve yet.
     conn.register_object(WATCHER_PATH, iface);
-    if let Err(error) = conn.request_name(WATCHER_NAME) {
-        log::info!("tray: {WATCHER_NAME} unavailable ({error}); SNI tray disabled");
-        return None;
+    match conn.request_name(WATCHER_NAME) {
+        Ok(1 | 4) => {} // PRIMARY_OWNER or ALREADY_OWNER
+        result => {
+            log::info!("tray: {WATCHER_NAME} unavailable ({result:?}); SNI tray disabled");
+            return None;
+        }
     }
     // Advertise that a host (this compositor) is present; items that
     // registered before we started would re-register now.
@@ -395,18 +408,22 @@ pub(super) fn spawn() -> Option<TrayHandle> {
         log::warn!("tray: could not emit StatusNotifierHostRegistered: {error}");
     }
 
-    let snapshot = Arc::new(Mutex::new(TraySnapshot::default()));
-    shared.lock().unwrap_or_else(|e| e.into_inner()).snapshot = Some(Arc::clone(&snapshot));
     let (tx, rx) = mpsc::sync_channel::<TrayCommand>(64);
 
-    let signal_conn = conn.clone();
+    // MessageStream::next blocks while holding the connection's transport
+    // lock. Commands need their own transport even when no signals arrive.
+    let command_conn = Connection::session()
+        .map_err(|error| {
+            log::warn!("tray: cannot connect the command worker: {error}");
+        })
+        .ok()?;
     let signal_shared = Arc::clone(&shared);
     let spawned_signals = thread::Builder::new()
         .name("sni-tray-signals".to_string())
-        .spawn(move || signal_loop(signal_conn, signal_shared));
+        .spawn(move || signal_loop(conn, signal_shared));
     let spawned_commands = thread::Builder::new()
         .name("sni-tray-commands".to_string())
-        .spawn(move || command_loop(conn, shared, rx));
+        .spawn(move || command_loop(command_conn, shared, rx));
     if spawned_signals.is_err() || spawned_commands.is_err() {
         log::warn!("tray: could not spawn worker threads; SNI tray disabled");
         return None;

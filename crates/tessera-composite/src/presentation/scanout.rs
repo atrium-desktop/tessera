@@ -281,16 +281,44 @@ fn surface_is_fully_opaque(surface: &tessera_primitives::SurfaceDmabuf) -> bool 
     tessera_desktop::presentation::SurfacePresentation::from_dmabuf(surface).is_opaque()
 }
 
-/// `physical_size` is the unrotated framebuffer (mode) extent and
-/// `logical_size` the upright logical output. On a transformed output the
-/// client must render with `buffer_transform == output_transform`: its raw
-/// buffer is then in framebuffer orientation and scans out unmodified
-/// (ADR-0273). Any other transform needs the compositor to rotate.
+/// Whether a DRM fourcc is a YUV video format (ADR-0275, ADR-0277 fast path).
+pub fn is_yuv_fourcc(fourcc: u32) -> bool {
+    // Little-endian DRM fourcc codes: NV12, NV21, NV16, P010, P012, P016,
+    // YUYV, UYVY, YUV420, YVU420, YUV422, YUV444, XYUV8888.
+    matches!(
+        fourcc,
+        0x3231_564E // NV12
+            | 0x3132_564E // NV21
+            | 0x3631_564E // NV16
+            | 0x3031_3050 // P010
+            | 0x3231_3050 // P012
+            | 0x3631_3050 // P016
+            | 0x5659_5559 // YUYV
+            | 0x5956_5955 // UYVY
+            | 0x3231_5559 // YU12 / YUV420
+            | 0x3231_5659 // YV12 / YVU420
+            | 0x3631_5559 // YU16 / YUV422
+            | 0x3432_5559 // YU24 / YUV444
+            | 0x5655_5958 // XVYU / XYUV8888
+    )
+}
+
+/// Every plane must reproduce the renderer's color conversion. Even matching
+/// RGB primaries and transfer do not prove a YUV matrix or quantization range.
+/// Until KMS programs COLOR_ENCODING and COLOR_RANGE, keep YUV in composition
+/// (ADR-0275).
+pub(super) fn plane_color_matches(
+    surface: &tessera_primitives::SurfaceDmabuf,
+    pipeline: tessera_desktop::output::ColorPipeline,
+) -> bool {
+    !is_yuv_fourcc(surface.drm_format) && scanout_color_matches(surface.color.as_ref(), pipeline)
+}
+
 /// Whether a buffer tagged `color` (untagged means sRGB) is already in the
 /// encoding `pipeline` scans out, so no conversion is skipped by bypassing
 /// composition (ADR-0274). Primaries and transfer must match; luminance
 /// anchoring is advisory; ICC-tagged buffers always composite.
-pub fn scanout_color_matches(
+fn scanout_color_matches(
     color: Option<&tessera_primitives::color::ContentColor>,
     pipeline: tessera_desktop::output::ColorPipeline,
 ) -> bool {
@@ -303,6 +331,11 @@ pub fn scanout_color_matches(
     actual.primaries == expected.primaries && actual.transfer == expected.transfer
 }
 
+/// `physical_size` is the unrotated framebuffer (mode) extent and
+/// `logical_size` the upright logical output. On a transformed output the
+/// client must render with `buffer_transform == output_transform`: its raw
+/// buffer is then in framebuffer orientation and scans out unmodified
+/// (ADR-0273). Any other transform needs the compositor to rotate.
 pub fn evaluate_surface(
     surface: &tessera_primitives::SurfaceDmabuf,
     physical_size: (u32, u32),
@@ -311,6 +344,12 @@ pub fn evaluate_surface(
     output_transform: tessera_primitives::Transform,
     output_pipeline: tessera_desktop::output::ColorPipeline,
 ) -> Result<(), ScanoutRejectReason> {
+    if surface.geometry.output_clip.is_some()
+        || surface.geometry.transition_size.is_some()
+        || surface.geometry.minimize_warp.is_some()
+    {
+        return Err(ScanoutRejectReason::SurfaceTransition);
+    }
     if surface.geometry.transform != output_transform {
         return Err(ScanoutRejectReason::NonTrivialTransform);
     }
@@ -349,10 +388,10 @@ pub fn evaluate_surface(
     {
         return Err(ScanoutRejectReason::GeometryMismatch);
     }
-    if !surface_is_fully_opaque(surface) {
+    if surface.geometry.transition_opacity.is_some() || !surface_is_fully_opaque(surface) {
         return Err(ScanoutRejectReason::NotFullyOpaque);
     }
-    if !scanout_color_matches(surface.color.as_ref(), output_pipeline) {
+    if !plane_color_matches(surface, output_pipeline) {
         return Err(ScanoutRejectReason::ColorMismatch);
     }
     if !plane_supported {
@@ -1156,6 +1195,43 @@ mod tests {
         viewported.geometry.viewport_src = Some(tessera_primitives::Rect::new(0, 0, 1440, 2560));
         viewported.geometry.viewport_dst = Some(tessera_primitives::Size { w: 1440, h: 2560 });
         assert_eq!(evaluate(&viewported, Transform::Rotate90), Ok(()));
+    }
+
+    #[test]
+    fn bypass_requires_opaque_rgb_without_unproven_plane_conversion() {
+        use tessera_primitives::dmabuf::{DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_XRGB8888};
+        let evaluate = |surface: &tessera_primitives::SurfaceDmabuf| {
+            evaluate_surface(
+                surface,
+                (3072, 1920),
+                (1536, 960),
+                true,
+                tessera_primitives::Transform::Normal,
+                tessera_desktop::output::ColorPipeline::Sdr,
+            )
+        };
+        let mut frame = candidate(DRM_FORMAT_XRGB8888);
+        assert_eq!(evaluate(&frame), Ok(()));
+        frame.geometry.output_clip = Some(tessera_primitives::Rect::new(0, 0, 100, 100));
+        assert_eq!(
+            evaluate(&frame),
+            Err(ScanoutRejectReason::SurfaceTransition)
+        );
+        assert!(
+            frame
+                .geometry
+                .scanout_source(frame.width, frame.height)
+                .is_none()
+        );
+        frame.geometry.output_clip = None;
+        frame.geometry.transition_opacity = Some(0.5);
+        assert_eq!(evaluate(&frame), Err(ScanoutRejectReason::NotFullyOpaque));
+        for format in [DRM_FORMAT_NV12, DRM_FORMAT_P010] {
+            assert_eq!(
+                evaluate(&candidate(format)),
+                Err(ScanoutRejectReason::ColorMismatch)
+            );
+        }
     }
 
     #[test]

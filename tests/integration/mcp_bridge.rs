@@ -280,6 +280,15 @@ impl Handler for TestHandler {
         true
     }
 
+    fn actor_view_current(
+        &self,
+        _principal: Option<&tessera_authority::authority::ActorPrincipal>,
+        _domain: tessera_authority::interaction_domain::InteractionDomainId,
+        cursor: &str,
+    ) -> bool {
+        matches!(cursor, "view-a" | "view-b")
+    }
+
     fn capture_interaction_domain(
         &self,
         conn_id: u64,

@@ -10,17 +10,19 @@ The compositor never links it and remains model-free.
 
 ```bash
 cargo build --locked --release -p tessera-mcp
+target/release/tessera-mcp print-config   # save this MCP client entry
+export TESSERA_MCP_INSTANCE_ID='<ID from the saved entry>'
 target/release/tessera-mcp check          # probe the compositor-granted scope
 target/release/tessera-mcp smoke          # live, reversible Interaction Domain smoke test
-target/release/tessera-mcp print-config   # MCP client config entry
 ```
 
 The bridge is a protocol edge over the compositor's native capability
 broker. It borrows capabilities through first-run pairing, persists an
 instance-partitioned credential, and prompts again only for sensitive
-operations on first use. Window observation is separate from action:
-`interaction_domain_observe` returns a single-use state precondition and
-`interaction_domain_input`
-returns only after the compositor commits or refuses the bounded action. See the
+operations on first use. Computer use requires native IPC 40. Ensure the
+domain, preview a transfer and submit its reviewed revision and member set.
+Observe or capture, save the lifetime string and action ID, and send the
+single-use token to `interaction_domain_act`. Recover a lost reply with
+`interaction_domain_lookup` and verify application outcomes separately. See the
 [tessera-mcp Bridge Reference](../../docs/reference/tessera-mcp.md) for the full
 command, environment, pairing, and tool contract.

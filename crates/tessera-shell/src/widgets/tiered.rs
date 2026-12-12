@@ -168,13 +168,41 @@ pub fn tiered_control(
     label_size: f32,
     size: (f32, f32),
 ) -> TieredOutcome {
+    tiered(f, id, tiers, active, indicator, hud, Some(label_size), size)
+}
+
+/// A compact hardware ladder. The row supplies the current percentage and
+/// each segment keeps its own accessible name and full-height hit area.
+#[cfg(feature = "chrome-control-center")]
+pub(crate) fn tiered_level(
+    f: &mut Frame,
+    id: &str,
+    tiers: &[Tier],
+    active: usize,
+    indicator: &TieredIndicator,
+    hud: ControlCenterColors,
+    size: (f32, f32),
+) -> TieredOutcome {
+    tiered(f, id, tiers, active, indicator, hud, None, size)
+}
+
+fn tiered(
+    f: &mut Frame,
+    id: &str,
+    tiers: &[Tier],
+    active: usize,
+    indicator: &TieredIndicator,
+    hud: ControlCenterColors,
+    label_size: Option<f32>,
+    size: (f32, f32),
+) -> TieredOutcome {
     let mut outcome = TieredOutcome::default();
     if tiers.is_empty() || size.0 <= 1.0 || size.1 <= 1.0 {
         return outcome;
     }
-    const INSET: f32 = 4.0;
-    let inner_w = (size.0 - INSET * 2.0).max(1.0);
-    let inner_h = (size.1 - INSET * 2.0).max(1.0);
+    let inset = if label_size.is_some() { 4.0 } else { 0.0 };
+    let inner_w = (size.0 - inset * 2.0).max(1.0);
+    let inner_h = (size.1 - inset * 2.0).max(1.0);
     let seg_w = inner_w / tiers.len() as f32;
     let active = active.min(tiers.len() - 1);
 
@@ -184,44 +212,47 @@ pub fn tiered_control(
 
     let mut selected = None;
     f.stack().width(size.0).height(size.1).show(|f| {
-        // 1. Recessed well: the control's own track, one step below the card
-        //    surface.
-        f.row()
-            .with_opts(&LayoutOpts {
-                width: size.0,
-                height: size.1,
-                corner_radii: optics_ui::CornerRadii::uniform(size.1 * 0.5),
-                bg: hud.surface_recessed,
-                border: hud.border,
-                border_width: 1.0,
-                ..Default::default()
-            })
-            .show(|_| {});
+        if label_size.is_some() {
+            // 1. Recessed well: the control's own track, one step below the card
+            //    surface.
+            let (well_border, well_border_w) = hud.tile_border(false);
+            f.row()
+                .with_opts(&LayoutOpts {
+                    width: size.0,
+                    height: size.1,
+                    corner_radii: optics_ui::CornerRadii::uniform(size.1 * 0.5),
+                    bg: hud.surface_recessed,
+                    border: well_border,
+                    border_width: well_border_w,
+                    ..Default::default()
+                })
+                .show(|_| {});
 
-        // 2. Sliding highlight, pushed to its spring position by a leading
-        //    spacer inside a full-width row.
-        f.row()
-            .with_opts(&LayoutOpts {
-                width: size.0,
-                height: size.1,
-                cross: Align::Center,
-                ..Default::default()
-            })
-            .show(|f| {
-                f.spacer(INSET + spring_pos * seg_w);
-                f.row()
-                    .with_opts(&LayoutOpts {
-                        width: seg_w,
-                        height: inner_h,
-                        corner_radii: optics_ui::CornerRadii::uniform(inner_h * 0.5),
-                        bg: hud.selection_surface,
-                        border: hud.accent.with_alpha(80),
-                        border_width: 1.0,
-                        ..Default::default()
-                    })
-                    .show(|_| {});
-            });
-
+            // 2. Sliding highlight, pushed to its spring position by a leading
+            //    spacer inside a full-width row.
+            f.row()
+                .with_opts(&LayoutOpts {
+                    width: size.0,
+                    height: size.1,
+                    cross: Align::Center,
+                    ..Default::default()
+                })
+                .show(|f| {
+                    f.spacer(inset + spring_pos * seg_w);
+                    let (thumb_border, thumb_border_w) = hud.tile_border(true);
+                    f.row()
+                        .with_opts(&LayoutOpts {
+                            width: seg_w,
+                            height: inner_h,
+                            corner_radii: optics_ui::CornerRadii::uniform(inner_h * 0.5),
+                            bg: hud.selection_surface,
+                            border: thumb_border,
+                            border_width: thumb_border_w,
+                            ..Default::default()
+                        })
+                        .show(|_| {});
+                });
+        }
         // 3. Hit areas, laid out across the inner width; they sit above the
         //    highlight in the stack so every segment stays reachable, including
         //    the one the highlight covers.
@@ -229,7 +260,7 @@ pub fn tiered_control(
             .with_opts(&LayoutOpts {
                 width: size.0,
                 height: size.1,
-                padding: optics_ui::Insets::all(INSET),
+                padding: optics_ui::Insets::all(inset),
                 cross: Align::Center,
                 ..Default::default()
             })
@@ -257,14 +288,28 @@ pub fn tiered_control(
                         .id_label(&format!("{id}-seg-{index}"), &tier.label)
                         .show(|f| {
                             f.centered(seg_w, inner_h, |f| {
-                                f.label_with(
-                                    &tier.label,
-                                    &optics_ui::LabelOpts {
-                                        size: label_size,
-                                        weight: DISPLAY_WEIGHT,
-                                        ..Default::default()
-                                    },
-                                );
+                                if let Some(label_size) = label_size {
+                                    f.label_with(
+                                        &tier.label,
+                                        &optics_ui::LabelOpts {
+                                            size: label_size,
+                                            weight: DISPLAY_WEIGHT,
+                                            ..Default::default()
+                                        },
+                                    );
+                                } else {
+                                    let selected =
+                                        (1.0 - (spring_pos - index as f32).abs()).max(0.0);
+                                    f.row()
+                                        .with_opts(&LayoutOpts {
+                                            width: (seg_w - 3.0).max(1.0),
+                                            height: 6.0,
+                                            corner_radii: optics_ui::CornerRadii::uniform(3.0),
+                                            bg: hud.control_track.lerp(hud.text, selected),
+                                            ..Default::default()
+                                        })
+                                        .show(|_| {});
+                                }
                             });
                         });
                     // `pressed` is reported only by the segment that captured

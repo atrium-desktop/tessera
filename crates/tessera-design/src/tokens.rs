@@ -1,7 +1,7 @@
 //! Semantic visual tokens for the built-in dark and light appearances.
 
 use optics_ui::Color;
-use tessera_desktop::settings::{ColorScheme, Material};
+use tessera_desktop::settings::{ColorScheme, Contrast, Material};
 
 use crate::colors::{ControlCenterColors, DockColors, ProductColors, SceneColors};
 
@@ -20,6 +20,9 @@ pub struct Design {
     /// samples the backdrop, the bodies are the tint layer over the
     /// compositor's blurred capture: see [`Design::with_material`].
     pub material: Material,
+    /// The contrast policy resolved into every surface edge and nested tile
+    /// boundary: see [`Design::with_contrast`].
+    pub contrast: Contrast,
     pub colors: ProductColors,
     pub radii: Radii,
     pub strokes: Strokes,
@@ -54,13 +57,22 @@ impl Design {
         Self {
             scheme: ColorScheme::Dark,
             material: Material::Opaque,
+            contrast: Contrast::Normal,
             colors: colors.product,
             radii,
             strokes: Strokes {
                 hairline: 1.0,
                 scrollbar: 5.0,
             },
-            surfaces: SurfaceStyles::new(&colors.product, &colors.dock, radii, 1.0),
+            surfaces: SurfaceStyles::new(
+                ColorScheme::Dark,
+                Material::Opaque,
+                Contrast::Normal,
+                &colors.product,
+                &colors.dock,
+                radii,
+                1.0,
+            ),
             selection: SelectionStyles {
                 hover_tint: colors.selection_colors.surface_hover,
                 selected_tint: colors.selection_colors.surface_selected,
@@ -126,8 +138,17 @@ impl Design {
         Self {
             scheme: ColorScheme::Light,
             material: Material::Opaque,
+            contrast: Contrast::Normal,
             colors: colors.product,
-            surfaces: SurfaceStyles::new(&colors.product, &colors.dock, Design::dark().radii, 1.0),
+            surfaces: SurfaceStyles::new(
+                ColorScheme::Light,
+                Material::Opaque,
+                Contrast::Normal,
+                &colors.product,
+                &colors.dock,
+                Design::dark().radii,
+                1.0,
+            ),
             selection: SelectionStyles {
                 hover_tint: colors.selection_colors.surface_hover,
                 selected_tint: colors.selection_colors.surface_selected,
@@ -218,13 +239,42 @@ impl Design {
             .dock
             .bar_surface_collapsed
             .with_alpha(alpha.dock_collapsed);
-        self.surfaces =
-            SurfaceStyles::new(&self.colors, &self.dock, self.radii, self.strokes.hairline);
+        self.surfaces = SurfaceStyles::new(
+            self.scheme,
+            material,
+            self.contrast,
+            &self.colors,
+            &self.dock,
+            self.radii,
+            self.strokes.hairline,
+        );
         self.material = material;
         self
     }
 
-    /// The Control Center's colors in this snapshot's material.
+    /// The same appearance with `contrast` applied to surface boundaries.
+    ///
+    /// Normal contrast keeps solid (`Opaque`) and `LiquidGlass` chrome
+    /// borderless — solid surfaces separate through analytic shadow and tonal
+    /// lift, and `LiquidGlass` draws its own optical rim in shader. High
+    /// contrast restores explicit, strong hairlines across every chrome edge
+    /// and Control Center tile.
+    #[must_use]
+    pub fn with_contrast(mut self, contrast: Contrast) -> Self {
+        self.contrast = contrast;
+        self.surfaces = SurfaceStyles::new(
+            self.scheme,
+            self.material,
+            contrast,
+            &self.colors,
+            &self.dock,
+            self.radii,
+            self.strokes.hairline,
+        );
+        self
+    }
+
+    /// The Control Center's colors in this snapshot's material and contrast.
     ///
     /// The Control Center keeps its own solid-surface hierarchy (ADR-0176),
     /// but its card bodies are chrome bodies like any other (ADR-0252): they
@@ -234,7 +284,7 @@ impl Design {
     /// opaque hole in it. Ink, accents and controls are untouched.
     #[must_use]
     pub fn control_center_colors(&self) -> ControlCenterColors {
-        let mut colors = ControlCenterColors::for_scheme(self.scheme);
+        let mut colors = ControlCenterColors::for_scheme(self.scheme).with_contrast(self.contrast);
         let alpha = self.colors.panel_surface.components().3;
         colors.surface = colors.surface.with_alpha(alpha);
         colors.surface_recessed = colors.surface_recessed.with_alpha(alpha);
@@ -375,20 +425,12 @@ pub struct TypeScale {
     pub hero: f32,
 }
 
-/// Semantic role of one analytic Liquid Glass body.
+/// Semantic role of one chrome surface.
 ///
 /// Roles name a chrome surface's elevation and use, never a material
-/// intensity. Every role resolves to a flat painted body: an opaque fill and a
-/// hairline boundary. There is no backdrop capture, blur, refraction, rim
-/// light, or adaptive tint anywhere in the product, so a role cannot vary
-/// optics that no longer exist — it varies only the fill, the boundary, and
-/// the shadow that separates the surface from arbitrary content beneath it.
-///
-/// The reason is the one ADR-0213 records: an analytic glass body costs a
-/// full-resolution scene capture plus a per-pixel refraction shader on every frame
-/// its contents move, which on a laptop panel is the single largest
-/// steady-state GPU cost the compositor has, and it buys a decorative effect
-/// that competes with the content it floats over.
+/// intensity. Every role resolves to a fill, an edge policy driven by
+/// `(Material, Contrast)`, a corner radius, and an analytic elevation shadow
+/// tuned for the active color scheme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceRole {
     /// Compact floating status pills (the desktop widget shelf).
@@ -397,6 +439,8 @@ pub enum SurfaceRole {
     Tooltip,
     /// Text-bearing transient surfaces (context menus).
     Menu,
+    /// Edge-anchored sheets and notification cards, including stacked banners.
+    Sheet,
     /// Floating panels that carry content: the switcher, live previews.
     FloatingPanel,
     /// The panel that owns attention: prompts, pickers, the pivot.
@@ -487,62 +531,101 @@ pub struct SurfaceStyles {
 }
 
 impl SurfaceStyles {
-    /// Resolve the flat surface for every role from one palette.
-    fn new(colors: &ProductColors, dock: &DockColors, radii: Radii, hairline: f32) -> Self {
+    /// Resolve the surface style for every role from one appearance triad.
+    ///
+    /// Edge policy is a single pure rule on `(Material, Contrast)`:
+    /// - `Contrast::High`: explicit high-contrast hairline on every floating body.
+    /// - `Material::Opaque`: borderless — solid chrome separates via analytic
+    ///   elevation shadow and surface tone rather than a wireframe outline.
+    /// - `Material::LiquidGlass`: borderless in UI — the compute shader renders
+    ///   its own directional `rim_light` and `ambient_fresnel`, which a flat
+    ///   UI stroke would clash with.
+    /// - `Material::Translucent | Material::Frosted`: subtle hairline rim,
+    ///   since neither draws an optical shader edge.
+    ///
+    /// Shadows are tuned per color scheme: dark chrome floats over dark
+    /// windows and needs a deeper shadow alpha than light chrome over bright
+    /// surfaces.
+    fn new(
+        scheme: ColorScheme,
+        material: Material,
+        contrast: Contrast,
+        colors: &ProductColors,
+        dock: &DockColors,
+        radii: Radii,
+        hairline: f32,
+    ) -> Self {
+        let edge = |rim: Color| match (contrast, material) {
+            (Contrast::High, _) => (colors.high_contrast_border, hairline),
+            (Contrast::Normal, Material::Opaque | Material::LiquidGlass) => {
+                (Color::TRANSPARENT, 0.0)
+            }
+            (Contrast::Normal, Material::Translucent | Material::Frosted) => (rim, hairline),
+        };
+        let (panel_border, panel_border_w) = edge(colors.panel_border);
+        let (popover_border, popover_border_w) = edge(colors.popover_border);
+
+        let is_light = scheme == ColorScheme::Light;
+        let (chip_a, tooltip_a, menu_a, panel_a, prominent_a, dock_a) = if is_light {
+            (0.16, 0.16, 0.20, 0.20, 0.24, 0.22)
+        } else {
+            (0.28, 0.26, 0.36, 0.36, 0.42, 0.38)
+        };
+
         Self {
             chip: SurfaceStyle::new(
                 colors.panel_surface,
-                colors.panel_border,
-                hairline,
+                panel_border,
+                panel_border_w,
                 radii.chip,
-                0.16,
-                4.0,
-                2.0,
+                chip_a,
+                6.0,
+                3.0,
             ),
             tooltip: SurfaceStyle::new(
                 colors.panel_surface,
-                colors.panel_border,
-                hairline,
+                panel_border,
+                panel_border_w,
                 radii.chip,
-                0.14,
+                tooltip_a,
                 10.0,
                 5.0,
             ),
             menu: SurfaceStyle::new(
                 colors.popover_surface,
-                colors.popover_border,
-                hairline,
+                popover_border,
+                popover_border_w,
                 radii.popover,
-                0.18,
-                16.0,
+                menu_a,
+                18.0,
                 8.0,
             ),
             floating_panel: SurfaceStyle::new(
                 colors.panel_surface,
-                colors.panel_border,
-                hairline,
+                panel_border,
+                panel_border_w,
                 radii.panel_lg,
-                0.18,
-                16.0,
+                panel_a,
+                18.0,
                 8.0,
             ),
             prominent_panel: SurfaceStyle::new(
                 colors.panel_surface,
-                colors.panel_border,
-                hairline,
+                panel_border,
+                panel_border_w,
                 radii.panel_lg,
-                0.20,
-                18.0,
-                9.0,
+                prominent_a,
+                22.0,
+                10.0,
             ),
             dock: SurfaceStyle::new(
                 dock.bar_surface_expanded,
-                colors.panel_border,
-                hairline,
+                panel_border,
+                panel_border_w,
                 radii.panel_lg,
-                0.20,
-                12.0,
-                6.0,
+                dock_a,
+                18.0,
+                3.0,
             ),
             tile: SurfaceStyle::new(
                 colors.card_surface,
@@ -562,6 +645,14 @@ impl SurfaceStyles {
             SurfaceRole::Chip => self.chip,
             SurfaceRole::Tooltip => self.tooltip,
             SurfaceRole::Menu => self.menu,
+            // Nearby cards can cast overlapping shadows. Keep the same body
+            // as floating panels with a shorter, lighter shadow at the edge.
+            SurfaceRole::Sheet => SurfaceStyle {
+                shadow_alpha: self.floating_panel.shadow_alpha * 0.5,
+                shadow_blur: 12.0,
+                shadow_offset_y: 3.0,
+                ..self.floating_panel
+            },
             SurfaceRole::FloatingPanel => self.floating_panel,
             SurfaceRole::ProminentPanel => self.prominent_panel,
             SurfaceRole::Dock => self.dock,
@@ -862,14 +953,7 @@ mod tests {
         assert!(surfaces.floating_panel.shadow_blur < surfaces.prominent_panel.shadow_blur);
         // Every floating role has a separating shadow; the tile role sits on
         // a panel canvas and must not cast one.
-        for role in [
-            SurfaceRole::Chip,
-            SurfaceRole::Tooltip,
-            SurfaceRole::Menu,
-            SurfaceRole::FloatingPanel,
-            SurfaceRole::ProminentPanel,
-            SurfaceRole::Dock,
-        ] {
+        for role in FLOATING_ROLES {
             assert!(role.floats(), "{role:?} floats above arbitrary content");
             assert!(surfaces.for_role(role).shadow_alpha > 0.0);
             assert!(surfaces.for_role(role).shadow_blur > 0.0);
@@ -878,7 +962,8 @@ mod tests {
         assert_eq!(surfaces.for_role(SurfaceRole::Tile).shadow_alpha, 0.0);
     }
 
-    const FLOATING_ROLES: [SurfaceRole; 6] = [
+    const FLOATING_ROLES: [SurfaceRole; 7] = [
+        SurfaceRole::Sheet,
         SurfaceRole::Chip,
         SurfaceRole::Tooltip,
         SurfaceRole::Menu,
@@ -895,19 +980,84 @@ mod tests {
     }
 
     #[test]
-    fn every_surface_role_is_a_rounded_body_with_a_defined_edge() {
+    fn surface_edge_policy_follows_material_and_contrast() {
         for material in Material::ALL {
             for design in every_appearance(material) {
                 for role in FLOATING_ROLES {
                     let style = design.surfaces.for_role(role);
-                    assert!(
-                        style.border_width > 0.0,
-                        "{role:?} keeps a hairline boundary so its edge is defined \
-                         without an optical rim ({material:?})"
-                    );
                     assert!(style.radius > 0.0, "{role:?} has a rounded body");
+                    match material {
+                        Material::Opaque | Material::LiquidGlass => {
+                            assert_eq!(
+                                style.border_width, 0.0,
+                                "{role:?} in {material:?} is borderless in normal contrast"
+                            );
+                            assert_eq!(style.border, Color::TRANSPARENT);
+                        }
+                        Material::Translucent | Material::Frosted => {
+                            assert_eq!(
+                                style.border_width, design.strokes.hairline,
+                                "{role:?} in {material:?} carries a subtle hairline rim"
+                            );
+                            assert_ne!(style.border, Color::TRANSPARENT);
+                        }
+                    }
+
+                    // High contrast always restores explicit strong borders.
+                    let hc = design.with_contrast(Contrast::High);
+                    let hc_style = hc.surfaces.for_role(role);
+                    assert_eq!(hc_style.border_width, design.strokes.hairline);
+                    assert_eq!(hc_style.border, design.colors.high_contrast_border);
+                    // Switching back to normal contrast is lossless.
+                    assert_eq!(hc.with_contrast(Contrast::Normal), design);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn sheets_retain_the_panel_body_with_a_lighter_shadow() {
+        for design in [Design::dark(), Design::light()] {
+            let panel = design.surfaces.floating_panel;
+            let sheet = design.surfaces.for_role(SurfaceRole::Sheet);
+            assert_eq!(sheet.body, panel.body);
+            assert_eq!(sheet.border, panel.border);
+            assert!(sheet.shadow_alpha < panel.shadow_alpha);
+            assert!(sheet.shadow_blur < panel.shadow_blur);
+            assert!(sheet.shadow_offset_y < panel.shadow_offset_y);
+        }
+    }
+
+    #[test]
+    fn dark_elevation_shadows_are_deeper_than_light_shadows() {
+        let dark = Design::dark();
+        let light = Design::light();
+        for role in FLOATING_ROLES {
+            assert!(
+                dark.surfaces.for_role(role).shadow_alpha
+                    > light.surfaces.for_role(role).shadow_alpha,
+                "{role:?} dark shadow should be deeper than light shadow"
+            );
+        }
+    }
+
+    #[test]
+    fn control_center_tiles_are_borderless_in_normal_contrast_and_bordered_in_high_contrast() {
+        for scheme in [ColorScheme::Dark, ColorScheme::Light] {
+            let normal = Design::for_scheme(scheme).control_center_colors();
+            assert_eq!(normal.tile_border_width, 0.0);
+            assert_eq!(normal.tile_border(false), (Color::TRANSPARENT, 0.0));
+            assert_eq!(normal.tile_border(true), (Color::TRANSPARENT, 0.0));
+
+            let hc = Design::for_scheme(scheme)
+                .with_contrast(Contrast::High)
+                .control_center_colors();
+            assert_eq!(hc.tile_border_width, 1.0);
+            assert_eq!(hc.border.components().3, 255);
+            assert_eq!(hc.tile_border(false), (hc.border, 1.0));
+            assert_eq!(hc.tile_border(true), (hc.accent, 1.0));
+            assert_ne!(hc.text_muted, normal.text_muted);
+            assert_ne!(hc.control_track, normal.control_track);
         }
     }
 

@@ -11,6 +11,13 @@
 //! elevation — before spawning worker threads, publishing sockets, or forking
 //! children — so the running process operates with empty Effective, Permitted,
 //! Inheritable, and Ambient capability sets for the rest of its lifetime.
+//!
+//! Executing a file-capability binary also clears the process's dumpable flag
+//! (`fs.suid_dumpable=0`), which makes `/proc/<pid>/exe` unreadable to every
+//! same-user process, the compositor included. That severs the shell's
+//! executable-bound `tessera-shell` IPC scope (ADR-0128), leaving the Dock and
+//! launcher without their catalog. Once the capabilities are gone the process
+//! holds no more authority than its user, so [`drop_all`] restores the flag.
 
 /// Linux `CAP_SYS_NICE` capability bit index (`<linux/capability.h>`).
 pub const CAP_SYS_NICE: u32 = 23;
@@ -113,10 +120,33 @@ mod linux {
         };
     }
 
+    pub(super) fn dumpable() -> io::Result<bool> {
+        // SAFETY: `PR_GET_DUMPABLE` takes no arguments and only reads the
+        // calling process's flag.
+        let rc = unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(rc == 1)
+    }
+
+    /// Restore the dumpable flag an exec with file capabilities cleared. Only
+    /// sound once every capability set is verified empty.
+    fn restore_dumpable() -> io::Result<()> {
+        // SAFETY: `PR_SET_DUMPABLE` with `1` (SUID_DUMP_USER) only sets the
+        // calling process's flag.
+        let rc = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     pub(super) fn drop_all() -> io::Result<DropOutcome> {
         clear_ambient();
         let before = current()?;
         if before.is_empty() {
+            restore_dumpable()?;
             return Ok(DropOutcome::AlreadyEmpty);
         }
         let header = CapUserHeader {
@@ -137,6 +167,7 @@ mod linux {
                 after.effective, after.permitted, after.inheritable
             )));
         }
+        restore_dumpable()?;
         Ok(DropOutcome::Dropped { previous: before })
     }
 }
@@ -155,7 +186,8 @@ pub fn current() -> std::io::Result<CapabilitySets> {
 
 /// Permanently drop all Ambient, Effective, Permitted, and Inheritable
 /// capabilities from the calling thread via `prctl(PR_CAP_AMBIENT_CLEAR_ALL)`
-/// and `capset(2)`, verifying the sets are empty afterward.
+/// and `capset(2)`, verifying the sets are empty afterward, then mark the
+/// process dumpable again so same-user peers can resolve `/proc/<pid>/exe`.
 ///
 /// Must be called on the main thread **before** spawning worker threads or
 /// child processes, because `capset(2)` acts on the calling thread only and
@@ -168,6 +200,18 @@ pub fn drop_all() -> std::io::Result<DropOutcome> {
     #[cfg(not(target_os = "linux"))]
     {
         Ok(DropOutcome::AlreadyEmpty)
+    }
+}
+
+/// Whether the process is dumpable (`prctl(PR_GET_DUMPABLE) == 1`).
+pub fn dumpable() -> std::io::Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::dumpable()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(true)
     }
 }
 
@@ -235,10 +279,72 @@ mod tests {
             after.is_empty(),
             "all capability sets must be empty after drop_all(), got {after:?}"
         );
+        assert!(dumpable().expect("PR_GET_DUMPABLE"));
         // Second call is an idempotent no-op.
         assert_eq!(
             drop_all().expect("idempotent drop_all"),
             DropOutcome::AlreadyEmpty
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn drop_all_lets_a_same_user_peer_resolve_the_exe_again() {
+        // A `setcap cap_sys_nice+ep` exec leaves the process non-dumpable;
+        // model that in a forked child (tests run without file caps) and check
+        // the parent, a separate same-user process like the compositor, can
+        // read the child's `/proc/<pid>/exe` only after `drop_all`.
+        fn pipe() -> [libc::c_int; 2] {
+            let mut fds = [0; 2];
+            // SAFETY: `fds` is a valid two-element buffer for pipe(2).
+            assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+            fds
+        }
+        fn send(fd: libc::c_int) {
+            // SAFETY: writes one byte from a valid stack buffer.
+            assert_eq!(unsafe { libc::write(fd, [1u8].as_ptr().cast(), 1) }, 1);
+        }
+        fn recv(fd: libc::c_int) -> bool {
+            let mut byte = 0u8;
+            // SAFETY: reads one byte into a valid stack buffer.
+            unsafe { libc::read(fd, (&raw mut byte).cast(), 1) == 1 }
+        }
+        let to_parent = pipe();
+        let to_child = pipe();
+        // SAFETY: the child only issues async-signal-safe syscalls (prctl,
+        // capget/capset, read/write) before `_exit`.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork failed");
+        if pid == 0 {
+            // SAFETY: async-signal-safe calls only; `_exit` never unwinds.
+            unsafe {
+                let mut ok = libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) == 0;
+                send(to_parent[1]);
+                ok &= recv(to_child[0]) && drop_all().is_ok();
+                send(to_parent[1]);
+                recv(to_child[0]);
+                libc::_exit(i32::from(!ok));
+            }
+        }
+        let exe = format!("/proc/{pid}/exe");
+        assert!(recv(to_parent[0]));
+        let before = std::fs::read_link(&exe);
+        send(to_child[1]);
+        assert!(recv(to_parent[0]));
+        let after = std::fs::read_link(&exe);
+        send(to_child[1]);
+        let mut status = 0;
+        // SAFETY: reaps the child forked above.
+        assert_eq!(unsafe { libc::waitpid(pid, &raw mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
+        assert_eq!(
+            before.map_err(|error| error.raw_os_error()).err(),
+            Some(Some(libc::EACCES)),
+            "a non-dumpable peer's exe must be unreadable"
+        );
+        assert!(
+            after.is_ok(),
+            "drop_all must make the exe resolvable: {after:?}"
         );
     }
 }

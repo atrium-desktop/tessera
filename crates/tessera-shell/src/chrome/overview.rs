@@ -663,7 +663,7 @@ impl Chrome for Overview {
                         .body
                         .with_alpha((f32::from(panel_style.body.a()) * 0.88).round() as u8),
                     border: panel_style.border,
-                    border_width: design.strokes.hairline,
+                    border_width: panel_style.border_width,
                     corner_radii: CornerRadii::uniform(radii.chip),
                     padding: Insets::ZERO,
                     ..surface_layout()
@@ -774,9 +774,23 @@ impl Chrome for Overview {
                 .body
                 .with_alpha((f32::from(panel_style.body.a()) * 0.88).round() as u8)
                 .lerp(colors.application_accent.with_alpha(230), w_emph);
-            let pill_border = panel_style
-                .border
-                .lerp(colors.application_accent.with_alpha(255), w_emph);
+            let (pill_border, pill_border_width) = if panel_style.border_width > 0.0 {
+                (
+                    panel_style
+                        .border
+                        .lerp(colors.application_accent.with_alpha(255), w_emph),
+                    panel_style.border_width,
+                )
+            } else if w_emph > 0.001 {
+                (
+                    colors
+                        .application_accent
+                        .with_alpha((255.0 * w_emph).round() as u8),
+                    design.strokes.hairline,
+                )
+            } else {
+                (Color::TRANSPARENT, 0.0)
+            };
             let icon_tint = if is_active {
                 colors.application_text
             } else {
@@ -792,7 +806,7 @@ impl Chrome for Overview {
                 LayoutOpts {
                     bg: pill_bg,
                     border: pill_border,
-                    border_width: design.strokes.hairline,
+                    border_width: pill_border_width,
                     corner_radii: CornerRadii::uniform(radii.chip),
                     padding: Insets::ZERO,
                     ..surface_layout()

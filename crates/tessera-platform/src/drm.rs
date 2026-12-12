@@ -1345,17 +1345,12 @@ impl DrmBackend {
 
     /// Overlay planes discovered on every active output, with the
     /// format/modifier and zpos facts an overlay planner needs. Allocation
-    /// remains governed by `OverlayPlanePolicy`.
-    pub fn overlay_planes(&self) -> Vec<crate::host::OverlayPlaneInfo> {
+    /// remains governed by the presentation policy.
+    pub fn overlay_planes(&self) -> impl Iterator<Item = crate::host::OverlayPlaneInfo<'_>> {
         self.displays
             .outputs
             .iter()
             .filter(|output| {
-                // A plane is only advertised when at least one of the two
-                // bypass policies admits it. The audit planner still wants the
-                // facts under debug logging, so a disabled policy reports the
-                // plane with its capabilities but no way to use it: the
-                // planners refuse rather than the facts going missing.
                 multi_gpu::ForeignOutputPolicy::allows_overlay_or_underlay(output.foreign)
                     && (output.planes.overlay.allows_allocation()
                         || output.planes.overlay.allows_underlay())
@@ -1374,35 +1369,18 @@ impl DrmBackend {
                         })
                         .flatten();
                     crate::host::OverlayPlaneInfo {
-                        output: output.name.clone(),
-                        formats: plane
-                            .formats
-                            .iter()
-                            .map(|format| crate::host::OverlayFormatInfo {
-                                fourcc: format.fourcc,
-                                modifiers: format.modifiers.clone(),
-                            })
-                            .collect(),
+                        output: &output.name,
+                        formats: &plane.formats,
                         zpos: plane.zpos,
                         alpha: plane.alpha,
                         in_fence_fd: plane.in_fence_fd,
                         fb_damage_clips: plane.fb_damage_clips,
                         underlay_zpos: underlay.map(|(z, _)| z),
                         primary_zpos_for_underlay: underlay.and_then(|(_, p)| p),
-                        primary_alpha_formats: output
-                            .planes
-                            .primary
-                            .alpha_formats
-                            .iter()
-                            .map(|format| crate::host::OverlayFormatInfo {
-                                fourcc: format.fourcc,
-                                modifiers: format.modifiers.clone(),
-                            })
-                            .collect(),
+                        primary_alpha_formats: &output.planes.primary.alpha_formats,
                     }
                 })
             })
-            .collect()
     }
 
     /// Per-output `(scanout_dev_id, primary_plane_formats)` across every
