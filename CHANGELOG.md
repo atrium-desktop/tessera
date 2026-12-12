@@ -14,6 +14,8 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.115] - 2026-12-12
+
 ### Added
 - **Computer-use qualification** includes private Wayland probes for a Qt
   editor and Chrome, opt-in MCP timing records and paired DRM checks for
