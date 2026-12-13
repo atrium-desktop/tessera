@@ -14,6 +14,8 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.116] - 2026-12-13
+
 ### Added
 - Pivot supports text editing, clipboard operations and input methods.
   Control Center shows media artwork and updated battery information.
