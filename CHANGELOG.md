@@ -34,6 +34,7 @@ project cuts a tagged release.
   and omit Render rates across client replacement or counter reset.
 
 ### Changed
+- Update the pinned Optics libraries and Rust bindings to `v0.0.107`.
 - The session launchers are now `run-nested-session.sh`, `run-drm-session.sh`
   and `use-systemd-session.sh`. They replace `run-nested-dev.sh`,
   `run-drm-dev.sh` and `use-dev-session.sh`, respectively.
