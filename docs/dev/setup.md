@@ -7,8 +7,9 @@ How to build and run tessera for development.
 | Requirement | Notes |
 |-------------|-------|
 | Rust toolchain | `rustc` and `cargo`, edition 2024 (1.89+) |
-| Optics `v0.0.106` | Use a sibling checkout for cross-repository development or installed native libraries for the canonical build |
-| meson and a C23 compiler | To build the optics libraries |
+| Optics `v0.0.106` | Session launchers install the locked native release in a private cache. Cross-repository development uses a sibling checkout. |
+| Git, Python 3.11+ and `readelf` | Session launchers verify the resolved source and the resulting ELF dependencies |
+| Meson, Ninja, pkg-config and a C23 compiler | To build the Optics libraries |
 | Slang compiler | `slangc` 2026.17+ (CI pins 2026.21; recent Vulkan SDKs bundle it) compiles Optics and Tessera's native shaders |
 | SPIR-V validator | `spirv-val` from SPIRV-Tools; the shader toolchain validates every artifact at build time |
 | Vulkan 1.3 runtime and loader | gfx is Vulkan-first |
@@ -24,7 +25,7 @@ everything below this table follows from it.
 
 | You are… | Workflow | Why |
 |----------|----------|-----|
-| **Contributing to Tessera only** | [Canonical workflow](#canonical-workflow-contributor) | You never touch Optics, so the locked `v0.0.106` bindings and the system-installed native libraries are all you need. No sibling checkout, no Cargo patch. |
+| **Contributing to Tessera only** | [Canonical workflow](#canonical-workflow-contributor) | Session launchers prepare the pinned release automatically. Direct Cargo builds use installed native libraries. |
 | **Maintaining Tessera and Optics together** | [Local workflow](#local-workflow-dual-maintainer) | You isolate the live sibling Optics patch, lockfile, and target directory in a linked Tessera worktree. |
 
 ### How the two roles differ
@@ -41,12 +42,51 @@ checkout without one forcing its setup on the other:
 | `Cargo.lock` | Canonical and committed | Worktree-local and excluded from commits |
 | `target/` | Primary worktree cache | Linked-worktree cache |
 | Sibling `../optics` required | No | Yes |
+| Default launcher profile | `release` | `release-fast` |
 
 The root `Cargo.toml` always records the canonical Git dependencies.
 `.cargo/optics-local.toml` is an explicit, opt-in development override, so an
 independent Tessera checkout never requires a sibling repository. Distribution
 packaging and CI always use the canonical workflow; see the
 [Install Manifest](../how-to/build-and-run.md#install-manifest).
+
+### Session builds
+
+`run-drm-session.sh`, `run-nested-session.sh` and `use-systemd-session.sh` share
+[scripts/lib/build.py](../../scripts/lib/build.py). The worktree's
+Cargo patch selects the source. The helper checks the resolved bindings
+with `cargo metadata` and rejects a mixed graph. Branch names have no effect.
+
+- **Canonical** — Cargo resolves with `--locked`. A cold build downloads
+  the release, verifies its Git commit, builds it with Meson and installs
+  it under `${XDG_CACHE_HOME:-$HOME/.cache}/tessera/optics`, keyed by tag,
+  commit and architecture. The wrapper uses the installed pkg-config files
+  and static archives even when a sibling checkout exists. Before reuse it
+  checks the installed files against a SHA-256 manifest. A missing or damaged
+  cache requires an online rebuild. A failed download or a moved tag stops
+  the build. Set `CARGO_NET_OFFLINE=true` to require a
+  warm native cache and existing Cargo dependencies.
+- **Local** — The helper checks all patch paths before letting Cargo metadata
+  refresh the worktree lockfile. The session build then uses `--locked`.
+  It runs Meson in the patched checkout, configuring `build/` on first use, and
+  links the shared libraries. Use direct Cargo commands for manual Optics
+  overrides. Launchers select linkage independently of the profile.
+
+[with-optics.sh](../../scripts/with-optics.sh) prepares the same environment
+for one command and its children. It prepends the selected native library
+directories to `LD_LIBRARY_PATH` for standalone clients such as the window
+pacing probe. It leaves the current shell unchanged.
+Use it from the repository root for Cargo commands without a system install.
+
+```bash
+./scripts/with-optics.sh cargo check --locked --workspace
+./scripts/with-optics.sh cargo nextest run --locked --workspace
+```
+
+The hook reads the same TOML patch settings without building or downloading.
+CI uses the same [release preparation](../../scripts/lib/optics.py) and
+installs into its system prefix to exercise downstream packaging separately.
+The instructions below also cover plain Cargo commands.
 
 ### Local workflow (dual maintainer)
 
@@ -168,7 +208,7 @@ backend. The `dev` profile is for stepping through code, so pass
 symbol names and line tables for backtraces and `perf`.
 
 The [Local Verification](local-verification.md) guide covers:
-companion-binary builds, the `run-nested-dev.sh` / `run-drm-dev.sh` wrappers,
+companion-binary builds, the `run-nested-session.sh` / `run-drm-session.sh` wrappers,
 instance isolation, debugger and log recipes, hot reload, and manual checks.
 
 Persistent settings are edited in the Settings application:

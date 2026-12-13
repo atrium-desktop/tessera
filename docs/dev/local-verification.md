@@ -21,46 +21,55 @@ Pick the launch mode that matches what you are testing:
 
 | Mode | Isolation | Real DRM + `SCHED_FIFO` | Best for |
 | :--- | :--- | :--- | :--- |
-| `./scripts/run-nested-dev.sh` | Isolated config, data, IPC | No (windowed) | Fast UI, layout, and shell iteration |
-| `./scripts/run-drm-dev.sh` | Isolated config, data, IPC, D-Bus | DRM on spare VT | Bare-metal KMS/rendering checks without touching your main desktop |
-| `./scripts/use-dev-session.sh` ([user drop-in](#against-the-live-systemd-session-user-drop-in)) | None (live host session) | Yes (full `tessera.service` grants) | Real-world pacing, scheduling, compile-load, and portal/D-Bus testing without modifying `/usr` or using `sudo` |
+| `./scripts/run-nested-session.sh` | Isolated config, data, IPC | No (windowed) | Fast UI, layout, and shell iteration |
+| `./scripts/run-drm-session.sh` | Isolated config, data, IPC, D-Bus | DRM on spare VT | Bare-metal KMS/rendering checks without touching your main desktop |
+| `./scripts/use-systemd-session.sh` ([user drop-in](#against-the-live-systemd-session-user-drop-in)) | None (live host session) | Yes (full `tessera.service` grants) | Real-world pacing, scheduling, compile-load, and portal/D-Bus testing without modifying `/usr` or using `sudo` |
 
 ### With the development wrappers
 
-Use the wrappers by default. They build the compositor and every companion
-binary in one profile, isolate the session's state from your host session, and
-drop `--locked` automatically when the local Optics patch is installed:
+The wrappers isolate the session and build all companion binaries together.
+[Session builds](setup.md#session-builds) use the locked remote release by
+default and switch to the dynamic Meson build with the local Cargo patch.
+`--profile` and `TESSERA_DEV_PROFILE` override only the Cargo profile.
+`--no-build` checks the build record, source and binary hashes, and Optics
+linkage without running Cargo, Meson or Git. After changing source files,
+the dependency graph, a shared Optics library or a companion binary, rerun `--build-only`. A raw
+Cargo build alone does not create the session record.
 
 ```bash
-./scripts/run-nested-dev.sh                 # windowed, inside the current desktop
-./scripts/run-nested-dev.sh --build-only    # compile only
-./scripts/run-nested-dev.sh --no-build      # run the existing binaries
-./scripts/run-nested-dev.sh --profile debug # dev-profile build, for a debugger
-./scripts/run-drm-dev.sh                    # on a spare VT: direct DRM/KMS
+./scripts/run-nested-session.sh                 # window inside the current desktop
+./scripts/run-nested-session.sh --build-only    # compile and record a session build
+./scripts/run-nested-session.sh --no-build      # launch the verified binaries
+./scripts/run-nested-session.sh --profile debug # use a debugger
+./scripts/run-drm-session.sh                    # direct DRM/KMS on a spare VT
 ```
 
-`run-nested-dev.sh` exports:
+The [session launcher](../../scripts/lib/session.py) derives a private
+directory under `$XDG_RUNTIME_DIR` from the user, worktree, binary directory,
+backend and instance. This directory holds the IPC socket and isolated XDG
+config, data and state. The runtime directory is temporary. The launcher
+authorizes the matching Settings binary in a new configuration and leaves
+existing files untouched. Explicit `TESSERA_DEV_CONFIG_HOME`,
+`TESSERA_DEV_DATA_HOME`, `TESSERA_DEV_STATE_HOME` and `TESSERA_DEV_IPC_SOCKET`
+paths take precedence. Give each session its own overrides. The launcher
+reserves the IPC directory until exit, since Settings and idle use fixed
+socket names beside the compositor socket. Two sessions sharing that
+directory conflict even if their compositor socket names differ.
 
-| Setting | Value |
-| :--- | :--- |
-| `TESSERA_BACKEND` | `nested` |
-| `TESSERA_IPC_SOCKET` | `/tmp/tessera-dev/tessera.sock` |
-| `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` | `/tmp/tessera-dev/{config,data,state}` |
-| `TESSERA_PREVIEW` | `control-center`, unless already set; `TESSERA_PREVIEW=` disables it |
-| Cargo profile | `release-fast` |
+The default instance is `default` for nested sessions and the current VT
+(e.g. `tty3`) for DRM. Set `--instance NAME` or `TESSERA_DEV_INSTANCE` for
+parallel sessions. Use the same checkout, target, profile and instance
+when locating a session from another terminal.
 
-Each default is overridable through `TESSERA_DEV_PROFILE`,
-`TESSERA_DEV_CONFIG_HOME`, `TESSERA_DEV_DATA_HOME`, `TESSERA_DEV_STATE_HOME`,
-and `TESSERA_DEV_IPC_SOCKET`. The script also authorizes the workspace-built
-`tessera-settings` in the isolated config's `[ipc.scope_executables]`, so
-Settings opens writable.
+```bash
+./scripts/run-nested-session.sh --print-ipc
+./scripts/run-drm-session.sh --instance tty3 --print-ipc
+./scripts/run-nested-session.sh --print-bin-dir
+```
 
-`run-drm-dev.sh` derives one instance per VT (`tty3`, `tty4`, …). Each instance
-gets its own config, data, and state directories, its own IPC socket directory
-under `$XDG_RUNTIME_DIR/tessera-dev-<instance>/`, and a private D-Bus session,
-so several VTs can run isolated sessions at once. Name an instance with
-`--instance <name>` or `TESSERA_DEV_INSTANCE`; keep the host bus with
-`TESSERA_DEV_DBUS_RUN_SESSION=0`.
+Nested sessions open the Control Center by default. Set `TESSERA_PREVIEW=`
+to disable it. DRM uses a private D-Bus session when `dbus-run-session`
+is available. Set `TESSERA_DEV_DBUS_RUN_SESSION=0` to keep the host bus.
 
 ### Without the wrappers
 
@@ -107,15 +116,15 @@ When you need to test a workspace build inside your **real** daily session —
 preserving your actual `~/.config/tessera/config.toml`, D-Bus/portal services,
 and the system-granted `LimitRTPRIO` / `LimitNICE` / `LimitMEMLOCK` / `LimitRTTIME` limits of
 `tessera.service` without installing to `/usr` or using `sudo` — use
-`scripts/use-dev-session.sh` to manage a user-level systemd drop-in.
+`scripts/use-systemd-session.sh` to manage a user-level systemd drop-in.
 
 #### Enable the override
 
 ```bash
-./scripts/use-dev-session.sh                     # build release-fast & point tessera.service at this tree
-./scripts/use-dev-session.sh --profile release   # or test the stripped release profile
-./scripts/use-dev-session.sh --runtime           # optional: write to tmpfs (auto-cleared on reboot)
-./scripts/use-dev-session.sh --status            # check active override, ExecStart, and live exe
+./scripts/use-systemd-session.sh                     # build and point tessera.service at this tree
+./scripts/use-systemd-session.sh --profile release-fast  # keep symbols for profiling
+./scripts/use-systemd-session.sh --runtime           # optional: write to tmpfs (auto-cleared on reboot)
+./scripts/use-systemd-session.sh --status            # check active override, ExecStart, and live exe
 ```
 
 The script builds `tessera` together with its supervised siblings (`tessera-shell`,
@@ -136,7 +145,7 @@ without editing the drop-in again.
 Remove the drop-in and reload the user manager to return to `/usr/bin/tessera`:
 
 ```bash
-./scripts/use-dev-session.sh --revert
+./scripts/use-systemd-session.sh --revert
 ```
 
 `--status` also warns if `/usr/bin/tessera` is newer than the active dev binary
@@ -151,7 +160,7 @@ switch back (`Ctrl+Alt+F1`) to sign in with the system binary.
 ## 2. Verify a Change
 
 1. Pick a session from the table above. For a quick check of desktop and client
-   behavior, run `./scripts/run-nested-dev.sh` from the repository root and
+   behavior, run `./scripts/run-nested-session.sh` from the repository root and
    confirm that the compositor window appears. The wrapper opens Control Center
    by default. Set `TESSERA_PREVIEW=` for a plain desktop.
 2. Identify the starting state, the action to take, and the expected result.
@@ -202,7 +211,7 @@ Choose the narrowest command that answers the current question:
 | :--- | :--- |
 | Check the crate being edited | `cargo check --locked -p tessera-shell` |
 | Check executable integration | `cargo check --locked -p tessera` |
-| Run the compositor for pacing or chrome work | `./scripts/run-nested-dev.sh` |
+| Run the compositor for pacing or chrome work | `./scripts/run-nested-session.sh` |
 | Build a production artifact | `cargo build --locked --release -p tessera` |
 | Find the build critical path | `cargo build --locked --release -p tessera --timings` |
 | Check the build-profile contract | `cargo run --locked -p xtask -- check-profile` |
@@ -259,7 +268,7 @@ debugger; attach to the running process instead.
 In one terminal, start the session. It stays in the foreground:
 
 ```bash
-./scripts/run-nested-dev.sh
+./scripts/run-nested-session.sh
 ```
 
 In a second terminal, attach to the newest `tessera-idle` process:
@@ -275,7 +284,7 @@ attach fails with `Operation not permitted`. Check the setting with
 `cat /proc/sys/kernel/yama/ptrace_scope`; at `0`, drop the `sudo`.
 
 `tessera-lock` runs only while the screen is locked. Lock it first (`Super+L`,
-or `target/release-fast/tessera-idle --lock-now`), then attach the same way:
+or run `tessera-idle --lock-now` from the selected profile directory), then attach the same way:
 `sudo rust-gdb -p "$(pgrep -n tessera-lock)"`.
 
 For the lock screen's visual states, use the preview instead. It is faster and
@@ -308,13 +317,13 @@ cargo run --locked -p tessera-cast --bin tessera-castd -- \
 Settings needs a compositor and the IPC scope. Against a wrapper session:
 
 ```bash
-TESSERA_IPC_SOCKET=/tmp/tessera-dev/tessera.sock \
-  cargo run --locked --profile release-fast -p tessera-settings -- display
+bin=$(./scripts/run-nested-session.sh --print-bin-dir)
+TESSERA_IPC_SOCKET="$(./scripts/run-nested-session.sh --print-ipc)" \
+  "$bin/tessera-settings" display
 ```
 
-A build from a different profile opens read-only unless its path is in
-`[ipc.scope_executables]`. The wrapper writes the standard development paths
-into the isolated config.
+Repeat any profile and instance options on the lookup commands. A different
+executable may open read-only unless authorized by `[ipc.scope_executables]`.
 
 To iterate on pages and layouts without a compositor, run the preview. It
 drives the production window against an in-process mock IPC server:
@@ -381,15 +390,14 @@ journalctl --user -u tessera.service -b --no-pager \
 
 ### A debugger
 
-Build the `dev` profile once, then start the compositor under the debugger with
-the environment the wrapper would export:
+Build the `dev` profile and run it under the debugger with isolated paths.
 
 ```bash
-./scripts/run-nested-dev.sh --profile debug --build-only
+./scripts/run-nested-session.sh --profile debug --build-only
+runtime=$(mktemp -d "$XDG_RUNTIME_DIR/tessera-debug.XXXXXXXX")
 TESSERA_BACKEND=nested \
-XDG_DATA_HOME=/tmp/tessera-dev/data \
-XDG_CONFIG_HOME=/tmp/tessera-dev/config \
-TESSERA_IPC_SOCKET=/tmp/tessera-dev/tessera.sock \
+XDG_DATA_HOME="$runtime/data" XDG_CONFIG_HOME="$runtime/config" \
+XDG_STATE_HOME="$runtime/state" TESSERA_IPC_SOCKET="$runtime/tessera.sock" \
   rust-gdb --args target/debug/tessera
 ```
 

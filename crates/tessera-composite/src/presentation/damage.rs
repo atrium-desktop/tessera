@@ -661,6 +661,7 @@ impl SurfacePlacement {
 }
 
 struct SurfaceDamageSample<'a> {
+    assessment: u64,
     stack: &'a DesktopOcclusion,
     id: usize,
     generation: u64,
@@ -874,6 +875,7 @@ fn accumulate_surface(
     changed_overlay_surfaces: &mut Vec<usize>,
 ) {
     let SurfaceDamageSample {
+        assessment,
         stack,
         id,
         generation,
@@ -936,7 +938,7 @@ fn accumulate_surface(
             let placed = stack.visible(layer, placed);
             if let Some(submitted) = submitted {
                 log::trace!(target: "tessera.damage.assess",
-                    "metric=damage.visibility id={id} generation={generation} submitted_area={submitted} visible_area={}", area(&placed));
+                    "metric=damage.visibility assessment={assessment} id={id} generation={generation} submitted_area={submitted} visible_area={}", area(&placed));
             }
             total_rects.extend(placed.iter().copied());
             primary_rects.extend(placed);
@@ -955,11 +957,18 @@ fn accumulate_surface(
 /// [`Self::assess_with_overlay_split`].
 #[derive(Default)]
 pub struct ClientDamageTracker {
+    sequence: u64,
     last: std::collections::HashMap<usize, SurfaceDamageBaseline>,
     scratch: std::collections::HashMap<usize, SurfaceDamageBaseline>,
 }
 
 impl ClientDamageTracker {
+    /// Process-local correlation key for this desktop's latest assessment.
+    /// One assessment can feed multiple outputs or produce no submission.
+    pub fn assessment_sequence(&self) -> u64 {
+        self.sequence
+    }
+
     /// Complete painted bounds of the most recently assessed visible surfaces,
     /// including unchanged ones. A prepainted background contains none of them.
     pub fn visible_bounds(&self) -> impl Iterator<Item = Rect> + '_ {
@@ -999,6 +1008,8 @@ impl ClientDamageTracker {
         offloaded_surface_ids: &[usize],
         stack: &DesktopOcclusion,
     ) -> SplitClientDamage {
+        self.sequence = self.sequence.wrapping_add(1);
+        let assessment = self.sequence;
         // An underlay punches a transparent hole in Primary. Its visible
         // ordering cannot be used as a proof for an ordinary canvas.
         let empty = DesktopOcclusion::default();
@@ -1021,6 +1032,7 @@ impl ClientDamageTracker {
         for frame in frames {
             surfaces += 1;
             let sample = SurfaceDamageSample {
+                assessment,
                 stack,
                 id: frame.id(),
                 generation: frame.generation(),
@@ -1031,7 +1043,7 @@ impl ClientDamageTracker {
             if log::log_enabled!(target: "tessera.damage.assess", log::Level::Trace) {
                 log::trace!(
                     target: "tessera.damage.assess",
-                    "surface damage sample metric=damage.surface count=1 id={} generation={} damage_full={} damage_rects={} placement={:?}",
+                    "surface damage sample metric=damage.surface assessment={assessment} count=1 id={} generation={} damage_full={} damage_rects={} placement={:?}",
                     sample.id,
                     sample.generation,
                     sample.damage_full,
@@ -1082,7 +1094,7 @@ impl ClientDamageTracker {
             };
             log::trace!(
                 target: "tessera.damage.assess",
-                "client damage assessment metric=damage.assess count=1 surfaces={} rects={} area={} overlay_changed={}",
+                "client damage assessment metric=damage.assess assessment={assessment} count=1 surfaces={} rects={} area={} overlay_changed={}",
                 surfaces,
                 rect_count,
                 area,

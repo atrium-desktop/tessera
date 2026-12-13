@@ -1,56 +1,64 @@
-//! The bento media card (MPRIS now-playing).
+//! MPRIS now playing. Header and controls share the sheet's height budget.
 
 use super::*;
 use tessera_design::icons::Glyph;
 
+fn player_icon(icons: &IconSet, player: &mpris::MediaSnapshot) -> Option<*mut c_void> {
+    [&player.desktop_entry, &player.identity, &player.player]
+        .into_iter()
+        .filter(|key| !key.is_empty())
+        .find_map(|key| icons.get(&key.trim_end_matches(".desktop").to_ascii_lowercase()))
+        // Chrome can publish only "Chrome" and chrome.instanceNN, while
+        // its XDG entry and StartupWMClass are both google-chrome.
+        .or_else(|| {
+            if player.identity.eq_ignore_ascii_case("chrome")
+                || player.player.eq_ignore_ascii_case("chrome")
+            {
+                icons
+                    .get("google-chrome")
+                    .or_else(|| icons.get("com.google.chrome"))
+            } else {
+                None
+            }
+        })
+        .or_else(|| icons.default_icon())
+}
+
 impl ControlCenter {
-    /// Integrated MPRIS now-playing card inside the Quick Controls Bento Grid (ADR-0169).
     pub(crate) fn render_bento_media_card(
         &mut self,
         f: &mut Frame,
-        size: (f32, f32),
+        width: f32,
         hud: ControlCenterColors,
         type_scale: TypeScale,
         i18n: &Localizer,
     ) {
-        let snapshot = self
-            .media
-            .as_ref()
-            .map(MediaHandle::snapshot)
-            .unwrap_or_default();
-        let base_theme = themes::hud(&hud);
-        let muted_theme = themes::hud_muted(base_theme, &hud);
-        let mut command = None;
-        let card_pad = 12.0;
-        let icon_w = 18.0;
-        let icon_gap = 10.0;
-        let text_max_w = (size.0 - card_pad * 2.0 - icon_w - icon_gap - 8.0).max(20.0);
-
-        let identity_raw = if snapshot.available && !snapshot.identity.is_empty() {
-            &snapshot.identity
-        } else {
-            i18n.text(Message::NowPlaying)
-        };
-        let identity_label = ellipsize(f, identity_raw, type_scale.footnote, text_max_w);
-
-        let title_raw = if snapshot.available && !snapshot.title.is_empty() {
-            &snapshot.title
-        } else {
+        let snapshot = &self.now_playing;
+        let base = themes::hud(&hud);
+        let muted = themes::hud_muted(base, &hud);
+        let mut hovered = None;
+        let text_w = (width - MEDIA_PAD * 2.0 - MEDIA_ART - 12.0).max(1.0);
+        let title = if snapshot.title.is_empty() {
             i18n.text(Message::NotPlaying)
+        } else {
+            &snapshot.title
         };
-        let title_label = ellipsize(f, title_raw, type_scale.body, text_max_w);
-
-        let artist_label = ellipsize(f, &snapshot.artist, type_scale.footnote, text_max_w);
-
+        let source = if snapshot.artist.is_empty() {
+            snapshot.identity.clone()
+        } else {
+            format!("{} · {}", snapshot.artist, snapshot.identity)
+        };
+        let title = ellipsize(f, title, type_scale.body, text_w);
+        let source = ellipsize(f, &source, type_scale.footnote, text_w);
         let (border, border_width) = hud.tile_border(false);
-        f.set_theme(base_theme);
+        f.set_theme(base);
         f.column()
             .with_opts(&LayoutOpts {
-                width: size.0,
-                height: size.1,
-                gap: 4.0,
-                padding: optics_ui::Insets::all(card_pad),
-                corner_radii: optics_ui::CornerRadii::uniform(16.0),
+                width,
+                height: MEDIA_H,
+                gap: MEDIA_GAP,
+                padding: optics_ui::Insets::all(MEDIA_PAD),
+                corner_radii: optics_ui::CornerRadii::uniform(20.0),
                 bg: hud.surface_recessed,
                 border,
                 border_width,
@@ -59,137 +67,133 @@ impl ControlCenter {
             })
             .show(|f| {
                 f.row()
-                    .with_opts(&LayoutOpts {
-                        height: 48.0,
-                        gap: 10.0,
-                        cross: Align::Center,
-                        ..Default::default()
-                    })
+                    .height(MEDIA_ART)
+                    .gap(12.0)
+                    .cross(Align::Center)
                     .show(|f| {
-                        f.icon(
-                            if snapshot.playing {
-                                Glyph::Pause.id()
-                            } else {
-                                Glyph::Play.id()
-                            },
-                            18.0,
-                        );
-                        f.column()
-                            .with_opts(&LayoutOpts {
-                                flex: 1.0,
-                                max_width: text_max_w,
-                                gap: 2.0,
-                                ..Default::default()
-                            })
-                            .show(|f| {
-                                f.set_theme(muted_theme);
-                                display_label(f, &identity_label, type_scale.footnote);
-                                f.set_theme(base_theme);
-                                display_label(f, &title_label, type_scale.body);
-                                if snapshot.available && !snapshot.artist.is_empty() {
-                                    f.set_theme(muted_theme);
-                                    display_label(f, &artist_label, type_scale.footnote);
-                                    f.set_theme(base_theme);
-                                }
+                        if let Some(cover) = &self.cover {
+                            // SAFETY: the panel owns this upload through the frame.
+                            unsafe {
+                                f.image_rounded(cover.as_raw().cast(), MEDIA_ART, MEDIA_ART, 10.0)
+                            };
+                        } else if let Some(icon) = player_icon(&self.icons, snapshot) {
+                            // SAFETY: the current app catalog owns this texture until
+                            // a new catalog is delivered between frames.
+                            unsafe { f.image(icon.cast(), MEDIA_ART, MEDIA_ART) };
+                        } else {
+                            f.centered(MEDIA_ART, MEDIA_ART, |f| {
+                                f.icon(Glyph::Headphones.id(), 28.0)
                             });
+                        }
+                        f.column().width(text_w).gap(3.0).show(|f| {
+                            display_label(f, &title, type_scale.body);
+                            f.set_theme(muted);
+                            secondary_label(f, &source, type_scale.footnote);
+                            f.set_theme(base);
+                        });
                     });
 
-                f.flex(1.0);
-                f.spacer(0.0);
-
+                let actions = [
+                    (
+                        "previous",
+                        MediaCommand::Previous,
+                        Message::MediaPrevious,
+                        Glyph::SkipBack,
+                        snapshot.can_previous,
+                    ),
+                    (
+                        "play-pause",
+                        MediaCommand::PlayPause,
+                        if snapshot.playing {
+                            Message::MediaPause
+                        } else {
+                            Message::MediaPlay
+                        },
+                        if snapshot.playing {
+                            Glyph::Pause
+                        } else {
+                            Glyph::Play
+                        },
+                        snapshot.can_play_pause,
+                    ),
+                    (
+                        "next",
+                        MediaCommand::Next,
+                        Message::MediaNext,
+                        Glyph::SkipForward,
+                        snapshot.can_next,
+                    ),
+                ];
                 f.row()
-                    .with_opts(&LayoutOpts {
-                        height: 36.0,
-                        gap: 6.0,
-                        cross: Align::Center,
-                        ..Default::default()
-                    })
+                    .height(MEDIA_PLAY)
+                    .gap(12.0)
+                    .align(Align::Center)
+                    .cross(Align::Center)
                     .show(|f| {
-                        f.flex(1.0);
-                        f.spacer(0.0);
-                        f.set_theme(if snapshot.can_previous {
-                            base_theme
-                        } else {
-                            muted_theme
-                        });
-                        let (previous, _) = f
-                            .row()
-                            .with_opts(&LayoutOpts {
-                                width: 36.0,
-                                height: 36.0,
-                                corner_radii: optics_ui::CornerRadii::uniform(12.0),
-                                cross: Align::Center,
-                                bg: Color::TRANSPARENT,
-                                ..Default::default()
-                            })
-                            .id_label("tessera-hud-media-previous", "Previous")
-                            .show(|f| {
-                                f.centered(36.0, 36.0, |f| f.icon(Glyph::SkipBack.id(), 17.0))
-                            });
-                        if previous.clicked && snapshot.can_previous {
-                            command = Some(MediaCommand::Previous);
-                        }
-                        f.set_theme(if snapshot.available {
-                            base_theme
-                        } else {
-                            muted_theme
-                        });
-                        let (play_pause, _) = f
-                            .row()
-                            .with_opts(&LayoutOpts {
-                                width: 40.0,
-                                height: 36.0,
-                                corner_radii: optics_ui::CornerRadii::uniform(12.0),
-                                cross: Align::Center,
-                                bg: hud.selection_surface,
-                                ..Default::default()
-                            })
-                            .id_label("tessera-hud-media-play-pause", "Play or pause")
-                            .show(|f| {
-                                f.centered(40.0, 36.0, |f| {
-                                    f.icon(
-                                        if snapshot.playing {
-                                            Glyph::Pause.id()
-                                        } else {
-                                            Glyph::Play.id()
-                                        },
-                                        18.0,
-                                    )
+                        for (id, command, message, glyph, enabled) in actions {
+                            let primary = command == MediaCommand::PlayPause;
+                            let size = if primary { MEDIA_PLAY } else { 36.0 };
+                            let (bg, fg) = match (enabled, primary) {
+                                (false, _) => (Color::TRANSPARENT, hud.text_muted),
+                                (true, true) => (hud.accent, hud.accent_foreground),
+                                (true, false) => (hud.surface, hud.text),
+                            };
+                            f.set_theme(base.with_fg(fg));
+                            let response = f
+                                .row()
+                                .with_opts(&LayoutOpts {
+                                    width: size,
+                                    height: size,
+                                    bg,
+                                    disabled: !enabled,
+                                    corner_radii: optics_ui::CornerRadii::uniform(size * 0.5),
+                                    ..Default::default()
                                 })
-                            });
-                        if play_pause.clicked && snapshot.available {
-                            command = Some(MediaCommand::PlayPause);
+                                .id_label(&format!("tessera-hud-media-{id}"), i18n.text(message))
+                                .show(|f| {
+                                    f.centered(size, size, |f| {
+                                        f.icon(glyph.id(), if primary { 22.0 } else { 19.0 })
+                                    });
+                                })
+                                .0;
+                            if enabled && response.hovered {
+                                hovered = Some((Tip::Media(message), response.rect));
+                            }
+                            if enabled
+                                && response.clicked
+                                && let Some(media) = &self.media
+                            {
+                                media.send(command);
+                            }
                         }
-                        f.set_theme(if snapshot.can_next {
-                            base_theme
-                        } else {
-                            muted_theme
-                        });
-                        let (next, _) = f
-                            .row()
-                            .with_opts(&LayoutOpts {
-                                width: 36.0,
-                                height: 36.0,
-                                corner_radii: optics_ui::CornerRadii::uniform(12.0),
-                                cross: Align::Center,
-                                bg: Color::TRANSPARENT,
-                                ..Default::default()
-                            })
-                            .id_label("tessera-hud-media-next", "Next")
-                            .show(|f| {
-                                f.centered(36.0, 36.0, |f| f.icon(Glyph::SkipForward.id(), 17.0))
-                            });
-                        if next.clicked && snapshot.can_next {
-                            command = Some(MediaCommand::Next);
-                        }
-                        f.flex(1.0);
-                        f.spacer(0.0);
                     });
             });
-        if let Some(command) = command
-            && let Some(media) = &self.media
-        {
-            media.send(command);
+        f.set_theme(base);
+        if let Some((tip, rect)) = hovered {
+            self.hover_tip(tip, rect);
         }
     }
+}
+
+#[test]
+fn desktop_entry_takes_priority_over_player_name_and_generic_icon() {
+    let app = std::ptr::dangling_mut::<u8>().cast();
+    let name = std::ptr::dangling_mut::<u16>().cast();
+    let fallback = std::ptr::dangling_mut::<u32>().cast();
+    let icons = IconSet::from_raw_with_default(
+        [("google-chrome".into(), app), ("chrome".into(), name)].into(),
+        Some(fallback),
+    );
+    let mut player = mpris::MediaSnapshot {
+        desktop_entry: "Google-Chrome.desktop".into(),
+        identity: "Chrome".into(),
+        ..Default::default()
+    };
+    assert_eq!(player_icon(&icons, &player), Some(app));
+    player.desktop_entry.clear();
+    assert_eq!(player_icon(&icons, &player), Some(name));
+    let chrome_only = IconSet::from_raw([("google-chrome".into(), app)].into());
+    assert_eq!(player_icon(&chrome_only, &player), Some(app));
+    player.identity.clear();
+    assert_eq!(player_icon(&icons, &player), Some(fallback));
 }

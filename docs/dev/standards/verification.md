@@ -140,7 +140,7 @@ An acceptance gate contains, in order:
    cargo run --locked -p tessera
    ```
 
-   `./scripts/run-nested-dev.sh` applies the full isolation set
+   `./scripts/run-nested-session.sh` applies the full isolation set
    (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `TESSERA_IPC_SOCKET`).
 4. **Presentation toggles change presentation only.** A debug-gated
    environment variable such as `TESSERA_PREVIEW=control-center` may choose

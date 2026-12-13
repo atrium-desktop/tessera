@@ -3,14 +3,13 @@
 
 use super::*;
 
+use super::client::{Client, Peer};
 use std::os::fd::AsFd;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use wayland_client::protocol::{
-    wl_buffer, wl_callback, wl_compositor, wl_region, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_region, wl_shm, wl_shm_pool, wl_surface,
 };
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 
 #[allow(non_upper_case_globals, non_camel_case_types, missing_docs, dead_code)]
 mod protocol {
@@ -35,50 +34,6 @@ mod protocol {
 
 use protocol::tessera_shell_panel_v1::{self, KeyboardInteractivity, TesseraShellPanelV1};
 use protocol::tessera_shell_v1::TesseraShellV1;
-
-#[derive(Default)]
-struct Peer {
-    globals: Vec<(u32, String, u32)>,
-    configures: Vec<(u32, u32, u32)>,
-    closed: bool,
-    osds: Vec<(u32, String, String, i32, u32)>,
-    glances: u32,
-    others: u32,
-    pings: Vec<u32>,
-}
-
-impl Dispatch<wl_registry::WlRegistry, ()> for Peer {
-    fn event(
-        state: &mut Self,
-        _: &wl_registry::WlRegistry,
-        event: wl_registry::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wl_registry::Event::Global {
-            name,
-            interface,
-            version,
-        } = event
-        {
-            state.globals.push((name, interface, version));
-        }
-    }
-}
-
-impl Dispatch<wl_callback::WlCallback, Arc<AtomicBool>> for Peer {
-    fn event(
-        _: &mut Self,
-        _: &wl_callback::WlCallback,
-        _: wl_callback::Event,
-        done: &Arc<AtomicBool>,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        done.store(true, Ordering::SeqCst);
-    }
-}
 
 impl Dispatch<TesseraShellPanelV1, ()> for Peer {
     fn event(
@@ -133,109 +88,6 @@ wayland_client::delegate_noop!(Peer: ignore wl_shm_pool::WlShmPool);
 wayland_client::delegate_noop!(Peer: ignore wl_buffer::WlBuffer);
 wayland_client::delegate_noop!(Peer: ignore wl_region::WlRegion);
 wayland_client::delegate_noop!(Peer: ignore TesseraShellV1);
-
-struct Client {
-    connection: Connection,
-    queue: EventQueue<Peer>,
-    peer: Peer,
-    registry: wl_registry::WlRegistry,
-}
-
-impl Client {
-    fn new(server: &mut Server, stream: std::os::unix::net::UnixStream) -> Client {
-        let connection = Connection::from_socket(stream).unwrap();
-        let queue = connection.new_event_queue();
-        let registry = connection.display().get_registry(&queue.handle(), ());
-        let mut client = Client {
-            connection,
-            queue,
-            peer: Peer::default(),
-            registry,
-        };
-        client.roundtrip(server);
-        client
-    }
-
-    /// Flush, let the server dispatch, and read back until a sync completes.
-    fn roundtrip(&mut self, server: &mut Server) -> bool {
-        let done = Arc::new(AtomicBool::new(false));
-        self.connection
-            .display()
-            .sync(&self.queue.handle(), Arc::clone(&done));
-        for _ in 0..500 {
-            if self.connection.flush().is_err() {
-                return false;
-            }
-            server.dispatch();
-            if let Some(guard) = self.connection.prepare_read() {
-                let _ = guard.read();
-            }
-            if self.queue.dispatch_pending(&mut self.peer).is_err() {
-                return false;
-            }
-            if done.load(Ordering::SeqCst) {
-                return true;
-            }
-        }
-        panic!("roundtrip did not complete");
-    }
-
-    fn global(&self, interface: &str) -> Option<(u32, u32)> {
-        self.peer
-            .globals
-            .iter()
-            .find(|(_, name, _)| name == interface)
-            .map(|(name, _, version)| (*name, *version))
-    }
-
-    fn bind<I: Proxy + 'static>(&self, interface: &str) -> I
-    where
-        Peer: Dispatch<I, ()>,
-    {
-        let (name, version) = self.global(interface).expect(interface);
-        self.registry.bind::<I, (), Peer>(
-            name,
-            version.min(I::interface().version),
-            &self.queue.handle(),
-            (),
-        )
-    }
-
-    /// Whether the server has closed this connection.
-    fn disconnected(&mut self, server: &mut Server) -> bool {
-        !self.roundtrip_quiet(server)
-    }
-
-    fn roundtrip_quiet(&mut self, server: &mut Server) -> bool {
-        let done = Arc::new(AtomicBool::new(false));
-        self.connection
-            .display()
-            .sync(&self.queue.handle(), Arc::clone(&done));
-        for _ in 0..200 {
-            if self.connection.flush().is_err() {
-                return false;
-            }
-            server.dispatch();
-            if let Some(guard) = self.connection.prepare_read()
-                && let Err(error) = guard.read()
-                && !matches!(
-                    error,
-                    wayland_client::backend::WaylandError::Io(ref io)
-                        if io.kind() == std::io::ErrorKind::WouldBlock
-                )
-            {
-                return false;
-            }
-            if self.queue.dispatch_pending(&mut self.peer).is_err() {
-                return false;
-            }
-            if done.load(Ordering::SeqCst) {
-                return true;
-            }
-        }
-        false
-    }
-}
 
 /// A bound shell panel with its surface and current buffer.
 struct Panel {

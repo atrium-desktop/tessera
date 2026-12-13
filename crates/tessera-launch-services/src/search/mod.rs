@@ -18,7 +18,7 @@ use tessera_i18n::Localizer;
 /// Concrete action triggered by an intent result item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IntentAction {
-    LaunchApp(usize),
+    LaunchApp(String),
     FocusWindow(WindowId),
     SystemCommand(SystemCmd),
     CopyCalculation(String),
@@ -81,202 +81,144 @@ pub struct IntentItem {
     pub action: IntentAction,
 }
 
-/// Headless query pipeline resolving intents from active system sources.
-pub struct IntentEngine;
+/// The caller supplies snapshots, never a second, independently filtered query.
+/// Results own their action identities and can outlive both snapshots.
+pub struct IntentEngine<'a> {
+    pub apps: &'a [Entry],
+    pub windows: &'a [Window],
+    pub i18n: &'a Localizer,
+    /// Only offer agent actions to consumers that can handle or inspect them.
+    pub agent_available: bool,
+}
 
-impl IntentEngine {
-    /// Aggregate search items across all levels for the given `query`:
-    /// 1. Level 3: Inline math calculation
-    /// 2. Level 2: System command palette
-    /// 3. Level 1+: Live window switcher matching window title or app_id
-    /// 4. Level 1: Application catalog entries
-    /// 5. Level 4: Agent prompt delegation
-    pub fn query(
-        query: &str,
-        apps: &[Entry],
-        filtered_app_indices: &[usize],
-        is_app_running: impl Fn(usize) -> bool,
-        windows: &[Window],
-        i18n: &Localizer,
-    ) -> Vec<IntentItem> {
+/// Prefer the active instance, then the topmost matching window. An icon name
+/// alone never identifies a process. Built-ins always use their own action.
+#[must_use]
+pub fn running_window(entry: &Entry, windows: &[Window]) -> Option<WindowId> {
+    if !matches!(
+        entry.target,
+        tessera_desktop::app::ApplicationTarget::External
+    ) {
+        return None;
+    }
+    let stem = entry.id.strip_suffix(".desktop").unwrap_or(&entry.id);
+    windows
+        .iter()
+        .filter(|window| {
+            window.app_id.as_deref().is_some_and(|id| {
+                !id.is_empty()
+                    && (id.eq_ignore_ascii_case(stem)
+                        || entry
+                            .startup_wm_class
+                            .as_deref()
+                            .is_some_and(|wm| wm.eq_ignore_ascii_case(id)))
+            })
+        })
+        .max_by_key(|w| w.state.activated)
+        .map(|w| w.id)
+}
+
+fn matches_app(entry: &Entry, needle: &str) -> bool {
+    [&entry.name, &entry.id]
+        .into_iter()
+        .chain(&entry.generic_name)
+        .chain(&entry.comment)
+        .chain(&entry.keywords)
+        .any(|field| field.to_lowercase().contains(needle))
+}
+
+impl IntentEngine<'_> {
+    /// Keep provider order deterministic. Explicit prefixes restrict the same
+    /// providers used for unified search, including their action semantics.
+    #[must_use]
+    pub fn query(&self, query: &str) -> Vec<IntentItem> {
         let (mode, q) = QueryMode::parse_prefix(query);
-        if q.is_empty() && mode == QueryMode::Unified {
-            return Vec::new();
-        }
-
+        let unified = mode == QueryMode::Unified;
         let mut items = Vec::new();
-        let q_lower = q.to_lowercase();
-
-        // Mode 1: Dedicated Command Mode (Prefix `>`)
-        if mode == QueryMode::Command {
+        if q.is_empty() && unified {
+            return items;
+        }
+        if (unified || mode == QueryMode::Math)
+            && let Some(res) = eval_math(q)
+        {
+            items.push(IntentItem {
+                title: format!("= {res}"),
+                subtitle: Some("Calculation result".into()),
+                kind: IntentKind::Math,
+                is_running: false,
+                action: IntentAction::CopyCalculation(res),
+            });
+        }
+        if unified || mode == QueryMode::Command {
             for cmd in SystemCmd::ALL {
                 if q.is_empty() || cmd.matches(q) {
                     items.push(IntentItem {
-                        title: cmd.title(i18n).to_string(),
-                        subtitle: Some(cmd.subtitle(i18n).to_string()),
+                        title: cmd.title(self.i18n).into(),
+                        subtitle: Some(cmd.subtitle(self.i18n).into()),
                         kind: IntentKind::System(cmd),
                         is_running: false,
                         action: IntentAction::SystemCommand(cmd),
                     });
                 }
             }
-            return items;
         }
-
-        // Mode 2: Dedicated Math Mode (Prefix `=`)
-        if mode == QueryMode::Math {
-            if let Some(res) = eval_math(q) {
+        if unified || mode == QueryMode::Window {
+            let needle = q.to_lowercase();
+            for window in self.windows {
+                if !needle.is_empty()
+                    && !window
+                        .title
+                        .iter()
+                        .chain(&window.app_id)
+                        .any(|field| field.to_lowercase().contains(&needle))
+                {
+                    continue;
+                }
                 items.push(IntentItem {
-                    title: format!("= {res}"),
-                    subtitle: Some("Calculation result · Press Enter to copy".into()),
-                    kind: IntentKind::Math,
-                    is_running: false,
-                    action: IntentAction::CopyCalculation(res),
-                });
-            }
-            return items;
-        }
-
-        // Mode 3: Dedicated Agent Mode (Prefix `?` or `/`)
-        if mode == QueryMode::Agent {
-            if !q.is_empty() {
-                items.push(IntentItem {
-                    title: format!("Ask Agent: \"{q}\""),
-                    subtitle: Some("Dispatch instruction to Agent Broker & MCP Gateway".into()),
-                    kind: IntentKind::Agent,
-                    is_running: false,
-                    action: IntentAction::AskAgent(q.to_string()),
-                });
-            }
-            return items;
-        }
-
-        // Mode 4: Dedicated Window Switcher Mode (Prefix `@`)
-        if mode == QueryMode::Window {
-            for window in windows {
-                let matches = q.is_empty()
-                    || window
+                    title: window
                         .title
                         .as_ref()
-                        .is_some_and(|t| t.to_lowercase().contains(&q_lower))
-                    || window
-                        .app_id
-                        .as_ref()
-                        .is_some_and(|id| id.to_lowercase().contains(&q_lower));
-
-                if matches {
-                    let win_title = window.title.clone().unwrap_or_else(|| {
-                        window.app_id.clone().unwrap_or_else(|| "Window".into())
-                    });
-                    let win_sub = format!(
+                        .or(window.app_id.as_ref())
+                        .cloned()
+                        .unwrap_or_else(|| "Window".into()),
+                    subtitle: Some(format!(
                         "Window · {}",
                         window.app_id.as_deref().unwrap_or("Toplevel")
-                    );
-                    let app_id = window.app_id.clone().unwrap_or_default();
-
-                    items.push(IntentItem {
-                        title: win_title,
-                        subtitle: Some(win_sub),
-                        kind: IntentKind::Window {
-                            window_id: window.id,
-                            app_id,
-                        },
-                        is_running: true,
-                        action: IntentAction::FocusWindow(window.id),
-                    });
-                }
-            }
-            return items;
-        }
-
-        // Standard Mode: Unified Progressive Disclosure
-        // 1. Inline math calculator (Level 3)
-        if let Some(res) = eval_math(q) {
-            items.push(IntentItem {
-                title: format!("= {res}"),
-                subtitle: Some("Calculation result · Press Enter to copy".into()),
-                kind: IntentKind::Math,
-                is_running: false,
-                action: IntentAction::CopyCalculation(res),
-            });
-        }
-
-        // 2. System Command Palette (Level 2)
-        for cmd in SystemCmd::ALL {
-            if cmd.matches(q) {
-                items.push(IntentItem {
-                    title: cmd.title(i18n).to_string(),
-                    subtitle: Some(cmd.subtitle(i18n).to_string()),
-                    kind: IntentKind::System(cmd),
-                    is_running: false,
-                    action: IntentAction::SystemCommand(cmd),
-                });
-            }
-        }
-
-        // 3. Live Window Switcher (Level 1+)
-        for window in windows {
-            let title_match = window
-                .title
-                .as_ref()
-                .is_some_and(|t| t.to_lowercase().contains(&q_lower));
-            let app_match = window
-                .app_id
-                .as_ref()
-                .is_some_and(|id| id.to_lowercase().contains(&q_lower));
-
-            if title_match || app_match {
-                let win_title = window
-                    .title
-                    .clone()
-                    .unwrap_or_else(|| window.app_id.clone().unwrap_or_else(|| "Window".into()));
-                let win_sub = format!(
-                    "Window · {}",
-                    window.app_id.as_deref().unwrap_or("Toplevel")
-                );
-                let app_id = window.app_id.clone().unwrap_or_default();
-
-                items.push(IntentItem {
-                    title: win_title,
-                    subtitle: Some(win_sub),
+                    )),
                     kind: IntentKind::Window {
                         window_id: window.id,
-                        app_id,
+                        app_id: window.app_id.clone().unwrap_or_default(),
                     },
                     is_running: true,
                     action: IntentAction::FocusWindow(window.id),
                 });
             }
-        }
-
-        // 4. Applications (Level 1)
-        for &app_index in filtered_app_indices {
-            if let Some(entry) = apps.get(app_index) {
-                let subtitle = entry.generic_name.clone().or_else(|| entry.comment.clone());
-                let running = is_app_running(app_index);
-                items.push(IntentItem {
-                    title: entry.name.clone(),
-                    subtitle,
-                    kind: IntentKind::App {
-                        app_id: entry.id.clone(),
-                    },
-                    is_running: running,
-                    action: IntentAction::LaunchApp(app_index),
-                });
+            if unified {
+                for entry in self.apps.iter().filter(|entry| matches_app(entry, &needle)) {
+                    items.push(IntentItem {
+                        title: entry.name.clone(),
+                        subtitle: entry.generic_name.clone().or_else(|| entry.comment.clone()),
+                        kind: IntentKind::App {
+                            app_id: entry.id.clone(),
+                        },
+                        is_running: running_window(entry, self.windows).is_some(),
+                        action: IntentAction::LaunchApp(entry.id.clone()),
+                    });
+                }
             }
         }
-
-        // 5. Agent & MCP Gateway (Level 4)
-        if q.len() >= 2 {
+        if self.agent_available
+            && ((unified && q.chars().nth(1).is_some())
+                || (mode == QueryMode::Agent && !q.is_empty()))
+        {
             items.push(IntentItem {
                 title: format!("Ask Agent: \"{q}\""),
-                subtitle: Some("Dispatch natural-language instruction to Agent Broker".into()),
+                subtitle: None,
                 kind: IntentKind::Agent,
                 is_running: false,
-                action: IntentAction::AskAgent(q.to_string()),
+                action: IntentAction::AskAgent(q.to_owned()),
             });
         }
-
         items
     }
 }
@@ -285,10 +227,20 @@ impl IntentEngine {
 mod tests {
     use super::*;
 
+    fn query(q: &str, windows: &[Window], i18n: &Localizer) -> Vec<IntentItem> {
+        IntentEngine {
+            apps: &[],
+            windows,
+            i18n,
+            agent_available: true,
+        }
+        .query(q)
+    }
+
     #[test]
     fn query_math_intent() {
         let i18n = Localizer::from_env();
-        let items = IntentEngine::query("1920 * 1080", &[], &[], |_| false, &[], &i18n);
+        let items = query("1920 * 1080", &[], &i18n);
         assert!(!items.is_empty());
         assert_eq!(items[0].kind, IntentKind::Math);
         assert_eq!(
@@ -300,7 +252,7 @@ mod tests {
     #[test]
     fn query_system_command_intent() {
         let i18n = Localizer::from_env();
-        let items = IntentEngine::query("lock", &[], &[], |_| false, &[], &i18n);
+        let items = query("lock", &[], &i18n);
         assert!(!items.is_empty());
         assert_eq!(items[0].kind, IntentKind::System(SystemCmd::Lock));
         assert_eq!(
@@ -316,7 +268,7 @@ mod tests {
         win.title = Some("Slack - general".into());
         win.app_id = Some("slack".into());
 
-        let items = IntentEngine::query("slack", &[], &[], |_| false, &[win], &i18n);
+        let items = query("slack", &[win], &i18n);
         let win_item = items
             .iter()
             .find(|it| matches!(it.kind, IntentKind::Window { .. }));
@@ -332,27 +284,83 @@ mod tests {
         let win = Window::new(WindowId(1));
 
         // 1. Prefix `>` lists all commands when rest is empty
-        let all_cmds = IntentEngine::query(">", &[], &[], |_| false, &[], &i18n);
+        let all_cmds = query(">", &[], &i18n);
         assert_eq!(all_cmds.len(), SystemCmd::ALL.len());
 
         // 2. Prefix `>` filters commands
-        let filtered_cmd = IntentEngine::query("> lock", &[], &[], |_| false, &[], &i18n);
+        let filtered_cmd = query("> lock", &[], &i18n);
         assert_eq!(filtered_cmd.len(), 1);
         assert_eq!(filtered_cmd[0].kind, IntentKind::System(SystemCmd::Lock));
 
         // 3. Prefix `=` forces math mode
-        let math_items = IntentEngine::query("= 128 * 8", &[], &[], |_| false, &[], &i18n);
+        let math_items = query("= 128 * 8", &[], &i18n);
         assert_eq!(math_items.len(), 1);
         assert_eq!(math_items[0].title, "= 1024");
 
         // 4. Prefix `?` forces agent mode
-        let agent_items =
-            IntentEngine::query("? write a rust macro", &[], &[], |_| false, &[], &i18n);
+        let agent_items = query("? write a rust macro", &[], &i18n);
         assert_eq!(agent_items.len(), 1);
         assert_eq!(agent_items[0].kind, IntentKind::Agent);
 
         // 5. Prefix `@` lists all windows when rest is empty
-        let all_wins = IntentEngine::query("@", &[], &[], |_| false, &[win], &i18n);
+        let all_wins = query("@", &[win], &i18n);
         assert_eq!(all_wins.len(), 1);
+    }
+
+    #[test]
+    fn catalog_search_is_self_contained_and_keeps_desktop_identity() {
+        let app = Entry {
+            id: "org.Example.desktop".into(),
+            name: "Editor".into(),
+            generic_name: Some("Writer".into()),
+            keywords: vec!["文档".into()],
+            comment: Some("Notes".into()),
+            ..Entry::default()
+        };
+        let apps = [app];
+        let engine = IntentEngine {
+            apps: &apps,
+            windows: &[],
+            i18n: &Localizer::default(),
+            agent_available: false,
+        };
+        for q in ["  Edi", "ORG.", "write", "文档", "notes"] {
+            let results = engine.query(q);
+            assert_eq!(results.len(), 1);
+            assert_eq!(
+                results[0].action,
+                IntentAction::LaunchApp(apps[0].id.clone())
+            );
+        }
+        for q in [
+            "",
+            "   ",
+            "?secret",
+            "unrelated",
+            "@editor",
+            ">editor",
+            "=editor",
+        ] {
+            assert!(engine.query(q).is_empty());
+        }
+    }
+
+    #[test]
+    fn activation_prefers_active_then_topmost_and_ignores_builtins() {
+        let mut entry = Entry {
+            id: "Example.desktop".into(),
+            startup_wm_class: Some("WM".into()),
+            ..Entry::default()
+        };
+        let mut windows = [Window::new(WindowId(5)), Window::new(WindowId(6))];
+        windows[0].app_id = Some("wm".into());
+        windows[1].app_id = Some("example".into());
+        assert_eq!(running_window(&entry, &windows), Some(WindowId(6)));
+        windows[0].state.activated = true;
+        assert_eq!(running_window(&entry, &windows), Some(WindowId(5)));
+        entry.target = tessera_desktop::app::ApplicationTarget::BuiltIn(
+            tessera_desktop::app::BuiltInApplication::ScreenshotSelector,
+        );
+        assert_eq!(running_window(&entry, &windows), None);
     }
 }

@@ -141,144 +141,128 @@ fn dmabuf_feedback_update_skips_semantically_identical_capabilities() {
     );
 }
 
-/// linux-dmabuf v4 is only useful if a real client can consume the feedback
-/// object and its memfd-backed format table without a protocol error.
+use super::client::{Client, Peer};
+use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_dmabuf_feedback_v1::{Event, ZwpLinuxDmabufFeedbackV1},
+    zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+};
+
+#[derive(Default)]
+pub(super) struct Feedback {
+    tables: Vec<Vec<u8>>,
+    pending: Option<Vec<u8>>,
+    tranches: Vec<Vec<u8>>,
+}
+
+impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for Peer {
+    fn event(
+        state: &mut Self,
+        _: &ZwpLinuxDmabufFeedbackV1,
+        event: Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            Event::FormatTable { fd, size } => {
+                use std::os::unix::fs::FileExt;
+                assert!(size > 0 && size.is_multiple_of(16));
+                let mut bytes = vec![0; size as usize];
+                std::fs::File::from(fd)
+                    .read_exact_at(&mut bytes, 0)
+                    .unwrap();
+                assert!(state.feedback.pending.replace(bytes).is_none());
+            }
+            Event::TrancheFormats { indices } => state.feedback.tranches.push(indices),
+            Event::Done => state.feedback.tables.push(
+                state
+                    .feedback
+                    .pending
+                    .take()
+                    .expect("format table before done"),
+            ),
+            _ => {}
+        }
+    }
+}
+
 #[test]
-fn dmabuf_v4_feedback_roundtrips_through_wayland_info() {
+fn dmabuf_feedback_updates_scanout_on_the_same_subscription() {
     use std::os::unix::fs::MetadataExt;
+    use tessera_primitives::dmabuf::{DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_XRGB8888, DmabufFormat};
 
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-
-    let main_device = std::fs::metadata("/dev/null")
-        .expect("stat /dev/null")
-        .rdev();
-    let mut server =
-        Server::new_with_render_caps_and_device(true, true, Vec::new(), Some(main_device))
-            .expect("Server::new_with_render_caps_and_device");
-    assert_eq!(server.state.dmabuf_main_device, Some(main_device));
-
-    let mut child = match std::process::Command::new("wayland-info")
-        .env("WAYLAND_DISPLAY", server.socket())
-        .env("WAYLAND_DEBUG", "client")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("skipping: wayland-info not installed");
-            return;
-        }
-        Err(error) => panic!("could not start wayland-info: {error}"),
-    };
-
-    let mut exited = false;
-    let mut feedback_updated = false;
-    for _ in 0..2_000 {
-        server.dispatch();
-        if !feedback_updated && !server.state.dmabuf_feedback_resources.is_empty() {
-            feedback_updated = true;
-            assert!(server.update_dmabuf_feedback(
-                vec![tessera_primitives::dmabuf::DmabufFormat {
-                    fourcc: tessera_primitives::dmabuf::DRM_FORMAT_XRGB8888,
-                    modifiers: vec![tessera_primitives::dmabuf::DRM_FORMAT_MOD_LINEAR],
-                }],
-                Some(main_device),
-            ));
-        }
-        if child.try_wait().expect("poll wayland-info").is_some() {
-            exited = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    if !exited {
-        let _ = child.kill();
-        let _ = child.wait();
-        panic!("wayland-info did not finish within two seconds");
-    }
-
-    let output = child
-        .wait_with_output()
-        .expect("collect wayland-info output");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "wayland-info failed: {stderr}");
-    let dmabuf_global = stdout
-        .lines()
-        .find(|line| line.contains("interface: 'zwp_linux_dmabuf_v1'"));
-    assert!(
-        dmabuf_global.is_some_and(|line| line.contains("version:  6")),
-        "linux-dmabuf v6 global missing:\n{stdout}"
-    );
-    assert!(
-        !stdout.contains("zwp_linux_explicit_synchronization_v1"),
-        "deprecated zwp_linux_explicit_synchronization_v1 must not be advertised:\n{stdout}"
-    );
-    for (iface, ver) in [
-        ("wl_compositor", "version:  7"),
-        ("wl_seat", "version: 10"),
-        ("wl_data_device_manager", "version:  4"),
-        ("xdg_wm_base", "version:  7"),
-        ("wp_color_manager_v1", "version:  3"),
-        ("wp_presentation", "version:  2"),
-        ("zwp_tablet_manager_v2", "version:  2"),
-        ("zwp_text_input_manager_v3", "version:  2"),
-        ("wp_single_pixel_buffer_manager_v1", "version:  1"),
-        ("wp_alpha_modifier_v1", "version:  1"),
-        ("wp_color_representation_manager_v1", "version:  1"),
-        ("wp_fifo_manager_v1", "version:  1"),
-        ("wp_commit_timing_manager_v1", "version:  1"),
-        ("xdg_wm_dialog_v1", "version:  1"),
-        ("xdg_toplevel_icon_manager_v1", "version:  1"),
-        ("xdg_toplevel_tag_manager_v1", "version:  1"),
-        ("wp_pointer_warp_v1", "version:  1"),
+    let device = std::fs::metadata("/dev/null").unwrap().rdev();
+    let renderer = vec![DmabufFormat {
+        fourcc: DRM_FORMAT_XRGB8888,
+        modifiers: vec![DRM_FORMAT_MOD_LINEAR],
+    }];
+    let mut server = Server::create_display(
+        crate::server::SocketSpec::None,
+        true,
+        true,
+        renderer.clone(),
+        Some(device),
+        Vec::new(),
+        None,
+    )
+    .unwrap();
+    let stream = server.connect_client().unwrap();
+    let mut client = Client::new(&mut server, stream);
+    for (interface, version) in [
+        ("zwp_linux_dmabuf_v1", 6),
+        ("wl_compositor", 7),
+        ("wl_seat", 10),
+        ("wl_data_device_manager", 4),
+        ("xdg_wm_base", 7),
+        ("wp_color_manager_v1", 3),
+        ("wp_presentation", 2),
+        ("zwp_tablet_manager_v2", 2),
+        ("zwp_text_input_manager_v3", 2),
+        ("wp_single_pixel_buffer_manager_v1", 1),
+        ("wp_alpha_modifier_v1", 1),
+        ("wp_color_representation_manager_v1", 1),
+        ("wp_fifo_manager_v1", 1),
+        ("wp_commit_timing_manager_v1", 1),
+        ("xdg_wm_dialog_v1", 1),
+        ("xdg_toplevel_icon_manager_v1", 1),
+        ("xdg_toplevel_tag_manager_v1", 1),
+        ("wp_pointer_warp_v1", 1),
     ] {
-        let needle = format!("interface: '{iface}'");
-        let found = stdout.lines().find(|line| line.contains(&needle));
-        assert!(
-            found.is_some_and(|line| line.contains(ver)),
-            "expected {iface} at {ver} in wayland-info output:\n{stdout}"
+        assert_eq!(
+            client.global(interface).expect(interface).1,
+            version,
+            "{interface}"
         );
     }
     assert!(
-        !stdout.contains("interface: 'wp_security_context_manager_v1'"),
-        "privileged wp_security_context_manager_v1 must be hidden from anonymous clients:\n{stdout}"
+        client
+            .global("zwp_linux_explicit_synchronization_v1")
+            .is_none()
     );
-    assert!(
-        feedback_updated,
-        "wayland-info did not keep a v4 feedback subscription alive long enough to refresh"
-    );
-    let mut done_per_feedback = std::collections::HashMap::<&str, usize>::new();
-    for line in stderr.lines() {
-        let Some(start) = line.find("zwp_linux_dmabuf_feedback_v1") else {
-            continue;
-        };
-        let object_and_event = &line[start..];
-        let Some(done) = object_and_event.find(".done()") else {
-            continue;
-        };
-        *done_per_feedback
-            .entry(&object_and_event[..done])
-            .or_default() += 1;
-    }
-    assert!(
-        done_per_feedback.values().any(|count| *count >= 2),
-        "the same feedback object did not consume both complete DONE rounds; counts={done_per_feedback:?}\n{stderr}"
-    );
-    for _ in 0..16 {
-        server.dispatch();
-        if server.state.dmabuf_feedback_resources.is_empty() {
-            break;
-        }
-    }
-    assert!(
-        server.state.dmabuf_feedback_resources.is_empty(),
-        "disconnect must destroy and untrack every live feedback resource"
-    );
+    assert!(client.global("wp_security_context_manager_v1").is_none());
+
+    let dmabuf: ZwpLinuxDmabufV1 = client.bind("zwp_linux_dmabuf_v1");
+    let _feedback = dmabuf.get_default_feedback(&client.queue.handle(), ());
+    assert!(client.roundtrip(&mut server));
+    assert_eq!(client.peer.feedback.tables.len(), 1);
+    assert_eq!(server.state.dmabuf_feedback_resources.len(), 1);
+    let index = 0_u16.to_ne_bytes();
+    assert_eq!(client.peer.feedback.tranches, [index]);
+    client.peer.feedback.tranches.clear();
+    assert!(server.update_dmabuf_feedback(renderer, Some(device)));
+    assert!(client.roundtrip(&mut server));
+    assert_eq!(client.peer.feedback.tables.len(), 2);
+    let mut expected = [0; 16];
+    expected[..4].copy_from_slice(&DRM_FORMAT_XRGB8888.to_ne_bytes());
+    expected[8..].copy_from_slice(&DRM_FORMAT_MOD_LINEAR.to_ne_bytes());
+    // A scanout update adds the preferred tranche ahead of the renderer
+    // fallback. Both refer to the same immutable format table.
+    assert_eq!(client.peer.feedback.tables, [expected, expected]);
+    assert_eq!(client.peer.feedback.tranches, [index, index]);
+    drop(client);
+    server.dispatch();
+    assert!(server.state.dmabuf_feedback_resources.is_empty());
 }
 
 /// `Server::new` (the test/default path, with no renderer) leaves the format
@@ -561,100 +545,42 @@ fn prepared_keyboard_edges_keep_physical_order_across_route_boundary() {
 /// primary-capable global.
 #[test]
 fn registry_exposes_clipboard_and_host_ime_protocols() {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
+    let mut server = Server::create_display(
+        crate::server::SocketSpec::None,
+        true,
+        true,
+        Vec::new(),
+        None,
+        Vec::new(),
+        None,
+    )
+    .unwrap();
+    let stream = server.connect_client().unwrap();
+    let client = Client::new(&mut server, stream);
+    for interface in [
+        "wl_data_device_manager",
+        "zwp_text_input_manager_v3",
+        "zxdg_exporter_v2",
+        "zxdg_importer_v2",
+        "wp_presentation",
+        "wp_tearing_control_manager_v1",
+        "wp_content_type_manager_v1",
+    ] {
+        assert!(client.global(interface).is_some(), "missing {interface}");
     }
-
-    let mut server = Server::new().expect("Server::new");
-    let socket = server.socket().to_owned();
-    let mut child = match std::process::Command::new("wayland-info")
-        .env("WAYLAND_DISPLAY", socket)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("skipping: wayland-info not installed");
-            return;
-        }
-        Err(error) => panic!("could not start wayland-info: {error}"),
-    };
-
-    let mut exited = false;
-    for _ in 0..2_000 {
-        server.dispatch();
-        if child.try_wait().expect("poll wayland-info").is_some() {
-            exited = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    if !exited {
-        let _ = child.kill();
-        let _ = child.wait();
-        panic!("wayland-info did not finish within two seconds");
-    }
-
-    let output = child
-        .wait_with_output()
-        .expect("collect wayland-info output");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "wayland-info failed: {stderr}");
-    assert!(
-        stdout.contains("interface: 'wl_data_device_manager'"),
-        "standard clipboard global missing:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("interface: 'zwp_text_input_manager_v3'"),
-        "application text-input global missing:\n{stdout}"
-    );
-    // Privileged clipboard-control and host-IME globals are hidden by default
-    // from anonymous Wayland clients via the unified PDP.
-    for privileged in [
+    for interface in [
         "ext_data_control_manager_v1",
         "zwp_input_method_manager_v2",
         "zwp_virtual_keyboard_manager_v1",
         "ext_session_lock_manager_v1",
         "ext_foreign_toplevel_list_v1",
+        "zwp_primary_selection_device_manager_v1",
     ] {
-        assert!(
-            !stdout.contains(&format!("interface: '{privileged}'")),
-            "privileged global {privileged} must not be exposed to anonymous clients:\n{stdout}"
-        );
+        assert!(client.global(interface).is_none(), "unexpected {interface}");
     }
-    assert!(
-        stdout.contains("interface: 'zxdg_exporter_v2'"),
-        "xdg-foreign exporter global missing:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("interface: 'zxdg_importer_v2'"),
-        "xdg-foreign importer global missing:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("interface: 'wp_presentation'"),
-        "presentation-time global missing:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("interface: 'wp_tearing_control_manager_v1'"),
-        "wp_tearing_control_manager_v1 global missing:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("interface: 'wp_content_type_manager_v1'"),
-        "wp_content_type_manager_v1 global missing:\n{stdout}"
-    );
     if server.state.syncobj_device.is_some() {
-        assert!(
-            stdout.contains("interface: 'wp_linux_drm_syncobj_manager_v1'"),
-            "wp_linux_drm_syncobj_manager_v1 global missing when syncobj device is open:\n{stdout}"
-        );
+        assert!(client.global("wp_linux_drm_syncobj_manager_v1").is_some());
     }
-    assert!(
-        !stdout.contains("zwp_primary_selection_device_manager_v1"),
-        "Primary Selection must not be advertised:\n{stdout}"
-    );
 }
 
 #[test]
@@ -1045,75 +971,18 @@ fn security_context_metadata_is_queryable_and_hides_privileged_globals() {
 
 #[test]
 fn supervised_input_method_endpoint_sees_only_ime_privileged_globals() {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::process::CommandExt;
-
-    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
-    let stream = server
-        .connect_input_method_client()
-        .expect("connect_input_method_client");
+    let mut server = Server::new_without_listener().unwrap();
+    let stream = server.connect_input_method_client().unwrap();
     assert!(server.input_method_client_connected());
     assert_eq!(server.input_method_generation(), 1);
-
-    let fd = stream.as_raw_fd();
-    let mut command = std::process::Command::new("wayland-info");
-    command
-        .env_remove("WAYLAND_DISPLAY")
-        .env("WAYLAND_SOCKET", fd.to_string())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    unsafe {
-        command.pre_exec(move || {
-            let flags = libc::fcntl(fd, libc::F_GETFD);
-            if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("skipping: wayland-info not installed");
-            return;
-        }
-        Err(error) => panic!("could not start wayland-info: {error}"),
-    };
-    drop(stream);
-
-    let mut exited = false;
-    for _ in 0..2_000 {
-        server.dispatch();
-        if child.try_wait().expect("poll wayland-info").is_some() {
-            exited = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    if !exited {
-        let _ = child.kill();
-        let _ = child.wait();
-        panic!("wayland-info did not finish within two seconds");
-    }
-    server.dispatch();
-    assert!(!server.input_method_client_connected());
-
-    let output = child
-        .wait_with_output()
-        .expect("collect wayland-info output");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "wayland-info failed: {stderr}");
-    for expected in [
+    let client = Client::new(&mut server, stream);
+    for interface in [
         "zwp_input_method_manager_v2",
         "zwp_virtual_keyboard_manager_v1",
     ] {
-        assert!(
-            stdout.contains(&format!("interface: '{expected}'")),
-            "supervised input-method client must see {expected}:\n{stdout}"
-        );
+        assert!(client.global(interface).is_some(), "missing {interface}");
     }
-    for forbidden in [
+    for interface in [
         "ext_session_lock_manager_v1",
         "ext_data_control_manager_v1",
         "ext_foreign_toplevel_list_v1",
@@ -1121,9 +990,9 @@ fn supervised_input_method_endpoint_sees_only_ime_privileged_globals() {
         "wp_security_context_manager_v1",
         "tessera_shell_v1",
     ] {
-        assert!(
-            !stdout.contains(&format!("interface: '{forbidden}'")),
-            "supervised input-method client must NOT see {forbidden}:\n{stdout}"
-        );
+        assert!(client.global(interface).is_none(), "unexpected {interface}");
     }
+    drop(client);
+    server.dispatch();
+    assert!(!server.input_method_client_connected());
 }

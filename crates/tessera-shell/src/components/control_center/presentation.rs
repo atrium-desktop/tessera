@@ -9,6 +9,7 @@ pub(crate) use optics_ui::{Icon, IconId};
 pub(crate) use tessera_design::materials::{chrome_place, sized, transparent};
 
 mod audio;
+mod battery;
 mod bluetooth;
 mod cast;
 pub(super) mod controls;
@@ -16,7 +17,6 @@ mod header;
 mod media;
 mod tray_panel;
 mod wifi;
-mod work_mode;
 
 // ---- rendering -----------------------------------------------------------
 
@@ -153,13 +153,41 @@ impl ControlCenter {
         if self.tip_reveal <= 0.02 {
             return;
         }
+        let detail;
         let text = match tip {
-            Tip::Notifications => i18n.text(Message::Notifications),
+            Tip::Battery => {
+                let Some((_, label)) = battery::battery_reading(&self.status, i18n) else {
+                    return;
+                };
+                detail = format!("{} · {label}", i18n.text(Message::Battery));
+                &detail
+            }
+            Tip::Action(message) | Tip::Media(message) => i18n.text(message),
+            Tip::Cast => {
+                detail = format!(
+                    "{} · {}",
+                    i18n.text(Message::Cast),
+                    Self::cast_tile_subtitle(&self.status, i18n)
+                );
+                &detail
+            }
+            Tip::Awake => {
+                detail = format!(
+                    "{} · {} — {}",
+                    i18n.text(Message::PowerModeAwake),
+                    i18n.text(if self.status.power_mode == PowerMode::Awake {
+                        Message::On
+                    } else {
+                        Message::Off
+                    }),
+                    i18n.text(Message::PowerModeAwakeHint)
+                );
+                &detail
+            }
             Tip::Tray(_) => &self.tray_tip,
             Tip::Settings => i18n.text(Message::Settings),
             Tip::Lock => i18n.text(Message::LockNow),
             Tip::Power => i18n.text(Message::PowerAndSession),
-            Tip::DoNotDisturb => i18n.text(Message::DoNotDisturb),
             Tip::Sound => i18n.text(if self.status.muted {
                 Message::Muted
             } else {
@@ -170,11 +198,6 @@ impl ControlCenter {
             } else {
                 Message::Microphone
             }),
-            Tip::DarkMode => i18n.text(Message::DarkMode),
-            Tip::WorkMode(index) => PowerMode::ALL
-                .get(index)
-                .copied()
-                .map_or("", |mode| i18n.text(power_mode_hint(mode))),
         };
         let hud = self.panel_colors();
         let type_scale = self.design.typography;
@@ -217,15 +240,6 @@ impl ControlCenter {
         );
         f.set_theme(original);
         f.set_opacity(original_opacity);
-    }
-}
-
-/// The one-line idle behavior of each work mode, shown as its tooltip.
-pub(super) fn power_mode_hint(mode: PowerMode) -> Message {
-    match mode {
-        PowerMode::Balanced => Message::PowerModeBalancedHint,
-        PowerMode::Awake => Message::PowerModeAwakeHint,
-        PowerMode::Secure => Message::PowerModeSecureHint,
     }
 }
 

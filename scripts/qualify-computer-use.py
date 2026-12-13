@@ -19,6 +19,7 @@ import tempfile
 import time
 import zlib
 
+from lib import build
 from window_pace_trace import fields, messages
 
 
@@ -399,10 +400,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode_name", required=True)
     smoke = modes.add_parser("probe", help="exercise recovery and delayed reads on a disposable delegated app")
-    smoke.add_argument("--bridge", type=Path, default=Path("target/release-fast/tessera-mcp"))
+    smoke.add_argument("--bridge", type=Path, help="override the session bridge binary")
     record = modes.add_parser("measure", help="use an already delegated test app in a dedicated DRM session")
     record.add_argument("directory", type=Path)
-    record.add_argument("--bin-dir", type=Path, default=Path("target/release-fast"))
+    record.add_argument("--bin-dir", type=Path, help="override the session binary directory")
     record.add_argument("--refresh-mhz", required=True, type=int)
     for flag in ("connector", "gpu", "mode", "scale", "power"):
         record.add_argument("--" + flag, required=True)
@@ -412,15 +413,16 @@ def main():
     args = parser.parse_args()
     try:
         if args.mode_name == "probe":
-            probe(args.bridge)
+            probe(args.bridge or build.session_dir(None, no_build=True) / "tessera-mcp")
         elif args.mode_name == "measure":
+            args.bin_dir = args.bin_dir or build.session_dir(None, no_build=True)
             measure(args)
         else:
             report = verify(args.directory, args.logfile)
             print(json.dumps(report, indent=2))
             if not report["passed"]:
                 raise SystemExit(1)
-    except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError, subprocess.TimeoutExpired) as error:
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError, subprocess.SubprocessError) as error:
         parser.error(str(error))
 
 

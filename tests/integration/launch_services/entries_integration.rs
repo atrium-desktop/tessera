@@ -1,179 +1,152 @@
-//! End-to-end against the host's real `/usr/share/applications`.
-//!
-//! Skips automatically when that directory is absent (CI sandboxes).
+//! End-to-end desktop entry discovery with private XDG trees.
+use std::fs;
+use std::path::{Path, PathBuf};
+use tessera_launch_services::{
+    enumerate_in, expand_exec, expand_exec_tokens, resolve_icon, xdg_data_dirs,
+};
+use tessera_test_support::env::EnvGuard;
 
-use std::collections::HashSet;
-use std::path::PathBuf;
-use tessera_launch_services::{Entry, xdg_data_dirs};
+fn desktop(root: &Path, id: &str, fields: &str) -> PathBuf {
+    let dir = root.join("applications");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{id}.desktop"));
+    fs::write(
+        &file,
+        format!("[Desktop Entry]\nType=Application\nName={id}\nExec=probe %F\n{fields}\n"),
+    )
+    .unwrap();
+    file
+}
 
-fn have_system_apps() -> bool {
-    xdg_data_dirs().contains(&PathBuf::from("/usr/share"))
-        && PathBuf::from("/usr/share/applications").is_dir()
+fn icon(root: &Path, size: u32) -> PathBuf {
+    let theme = root.join("icons/hicolor");
+    let dir = theme.join(format!("{size}x{size}/apps"));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(theme.join("index.theme"), "[Icon Theme]\nName=Fixture\nDirectories=16x16/apps,48x48/apps\n\n[16x16/apps]\nSize=16\nType=Fixed\n\n[48x48/apps]\nSize=48\nType=Fixed\n").unwrap();
+    let path = dir.join("tessera-fixture.svg");
+    fs::write(
+        &path,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>"#,
+    )
+    .unwrap();
+    path
 }
 
 #[test]
-fn enumerates_real_host_applications() {
-    if !have_system_apps() {
-        return;
-    }
-    let apps = tessera_launch_services::enumerate();
-    assert!(
-        !apps.is_empty(),
-        "expected system .desktop files on this host"
+fn enumerates_only_visible_entries_and_prefers_user_overrides() {
+    let tmp = tempfile::tempdir().unwrap();
+    let user = tmp.path().join("user");
+    let system = tmp.path().join("system");
+    desktop(&user, "Editor", "StartupWMClass=UserEditor");
+    desktop(&system, "Editor", "StartupWMClass=SystemEditor");
+    desktop(&system, "Hidden", "NoDisplay=true");
+    desktop(&system, "Viewer", "");
+    let apps = enumerate_in(&[user, system]);
+    assert_eq!(
+        apps.iter().map(|app| app.id.as_str()).collect::<Vec<_>>(),
+        ["Editor.desktop", "Viewer.desktop"]
     );
-
-    // No duplicate ids.
-    let id_set: HashSet<&str> = apps.iter().map(|e| e.id.as_str()).collect();
-    assert_eq!(id_set.len(), apps.len(), "duplicate ids present");
-
-    // Every entry is launchable: Type=Application (enforced), has Exec.
-    for e in &apps {
-        assert!(e.exec.is_some(), "{} has no Exec", e.id);
-        assert!(!e.name.is_empty(), "{} has no Name", e.id);
-        assert!(!e.no_display, "{} should have been filtered", e.id);
-    }
+    assert_eq!(apps[0].startup_wm_class.as_deref(), Some("UserEditor"));
+    assert!(
+        apps.iter()
+            .all(|app| !app.no_display && !app.name.is_empty() && app.exec.is_some())
+    );
 }
 
 #[test]
-fn foot_and_btop_shape_is_correct() {
-    if !have_system_apps() {
-        return;
-    }
-    let apps = tessera_launch_services::enumerate();
-    let by_id = |id: &str| -> Option<Entry> { apps.iter().find(|e| e.id == id).cloned() };
-
-    if let Some(btop) = by_id("btop.desktop") {
-        // btop.desktop sets Terminal=true.
-        assert!(btop.terminal, "btop should be terminal-launched");
-        assert!(btop.categories.iter().any(|c| c == "Monitor"));
-        // Real icon should resolve to a hicolor png.
-        assert!(
-            btop.icon_path.is_some(),
-            "btop icon should resolve; got None"
-        );
-        if let Some(ref p) = btop.icon_path {
-            assert!(p.exists(), "resolved icon {p:?} does not exist");
-        }
-    }
-
-    if let Some(foot) = by_id("foot.desktop") {
-        assert_eq!(foot.exec.as_deref(), Some("foot"));
-        assert!(!foot.terminal);
-        assert!(foot.startup_wm_class.is_none() || foot.startup_wm_class.is_some());
-    }
+fn terminal_flag_categories_and_icon_survive_discovery() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _home = EnvGuard::set("XDG_DATA_HOME", tmp.path());
+    let image = icon(tmp.path(), 48);
+    desktop(
+        tmp.path(),
+        "Monitor",
+        "Terminal=true\nCategories=System;Monitor;\nIcon=tessera-fixture",
+    );
+    desktop(tmp.path(), "Viewer", "");
+    let apps = enumerate_in(&[tmp.path().to_owned()]);
+    assert_eq!(apps.len(), 2);
+    assert!(apps[0].terminal);
+    assert!(apps[0].categories.iter().any(|c| c == "Monitor"));
+    assert_eq!(apps[0].icon_path.as_ref(), Some(&image));
+    assert!(!apps[1].terminal);
+    assert_eq!(apps[1].exec.as_deref(), Some("probe %F"));
 }
 
 #[test]
 fn desktop_id_is_case_sensitive() {
-    if !have_system_apps() {
-        return;
-    }
-    let apps = tessera_launch_services::enumerate();
-    // Alacritty.desktop (capital A) is a common case-sensitive file.
-    if apps.iter().any(|e| e.id == "Alacritty.desktop") {
-        // Its StartupWMClass is "Alacritty" — the app_id join key.
-        let a = apps.iter().find(|e| e.id == "Alacritty.desktop").unwrap();
-        assert_eq!(a.startup_wm_class.as_deref(), Some("Alacritty"));
-    }
+    let tmp = tempfile::tempdir().unwrap();
+    desktop(tmp.path(), "Viewer", "StartupWMClass=Viewer");
+    desktop(tmp.path(), "viewer", "");
+    let apps = enumerate_in(&[tmp.path().to_owned()]);
+    assert_eq!(apps.len(), 2);
+    let upper = apps.iter().find(|app| app.id == "Viewer.desktop").unwrap();
+    assert_eq!(upper.startup_wm_class.as_deref(), Some("Viewer"));
+    assert!(apps.iter().any(|app| app.id == "viewer.desktop"));
 }
 
 #[test]
 fn icon_resolution_uses_hicolor() {
-    if !have_system_apps() {
-        return;
-    }
-    let bases = tessera_launch_services::icon_search_bases();
-    // "foot" is a well-known hicolor icon name on a foot-installed host.
-    if let Some(p) = tessera_launch_services::resolve_icon("foot", None, &bases, 48) {
-        assert!(p.exists(), "{p:?} missing");
-        assert!(
-            p.to_string_lossy().contains("/icons/hicolor/"),
-            "expected hicolor path, got {p:?}"
-        );
-    }
+    let tmp = tempfile::tempdir().unwrap();
+    let image = icon(tmp.path(), 48);
+    assert_eq!(
+        resolve_icon(
+            "tessera-fixture",
+            Some("MissingTheme"),
+            &[tmp.path().join("icons")],
+            48
+        ),
+        Some(image)
+    );
 }
 
 #[test]
 fn icon_resolution_picks_closest_size() {
-    let bases = tessera_launch_services::icon_search_bases();
-    if let Some(p) = tessera_launch_services::resolve_icon("btop", None, &bases, 48) {
-        let s = p.to_string_lossy();
-        // Should land on a size directory near 48 (32/48/64 acceptable).
-        let near = ["48x48", "32x32", "64x64", "scalable"]
-            .iter()
-            .any(|d| s.contains(d));
-        assert!(near, "unexpected size dir in {s}");
-    }
+    let tmp = tempfile::tempdir().unwrap();
+    icon(tmp.path(), 16);
+    let image = icon(tmp.path(), 48);
+    assert_eq!(
+        resolve_icon("tessera-fixture", None, &[tmp.path().join("icons")], 44),
+        Some(image)
+    );
 }
 
 #[test]
 fn data_dirs_precedence_keeps_user_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _home = EnvGuard::set("XDG_DATA_HOME", tmp.path());
     let dirs = xdg_data_dirs();
+    assert_eq!(dirs.first().unwrap(), tmp.path());
     assert!(dirs.iter().all(|dir| dir.is_absolute()));
-    let unique: HashSet<&PathBuf> = dirs.iter().collect();
-    assert_eq!(unique.len(), dirs.len(), "duplicate XDG data dirs present");
+    assert_eq!(
+        dirs.iter().collect::<std::collections::HashSet<_>>().len(),
+        dirs.len()
+    );
 }
 
 #[test]
-fn exported_flatpak_desktop_symlinks_are_discoverable() {
-    let apps = tessera_launch_services::enumerate();
-    for root in xdg_data_dirs() {
-        if !root.to_string_lossy().contains("flatpak/exports/share") {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(root.join("applications")) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !entry
-                .file_type()
-                .map(|kind| kind.is_symlink())
-                .unwrap_or(false)
-                || path.extension().and_then(|ext| ext.to_str()) != Some("desktop")
-            {
-                continue;
-            }
-            let Some(id) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            // Visibility rules can legitimately exclude an export. The first
-            // entry parse_str considers visible must also appear in the full
-            // XDG scan under the symlink's exported desktop id.
-            if tessera_launch_services::parse_str(&text, id)
-                .ok()
-                .flatten()
-                .is_some()
-            {
-                assert!(
-                    apps.iter().any(|app| app.id == id),
-                    "visible Flatpak export {path:?} was not enumerated"
-                );
-                return;
-            }
-        }
-    }
+fn exported_desktop_symlinks_are_discoverable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = desktop(tmp.path(), "Original", "");
+    let export = tmp.path().join("exports/share");
+    fs::create_dir_all(export.join("applications")).unwrap();
+    std::os::unix::fs::symlink(source, export.join("applications/Export.desktop")).unwrap();
+    let apps = enumerate_in(&[export]);
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].id, "Export.desktop");
+    assert_eq!(apps[0].name, "Original");
 }
 
 #[test]
-fn expand_exec_on_real_entries() {
-    if !have_system_apps() {
-        return;
-    }
-    for e in tessera_launch_services::enumerate() {
-        let exec = e.exec.as_deref().unwrap();
-        // Round-trips without panic for every entry on the host.
-        let _ =
-            tessera_launch_services::expand_exec(exec, &[], e.icon.as_deref(), Some(&e.name), None);
-        let _ = tessera_launch_services::expand_exec_tokens(
-            exec,
-            &[],
-            e.icon.as_deref(),
-            Some(&e.name),
-            None,
-        );
-    }
+fn expand_exec_preserves_argument_boundaries() {
+    let tmp = tempfile::tempdir().unwrap();
+    desktop(tmp.path(), "Viewer", "");
+    let apps = enumerate_in(&[tmp.path().to_owned()]);
+    let exec = apps[0].exec.as_deref().unwrap();
+    let files = ["a b".to_owned(), "c".to_owned()];
+    assert_eq!(
+        expand_exec_tokens(exec, &files, None, None, None),
+        ["probe", "a b", "c"]
+    );
+    assert_eq!(expand_exec(exec, &files, None, None, None), "probe 'a b' c");
 }

@@ -6,7 +6,7 @@ Task-oriented instructions for operating a Tessera session.
 
 - [How to Build and Run Tessera](build-and-run.md)
 - [How to Read Status and Use the Control Center](hud-and-control-center.md)
-- [How to Use the Dock, Launcher, and Prism](dock-and-launcher.md)
+- [How to Use the Dock and Pivot](dock-and-launcher.md)
 - [How to Manage Borderless Windows](window-management.md)
 - [How to Install and Verify the Lock Screen](lock-screen.md)
 - [How to Configure Locking and Idle](lock-and-idle.md)

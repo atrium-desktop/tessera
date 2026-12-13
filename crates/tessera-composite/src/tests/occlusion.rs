@@ -171,7 +171,15 @@ fn measure_covered_video_composition() {
     frames[0].generation += 1;
     let partial = delta(&mut tracker, &frames, 2.0, size);
     let full = FrameDamage::from_rects(vec![tessera_primitives::Rect::new(0, 0, 3072, 1920)]);
-    for damage in [&full, &partial, &partial, &full] {
+    let mut samples = Vec::new();
+    let full_area = u64::from(size.0) * u64::from(size.1);
+    let visible_area = full_area - 2934 * 1794;
+    for (label, damage) in [
+        ("full", &full),
+        ("covered", &partial),
+        ("covered", &partial),
+        ("full", &full),
+    ] {
         for _ in 0..12 {
             target.draw(&device, &frames, damage);
         }
@@ -189,11 +197,25 @@ fn measure_covered_video_composition() {
             };
         }
         device.wait_idle();
-        eprintln!(
-            "{} px/frame, {:.3} ms/frame",
-            pixels / 80,
-            start.elapsed().as_secs_f64() * 1000.0 / 80.0
-        );
+        let ms = start.elapsed().as_secs_f64() * 1000.0 / 80.0;
+        let area = pixels / 80;
+        eprintln!("{area} px/frame, {ms:.3} ms/frame");
+        // Area is deterministic. Wall time varies with the device and power state.
+        if label == "full" {
+            assert_eq!(pixels, full_area * 80);
+        } else {
+            // Conservative edge padding can enlarge the exposed strips.
+            assert!((visible_area * 80..full_area * 80).contains(&pixels));
+        }
+        samples.push((label, area, ms));
+    }
+    if let Some(path) = std::env::var_os("TESSERA_OFFSCREEN_CSV") {
+        use std::io::Write;
+        let mut file = std::fs::File::create_new(path).unwrap();
+        writeln!(file, "scope,pixels_per_frame,ms_per_frame").unwrap();
+        for (label, area, ms) in samples {
+            writeln!(file, "{label},{area},{ms:.6}").unwrap();
+        }
     }
 }
 
@@ -264,6 +286,53 @@ fn fragmented_opaque_declarations_leave_transparent_gaps_and_bound_draws() {
     assert!((opaque.dst_w - 30.).abs() < 0.001);
     let area = |b: &BlitRect| b.dst_w * b.dst_h;
     assert!((area(&opaque) + blended.iter().map(area).sum::<f32>() - 66000.).abs() < 0.01);
+}
+
+#[test]
+fn fragmented_cover_matches_full_blending_on_every_reused_image() {
+    use tessera_primitives::Rect;
+    let device = optics_gfx::Device::new(true, &[], &[], 3).unwrap();
+    let size = (96, 64);
+    let mut clipped = Target::new(&device, size, 1.0, true);
+    let mut reference = Target::new(&device, size, 1.0, true);
+    let mut tracker = ClientDamageTracker::default();
+    let mut pixels = vec![0; 96 * 64 * 4];
+    let mut islands = Vec::new();
+    for y in (0..64).step_by(8) {
+        for x in (0..96).step_by(8) {
+            islands.push(Rect::new(x, y, 6, 6));
+            for row in y..y + 6 {
+                let start = (row * 96 + x) as usize * 4;
+                pixels[start..start + 24].fill(255);
+            }
+        }
+    }
+    let mut partial = false;
+    for i in 1..=9 {
+        let back = [20 * i, 32, 64, 255].repeat(96 * 64);
+        let mut video = shm_frame(96, 64, SurfaceGeometry::default(), &[], true);
+        video.generation = u64::from(i);
+        video.pixels = &back;
+        let mut cover = shm_frame(96, 64, SurfaceGeometry::default(), &[], true);
+        cover.id = 2;
+        cover.pixels = &pixels;
+        cover.opaque_region = Some(&islands);
+        let mut frames = [video, cover];
+        let damage = delta(&mut tracker, &frames, 1.0, size);
+        let repaint = clipped.draw(&device, &frames, &damage);
+        partial |= matches!(repaint, FrameDamage::Area(ref regions) if regions.len() > 1);
+        // Omit the opacity hint on the reference to exercise a single blended draw.
+        frames[1].opaque_region = None;
+        reference.draw(&device, &frames, &FrameDamage::Full);
+        let actual = clipped.pixels();
+        let expected = reference.pixels();
+        let mismatch = actual
+            .iter()
+            .zip(expected)
+            .position(|(a, b)| a.abs_diff(b) > 1);
+        assert_eq!(mismatch, None, "frame {i}");
+    }
+    assert!(partial);
 }
 
 #[test]

@@ -19,7 +19,7 @@ negative_knowledge: true
 
 ## Context and Problem Statement
 
-`scripts/run-drm-dev.sh` builds six packages, which Cargo schedules as 228
+`scripts/run-drm-session.sh` builds six packages, which Cargo schedules as 228
 units. Every build of the workspace appeared to hang "around 224 of 228" and
 then finish minutes later. It was not an orchestration defect and not a linker
 step: 227 of 228 units were done in about 57 seconds, and the entire remaining
@@ -230,7 +230,7 @@ and this record make reviewable.
 - **Why rejected**: it changes whenever any copy changes, and a copy change is
   a routine chrome edit. The cost was not "a slow rebuild of this crate"; it was
   five minutes of a single core at the end of *every* build of six packages,
-  which is the loop `run-drm-dev.sh --build-only` exists to keep short.
+  which is the loop `run-drm-session.sh --build-only` exists to keep short.
 
 ### Alternative F: Split every message into its own crate (Rejected)
 

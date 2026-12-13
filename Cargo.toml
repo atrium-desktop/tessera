@@ -78,6 +78,11 @@ tessera-scene = { path = "crates/tessera-scene", features = ["static"] }
 # Long-term this seam is also how the AI-adaptation phase subscribes to
 # compositor events.
 log = "0.4"
+unicode-segmentation = "1.13"
+
+# Embedded MPRIS cover images and local file URIs.
+base64 = "0.22"
+percent-encoding = "2"
 
 # tessera-mcp is the platform's MCP bridge. tessera exposes the bridge so any
 # agent can discover scoped desktop and Interaction Domain tools without

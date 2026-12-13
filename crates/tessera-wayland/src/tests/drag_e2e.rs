@@ -96,71 +96,6 @@ fn same_client_drag_delivers_drop_before_source_completion() {
     }
 }
 
-fn toplevel_drag_probe_binary() -> Option<std::path::PathBuf> {
-    let source = super::probe_source("toplevel_drag_probe.c");
-    let out = std::env::temp_dir().join(format!("tessera-drag-probe-{}", std::process::id()));
-    std::fs::create_dir_all(&out).ok()?;
-    let pkgdatadir = std::process::Command::new("pkg-config")
-        .args(["--variable=pkgdatadir", "wayland-protocols"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())?;
-    let pkgdatadir = std::path::PathBuf::from(pkgdatadir);
-    let xml = pkgdatadir.join("staging/xdg-toplevel-drag/xdg-toplevel-drag-v1.xml");
-    let xdg_shell_xml = pkgdatadir.join("stable/xdg-shell/xdg-shell.xml");
-    let header = out.join("xdg-toplevel-drag-v1-client.h");
-    let code = out.join("xdg-toplevel-drag-v1-protocol.c");
-    let xdg_shell_code = out.join("xdg-shell-protocol.c");
-    let bin = out.join("toplevel_drag_probe");
-    let ok = std::process::Command::new("wayland-scanner")
-        .args(["client-header"])
-        .arg(&xml)
-        .arg(&header)
-        .status()
-        .ok()?
-        .success()
-        && std::process::Command::new("wayland-scanner")
-            .args(["private-code"])
-            .arg(&xml)
-            .arg(&code)
-            .status()
-            .ok()?
-            .success()
-        && std::process::Command::new("wayland-scanner")
-            .args(["private-code"])
-            .arg(&xdg_shell_xml)
-            .arg(&xdg_shell_code)
-            .status()
-            .ok()?
-            .success();
-    if !ok {
-        eprintln!("skipping: wayland-scanner failed");
-        return None;
-    }
-    let mut build = std::process::Command::new("gcc");
-    build
-        .arg("-o")
-        .arg(&bin)
-        .arg(&source)
-        .arg(&code)
-        .arg(&xdg_shell_code)
-        .arg("-I")
-        .arg(&out)
-        .args([
-            "-lwayland-client",
-            "-Werror=implicit-function-declaration",
-            "-Wall",
-            "-Wextra",
-        ]);
-    let status = build.status().ok()?;
-    if !status.success() {
-        eprintln!("skipping: gcc build failed");
-        return None;
-    }
-    Some(bin)
-}
-
 #[test]
 fn server_advertises_xdg_toplevel_drag_manager() {
     let (_runtime_dir, server) = isolated_test_server();
@@ -169,10 +104,13 @@ fn server_advertises_xdg_toplevel_drag_manager() {
 
 #[test]
 fn toplevel_drag_probe_e2e_client_binds_and_creates_drag() {
-    let Some(bin) = toplevel_drag_probe_binary() else {
-        eprintln!("skipping: probe binary compilation failed");
-        return;
-    };
+    let (_build, bin) = super::build_client_probe(
+        "toplevel_drag_probe.c",
+        &[
+            "staging/xdg-toplevel-drag/xdg-toplevel-drag-v1.xml",
+            "stable/xdg-shell/xdg-shell.xml",
+        ],
+    );
     let (runtime_dir, mut server) = isolated_test_server();
 
     let mut child = std::process::Command::new(&bin)

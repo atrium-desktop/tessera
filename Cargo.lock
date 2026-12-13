@@ -33,6 +33,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
 name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -608,6 +614,12 @@ dependencies = [
  "optics-build",
  "optics-gfx-sys",
 ]
+
+[[package]]
+name = "percent-encoding"
+version = "2.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pkg-config"
@@ -1285,11 +1297,13 @@ dependencies = [
 name = "tessera-shell"
 version = "0.0.115"
 dependencies = [
+ "base64",
  "flate2",
  "libc",
  "log",
  "optics-gfx",
  "optics-ui",
+ "percent-encoding",
  "tessera-assets",
  "tessera-authority",
  "tessera-avatar",
@@ -1299,6 +1313,7 @@ dependencies = [
  "tessera-i18n",
  "tessera-launch-services",
  "tessera-primitives",
+ "unicode-segmentation",
  "zeroize",
 ]
 
@@ -1497,6 +1512,12 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
 
 [[package]]
 name = "version_check"

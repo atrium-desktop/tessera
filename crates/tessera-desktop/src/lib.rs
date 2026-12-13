@@ -5,7 +5,6 @@ pub mod dock;
 pub mod gesture;
 pub mod hot_zone;
 pub mod keybind;
-pub mod launcher;
 pub mod layout;
 pub mod night_light;
 pub mod notify;

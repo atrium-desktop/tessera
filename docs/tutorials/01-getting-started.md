@@ -7,86 +7,57 @@ session.
 
 ## Prerequisites
 
-Install:
+The nested launcher needs the following tools and development files.
 
-- Rust 1.89 or later;
+- Rust 1.89 or later, Git, Python 3.11+ and `readelf`
 - Meson, Ninja, `pkg-config`, a C23 compiler, libclang, `slangc` (Slang
-  2026.17+; recent Vulkan SDKs bundle it), and `spirv-val` from SPIRV-Tools
-  (required by Optics and by Tessera's native shader crates);
+  2026.17+), and `spirv-val` from SPIRV-Tools
 - Vulkan, Wayland, xkbcommon, libinput, libseat, `libpng16`, `libturbojpeg`,
-  `libwebp`, `librsvg-2.0` (>= 2.48), and `cairo` development files; and
-- the Optics `v0.0.106` native libraries.
+  `libwebp`, `librsvg-2.0` (>= 2.48), and `cairo` development files
 
 The independently sourced
 [xdg-desktop-portal-atrium](https://github.com/atrium-desktop/xdg-desktop-portal-atrium)
 additionally requires PipeWire and SPA development files. The nested
 compositor tutorial does not clone, build, or install that package.
 
-Build and install the matching Optics release when the distribution does not
-provide it:
-
-```bash
-git clone --branch "v0.0.106" --depth 1 \
-  https://github.com/ming2k/optics.git ../optics
-meson setup ../optics/build ../optics \
-  -Dtests=false -Dbuildtype=debugoptimized
-meson compile -C ../optics/build
-sudo meson install -C ../optics/build
-sudo ldconfig
-pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders
-```
-
-Every version printed by that command must be exactly `0.0.106` (the tag is
-`v0.0.106`; `pkg-config` reports the version without the prefix). The pre-1.0
-bindings and SONAME reject a different native release.
-
 ## Start the Nested Compositor
 
-Build the supervised session clients and companion services, then run:
-
 ```bash
-cargo build --locked -p tessera-idle -p tessera-lock \
-  -p tessera-network-system -p tessera-cast
-cargo run --locked --profile release-fast -p tessera
+./scripts/run-nested-session.sh
 ```
 
-`tessera-network-system` provides `tessera-networkd`, and `tessera-cast`
-provides `tessera-castd`; the compositor supervises both as trusted siblings.
-Without them the corresponding Control Center pages report the service as
-unavailable rather than fabricating state.
+The launcher builds Tessera and its companion programs together. On a
+standard checkout, the first build downloads the pinned Optics release,
+verifies its commit and installs it in your user cache. Subsequent runs
+reuse that installation. The default Cargo profile is `release`. A worktree
+with the local Optics patch uses the sibling shared libraries and
+`release-fast`.
 
-The compositor is a real-time program. The `release-fast` profile runs the
-release codegen contract without ThinLTO relinks and keeps symbol names and
-line tables, so it builds quickly enough for development, still holds a 120 Hz
-5 MP frame budget, and produces backtraces and `perf` samples that resolve. Use
-`TESSERA_DEV_PROFILE=debug` with `./scripts/run-nested-dev.sh` only when you
-need a debugger.
-
-Because `WAYLAND_DISPLAY` is set, the default `TESSERA_BACKEND=auto` opens a
-nested Tessera window. The background and the Dock confirm that the
-session is ready.
+The nested window has its own configuration, data, state and IPC socket.
+To start the same build again without compiling, run
+`./scripts/run-nested-session.sh --no-build`.
 
 ## Open the Control Center and Settings
 
-Press `Super+S` inside the nested session. The Control Center opens as a
-sheet against the right edge, with the desktop still visible. Its ⚙ button
-opens Settings, whose edits commit through the compositor's revisioned
-settings transaction. A debug compositor recognizes the sibling development
-binary; if the compositor and Settings come from different build directories,
-allowlist the binary through `[ipc.scope_executables]` in the
-[Configuration Reference](../reference/config.md#ipc).
+The launcher opens the Control Center by default. Click its ⚙ button to
+open Settings. The launcher authorizes the matching Settings executable
+in the nested session's isolated configuration. To start with the desktop
+alone, run `TESSERA_PREVIEW= ./scripts/run-nested-session.sh`.
 
 ## Query Compositor State
 
-From a second terminal in the same user session, run:
+From a second terminal in the same checkout, ask the launcher for the
+socket and executables. Use the same profile and instance if you set them.
 
 ```bash
-cargo run --locked -p tessera -- display
-cargo run --locked -p tessera -- window
+socket=$(./scripts/run-nested-session.sh --print-ipc)
+bin=$(./scripts/run-nested-session.sh --print-bin-dir)
+TESSERA_IPC_SOCKET="$socket" "$bin/tessera" display
+TESSERA_IPC_SOCKET="$socket" "$bin/tessera" window
 ```
 
-Both commands print state from the running compositor. Stop Tessera with
-`Ctrl+C`.
+Both commands print state from the nested compositor. Stop Tessera with
+`Ctrl+C` in the first terminal.
 
 ## Next Steps
 

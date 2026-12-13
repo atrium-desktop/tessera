@@ -14,6 +14,19 @@ and system intent search for Tessera.
 - **Intent Search (`search`)**: Progressively disclosed intent query engine,
   math calculation, command palette execution, and agent prompt delegation.
 
+## Query contract
+
+The library takes borrowed snapshots and performs no I/O during a query.
+Unified results follow a stable order of calculations, commands, windows,
+applications and optional agent intents. Application matches preserve catalog
+order and use desktop IDs for activation. Running applications are matched by
+desktop ID stem or StartupWMClass, preferring the active window.
+
+Pivot supplies its catalog and visible windows. The CLI reads XDG metadata
+without resolving icons. Only explicit `tessera query '@…'` requests read a
+live window snapshot from the session. CLI results preview actions without
+executing them.
+
 ## Related Documentation
 
 - [ADR-0164: Universal domain pruning and primitives canonization](../../docs/adr/0164-universal-domain-pruning-and-primitives-canonization.md)

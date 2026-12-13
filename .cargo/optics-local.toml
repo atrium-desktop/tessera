@@ -25,3 +25,6 @@ optics-ui-sys = { path = "../optics/crates/optics-ui-sys" }
 OPTICS_SOURCE_DIR = { value = "../optics", relative = true }
 OPTICS_BUILD_DIR = { value = "../optics/build", relative = true }
 OPTICS_DYNAMIC = "1"
+
+[alias]
+xtask = "run --package xtask --"

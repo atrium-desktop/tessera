@@ -9,9 +9,9 @@
 # afterwards.
 #
 # Usage:
-#   ./scripts/use-dev-session.sh [--profile <NAME>] [--no-build] [--runtime]
-#   ./scripts/use-dev-session.sh --status
-#   ./scripts/use-dev-session.sh --revert
+#   ./scripts/use-systemd-session.sh [--profile <NAME>] [--no-build] [--runtime]
+#   ./scripts/use-systemd-session.sh --status
+#   ./scripts/use-systemd-session.sh --revert
 set -eu
 umask 022
 IFS=$(printf ' \t\nx')
@@ -20,24 +20,24 @@ IFS=${IFS%x}
 DROPIN_NAME="99-tessera-dev.conf"
 
 die() {
-    printf 'use-dev-session: %s\n' "$*" >&2
+    printf 'use-systemd-session: %s\n' "$*" >&2
     exit 1
 }
 
 usage() {
     cat <<'EOF'
 Usage:
-  use-dev-session.sh [--profile <NAME>] [--no-build] [--runtime]
-  use-dev-session.sh --status
-  use-dev-session.sh --revert
+  use-systemd-session.sh [--profile <NAME>] [--no-build] [--runtime]
+  use-systemd-session.sh --status
+  use-systemd-session.sh --revert
 
 Point your user-level systemd `tessera.service` at this checkout's binaries
 through a non-sudo user drop-in, or revert cleanly back to the system unit.
 
 Options:
-  --profile <NAME>  Cargo profile to build/use (default: release-fast;
-                    also supports release or debug/dev)
-  --no-build        Skip cargo build and point at the existing binary
+  --profile <NAME>  Override the Cargo profile (default: release,
+                    or release-fast with the local Optics patch)
+  --no-build        Verify and reuse the last session build
   --runtime         Write the drop-in under $XDG_RUNTIME_DIR/systemd/user
                     (tmpfs; automatically cleared on reboot) instead of
                     ~/.config/systemd/user
@@ -54,7 +54,7 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 mode="enable"
-profile="release-fast"
+profile=${TESSERA_DEV_PROFILE:-}
 no_build=0
 runtime_only=0
 
@@ -62,11 +62,12 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --profile)
             [ $# -ge 2 ] || die "--profile requires a value"
-            profile=$2
+            profile=${2:?--profile requires a value}
             shift 2
             ;;
         --profile=*)
             profile=${1#--profile=}
+            [ -n "$profile" ] || die "--profile requires a value"
             shift
             ;;
         --no-build)
@@ -142,7 +143,7 @@ remove_dropin() {
     file=$1
     dir=$2
     if [ -f "$file" ]; then
-        rm -f -- "$file"
+        rm -f -- "$file" || die "cannot remove $file"
         rmdir -- "$dir" 2>/dev/null || true
         printf 'Removed %s\n' "$file"
         return 0
@@ -197,8 +198,8 @@ do_status() {
         printf 'Systemd:  tessera.service not found in user manager\n'
     fi
 
-    live_pid=$(pgrep -u "$(id -u)" -x tessera 2>/dev/null | head -n 1 || true)
-    if [ -n "$live_pid" ]; then
+    live_pid=$(systemctl --user show -p MainPID --value tessera.service 2>/dev/null || true)
+    if [ "${live_pid:-0}" -gt 0 ]; then
         live_exe=$(readlink -f "/proc/$live_pid/exe" 2>/dev/null || printf '<unreadable>')
         printf 'Running:  pid %s (%s)\n' "$live_pid" "$live_exe"
     else
@@ -229,89 +230,38 @@ do_enable() {
 
     repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 
-    case "$profile" in
-        debug|dev)
-            cargo_profile_flag=""
-            target_subdir="debug"
-            ;;
-        release)
-            cargo_profile_flag="--release"
-            target_subdir="release"
-            ;;
-        *)
-            cargo_profile_flag="--profile=$profile"
-            target_subdir="$profile"
-            ;;
-    esac
-
-    if [ "$no_build" -eq 0 ]; then
-        command -v cargo >/dev/null 2>&1 || die "cargo not found in PATH"
-        local_optics_patch=0
-        locked_flag="--locked"
-        if [ -f "$repo_root/.cargo/config.toml" ] && \
-            grep -Fqx '[patch."https://github.com/ming2k/optics"]' "$repo_root/.cargo/config.toml"; then
-            local_optics_patch=1
-            locked_flag=""
-        fi
-
-        # On a canonical checkout without system-installed Optics libraries,
-        # automatically discover a sibling ../optics build tree (never overriding
-        # caller-provided OPTICS_* variables or local .cargo/config.toml).
-        if [ "$local_optics_patch" -eq 0 ] && \
-            [ -z "${OPTICS_SOURCE_DIR:-}" ] && [ -z "${OPTICS_BUILD_DIR:-}" ] && \
-            ! pkg-config --exists optics-gfx 2>/dev/null && \
-            [ -f "$repo_root/../optics/meson.build" ]; then
-            sibling_optics=$(CDPATH='' cd -- "$repo_root/../optics" && pwd -P)
-            if [ "${OPTICS_DYNAMIC:-0}" != "1" ] && [ -d "$sibling_optics/build-static-release/meson-uninstalled" ]; then
-                export OPTICS_SOURCE_DIR="$sibling_optics"
-                export OPTICS_BUILD_DIR="$sibling_optics/build-static-release"
-            elif [ -d "$sibling_optics/build/meson-uninstalled" ]; then
-                export OPTICS_SOURCE_DIR="$sibling_optics"
-                export OPTICS_BUILD_DIR="$sibling_optics/build"
-            fi
-        fi
-
-        printf 'Building Tessera session binaries (profile: %s)...\n' "$profile"
-        (
-            cd -- "$repo_root"
-            # shellcheck disable=SC2086
-            cargo build $locked_flag $cargo_profile_flag \
-                -p tessera \
-                -p tessera-idle \
-                -p tessera-lock \
-                -p tessera-settings \
-                -p tessera-shell-client \
-                -p tessera-mcp \
-                -p tessera-network-system \
-                -p tessera-cast
-        )
-    fi
-
-    target_root="${CARGO_TARGET_DIR:-$repo_root/target}"
-    bin_path="$target_root/$target_subdir/tessera"
-    [ -x "$bin_path" ] || die "built binary not found or not executable: $bin_path"
+    bin_dir=$(python3 -B "$repo_root/scripts/dev.py" systemd "$profile" "$no_build")
+    bin_path="$bin_dir/tessera"
     formatted_exec=$(format_systemd_exec "$bin_path")
 
     if [ "$runtime_only" -eq 1 ]; then
         [ -n "$runtime_dir" ] || die "XDG_RUNTIME_DIR is unset; cannot write --runtime drop-in"
         target_dir="$runtime_dir"
         target_file="$runtime_file"
-        remove_dropin "$persistent_file" "$persistent_dir" || true
+        other_file="$persistent_file"
+        other_dir="$persistent_dir"
     else
         target_dir="$persistent_dir"
         target_file="$persistent_file"
-        if [ -n "$runtime_file" ]; then
-            remove_dropin "$runtime_file" "$runtime_dir" || true
-        fi
+        other_file="$runtime_file"
+        other_dir="$runtime_dir"
     fi
 
     mkdir -p -- "$target_dir"
-    cat >"$target_file" <<EOF
-# Managed by scripts/use-dev-session.sh — remove with --revert.
+    # Publish a complete unit before retiring the other override.
+    pending=$(mktemp "$target_dir/.tessera.XXXXXXXX")
+    trap 'rm -f -- "$pending"' EXIT
+    cat >"$pending" <<EOF
+# Managed by scripts/use-systemd-session.sh — remove with --revert.
 [Service]
 ExecStart=
 ExecStart=$formatted_exec
 EOF
+    mv -fT -- "$pending" "$target_file"
+    trap - EXIT
+    if [ -n "$other_file" ] && [ "$other_file" != "$target_file" ] && [ -f "$other_file" ]; then
+        remove_dropin "$other_file" "$other_dir"
+    fi
 
     systemctl --user daemon-reload
     need_reload=$(systemctl --user show -p NeedDaemonReload --value tessera.service 2>/dev/null || true)
@@ -322,7 +272,7 @@ EOF
     printf '\nEnabled dev session override: %s\n' "$target_file"
     printf 'ExecStart -> %s\n' "$bin_path"
     printf 'Log out and sign back in to run this build (do not restart tessera.service inside an active desktop).\n'
-    printf 'Revert anytime with: %s/scripts/use-dev-session.sh --revert\n' "$repo_root"
+    printf 'Revert anytime with: %s/scripts/use-systemd-session.sh --revert\n' "$repo_root"
 }
 
 case "$mode" in

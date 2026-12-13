@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 
+from lib import build
 from window_pace_trace import fields, messages
 
 
@@ -72,6 +73,11 @@ def active_vt(session, target, report_path):
     prior = active_session()
     if not prior:
         raise RuntimeError("could not identify the session to restore")
+    managed = os.environ.get("TESSERA_DEV_LOGIND_SESSION")
+    if managed and (prior != session or managed != session):
+        raise RuntimeError("managed test VT is no longer active")
+    if prior != session and loginctl("show-session", session, "-p", "IdleHint", "--value") != "yes":
+        raise RuntimeError("refusing to switch to a busy VT")
     started = time.monotonic()
     try:
         if prior != session:
@@ -366,7 +372,7 @@ def analyze_capture(dest, *, save):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/release-fast")
+    parser.add_argument("--bin-dir", type=Path, help="override the session binary directory")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--capture-dir", type=Path, help="new directory for raw evidence")
     mode.add_argument("--replay", type=Path, help="verify a complete capture directory offline")
@@ -389,6 +395,7 @@ def main():
     dest = args.capture_dir.resolve()
     dest.mkdir(mode=0o700, parents=True, exist_ok=False)
     try:
+        args.bin_dir = args.bin_dir or build.session_dir(None, no_build=True)
         capture(args)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         (dest / "capture-error.txt").write_text(str(error) + "\n")

@@ -10,15 +10,23 @@ tests/
   e2e/               one entry, one link: main.rs + modules
 ```
 
-Run both suites:
+Start with the [core test plan](../docs/dev/standards/testing.md#test-plans).
+It runs the root integration suite and builds the private Wayland scene
+without a host desktop or installed Optics.
+
+```bash
+cargo run --locked -p xtask -- test
+```
+
+Run both root suites with native features:
 
 ```bash
 cargo nextest run -p tessera-tests
 ```
 
 The end-to-end modules spawn the production binaries as separate processes.
-`.config/nextest.toml` builds `--workspace --bins` once, before the tests that
-need them, because a test that runs `cargo build` itself blocks on the
+`.config/nextest.toml` builds the MCP bridge separately from native siblings
+before tests that need them, because a test that runs `cargo build` itself blocks on the
 target-directory lock the runner already holds. Running the suite outside
 nextest means building those binaries first.
 
@@ -54,8 +62,24 @@ and wire feedback in `--wayland-only` mode. CI also replays the physical
 captures below through the same acceptance entry point used on VT2. Both
 checks run without a desktop session or render device.
 
+The same client supports `--scene Pattern|Cover WIDTH HEIGHT SOCKET` for
+controlled overlap tests. Each instance connects to the controller's Unix
+stream socket. Send `F` for one full update, `C` for a 64 × 16 marker,
+`f` or `c` for continuous updates targeting 60 Hz, `i` for idle and `q`
+to exit. The first commit always populates the entire buffer. Each command
+except quit returns the cumulative commit count as a big-endian u64
+after a Wayland round trip. This confirms submission, not presentation.
+The existing pacing mode still uses actual presentation feedback.
+
+The private test drives both clients one commit at a time. It inspects
+the latest hidden pixels after the cover exits without a new background
+commit. With native features the test also compares the compositor's
+visible damage to an independent pixel mask. Use the
+[live composition trials](../docs/dev/triage/video-gpu-handoff.md#live-shm-trial)
+for continuous updates, nested rendering and optional physical output.
+
 ```bash
-cargo test -p tessera-tests --no-default-features --features window-pacing --test e2e reference_window_pace::
+cargo nextest run --locked -p tessera-tests --no-default-features --features window-pacing --test e2e -E 'test(/^reference_window_pace::/)'
 python3 -B -m unittest discover -s scripts -p test_window_pace.py
 ```
 
@@ -64,11 +88,22 @@ preservation, panel clipping and Wayland buffer promotion. Run the affected
 suites in the graphics-enabled build.
 
 ```bash
-cargo test -p tessera -p tessera-platform -p tessera-composite -p tessera-shell \
+cargo nextest run --locked -p tessera -p tessera-platform -p tessera-composite -p tessera-shell \
   -p tessera-shell-client -p tessera-wallpaper -p tessera-wayland
 ```
 
-For physical scanout, build on the original VT. Use the fixed refresh rate
+For physical scanout, start on the original desktop with an idle logged-in
+VT on the same seat. The standard entry point builds the binaries, uses
+a bounded user service with independent seat restoration, and replays
+the evidence. Append `--check` for preflight only.
+
+```bash
+cargo xtask test --suite physical-pacing --vt 2 --connector eDP-1 \
+  --refresh-mhz 120000 --trace --wait-idle 90 --output target/flips-01 \
+  --history target/performance.sqlite
+```
+
+For custom wallpaper or frame counts, build on the original VT. Use the fixed refresh rate
 and connector name of the test output. The following example runs two
 241-picture windows and one positive control at 120 Hz. VT2 needs a login for
 the same user on seat0. Start the runner from the original desktop. It
@@ -76,10 +111,11 @@ activates the spare VT, starts an isolated DRM compositor, checks the
 foreground during capture and returns the seat before analyzing the logs.
 
 ```bash
-./scripts/run-drm-dev.sh --build-only --profile release-fast
-cargo build -p tessera-tests --no-default-features --features window-pacing --profile release-fast --bin tessera-window-pace
+export TESSERA_DEV_PROFILE=release-fast
+./scripts/run-drm-session.sh --build-only
+cargo build --locked -p tessera-tests --no-default-features --features window-pacing --profile "$TESSERA_DEV_PROFILE" --bin tessera-window-pace
 capture=$(mktemp -d)/vt2
-python3 scripts/run-reference-window-pace.py --bin-dir target/release-fast \
+python3 scripts/run-reference-window-pace.py \
   --capture-dir "$capture" --connector eDP-1 --refresh-mhz 120000 --control
 ```
 
@@ -95,7 +131,7 @@ the measured hold must cover the missed display opportunities. The runner
 also checks that each client actually completed the requested workload, that
 the cold window shared an output frame with the shell, and that the configured
 wallpaper was visible or installed during that window.
-`--detail` adds CPU, GPU, shell, texture update, output slot preparation and wallpaper timing, and automatically enforces refresh-proportional pre-drop frame budgets (`gpu_p99_ms <= 50%`, `gpu_max_ms <= 75%`, `cpu_max_us <= 40%` of the refresh period, zero unexpected full-output repaints on normal runs, and zero spurious `chrome_dirty`/`outputs` causes).
+`--detail` adds CPU, GPU, shell, texture update, output slot preparation and wallpaper timing, and automatically enforces refresh-proportional pre-drop frame budgets (`gpu_p99_ms <= 50%`, `gpu_max_ms <= 75%`, `cpu_max_us <= 40%` of the refresh period, zero unexpected full-output repaints including the stall control, and zero spurious `chrome_dirty`/`outputs` causes).
 `--wallpaper PATH` selects an image for a controlled startup comparison.
 `--reload-wallpaper PATH` adds a window that keeps updating while the runner
 atomically changes its private desktop configuration. The result requires the
@@ -139,7 +175,7 @@ captures to exercise the `incomplete` (exit 2) verdict.
 The optional toolkit regression targets application-side motion onset.
 
 ```bash
-cargo test -p tessera-tests --no-default-features --features optics-window-pacing --test e2e window_pace::
+cargo run --locked -p xtask -- test --suite window-pacing
 ```
 
 The native regression builds a small Optics app with Meson, a C23-capable
@@ -163,8 +199,21 @@ in the default suite on a busy CI worker.
 Run the two-second timing check on a quiet worker.
 
 ```bash
-cargo test -p tessera-tests --no-default-features --features optics-window-pacing --test e2e window_pace:: -- --ignored --nocapture
+cargo run --locked -p xtask -- test --suite window-pacing --timing --output target/pace-01
 ```
+
+The timing plan sets `LP_NUM_THREADS=0` for the 320×240 virtual output to
+avoid an extra raster worker handoff. The deterministic-only plan keeps
+one worker. Set the variable explicitly for controlled comparisons.
+The probe records observer and client run-queue wait deltas from Linux
+`schedstat` outside the timed loop. Missing counters remain unknown.
+Cumulative waits can explain contention over the run but cannot assign
+a particular missed slot to a thread. Both probes share
+only the current session's Mesa shader cache. The observer waits on the
+Wayland event-loop descriptor until the next absolute deadline and records
+flush, dispatch and sample times. A late wakeup cannot trigger an extra
+dispatch before reading the pixels. Use `--repeat 5` to archive five runs
+with no retry-based pass. See [performance history](../docs/dev/standards/testing.md#local-performance-history).
 
 This run starts a 120 Hz clock at the input that initiates motion. It samples
 the window at 240 absolute deadlines, even when the client is late. The
@@ -178,9 +227,8 @@ records described in the [pacing report](../docs/dev/triage/window-update-pacing
 Set `TESSERA_PACE_REQUIRE_EVERY_SLOT=1` on the timing command to require
 all 240 numbered frames on time. A single repeated picture then fails the run.
 
-Set `OPTICS_TRACE_PACE=1` on the timing command to record the app decisions
-and presenter timings alongside the virtual samples. The JSON gives the
-capture path. To choose it, set `OPTICS_TRACE_PACE_FILE` to a new file path.
+Add `--trace` to record app decisions and presenter timings in
+`optics.trace` alongside `pacing.json` and the suite's `report.json`.
 The trace and the deadline report use `CLOCK_MONOTONIC`.
 
 For a positive control, add `TESSERA_PACE_INJECT_DELAY=1` to the timing run.

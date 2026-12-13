@@ -58,7 +58,7 @@ python3 -B scripts/run-reference-window-pace.py --replay tests/fixtures/window-p
 For Optics client motion-onset verification over a private socket:
 
 ```bash
-TESSERA_PACE_REQUIRE_EVERY_SLOT=1 cargo test -p tessera-tests \
+TESSERA_PACE_REQUIRE_EVERY_SLOT=1 ./scripts/with-optics.sh cargo test --locked -p tessera-tests \
   --no-default-features --features optics-window-pacing --test e2e window_pace:: \
   -- --include-ignored --nocapture --test-threads=1
 ```
@@ -72,15 +72,19 @@ and a 25 ms positive delay control, restores the original VT, and evaluates the
 raw evidence offline:
 
 ```bash
-./scripts/run-drm-dev.sh --build-only --profile release-fast
-cargo build -p tessera-tests --no-default-features --features window-pacing --profile release-fast --bin tessera-window-pace
+export TESSERA_DEV_PROFILE=release-fast
+./scripts/run-drm-session.sh --build-only
+cargo build --locked -p tessera-tests --no-default-features --features window-pacing --profile "$TESSERA_DEV_PROFILE" --bin tessera-window-pace
 capture=$(mktemp -d)/vt2
-python3 -B scripts/run-reference-window-pace.py --bin-dir target/release-fast \
+python3 -B scripts/run-reference-window-pace.py \
   --capture-dir "$capture" --connector eDP-1 --refresh-mhz 120000 \
   --frames 241 --runs 2 --detail --control \
   --wallpaper assets/wallpapers/parallax-alpine/far.png \
   --reload-wallpaper assets/wallpapers/procedural-generation.png
 ```
+
+The runner checks the session build record before switching VTs. Pass
+`--bin-dir` only to measure an independently prepared build.
 
 Pass `--detail` to add `tessera::cpu_frame`, `tessera::gpu_frame`,
 `tessera::shell_frame`, and wallpaper loader traces; omit `--detail` for

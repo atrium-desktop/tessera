@@ -3,7 +3,7 @@
 //! `cargo xtask` alias from `.cargo/config.example.toml`) from anywhere in the
 //! checkout; every path is resolved from the workspace root.
 //!
-//! Tests are not run from here; use `cargo nextest run`.
+//! Test plans delegate Rust discovery and execution to cargo-nextest.
 
 mod error;
 mod tasks;
@@ -13,9 +13,10 @@ use crate::error::{Result, bail};
 
 fn print_usage() {
     println!(
-        "Tessera workspace architecture gates\n\n\
+        "Tessera workspace automation\n\n\
          Usage: cargo xtask <COMMAND>\n\n\
          Commands:\n  \
+           test [--help] [--suite SUITE] [--backend BACKEND]\n  \
            package-conformity [--fix]\n  \
            check-boundaries\n  \
            check-bootstrap-admission\n  \
@@ -40,6 +41,17 @@ fn main() -> Result<()> {
     match cmd.as_str() {
         "-h" | "--help" | "help" => {
             print_usage();
+            Ok(())
+        }
+        "test" => {
+            let status = std::process::Command::new("python3")
+                .arg("-B")
+                .arg(workspace::root().join("scripts/run-tests.py"))
+                .args(args)
+                .status()?;
+            if !status.success() {
+                std::process::exit(status.code().unwrap_or(1));
+            }
             Ok(())
         }
         "package-conformity" => {

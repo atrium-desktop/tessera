@@ -277,11 +277,6 @@ impl Shell {
         self.events.clipboard_copy.take()
     }
 
-    /// Drain a pending natural-language Agent prompt dispatched from Pivot.
-    pub fn take_agent_prompt(&mut self) -> Option<String> {
-        self.events.agent_prompt.take()
-    }
-
     /// Toggle overview mode on the component that owns it (M9). Mirrors
     /// [`Self::toggle_overview`]: fanned out to every component; static
     /// components ignore it.

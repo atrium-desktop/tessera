@@ -127,7 +127,12 @@ projects/
 
 ## Daily Development (`tessera-local`)
 
-Run all day-to-day commands inside `projects/tessera-local/`:
+Use the same [session launchers](setup.md#session-builds) in either worktree.
+In `tessera-local`, the Cargo patch selects the local Meson build, dynamic
+Optics and `release-fast`. In the primary worktree the launchers download
+and verify the locked release and build statically in `release`.
+
+Run the following development commands inside `projects/tessera-local/`.
 
 ```bash
 # Recompile Optics after C or shader edits (zero Rust relink when headers are unchanged):
@@ -174,7 +179,9 @@ meson compile -C build
 
 ### 2. Squash, Re-pin, Verify, and Commit on `main`
 
-In `projects/tessera/` (primary worktree, no `.cargo/config.toml`):
+In `projects/tessera/`, keep the primary worktree free of the local patch.
+After updating the tag, refresh Cargo.lock before using the locked
+[session build environment](setup.md#session-builds).
 
 ```bash
 cd ../tessera
@@ -185,16 +192,16 @@ git merge --squash dev
 
 # Move all Optics workspace tags and regenerate canonical Cargo.lock:
 cargo run -p xtask -- optics --set vX.Y.Z
-OPTICS_SOURCE_DIR=../optics OPTICS_BUILD_DIR=../optics/build cargo check -p tessera
+cargo metadata --format-version 1 >/dev/null
 
 # Confirm remote Git resolution (no local ../optics paths):
 cargo tree -i optics-gfx
 cargo tree -i optics-ui
 
-# Full locked static verification (omit OPTICS_* if matching Optics is installed system-wide):
-OPTICS_SOURCE_DIR=../optics OPTICS_BUILD_DIR=../optics/build cargo check --locked --workspace
-OPTICS_SOURCE_DIR=../optics OPTICS_BUILD_DIR=../optics/build cargo nextest run --locked --workspace
-OPTICS_SOURCE_DIR=../optics OPTICS_BUILD_DIR=../optics/build cargo build --locked --release -p tessera
+# Full locked verification against the pinned release:
+./scripts/with-optics.sh cargo check --locked --workspace
+./scripts/with-optics.sh cargo nextest run --locked --workspace
+./scripts/run-drm-session.sh --build-only
 
 # Single atomic promotion commit:
 git commit -m "feat(<scope>): <summary>
@@ -204,7 +211,7 @@ git push origin main
 ```
 
 To test a promoted build in your live daily systemd session without modifying
-`/usr`, run [scripts/use-dev-session.sh](../../scripts/use-dev-session.sh) (and
+`/usr`, run [scripts/use-systemd-session.sh](../../scripts/use-systemd-session.sh) (and
 `--revert` when finished). For system installation, package from the install
 manifest in [Build and Run](../how-to/build-and-run.md#install-manifest).
 
@@ -228,7 +235,7 @@ When cutting a Tessera release (`vX.Y.Z`) on `main`:
 ```bash
 cd ../tessera
 # Update workspace.package.version in Cargo.toml and CHANGELOG.md, then:
-OPTICS_SOURCE_DIR=../optics OPTICS_BUILD_DIR=../optics/build cargo check --locked --workspace
+./scripts/with-optics.sh cargo check --locked --workspace
 git add Cargo.toml Cargo.lock CHANGELOG.md
 git commit -m "chore(release): vX.Y.Z"
 git tag -a vX.Y.Z -m "vX.Y.Z"

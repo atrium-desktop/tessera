@@ -1,4 +1,4 @@
-# How to Use the Dock, Launcher, and Prism
+# How to Use the Dock and Pivot
 
 Start applications, switch between their windows, and use app-level window
 actions from the compositor chrome.
@@ -10,8 +10,7 @@ actions from the compositor chrome.
 
 The name callout follows the icon while the Dock magnification settles for both
 closed and running applications. Moving to a different icon updates the label,
-and leaving the Dock hides it. The full-screen launcher keeps application names
-below their cells instead of using this hover label.
+and leaving the Dock hides it. Pivot displays application names below their icons.
 
 ## Reveal a Hidden Dock
 
@@ -45,32 +44,25 @@ Center](hud-and-control-center.md#glance-at-status).
 
 ## Open the Launcher
 
-Use any interaction:
+Press `Super+Space` or click the Applications tile in the Dock. Use
+`Tab` and `Shift+Tab` to switch categories. Use the arrow keys to move
+through the grid and `Enter` to activate an application.
 
-- Click the leading `Applications` tile in the Dock.
-- Press the default `Super+A` key binding.
+## Search with Pivot
 
-Type to filter applications. Use the arrow keys to move through the grid,
-press `Enter` to activate the selected application, or click an application
-cell. Scroll or swipe to move between result pages: a mouse-wheel detent
-turns one page, and a two-finger touchpad swipe needs a deliberate flick
-(keep moving to walk further pages). Press `Escape` to close
-the launcher.
+Type part of a name, description, desktop ID or keyword. Use `Up` and
+`Down` to select a result and `Enter` to activate it. Prefix a query
+with `@` for windows, `>` for system commands or `=` for arithmetic.
+Pressing `Enter` on a calculation copies the result.
 
-See the [Configuration Reference](../reference/config.md#default-key-bindings)
-to change the configurable launcher binding.
+Click in the search text or use `Left`, `Right`, `Home` and `End` to move
+the caret. Drag or hold `Shift` while moving to select text. `Ctrl+A`
+selects all and `Ctrl+U` clears the field. While composing with an input
+method, Pivot displays the preedit and waits for committed text before
+updating results.
 
-## Search with Prism
-
-1. Press `Super+Space`.
-2. Type part of an application name, description, desktop ID, or keyword.
-3. Use `Up` and `Down` to select a result.
-4. Press `Enter` to start the application or focus its running window.
-
-Prism shows a compact result list without expanding the full application
-library. Press `Escape`, press `Super+Space` again, or click outside the panel
-to close it. Opening Prism closes the full launcher, and opening the launcher
-closes Prism.
+`Escape` clears a query, then closes the panel when the field is empty.
+You can also press `Super+Space` again or click outside the panel.
 
 ### Preview and Debug Routing
 
@@ -84,7 +76,7 @@ This runs a fully mocked, zero-side-effect component sandbox that boots directly
 
 ## Start or Focus an Application
 
-1. Select an application in the Dock, launcher, or Prism.
+1. Select an application in the Dock or Pivot.
 2. If the application has a running window, wait for tessera to focus and raise
    that window.
 3. If the application is not running, wait for tessera to start it.

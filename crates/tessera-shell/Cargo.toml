@@ -22,7 +22,7 @@ chrome-pivot = ["dep:tessera-launch-services"]
 # feature because the sprites are not a tray concern (ADR-0233).
 agent-sprites = ["dep:tessera-assets"]
 chrome-tray = ["agent-sprites", "dep:tessera-launch-services", "dep:tessera-dbus", "dep:tessera-assets"]
-chrome-control-center = ["chrome-tray", "persona"]
+chrome-control-center = ["chrome-tray", "persona", "dep:base64", "dep:percent-encoding"]
 # Full personalized portrait runtime preview example.
 persona = [
     "dep:tessera-avatar",
@@ -33,6 +33,8 @@ name = "debug_avatar"
 required-features = ["persona"]
 
 [dependencies]
+base64 = { workspace = true, optional = true }
+percent-encoding = { workspace = true, optional = true }
 tessera-launch-services = { workspace = true, optional = true }
 tessera-assets = { workspace = true, optional = true }
 tessera-dbus = { workspace = true, optional = true }
@@ -45,6 +47,7 @@ tessera-avatar = { workspace = true, optional = true, features = ["persona"] }
 optics-gfx = { workspace = true }
 optics-ui = { workspace = true }
 log.workspace = true
+unicode-segmentation.workspace = true
 # statvfs for the resource probe's root-filesystem usage sample.
 libc.workspace = true
 # The secret prompt's edit buffer is zeroized on close (password hygiene).

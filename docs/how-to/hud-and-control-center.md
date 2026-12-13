@@ -65,13 +65,12 @@ also use the last slot on the top edge or the top-right corner. Left-click
 for Control Center and right-click for Notifications. Rest the pointer
 there to see a reminder. The corner works on narrow screens too.
 
-Only one sheet opens at a time. Use the bell in Control Center or the
-sliders button in Notifications to switch. The bell highlights when history
-has entries. Switching sheets keeps your messages.
+Only one sheet opens at a time. Use `Super+N` to switch from Control
+Center to Notifications. The sliders button in Notifications takes you
+back to Control Center. Switching sheets keeps your messages.
 
 A four-finger swipe down or a press on the Dock's reading cell opens Control
-Center. The tray and idle controls stay pinned as the middle of the sheet
-scrolls on a short display.
+Center. The tray stays pinned when the controls scroll on a short display.
 
 Press the active shortcut again, swipe up with four fingers, or click outside
 to close the sheet. `Escape` first dismisses a tray menu, power menu or detail
@@ -94,9 +93,10 @@ notifications with `tessera notification send "Summary" "Body"`.
 ## Use the Header
 
 The header shows your avatar (a photo, a live 3D VRM model, or your
-initials), display name, and `@user · host`. Its buttons:
+initials), display name, and `@user · host`. On battery-powered devices the
+gauge shows the charge percentage. Hover over it for charging and power
+saver details. On narrow displays it takes the place of the account line.
 
-- **Notifications** opens message history.
 - **⚙ Settings** opens the Settings application and closes the sheet.
 - **🔒 Lock** locks the session.
 - **⏻ Power** reveals **Suspend**, **Restart**, and **Power off**. Each asks
@@ -109,29 +109,24 @@ Hover a button to see its name.
 - **Wi-Fi** and **Bluetooth** tiles toggle their radio; their chevron opens
   the network or device list.
 - **Cast** opens the list of wireless displays.
-- **Do Not Disturb** (crossed-out bell) suppresses popups while keeping the list.
-- **Dark Mode** (moon or sun) switches the desktop color scheme.
-- Each row shows an icon, a level control and a percentage. Click the speaker
+- **Stay Awake** (coffee cup) keeps the screen on and the session unlocked
+  when idle. The screen can still dim. Click again to restore the configured
+  idle stages. The switch resets at the next session. Manual lock and
+  low-battery warnings still work.
+- **Do Not Disturb** (crescent moon) suppresses popups while keeping the list.
+- **Dark Mode** (half-filled circle) switches the desktop color scheme.
+- Continuous sliders show a percentage. Click the speaker
   or microphone icon to mute it. Hover over the icon to see its name.
-  The chevrons open the audio page.
+  Click the audio percentage or its chevron to open the audio page.
 - **Display** and **Keyboard** brightness share a row when both are available
-  and fit. Stepped keyboard backlights show the supported levels.
-- **Now playing** appears while a media player is running.
+  and fit. Stepped keyboard backlights show a mark for each supported level
+  and the name of the current step.
+- **Now playing** shows the title, artist and player, with previous,
+  play or pause, and next controls. A player that supplies no usable
+  local or embedded cover uses its desktop icon.
 
-## Choose what happens when idle
-
-**When Idle** shows battery percentage, charging status and power saver when
-reported. The selected mode describes what the session does when left alone.
-Hover another mode to preview its behavior before choosing it.
-
-| Mode | Idle behavior |
-| --- | --- |
-| Balanced | Follows the configured dim, lock, display-off and sleep stages |
-| Stay Awake | Allows dimming and keeps the session unlocked |
-| Dashboard | Allows dimming and locking while keeping the display on |
-
-These choices apply to the current session. They leave the system power
-profile and low-battery warnings unchanged.
+For the full set of session modes, including keeping a locked display on,
+see [Locking and Idle](lock-and-idle.md#choose-a-session-power-mode).
 
 ## Choose the Audio Output
 

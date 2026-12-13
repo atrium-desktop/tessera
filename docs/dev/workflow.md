@@ -50,7 +50,8 @@ user-visible.
 | Build profiles | `cargo run -p xtask -- check-profile` | ADR-0279: debuginfo survives the effective strip, `release` ships stripped, diagnostic profiles keep symbolication and skip LTO | Yes |
 | Translation catalogs | `cargo run -p xtask -- i18n` | ADR-0283: the generated message table matches the locale catalogs; no key is missing, unknown, reordered, untranslated, or paired with the wrong placeholders | Yes |
 | Desktop entries | `desktop-file-validate system/share/applications/*.desktop` | freedesktop Desktop Entry specification | Yes |
-| Shell scripts | `shellcheck -x system/bin/* scripts/*.sh` | The session entry point and developer run/session scripts | Yes |
+| Developer scripts | `python3 -B -m unittest discover -s scripts` | Session builds, computer use and window pacing | Yes |
+| Shell scripts | `shellcheck -x system/bin/* scripts/*.sh .githooks/pre-commit` | The session entry point and developer run/session scripts | Yes |
 | Supply chain | `cargo deny check` | Advisories, license allowlist, wildcard requirements, and dependency sources (`deny.toml`) | Yes |
 | Lockfile validity | `cargo metadata --locked` | Canonical `Cargo.lock` matches the manifests | Yes |
 | Tests | `cargo nextest run --locked --workspace` | Unit, integration, and end-to-end tests | Yes |

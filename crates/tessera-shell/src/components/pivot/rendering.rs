@@ -9,9 +9,8 @@ use optics_ui::{Align, Color, Frame, IconId, LayoutOpts, Rect};
 use tessera_design::materials::{chrome_place, surface_layout};
 use tessera_design::{Design, materials};
 use tessera_desktop::app::Entry;
-use tessera_desktop::window::Window;
 use tessera_i18n::{Localizer, Message};
-use tessera_launch_services::{IntentEngine, IntentKind, SystemCmd};
+use tessera_launch_services::{IntentKind, SystemCmd};
 
 use crate::component::{IconSet, ellipsize};
 use crate::widgets::geom::contains;
@@ -39,15 +38,6 @@ pub enum ItemIcon {
     Glyph(IconId),
     Math,
     Agent,
-}
-
-/// Displayable search result item.
-pub struct PivotItem {
-    pub title: String,
-    pub subtitle: Option<String>,
-    pub icon: ItemIcon,
-    pub is_running: bool,
-    pub action: PivotAction,
 }
 
 #[must_use]
@@ -122,41 +112,15 @@ pub fn app_icon_by_id(icons: &IconSet, app_id: &str) -> Option<*mut c_void> {
     get(app_id.strip_suffix(".desktop").unwrap_or(app_id)).or_else(|| icons.default_icon())
 }
 
-pub fn build_search_items(
-    state: &PivotState,
-    icons: &IconSet,
-    query: &str,
-    windows: &[Window],
-    i18n: &Localizer,
-) -> Vec<PivotItem> {
-    let intent_items = IntentEngine::query(
-        query,
-        state.brain.apps(),
-        &state.brain.filtered(),
-        |idx| state.brain.is_running(idx),
-        windows,
-        i18n,
-    );
-
-    intent_items
-        .into_iter()
-        .map(|it| {
-            let icon = match &it.kind {
-                IntentKind::App { app_id } => ItemIcon::App(app_icon_by_id(icons, app_id)),
-                IntentKind::Window { app_id, .. } => ItemIcon::App(app_icon_by_id(icons, app_id)),
-                IntentKind::System(cmd) => cmd_to_icon(*cmd),
-                IntentKind::Math => ItemIcon::Math,
-                IntentKind::Agent => ItemIcon::Agent,
-            };
-            PivotItem {
-                title: it.title,
-                subtitle: it.subtitle,
-                icon,
-                is_running: it.is_running,
-                action: it.action,
-            }
-        })
-        .collect()
+fn item_icon(kind: &IntentKind, icons: &IconSet) -> ItemIcon {
+    match kind {
+        IntentKind::App { app_id } | IntentKind::Window { app_id, .. } => {
+            ItemIcon::App(app_icon_by_id(icons, app_id))
+        }
+        IntentKind::System(cmd) => cmd_to_icon(*cmd),
+        IntentKind::Math => ItemIcon::Math,
+        IntentKind::Agent => ItemIcon::Agent,
+    }
 }
 
 pub fn render_pivot(
@@ -165,22 +129,15 @@ pub fn render_pivot(
     icons: &IconSet,
     design: &Design,
     frame: &mut Frame,
-    display: (f32, f32),
+    panel: Rect,
     cursor: (f32, f32),
     pressed: bool,
-    windows: &[Window],
+    down: bool,
     i18n: &Localizer,
 ) -> Option<PivotAction> {
     let progress = motion.visibility;
-    let query = state.query();
-    let query_empty = query.is_empty();
-    let search_items = if !query_empty {
-        build_search_items(state, icons, query, windows, i18n)
-    } else {
-        Vec::new()
-    };
-
-    let panel = panel_rect(state, display, search_items.len(), progress);
+    let query_empty = state.query().is_empty();
+    let focused = state.is_open();
 
     let type_scale = design.typography;
     let panel_mat = materials::surface(design, tessera_design::SurfaceRole::ProminentPanel);
@@ -203,87 +160,43 @@ pub fn render_pivot(
         w: panel.w,
         h: SEARCH_HEIGHT,
     };
-    let search_text_width = (search_rect.w - 80.0).max(0.0);
-    let shown_placeholder = ellipsize(
-        frame,
-        i18n.text(Message::SearchApplications),
-        type_scale.title,
-        search_text_width,
-    );
-    let shown_query = ellipsize(frame, state.query(), type_scale.title, search_text_width);
-    let query_metrics = frame.measure_text(&shown_query, type_scale.title);
-
+    let icon_rect = Rect {
+        x: panel.x + 20.0,
+        y: panel.y + (SEARCH_HEIGHT - 22.0) / 2.0,
+        w: 22.0,
+        h: 22.0,
+    };
     frame.place(
-        "tessera-pivot-search-bar",
+        "tessera-pivot-search-icon",
         &chrome_place(
-            search_rect,
+            icon_rect,
             LayoutOpts {
-                bg: Color::TRANSPARENT,
                 padding: optics_ui::Insets::ZERO,
-                cross: Align::Center,
-                ..surface_layout()
+                ..Default::default()
             },
         ),
-        |frame| {
-            frame
-                .row()
-                .with_opts(&LayoutOpts {
-                    width: search_rect.w,
-                    height: search_rect.h,
-                    gap: 12.0,
-                    padding: optics_ui::Insets::all(20.0),
-                    cross: Align::Center,
-                    ..Default::default()
-                })
-                .show(|frame| {
-                    frame.icon(Glyph::Search.id(), 22.0);
-                    if query_empty {
-                        frame.label_with(
-                            &shown_placeholder,
-                            &optics_ui::LabelOpts {
-                                size: type_scale.title,
-                                ..Default::default()
-                            },
-                        );
-                    } else {
-                        frame.label_with(
-                            &shown_query,
-                            &optics_ui::LabelOpts {
-                                size: type_scale.title,
-                                ..Default::default()
-                            },
-                        );
-                    }
-                });
+        |f| {
+            f.icon(Glyph::Search.id(), 22.0);
         },
     );
-
-    // Active Caret
-    if state.is_open() {
-        let caret_x = if query_empty {
-            search_rect.x + 54.0
-        } else {
-            (search_rect.x + 54.0 + query_metrics.width).min(search_rect.x + search_rect.w - 24.0)
-        };
-        frame.place(
-            "tessera-pivot-caret",
-            &chrome_place(
-                Rect {
-                    x: caret_x,
-                    y: search_rect.y + 22.0,
-                    w: 2.0,
-                    h: 24.0,
-                },
-                LayoutOpts {
-                    bg: design.colors.application_text,
-                    corner_radii: optics_ui::CornerRadii::uniform(1.0),
-                    padding: optics_ui::Insets::ZERO,
-                    ..surface_layout()
-                },
-            ),
-            |_| {},
-        );
-    }
+    let field = Rect {
+        x: search_rect.x + 54.0,
+        w: (search_rect.w - 78.0).max(0.0),
+        ..search_rect
+    };
+    frame.push_id("tessera-pivot-search");
+    state.field.show(
+        frame,
+        field,
+        i18n.text(Message::SearchApplications),
+        design,
+        type_scale.title,
+        focused,
+        cursor,
+        pressed,
+        down,
+    );
+    frame.pop_id();
 
     // Separator divider
     frame.place(
@@ -307,6 +220,7 @@ pub fn render_pivot(
     let mut chosen_action: Option<PivotAction> = None;
 
     if !query_empty {
+        let search_items = &state.items;
         let capacity = MAX_VISIBLE_RESULTS;
 
         if search_items.is_empty() {
@@ -339,17 +253,8 @@ pub fn render_pivot(
                 },
             );
         } else {
-            let selection_clamped = state
-                .search_selection
-                .min(search_items.len().saturating_sub(1));
-            let max_scroll = search_items.len().saturating_sub(capacity);
-            let mut start = state.search_scroll.min(max_scroll);
-            if selection_clamped < start {
-                start = selection_clamped;
-            } else if selection_clamped >= start + capacity {
-                start = selection_clamped + 1 - capacity;
-            }
-            state.search_scroll = start;
+            let selection_clamped = state.search_selection;
+            let start = state.search_scroll;
             let end = (start + capacity).min(search_items.len());
             for (visible_pos, item) in search_items[start..end].iter().enumerate() {
                 let row = Rect {
@@ -412,7 +317,7 @@ pub fn render_pivot(
                                 ..Default::default()
                             })
                             .show(|frame| {
-                                match &item.icon {
+                                match &item_icon(&item.kind, icons) {
                                     ItemIcon::App(ptr) => render_icon(frame, *ptr, progress),
                                     ItemIcon::Glyph(id) => {
                                         frame.icon(*id, 22.0);
@@ -498,9 +403,7 @@ pub fn render_pivot(
             let is_active = state.active_category == cat;
             let hovered = state.is_open() && contains(pill, cursor.0, cursor.1);
             if pressed && hovered {
-                state.active_category = cat;
-                state.browse_selection = 0;
-                state.browse_scroll_row = 0;
+                state.choose_category(cat);
             }
             frame.place(
                 &format!("tessera-pivot-cat-{i}"),
@@ -536,20 +439,8 @@ pub fn render_pivot(
 
         let cat_items = state.category_indices(state.active_category);
         let grid_y = cat_row_y + 36.0;
-        let total_rows = cat_items.len().div_ceil(BROWSE_COLS);
-        let max_scroll_row = total_rows.saturating_sub(BROWSE_ROWS);
-        let selection_clamped = state
-            .browse_selection
-            .min(cat_items.len().saturating_sub(1));
-        let selected_row = selection_clamped / BROWSE_COLS;
-        let mut scroll_row = state.browse_scroll_row.min(max_scroll_row);
-        if selected_row < scroll_row {
-            scroll_row = selected_row;
-        } else if selected_row >= scroll_row + BROWSE_ROWS {
-            scroll_row = selected_row + 1 - BROWSE_ROWS;
-        }
-        state.browse_scroll_row = scroll_row;
-        let start = scroll_row * BROWSE_COLS;
+        let selection_clamped = state.browse_selection;
+        let start = state.browse_scroll_row * BROWSE_COLS;
         for (pos, &app_index) in cat_items
             .iter()
             .skip(start)
@@ -567,9 +458,9 @@ pub fn render_pivot(
             let hovered = state.is_open() && contains(tile, cursor.0, cursor.1);
             let selected = !cat_items.is_empty() && (start + pos) == selection_clamped;
             if pressed && hovered {
-                chosen_action = Some(PivotAction::LaunchApp(app_index));
+                chosen_action = Some(PivotAction::LaunchApp(state.apps[app_index].id.clone()));
             }
-            let entry = &state.brain.apps()[app_index];
+            let entry = &state.apps[app_index];
             let icon = entry_icon(icons, entry);
             let name = ellipsize(frame, &entry.name, type_scale.caption, BROWSE_TILE_W - 8.0);
 

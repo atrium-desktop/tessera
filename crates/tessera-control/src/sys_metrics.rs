@@ -4,7 +4,7 @@
 //! unprivileged external process) so the realtime compositor frame thread never
 //! performs filesystem I/O or touches KMS planes to observe host pressure.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
@@ -106,7 +106,7 @@ struct CpuTotals {
 #[derive(Debug, Default)]
 pub struct HostMetricsSampler {
     prev_cpu: Option<CpuTotals>,
-    prev_gpu_render: Option<(u32, Instant, u64)>,
+    prev_gpu_render: Option<(u32, Instant, RenderCounters)>,
     prev_frame_wait: Option<(u32, u64, u64)>,
 }
 
@@ -156,6 +156,7 @@ impl HostMetricsSampler {
             out.swap_used_mib = mem.swap_used_mib;
         }
 
+        let previous_render = self.prev_gpu_render.take();
         if compositor_pid > 0 {
             if let Ok(stat) = fs::read_to_string(format!("/proc/{compositor_pid}/stat"))
                 && let Some((start_time, mut frame)) = parse_frame_thread(&stat)
@@ -181,19 +182,19 @@ impl HostMetricsSampler {
                 out.compositor_rss_kib = rss;
                 out.compositor_vmlck_kib = vmlck;
             }
-            if let Some(render_ns) = read_compositor_drm_render_ns(compositor_pid) {
+            if let Some(counters) = read_compositor_drm_render_ns(compositor_pid) {
                 let now = Instant::now();
-                if let Some((prev_pid, prev_at, prev_ns)) = self.prev_gpu_render
+                if let Some((prev_pid, prev_at, prev)) = previous_render
                     && prev_pid == compositor_pid
+                    && let Some(delta_ns) = render_delta(&prev, &counters)
                 {
-                    let wall_ns = now.saturating_duration_since(prev_at).as_nanos() as u64;
+                    let wall_ns = now.saturating_duration_since(prev_at).as_nanos();
                     if wall_ns > 0 {
-                        let delta_ns = render_ns.saturating_sub(prev_ns);
                         let pct = ((delta_ns as f64 * 100.0) / wall_ns as f64).min(100.0);
                         out.compositor_gpu_render_pct = Some(round1(pct));
                     }
                 }
-                self.prev_gpu_render = Some((compositor_pid, now, render_ns));
+                self.prev_gpu_render = Some((compositor_pid, now, counters));
             }
         }
 
@@ -300,40 +301,54 @@ fn parse_kib_field(line: &str, prefix: &str) -> Option<u64> {
     rest.split_whitespace().next()?.parse::<u64>().ok()
 }
 
-fn parse_drm_fdinfo_render(text: &str) -> Option<(Option<u64>, u64)> {
-    let mut client_id = None;
-    let mut render_ns = None;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("drm-client-id:") {
-            client_id = rest.trim().parse::<u64>().ok();
-        } else if let Some(rest) = line.strip_prefix("drm-engine-render:") {
-            let num = rest.split_whitespace().next()?;
-            render_ns = num.parse::<u64>().ok();
-        }
-    }
-    render_ns.map(|ns| (client_id, ns))
+// DRM client IDs are device-local. Drivers without a PCI address retain
+// the legacy single-device key. Unidentified clients cannot be deduplicated.
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct DrmClient {
+    device: Option<String>,
+    id: u64,
 }
 
-fn read_compositor_drm_render_ns(pid: u32) -> Option<u64> {
-    let dir = fs::read_dir(format!("/proc/{pid}/fdinfo")).ok()?;
-    let mut seen_clients = HashSet::new();
-    let mut total_ns: u64 = 0;
-    let mut found = false;
-    for entry in dir.flatten() {
-        let Ok(content) = fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        if let Some((client_id, ns)) = parse_drm_fdinfo_render(&content) {
-            if let Some(id) = client_id
-                && !seen_clients.insert(id)
-            {
-                continue;
-            }
-            found = true;
-            total_ns = total_ns.saturating_add(ns);
+type RenderCounters = HashMap<DrmClient, u64>;
+
+fn parse_drm_fdinfo_render(text: &str) -> Option<(DrmClient, u64)> {
+    let mut device = None;
+    let mut id = None;
+    let mut render_ns = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("drm-pdev:") {
+            device = Some(rest.trim().to_owned());
+        } else if let Some(rest) = line.strip_prefix("drm-client-id:") {
+            id = rest.trim().parse().ok();
+        } else if let Some(rest) = line.strip_prefix("drm-engine-render:") {
+            render_ns = rest.trim().strip_suffix(" ns")?.trim().parse().ok();
         }
     }
-    found.then_some(total_ns)
+    Some((DrmClient { device, id: id? }, render_ns?))
+}
+
+// A new client's lifetime, a retired client or a reset counter cannot
+// contribute a meaningful delta across this interval. Resume on the next tick.
+fn render_delta(previous: &RenderCounters, current: &RenderCounters) -> Option<u64> {
+    if previous.len() != current.len() {
+        return None;
+    }
+    current.iter().try_fold(0u64, |sum, (client, &now)| {
+        sum.checked_add(now.checked_sub(*previous.get(client)?)?)
+    })
+}
+
+fn read_compositor_drm_render_ns(pid: u32) -> Option<RenderCounters> {
+    let dir = fs::read_dir(format!("/proc/{pid}/fdinfo")).ok()?;
+    let mut counters = RenderCounters::new();
+    for entry in dir.flatten() {
+        if let Ok(content) = fs::read_to_string(entry.path())
+            && let Some((client, ns)) = parse_drm_fdinfo_render(&content)
+        {
+            counters.entry(client).or_insert(ns);
+        }
+    }
+    (!counters.is_empty()).then_some(counters)
 }
 
 #[derive(Debug, Default)]
@@ -431,7 +446,40 @@ mod tests {
         let fdinfo = "pos:\t0\ndrm-client-id:\t42\ndrm-engine-render:\t66738921496 ns\n";
         assert_eq!(
             parse_drm_fdinfo_render(fdinfo),
-            Some((Some(42), 66_738_921_496))
+            Some((
+                DrmClient {
+                    device: None,
+                    id: 42
+                },
+                66_738_921_496
+            ))
         );
+    }
+
+    #[test]
+    fn render_time_tracks_device_and_client_across_samples() {
+        let client = |pci: &str, ns: u64| {
+            parse_drm_fdinfo_render(&format!(
+                "drm-pdev: {pci}\ndrm-client-id: 1\ndrm-engine-render: {ns} ns\n"
+            ))
+            .unwrap()
+        };
+        let before = RenderCounters::from([client("a", 42), client("b", 5), client("a", 42)]);
+        let after = RenderCounters::from([client("a", 44), client("b", 8)]);
+        assert_eq!(render_delta(&before, &after), Some(5));
+        assert_eq!(render_delta(&after, &before), None);
+        assert_eq!(
+            render_delta(&before, &RenderCounters::from([client("a", 45)])),
+            None
+        );
+        assert_eq!(
+            render_delta(
+                &before,
+                &RenderCounters::from([client("a", 45), client("c", 100)])
+            ),
+            None
+        );
+        assert!(parse_drm_fdinfo_render("drm-engine-render: 15 ns").is_none());
+        assert!(parse_drm_fdinfo_render("drm-client-id: 1\ndrm-engine-render: 15 ms").is_none());
     }
 }

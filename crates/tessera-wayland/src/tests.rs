@@ -1,6 +1,7 @@
 use super::*;
 
 mod authority_scene;
+mod client;
 mod clipboard_e2e;
 mod dmabuf_server;
 mod drag_e2e;
@@ -36,4 +37,66 @@ fn isolated_test_server() -> (tempfile::TempDir, Server) {
     )
     .expect("Server::new_with_socket");
     (dir, server)
+}
+
+/// Compile a checked-in client against the same Wayland installation as
+/// the server. Keep the directory alive for exactly one test.
+fn build_client_probe(source: &str, protocols: &[&str]) -> (tempfile::TempDir, std::path::PathBuf) {
+    use std::process::Command;
+    fn variable(package: &str, key: &str) -> std::path::PathBuf {
+        let result = Command::new("pkg-config")
+            .arg(format!("--variable={key}"))
+            .arg(package)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "pkg-config {package} {key}");
+        let value = String::from_utf8(result.stdout).unwrap();
+        assert!(!value.trim().is_empty());
+        value.trim().into()
+    }
+
+    let out = tempfile::tempdir().unwrap();
+    let bin = out.path().join("probe");
+    let xml_dir = variable("wayland-protocols", "pkgdatadir");
+    let mut compiler = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()));
+    compiler.arg("-o").arg(&bin).arg(probe_source(source));
+    for protocol in protocols {
+        let xml = xml_dir.join(protocol);
+        let name = xml.file_stem().unwrap().to_str().unwrap();
+        let code = out.path().join(format!("{name}-protocol.c"));
+        let header = out.path().join(format!("{name}-client.h"));
+        for (mode, destination) in [("client-header", header), ("private-code", code.clone())] {
+            assert!(
+                Command::new("wayland-scanner")
+                    .arg(mode)
+                    .arg(&xml)
+                    .arg(destination)
+                    .status()
+                    .unwrap()
+                    .success(),
+                "scan {protocol}"
+            );
+        }
+        compiler.arg(code);
+    }
+    assert!(
+        compiler
+            .arg("-I")
+            .arg(out.path())
+            .arg("-I")
+            .arg(variable("wayland-client", "includedir"))
+            .arg("-L")
+            .arg(variable("wayland-client", "libdir"))
+            .args([
+                "-lwayland-client",
+                "-Werror=implicit-function-declaration",
+                "-Wall",
+                "-Wextra"
+            ])
+            .status()
+            .unwrap()
+            .success(),
+        "build {source}"
+    );
+    (out, bin)
 }

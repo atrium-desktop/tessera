@@ -4,9 +4,11 @@
 
 mod actions;
 mod app;
+mod clipboard;
 mod dock;
 mod dock_state;
 mod gpu;
+mod ime;
 mod input;
 mod link;
 mod pace;

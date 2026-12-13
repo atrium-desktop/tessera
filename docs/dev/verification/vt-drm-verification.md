@@ -7,14 +7,42 @@
 Use this guide after a change works in the nested backend and you want to try
 the actual desktop experience on real display and input hardware.
 
-## Build Before Switching VTs
+## Keep a running desktop on its own VT
 
-Build the release binaries in the graphical development session. Run from the
-repository root:
+For a second Tessera session, prebuild with `./scripts/run-drm-session.sh --build-only`
+on the desktop. Switch to a spare VT, log in through getty as the seat user
+and run `./scripts/run-drm-session.sh --no-build` from the same checkout. The
+launcher isolates the IPC socket, configuration, data, state and session bus.
+
+For the [automated composition trial](../triage/video-gpu-handoff.md#live-shm-trial),
+leave the spare login idle and return to the desktop. Replace 2 with the
+reserved VT. The first command checks both sessions without activating
+the spare. The second builds the binaries before taking the display.
 
 ```bash
-meson compile -C ../optics/build
-cargo build --locked --release -p tessera
+cargo run --locked -p xtask -- test --vt 2 --check
+cargo run --locked -p xtask -- test --vt 2 --trace
+```
+
+The controller uses a transient user service, activates the logged-in session through
+logind and runs the DRM launcher. Its stop hook returns to the original
+session after success, failure or timeout if the test VT is still active.
+The launching process needs no controlling terminal. The interactive
+launcher still expects a real VT on standard input by default.
+
+The original desktop loses active seat access while the test VT is active.
+Leave its processes running. Return to the original VT after the trial.
+Both sessions share the GPU, so check for background work. The manual
+instructions below use the default socket and assume a single session.
+
+## Build Before Switching VTs
+
+From the repository root in the graphical session, build the compositor and
+its companion programs together. The [session build](../setup.md#session-builds)
+selects the locked static release or the patched dynamic build.
+
+```bash
+./scripts/run-drm-session.sh --build-only
 ```
 
 Do not compile on the test VT. Building first keeps compiler latency and build
@@ -26,21 +54,18 @@ failures out of the hardware test.
    unusable.
 2. Switch to a free VT, such as `Ctrl+Alt+F3`, and log in as the normal user.
 3. Change to the tessera repository root.
-4. Confirm that another tessera process is not running with
-   `pgrep -a -x tessera`.
-5. Start the DRM backend:
+4. Launch the prebuilt session with its own IPC socket, XDG directories and
+   D-Bus session.
 
 ```bash
-TESSERA_BACKEND=drm RUST_BACKTRACE=1 RUST_LOG=info \
-  target/release/tessera
+RUST_BACKTRACE=1 RUST_LOG=info ./scripts/run-drm-session.sh --no-build
 ```
 
 On a multi-GPU machine, select the intended DRM card explicitly:
 
 ```bash
 TESSERA_DRM_DEVICE=/dev/dri/card1 \
-TESSERA_BACKEND=drm RUST_BACKTRACE=1 RUST_LOG=info \
-  target/release/tessera
+RUST_BACKTRACE=1 RUST_LOG=info ./scripts/run-drm-session.sh --no-build
 ```
 
 Replace `/dev/dri/card1` with the card that owns the display connectors being
@@ -223,8 +248,8 @@ shortcut reference.
 
 - Run tessera as the normal user through `seatd` or `logind`; do not use root to
   bypass device permissions.
-- Only one tessera process under the same `$XDG_RUNTIME_DIR` can provide the IPC
-  socket. Stop an existing tessera session before this test.
+- Only one process can bind the default IPC socket. Use the isolated
+  launcher above when an existing Tessera session owns that socket.
 - When running tessera on a separate VT while another compositor (e.g. Niri or Sway)
   is actively running under the same user account, wrap the command in
   `dbus-run-session` (e.g.

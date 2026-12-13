@@ -8,147 +8,115 @@ use crate::Server;
 /// and no "wl-clipboard" window ever appears in the window list — so neither
 /// the window switcher nor the first-map focus policy can see it.
 #[test]
+#[ignore = "requires wl-clipboard with ext-data-control support"]
 fn wl_clipboard_roundtrips_without_creating_a_window() {
-    for binary in ["wl-copy", "wl-paste"] {
-        if which(binary).is_none() {
-            eprintln!("skipping: {binary} not installed");
-            return;
+    use std::io::Read as _;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+    use tessera_authority::authority::{Action, GrantLifecycle, PolicySet, Principal, Resource};
+
+    struct Client(Child);
+    impl Drop for Client {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
         }
+    }
+
+    fn dispatch_without_windows(server: &mut Server) {
+        server.dispatch();
+        assert!(
+            server.all_windows().is_empty(),
+            "wl-clipboard created a focus-helper window"
+        );
     }
 
     let (runtime_dir, mut server) = isolated_test_server();
 
-    // wl-copy forks into the background after setting the selection; wait for
-    // the foreground parent to exit, then keep dispatching so the background
-    // child's connection settles.
-    let copy = std::process::Command::new("wl-copy")
-        .env("XDG_RUNTIME_DIR", runtime_dir.path())
-        .env("WAYLAND_DISPLAY", "wayland-0")
-        .arg("tessera-ext-data-control-probe")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn wl-copy");
-    let mut copy = copy;
-    let mut copy_exited = false;
-    for _ in 0..4_000 {
-        server.dispatch();
-        if copy.try_wait().expect("poll wl-copy").is_some() {
-            copy_exited = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert!(
-        copy_exited,
-        "wl-copy did not set the selection and return: {}",
-        String::from_utf8_lossy(&copy.wait_with_output().expect("collect wl-copy").stderr)
+    // Only the two clients on this private test display may use data control.
+    // The registry test separately checks default denial on ordinary displays.
+    server.policy_engine_mut().set_policy(
+        &Principal::Anonymous,
+        PolicySet::default().permit(
+            Action::ClipboardControl,
+            Resource::Session,
+            GrantLifecycle::Session,
+        ),
     );
 
-    // Settle the backgrounded wl-copy child: it must not need focus, and it
-    // must not leave a toplevel behind.
-    let mut saw_wl_clipboard_window = false;
-    for _ in 0..2_000 {
-        server.dispatch();
-        saw_wl_clipboard_window |= server.all_windows().iter().any(|window| {
-            window.app_id.as_deref() == Some("io.github.bugaevc.wl-clipboard")
-                || window.title.as_deref() == Some("wl-clipboard")
-        });
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert!(
-        !saw_wl_clipboard_window,
-        "wl-clipboard fell back to its invisible toplevel; ext-data-control was not used"
-    );
+    let command = |name: &str| {
+        let mut cmd = Command::new(name);
+        cmd.env_remove("WAYLAND_SOCKET")
+            .env("XDG_RUNTIME_DIR", runtime_dir.path())
+            .env("WAYLAND_DISPLAY", "wayland-0");
+        cmd
+    };
 
-    // Paste the selection back through the same seat.
-    let mut paste = std::process::Command::new("wl-paste")
-        .env("XDG_RUNTIME_DIR", runtime_dir.path())
-        .env("WAYLAND_DISPLAY", "wayland-0")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn wl-paste");
-    let mut paste_exited = false;
-    for _ in 0..4_000 {
-        server.dispatch();
-        if paste.try_wait().expect("poll wl-paste").is_some() {
-            paste_exited = true;
+    // Keep the selection owner alive until the receiver has finished.
+    let mut copy = Client(
+        command("wl-copy")
+            .args(["--foreground", "tessera-ext-data-control-probe"])
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn wl-copy"),
+    );
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        dispatch_without_windows(&mut server);
+        if let Some(selection) = server
+            .state
+            .seat_runtime(crate::HUMAN_SEAT)
+            .and_then(|seat| seat.selection.as_ref())
+        {
+            assert_eq!(
+                selection.source_kind,
+                crate::SelectionSourceKind::DataControl
+            );
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        assert!(
+            copy.0.try_wait().expect("poll wl-copy").is_none(),
+            "wl-copy exited before setting the selection"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "wl-copy did not set the selection"
+        );
+        std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(paste_exited, "wl-paste did not finish within four seconds");
-    let output = paste.wait_with_output().expect("collect wl-paste");
-    let pasted = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "wl-paste failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+
+    let mut paste = Client(
+        command("wl-paste")
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn wl-paste"),
     );
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        dispatch_without_windows(&mut server);
+        if let Some(status) = paste.0.try_wait().expect("poll wl-paste") {
+            assert!(status.success(), "wl-paste failed: {status}");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "wl-paste did not finish within four seconds"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut pasted = String::new();
+    paste
+        .0
+        .stdout
+        .take()
+        .expect("wl-paste stdout")
+        .read_to_string(&mut pasted)
+        .expect("read pasted text");
     assert_eq!(
         pasted.trim_end(),
         "tessera-ext-data-control-probe",
         "clipboard round-trip lost the payload"
     );
-}
-
-fn which(binary: &str) -> Option<std::path::PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(binary))
-        .find(|candidate| candidate.is_file())
-}
-
-/// Compile the wl_data_device clipboard probe
-/// (`tests/fixtures/clipboard_probe.c`).
-fn clipboard_probe_binary() -> Option<&'static std::path::Path> {
-    // Parallel tests must never relink the executable while a peer starts it.
-    static PROBE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
-    PROBE.get_or_init(build_clipboard_probe).as_deref()
-}
-
-fn build_clipboard_probe() -> Option<std::path::PathBuf> {
-    let source = super::probe_source("clipboard_probe.c");
-    let out = std::env::temp_dir().join(format!("tessera-clip-probe-{}", std::process::id()));
-    std::fs::create_dir_all(&out).ok()?;
-    let xdg_xml = "/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml";
-    let header = out.join("xdg-shell-client.h");
-    let code = out.join("xdg-shell-protocol.c");
-    let bin = out.join("clipboard_probe");
-    let ok = std::process::Command::new("wayland-scanner")
-        .args(["client-header", xdg_xml])
-        .arg(&header)
-        .status()
-        .ok()?
-        .success()
-        && std::process::Command::new("wayland-scanner")
-            .args(["private-code", xdg_xml])
-            .arg(&code)
-            .status()
-            .ok()?
-            .success();
-    if !ok {
-        return None;
-    }
-    let mut build = std::process::Command::new("gcc");
-    build
-        .arg("-o")
-        .arg(&bin)
-        .arg(&source)
-        .arg(&code)
-        .arg("-I")
-        .arg(&out)
-        .args(["-lwayland-client"]);
-    // Warnings are errors for the probe: a signature mismatch that compiles
-    // anyway would crash or silently misbehave at dispatch time, and a
-    // skipped build here would turn the e2e into a silent no-op.
-    build.args(["-Werror=implicit-function-declaration", "-Wall", "-Wextra"]);
-    let compiled = build.status().ok()?.success();
-    if !compiled {
-        panic!("clipboard probe failed to compile");
-    }
-    Some(bin)
 }
 
 /// The cross-family round-trip: a GUI-style client sets the selection
@@ -162,16 +130,10 @@ fn build_clipboard_probe() -> Option<std::path::PathBuf> {
 /// payload. The probe logs `source-send` only when its wl_data_source
 /// received a well-formed send.
 #[test]
+#[ignore = "requires wl-clipboard with ext-data-control support"]
 fn wl_paste_reads_a_wl_data_device_selection() {
-    let Some(bin) = clipboard_probe_binary() else {
-        eprintln!("skipping: probe build failed");
-        return;
-    };
-    if which("wl-paste").is_none() {
-        eprintln!("skipping: wl-paste not installed");
-        return;
-    }
-
+    let (_build, bin) =
+        super::build_client_probe("clipboard_probe.c", &["stable/xdg-shell/xdg-shell.xml"]);
     let (runtime_dir, mut server) = isolated_test_server();
 
     let mut probe = std::process::Command::new(bin)
@@ -263,16 +225,10 @@ fn wl_paste_reads_a_wl_data_device_selection() {
 /// path. Here the *wl_data_offer*'s `receive` must marshal `send` for an
 /// *ext_data_control_source*, the mirror image of the opcode pitfall above.
 #[test]
+#[ignore = "requires wl-clipboard with ext-data-control support"]
 fn focused_client_reads_a_wl_copy_selection() {
-    let Some(bin) = clipboard_probe_binary() else {
-        eprintln!("skipping: probe build failed");
-        return;
-    };
-    if which("wl-copy").is_none() {
-        eprintln!("skipping: wl-copy not installed");
-        return;
-    }
-
+    let (_build, bin) =
+        super::build_client_probe("clipboard_probe.c", &["stable/xdg-shell/xdg-shell.xml"]);
     let (runtime_dir, mut server) = isolated_test_server();
 
     // 1. The GUI client maps, takes focus, and listens on its data device.
@@ -373,14 +329,8 @@ fn focused_client_reads_a_wl_copy_selection() {
 /// (`wl-copy -p --clear`) must leave the user's Ctrl+C clipboard intact,
 /// and copying to primary must not replace it either.
 #[test]
+#[ignore = "requires wl-clipboard with ext-data-control support"]
 fn primary_selection_clear_does_not_touch_the_regular_clipboard() {
-    for binary in ["wl-copy", "wl-paste"] {
-        if which(binary).is_none() {
-            eprintln!("skipping: {binary} not installed");
-            return;
-        }
-    }
-
     let (runtime_dir, mut server) = isolated_test_server();
 
     let run = |server: &mut Server, args: &[&str]| {

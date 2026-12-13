@@ -73,11 +73,15 @@ pub enum Glyph {
     KeyboardBacklight,
     /// A macOS-style application window frame with titlebar and traffic-light dots.
     AppWindow,
+    /// Steaming cup for the session Stay Awake switch.
+    Coffee,
+    /// A split disc for light and dark appearance.
+    Appearance,
 }
 
 impl Glyph {
     /// Every glyph, in registration order.
-    pub const ALL: [Glyph; 45] = [
+    pub const ALL: [Glyph; 47] = [
         Glyph::AlertTriangle,
         Glyph::BatteryCharging,
         Glyph::Bell,
@@ -123,6 +127,8 @@ impl Glyph {
         Glyph::BluetoothOff,
         Glyph::KeyboardBacklight,
         Glyph::AppWindow,
+        Glyph::Coffee,
+        Glyph::Appearance,
     ];
 
     /// The Bluetooth glyph for a radio that is on (`true`) or off.
@@ -189,6 +195,8 @@ impl Glyph {
             Glyph::BluetoothOff => glyphs::BLUETOOTH_OFF,
             Glyph::KeyboardBacklight => glyphs::KEYBOARD_BACKLIGHT,
             Glyph::AppWindow => glyphs::APP_WINDOW,
+            Glyph::Coffee => glyphs::COFFEE,
+            Glyph::Appearance => glyphs::APPEARANCE,
         }
     }
 }
@@ -256,7 +264,31 @@ fn vector_icon(glyph: Glyph) -> VectorIcon {
             _ => path.rect(p[0], p[1], p[2], p[3]),
         });
     match glyph {
-        Glyph::Wifi => VectorIcon::new().fill(path),
+        Glyph::Wifi | Glyph::Play | Glyph::Pause | Glyph::SkipBack | Glyph::SkipForward => {
+            VectorIcon::new().fill(path)
+        }
+        Glyph::Appearance => VectorIcon::new()
+            .fill(path)
+            .stroke(IconPath::new().circle(12.0, 12.0, 9.0)),
+        Glyph::BellOff | Glyph::MicOff | Glyph::Coffee => {
+            // Optics strokes have flat caps. Close open ends with half-stroke
+            // discs in the same foreground, including at the mute cut.
+            let mut caps = IconPath::new();
+            for (index, &(kind, p)) in glyph.commands().iter().enumerate() {
+                let end = glyph.commands().get(index + 1).is_none_or(|cmd| cmd.0 == 0);
+                let at = match kind {
+                    0 => 0,
+                    1..=3 if end => match kind {
+                        2 => 4,
+                        3 => 2,
+                        _ => 0,
+                    },
+                    _ => continue,
+                };
+                caps = caps.circle(p[at], p[at + 1], 1.0);
+            }
+            VectorIcon::new().stroke(path).fill(caps)
+        }
         _ => VectorIcon::new().stroke(path),
     }
 }

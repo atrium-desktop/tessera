@@ -6,13 +6,17 @@ impl Shell {
     /// route key events to [`Shell::key_char`] or forward them to the focused
     /// client.
     pub fn captures_keyboard(&self) -> bool {
+        self.keyboard_owner().is_some()
+    }
+
+    fn keyboard_owner(&self) -> Option<usize> {
         let modal_active = self
             .components
             .iter()
             .any(|component| component.modal_active());
         let window_switcher_active = self.window_switcher_active();
         let exclusive_presentation_active = self.exclusive_presentation_active();
-        self.components.iter().any(|component| {
+        self.components.iter().rposition(|component| {
             participates_in_shell_pass(
                 component.as_ref(),
                 self.screenshot_freeze,
@@ -21,6 +25,17 @@ impl Shell {
                 exclusive_presentation_active,
             ) && component.captures_keyboard()
         })
+    }
+
+    pub fn text_input_state(&self) -> Option<tessera_primitives::input::TextInputState> {
+        self.components[self.keyboard_owner()?].text_input_state()
+    }
+
+    pub fn edit_text(&mut self, edit: crate::widgets::text_field::TextEdit) {
+        if let Some(index) = self.keyboard_owner() {
+            self.components[index].edit_text(edit, &mut self.events);
+            self.dirty = true;
+        }
     }
 
     /// Whether compositor chrome owns pointer input at `(x, y)`. Components

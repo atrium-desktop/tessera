@@ -150,12 +150,14 @@ latest PNG in the private instance directory.
    on the spare seat. Run these commands there, outside a live desktop.
 
    ```bash
-   cargo build --locked --profile release-fast -p tessera -p tessera-shell-client -p tessera-mcp
-   cargo build --locked --profile release-fast -p tessera-tests --bin tessera-window-pace
+   export TESSERA_DEV_PROFILE=release-fast
+   ./scripts/run-drm-session.sh --build-only
+   cargo build --locked --profile "$TESSERA_DEV_PROFILE" -p tessera-tests \
+     --no-default-features --features window-pacing --bin tessera-window-pace
    umask 077
    export TESSERA_LOG_FORMAT=json
    export RUST_LOG=info,tessera::app_frame=trace,tessera::scanout=trace,tessera::computer_use=trace
-   TESSERA_BACKEND=drm target/release-fast/tessera >compositor.log 2>&1
+   ./scripts/run-drm-session.sh --no-build >compositor.log 2>&1
    ```
 
 2. Pair a dedicated test instance, grant session capture and delegate one
@@ -164,6 +166,8 @@ latest PNG in the private instance directory.
    the same data directory, labels and `TESSERA_MCP_INSTANCE_ID`. Set
    `WAYLAND_DISPLAY` and the absolute `TESSERA_MCP_SOCKET` explicitly.
    The measurement checks both socket peers against the chosen executable.
+   Probe and measure validate the session build record by default. Explicit
+   `--bridge` or `--bin-dir` paths select independently prepared binaries.
    Run the short probe first to check recovery, permissions and reader
    backpressure without starting the animated workload.
 3. Use Python 3.11 or newer. Substitute the actual test machine values.
@@ -171,6 +175,7 @@ latest PNG in the private instance directory.
    normally to flush the log, then verify offline.
 
    ```bash
+   export TESSERA_DEV_PROFILE=release-fast
    scripts/qualify-computer-use.py probe
    scripts/qualify-computer-use.py measure run-01 --connector eDP-1 \
      --refresh-mhz 120000 --gpu "$GPU" --mode 1920x1080 --scale 1 --power balanced

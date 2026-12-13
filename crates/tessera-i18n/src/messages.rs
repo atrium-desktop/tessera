@@ -378,11 +378,23 @@ pub enum Message {
     ScreenReaderBusDescription,
     PowerIdleStages,
     DisplayFinishChangesFirst,
+    MediaPrevious,
+    MediaPlay,
+    MediaPause,
+    MediaNext,
+    BacklightLow,
+    BacklightMid,
+    BacklightHigh,
+    BacklightMax,
+    SwitchToDark,
+    SwitchToLight,
+    EnableDnd,
+    DisableDnd,
 }
 
 impl Message {
     /// Every message, in catalog order.
-    pub const ALL: [Message; 352] = [
+    pub const ALL: [Message; 364] = [
         Message::Applications,
         Message::Untitled,
         Message::UntitledWindow,
@@ -735,6 +747,18 @@ impl Message {
         Message::ScreenReaderBusDescription,
         Message::PowerIdleStages,
         Message::DisplayFinishChangesFirst,
+        Message::MediaPrevious,
+        Message::MediaPlay,
+        Message::MediaPause,
+        Message::MediaNext,
+        Message::BacklightLow,
+        Message::BacklightMid,
+        Message::BacklightHigh,
+        Message::BacklightMax,
+        Message::SwitchToDark,
+        Message::SwitchToLight,
+        Message::EnableDnd,
+        Message::DisableDnd,
     ];
 
     /// The catalog key this message reads, which is also its TOML name.
@@ -1093,6 +1117,18 @@ impl Message {
             Message::ScreenReaderBusDescription => "screen_reader_bus_description",
             Message::PowerIdleStages => "power_idle_stages",
             Message::DisplayFinishChangesFirst => "display_finish_changes_first",
+            Message::MediaPrevious => "media_previous",
+            Message::MediaPlay => "media_play",
+            Message::MediaPause => "media_pause",
+            Message::MediaNext => "media_next",
+            Message::BacklightLow => "backlight_low",
+            Message::BacklightMid => "backlight_mid",
+            Message::BacklightHigh => "backlight_high",
+            Message::BacklightMax => "backlight_max",
+            Message::SwitchToDark => "switch_to_dark",
+            Message::SwitchToLight => "switch_to_light",
+            Message::EnableDnd => "enable_dnd",
+            Message::DisableDnd => "disable_dnd",
         }
     }
 }
@@ -1455,6 +1491,18 @@ pub(crate) fn english(message: Message) -> &'static str {
         Message::ScreenReaderBusDescription => "Expose the desktop to Orca and other assistive technology over AT-SPI.",
         Message::PowerIdleStages => "When Idle",
         Message::DisplayFinishChangesFirst => "Apply or revert the changes to this display before choosing another.",
+        Message::MediaPrevious => "Previous track",
+        Message::MediaPlay => "Play",
+        Message::MediaPause => "Pause",
+        Message::MediaNext => "Next track",
+        Message::BacklightLow => "Low",
+        Message::BacklightMid => "Mid",
+        Message::BacklightHigh => "High",
+        Message::BacklightMax => "Max",
+        Message::SwitchToDark => "Switch to dark mode",
+        Message::SwitchToLight => "Switch to light mode",
+        Message::EnableDnd => "Turn on Do Not Disturb",
+        Message::DisableDnd => "Turn off Do Not Disturb",
     }
 }
 
@@ -1816,5 +1864,17 @@ pub(crate) fn simplified_chinese(message: Message) -> &'static str {
         Message::ScreenReaderBusDescription => "通过 AT-SPI 向 Orca 等辅助技术开放桌面。",
         Message::PowerIdleStages => "闲置时",
         Message::DisplayFinishChangesFirst => "请先应用或还原对此显示器的更改，再选择其他显示器。",
+        Message::MediaPrevious => "上一首",
+        Message::MediaPlay => "播放",
+        Message::MediaPause => "暂停",
+        Message::MediaNext => "下一首",
+        Message::BacklightLow => "低",
+        Message::BacklightMid => "中",
+        Message::BacklightHigh => "高",
+        Message::BacklightMax => "最亮",
+        Message::SwitchToDark => "切换到深色模式",
+        Message::SwitchToLight => "切换到浅色模式",
+        Message::EnableDnd => "开启勿扰模式",
+        Message::DisableDnd => "关闭勿扰模式",
     }
 }

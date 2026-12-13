@@ -160,14 +160,15 @@ cargo run --locked -p tessera -- display capture \
 Start an isolated nested compositor (isolating `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, and `TESSERA_IPC_SOCKET`, and authorizing the workspace-built `tessera-settings` binary in the isolated config):
 
 ```bash
-./scripts/run-nested-dev.sh
+./scripts/run-nested-session.sh --profile release-fast
 ```
 
 Then either run Settings **split-screen** on the host desktop targeting the nested compositor's IPC socket:
 
 ```bash
-TESSERA_IPC_SOCKET=/tmp/tessera-dev/tessera.sock \
-  target/release-fast/tessera-settings appearance
+bin=$(./scripts/run-nested-session.sh --profile release-fast --print-bin-dir)
+TESSERA_IPC_SOCKET="$(./scripts/run-nested-session.sh --profile release-fast --print-ipc)" \
+  "$bin/tessera-settings" appearance
 ```
 
 or **inside** the nested compositor by adding `WAYLAND_DISPLAY=wayland-N` (logged by the nested compositor) to validate window decorations, clipboard, scale, and self-focus.

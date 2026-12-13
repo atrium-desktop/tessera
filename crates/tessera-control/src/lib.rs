@@ -104,14 +104,30 @@ fn dispatch_command(socket: &Path, cli: Cli) -> Result<String, CliError> {
             .ok_or_else(|| CliError::Io(format!("invalid arithmetic expression: {expression}"))),
         Cmd::Query { query } => {
             let i18n = tessera_i18n::Localizer::from_env();
-            let items = tessera_launch_services::IntentEngine::query(
-                &query,
-                &[],
-                &[],
-                |_| false,
-                &[],
-                &i18n,
-            );
+            use tessera_launch_services::{IntentEngine, QueryMode};
+            let (mode, needle) = QueryMode::parse_prefix(&query);
+            let apps = if mode == QueryMode::Unified && !needle.is_empty() {
+                tessera_launch_services::entries::enumerate_metadata()
+            } else {
+                Vec::new()
+            };
+            // Explicit live-window queries require a session. Other commands
+            // remain usable offline, including catalog search.
+            let windows = if mode == QueryMode::Window {
+                owner_client(socket, query_caps())
+                    .map_err(connect_err)?
+                    .windows()
+                    .map_err(io_err)?
+            } else {
+                Vec::new()
+            };
+            let items = IntentEngine {
+                apps: &apps,
+                windows: &windows,
+                i18n: &i18n,
+                agent_available: true,
+            }
+            .query(&query);
             if json {
                 let rows: Vec<_> = items.iter().map(|item| serde_json::json!({
                     "title": item.title, "subtitle": item.subtitle,
@@ -1949,16 +1965,20 @@ pub fn format_event(ev: &Event) -> String {
 
 /// Whether command execution needs a live session socket.
 pub fn requires_session(cli: &Cli) -> bool {
-    !matches!(
-        cli.command.as_ref(),
-        None | Some(
+    match cli.command.as_ref() {
+        Some(Command::Query { query }) => {
+            use tessera_launch_services::QueryMode;
+            QueryMode::parse_prefix(query).0 == QueryMode::Window
+        }
+        None
+        | Some(
             Command::Run
-                | Command::Calc { .. }
-                | Command::Query { .. }
-                | Command::Completions { .. }
-                | Command::Config { .. }
-        )
-    )
+            | Command::Calc { .. }
+            | Command::Completions { .. }
+            | Command::Config { .. },
+        ) => false,
+        _ => true,
+    }
 }
 
 /// Resolve the explicit or process-local socket before executing a typed command.
@@ -1986,6 +2006,19 @@ mod tests {
     use super::*;
     use std::str::FromStr;
     use tessera_desktop::notify::Notification;
+
+    #[test]
+    fn only_explicit_window_search_requires_a_session() {
+        for (query, live) in [
+            ("editor", false),
+            ("=6*7", false),
+            (">lock", false),
+            (" @term", true),
+        ] {
+            let cli = Cli::try_parse_from(["tessera", "query", query]).unwrap();
+            assert_eq!(requires_session(&cli), live);
+        }
+    }
 
     #[test]
     fn format_event_windows_and_workspace() {

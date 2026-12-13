@@ -17,6 +17,8 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop};
 use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_presentation_feedback};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
+mod scene;
+
 const APP_ID: &str = "org.tessera.WindowPace";
 const WIDTH: usize = 256;
 const HEIGHT: usize = 128;
@@ -254,7 +256,10 @@ impl Canvas {
 fn main() -> Result<(), Box<dyn Error>> {
     let mut frames = 241;
     let mut stall_at = None;
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    if args.next_if(|s| s == "--scene").is_some() {
+        return scene::run(args);
+    }
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--frames" => frames = args.next().ok_or("missing frame count")?.parse::<usize>()?,
@@ -263,7 +268,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             "--help" | "-h" => {
                 println!(
-                    "tessera-window-pace [--frames N] [--stall-at FRAME]\nEmits a JSONL capture after N numbered wl_shm frames. --stall-at delays one commit by 25 ms."
+                    "tessera-window-pace [--frames N] [--stall-at FRAME]\ntessera-window-pace --scene Pattern|Cover WIDTH HEIGHT SOCKET\nEmits a JSONL capture after N numbered wl_shm frames. --stall-at delays one commit by 25 ms."
                 );
                 return Ok(());
             }

@@ -288,6 +288,16 @@ pub fn decode_bytes(bytes: &[u8], extent: u32) -> Result<RasterImage, DecodeErro
     Ok(premultiplied_rgba_to_bgra(fitted))
 }
 
+/// Decode player artwork into a square thumbnail. Bound the source before
+/// allocating and crop wide video frames centrally so they fill the corners.
+pub fn decode_cover(bytes: &[u8], extent: u32) -> Result<RasterImage, DecodeError> {
+    let extent = clamp_extent(extent);
+    let mut rgba = tessera_image::decode_memory_bounded(bytes, MAX_EXTENT, 64 * 1024 * 1024)?;
+    premultiply_rgba_in_place(&mut rgba);
+    let fitted = tessera_image::resize_to_fill(&rgba, extent, extent, Filter::Triangle);
+    Ok(premultiplied_rgba_to_bgra(fitted))
+}
+
 /// Fit a premultiplied RGBA image into an `extent × extent` square, preserving
 /// aspect ratio with transparent letterboxing when the source is non-square.
 fn fit_square_rgba(rgba: RgbaImage, extent: u32) -> RgbaImage {
@@ -434,6 +444,15 @@ mod tests {
         // separate alpha: gfx samples premultiplied texels.
         let raster = decode_bytes(&png([255, 0, 0, 128]), 1).expect("png decodes");
         assert_eq!(raster.as_bgra(), &[0, 0, 128, 128]);
+    }
+
+    #[test]
+    fn media_cover_crops_the_center_without_letterboxing() {
+        let bytes =
+            tessera_image::encode_png_rgba(3, 1, &[0, 0, 0, 0, 255, 0, 0, 128, 0, 0, 0, 0], false)
+                .unwrap();
+        let cover = decode_cover(&bytes, 2).unwrap();
+        assert_eq!(cover.as_bgra(), [0, 0, 128, 128].repeat(4));
     }
 
     #[test]

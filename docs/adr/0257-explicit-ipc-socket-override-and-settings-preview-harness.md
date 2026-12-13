@@ -13,7 +13,7 @@ negative_knowledge: true
 - Status: Accepted
 - Date: 2026-11-25
 - Deciders: Tessera Maintainers
-- Consulted: `crates/tessera-env`, `crates/tessera-ipc`, `crates/tessera`, `crates/tessera-control`, `crates/tessera-settings`, `crates/tessera-mcp`, `scripts/run-nested-dev.sh`, `docs/dev/verification/`
+- Consulted: `crates/tessera-env`, `crates/tessera-ipc`, `crates/tessera`, `crates/tessera-control`, `crates/tessera-settings`, `crates/tessera-mcp`, `scripts/run-nested-session.sh`, `docs/dev/verification/`
 - Extends: [ADR-0238](0238-settings-is-a-standalone-application-behind-its-own-scope.md) (standalone Settings application), [ADR-0147](0147-process-bootstrap-seam-and-runtime-environment-facts.md) (runtime-environment resolution)
 - Related: [ADR-0027](0027-ipc-and-introspection.md), [ADR-0128](0128-peer-identity-bound-built-in-scopes-and-capture-indicator.md)
 - Amended by: [ADR-0278](0278-development-previews-are-cargo-examples.md) — the Settings and lock previews become the `settings-preview` and `lock-preview` Cargo examples; the `dev-preview` feature and `DEV_ONLY` registrations are removed
@@ -26,7 +26,7 @@ negative_knowledge: true
 
 1. **No IPC socket isolation for nested sessions.** The compositor always bound `$XDG_RUNTIME_DIR/tessera.sock`, and first-party clients (`tessera` CLI, `tessera-settings`, `tessera-mcp`) defaulted to that same path. Running a nested Tessera instance inside an active Tessera host desktop therefore failed to bind IPC (`AddressAlreadyInUse`) and ran without IPC — making end-to-end Settings and CLI verification inside a nested session impossible without replacing `$XDG_RUNTIME_DIR` (which breaks Wayland and D-Bus socket discovery).
 2. **No Layer 2 inspection harness for Settings.** While `tessera-lock` ships a feature-gated development harness (`tessera-lock-preview`) that renders the production surface in an ordinary Wayland window with deterministic state injection, `tessera-settings` had no equivalent. Every UI or edge-case check (multi-display layouts, libinput devices, stale-revision rejections, read-only scope refusal, locked-session refusal, compact `<640px` rail) required either a full compositor or physical hardware.
-3. **Nested development sessions polluted host config and opened Settings read-only.** `scripts/run-nested-dev.sh` isolated `XDG_DATA_HOME` and `XDG_STATE_HOME` but left `XDG_CONFIG_HOME` pointing at the host user's `~/.config/tessera/config.toml`, and defaulted to `--profile release-fast` (`debug_assertions = false`), where the sibling-binary development allowlist is disabled and `tessera-settings` opened read-only.
+3. **Nested development sessions polluted host config and opened Settings read-only.** `scripts/run-nested-session.sh` isolated `XDG_DATA_HOME` and `XDG_STATE_HOME` but left `XDG_CONFIG_HOME` pointing at the host user's `~/.config/tessera/config.toml`, and defaulted to `--profile release-fast` (`debug_assertions = false`), where the sibling-binary development allowlist is disabled and `tessera-settings` opened read-only.
 
 ## Decision Drivers
 
@@ -39,7 +39,7 @@ negative_knowledge: true
 
 1. **Require a separate `XDG_RUNTIME_DIR` for nested sessions.** Rejected: breaks discovery of the outer Wayland display and session D-Bus socket unless manually symlinked, and still leaves no Layer 2 preview harness.
 2. **Add an in-process `--mock` flag to production `tessera-settings`.** Rejected: violates the surface-testing rule that production binaries carry zero harness code or `cfg` branches for simulated state, and bypasses the real IPC transport.
-3. **Add a validated `TESSERA_IPC_SOCKET` contract across the compositor and first-party clients, a separate feature-gated `tessera-settings-preview` harness backed by a real wire-level `tessera_ipc::Server`, and full config/socket isolation in `scripts/run-nested-dev.sh`.**
+3. **Add a validated `TESSERA_IPC_SOCKET` contract across the compositor and first-party clients, a separate feature-gated `tessera-settings-preview` harness backed by a real wire-level `tessera_ipc::Server`, and full config/socket isolation in `scripts/run-nested-session.sh`.**
 
 ## Decision Outcome
 
@@ -69,17 +69,20 @@ Chosen option: **3**.
   - `[PAGE]` — deep-links directly to a page.
 - The preview window uses app ID `dev.tessera.SettingsPreview` and never touches the production single-instance socket.
 
-### 3. Isolated Nested Development Workflow (`scripts/run-nested-dev.sh`)
+### 3. Isolated Nested Development Workflow (`scripts/run-nested-session.sh`)
 
-- `scripts/run-nested-dev.sh` isolates `XDG_CONFIG_HOME` (default `/tmp/tessera-dev/config`), `XDG_DATA_HOME`, `XDG_STATE_HOME`, and `TESSERA_IPC_SOCKET` (default `/tmp/tessera-dev/tessera.sock`) so nested runs never collide with a live host Tessera session or mutate `~/.config/tessera/config.toml`.
-- The script ensures the isolated config's `[ipc.scope_executables]` authorizes the workspace-built `tessera-settings` binary for the active Cargo profile (`release-fast` or `debug`), so Settings is immediately writable without weakening compositor scope enforcement.
+- `scripts/run-nested-session.sh` isolates `XDG_CONFIG_HOME`, `XDG_DATA_HOME`,
+  `XDG_STATE_HOME` and `TESSERA_IPC_SOCKET` by worktree, binary directory and
+  instance under `$XDG_RUNTIME_DIR`. Use `--print-ipc` to locate the endpoint.
+- A fresh configuration authorizes the active `tessera-settings` executable
+  in `[ipc.scope_executables]`. Existing user configuration is preserved.
 
 ### Invariants & Behavioral Boundaries
 
 - `[INV-SETTINGS-05]` `TESSERA_IPC_SOCKET`, when set, must be an absolute path; empty or relative values fail closed.
 - `[INV-SETTINGS-06]` `TESSERA_IPC_SOCKET` changes only the socket endpoint; it never bypasses peer-identity scope binding or lock-screen refusal.
 - `[INV-SETTINGS-07]` Production builds of `tessera-settings` (`--no-default-features`) contain no `tessera-settings-preview` binary and no mock server code.
-- `[INV-SETTINGS-08]` `scripts/run-nested-dev.sh` never writes to the host user's `$HOME/.config/tessera/config.toml` or binds the host session's `$XDG_RUNTIME_DIR/tessera.sock`.
+- `[INV-SETTINGS-08]` `scripts/run-nested-session.sh` never writes to the host user's `$HOME/.config/tessera/config.toml` or binds the host session's `$XDG_RUNTIME_DIR/tessera.sock`.
 
 ## Rejected Alternatives & Negative Knowledge
 

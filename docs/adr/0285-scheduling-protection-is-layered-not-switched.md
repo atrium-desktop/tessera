@@ -28,7 +28,7 @@ run:
 
 1. **A nested session disabled the whole layer.** `plan_from_config` returned
    `SchedPlan::disabled()` when `nested` was true, and the development loop
-   (`scripts/run-nested-dev.sh`) is nested by definition. The frame thread then
+   (`scripts/run-nested-session.sh`) is nested by definition. The frame thread then
    ran at `nice 0`, at parity with every compile worker, on a shared runqueue.
 2. **A DRM session without the delegated limits degraded silently.** `verify_delegation`
    warned once at startup when the user-manager drop-in was missing, but the

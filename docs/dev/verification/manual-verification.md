@@ -24,7 +24,7 @@ Select the cheapest scenario that can fail for your change:
 
 | Verification Target | Recommended Scenario | External Dependencies | Execution Overhead |
 | :--- | :--- | :--- | :--- |
-| **Logic, protocol codecs, schemas, config, IPC, audit** | **[Scenario 0: Native-Free Logic](#2-scenario-0-native-free-rapid-logic-verification-zero-c-dependencies)** | None (Pure Rust toolchain only) | Sub-second |
+| **Logic, protocol codecs, schemas, config, IPC, audit** | **[Scenario 0](#2-scenario-0-core-and-private-wayland)** | Rust, Python and Wayland build dependencies | No display |
 | **Lock screen UI, avatar, credential interaction** | **[Scenario 1A: Lock Screen Preview](#1a-lock-screen-preview)** | Wayland host only (Zero compositor required) | Instant window |
 | **3D Persona avatar rendering & framing** | **[Scenario 1B: Avatar Preview](#1b-3d-persona--vrm-avatar-preview)** | GPU (Headless snapshot dump) | Instant dump |
 | **Settings UI, presets, compact rail, fault states** | **[Scenario 1D: Settings Preview](#1d-settings-preview-wire-level-mock-ipc)** | Wayland host only (Zero compositor required) | Instant window |
@@ -35,33 +35,17 @@ Select the cheapest scenario that can fail for your change:
 
 ---
 
-## 2. Scenario 0: Native-Free Rapid Logic Verification (Zero C Dependencies)
+## 2. Scenario 0. Core and private Wayland
 
-### Purpose
-
-Validate core business logic, protocol serializations, audit chains, and config
-parsing without installing or building the native C23/Meson Optics stack (`optics-gfx`,
-`optics-ui`, `optics-text`).
-
-### Execution Command
+Run the same [core test plan](../standards/testing.md#test-plans) as CI.
+It covers logic, protocol serialization, audit, configuration and IPC.
+Cargo also builds the reference client and the Wayland server. They
+exchange frames on private sockets without a desktop or installed Optics.
 
 ```bash
-cargo nextest run --locked \
-  -p tessera-desktop -p tessera-primitives -p tessera-authority -p tessera-audit \
-  -p tessera-config -p tessera-ipc -p tessera-protocol -p tessera-launch-services \
-  -p tessera-env -p tessera-control -p tessera-mcp -p tessera-idle \
-  -p tessera-wayland
-
-# Root integration/e2e suites with native modules filtered out
-cargo nextest run --locked -p tessera-tests --no-default-features
+cargo run --locked -p xtask -- test --check
+cargo run --locked -p xtask -- test
 ```
-
-### Essential Parameter Explanations
-
-- **Zero C Library Requirement**: Targets only crates decoupled from Optics bindings,
-  running cleanly in any environment with only Rust installed.
-- **Protocol Code Generation**: To test `tessera-wayland-protocols` code generation,
-  simply run `cargo build --locked -p tessera-wayland-protocols`.
 
 ---
 

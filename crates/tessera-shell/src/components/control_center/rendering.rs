@@ -37,6 +37,15 @@ pub(super) fn microphone_icon(status: &SystemStatus) -> IconId {
     }
 }
 
+fn level_button(width: f32) -> LayoutOpts {
+    LayoutOpts {
+        width,
+        height: LEVEL_ICON,
+        corner_radii: optics_ui::CornerRadii::uniform(width.min(LEVEL_ICON) * 0.5),
+        ..Default::default()
+    }
+}
+
 /// Icon-only preference buttons use a single tonal surface.
 pub(super) fn render_compact_quick_toggle_tile(
     f: &mut Frame,
@@ -144,7 +153,7 @@ pub(super) fn render_expandable_quick_toggle_tile(
                 .with_opts(&LayoutOpts {
                     width: 28.0,
                     height: 36.0,
-                    corner_radii: optics_ui::CornerRadii::uniform(8.0),
+                    corner_radii: optics_ui::CornerRadii::uniform(14.0),
                     cross: Align::Center,
                     ..Default::default()
                 })
@@ -174,6 +183,16 @@ const LEVEL_PAD: f32 = 7.0;
 const LEVEL_GAP: f32 = 6.0;
 const LEVEL_VALUE: f32 = 34.0;
 const LEVEL_DISCLOSURE: f32 = 26.0;
+
+/// Keep every reading on the same right edge. Backlights have their own
+/// card inset, so reserve just the extra space occupied by the audio arrow.
+pub(super) fn backlight_width(width: f32, disclosure: bool) -> f32 {
+    if disclosure {
+        (width - (LEVEL_GAP + LEVEL_DISCLOSURE + LEVEL_PAD - layout::CARD_PAD)).max(1.0)
+    } else {
+        width
+    }
+}
 
 /// The chevron has space inside its hit target. A percentage at the end
 /// of a row needs the full inset to sit clear of the rounded corner.
@@ -217,14 +236,41 @@ fn end_of_row_percentages_keep_the_card_inset_at_compact_widths() {
     }
 }
 
-fn level_value(f: &mut Frame, value: Option<u8>, type_scale: TypeScale) {
-    let text = value.map_or_else(|| "—".to_owned(), |v| format!("{v}%"));
+#[test]
+fn backlight_and_audio_readings_share_the_same_right_edge() {
+    for width in [288.0, 364.0] {
+        let reading_end = |width, picker| {
+            let (row, track) = level_row(width, picker);
+            row.padding.left + LEVEL_ICON + row.gap * 2.0 + track + LEVEL_VALUE
+        };
+        let audio = reading_end(width, true);
+        assert_eq!(audio, reading_end(backlight_width(width, true), false));
+        assert_eq!(backlight_width(width, false), width);
+    }
+}
+
+#[test]
+fn physical_steps_have_distinct_labels_in_hardware_order() {
+    use Message::{BacklightHigh, BacklightLow, BacklightMax, BacklightMid, Off, On};
+    for labels in [
+        &[Off, On][..],
+        &[Off, BacklightLow, BacklightHigh],
+        &[Off, BacklightLow, BacklightMid, BacklightHigh],
+        &[Off, BacklightLow, BacklightMid, BacklightHigh, BacklightMax],
+    ] {
+        for (step, label) in labels.iter().enumerate() {
+            assert_eq!(backlight_label(step, labels.len()), *label);
+        }
+    }
+}
+
+fn level_value(f: &mut Frame, text: &str, type_scale: TypeScale) {
     f.row()
         .width(LEVEL_VALUE)
         .height(LEVEL_ICON)
         .align(Align::End)
         .cross(Align::Center)
-        .show(|f| display_label(f, &text, type_scale.footnote));
+        .show(|f| display_label(f, text, type_scale.footnote));
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -272,8 +318,7 @@ pub(super) fn render_horizontal_fader(
             f.set_theme(theme.with_fg(color));
             let (response, _) = f
                 .row()
-                .width(LEVEL_ICON)
-                .height(LEVEL_ICON)
+                .with_opts(&level_button(LEVEL_ICON))
                 .id_label(&format!("{id}-icon-btn"), label)
                 .show(|f| f.centered(LEVEL_ICON, LEVEL_ICON, |f| f.icon(icon, 19.0)));
             outcome.icon_clicked = response.clicked;
@@ -295,24 +340,45 @@ pub(super) fn render_horizontal_fader(
         {
             outcome.level = Some(level.round().clamp(range.0 as f32, range.1 as f32) as u8);
         }
-        level_value(f, outcome.level.or(value), type_scale);
+        let text = outcome
+            .level
+            .or(value)
+            .map_or_else(|| "—".to_owned(), |v| format!("{v}%"));
         if let Some(name) = disclosure {
             outcome.expand_clicked = f
                 .row()
-                .width(LEVEL_DISCLOSURE)
-                .height(LEVEL_ICON)
+                .with_opts(&LayoutOpts {
+                    gap: LEVEL_GAP,
+                    cross: Align::Center,
+                    ..level_button(LEVEL_VALUE + LEVEL_GAP + LEVEL_DISCLOSURE)
+                })
                 .id_label(&format!("{id}-expand-btn"), name)
                 .show(|f| {
+                    level_value(f, &text, type_scale);
                     f.centered(LEVEL_DISCLOSURE, LEVEL_ICON, |f| {
                         f.icon(Icon::ChevronRight, 16.0)
                     })
                 })
                 .0
                 .clicked;
+        } else {
+            level_value(f, &text, type_scale);
         }
     });
     f.set_theme(original);
     outcome
+}
+
+/// Name each physical step. Percentage values stay in the hardware protocol.
+pub(super) fn backlight_label(index: usize, count: usize) -> Message {
+    match (count, index) {
+        (_, 0) => Message::Off,
+        (2, _) => Message::On,
+        (_, 1) => Message::BacklightLow,
+        (3, 2) | (_, 3) => Message::BacklightHigh,
+        (_, 2) => Message::BacklightMid,
+        _ => Message::BacklightMax,
+    }
 }
 
 /// Discrete backlights get one mark per hardware step and one live reading.
@@ -322,6 +388,7 @@ pub(super) fn render_kbd_backlight_tiers(
     tiers: &[Tier],
     active: usize,
     indicator: &TieredIndicator,
+    i18n: &Localizer,
     width: f32,
     hud: ControlCenterColors,
     type_scale: TypeScale,
@@ -349,7 +416,11 @@ pub(super) fn render_kbd_backlight_tiers(
         } else {
             outcome.clicked.unwrap_or(active)
         };
-        level_value(f, tiers.get(reading).map(|t| t.value), type_scale);
+        level_value(
+            f,
+            i18n.text(backlight_label(reading, tiers.len())),
+            type_scale,
+        );
         outcome
     });
     f.set_theme(original);

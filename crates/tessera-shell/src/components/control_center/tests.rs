@@ -457,25 +457,21 @@ fn tray_cells(count: usize) -> Vec<SniCell> {
 }
 
 #[test]
-fn work_mode_and_tray_are_pinned_below_the_scrolling_content() {
+fn only_the_tray_is_pinned_below_the_scrolling_content() {
     let area = Rect {
         x: 10.0,
         y: 100.0,
         w: 348.0,
         h: 500.0,
     };
-    let (content, work_mode, tray) = presentation::controls::split_main_footer(area, true);
+    let (content, tray) = presentation::controls::split_tray_row(area, true);
     let tray = tray.expect("a tray with items gets a row");
     assert_eq!(tray.y + tray.h, area.y + area.h);
     assert_eq!(tray.h, TRAY_ROW_H);
-    assert_eq!(work_mode.y + work_mode.h, tray.y - layout::SECTION_GAP);
-    assert_eq!(work_mode.h, WORK_MODE_H);
-    assert!(content.y + content.h <= work_mode.y - layout::SECTION_GAP + 0.01);
-
-    let (content, work_mode, tray) = presentation::controls::split_main_footer(area, false);
+    assert_eq!(content.y + content.h, tray.y - layout::SECTION_GAP);
+    let (content, tray) = presentation::controls::split_tray_row(area, false);
     assert!(tray.is_none());
-    assert_eq!(work_mode.y + work_mode.h, area.y + area.h);
-    assert!(content.y + content.h <= work_mode.y - layout::SECTION_GAP + 0.01);
+    assert_eq!(content.h, area.h);
 }
 
 // ---- pages and keyboard ------------------------------------------------------
@@ -620,7 +616,7 @@ fn header_button(panel: &ControlCenter, index: usize) -> Rect {
     let card = panel.sheet.card;
     let inner_x = card.x + layout::CARD_PAD;
     let inner_w = card.w - layout::CARD_PAD * 2.0;
-    let buttons_w = HEADER_BUTTON * 4.0 + 18.0;
+    let buttons_w = HEADER_BUTTON * 3.0 + 12.0;
     Rect {
         x: inner_x + inner_w - buttons_w + index as f32 * (HEADER_BUTTON + 6.0),
         y: card.y + layout::CARD_PAD + (HEADER_H - HEADER_BUTTON) * 0.5,
@@ -635,7 +631,7 @@ fn the_gear_opens_the_settings_application_and_closes_the_sheet() {
     resolved(&mut panel);
     let mut ui = optics_ui::Ui::headless().unwrap();
     let mut out = ChromeEvents::default();
-    let gear = centre(header_button(&panel, 1));
+    let gear = centre(header_button(&panel, 0));
     click(&mut panel, &mut ui, gear, &mut out);
     let entry = out.spawn.expect("the gear launches Settings");
     assert_eq!(entry.id, tessera_desktop::app::settings_app::DESKTOP_ID);
@@ -649,7 +645,7 @@ fn the_power_button_discloses_the_session_strip() {
     resolved(&mut panel);
     let mut ui = optics_ui::Ui::headless().unwrap();
     let mut out = ChromeEvents::default();
-    let power = centre(header_button(&panel, 3));
+    let power = centre(header_button(&panel, 2));
     click(&mut panel, &mut ui, power, &mut out);
     assert!(panel.session_open);
     assert!(panel.open);
@@ -1630,6 +1626,66 @@ fn indicator_spring_actually_overshoots() {
 }
 
 #[test]
+fn transport_targets_fit_inside_the_card_with_long_metadata() {
+    let mut panel = ControlCenter::presented_for_test();
+    panel.now_playing = mpris::MediaHandle::mock().snapshot();
+    panel.now_playing.title = "抖音精选电脑版".repeat(30);
+    panel.now_playing.artist = "Artist ".repeat(50);
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let card = resolved(&mut panel).card;
+    let bottom = card.y + card.h - layout::CARD_PAD;
+    let y = bottom - MEDIA_PAD - MEDIA_PLAY * 0.5;
+    let mut out = ChromeEvents::default();
+    for (dx, action) in [
+        (-50.0, Message::MediaPrevious),
+        (0.0, Message::MediaPause),
+        (50.0, Message::MediaNext),
+    ] {
+        click(
+            &mut panel,
+            &mut ui,
+            (card.x + card.w * 0.5 + dx, y),
+            &mut out,
+        );
+        let (tip, rect) = panel.tip.expect("transport hit target");
+        assert_eq!(tip, Tip::Media(action));
+        assert!(rect.y >= bottom - MEDIA_H + MEDIA_PAD + MEDIA_ART + MEDIA_GAP);
+        assert!(rect.y + rect.h <= bottom - MEDIA_PAD);
+    }
+    panel.now_playing.can_next = false;
+    click(
+        &mut panel,
+        &mut ui,
+        (card.x + card.w * 0.5 + 50.0, y),
+        &mut out,
+    );
+    assert!(panel.tip.is_none());
+}
+
+#[test]
+fn the_header_gauge_is_read_only_and_does_not_reserve_a_footer() {
+    let mut panel = ControlCenter::presented_for_test();
+    let card = resolved(&mut panel).card;
+    panel.status.battery = Some(tessera_desktop::system::BatteryStatus {
+        percent: 100,
+        charging: true,
+    });
+    assert_eq!(resolved(&mut panel).card.h, card.h);
+    let settings = header_button(&panel, 0);
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let mut out = ChromeEvents::default();
+    click(
+        &mut panel,
+        &mut ui,
+        (settings.x - 36.0, centre(settings).1),
+        &mut out,
+    );
+    assert_eq!(panel.tip.map(|(tip, _)| tip), Some(Tip::Battery));
+    assert!(panel.open && panel.surface == Sheet::Controls);
+    assert!(out.system_actions.is_empty());
+}
+
+#[test]
 fn mpris_mock_handle_state_and_commands() {
     let handle = mpris::MediaHandle::mock();
     let snap = handle.snapshot();
@@ -1741,22 +1797,21 @@ fn notification_shortcut_opens_switches_and_closes_independently() {
 }
 
 #[test]
-fn the_header_buttons_switch_sheets_without_dismissing_messages() {
+fn the_history_header_opens_controls_without_dismissing_messages() {
     let mut panel = ControlCenter::presented_for_test();
     push_notifications(&panel, 2);
     let card = resolved(&mut panel).card;
     let mut ui = optics_ui::Ui::headless().unwrap();
     let mut out = ChromeEvents::default();
-    let bell = centre(header_button(&panel, 0));
-    click(&mut panel, &mut ui, bell, &mut out);
+    panel.command(&ChromeCommand::ToggleNotifications, &mut out);
     assert_eq!(panel.surface, Sheet::Notifications);
+    let controls = (card.x + 28.0, card.y + LIST_HEADER_H * 0.5);
+    click(&mut panel, &mut ui, controls, &mut out);
+    assert!(panel.open && panel.surface == Sheet::Controls);
     assert!(
         panel.anim_pending(),
         "the new sheet needs a frame after release"
     );
-    let controls = (card.x + 28.0, card.y + LIST_HEADER_H * 0.5);
-    click(&mut panel, &mut ui, controls, &mut out);
-    assert!(panel.open && panel.surface == Sheet::Controls);
     assert!(out.dismissed_notifications.is_empty());
 }
 
@@ -1775,23 +1830,25 @@ fn notification_history_fits_complete_cards_on_a_small_display_and_shows_latest_
 }
 
 #[test]
-fn idle_selector_waits_for_the_host_to_confirm_the_change() {
-    let mut panel = ControlCenter::presented_for_test();
-    let card = resolved(&mut panel).card;
-    let middle = (
-        card.x + card.w * 0.5,
-        card.y + card.h - layout::CARD_PAD - WORK_MODE_H * 0.5,
-    );
-    let mut ui = optics_ui::Ui::headless().unwrap();
-    let mut out = ChromeEvents::default();
-    click(&mut panel, &mut ui, middle, &mut out);
-    assert_eq!(
-        out.system_actions,
-        [SystemAction::SetPowerMode {
-            mode: PowerMode::Awake
-        }]
-    );
-    assert_eq!(panel.status.power_mode, PowerMode::Balanced);
+fn coffee_switch_waits_for_the_host_to_confirm_both_directions() {
+    for (initial, mode) in [
+        (PowerMode::Balanced, PowerMode::Awake),
+        (PowerMode::Awake, PowerMode::Balanced),
+        (PowerMode::Secure, PowerMode::Awake),
+    ] {
+        let mut panel = ControlCenter::presented_for_test();
+        panel.status.power_mode = initial;
+        let card = resolved(&mut panel).card;
+        let coffee = (
+            card.x + card.w * 0.5 + 30.0,
+            card.y + layout::CARD_PAD + HEADER_H + layout::SECTION_GAP + TILE_H * 1.5 + TILE_GAP,
+        );
+        let mut ui = optics_ui::Ui::headless().unwrap();
+        let mut out = ChromeEvents::default();
+        click(&mut panel, &mut ui, coffee, &mut out);
+        assert_eq!(out.system_actions, [SystemAction::SetPowerMode { mode }]);
+        assert_eq!(panel.status.power_mode, initial);
+    }
 }
 
 #[test]

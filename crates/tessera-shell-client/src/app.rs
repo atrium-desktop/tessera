@@ -82,9 +82,9 @@ pub(crate) struct App {
     pub(crate) wl_keyboard: Option<WlKeyboard>,
     pub(crate) _text_input_manager: Option<ZwpTextInputManagerV3>,
     pub(crate) text_input: Option<ZwpTextInputV3>,
-    pub(crate) text_input_focused: bool,
-    pub(crate) text_input_enabled: bool,
-    pub(crate) pending_ime_commit: Option<String>,
+    pub(crate) ime: crate::ime::Session,
+    pub(crate) clipboard: Option<crate::clipboard::Clipboard>,
+    pub(crate) input_serial: u32,
     pub(crate) cursor_shapes: Option<WpCursorShapeManagerV1>,
     pub(crate) cursor_device: Option<WpCursorShapeDeviceV1>,
     pub(crate) pointer_serial: u32,
@@ -141,7 +141,11 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let wake = WakeSignal::new()?;
     let (link_tx, link_rx) = wake_channel::<LinkEvent>(wake.clone());
     #[cfg(feature = "chrome-control-center")]
-    let tray_tx = link_tx.clone();
+    let panel_tx = link_tx.clone();
+    #[cfg(feature = "chrome-control-center")]
+    let panel_changed = move || {
+        let _ = panel_tx.send(LinkEvent::ControlCenterChanged);
+    };
     let link = Link::spawn(options.socket, link_tx)?;
     let scanner_wake = wake.clone();
     let scanner = Scanner::spawn(|| {}, move || scanner_wake.wake())?;
@@ -194,12 +198,11 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     // The SNI tray host lives with its only consumer.
     #[cfg(feature = "chrome-control-center")]
     shell.add(Box::new(
-        tessera_shell::components::control_center::ControlCenter::new(
+        tessera_shell::components::control_center::ControlCenter::with_wake(
             graphics.device(),
-            tessera_shell::tray::spawn_with_wake(move || {
-                let _ = tray_tx.send(LinkEvent::TrayChanged);
-            }),
+            tessera_shell::tray::spawn_with_wake(panel_changed.clone()),
             Arc::clone(&notifications),
+            panel_changed,
         ),
     ));
     shell.add(Box::new(tessera_shell::BatteryAlert::new()));
@@ -216,14 +219,16 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         _fractional_scale: fractional_scale,
         scale_120: 120,
         logical_size: None,
+        clipboard: seat
+            .as_ref()
+            .and_then(|seat| crate::clipboard::Clipboard::new(&globals, seat, &qh)),
+        input_serial: 0,
         _seat: seat,
         wl_pointer: None,
         wl_keyboard: None,
         _text_input_manager: text_input_manager,
         text_input,
-        text_input_focused: false,
-        text_input_enabled: false,
-        pending_ime_commit: None,
+        ime: Default::default(),
         cursor_shapes: globals.bind(&qh, 1..=1, ()).ok(),
         cursor_device: None,
         pointer_serial: 0,
@@ -372,51 +377,18 @@ impl App {
         }
     }
 
-    /// Hand committed IME text (`zwp_text_input_v3`) to the chrome that
-    /// captures the keyboard.
-    pub(crate) fn deliver_text(&mut self, text: &str) {
-        if !self.shell.captures_keyboard() {
-            return;
-        }
-        let mut delivered = false;
-        for ch in text.chars().filter(|c| !c.is_control()) {
-            self.shell.key_char(tessera_primitives::input::KeyChar {
-                keysym: tessera_primitives::input::XKB_KEY_NoSymbol,
-                ch: Some(ch),
-                mods: tessera_primitives::input::Mods::NONE,
-            });
-            delivered = true;
-        }
-        if delivered {
-            self.dirty = true;
-            self.dispatch_intents();
-        }
-    }
-
-    /// Keep `zwp_text_input_v3` enabled only while the shell panel holds focus
-    /// and a chrome surface captures keyboard input.
-    pub(crate) fn sync_text_input(&mut self) {
-        let Some(text_input) = &self.text_input else {
-            return;
-        };
-        let want_enabled = self.text_input_focused && self.shell.captures_keyboard();
-        if want_enabled == self.text_input_enabled {
-            return;
-        }
-        if want_enabled {
-            text_input.enable();
-        } else {
-            text_input.disable();
-        }
-        text_input.commit();
-        self.text_input_enabled = want_enabled;
-    }
-
     /// Send what the components asked for to where it is executed.
     fn dispatch_intents(&mut self) {
         self.apply_dock_intents();
         for intent in actions::drain(&mut self.shell) {
             match intent {
+                Intent::Copy(text) => {
+                    if let Some(clipboard) = &self.clipboard {
+                        clipboard.copy(&self.qh, self.input_serial, text);
+                    } else {
+                        log::warn!("shell: clipboard unavailable");
+                    }
+                }
                 Intent::Link(action) => self.link.act(action),
                 Intent::Session(action) => self.panel.session_action(action),
                 Intent::OpenBuiltin(app) => self.panel.open_builtin(app),
@@ -527,7 +499,7 @@ impl App {
                 self.shell.set_system_status(*status);
             }
             #[cfg(feature = "chrome-control-center")]
-            LinkEvent::TrayChanged => {
+            LinkEvent::ControlCenterChanged => {
                 if !self.shell.control_center_active() {
                     return;
                 }

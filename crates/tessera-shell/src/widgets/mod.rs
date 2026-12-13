@@ -17,3 +17,5 @@ pub mod motion;
 pub mod picker;
 pub mod shapes;
 pub mod tiered;
+
+pub mod text_field;

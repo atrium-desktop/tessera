@@ -25,6 +25,10 @@ failure-output = "immediate-final"
 # kills it. Build the siblings once, before any test starts.
 command = "cargo build --locked --workspace --bins"
 
+# The stdio bridge is also exercised without the native compositor stack.
+[scripts.setup.mcp-binary]
+command = "cargo build --locked -p tessera-mcp --bin tessera-mcp"
+
 [test-groups]
 # Single-thread execution group for tests that bind exclusive hardware/system resources
 # (e.g. DRM devices, KMS leases, mock IPC domain sockets, PAM authentication sessions)
@@ -49,11 +53,27 @@ priority = 100
 
 # Every profile that runs the root suites needs the sibling binaries.
 [[profile.default.scripts]]
-filter = 'package(tessera-tests) and test(/^(command_entry|display_mirror|shell_client|cast_networkmanager|tray_smoke)::|mcp_bridge::stdio_discovers/)'
+filter = 'package(tessera-tests) and test(/^(mcp_bridge::stdio_discovers|real_wayland_mcp::)/)'
+platform = "cfg(unix)"
+setup = "mcp-binary"
+
+[[profile.default.scripts]]
+filter = 'package(tessera-tests) and test(/^(command_entry|display_mirror|shell_client|cast_networkmanager|tray_smoke)::/)'
 platform = "cfg(unix)"
 setup = "workspace-binaries"
 
 [[profile.ci.scripts]]
-filter = 'package(tessera-tests) and test(/^(command_entry|display_mirror|shell_client|cast_networkmanager|tray_smoke)::|mcp_bridge::stdio_discovers/)'
+filter = 'package(tessera-tests) and test(/^(mcp_bridge::stdio_discovers|real_wayland_mcp::)/)'
+platform = "cfg(unix)"
+setup = "mcp-binary"
+
+[[profile.ci.scripts]]
+filter = 'package(tessera-tests) and test(/^(command_entry|display_mirror|shell_client|cast_networkmanager|tray_smoke)::/)'
 platform = "cfg(unix)"
 setup = "workspace-binaries"
+
+# CI can use software Vulkan for the full-resolution offscreen workload.
+[[profile.ci.overrides]]
+filter = 'package(tessera-composite) and test(measure_covered_video_composition)'
+slow-timeout = { period = "60s", terminate-after = 3 }
+retries = 0

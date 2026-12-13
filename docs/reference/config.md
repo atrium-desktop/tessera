@@ -369,8 +369,8 @@ outputs behind the lock.
 
 The Control Center (`Super+S`) offers the related controls: its Lock button
 locks the session immediately through the same path as `Super+L`, and its
-work-mode switch selects the session power mode (ADR-0140). The three
-modes:
+Stay Awake switch toggles between `awake` and `balanced`. The CLI also
+supports `secure` (ADR-0140).
 
 | Mode | Dim | Lock | Display off | Suspend |
 |------|-----|------|-------------|---------|

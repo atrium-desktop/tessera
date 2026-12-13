@@ -213,7 +213,7 @@ fn main_help() -> String {
      Commands:\n  \
        run                  Start the compositor explicitly\n  \
        calc                 Evaluate arithmetic without connecting to a session\n  \
-       query                Resolve a search query without connecting to a session\n  \
+       query                Search locally or use @ to query session windows\n  \
        display              Inspect displays and capture the focused display\n  \
        window               Inspect and control windows\n  \
        workspace            Inspect and control workspaces\n  \

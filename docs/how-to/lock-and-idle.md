@@ -34,10 +34,10 @@ locking and lock-before-sleep remain available.
 
 ## Choose a Session Power Mode
 
-The idle stages apply as a set, but two concerns are often wanted
-separately: whether the screen may blank, and whether the session may lock.
-The Control Center's work-mode switch (`Super+S`) selects one of three
-session power modes (ADR-0140), which combine the two:
+Open Control Center (`Super+S`) and click **Stay Awake** (coffee cup) to
+keep the screen on and unlocked. Click it again to return to `balanced`.
+Use `tessera system power-mode secure` to keep the screen on while allowing
+automatic locking. The session supports three modes (ADR-0140).
 
 | Keep awake | Auto lock | Mode | Behavior after idle |
 |------------|-----------|------|---------------------|
@@ -45,10 +45,7 @@ session power modes (ADR-0140), which combine the two:
 | on | on | `secure` | Dim and lock, but the display never blanks |
 | either | off | `awake` | Dim only; nothing locks, blanks, or suspends |
 
-The (off, off) combination is not offered: blanking or suspending an
-unlocked session is forbidden, so turning **Automatic Lock** off keeps the
-display awake regardless, and the switch reads that back. The mode is
-session-scoped — it resets to `balanced` on the next session — and manual
+The mode is session-scoped — it resets to `balanced` on the next session — and manual
 locking (`Super+L`) plus lock-before-sleep apply in every mode. Switching
 modes takes effect immediately, without restarting the idle coordinator.
 

@@ -86,11 +86,16 @@ pub fn tokenize(expr: &str) -> Option<Vec<Token>> {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    depth: usize,
 }
 
 impl Parser {
     fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens, pos: 0 }
+        Self {
+            tokens,
+            pos: 0,
+            depth: 0,
+        }
     }
 
     fn peek(&self) -> Option<&Token> {
@@ -165,23 +170,35 @@ impl Parser {
 
         if let Some(Token::Power) = self.peek() {
             self.next_token();
-            let right = self.parse_factor()?; // Right-associative
+            let right = self.nested(Self::parse_factor)?; // Right-associative
             Some(left.powf(right))
         } else {
             Some(left)
         }
     }
 
+    /// A long chain of signs, powers or parentheses can otherwise exhaust
+    /// the shell thread's stack while the user is still typing.
+    fn nested(&mut self, parse: fn(&mut Self) -> Option<f64>) -> Option<f64> {
+        if self.depth >= 64 {
+            return None;
+        }
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        result
+    }
+
     fn parse_primary(&mut self) -> Option<f64> {
         match self.next_token()? {
             Token::Number(n) => Some(*n),
             Token::Minus => {
-                let val = self.parse_primary()?;
+                let val = self.nested(Self::parse_primary)?;
                 Some(-val)
             }
-            Token::Plus => self.parse_primary(),
+            Token::Plus => self.nested(Self::parse_primary),
             Token::LParen => {
-                let val = self.parse_expr()?;
+                let val = self.nested(Self::parse_expr)?;
                 if let Some(Token::RParen) = self.next_token() {
                     Some(val)
                 } else {
@@ -258,6 +275,17 @@ mod tests {
         assert_eq!(eval_math("10 % 3"), Some("1".into()));
         assert_eq!(eval_math("5 × 8"), Some("40".into()));
         assert_eq!(eval_math("100 ÷ 5"), Some("20".into()));
+    }
+
+    #[test]
+    fn limits_nesting_without_limiting_flat_expressions() {
+        for prefix in ["1^", "-", "("] {
+            assert_eq!(eval_math(&format!("{}1+1", prefix.repeat(2000))), None);
+        }
+        assert_eq!(
+            eval_math(&format!("{}1", "1+".repeat(2000))),
+            Some("2001".into())
+        );
     }
 
     #[test]

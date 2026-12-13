@@ -175,6 +175,16 @@ mod tests {
     }
 
     #[test]
+    fn assessments_advance_even_without_a_draw() {
+        let mut tracker = ClientDamageTracker::default();
+        let frames = [surface(1, Rect::new(0, 0, 100, 80))];
+        assess(&mut tracker, &frames, &[1]);
+        let first = tracker.assessment_sequence();
+        assert_eq!(assess(&mut tracker, &frames, &[1]), ClientDamage::None);
+        assert_eq!(tracker.assessment_sequence(), first + 1);
+    }
+
+    #[test]
     fn large_terminal_removes_only_the_hidden_video_interior() {
         let mut tracker = ClientDamageTracker::default();
         let mut frames = [

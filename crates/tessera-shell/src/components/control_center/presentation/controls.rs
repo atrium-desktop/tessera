@@ -1,4 +1,4 @@
-//! The controls card: header, toggles, faders, now playing, work mode, and
+//! The controls card: header, toggles, faders, now playing, and
 //! the tray row — or, below the header, one detail page.
 
 use super::*;
@@ -42,11 +42,11 @@ impl ControlCenter {
                 h: HEADER_H,
                 ..inner
             },
+            cursor,
             i18n,
             out,
         );
-        if !self.open || self.surface != Sheet::Controls {
-            // A header action closed controls or switched to Notifications.
+        if !self.open {
             return;
         }
         y += HEADER_H + layout::SECTION_GAP;
@@ -79,10 +79,7 @@ impl ControlCenter {
 
     /// The main page. Toggles, faders, and now playing scroll when a short
     /// output caps the card below its natural height, so no control is ever
-    /// clipped out of reach. The work-mode switch and the tray row are pinned
-    /// to the card's bottom edge, outside the scroll: the switch stays visible
-    /// on a short laptop output, and tray cells and popover anchors never move
-    /// under the pointer.
+    /// clipped out of reach. Only the tray stays pinned for stable menu anchors.
     fn render_main_page(
         &mut self,
         f: &mut Frame,
@@ -94,7 +91,7 @@ impl ControlCenter {
         let hud = self.panel_colors();
         let type_scale = self.design.typography;
         let cells = self.sni_cells();
-        let (content, work_mode, tray) = split_main_footer(area, !cells.is_empty());
+        let (content, tray) = split_tray_row(area, !cells.is_empty());
         let original = f.theme();
         f.set_theme(themes::hud(&hud));
         // A capped card scrolls; its column then leaves a gutter so the
@@ -124,24 +121,15 @@ impl ControlCenter {
                                 .show(|f| {
                                     self.render_toggle_grid(f, column_w, i18n, out);
                                     self.render_faders(f, column_w, hud, type_scale, i18n, out);
-                                    if self.media_visible() {
+                                    if self.now_playing.available {
                                         self.render_bento_media_card(
-                                            f,
-                                            (column_w, MEDIA_H),
-                                            hud,
-                                            type_scale,
-                                            i18n,
+                                            f, column_w, hud, type_scale, i18n,
                                         );
                                     }
                                 });
                         });
                     });
             },
-        );
-        f.place(
-            "control-center-work-mode",
-            &chrome_place(work_mode, transparent()),
-            |f| self.render_work_mode(f, work_mode, i18n, out),
         );
         f.set_theme(original);
         match tray {
@@ -156,8 +144,8 @@ impl ControlCenter {
         }
     }
 
-    /// Wi-Fi and Bluetooth (half width, with a disclosure to their page), Cast
-    /// (half width), Do Not Disturb and the color scheme (a quarter each).
+    /// The second row pairs Cast with three compact switches. At narrow
+    /// widths Cast keeps its status in a tooltip and all four tiles share space.
     fn render_toggle_grid(
         &mut self,
         f: &mut Frame,
@@ -169,7 +157,14 @@ impl ControlCenter {
         let type_scale = self.design.typography;
         let status = self.status.clone();
         let half = ((width - TILE_GAP) * 0.5).max(1.0);
-        let quarter = ((width - TILE_GAP * 3.0) * 0.25).max(1.0);
+        let compact_cast = half < 3.0 * 44.0 + 2.0 * TILE_GAP;
+        let span = if compact_cast { 3 } else { 2 };
+        let compact = if compact_cast {
+            (width - TILE_GAP * 3.0) / 4.0
+        } else {
+            (half - TILE_GAP * 2.0) / 3.0
+        }
+        .max(1.0);
 
         let wifi_on = status.wifi_enabled.unwrap_or(false) || status.wifi_ssid.is_some();
         let wifi_sub = match status.wifi_ssid.as_deref() {
@@ -185,15 +180,25 @@ impl ControlCenter {
         let cast_sub = Self::cast_tile_subtitle(&status, i18n);
         let dnd_on = status.do_not_disturb;
         let dark_on = !self.design.is_light();
+        let dnd_action = if dnd_on {
+            Message::DisableDnd
+        } else {
+            Message::EnableDnd
+        };
+        let theme_action = if dark_on {
+            Message::SwitchToLight
+        } else {
+            Message::SwitchToDark
+        };
 
         let mut next_page: Option<Page> = None;
         let mut hovered: Option<(Tip, Rect)> = None;
-        f.grid(4)
+        f.grid(12)
             .width(width)
             .col_gap(TILE_GAP)
             .row_gap(TILE_GAP)
             .show(|f| {
-                f.col_span(2);
+                f.col_span(6);
                 let (toggle, expand) = render_expandable_quick_toggle_tile(
                     f,
                     "control-center-wifi",
@@ -213,7 +218,7 @@ impl ControlCenter {
                     next_page = Some(Page::Wifi);
                 }
 
-                f.col_span(2);
+                f.col_span(6);
                 let (toggle, expand) = render_expandable_quick_toggle_tile(
                     f,
                     "control-center-bluetooth",
@@ -233,32 +238,72 @@ impl ControlCenter {
                     next_page = Some(Page::Bluetooth);
                 }
 
-                // Casting has no meaningful on/off of its own: both halves of
-                // the tile open the receiver list.
-                f.col_span(2);
-                let (toggle, expand) = render_expandable_quick_toggle_tile(
+                if compact_cast {
+                    f.col_span(span);
+                    let cast = render_compact_quick_toggle_tile(
+                        f,
+                        "control-center-cast",
+                        i18n.text(Message::Cast),
+                        Glyph::Cast.id(),
+                        cast_on,
+                        (compact, TILE_H),
+                        hud,
+                    );
+                    if cast.clicked {
+                        next_page = Some(Page::Cast);
+                    }
+                    if cast.hovered {
+                        hovered = Some((Tip::Cast, cast.rect));
+                    }
+                } else {
+                    f.col_span(6);
+                    let (toggle, expand) = render_expandable_quick_toggle_tile(
+                        f,
+                        "control-center-cast",
+                        i18n.text(Message::Cast),
+                        &cast_sub,
+                        Glyph::Cast.id(),
+                        cast_on,
+                        (half, TILE_H),
+                        hud,
+                        type_scale,
+                    );
+                    if toggle || expand {
+                        next_page = Some(Page::Cast);
+                    }
+                }
+                f.col_span(span);
+                let awake = status.power_mode == PowerMode::Awake;
+                let coffee = render_compact_quick_toggle_tile(
                     f,
-                    "control-center-cast",
-                    i18n.text(Message::Cast),
-                    &cast_sub,
-                    Glyph::Cast.id(),
-                    cast_on,
-                    (half, TILE_H),
+                    "control-center-awake",
+                    i18n.text(Message::PowerModeAwake),
+                    Glyph::Coffee.id(),
+                    awake,
+                    (compact, TILE_H),
                     hud,
-                    type_scale,
                 );
-                if toggle || expand {
-                    next_page = Some(Page::Cast);
+                if coffee.clicked {
+                    out.system_actions.push(SystemAction::SetPowerMode {
+                        mode: if awake {
+                            PowerMode::Balanced
+                        } else {
+                            PowerMode::Awake
+                        },
+                    });
+                }
+                if coffee.hovered {
+                    hovered = Some((Tip::Awake, coffee.rect));
                 }
 
-                f.col_span(1);
+                f.col_span(span);
                 let dnd = render_compact_quick_toggle_tile(
                     f,
                     "control-center-dnd",
-                    i18n.text(Message::DoNotDisturb),
-                    Glyph::BellOff.id(),
+                    i18n.text(dnd_action),
+                    Glyph::Moon.id(),
                     dnd_on,
-                    (quarter, TILE_H),
+                    (compact, TILE_H),
                     hud,
                 );
                 if dnd.clicked {
@@ -266,21 +311,17 @@ impl ControlCenter {
                         .push(SystemAction::SetDoNotDisturb { enabled: !dnd_on });
                 }
                 if dnd.hovered {
-                    hovered = Some((Tip::DoNotDisturb, dnd.rect));
+                    hovered = Some((Tip::Action(dnd_action), dnd.rect));
                 }
 
-                f.col_span(1);
+                f.col_span(span);
                 let dark = render_compact_quick_toggle_tile(
                     f,
                     "control-center-dark-mode",
-                    i18n.text(Message::DarkMode),
-                    if dark_on {
-                        Glyph::Moon.id()
-                    } else {
-                        Glyph::Sun.id()
-                    },
+                    i18n.text(theme_action),
+                    Glyph::Appearance.id(),
                     dark_on,
-                    (quarter, TILE_H),
+                    (compact, TILE_H),
                     hud,
                 );
                 if dark.clicked
@@ -289,7 +330,7 @@ impl ControlCenter {
                     out.settings_actions.push((None, action));
                 }
                 if dark.hovered {
-                    hovered = Some((Tip::DarkMode, dark.rect));
+                    hovered = Some((Tip::Action(theme_action), dark.rect));
                 }
             });
         if let Some((tip, anchor)) = hovered {
@@ -329,7 +370,7 @@ impl ControlCenter {
         out: &mut ChromeEvents,
     ) {
         let status = self.status.clone();
-        let disclosure = Self::audio_output_disclosure_visible(&status);
+        let disclosure = self.has_audio_disclosure();
         if status.volume.is_none()
             && status.brightness.is_none()
             && !self.microphone_visible()
@@ -433,6 +474,7 @@ impl ControlCenter {
                     open_sound |= mic.expand_clicked;
                 }
 
+                let width = backlight_width(width, disclosure);
                 let paired = self.pair_backlights();
                 let mut backlights = |f: &mut Frame| {
                     let width = if paired {
@@ -468,9 +510,14 @@ impl ControlCenter {
                         if let Some(tiers) = status.kbd_brightness_tiers() {
                             let tiers: Vec<Tier> = tiers
                                 .iter()
-                                .map(|level| {
+                                .enumerate()
+                                .map(|(index, level)| {
                                     Tier::new(
-                                        format!("{} {level}%", i18n.text(Message::Keyboard)),
+                                        format!(
+                                            "{} · {}",
+                                            i18n.text(Message::Keyboard),
+                                            i18n.text(backlight_label(index, tiers.len()))
+                                        ),
                                         *level,
                                     )
                                 })
@@ -483,6 +530,7 @@ impl ControlCenter {
                                 // Only the confirmed hardware step is a no-op.
                                 status.kbd_brightness_tier_index(),
                                 &self.kbd_backlight_indicator,
+                                i18n,
                                 width,
                                 hud,
                                 type_scale,
@@ -541,39 +589,9 @@ impl ControlCenter {
     }
 }
 
-/// Split the main page's area into the scrolling content, the work-mode
-/// switch, and — when the tray has items — the tray row. Both footers stay
-/// pinned to the bottom edge, so a capped card never scrolls either out of
-/// view; only the toggles, faders, and now-playing card scroll.
-pub(crate) fn split_main_footer(area: Rect, has_tray: bool) -> (Rect, Rect, Option<Rect>) {
-    let (above_tray, tray) = split_tray_row(area, has_tray);
-    // Preserve a usable scrolling viewport on short screens. Mode hints
-    // remain available on hover when the summary line has to collapse.
-    let work_h = if above_tray.h >= WORK_MODE_H + TILE_H + layout::SECTION_GAP {
-        WORK_MODE_H
-    } else if above_tray.h >= SEGMENTS_H + 26.0 + TILE_H + layout::SECTION_GAP {
-        SEGMENTS_H + 26.0
-    } else {
-        SEGMENTS_H.min(above_tray.h)
-    };
-    let content_h = (above_tray.h - work_h - layout::SECTION_GAP).max(1.0);
-    (
-        Rect {
-            h: content_h,
-            ..above_tray
-        },
-        Rect {
-            y: above_tray.y + above_tray.h - work_h,
-            h: work_h,
-            ..above_tray
-        },
-        tray,
-    )
-}
-
 /// Split the main page's area into the scrolling content and, when the tray
 /// has items, the tray row pinned to the bottom edge.
-fn split_tray_row(area: Rect, has_tray: bool) -> (Rect, Option<Rect>) {
+pub(crate) fn split_tray_row(area: Rect, has_tray: bool) -> (Rect, Option<Rect>) {
     if !has_tray {
         return (area, None);
     }

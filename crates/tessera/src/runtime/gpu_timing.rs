@@ -91,6 +91,8 @@ static NEXT_SAMPLE: AtomicU64 = AtomicU64::new(1);
 struct Sample {
     record_start_mono_us: u64,
     id: NonZeroU64,
+    assessment: u64,
+    image_index: u32,
     damage_px: u64,
     repaint_px: u64,
     repaint_rects: usize,
@@ -113,6 +115,7 @@ impl GpuTiming {
         target: &str,
         damage: &FrameDamage,
         repaint: &FrameDamage,
+        assessment: u64,
         pixels: &mut FramePixels,
     ) -> Option<NonZeroU64> {
         let (width, height) = frame.surface_size();
@@ -160,9 +163,11 @@ impl GpuTiming {
                         let stage = unsafe { CStr::from_ptr(result.label) }.to_string_lossy();
                         log::trace!(
                             target: LOG_TARGET,
-                            "target={target} frame={} slot={} sample_age_us={sample_age_us} damage_px={} repaint_px={} repaint_rects={} repaint_bbox_px={} output_px={} stage={stage} gpu_ms={:.3} record_start_mono_us={}",
+                            "target={target} frame={} slot={} image_index={} assessment={} sample_age_us={sample_age_us} damage_px={} repaint_px={} repaint_rects={} repaint_bbox_px={} output_px={} stage={stage} gpu_ms={:.3} record_start_mono_us={}",
                             sample.id,
                             frame.index(),
+                            sample.image_index,
+                            sample.assessment,
                             sample.damage_px,
                             sample.repaint_px,
                             sample.repaint_rects,
@@ -180,6 +185,8 @@ impl GpuTiming {
         *pending = Some(Sample {
             record_start_mono_us,
             id,
+            assessment,
+            image_index: frame.image_index(),
             damage_px,
             repaint_px,
             repaint_rects,

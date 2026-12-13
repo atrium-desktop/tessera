@@ -225,6 +225,6 @@ affects compositor behavior or hardware, still escalate up the ladder:
 - **Compositor visual/behavioral effect** (dock animations, backdrop materials,
   wallpaper, theme propagation, Control Center ↔ Settings sync) →
   [Layer 3: Nested Integration](manual-verification.md#4-scenario-2-nested-compositor-inside-an-existing-desktop)
-  via `./scripts/run-nested-dev.sh`.
+  via `./scripts/run-nested-session.sh`.
 - **Cursor theme/size, physical outputs, libinput devices, KMS scanout, PAM** →
-  [Layer 4: Direct VT/DRM](vt-drm-verification.md) via `./scripts/run-drm-dev.sh`.
+  [Layer 4: Direct VT/DRM](vt-drm-verification.md) via `./scripts/run-drm-session.sh`.

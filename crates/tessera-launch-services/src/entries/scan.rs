@@ -14,7 +14,7 @@ use crate::icons::{DEFAULT_ICON_SIZE, DEFAULT_ICON_THEME, icon_search_bases, res
 
 struct ParseContext<'a> {
     locale: &'a Locale,
-    icon_bases: &'a [PathBuf],
+    icon_bases: Option<&'a [PathBuf]>,
     icon_theme: &'a str,
     icon_scale: u32,
     current_desktops: &'a [String],
@@ -45,12 +45,25 @@ pub fn enumerate_in_with_theme_and_scale(
     icon_theme: &str,
     icon_scale: u32,
 ) -> Vec<Entry> {
+    scan(roots, Some(&icon_search_bases()), icon_theme, icon_scale)
+}
+
+/// Headless catalog consumers never need to walk icon themes.
+pub fn enumerate_metadata() -> Vec<Entry> {
+    scan(&crate::icons::xdg_data_dirs(), None, DEFAULT_ICON_THEME, 1)
+}
+
+fn scan(
+    roots: &[PathBuf],
+    icon_bases: Option<&[PathBuf]>,
+    icon_theme: &str,
+    icon_scale: u32,
+) -> Vec<Entry> {
     let locale = current_locale();
-    let icon_bases = icon_search_bases();
     let current_desktops = current_desktops();
     let context = ParseContext {
         locale: &locale,
-        icon_bases: &icon_bases,
+        icon_bases,
         icon_theme,
         icon_scale,
         current_desktops: &current_desktops,
@@ -131,7 +144,7 @@ pub fn parse_str(text: &str, id: &str) -> Result<Option<Entry>, AppsError> {
     let current_desktops = current_desktops();
     let context = ParseContext {
         locale: &locale,
-        icon_bases: &icon_bases,
+        icon_bases: Some(&icon_bases),
         icon_theme: DEFAULT_ICON_THEME,
         icon_scale: 1,
         current_desktops: &current_desktops,
@@ -197,7 +210,7 @@ fn parse_text(
         resolve_icon_scaled(
             i,
             Some(context.icon_theme),
-            context.icon_bases,
+            context.icon_bases?,
             DEFAULT_ICON_SIZE,
             context.icon_scale.max(1),
         )
@@ -334,7 +347,7 @@ mod tests {
     ) -> Result<Option<Entry>, AppsError> {
         let context = ParseContext {
             locale,
-            icon_bases: &[],
+            icon_bases: Some(&[]),
             icon_theme: DEFAULT_ICON_THEME,
             icon_scale: 1,
             current_desktops: desktops,

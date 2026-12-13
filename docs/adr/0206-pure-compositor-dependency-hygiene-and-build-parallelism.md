@@ -65,10 +65,10 @@ All unused dependencies identified by `cargo-machete` across `tessera`, `tessera
 
 ### 5. Development sessions default to an optimized profile
 
-`scripts/run-nested-dev.sh` and `scripts/run-drm-dev.sh` default to
-`--profile release-fast` (inherits `release`, keeps full debug info, disables
-LTO). `TESSERA_DEV_PROFILE=debug` is opt-in. The README and Getting Started
-tutorial use the same profile for their `cargo run` examples.
+`scripts/run-nested-session.sh` and `scripts/run-drm-session.sh` use
+`release` with the locked Optics release and `release-fast` with the local
+Cargo patch. Both use optimized code. The local default keeps line tables
+and avoids ThinLTO relinks. `TESSERA_DEV_PROFILE=debug` is opt-in.
 
 `opt-level = 1` is the right trade for edit-compile latency, but it is not a
 measurement of compositor pacing: a 3072×1920 output at 120 Hz spends the whole

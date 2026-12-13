@@ -37,9 +37,7 @@ use crate::widgets::motion::{Spring, SpringParams};
 /// its target by ≈4% and settles in ≈0.29 s — one quick lift-and-settle that
 /// reads as physical without ringing.
 ///
-/// This is shared by every segmented control in the shell (the power-mode
-/// selector and the keyboard-backlight selector), so they feel identical. It
-/// replaces a critically-damped (`ζ = 1.0`) tuning that, by construction, could
+/// This replaces a critically-damped (`ζ = 1.0`) tuning that, by construction, could
 /// not overshoot at all — the "bounce" the surrounding comments promised had
 /// never been real.
 pub const INDICATOR_SPRING: SpringParams = SpringParams::new(380.0, 0.72);
@@ -171,7 +169,7 @@ pub fn tiered_control(
     tiered(f, id, tiers, active, indicator, hud, Some(label_size), size)
 }
 
-/// A compact hardware ladder. The row supplies the current percentage and
+/// A compact hardware ladder. The row supplies the current step label and
 /// each segment keeps its own accessible name and full-height hit area.
 #[cfg(feature = "chrome-control-center")]
 pub(crate) fn tiered_level(
@@ -274,12 +272,23 @@ fn tiered(
                     } else {
                         hud.text_muted
                     };
+                    // Keep the full pointer target and keyboard focus ring. For
+                    // hardware levels only the six-pixel mark responds to hover.
+                    let style = if label_size.is_none() {
+                        optics_ui::Style::new()
+                            .with_bg_hover(Color::TRANSPARENT)
+                            .with_bg_pressed(Color::TRANSPARENT)
+                    } else {
+                        optics_ui::Style::default()
+                    };
                     f.set_theme(themes::hud(&hud).with_fg(fg));
                     let (response, _) = f
                         .row()
                         .with_opts(&LayoutOpts {
                             width: seg_w,
                             height: inner_h,
+                            style,
+                            disabled: !tier.enabled,
                             cross: Align::Center,
                             corner_radii: optics_ui::CornerRadii::uniform(inner_h * 0.5),
                             bg: Color::TRANSPARENT,
@@ -287,6 +296,7 @@ fn tiered(
                         })
                         .id_label(&format!("{id}-seg-{index}"), &tier.label)
                         .show(|f| {
+                            let hovered = f.response().hovered && tier.enabled;
                             f.centered(seg_w, inner_h, |f| {
                                 if let Some(label_size) = label_size {
                                     f.label_with(
@@ -305,7 +315,14 @@ fn tiered(
                                             width: (seg_w - 3.0).max(1.0),
                                             height: 6.0,
                                             corner_radii: optics_ui::CornerRadii::uniform(3.0),
-                                            bg: hud.control_track.lerp(hud.text, selected),
+                                            bg: hud.control_track.lerp(
+                                                hud.text,
+                                                if hovered {
+                                                    selected.max(0.14)
+                                                } else {
+                                                    selected
+                                                },
+                                            ),
                                             ..Default::default()
                                         })
                                         .show(|_| {});

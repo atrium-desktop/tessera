@@ -1,0 +1,99 @@
+//! Read-only host battery status in the controls header.
+
+use super::*;
+use tessera_design::icons::Glyph;
+use tessera_desktop::system::BatteryStatus;
+
+pub(super) fn battery_gauge(f: &mut Frame, battery: BatteryStatus, color: Color) {
+    if battery.charging {
+        f.icon(Glyph::BatteryCharging.id(), 20.0);
+        return;
+    }
+    f.row()
+        .with_opts(&LayoutOpts {
+            width: 18.0,
+            height: 11.0,
+            border: color,
+            border_width: 1.25,
+            padding: optics_ui::Insets::all(2.5),
+            corner_radii: optics_ui::CornerRadii::uniform(3.5),
+            cross: Align::Center,
+            ..Default::default()
+        })
+        .show(|f| {
+            if battery.percent > 0 {
+                f.row()
+                    .with_opts(&LayoutOpts {
+                        width: (13.0 * f32::from(battery.percent.min(100)) / 100.0).max(1.0),
+                        height: 6.0,
+                        bg: color,
+                        corner_radii: optics_ui::CornerRadii::uniform(1.5),
+                        ..Default::default()
+                    })
+                    .show(|_| {});
+            }
+        });
+    f.spacer(1.0);
+    f.row()
+        .with_opts(&LayoutOpts {
+            width: 1.5,
+            height: 4.0,
+            bg: color,
+            corner_radii: optics_ui::CornerRadii::uniform(0.75),
+            ..Default::default()
+        })
+        .show(|_| {});
+}
+
+/// Keep the host's battery reading independent of the session idle policy.
+pub(super) fn battery_reading(
+    status: &SystemStatus,
+    i18n: &Localizer,
+) -> Option<(BatteryStatus, String)> {
+    let battery = status.battery?;
+    let mut label = if battery.charging {
+        i18n.charging_battery(battery.percent)
+    } else {
+        format!("{}%", battery.percent)
+    };
+    if status.power.power_saver {
+        label.push_str(" · ");
+        label.push_str(i18n.text(Message::MaterialLimitPowerSaver));
+    }
+    Some((battery, label))
+}
+
+#[cfg(test)]
+#[test]
+fn battery_reading_follows_the_host_independently_of_idle_mode() {
+    let mut status = SystemStatus::default();
+    let en = Localizer::new("en-US");
+    assert!(battery_reading(&status, &en).is_none());
+    status.battery = Some(BatteryStatus {
+        percent: 42,
+        charging: false,
+    });
+    for mode in PowerMode::ALL {
+        status.power_mode = mode;
+        assert_eq!(
+            battery_reading(&status, &en),
+            Some((status.battery.unwrap(), "42%".into()))
+        );
+    }
+    status.power.power_saver = true;
+    assert!(
+        battery_reading(&status, &en)
+            .unwrap()
+            .1
+            .contains("power saver")
+    );
+    status.power.power_saver = false;
+    status.battery = Some(BatteryStatus {
+        percent: 51,
+        charging: true,
+    });
+    assert_eq!(
+        battery_reading(&status, &Localizer::new("zh-CN")),
+        Some((status.battery.unwrap(), "51% · 充电中".into()))
+    );
+}

@@ -514,9 +514,8 @@ pub struct ChromeEvents {
     /// journal entry per affected toplevel.
     pub window_actions: Vec<WindowAction>,
     /// A desktop entry the chrome asked to launch (e.g. the launcher's
-    /// clicked row). Drained into `tessera-launch-services` by the main loop; carrying the
-    /// full [`Entry`] keeps `tessera-shell` free of any `tessera-launch-services` dependency
-    /// (ADR-0022, ADR-0164).
+    /// clicked row). The supervised shell forwards the desktop ID to the
+    /// compositor, which authorizes and performs the launch.
     pub spawn: Option<Entry>,
     /// A trusted compositor-owned application to present. Built-ins share the
     /// launcher catalog with external apps but never pass through a shell
@@ -534,8 +533,6 @@ pub struct ChromeEvents {
     pub toggle_overview: bool,
     /// Text to copy to the system clipboard (e.g. Pivot calculation result).
     pub clipboard_copy: Option<String>,
-    /// Natural-language prompt dispatched from Pivot to the Agent Broker.
-    pub agent_prompt: Option<String>,
     /// Notification ids the user dismissed this frame (one card, or every
     /// card through "Clear all"), in order. Drained through the same
     /// command/journal path as an IPC dismissal.
@@ -787,6 +784,15 @@ pub trait Chrome {
     fn captures_keyboard(&self) -> bool {
         false
     }
+
+    /// Only the focused editor opts in to IME. Keyboard-only surfaces
+    /// (shortcuts, menus, confirmation prompts) leave this empty.
+    fn text_input_state(&self) -> Option<tessera_primitives::input::TextInputState> {
+        None
+    }
+
+    /// Receive one completed IME transaction at the current text focus.
+    fn edit_text(&mut self, _edit: crate::widgets::text_field::TextEdit, _out: &mut ChromeEvents) {}
 
     /// Handle one resolved key event while [`Chrome::captures_keyboard`] is
     /// true. Default no-op; override to consume typed input (the launcher's

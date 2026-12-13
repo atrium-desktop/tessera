@@ -8,16 +8,24 @@ here provide development-time escape hatches, backend overrides, and testing hoo
 
 ## Quick Recipe: Nested Testing Inside a Live Tessera Session
 
-When developing inside an active Tessera desktop session, start the nested instance
-with an isolated data directory and auto-opened Control Center:
+The [session launchers](local-verification.md#with-the-development-wrappers)
+isolate configuration, data, state and IPC automatically. To run an additional
+nested instance, use the same name for startup and socket discovery.
 
 ```bash
-mkdir -p /tmp/tessera-dev/tessera
-TESSERA_PREVIEW=control-center \
-XDG_DATA_HOME=/tmp/tessera-dev \
-XDG_DATA_DIRS=$HOME/.local/share:/usr/local/share:/usr/share \
-cargo run --locked -p tessera
+./scripts/run-nested-session.sh --instance review
+# In a second terminal:
+./scripts/run-nested-session.sh --instance review --print-ipc
 ```
+
+| Variable | Launcher behavior |
+| :--- | :--- |
+| `TESSERA_DEV_PROFILE` | Override the Cargo profile for sessions and measurement tools. Explicit launcher options win. |
+| `TESSERA_DEV_INSTANCE` | Select a named instance. Defaults to `default` for nested and the current VT for DRM. |
+| `TESSERA_DEV_CONFIG_HOME`, `TESSERA_DEV_DATA_HOME`, `TESSERA_DEV_STATE_HOME` | Override the corresponding session directories with absolute paths. |
+| `TESSERA_DEV_IPC_SOCKET` | Override the launcher socket path. The session receives the result as `TESSERA_IPC_SOCKET`. |
+| `TESSERA_DEV_BUILD_ONLY=1`, `TESSERA_DEV_NO_BUILD=1` | Select one of the mutually exclusive launcher actions. |
+| `TESSERA_DEV_DBUS_RUN_SESSION=0` | Keep the host D-Bus session on DRM. |
 
 ---
 

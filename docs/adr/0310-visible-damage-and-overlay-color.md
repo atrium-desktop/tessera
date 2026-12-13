@@ -104,11 +104,11 @@ Pixel counts alone cannot predict power consumption or GPU utilization.
 
 ## Verification
 
-Run `cargo test -p tessera-composite tests::occlusion` to compare repaired
+Run `cargo nextest run -p tessera-composite -E 'test(occlusion)'` to compare repaired
 images against full redraws during movement and alpha changes. It also
 compares all eight buffer transforms with a CPU reference and checks that a
 skipped hidden update is visible on exposure without a new commit. The optional
-`cargo test -p tessera-composite measure_covered_video_composition -- --ignored --nocapture`
+`cargo nextest run -p tessera-composite --run-ignored only --no-capture -E 'test(measure_covered_video_composition)'`
 compares warmed, cached offscreen draws. It excludes video decode, repeated
 uploads, readback and KMS. For live validation, use the
 [frame counters](../dev/observability.md) and

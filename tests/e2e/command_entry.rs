@@ -59,6 +59,46 @@ impl Handler for EntryHandler {
 }
 
 #[test]
+fn query_resolves_local_desktop_entries_and_explicit_live_windows() {
+    let runtime = tempfile::tempdir().unwrap();
+    let socket = runtime.path().join("tessera.sock");
+    let applications = runtime.path().join("applications");
+    std::fs::create_dir(&applications).unwrap();
+    std::fs::write(
+        applications.join("fixture.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Fixture Editor\nExec=/bin/true\nKeywords=文档;\n",
+    )
+    .unwrap();
+    let query = |needle: &str| {
+        let output = std::process::Command::new(crate::common::binary("tessera"))
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .env("XDG_DATA_HOME", runtime.path())
+            .env("XDG_DATA_DIRS", runtime.path())
+            .env_remove("TESSERA_IPC_SOCKET")
+            .args(["--json", "query", needle])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let apps = query("文档");
+    assert_eq!(apps[0]["title"], "Fixture Editor");
+    assert!(
+        apps[0]["action"]
+            .as_str()
+            .unwrap()
+            .contains("fixture.desktop")
+    );
+    let _server = Server::start(&socket, Arc::new(EntryHandler)).unwrap();
+    let windows = query("@entry");
+    assert_eq!(windows[0]["title"], "entry-test");
+}
+
+#[test]
 fn domain_command_reaches_the_running_session() {
     let runtime = tempfile::tempdir().unwrap();
     let socket = runtime.path().join("tessera.sock");

@@ -11,18 +11,17 @@ set -eu
 # - In canonical mode (no Optics `[patch]`), validates `Cargo.lock` with
 #   `cargo metadata --locked` whenever a manifest or lockfile is staged.
 
-config_path=".cargo/config.toml"
-patch_header='[patch."https://github.com/ming2k/optics"]'
 changed=$(git diff --cached --name-only --diff-filter=ACMR)
 
-if printf '%s\n' "$changed" | grep -q '^\.cargo/config\.toml$'; then
+if printf '%s\n' "$changed" | grep -Eq '^\.cargo/config(\.toml)?$'; then
     printf '%s\n' \
-        "Refusing to commit .cargo/config.toml." \
+        "Refusing to commit local Cargo configuration." \
         "It is a machine-local Optics override; keep it untracked." >&2
     exit 1
 fi
 
-if [ -f "$config_path" ] && grep -Fqx "$patch_header" "$config_path"; then
+mode=$(python3 -B scripts/dev.py mode)
+if [ "$mode" = local ]; then
     if git diff --cached -U0 -- Cargo.toml | grep -Eq '^\+version = "'; then
         printf '%s\n' \
             "Local Optics mode: refusing a release-shaped commit." \
@@ -33,7 +32,7 @@ if [ -f "$config_path" ] && grep -Fqx "$patch_header" "$config_path"; then
         exit 1
     fi
 
-    if printf '%s\n' "$changed" | grep -q '^Cargo\.lock$'; then
+    if printf '%s\n' "$changed" | grep -Eq '^Cargo\.lock$'; then
         printf '%s\n' \
             "Local Optics mode: refusing to commit a locally patched Cargo.lock." \
             "Unstage it with: git restore --staged -- Cargo.lock" \

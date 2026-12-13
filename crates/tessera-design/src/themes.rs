@@ -117,6 +117,15 @@ pub fn hud(colors: &crate::ControlCenterColors) -> Theme {
         .with_scrollbar_thumb_active_color(colors.accent.with_alpha(170))
 }
 
+/// A neutral wash inside each Control Center button's own contour. The
+/// foreground retains its meaning for selected tiles and live capture.
+#[must_use]
+pub fn control_center_feedback(colors: &crate::ControlCenterColors) -> optics_ui::Style {
+    optics_ui::Style::new()
+        .with_bg_hover(colors.text.with_alpha(36))
+        .with_bg_pressed(colors.text.with_alpha(52))
+}
+
 /// Derive the subdued HUD caption theme without changing other tokens.
 #[must_use]
 pub fn hud_muted(theme: Theme, colors: &crate::ControlCenterColors) -> Theme {

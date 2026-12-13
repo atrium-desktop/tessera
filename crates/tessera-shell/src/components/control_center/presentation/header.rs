@@ -1,4 +1,4 @@
-//! The controls card's header: who is signed in, and notification history and the session-level
+//! The controls card's header: account, battery and session-level
 //! actions — open Settings, lock, and the power menu — plus the session strip
 //! the power button discloses.
 
@@ -8,7 +8,6 @@ use tessera_design::icons::Glyph;
 /// One icon-only header action.
 #[derive(Clone, Copy)]
 enum HeaderAction {
-    Notifications,
     Settings,
     Lock,
     Power,
@@ -16,11 +15,12 @@ enum HeaderAction {
 
 impl ControlCenter {
     /// The header row: a compact persona (portrait, display name, account and
-    /// host) and four right-aligned actions.
+    /// host), a read-only battery gauge and three right-aligned actions.
     pub(crate) fn render_header(
         &mut self,
         f: &mut Frame,
         rect: Rect,
+        cursor: (f32, f32),
         i18n: &Localizer,
         out: &mut ChromeEvents,
     ) {
@@ -32,9 +32,62 @@ impl ControlCenter {
 
         self.render_avatar(f, (rect.x + AVATAR_SIZE * 0.5, rect.y + rect.h * 0.5));
 
-        let buttons_w = HEADER_BUTTON * 4.0 + 6.0 * 3.0;
+        let buttons_w = HEADER_BUTTON * 3.0 + 6.0 * 2.0;
         let text_x = rect.x + AVATAR_SIZE + 12.0;
-        let text_w = (rect.x + rect.w - buttons_w - 12.0 - text_x).max(1.0);
+        let available = (rect.x + rect.w - buttons_w - 12.0 - text_x).max(1.0);
+        let mut text_w = available;
+        let mut show_account = true;
+        if let Some(battery) = self.status.battery {
+            let percent = format!("{}%", battery.percent);
+            let width = 26.5 + measure(f, "100%", type_scale.footnote).ceil();
+            if available >= width {
+                // Fold the gauge onto the second line before squeezing the name.
+                show_account = available >= width + 12.0 + 88.0;
+                if show_account {
+                    text_w -= width + 12.0;
+                }
+                let gauge = Rect {
+                    x: if show_account {
+                        text_x + available - width
+                    } else {
+                        text_x
+                    },
+                    y: rect.y
+                        + if show_account {
+                            (rect.h - 20.0) * 0.5
+                        } else {
+                            rect.h - 22.0
+                        },
+                    w: width,
+                    h: 20.0,
+                };
+                let color = if self.status.power.power_saver {
+                    hud.accent
+                } else {
+                    hud.text_muted
+                };
+                f.set_theme(base.with_fg(color));
+                f.place(
+                    "control-center-battery",
+                    &chrome_place(gauge, transparent()),
+                    |f| {
+                        f.row()
+                            .width(width)
+                            .height(gauge.h)
+                            .cross(Align::Center)
+                            .show(|f| {
+                                battery::battery_gauge(f, battery, color);
+                                f.spacer(6.0);
+                                f.set_theme(muted);
+                                secondary_label(f, &percent, type_scale.footnote);
+                            });
+                    },
+                );
+                if contains(gauge, cursor.0, cursor.1) {
+                    self.hover_tip(Tip::Battery, gauge);
+                }
+            }
+        }
         let name = ellipsize(f, &self.profile.display_name, type_scale.headline, text_w);
         let mut account = format!("@{}", self.profile.username);
         if !self.profile.hostname.is_empty() {
@@ -66,14 +119,18 @@ impl ControlCenter {
                         f.flex(1.0);
                         f.spacer(0.0);
                         display_label(f, &name, type_scale.headline);
-                        f.set_theme(muted);
-                        f.label_with(
-                            &account,
-                            &optics_ui::LabelOpts {
-                                size: type_scale.footnote,
-                                ..Default::default()
-                            },
-                        );
+                        if show_account {
+                            f.set_theme(muted);
+                            f.label_with(
+                                &account,
+                                &optics_ui::LabelOpts {
+                                    size: type_scale.footnote,
+                                    ..Default::default()
+                                },
+                            );
+                        } else {
+                            f.spacer(20.0);
+                        }
                         f.flex(1.0);
                         f.spacer(0.0);
                     });
@@ -82,14 +139,7 @@ impl ControlCenter {
 
         let mut clicked: Option<HeaderAction> = None;
         let mut hovered: Option<(Tip, Rect)> = None;
-        let has_notifications = self.center.has_entries();
         let buttons = [
-            (
-                HeaderAction::Notifications,
-                Tip::Notifications,
-                Glyph::Bell.id(),
-                i18n.text(Message::Notifications),
-            ),
             (
                 HeaderAction::Settings,
                 Tip::Settings,
@@ -120,11 +170,7 @@ impl ControlCenter {
                 w: HEADER_BUTTON,
                 h: HEADER_BUTTON,
             };
-            let active = match action {
-                HeaderAction::Power => self.session_open,
-                HeaderAction::Notifications => has_notifications,
-                _ => false,
-            };
+            let active = matches!(action, HeaderAction::Power) && self.session_open;
             let (bg, fg) = if active {
                 (hud.selection_surface, hud.accent)
             } else {
@@ -167,7 +213,6 @@ impl ControlCenter {
             self.hover_tip(tip, anchor);
         }
         match clicked {
-            Some(HeaderAction::Notifications) => self.present(Sheet::Notifications, false, out),
             Some(HeaderAction::Settings) => {
                 out.spawn = Some(tessera_desktop::app::settings_app::entry(None));
                 self.close(out);

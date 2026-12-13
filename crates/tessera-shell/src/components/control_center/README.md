@@ -29,20 +29,21 @@ reserved edges. Only the active sheet contributes a body to the frame.
 **Controls card**, top to bottom:
 
 - **Header** — the persona disc (photo, live VRM, or initials; shared with the
-  lock screen), display name, and `@user · host`; then Notifications, Settings, Lock, and
+  lock screen), display name, and `@user · host`, battery gauge, Settings, Lock, and
   Power icon buttons with tooltips. Power discloses a session strip —
   Suspend, Restart, Power off — and every action leaves through the
   system-level confirmation.
 - **Toggles** — Wi-Fi and Bluetooth (with disclosures to their pages), Cast
-  (opens the receiver list), Do Not Disturb, and Dark Mode.
+  (opens the receiver list), Stay Awake, Do Not Disturb, and Dark Mode.
 - **Faders** show an icon, a track and one percentage on the same line.
   The microphone icon highlights live capture. Stepped backlights get
-  one mark per level (ADR-0168). Display and keyboard brightness share a row unless the
+  one mark per level and a named reading (ADR-0168). Display and keyboard brightness share a row unless the
   panel is narrow or the keyboard needs five steps. The microphone keeps
   its own mute (ADR-0216).
-- **Now playing** — when an MPRIS player exists.
-- **When Idle** — battery status and a session mode selector with a summary
-  of the active mode and hover descriptions of the alternatives. It is pinned above the tray, outside the scroll.
+- **Now playing** shows MPRIS metadata and transport controls. The worker
+  decodes local or embedded cover art, retaining one cover. The render
+  pre-pass uploads changed artwork. The application catalog supplies the
+  desktop icon when the cover is unavailable.
 - **Tray** — StatusNotifierItem icons pinned to the card's bottom edge, paged
   when they overflow (ADR-0221); right-click opens the dbusmenu popover above
   the icon.
@@ -61,12 +62,11 @@ The × on each card dismisses one message. **Clear all** includes hidden entries
 
 `Super+S` toggles Control Center and `Super+N` toggles Notifications.
 The last top-edge slot and the top-right corner open Control Center on left-click and Notifications on
-right-click. The bell and sliders buttons switch sheets within the same grab.
+right-click. The sliders button in Notifications returns to Control Center.
 Switching resets detail pages, tray popovers and session controls.
 A four-finger swipe down opens controls. A swipe up, a press outside the
 sheet or the active binding closes it. Escape dismisses the innermost layer
-first. The tray worker wakes the shell after publishing a snapshot so a
-menu appears even when the pointer stays still.
+first. The tray and media workers wake the shell when their snapshots change.
 
 ## Rendering
 

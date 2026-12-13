@@ -170,12 +170,9 @@ impl ControlCenter {
                                         continue;
                                     };
                                     let is_open = self.menu_open_for.as_deref() == Some(&cell.key);
-                                    // The plate is the pressable's own
-                                    // background ([INV-CHROME-06]). Hover needs
-                                    // no explicit colour: the pressable's theme
-                                    // emphasis lerps `accent_surface_hover` in
-                                    // behind the glyph. Only the menu-open
-                                    // "selected" state is a resting background.
+                                    // The pressable owns its plate ([INV-CHROME-06]).
+                                    // The sheet supplies hover feedback. Only an open
+                                    // menu needs a persistent background.
                                     let (plate_bg, (plate_border, plate_border_w)) = if is_open {
                                         (hud.selection_surface, hud.tile_border(true))
                                     } else {

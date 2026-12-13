@@ -38,7 +38,7 @@ pub(super) struct DamageTracking {
         Option<tessera_primitives::WorkspaceId>,
     )>,
     pub(super) isolated_window_change:
-        Option<(tessera_primitives::Rect, Vec<tessera_primitives::Rect>)>,
+        Option<(Vec<tessera_primitives::Rect>, Vec<tessera_primitives::Rect>)>,
     pub(super) human_only_domains: bool,
     /// Output revision and clear color of the identical static background
     /// written to every slot of the single startup target.
@@ -82,7 +82,6 @@ pub(super) struct DamageTracking {
     /// Set when the output was resized/recreated; the next frame must render
     /// in full regardless of damage.
     pub(super) force_full_redraw: bool,
-    pub(super) assessment_sequence: u64,
     /// Previously active window ID; focus change dirties the active border
     /// and shadow of the transitioning windows.
     pub(super) last_focused_window: Option<tessera_desktop::window::WindowId>,

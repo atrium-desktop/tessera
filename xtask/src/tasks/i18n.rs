@@ -8,7 +8,7 @@
 //! one ~300 000-line IR function, and LLVM spent 4-5 minutes optimizing it on a
 //! single core (`-Ztime-passes`: 294 s of the 320 s total in `LLVM_thinlto`).
 //! Every build that touched the crate stalled the entire workspace behind it,
-//! which is what made `scripts/run-drm-dev.sh` appear to hang at compile unit
+//! which is what made `scripts/run-drm-session.sh` appear to hang at compile unit
 //! 224 of 228.
 //!
 //! Emitting one flat `match` per language removes the derive, the parser

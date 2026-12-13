@@ -1137,6 +1137,7 @@ impl CompositorRuntime<'_> {
                         "union",
                         &damage,
                         &repaint,
+                        self.damage.client_damage.assessment_sequence(),
                         &mut self.active_frame_profile.pixels,
                     )
                     .is_some();

@@ -6,6 +6,11 @@ if [[ $# -gt 1 || ($# -eq 1 && $1 != --qt-only) ]]; then
     echo "usage: $0 [--qt-only]" >&2
     exit 2
 fi
+# Prepare once for the whole test, including the private D-Bus subprocess.
+# CI already installed the pinned native release into its system prefix.
+if [[ ${TESSERA_OPTICS_READY:-0} != 1 ]]; then
+    exec ./scripts/with-optics.sh ./scripts/test-computer-use-apps.sh "$@"
+fi
 cargo build --locked -p tessera-mcp
 cargo test --locked -p tessera-tests --test e2e --no-run
 umask 077

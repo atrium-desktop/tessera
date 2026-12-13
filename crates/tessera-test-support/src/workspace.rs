@@ -85,8 +85,8 @@ pub fn binary(name: &str) -> PathBuf {
          test already holds Cargo's target-directory lock, so a nested build \
          would deadlock until the test timeout.\n\
          Run `cargo build --locked -p {package} --bin {name}` first, or run the \
-         suites through `cargo nextest run`, whose setup script builds every \
-         workspace binary once before the tests start.",
+         suites through `cargo nextest run`, whose setup scripts build the \
+         required binaries before the tests start.",
         target.display()
     );
 }

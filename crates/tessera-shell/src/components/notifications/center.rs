@@ -33,14 +33,6 @@ impl NotificationCenter {
         }
     }
 
-    pub fn has_entries(&self) -> bool {
-        !self
-            .queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
-    }
-
     pub fn scroll_by(&mut self, anchor: SheetAnchor, rows: f32, pixels: f32) {
         let delta = rows + pixels / (HEIGHT + GAP);
         self.scroll += if grows_up(anchor) { -delta } else { delta };

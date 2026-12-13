@@ -20,15 +20,19 @@ Both open at the upper right by default and shrink from 396 px to fit.
 The active sheet gets the available height above the Dock. The other sheet
 uses no space and has no hit targets.
 
-- The Control Center header pairs account information with Notifications,
-  Settings, Lock and Power. The bell highlights when history has entries.
-- Connectivity tiles lead, followed by available sliders and any active media.
-  Each slider sits between its icon and a fixed-width percentage. The
-  microphone icon highlights live capture. Display and keyboard brightness share a row when
-  both controls fit. Detail pages replace the controls below the header.
-- The footer shows the host battery reading and explains the current idle
-  mode. Its summary collapses first on short outputs. The selector stays
-  above a centered tray with app names on hover and paging on overflow.
+- The header pairs account information with a read-only battery gauge, Settings,
+  Lock and Power. On narrow sheets the gauge takes the account's second line.
+  Hosts without a battery leave that space to the account.
+- Wi-Fi and Bluetooth lead. Cast shares the second row with Stay Awake,
+  Do Not Disturb (crescent moon) and appearance (half-filled circle). When space is tight, the Cast tile moves
+  its status into a tooltip. Detail pages replace the controls below the header.
+- Each slider sits between its icon and a fixed-width percentage. The
+  microphone icon highlights live capture. Display and keyboard brightness
+  share a row when both controls fit. A stepped keyboard backlight shows
+  the name of its current hardware step. Its reading aligns with the audio
+  percentage above it. The audio reading and chevron open the same picker.
+- Now playing follows available sliders. Only the centered tray stays pinned
+  below the scroll area, with app names on hover and paging on overflow.
 - Right-click the last top-edge slot or the top-right corner for Notifications.
   Left-click opens Control Center. Hovering reveals both actions.
 - Popups and history share the same card, spring and edge alignment.
@@ -48,12 +52,40 @@ uses no space and has no hit targets.
   use the system accent. High contrast reinforces the edges.
 - Icon buttons have accessible names and show tooltips after a short dwell.
 
+## Icons and interaction
+
+Follow the [shared asset rules](foundations/assets.md). Register original
+chrome symbols in `tessera_design::icons` so every sheet uses the same geometry.
+
+| Role | Glyph | Surface and interaction |
+| --- | --- | --- |
+| Header action | 18 px | 36 px circle |
+| Compact switch | 22 px | Rounded tile with a persistent accent when on |
+| Audio mute | 19 px | 30 px circular target, transparent at rest |
+| Backlight step | 6 px high mark | Full row hit target per step, highlight confined to the mark |
+| Previous and next | 19 px | 36 px circle, muted and inert when unavailable |
+| Play or pause | 22 px | 40 px accent circle, show the available action |
+
+- Draw line symbols on a 24 px grid with a 2 px stroke. Give open cuts round
+  ends. A mute diagonal stays within the silhouette's optical bounds, with
+  a visible gap to both halves. Use solid rounded shapes for transport controls
+  to keep their direction legible at small sizes.
+- Hover adds a light neutral tint inside the control's contour. Press deepens
+  the tint. Keep the glyph's semantic color, especially for live capture and
+  selected switches. Keyboard focus retains its independent ring.
+- Use the steaming cup for Stay Awake. Its tooltip reports whether the mode
+  is on and explains the effect on automatic locking.
+- Reserve 48 px for player artwork. Preserve the original colors of the cover
+  or desktop icon. Keep the title on one line and the artist and player on
+  another. The 120 px card includes two 12 px insets, 48 px of metadata,
+  an 8 px gap and a 40 px transport row. Text truncation keeps the buttons
+  inside the card.
+
 ## Motion
 
 - The reveal is a critically damped spring (no overshoot) driving opacity
   and a 24 px slide inward from the bound edge. Reduced motion snaps it.
-- Segmented controls cross-fade their highlight along the shared
-  under-damped indicator spring.
+- Keyboard steps cross-fade their highlight along the indicator spring.
 - Tooltips appear after a 0.45 s dwell and leave at once.
 
 ## Cost

@@ -188,3 +188,172 @@ fn a_disconnect_preserves_the_outstanding_commit() {
     assert!(rows[1]["commit_ns"].is_u64());
     assert!(rows[1]["received_ns"].is_null());
 }
+
+/// The same two processes as the live benchmark, driven one commit at a time.
+/// No renderer, seat, compositor daemon, terminal or media decoder is involved.
+#[test]
+fn controlled_overlap_preserves_hidden_updates_and_partial_damage() {
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use tessera_primitives::Rect;
+
+    fn client(
+        server: &mut Server,
+        work: &Path,
+        role: &str,
+        width: &str,
+        height: &str,
+    ) -> (Probe, UnixStream) {
+        let path = work.join(role);
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let socket = OwnedFd::from(server.connect_client().unwrap());
+        let mut child = Probe(
+            Command::new(env!("CARGO_BIN_EXE_tessera-window-pace"))
+                .args(["--scene", role, width, height])
+                .arg(path)
+                .env("WAYLAND_SOCKET", "0")
+                .env_remove("WAYLAND_DISPLAY")
+                .env("XDG_RUNTIME_DIR", work)
+                .stdin(Stdio::from(socket))
+                .spawn()
+                .unwrap(),
+        );
+        let mut connection = None;
+        assert!(wait_until(Duration::from_secs(3), || {
+            assert!(child.0.try_wait().unwrap().is_none());
+            connection = listener.accept().ok();
+            connection.is_some()
+        }));
+        let stream = connection.unwrap().0;
+        stream.set_nonblocking(true).unwrap();
+        (child, stream)
+    }
+
+    fn step(server: &mut Server, stream: &mut UnixStream, cmd: u8, count: u64) {
+        stream.write_all(&[cmd]).unwrap();
+        let mut ack = [0; 8];
+        let mut n = 0;
+        assert!(wait_until(Duration::from_secs(3), || {
+            server.dispatch();
+            match stream.read(&mut ack[n..]) {
+                Ok(0) => panic!("scene client exited before acknowledgement"),
+                Ok(len) => n += len,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => (),
+                Err(e) => panic!("{e}"),
+            }
+            n == 8
+        }));
+        assert_eq!(u64::from_be_bytes(ack), count);
+    }
+
+    let work = tempfile::tempdir().unwrap();
+    let mut server = Server::new_without_listener().unwrap();
+    server.set_output_geometry(OutputGeometry {
+        mode: OutputMode {
+            width: 640,
+            height: 480,
+            refresh_mhz: 60000,
+        },
+        ..Default::default()
+    });
+    server.set_reduced_motion(true);
+    let (_back, mut pattern) = client(&mut server, work.path(), "Pattern", "320", "200");
+    step(&mut server, &mut pattern, b'F', 1);
+    let (back, id) = {
+        let f = &server.toplevel_frames()[0];
+        (f.id, f.window.unwrap())
+    };
+    server.set_window_geometry(id, Rect::new(0, 0, 320, 200));
+    let (_front, mut cover) = client(&mut server, work.path(), "Cover", "256", "160");
+    step(&mut server, &mut cover, b'F', 1);
+    let (front, id) = {
+        let frames = server.toplevel_frames();
+        let f = frames.iter().find(|f| f.id != back).unwrap();
+        (f.id, f.window.unwrap())
+    };
+    server.set_window_geometry(id, Rect::new(24, 16, 256, 160));
+    server.focus_surface_by_id(id);
+    assert_eq!(server.client_surface_frame_order(), [back, front]);
+    #[cfg(feature = "native")]
+    let mut assess = {
+        use tessera_composite::presentation::{
+            ClientDamageTracker, DesktopOcclusion, SurfaceDamageFrame,
+        };
+        let mut tracker = ClientDamageTracker::default();
+        let mut assess = move |server: &Server| {
+            let frames = server.toplevel_frames();
+            let stack =
+                DesktopOcclusion::from_stack(&server.client_surface_frame_order(), &frames, &[]);
+            tracker
+                .assess_scene(
+                    frames.iter().map(|f| f as &dyn SurfaceDamageFrame),
+                    &[],
+                    &stack,
+                )
+                .total
+        };
+        assess(&server);
+        assess
+    };
+    server.acknowledge_presented_surface_damage([&back, &front], false);
+    step(&mut server, &mut pattern, b'F', 2);
+    #[cfg(feature = "native")]
+    {
+        // The real tracker must clip exactly the opaque interior, including
+        // the one-pixel guard on each edge, even across protocol round trips.
+        let tessera_composite::presentation::ClientDamage::Area(rects) = assess(&server) else {
+            panic!("missing visible strips");
+        };
+        for y in 0..200 {
+            for x in 0..320 {
+                let covered = (25..279).contains(&x) && (17..175).contains(&y);
+                let hits = rects
+                    .iter()
+                    .filter(|r| {
+                        x >= r.origin.x
+                            && x < r.origin.x + r.size.w
+                            && y >= r.origin.y
+                            && y < r.origin.y + r.size.h
+                    })
+                    .count();
+                assert_eq!(hits, usize::from(!covered), "at ({x}, {y}) {rects:?}");
+            }
+        }
+    }
+    step(&mut server, &mut pattern, b'i', 2);
+    let stable = server
+        .toplevel_frames()
+        .iter()
+        .find(|f| f.id == back)
+        .unwrap()
+        .generation;
+    for n in 2..=6 {
+        server.acknowledge_presented_surface_damage([&back, &front], false);
+        step(&mut server, &mut cover, b'C', n);
+        let frames = server.toplevel_frames();
+        let f = frames.iter().find(|f| f.id == front).unwrap();
+        assert!(f.format_opaque);
+        assert_eq!(f.pixels[0], 32 + n as u8);
+        assert_eq!(f.pixels[64 * 4], 33);
+        assert_eq!(f.damage, [Rect::new(0, 0, 64, 16)]);
+        assert!(!f.damage_full);
+        let v = frames.iter().find(|f| f.id == back).unwrap();
+        assert_eq!(v.generation, stable);
+        assert!(v.damage.is_empty() && !v.damage_full);
+    }
+    server.acknowledge_presented_surface_damage([&back, &front], false);
+    step(&mut server, &mut cover, b'F', 7);
+    let frames = server.toplevel_frames();
+    let f = frames.iter().find(|f| f.id == front).unwrap();
+    assert_eq!(f.pixels[64 * 4], 39);
+    assert!(f.damage_full || f.damage == [Rect::new(0, 0, 256, 160)]);
+    cover.write_all(b"q").unwrap();
+    assert!(wait_until(Duration::from_secs(3), || {
+        server.dispatch();
+        server.client_surface_frame_order() == [back]
+    }));
+    let frames = server.toplevel_frames();
+    assert_eq!(frames[0].generation, stable);
+    assert_eq!(frames[0].pixels[(80 * 320 + 100) * 4], 34);
+}

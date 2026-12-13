@@ -328,6 +328,76 @@ fn optics_motion_onset_delivers_each_numbered_buffer() {
     replay.close(first.window);
 }
 
+// Flush the previous grant, then wake on Wayland traffic or the absolute
+// sampling deadline. Never drain newly queued requests after a late wakeup.
+fn dispatch_until(server: &mut Server, due: u64) -> (u64, u64) {
+    let mut fd = libc::pollfd {
+        fd: server.event_loop_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let mut flushed = 0;
+    let mut last = 0;
+    let mut dispatch = true;
+    loop {
+        if tessera_wayland::monotonic_ns() >= due {
+            break;
+        }
+        if dispatch {
+            server.dispatch();
+            last = tessera_wayland::monotonic_ns();
+            if flushed == 0 {
+                flushed = last;
+            }
+        }
+        let remaining = due.saturating_sub(tessera_wayland::monotonic_ns());
+        if remaining == 0 {
+            break;
+        }
+        let timeout = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: remaining as _,
+        };
+        // SAFETY: one live pollfd borrowed from the server, a valid timeout
+        // shorter than one refresh period and no signal mask replacement.
+        let ready = unsafe { libc::ppoll(&mut fd, 1, &timeout, std::ptr::null()) };
+        if ready < 0 {
+            let error = std::io::Error::last_os_error();
+            assert_eq!(error.kind(), std::io::ErrorKind::Interrupted, "{error}");
+        } else {
+            assert_eq!(
+                fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL),
+                0
+            );
+        }
+        dispatch = ready > 0;
+    }
+    (flushed, last)
+}
+
+// Read Linux scheduling counters outside the timed loop. These are
+// cumulative runnable delays, not time spent blocked on Vulkan or Wayland.
+fn scheduler_snapshot(pid: u32) -> std::collections::BTreeMap<String, u64> {
+    let mut snapshot = std::collections::BTreeMap::new();
+    let mut tasks = vec![("observer".to_owned(), PathBuf::from("/proc/thread-self"))];
+    if let Ok(entries) = fs::read_dir(format!("/proc/{pid}/task")) {
+        tasks.extend(entries.flatten().map(|entry| {
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.path(),
+            )
+        }));
+    }
+    for (id, path) in tasks {
+        if let Ok(line) = fs::read_to_string(path.join("schedstat"))
+            && let Some(wait) = line.split_whitespace().nth(1).and_then(|v| v.parse().ok())
+        {
+            snapshot.insert(id, wait);
+        }
+    }
+    snapshot
+}
+
 /// Two seconds at 120 Hz, with each deadline measured from the original input.
 /// If the sampler itself sleeps through a slot, its pixels are unknowable.
 #[test]
@@ -351,6 +421,8 @@ fn live_optics_motion_onset_at_fixed_refresh_deadlines() {
     let mut max_late_ns = 0;
     let start_ms = replay.server.monotonic_ms();
     let mut samples = Vec::with_capacity(SLOTS as usize + 1);
+    let mut observations = Vec::with_capacity(SLOTS as usize);
+    let before = scheduler_snapshot(replay.probe.0.id());
     let origin = tessera_wayland::monotonic_ns();
     let deadline = |slot: u32| origin + u64::from(slot) * 1_000_000_000 / u64::from(HZ);
     samples.push((0, origin, frame, None));
@@ -360,19 +432,14 @@ fn live_optics_motion_onset_at_fixed_refresh_deadlines() {
 
     for slot in 1..=SLOTS {
         let due = deadline(slot);
-        loop {
-            replay.server.dispatch();
-            let remaining =
-                Duration::from_nanos(due.saturating_sub(tessera_wayland::monotonic_ns()));
-            if remaining.is_zero() {
-                break;
-            }
-            std::thread::sleep(remaining.min(Duration::from_millis(1)));
-        }
+        let (flushed, last) = dispatch_until(&mut replay.server, due);
         let sample = buffer(&replay.server).expect("marked Optics window disappeared");
         let now = tessera_wayland::monotonic_ns();
         max_late_ns = max_late_ns.max(now - due);
-        if now >= deadline(slot + 1) {
+        observations.push((slot, flushed, last, now, sample.number));
+        // A dispatch spanning the deadline cannot prove when the new
+        // pixels became visible. Never credit that slot as on time.
+        if now >= deadline(slot + 1) || flushed == 0 || last > due {
             unobserved.push(slot);
             continue;
         }
@@ -380,7 +447,19 @@ fn live_optics_motion_onset_at_fixed_refresh_deadlines() {
         let callbacks = replay.present(frame, start_ms.wrapping_add(slot * 1000 / HZ));
         samples.push((slot, now, frame, Some(callbacks)));
     }
+    let after = scheduler_snapshot(replay.probe.0.id());
     replay.close(frame.window);
+    let waiting = |id: &str| {
+        after
+            .get(id)?
+            .checked_sub(*before.get(id)?)
+            .map(|ns| ns / 1000)
+    };
+    let client_waits: Vec<_> = before
+        .keys()
+        .filter(|id| id.as_str() != "observer")
+        .filter_map(|id| waiting(id))
+        .collect();
 
     let mut changed_at = vec![0_u32];
     let mut repeated = Vec::new();
@@ -421,20 +500,40 @@ fn live_optics_motion_onset_at_fixed_refresh_deadlines() {
         .lines()
         .find_map(|line| line.strip_prefix("pacing libraries: "))
         .expect("probe must identify the loaded Optics libraries");
-    println!(
-        "{}",
-        serde_json::json!({
-            "phase": "motion-onset", "refresh_hz": HZ, "scheduled_slots": SLOTS,
-            "libraries": libraries, "first_changed_slot": changed_at.get(1),
-            "input_mono_ns": origin, "optics_trace": trace,
-            "injected_12ms_at_frame_120": delay_frame_120,
-            "changed_slots": gaps.len(), "repeated_slots": repeated, "unobserved_slots": unobserved,
-            "all_slots_changed": all_slots_changed, "interval_budget_met": interval_budget_met,
-            "skipped_content": skipped_content, "observer_max_lateness_us": max_late_ns / 1000,
-            "p99_slots": p99, "p999_slots": p999, "max_gap_slots": max_gap,
-            "trailing_unchanged_slots": tail, "last_visible_frame": frame.number,
+    // Serialize only after sampling so diagnostics do not consume frame time.
+    let observations: Vec<_> = observations
+        .into_iter()
+        .map(|(slot, flushed, last, now, number)| {
+            serde_json::json!({
+                "slot": slot, "deadline_ns": deadline(slot), "sample_ns": now,
+                "visible_frame": number,
+                "first_flush_ns": flushed, "last_dispatch_ns": last,
+            })
         })
-    );
+        .collect();
+    let report = serde_json::json!({
+        "observations": observations,
+        "scheduler": {
+            "observer_runqueue_us": waiting("observer"),
+            "client_threads_sampled": client_waits.len(),
+            "max_client_thread_runqueue_us": client_waits.iter().max(),
+        },
+        "phase": "motion-onset", "refresh_hz": HZ, "scheduled_slots": SLOTS,
+        "libraries": libraries, "first_changed_slot": changed_at.get(1),
+        "input_mono_ns": origin, "optics_trace": trace,
+        "injected_12ms_at_frame_120": delay_frame_120,
+        "changed_slots": gaps.len(), "repeated_slots": repeated, "unobserved_slots": unobserved,
+        "all_slots_changed": all_slots_changed, "interval_budget_met": interval_budget_met,
+        "skipped_content": skipped_content, "observer_max_lateness_us": max_late_ns / 1000,
+        "p99_slots": p99, "p999_slots": p999, "max_gap_slots": max_gap,
+        "trailing_unchanged_slots": tail, "last_visible_frame": frame.number,
+    });
+    println!("{report}");
+    if let Some(path) = std::env::var_os("TESSERA_PACE_JSON") {
+        use std::io::Write;
+        let mut file = fs::File::create_new(path).unwrap();
+        writeln!(file, "{report}").unwrap();
+    }
     if let Some(path) = trace {
         let capture = fs::read_to_string(&path).expect("missing requested Optics trace");
         assert!(

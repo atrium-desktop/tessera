@@ -96,9 +96,13 @@ cargo nextest run --locked -p tessera-settings
 cargo run --locked -p tessera-settings --example settings-preview -- \
   --preset multi-display display
 
-# Layer 3: split-screen or in-nested end-to-end against ./scripts/run-nested-dev.sh
-TESSERA_IPC_SOCKET=/tmp/tessera-dev/tessera.sock \
-  target/release-fast/tessera-settings
+# Layer 3: run the nested session in one terminal
+./scripts/run-nested-session.sh --profile release-fast
+
+# In a second terminal, open Settings against that session
+bin=$(./scripts/run-nested-session.sh --profile release-fast --print-bin-dir)
+TESSERA_IPC_SOCKET="$(./scripts/run-nested-session.sh --profile release-fast --print-ipc)" \
+  "$bin/tessera-settings"
 ```
 
 ## Related Documentation

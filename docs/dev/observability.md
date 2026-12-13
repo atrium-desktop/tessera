@@ -171,6 +171,10 @@ repair. They exclude structural changes and offloaded updates.
 
 #### Repeatable covered-video comparison
 
+For the automated Chrome trial, per-client DRM sampler, and interpretation
+of paused controls see the [video GPU handoff](triage/video-gpu-handoff.md).
+The following mpv procedure is an independent synthetic control.
+
 Run both builds with the same output size, scale, frame rate and material.
 A nested session exercises composition in isolation. A DRM session can also
 switch presentation paths, so record the path counts with every sample.
@@ -242,6 +246,9 @@ and diagnostic flags.
 Set `RUST_LOG=info,tessera::gpu_frame=trace` when launching a development
 compositor to record GPU timestamp ranges for desktop composition, backdrop
 capture and filtering, output transforms, and mirror and union blits. Samples
+carry the original `assessment` from the client damage tracker and the
+acquired `image_index`. Join visibility records on the former. The query
+`slot` can be reused for different swapchain images. Samples also
 include the connector, a frame ID unique to the compositor process, the
 original frame's damage pixels, and repaint pixels after image-history repair,
 plus `repaint_rects` and `repaint_bbox_px` so separated dirty regions (such as

@@ -14,6 +14,39 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+### Added
+- Pivot supports text editing, clipboard operations and input methods.
+  Control Center shows media artwork and updated battery information.
+- Performance reports retain virtual deadlines, physical DRM flips and
+  injected stalls. Local history supports offline review and regression
+  bisection across compatible Git revisions.
+- `cargo xtask test` runs the core and private Wayland tests locally
+  and in CI. Separate plans cover native composition, offscreen timing,
+  live nested or DRM output and optional browser compatibility.
+- Composition diagnostics link surface damage to the original acquired
+  image. A pair of in-tree Wayland clients drives private regression tests
+  and live trials. Chrome and Foot remain available for media checks.
+
+### Fixed
+- Replacing a single ordinary window in one dispatch repaints the old and
+  new decorated bounds without forcing a full redraw of every output buffer.
+- Frame stats distinguish matching DRM client IDs on different PCI devices
+  and omit Render rates across client replacement or counter reset.
+
+### Changed
+- The session launchers are now `run-nested-session.sh`, `run-drm-session.sh`
+  and `use-systemd-session.sh`. They replace `run-nested-dev.sh`,
+  `run-drm-dev.sh` and `use-dev-session.sh`, respectively.
+- Nested and DRM sessions isolate configuration, data and IPC by checkout,
+  binary directory and instance. Use `--print-ipc` to locate a socket.
+  Run `--build-only` once before using `--no-build` to record the matching
+  sources and executables. The launchers reject stale or mixed builds.
+- Use `scripts/with-optics.sh` to run Cargo checks and tests with the same
+  Optics environment as session builds.
+- DRM, nested and systemd development sessions now build the locked Optics
+  release in a private cache and link it statically by default. Worktrees
+  with the local Cargo patch keep dynamic linking and `release-fast`.
+
 ## [0.0.115] - 2026-12-12
 
 ### Added

@@ -45,6 +45,7 @@ use crate::component::{
 pub(super) use crate::tray;
 use crate::tray::{MenuNode, MenuState, TrayCommand, TrayHandle, TrayProjection};
 
+mod artwork;
 mod layout;
 mod mpris;
 mod rendering;
@@ -68,11 +69,12 @@ const TILE_GAP: f32 = 8.0;
 /// One inline level row, including the pointer target around the track.
 const FADER_H: f32 = 40.0;
 const FADER_PAD: f32 = 4.0;
-/// The now-playing card.
-const MEDIA_H: f32 = 92.0;
-/// The work-mode segmented control.
-const SEGMENTS_H: f32 = 40.0;
-const WORK_MODE_H: f32 = SEGMENTS_H + 52.0;
+/// Both the scroll budget and media card use this exact row geometry.
+const MEDIA_PAD: f32 = 12.0;
+const MEDIA_ART: f32 = 48.0;
+const MEDIA_GAP: f32 = 8.0;
+const MEDIA_PLAY: f32 = 40.0;
+const MEDIA_H: f32 = MEDIA_PAD * 2.0 + MEDIA_ART + MEDIA_GAP + MEDIA_PLAY;
 /// One tray cell: the hover plate / hit area around the icon. A pager chevron
 /// is the same size, so turning a page never demands more precision than
 /// pressing the icon beside it (ADR-0221).
@@ -134,15 +136,16 @@ pub(crate) enum Page {
 /// An icon-only control whose name is shown as a tooltip on hover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tip {
-    Notifications,
+    Battery,
     Settings,
     Lock,
     Power,
-    DoNotDisturb,
-    DarkMode,
+    Action(Message),
     Sound,
     Microphone,
-    WorkMode(usize),
+    Awake,
+    Cast,
+    Media(Message),
     Tray(usize),
 }
 
@@ -202,8 +205,8 @@ pub struct ControlCenter {
     avatar: Option<Portrait>,
     portrait_config: PortraitConfig,
     /// Non-owning view of the compositor device, used only on the render
-    /// thread to build a complete hot-reload replacement.
-    avatar_device: Option<optics_gfx::Device>,
+    /// thread to upload player art and rebuild portraits.
+    device: Option<optics_gfx::Device>,
     /// Filesystem observation is notification-only; decode and GPU work stay
     /// on the render thread.
     avatar_watcher: Option<PortraitWatcher>,
@@ -214,6 +217,9 @@ pub struct ControlCenter {
     tray: Option<TrayProjection>,
     /// Session-bus MPRIS source. The worker owns all D-Bus calls.
     media: Option<MediaHandle>,
+    // Freeze the player and texture together for layout and paint.
+    now_playing: mpris::MediaSnapshot,
+    cover: Option<optics_gfx::Image>,
     /// SNI item key whose dbusmenu popover is showing.
     menu_open_for: Option<String>,
     /// Breadcrumb of submenu ids from root to the current view.
@@ -230,7 +236,6 @@ pub struct ControlCenter {
     /// The tray layout resolved by the last frame (ADR-0221).
     tray_shelf: Option<tray_shelf::TrayShelfLayout>,
     menu_cache: Option<MenuSnapshotCache>,
-    work_mode_indicator: TieredIndicator,
     kbd_backlight_indicator: TieredIndicator,
     /// The tier a press-and-drag over the keyboard-backlight control previews.
     kbd_backlight_preview: Option<usize>,
@@ -265,6 +270,16 @@ impl ControlCenter {
         tray: Option<TrayHandle>,
         notifications: Arc<Mutex<NotificationQueue>>,
     ) -> ControlCenter {
+        Self::with_wake(device, tray, notifications, || {})
+    }
+
+    /// Schedule a shell frame when the player or its artwork changes.
+    pub fn with_wake(
+        device: &optics_gfx::Device,
+        tray: Option<TrayHandle>,
+        notifications: Arc<Mutex<NotificationQueue>>,
+        wake: impl Fn() + Send + 'static,
+    ) -> ControlCenter {
         let tray = tray.map(|handle| {
             // SAFETY: the composition root declares its gfx device before the
             // shell and drops it after; the panel touches it on the render
@@ -281,7 +296,7 @@ impl ControlCenter {
             }
         };
         // SAFETY: as above.
-        let avatar_device = unsafe { optics_gfx::Device::borrow_raw(device.as_raw()) };
+        let device = unsafe { optics_gfx::Device::borrow_raw(device.as_raw()) };
         let avatar_watcher = match PortraitWatcher::new(&portrait_config) {
             Ok(watcher) => Some(watcher),
             Err(error) => {
@@ -292,10 +307,10 @@ impl ControlCenter {
         let mut panel = Self::bare(notifications);
         panel.avatar = avatar;
         panel.portrait_config = portrait_config;
-        panel.avatar_device = Some(avatar_device);
+        panel.device = Some(device);
         panel.avatar_watcher = avatar_watcher;
         panel.tray = tray;
-        panel.media = mpris::spawn();
+        panel.media = mpris::spawn(wake);
         panel
     }
 
@@ -316,7 +331,7 @@ impl ControlCenter {
             profile: Profile::current().unwrap_or_else(|_| Profile::fallback()),
             avatar: None,
             portrait_config: PortraitConfig::new(Vec::new()),
-            avatar_device: None,
+            device: None,
             avatar_watcher: None,
             avatar_warned: false,
             icons: IconSet::default(),
@@ -324,6 +339,8 @@ impl ControlCenter {
             anchors: SheetAnchors::default(),
             tray: None,
             media: None,
+            now_playing: mpris::MediaSnapshot::default(),
+            cover: None,
             menu_open_for: None,
             menu_path: Vec::new(),
             menu_owner: Rect {
@@ -337,7 +354,6 @@ impl ControlCenter {
             reserved: Reserved::default(),
             tray_shelf: None,
             menu_cache: None,
-            work_mode_indicator: TieredIndicator::at(0),
             kbd_backlight_indicator: TieredIndicator::default(),
             kbd_backlight_preview: None,
             tip: None,
@@ -473,6 +489,9 @@ impl ControlCenter {
         let dt = raw.dt_seconds.max(0.0);
         self.advance(dt);
         self.reload_avatar_if_ready();
+        if self.open && self.surface == Sheet::Controls && self.page == Page::Main {
+            self.refresh_media();
+        }
         // Advance the animated VRM portrait during the pre-pass, before the
         // output canvas session opens, so offscreen submissions never
         // interleave with output render passes.
@@ -510,7 +529,7 @@ impl ControlCenter {
         {
             log::warn!("control-center: could not refresh avatar watches: {error}");
         }
-        let Some(device) = &self.avatar_device else {
+        let Some(device) = &self.device else {
             return;
         };
         let previous_motion = self
@@ -567,13 +586,6 @@ impl ControlCenter {
         )
     }
 
-    fn work_mode_index(&self) -> usize {
-        PowerMode::ALL
-            .iter()
-            .position(|mode| *mode == self.status.power_mode)
-            .unwrap_or(0)
-    }
-
     fn kbd_backlight_index(&self) -> usize {
         self.kbd_backlight_preview
             .unwrap_or_else(|| self.status.kbd_brightness_tier_index())
@@ -592,8 +604,6 @@ impl ControlCenter {
         } else if self.retire_frames > 0 {
             self.retire_frames -= 1;
         }
-        self.work_mode_indicator
-            .advance(self.work_mode_index(), dt, reduced);
         if self.status.kbd_brightness.is_some() {
             self.kbd_backlight_indicator
                 .advance(self.kbd_backlight_index(), dt, reduced);
@@ -616,15 +626,13 @@ impl ControlCenter {
         }
     }
 
-    /// Whether a micro-interaction (segment indicator, backlight indicator,
+    /// Whether a micro-interaction (backlight indicator,
     /// tooltip dwell or fade) is still moving.
     fn interaction_anim_pending(&self) -> bool {
-        self.work_mode_indicator
-            .anim_pending(self.work_mode_index())
-            || (self.status.kbd_brightness.is_some()
-                && self
-                    .kbd_backlight_indicator
-                    .anim_pending(self.kbd_backlight_index()))
+        (self.status.kbd_brightness.is_some()
+            && self
+                .kbd_backlight_indicator
+                .anim_pending(self.kbd_backlight_index()))
             || (self.tip.is_some() && self.tip_reveal < 1.0)
             || (self.tip.is_none() && self.tip_reveal > 0.0)
     }
@@ -638,14 +646,33 @@ impl ControlCenter {
 
     // ---- content-driven geometry --------------------------------------
 
-    fn media_visible(&self) -> bool {
-        self.media
-            .as_ref()
-            .is_some_and(|media| media.snapshot().available)
+    fn refresh_media(&mut self) {
+        let Some(media) = &self.media else { return };
+        let next = media.snapshot();
+        if !matches!((&self.now_playing.art, &next.art), (Some(old), Some(new)) if Arc::ptr_eq(old, new))
+        {
+            self.cover = next.art.as_ref().and_then(|art| {
+                optics_gfx::Image::from_bytes(
+                    self.device.as_ref()?,
+                    art.width(),
+                    art.height(),
+                    optics_gfx::Format::Bgra8Unorm,
+                    art.as_bgra(),
+                )
+                .ok()
+            });
+        }
+        self.now_playing = next;
     }
 
     fn microphone_visible(&self) -> bool {
         self.status.microphone_volume.is_some() || !self.status.audio_inputs.is_empty()
+    }
+
+    /// Reserve the device column only if a visible audio row uses it.
+    fn has_audio_disclosure(&self) -> bool {
+        (self.status.volume.is_some() || self.microphone_visible())
+            && Self::audio_output_disclosure_visible(&self.status)
     }
 
     /// Reserve the scrollbar gutter even before overflow is known, so
@@ -660,7 +687,11 @@ impl ControlCenter {
                 .status
                 .kbd_brightness_tiers()
                 .is_none_or(|tiers| tiers.len() <= 4)
-            && (self.display.0 == 0.0 || width - layout::CARD_PAD * 2.0 - SCROLL_GUTTER >= 328.0)
+            && (self.display.0 == 0.0
+                || backlight_width(
+                    width - layout::CARD_PAD * 2.0 - SCROLL_GUTTER,
+                    self.has_audio_disclosure(),
+                ) >= 328.0)
     }
 
     /// The controls card's height when nothing constrains it.
@@ -688,10 +719,9 @@ impl ControlCenter {
         if faders > 0 {
             sections.push(FADER_H * faders as f32 + FADER_PAD * 2.0);
         }
-        if self.media_visible() {
+        if self.now_playing.available {
             sections.push(MEDIA_H);
         }
-        sections.push(WORK_MODE_H);
         if !self.sni_cells().is_empty() {
             sections.push(TRAY_ROW_H);
         }
@@ -855,7 +885,11 @@ impl Chrome for ControlCenter {
         }
         let before = self.navigation_state();
         match self.surface {
-            Sheet::Controls => self.render_controls_card(f, shifted.card, cursor, i18n, out),
+            Sheet::Controls => {
+                f.push_style(themes::control_center_feedback(&self.panel_colors()));
+                self.render_controls_card(f, shifted.card, cursor, i18n, out);
+                f.pop_style();
+            }
             Sheet::Notifications => {
                 if self
                     .center

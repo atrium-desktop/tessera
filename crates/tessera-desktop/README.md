@@ -7,7 +7,7 @@ deterministic model contract shared by Tessera components.
 
 - Define logical geometry, output, input, window, workspace, Interaction
   Domain, seat, and application types.
-- Hold pure layout, key-binding, launcher, notification, and window-rule
+- Hold pure layout, key-binding, notification, and window-rule
   logic.
 - Provide the stable models exchanged by the server, renderer, shell,
   configuration, and IPC crates.

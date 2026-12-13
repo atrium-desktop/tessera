@@ -20,7 +20,7 @@ COLUMNS = (
     "window surface feedback outcome attachment surface_commit_ns promote_ns acquire_ready "
     "feedback_ns sequence output frame pulse request_ns client_present_return_ns client_cpu_ns "
     "client_feedback_received_ns record_start_mono_us frame_submit_cpu_us submit_return_mono_us "
-    "damage_px repaint_px repaint_rects repaint_bbox_px output_px gpu_ms crtc "
+    "slot image_index damage_px repaint_px repaint_rects repaint_bbox_px output_px gpu_ms crtc "
     "flip_sequence commit_mono_us render_ready_mono_us flip_time_us output_interval_us "
     "surface_flip_interval_us acquire_hold_ns record_to_submit_us "
     "client_acquire_ns client_record_ns client_submit_ns client_present_ns "
@@ -180,8 +180,9 @@ def frame_timings(lines, frame_outputs):
                 raise ValueError(f"conflicting kernel gap records for {key}")
             gaps[key] = data
         elif data.get("stage") == "recorded":
-            for name in ("record_start_mono_us", "damage_px", "repaint_px", "repaint_rects",
-                         "repaint_bbox_px", "output_px", "gpu_ms"):
+            for name in ("record_start_mono_us", "slot", "image_index", "assessment",
+                         "damage_px", "repaint_px", "repaint_rects", "repaint_bbox_px",
+                         "output_px", "gpu_ms"):
                 if name in data:
                     timing[name] = data[name]
         elif "submit_return_mono_us" in data:
@@ -218,8 +219,10 @@ def cpu_timings(lines, timings):
         if "frame" not in data or (frame := int(data["frame"])) not in timings:
             continue
         timing = timings[frame]
-        timing["assessment"] = data.get("assessment")
-        if assessment is not None and assessment == timing["assessment"]:
+        if "assessment" in data:
+            if timing.setdefault("assessment", data["assessment"]) != data["assessment"]:
+                raise ValueError(f"conflicting assessments on frame {frame}")
+        if assessment is not None and assessment == timing.get("assessment"):
             timing["damage_causes"] = causes
         for key in ("input_damage", "target_damage", "repaint", "needs_present", "preview",
                     "model", "upright_reset", "backdrop"):

@@ -6,6 +6,7 @@ import re
 import shutil
 import sys
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -235,12 +236,30 @@ def feedback(fb, seq, frame):
 
 
 class SpareVt(unittest.TestCase):
+    def test_busy_vt_is_never_activated(self):
+        with patch.dict(active_vt.__wrapped__.__globals__, active_session=lambda: "1"), \
+                patch.dict(os.environ, TESSERA_DEV_LOGIND_SESSION=""), \
+                patch.dict(active_vt.__wrapped__.__globals__, loginctl=lambda *args: "no"), \
+                self.assertRaisesRegex(RuntimeError, "busy VT"):
+            with active_vt("2", "tty2", None):
+                self.fail("unexpected activation")
+
+    def test_service_cannot_reactivate_after_foreground_switch(self):
+        with patch.dict(os.environ, TESSERA_DEV_LOGIND_SESSION="2"), \
+                patch.dict(active_vt.__wrapped__.__globals__, active_session=lambda: "3",
+                           loginctl=lambda *args: self.fail("unexpected activation")), \
+                self.assertRaisesRegex(RuntimeError, "no longer active"):
+            with active_vt("2", "tty2", None):
+                self.fail("unexpected capture")
+
     def test_restore_after_failure_and_respect_a_foreground_switch(self):
         for switched in (False, True):
             with self.subTest(switched=switched), tempfile.TemporaryDirectory() as folder:
                 tty, report = (Path(folder) / name for name in ("active", "seat.json"))
                 tty.write_text("tty1")
-                def activate(op, session):
+                def activate(op, session, *args):
+                    if op == "show-session":
+                        return "yes"
                     self.assertEqual(op, "activate")
                     tty.write_text("tty" + session)
                 with patch.dict(active_vt.__wrapped__.__globals__, {
@@ -453,7 +472,7 @@ class WindowPace(unittest.TestCase):
             app(57, feedback(4, 4294967297, 26), window=8),
             flip(25, 20000), flip(26, 36666),
             "TRACE tessera::gpu_frame: frame=25 submit_return_mono_us=9012 frame_submit_cpu_us=137\n",
-            "TRACE tessera::gpu_frame: target=DP-1 frame=25 slot=0 damage_px=96 "
+            "TRACE tessera::gpu_frame: target=DP-1 frame=25 slot=0 image_index=2 assessment=11 damage_px=96 "
             "repaint_px=196 repaint_rects=2 repaint_bbox_px=2400 stage=recorded gpu_ms=1.234 record_start_mono_us=7111\n",
         ]))
         # The presenter ring is dumped after the main ring, including older events.
@@ -472,6 +491,7 @@ class WindowPace(unittest.TestCase):
         self.assertEqual((discard["outcome"], discard["promote_ns"]), ("discard", 53))
         self.assertNotIn("flip_time_us", discard)
         self.assertEqual((old["gpu_ms"], old["acquire_ready"]), ("1.234", "false"))
+        self.assertEqual((old["slot"], old["image_index"], old["assessment"]), ("0", "2", "11"))
         self.assertEqual((old["repaint_rects"], old["repaint_bbox_px"]), ("2", "2400"))
         self.assertEqual((old["submit_return_mono_us"], old["frame_submit_cpu_us"]), (9012, 137))
         self.assertNotIn("pulse", old)

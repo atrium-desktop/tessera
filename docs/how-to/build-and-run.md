@@ -18,6 +18,37 @@ Run every command below from the Tessera repository root.
 | XKB keyboard layouts and X11 locale Compose tables | Dead keys and Compose sequences in the Wayland shell and settings client |
 | `libpng16`, `libturbojpeg`, `libwebp`, `librsvg-2.0` (>= 2.48), `cairo` development files | Screenshot encoding, wallpaper, theme assets, and cursors |
 
+## Run from a checkout
+
+For an isolated session, install Git, Python 3.11+ and `readelf` alongside
+the native build tools above. Run the nested launcher in a Wayland session
+or prebuild for a spare Linux VT.
+
+```bash
+./scripts/run-nested-session.sh
+# Alternatively, build in the graphical session, then log in on a spare VT.
+./scripts/run-drm-session.sh --build-only
+# On that VT, from the same checkout:
+./scripts/run-drm-session.sh --no-build
+```
+
+On a standard checkout the launchers fetch the Optics tag pinned in
+`Cargo.toml`, check the commit against `Cargo.lock`, and build the native
+libraries with Meson in release mode. They reuse a private installation in
+`${XDG_CACHE_HOME:-$HOME/.cache}/tessera/optics`. No system installation
+is required for these launchers. The session binaries link Optics statically
+and use Cargo's `release` profile. A worktree with a local Cargo patch uses
+its patched Optics sources, dynamic linking and `release-fast`.
+
+After changing code, dependencies or any companion executable, rebuild
+before using `--no-build`. To run independent nested sessions in one
+checkout, pass a different `--instance NAME` to each. Pass the same name to
+`--print-ipc` to locate the corresponding socket.
+
+For Cargo commands, `./scripts/with-optics.sh cargo check --locked --workspace`
+uses the same native libraries without changing your shell environment.
+The following installation steps apply to plain Cargo commands and packaging.
+
 ## Install the Optics native libraries
 
 Tessera links three native libraries from the

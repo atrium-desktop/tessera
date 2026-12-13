@@ -289,6 +289,7 @@ impl CompositorRuntime<'_> {
                         connector,
                         &FrameDamage::Full,
                         &FrameDamage::Full,
+                        self.damage.client_damage.assessment_sequence(),
                         &mut self.active_frame_profile.pixels,
                     );
                     let gpu = gpu_sample.is_some();
@@ -987,6 +988,7 @@ impl CompositorRuntime<'_> {
                         connector,
                         &target_delta,
                         &repaint,
+                        self.damage.client_damage.assessment_sequence(),
                         &mut self.active_frame_profile.pixels,
                     );
                     let gpu = gpu_sample.is_some();
@@ -1319,10 +1321,10 @@ impl CompositorRuntime<'_> {
                         group_targets.meta[idx]
                             .gpu_timing
                             .submitted(gpu_sample, submit_elapsed_us);
-                        cpu.report(gpu_sample, self.damage.assessment_sequence);
+                        cpu.report(gpu_sample, self.damage.client_damage.assessment_sequence());
                         if let Some(frame_id) = gpu_sample {
                             log::trace!(target: "tessera::cpu_frame", "frame={frame_id} assessment={} output={connector} input_damage={} target_damage={} repaint={} needs_present={} preview={drew_preview_sources} model={model_active} upright_reset={upright_reset} backdrop={}",
-                                self.damage.assessment_sequence, gpu_timing::damage_kind(target_primary_damage),
+                                self.damage.client_damage.assessment_sequence(), gpu_timing::damage_kind(target_primary_damage),
                                 gpu_timing::damage_kind(&target_delta), gpu_timing::damage_kind(&repaint),
                                 group_targets.meta[idx].needs_present, backdrop_plan.is_some());
                         }
@@ -1574,6 +1576,7 @@ impl CompositorRuntime<'_> {
                             connector,
                             &mirror_current_damage,
                             &mirror_repaint,
+                            self.damage.client_damage.assessment_sequence(),
                             &mut self.active_frame_profile.pixels,
                         );
                         let gpu = gpu_sample.is_some();

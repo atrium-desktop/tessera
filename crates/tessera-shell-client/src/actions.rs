@@ -15,6 +15,7 @@ use crate::protocol::tessera_shell_panel_v1::{Builtin, SessionAction};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
     Link(Action),
+    Copy(String),
     Session(SessionAction),
     /// A compositor-owned application to present.
     OpenBuiltin(Builtin),
@@ -77,10 +78,7 @@ pub fn drain(shell: &mut Shell) -> Vec<Intent> {
         shell.toggle_pivot();
     }
     if let Some(text) = shell.take_clipboard_copy() {
-        log::info!("shell: Pivot copied an expression: {text}");
-    }
-    if let Some(prompt) = shell.take_agent_prompt() {
-        log::info!("shell: Pivot dispatched an agent prompt: {prompt}");
+        intents.push(Intent::Copy(text));
     }
     intents
 }

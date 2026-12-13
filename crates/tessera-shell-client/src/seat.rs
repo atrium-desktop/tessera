@@ -13,7 +13,6 @@ use wayland_client::{
         wl_seat::{self, Capability, WlSeat},
     },
 };
-use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{self, ZwpTextInputV3};
 
 use crate::app::App;
 
@@ -90,6 +89,7 @@ impl Dispatch<WlPointer, ()> for App {
                 ..
             } => {
                 app.pointer_serial = serial;
+                app.input_serial = serial;
                 app.pointer.button(button, state == ButtonState::Pressed);
             }
             wl_pointer::Event::Axis {
@@ -131,11 +131,13 @@ impl Dispatch<WlKeyboard, ()> for App {
                 app.xkb.reset_compose();
             }
             wl_keyboard::Event::Key {
+                serial,
                 key,
                 state: WEnum::Value(state),
                 time,
                 ..
             } => {
+                app.input_serial = serial;
                 let pressed = state == KeyState::Pressed;
                 let repeatable = app.xkb.key_repeats(key);
                 let event = if pressed {
@@ -166,39 +168,6 @@ impl Dispatch<WlKeyboard, ()> for App {
             }
             wl_keyboard::Event::RepeatInfo { rate, delay } => {
                 app.keyboard.repeat_info(rate, delay);
-            }
-            _ => {}
-        }
-    }
-}
-
-impl Dispatch<ZwpTextInputV3, ()> for App {
-    fn event(
-        app: &mut Self,
-        _: &ZwpTextInputV3,
-        event: zwp_text_input_v3::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            zwp_text_input_v3::Event::Enter { .. } => {
-                app.text_input_focused = true;
-                app.pending_ime_commit = None;
-                app.sync_text_input();
-            }
-            zwp_text_input_v3::Event::Leave { .. } => {
-                app.text_input_focused = false;
-                app.text_input_enabled = false;
-                app.pending_ime_commit = None;
-            }
-            zwp_text_input_v3::Event::CommitString { text } => {
-                app.pending_ime_commit = text;
-            }
-            zwp_text_input_v3::Event::Done { .. } => {
-                if let Some(text) = app.pending_ime_commit.take() {
-                    app.deliver_text(&text);
-                }
             }
             _ => {}
         }

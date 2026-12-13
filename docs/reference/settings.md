@@ -99,7 +99,7 @@ scope claim is refused has nothing it may observe and reports the refusal.
 
 | Surface | Access | Scope |
 |---------|--------|-------|
-| Control Center | `Super+S`, left-click the shared edge or use IPC | Wi-Fi, Bluetooth, Cast, Do Not Disturb, color scheme, volume, brightness, microphone, keyboard backlight, work mode, tray |
+| Control Center | `Super+S`, left-click the shared edge or use IPC | Wi-Fi, Bluetooth, Cast, Do Not Disturb, color scheme, volume, brightness, microphone, keyboard backlight, Stay Awake, battery, media, tray |
 | Notifications | `Super+N` or right-click the shared edge or top-right corner | Read and dismiss messages |
 
 Live controls change service state, not persistent configuration. Their wire

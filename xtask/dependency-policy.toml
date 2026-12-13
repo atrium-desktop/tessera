@@ -146,7 +146,7 @@ build = ["pkg-config"]
 dev = ["tempfile"]
 
 [tessera-shell]
-normal = ["optics-gfx", "optics-ui", "libc", "log", "tessera-assets", "tessera-authority", "tessera-avatar", "tessera-dbus", "tessera-design", "tessera-desktop", "tessera-i18n", "tessera-launch-services", "tessera-primitives", "zeroize"]
+normal = ["base64", "percent-encoding", "optics-gfx", "optics-ui", "libc", "log", "tessera-assets", "tessera-authority", "tessera-avatar", "tessera-dbus", "tessera-design", "tessera-desktop", "tessera-i18n", "tessera-launch-services", "tessera-primitives", "unicode-segmentation", "zeroize"]
 build = []
 dev = ["flate2"]
 

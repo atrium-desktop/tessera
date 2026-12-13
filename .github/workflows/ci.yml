@@ -70,12 +70,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libwayland-dev wayland-protocols \
+            libffi-dev libexpat1-dev meson ninja-build libxkbcommon-dev \
             libclang-dev pkg-config mold desktop-file-utils shellcheck
+      - name: Prepare Wayland development files
+        run: python3 -B scripts/wayland_toolchain.py >> "$GITHUB_ENV"
       - name: Validate desktop entries
         run: desktop-file-validate system/share/applications/*.desktop
       - name: Shell script lint
-        run: shellcheck -x system/bin/* scripts/*.sh
+        run: shellcheck -x system/bin/* scripts/*.sh .githooks/pre-commit
       - name: Clippy (native-free crates)
         run: >-
           cargo clippy --locked
@@ -94,37 +96,28 @@ jobs:
 
   native-free-tests:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:trixie", "ubuntu:24.04"]
+    container: ${{ matrix.image }}
     steps:
+      - name: Install build and test dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git xz-utils python3 build-essential mold \
+            meson ninja-build libffi-dev libexpat1-dev libclang-dev libxkbcommon-dev pkg-config
       - uses: actions/checkout@v4
-      - name: Test window pacing analysis
-        run: |
-          python3 -B -m unittest discover -s scripts -p test_window_pace.py
-          python3 -B -m unittest discover -s scripts -p test_computer_use.py
       - uses: dtolnay/rust-toolchain@1.97.1
-      - name: Set up sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwayland-dev wayland-protocols \
-            libclang-dev libxkbcommon-dev pkg-config mold
+      - uses: mozilla-actions/sccache-action@v0.0.9
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
-      - name: Test native-free crates
-        run: >-
-          cargo nextest run --profile ci --locked
-          -p tessera-desktop -p tessera-primitives -p tessera-authority -p tessera-audit
-          -p tessera-config -p tessera-ipc -p tessera-protocol -p tessera-launch-services -p tessera-env
-          -p tessera-control -p tessera-mcp -p tessera-idle
-          -p tessera-wayland
-      - name: Test native-free root suites
-        run: cargo nextest run --profile ci --locked -p tessera-tests --no-default-features
-      - name: Test the Tessera reference window on a private Wayland display
-        run: cargo test --locked -p tessera-tests --no-default-features --features window-pacing --test e2e reference_window_pace::
-      - name: Build tessera-wayland-protocols
-        run: cargo build --locked -p tessera-wayland-protocols
+      - name: Test core and private Wayland workloads
+        run: cargo run --locked -p xtask -- test --ci
 
   # Exercise the downstream contract: Rust bindings come from the locked
   # optics Git source, while native libraries come from a system install.
@@ -132,14 +125,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Resolve the locked Optics release
-        id: optics-release
-        run: echo "ref=$(cargo run --package xtask -- optics --tag-only)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
-        with:
-          repository: ming2k/optics
-          path: optics
-          ref: ${{ steps.optics-release.outputs.ref }}
       - uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: clippy
@@ -150,7 +135,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             build-essential meson ninja-build pkg-config \
-            libwayland-dev wayland-protocols libvulkan-dev \
+            libffi-dev libexpat1-dev libvulkan-dev \
             vulkan-validationlayers mesa-vulkan-drivers spirv-tools \
             libfreetype-dev libharfbuzz-dev libfontconfig1-dev libfribidi-dev \
             libpng-dev libturbojpeg0-dev libwebp-dev librsvg2-dev libcairo2-dev \
@@ -162,6 +147,8 @@ jobs:
           # optics builds with c_std=c23; Ubuntu 24.04's GCC 13 has no
           # c23 mode, so compile the C libraries with Clang.
           sudo apt-get install -y clang
+      - name: Prepare Wayland development files
+        run: python3 -B scripts/wayland_toolchain.py >> "$GITHUB_ENV"
       - name: Install Slang compiler
         run: |
           # optics authors every shader in Slang (Optics ADR-0156) and compiles
@@ -170,19 +157,15 @@ jobs:
           curl -sSL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VER}/slang-${SLANG_VER}-linux-x86_64.tar.gz" | sudo tar -xz -C /usr/local
       - name: Build and install optics C libraries
         run: |
-          CC=clang CXX=clang++ meson setup optics/build optics \
-            -Dexamples=false -Dtests=false --buildtype=release
-          meson compile -C optics/build
-          sudo meson install -C optics/build
+          CC=clang CXX=clang++ python3 -B scripts/dev.py ci-optics "$RUNNER_TEMP/optics"
+          sudo meson install --no-rebuild -C "$RUNNER_TEMP/optics/build"
           sudo ldconfig
           pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders
-      - name: Test the locked Optics application's window pacing
-        run: >-
-          cargo test --locked -p tessera-tests --no-default-features --features optics-window-pacing
-          --test e2e window_pace::
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
+      - name: Test the locked Optics application's window pacing
+        run: TESSERA_OPTICS_READY=1 cargo run --locked -p xtask -- test --suite window-pacing --ci --output "$RUNNER_TEMP/pacing"
       - name: Build workspace binaries
         run: cargo build --locked --workspace --bins
       # The fast job lints only native-free crates; this covers the rest,
@@ -190,9 +173,35 @@ jobs:
       - name: Clippy (full workspace)
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Exercise real MCP stdio, Wayland takeover and Qt save
-        run: scripts/test-computer-use-apps.sh --qt-only
+        run: TESSERA_OPTICS_READY=1 cargo run --locked -p xtask -- test --suite computer-use --ci --output "$RUNNER_TEMP/mcp"
       - name: Test full workspace
         run: cargo nextest run --profile ci --locked --workspace
+      - name: Verify offscreen repaint area and record frame timings
+        env:
+          TESSERA_OPTICS_READY: "1"
+        run: |
+          cargo run --locked -p xtask -- test --suite performance --ci --output "$RUNNER_TEMP/covered"
+          {
+            echo '### Offscreen composition'
+            echo 'Frame timings depend on the runner. Only repaint area is checked.'
+            echo
+            sed 's/^/    /' "$RUNNER_TEMP/covered/offscreen.csv"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Validate archived measurements and render the offline report
+        run: |
+          cargo run --locked -p xtask -- test history --db "$RUNNER_TEMP/history.sqlite" \
+            --html "$RUNNER_TEMP/covered/performance.html" "$RUNNER_TEMP/covered"
+      - name: Archive verification reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tessera-verification
+          path: |
+            ${{ runner.temp }}/pacing/report.json
+            ${{ runner.temp }}/mcp/report.json
+            ${{ runner.temp }}/covered/report.json
+            ${{ runner.temp }}/covered/offscreen.csv
+            ${{ runner.temp }}/covered/performance.html
       - name: Check selective chrome builds
         run: |
           cargo check --locked -p tessera-shell-client --no-default-features
@@ -202,17 +211,7 @@ jobs:
       - name: Build release binaries
         run: cargo build --locked --release --workspace
       - name: Verify release binaries link Optics statically
-        run: |
-          for bin in tessera tessera-idle tessera-lock tessera-settings tessera-shell tessera-mcp tessera-networkd tessera-cast tessera-castd; do
-            path="target/release/$bin"
-            test -x "$path"
-            needed=$(readelf -d -- "$path" | sed -n \
-              's/.*(NEEDED).*Shared library: \[\(liboptics_[a-z0-9_]*\.so[^]]*\)\]/\1/p')
-            if [ -n "$needed" ]; then
-              echo "ERROR: $path dynamically links Optics: $needed" >&2
-              exit 1
-            fi
-          done
+        run: python3 -B scripts/dev.py verify-release
       - name: Verify release binaries ship stripped (ADR-0279)
         run: |
           for path in target/release/tessera target/release/tessera-*; do

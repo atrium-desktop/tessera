@@ -123,7 +123,7 @@ fn pump_frames(
     server: &mut tessera_wayland::Server,
     shell: &mut Shell,
     timeout: Duration,
-    done: impl Fn(&tessera_wayland::Server) -> bool,
+    mut done: impl FnMut(&mut tessera_wayland::Server) -> bool,
 ) -> Option<bool> {
     let mut next = Instant::now();
     pump(server, shell, timeout, |server| {
@@ -152,11 +152,37 @@ fn stderr_of(shell: &Shell) -> String {
 /// Mesa's software Vulkan driver, which presents through `wl_shm`.
 const SOFTWARE_ICD: &str = "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json";
 
-#[test]
-fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
+fn spawn_on_socket(
+    mut command: Command,
+    endpoint: std::os::unix::net::UnixStream,
+) -> std::io::Result<Child> {
+    let fd = endpoint.as_raw_fd();
+    command.env("WAYLAND_SOCKET", fd.to_string());
+    // SAFETY: only async-signal-safe fcntl between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.spawn()
+}
+
+struct Fixture {
+    shell: Shell,
+    server: tessera_wayland::Server,
+    handler: Arc<ShellHandler>,
+    ipc: IpcServer,
+    _runtime: tempfile::TempDir,
+}
+
+fn start_shell() -> Option<Fixture> {
     if !std::path::Path::new(SOFTWARE_ICD).is_file() {
         eprintln!("skipping: Mesa's software Vulkan driver is not installed");
-        return;
+        return None;
     }
     let runtime = tempfile::tempdir().unwrap();
     let handler = Arc::new(ShellHandler::default());
@@ -171,7 +197,6 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
         ..Default::default()
     });
     let endpoint = server.connect_shell_client().unwrap();
-    let fd = endpoint.as_raw_fd();
     let log = runtime.path().join("shell.jsonl");
     let mut command = Command::new(crate::common::binary("tessera-shell"));
     command
@@ -186,25 +211,13 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null")
         .env_remove("TESSERA_IPC_SOCKET")
         .env_remove("WAYLAND_DISPLAY")
-        .env("WAYLAND_SOCKET", fd.to_string())
         .env("VK_DRIVER_FILES", SOFTWARE_ICD)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .env("TESSERA_LOG_FORMAT", "json")
         .env("RUST_LOG", "info,tessera::shell_frame=trace")
         .stderr(fs::File::create(&log).unwrap());
-    // SAFETY: only async-signal-safe fcntl between fork and exec.
-    unsafe {
-        command.pre_exec(move || {
-            let flags = libc::fcntl(fd, libc::F_GETFD);
-            if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut shell = Shell(command.spawn().unwrap(), log.clone());
-    drop(endpoint);
+    let mut shell = Shell(spawn_on_socket(command, endpoint).unwrap(), log);
 
     // The shell binds its panel and subscribes; nothing draws yet, so the
     // panel stays unmapped.
@@ -220,6 +233,190 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
         "shell exited or timed out before binding its panel: {}",
         stderr_of(&shell)
     );
+    Some(Fixture {
+        shell,
+        server,
+        handler,
+        ipc,
+        _runtime: runtime,
+    })
+}
+
+#[test]
+fn pivot_reports_the_editor_caret_and_applies_ime_transactions() {
+    use tessera_primitives::input::{TextInputEvent as Event, TextInputState};
+    use tessera_wayland::{ShellCommand, ShellPresentMode, ShellSurface};
+    let Some(mut fixture) = start_shell() else {
+        return;
+    };
+    let server = &mut fixture.server;
+    let shell = &mut fixture.shell;
+    let present = |server: &mut tessera_wayland::Server, mode| {
+        assert!(server.send_shell_command(&ShellCommand::Present {
+            surface: ShellSurface::Pivot,
+            mode
+        }));
+    };
+    let wait = |server: &mut tessera_wayland::Server,
+                shell: &mut Shell,
+                check: &dyn Fn(&TextInputState) -> bool| {
+        let mut observed = None;
+        let done = pump_frames(server, shell, Duration::from_secs(5), |s| {
+            for state in s.take_text_input_states() {
+                let matches = check(&state);
+                observed = Some(state);
+                if matches {
+                    return true;
+                }
+            }
+            false
+        });
+        assert_eq!(
+            done,
+            Some(true),
+            "last editor state {observed:?}, shell {}",
+            stderr_of(shell)
+        );
+        observed.unwrap()
+    };
+    present(server, ShellPresentMode::Open);
+    let initial = wait(server, shell, &|s| s.enabled && s.cursor_rect.is_some());
+    let (x, y, w, h) = initial.cursor_rect.unwrap();
+    assert!((75..115).contains(&x) && (60..140).contains(&y) && w > 0 && h > 0);
+    server.text_input_event(&Event::Preedit {
+        text: Some("pin".into()),
+        cursor_begin: 3,
+        cursor_end: 3,
+    });
+    server.text_input_event(&Event::Done);
+    wait(server, shell, &|s| {
+        s.surrounding_text.as_deref() == Some("") && s.cursor_rect.is_some_and(|r| r.0 > x)
+    });
+    server.text_input_event(&Event::Commit(Some("拼音".into())));
+    server.text_input_event(&Event::Done);
+    wait(server, shell, &|s| {
+        s.surrounding_text.as_deref() == Some("拼音") && s.cursor == 6 && s.anchor == 6
+    });
+    server.text_input_event(&Event::DeleteSurrounding {
+        before_length: 3,
+        after_length: 0,
+    });
+    server.text_input_event(&Event::Commit(Some("写".into())));
+    server.text_input_event(&Event::Done);
+    wait(server, shell, &|s| {
+        s.surrounding_text.as_deref() == Some("拼写")
+    });
+    use tessera_primitives::input::{ButtonState, InputEvent};
+    server.forward_input(
+        &[
+            InputEvent::Key {
+                code: 105,
+                state: ButtonState::Pressed,
+            },
+            InputEvent::Key {
+                code: 105,
+                state: ButtonState::Released,
+            },
+        ],
+        &tessera_desktop::keybind::Keymap::defaults(),
+    );
+    wait(server, shell, &|s| {
+        s.cursor == 3 && s.anchor == 3 && s.change_cause == 1
+    });
+    present(server, ShellPresentMode::Close);
+    wait(server, shell, &|s| !s.enabled);
+}
+
+#[test]
+fn pivot_copies_a_calculation_to_the_private_test_seat() {
+    use tessera_primitives::input::{ButtonState, InputEvent, TextInputEvent};
+    use tessera_wayland::{ShellCommand, ShellPresentMode, ShellSurface};
+    let Some(mut fixture) = start_shell() else {
+        return;
+    };
+    let server = &mut fixture.server;
+    let shell = &mut fixture.shell;
+    assert!(server.send_shell_command(&ShellCommand::Present {
+        surface: ShellSurface::Pivot,
+        mode: ShellPresentMode::Open,
+    }));
+    assert_eq!(
+        pump_frames(server, shell, Duration::from_secs(5), |s| {
+            s.take_text_input_states().iter().any(|state| state.enabled)
+        }),
+        Some(true)
+    );
+    server.text_input_event(&TextInputEvent::Commit(Some("=6*7".into())));
+    server.text_input_event(&TextInputEvent::Done);
+    assert_eq!(
+        pump_frames(server, shell, Duration::from_secs(5), |s| {
+            s.take_text_input_states()
+                .iter()
+                .any(|state| state.surrounding_text.as_deref() == Some("=6*7"))
+        }),
+        Some(true)
+    );
+    server.forward_input(
+        &[
+            InputEvent::Key {
+                code: 28,
+                state: ButtonState::Pressed,
+            },
+            InputEvent::Key {
+                code: 28,
+                state: ButtonState::Released,
+            },
+        ],
+        &tessera_desktop::keybind::Keymap::defaults(),
+    );
+    assert_eq!(
+        pump_frames(server, shell, Duration::from_secs(5), |s| {
+            s.take_text_input_states()
+                .iter()
+                .any(|state| !state.enabled)
+        }),
+        Some(true)
+    );
+    let mut paste = Command::new("wl-paste");
+    paste
+        .arg("--no-newline")
+        .env_remove("WAYLAND_DISPLAY")
+        .env("XDG_RUNTIME_DIR", fixture._runtime.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match spawn_on_socket(paste, server.connect_client().unwrap()) {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => panic!("spawning wl-paste: {e}"),
+    };
+    if pump_frames(server, shell, Duration::from_secs(5), |_| {
+        child.try_wait().unwrap().is_some()
+    }) != Some(true)
+    {
+        let _ = child.kill();
+    }
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "wl-paste: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(result.stdout, b"42");
+}
+
+#[test]
+fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
+    let Some(Fixture {
+        mut shell,
+        mut server,
+        handler,
+        ipc,
+        _runtime,
+    }) = start_shell()
+    else {
+        return;
+    };
+    let log = shell.1.clone();
     // The persistent Dock maps the panel, reserves its edge and reports it.
     let docked = pump(&mut server, &mut shell, Duration::from_secs(10), |server| {
         server.shell_panel_presented()
