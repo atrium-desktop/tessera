@@ -14,6 +14,8 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.118] - 2026-12-15
+
 ### Changed
 - Update the pinned Optics libraries and Rust bindings to `v0.0.110`.
 - Harden D-Bus wire validation (`tessera-dbus`) to reject invalid object-path
