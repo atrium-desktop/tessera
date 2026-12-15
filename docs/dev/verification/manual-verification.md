@@ -43,8 +43,8 @@ Cargo also builds the reference client and the Wayland server. They
 exchange frames on private sockets without a desktop or installed Optics.
 
 ```bash
-cargo run --locked -p xtask -- test --check
-cargo run --locked -p xtask -- test
+cargo nextest run --locked -p tessera-tests --no-default-features --test integration
+cargo nextest run --locked -p tessera-tests --no-default-features --features window-pacing --test e2e -E 'test(reference_window_pace::)'
 ```
 
 ---

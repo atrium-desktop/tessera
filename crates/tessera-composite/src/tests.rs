@@ -1,7 +1,79 @@
 use super::*;
 
 mod occlusion;
+mod perf_suite;
 mod placement;
+
+/// Shared offscreen composition target used by both pixel-equivalence tests
+/// (`occlusion`) and the layered benchmark suite (`perf_suite`).
+pub(super) struct OffscreenTarget {
+    renderer: Renderer,
+    canvas: optics_gfx::Canvas,
+    surface: optics_gfx::Surface,
+    size: (u32, u32),
+}
+
+impl OffscreenTarget {
+    pub(super) fn new(
+        device: &optics_gfx::Device,
+        size: (u32, u32),
+        scale: f32,
+        readback: bool,
+    ) -> Self {
+        let surface = if readback {
+            optics_gfx::Surface::offscreen_readback(device, size.0, size.1)
+        } else {
+            optics_gfx::Surface::offscreen(device, size.0, size.1)
+        }
+        .unwrap();
+        let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
+        canvas.set_scale(scale);
+        Self {
+            renderer: Renderer::new(),
+            canvas,
+            surface,
+            size,
+        }
+    }
+
+    pub(super) fn draw_ordered(
+        &mut self,
+        device: &optics_gfx::Device,
+        order: &[usize],
+        frames: &[SurfacePixels<'_>],
+        damage: &crate::presentation::FrameDamage,
+    ) -> crate::presentation::FrameDamage {
+        use crate::presentation::{FrameDamage, frame_damage_scope};
+
+        self.renderer.begin_frame();
+        let mut frame = self
+            .surface
+            .begin_frame_with_damage(&damage.to_gfx_damage())
+            .unwrap();
+        let repaint = FrameDamage::from_gfx_damage(frame.repaint_scope().unwrap());
+        let session = self
+            .canvas
+            .begin_session(
+                &mut frame,
+                optics_gfx::CanvasPassOptions {
+                    clear: Some(0xff00_0000),
+                    damage: frame_damage_scope(&repaint, self.size),
+                },
+            )
+            .unwrap();
+        self.renderer
+            .draw_surfaces_ordered(device, &session, order, frames, &[]);
+        session.end().unwrap();
+        frame.submit().unwrap().present().unwrap();
+        repaint
+    }
+
+    pub(super) fn pixels(&self) -> Vec<u8> {
+        let mut pixels = vec![0; (self.size.0 * self.size.1 * 4) as usize];
+        self.surface.read_pixels(&mut pixels).unwrap();
+        pixels
+    }
+}
 
 fn painted(
     source: OrderedSurfaceSource,
@@ -721,20 +793,20 @@ fn mapped_surface_modulation_separates_brightness_from_opacity() {
 }
 
 #[test]
-fn resize_shadow_follows_direct_resize_eligibility() {
+fn shadow_follows_direct_resize_eligibility() {
     let mut window = tessera_desktop::window::Window::new(tessera_desktop::window::WindowId(1));
     window.size = tessera_primitives::Size { w: 640, h: 480 };
     window.layout_role = tessera_desktop::layout::LayoutRole::Floating;
-    assert!(window_casts_resize_shadow(&window));
+    assert!(window_casts_shadow(&window));
 
     window.state.maximized = true;
-    assert!(!window_casts_resize_shadow(&window));
+    assert!(!window_casts_shadow(&window));
     window.state.maximized = false;
     window.read_only = true;
-    assert!(!window_casts_resize_shadow(&window));
+    assert!(!window_casts_shadow(&window));
     window.read_only = false;
     window.layout_role = tessera_desktop::layout::LayoutRole::Tiled;
-    assert!(!window_casts_resize_shadow(&window));
+    assert!(!window_casts_shadow(&window));
 }
 
 #[test]

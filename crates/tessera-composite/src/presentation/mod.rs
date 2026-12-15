@@ -56,13 +56,3 @@ pub use underlay::{
     UnderlayRejectReason, UnderlaySceneFacts, UnderlayTelemetry, plan_underlay,
 };
 pub use vrr::{CursorCommitDecision, VrrCursorThrottle, vrr_wanted};
-
-/// The trailing `" (detail)"` suffix for the most recent gfx FFI error, or
-/// the empty string when gfx recorded none. Shared by every crate that
-/// formats gfx handle errors.
-pub fn gfx_last_error_detail() -> String {
-    match optics_gfx::ErrorInfo::last().and_then(|info| info.message) {
-        Some(message) => format!(" ({message})"),
-        None => String::new(),
-    }
-}

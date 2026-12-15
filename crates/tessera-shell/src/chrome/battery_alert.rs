@@ -181,10 +181,9 @@ impl Chrome for BatteryAlert {
         if !self.active {
             return;
         }
-        let raw = input.as_raw();
-        let display = (raw.display_size.x, raw.display_size.y);
-        let cursor = raw.cursor;
-        let pressed = raw.mouse_pressed.first().copied().unwrap_or(false);
+        let display = input.display_size();
+        let cursor = input.cursor();
+        let pressed = input.mouse_pressed(optics_ui::MouseButton::Left);
         let design = self.design;
         let layout = AlertLayout::for_display(display, self.modal_reserved);
 
@@ -342,14 +341,14 @@ impl Chrome for BatteryAlert {
             layout.ok,
             "OK",
             ActionButtonStyle::Accented,
-            contains(layout.ok, cursor.x, cursor.y),
+            contains(layout.ok, cursor.0, cursor.1),
             &design,
         );
 
         frame.set_theme(original_theme);
 
         if pressed {
-            self.press_at(cursor.x, cursor.y, display);
+            self.press_at(cursor.0, cursor.1, display);
         }
     }
 

@@ -312,10 +312,9 @@ impl Chrome for AppPicker {
         if !self.active {
             return;
         }
-        let raw = input.as_raw();
-        let display = (raw.display_size.x, raw.display_size.y);
-        let cursor = raw.cursor;
-        let pressed = raw.mouse_pressed.first().copied().unwrap_or(false);
+        let display = input.display_size();
+        let cursor = input.cursor();
+        let pressed = input.mouse_pressed(optics_ui::MouseButton::Left);
         let design = self.design;
         let layout =
             PickerLayout::for_display(display, self.modal_reserved, self.subject.is_some());
@@ -385,7 +384,7 @@ impl Chrome for AppPicker {
                 w: layout.list.w,
                 h: ROW_H,
             };
-            let hovered = contains(rect, cursor.x, cursor.y);
+            let hovered = contains(rect, cursor.0, cursor.1);
             if pressed && hovered {
                 clicked_row = Some(row_index);
             }
@@ -459,8 +458,8 @@ impl Chrome for AppPicker {
             );
         }
 
-        let cancel_hovered = contains(layout.cancel, cursor.x, cursor.y);
-        let accept_hovered = contains(layout.accept, cursor.x, cursor.y);
+        let cancel_hovered = contains(layout.cancel, cursor.0, cursor.1);
+        let accept_hovered = contains(layout.accept, cursor.0, cursor.1);
         let clicked_cancel = pressed && cancel_hovered;
         let clicked_accept = pressed && accept_hovered;
         render_action_button(
@@ -510,8 +509,10 @@ impl Chrome for AppPicker {
 
         // Shell input carries optics-ui-convention scroll deltas: scrolling down
         // is negative. Negate so wheel-down advances the list downward.
-        let wheel = -(raw.scroll_y * WHEEL_ROWS + raw.scroll_pixels_y / ROW_H);
-        if contains(layout.list, cursor.x, cursor.y) && wheel != 0.0 {
+        let (_, scroll_y) = input.scroll();
+        let (_, scroll_pixels_y) = input.scroll_pixels();
+        let wheel = -(scroll_y * WHEEL_ROWS + scroll_pixels_y / ROW_H);
+        if contains(layout.list, cursor.0, cursor.1) && wheel != 0.0 {
             self.wheel += wheel;
             let steps = self.wheel.trunc() as i32;
             self.wheel -= steps as f32;

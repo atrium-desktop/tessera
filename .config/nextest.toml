@@ -58,7 +58,7 @@ platform = "cfg(unix)"
 setup = "mcp-binary"
 
 [[profile.default.scripts]]
-filter = 'package(tessera-tests) and test(/^(command_entry|display_mirror|shell_client|cast_networkmanager|tray_smoke)::/)'
+filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|shell_client|cast_networkmanager|tray_smoke)::/)'
 platform = "cfg(unix)"
 setup = "workspace-binaries"
 
@@ -68,12 +68,12 @@ platform = "cfg(unix)"
 setup = "mcp-binary"
 
 [[profile.ci.scripts]]
-filter = 'package(tessera-tests) and test(/^(command_entry|display_mirror|shell_client|cast_networkmanager|tray_smoke)::/)'
+filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|shell_client|cast_networkmanager|tray_smoke)::/)'
 platform = "cfg(unix)"
 setup = "workspace-binaries"
 
 # CI can use software Vulkan for the full-resolution offscreen workload.
 [[profile.ci.overrides]]
-filter = 'package(tessera-composite) and test(measure_covered_video_composition)'
+filter = 'package(tessera-composite) and test(perf_suite::measure_standard_composition_matrix)'
 slow-timeout = { period = "60s", terminate-after = 3 }
 retries = 0

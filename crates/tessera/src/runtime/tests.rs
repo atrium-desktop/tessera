@@ -349,6 +349,7 @@ fn a_draining_battery_caps_glass_through_the_runtime_ceilings() {
         battery: Some(BatteryStatus {
             percent: 12,
             charging: false,
+            time: tessera_desktop::system::BatteryTime::Unknown,
         }),
         power: PowerState {
             on_battery: true,

@@ -219,10 +219,9 @@ impl Chrome for ConfirmPrompt {
         if !self.active {
             return;
         }
-        let raw = input.as_raw();
-        let display = (raw.display_size.x, raw.display_size.y);
-        let cursor = raw.cursor;
-        let pressed = raw.mouse_pressed.first().copied().unwrap_or(false);
+        let display = input.display_size();
+        let cursor = input.cursor();
+        let pressed = input.mouse_pressed(optics_ui::MouseButton::Left);
         let design = self.design;
         let layout = self.layout(display);
 
@@ -293,8 +292,8 @@ impl Chrome for ConfirmPrompt {
 
         match self.style {
             ConfirmPickStyle::YesNo => {
-                let cancel_hovered = contains(layout.cancel, cursor.x, cursor.y);
-                let accept_hovered = contains(layout.accept, cursor.x, cursor.y);
+                let cancel_hovered = contains(layout.cancel, cursor.0, cursor.1);
+                let accept_hovered = contains(layout.accept, cursor.0, cursor.1);
                 render_action_button(
                     frame,
                     "tessera-confirm-prompt-cancel",
@@ -319,7 +318,7 @@ impl Chrome for ConfirmPrompt {
                     frame,
                     "tessera-confirm-prompt",
                     &layout.grant,
-                    (cursor.x, cursor.y),
+                    cursor,
                     &design,
                 );
             }
@@ -328,7 +327,7 @@ impl Chrome for ConfirmPrompt {
         frame.set_theme(original_theme);
 
         if pressed {
-            self.press_at(cursor.x, cursor.y, display, out);
+            self.press_at(cursor.0, cursor.1, display, out);
         }
     }
 

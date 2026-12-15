@@ -179,25 +179,13 @@ pub struct OffscreenShmTarget {
 
 impl OffscreenShmTarget {
     pub fn new(device: &optics_gfx::Device, width: u32, height: u32) -> Result<Self, String> {
-        let surface =
-            optics_gfx::Surface::offscreen_readback(device, width, height).map_err(|error| {
-                format!(
-                    "allocate offscreen stream target: {error}{}",
-                    crate::presentation::gfx_last_error_detail()
-                )
-            })?;
-        surface.prepare_readback().map_err(|error| {
-            format!(
-                "prepare offscreen stream readback: {error}{}",
-                crate::presentation::gfx_last_error_detail()
-            )
-        })?;
-        let canvas = optics_gfx::Canvas::new(&surface).map_err(|error| {
-            format!(
-                "create offscreen stream canvas: {error}{}",
-                crate::presentation::gfx_last_error_detail()
-            )
-        })?;
+        let surface = optics_gfx::Surface::offscreen_readback(device, width, height)
+            .map_err(|error| format!("allocate offscreen stream target: {error}"))?;
+        surface
+            .prepare_readback()
+            .map_err(|error| format!("prepare offscreen stream readback: {error}"))?;
+        let canvas = optics_gfx::Canvas::new(&surface)
+            .map_err(|error| format!("create offscreen stream canvas: {error}"))?;
         Ok(Self { surface, canvas })
     }
 }
@@ -265,18 +253,9 @@ pub fn enumerate_slot_ring(
     height: u32,
 ) -> Result<DmabufCapture, String> {
     let surface = optics_gfx::Surface::offscreen_dmabuf(device, width, height, &[modifier])
-        .map_err(|error| {
-            format!(
-                "capture surface: {error}{}",
-                crate::presentation::gfx_last_error_detail()
-            )
-        })?;
-    let mut canvas = optics_gfx::Canvas::new(&surface).map_err(|error| {
-        format!(
-            "capture canvas: {error}{}",
-            crate::presentation::gfx_last_error_detail()
-        )
-    })?;
+        .map_err(|error| format!("capture surface: {error}"))?;
+    let mut canvas =
+        optics_gfx::Canvas::new(&surface).map_err(|error| format!("capture canvas: {error}"))?;
     let mut fds: Vec<Option<OwnedFd>> = (0..STREAM_SLOT_COUNT).map(|_| None).collect();
     let mut stride = None;
     for (expected_slot, slot_fd) in fds.iter_mut().enumerate() {
@@ -296,12 +275,9 @@ pub fn enumerate_slot_ring(
             .map_err(|error| format!("capture slot clear: {error}"))?;
         // Blocking export: start-up latency is acceptable, and the ring
         // order is the slot order.
-        let dmabuf = surface.export_dmabuf_pooled().map_err(|error| {
-            format!(
-                "capture slot export: {error}{}",
-                crate::presentation::gfx_last_error_detail()
-            )
-        })?;
+        let dmabuf = surface
+            .export_dmabuf_pooled()
+            .map_err(|error| format!("capture slot export: {error}"))?;
         if dmabuf.slot as usize != expected_slot {
             return Err(format!(
                 "capture ring visited slot {}, expected {expected_slot}",
@@ -354,12 +330,7 @@ pub fn submit_capture_frame(
     let dmabuf_export = dmabuf
         .surface
         .export_dmabuf_pooled_explicit()
-        .map_err(|error| {
-            BlitFailure::Submitted(format!(
-                "capture slot export: {error}{}",
-                crate::presentation::gfx_last_error_detail()
-            ))
-        })?;
+        .map_err(|error| BlitFailure::Submitted(format!("capture slot export: {error}")))?;
     if dmabuf_export.slot as usize >= dmabuf.ring.states.len() {
         return Err(BlitFailure::Submitted(format!(
             "capture export reported out-of-ring slot {}",
@@ -431,21 +402,12 @@ pub fn blit_presented_frame(
             },
         )
     };
-    let source = import.map_err(|error| {
-        BlitFailure::Retryable(format!(
-            "import presented dma-buf: {error}{}",
-            crate::presentation::gfx_last_error_detail()
-        ))
-    })?;
+    let source = import
+        .map_err(|error| BlitFailure::Retryable(format!("import presented dma-buf: {error}")))?;
     let mut frame = dmabuf
         .surface
         .begin_frame_timeout(STREAM_ACQUIRE_TIMEOUT_NS)
-        .map_err(|error| {
-            BlitFailure::Retryable(format!(
-                "capture begin_frame: {error}{}",
-                crate::presentation::gfx_last_error_detail()
-            ))
-        })?;
+        .map_err(|error| BlitFailure::Retryable(format!("capture begin_frame: {error}")))?;
     let session = begin_opaque_frame(
         &mut dmabuf.canvas,
         &mut frame,
@@ -513,12 +475,7 @@ pub fn render_offscreen_stream_shm(
     let mut frame = target
         .surface
         .begin_frame_timeout(STREAM_ACQUIRE_TIMEOUT_NS)
-        .map_err(|error| {
-            format!(
-                "begin offscreen stream frame: {error}{}",
-                crate::presentation::gfx_last_error_detail()
-            )
-        })?;
+        .map_err(|error| format!("begin offscreen stream frame: {error}"))?;
     let session = begin_opaque_frame(&mut target.canvas, &mut frame, clear)
         .map_err(|error| format!("begin offscreen stream pass: {error}"))?;
     painter.paint_offscreen_frame(device, &session, offscreen_target, geometry, cursor);
@@ -551,12 +508,7 @@ pub fn render_offscreen_stream_dmabuf(
     let mut frame = dmabuf
         .surface
         .begin_frame_timeout(STREAM_ACQUIRE_TIMEOUT_NS)
-        .map_err(|error| {
-            BlitFailure::Retryable(format!(
-                "capture begin_frame: {error}{}",
-                crate::presentation::gfx_last_error_detail()
-            ))
-        })?;
+        .map_err(|error| BlitFailure::Retryable(format!("capture begin_frame: {error}")))?;
     let session = begin_opaque_frame(&mut dmabuf.canvas, &mut frame, clear)
         .map_err(|error| BlitFailure::Retryable(format!("capture pass: {error}")))?;
     painter.paint_offscreen_frame(device, &session, offscreen_target, geometry, cursor);

@@ -405,7 +405,7 @@ mod tests {
     #[test]
     fn bundled_alpine_planes_decode_as_a_scene() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/wallpapers/parallax-alpine");
+            .join("../../docs/examples/parallax-wallpaper/layers");
         let specs = [
             ParallaxLayerSpec::new(root.join("far.png"), 0.0),
             ParallaxLayerSpec::new(root.join("mid.png"), 0.45),

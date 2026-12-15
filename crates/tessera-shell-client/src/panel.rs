@@ -45,10 +45,9 @@ impl Dispatch<TesseraShellPanelV1, ()> for App {
                 });
                 app.dirty = true;
             }
-            tessera_shell_panel_v1::Event::ShowGlance => {
-                app.shell.show_glance_hud();
-                app.dirty = true;
-            }
+            // Retired in version 5: the Glance HUD observes workspace
+            // switches itself (ADR-0312). The compositor never sends it.
+            tessera_shell_panel_v1::Event::ShowGlance => {}
             tessera_shell_panel_v1::Event::BatteryAlert { percent, critical } => {
                 app.shell
                     .start_battery_alert(tessera_shell::component::BatteryAlertParams {
@@ -78,6 +77,9 @@ impl Dispatch<TesseraShellPanelV1, ()> for App {
                     (Surface::Pivot, PresentMode::Toggle) => shell.toggle_pivot(),
                     (Surface::Pivot, PresentMode::Open) => shell.open_pivot(),
                     (Surface::Pivot, PresentMode::Close) => shell.close_pivot(),
+                    (Surface::Glance, PresentMode::Toggle) => shell.toggle_glance_hud(),
+                    (Surface::Glance, PresentMode::Open) => shell.open_glance_hud(),
+                    (Surface::Glance, PresentMode::Close) => shell.close_glance_hud(),
                 }
                 app.dirty = true;
             }

@@ -24,6 +24,7 @@ optics-window-pacing = ["dep:tessera-wayland"]
 native = [
     "window-pacing",
     "dep:tessera-composite",
+    "dep:tessera-image",
     "dep:tessera-shell",
     "dep:optics-ui",
     "dep:tessera-dbus",
@@ -52,6 +53,7 @@ tessera-test-support.workspace = true
 # caster's radio; gated with `native` alongside the other zbus suites.
 tessera-cast = { workspace = true, optional = true }
 tessera-composite = { workspace = true, optional = true }
+tessera-image = { workspace = true, optional = true }
 tessera-shell = { workspace = true, optional = true, default-features = false, features = [
     "chrome-tray",
 ] }

@@ -393,12 +393,13 @@ impl AppMenu {
         let Some(target) = self.target.clone() else {
             return;
         };
-        let raw = input.as_raw();
-        let display = (raw.display_size.x, raw.display_size.y);
-        let pointer = (raw.cursor.x, raw.cursor.y);
+        let display = input.display_size();
+        let pointer = input.cursor();
 
-        let left_pressed = raw.mouse_pressed.first().copied().unwrap_or(false);
-        let any_pressed = raw.mouse_pressed.iter().copied().any(|pressed| pressed);
+        let left_pressed = input.mouse_pressed(optics_ui::MouseButton::Left);
+        let any_pressed = left_pressed
+            || input.mouse_pressed(optics_ui::MouseButton::Right)
+            || input.mouse_pressed(optics_ui::MouseButton::Middle);
         if !self.just_opened && any_pressed && !self.contains(pointer.0, pointer.1, display) {
             self.dismiss();
             return;
@@ -1008,7 +1009,9 @@ fn render_menu_contents(
                                         ..Default::default()
                                     })
                                     .show(|frame| match row.mark {
-                                        LeadingMark::Check => frame.icon(Glyph::Check, 11.0),
+                                        LeadingMark::Check => {
+                                            frame.icon(optics_ui::Icon::Check, 11.0)
+                                        }
                                         LeadingMark::Minimized => {
                                             frame.label_with(
                                                 "–",

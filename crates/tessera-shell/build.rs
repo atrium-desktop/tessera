@@ -1,12 +1,13 @@
 //! Propagate the Optics native-library paths to this crate's test harness.
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
     let manifest_dir = std::path::PathBuf::from(
         std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR"),
     );
     let debug_assets = std::env::var_os("TESSERA_AVATAR_DEBUG_DIR")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| manifest_dir.join("../../assets/debug/persona"));
+        .unwrap_or_else(|| manifest_dir.join("../tessera-avatar/assets/debug"));
     let debug_vrm = debug_assets.join("avatar.vrm");
     let debug_vrma = debug_assets.join("avatar.vrma");
     let debug_motions = debug_assets.join("motions");
@@ -44,7 +45,9 @@ fn main() {
         }
     }
     if !rpath_dirs.is_empty() {
-        println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+            println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
+        }
         for dir in &rpath_dirs {
             println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
         }

@@ -83,7 +83,7 @@ fn enabled_debug_asset_dir() -> Option<PathBuf> {
         return Some(PathBuf::from(dir));
     }
     if std::env::var_os("TESSERA_AVATAR_DEBUG_ASSETS").is_some_and(|value| !value.is_empty()) {
-        return Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/debug/persona"));
+        return Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/debug"));
     }
     None
 }
@@ -136,12 +136,12 @@ mod tests {
         let config = PortraitConfig::from_roots(
             PathBuf::from("/data/tessera/avatars"),
             None,
-            Some(PathBuf::from("/src/assets/debug/persona")),
+            Some(PathBuf::from("/src/crates/tessera-avatar/assets/debug")),
         );
         assert!(matches!(
             &config.candidates()[0],
             PortraitCandidate::Vrm { model, .. }
-                if model.ends_with("assets/debug/persona/avatar.vrm")
+                if model.ends_with("crates/tessera-avatar/assets/debug/avatar.vrm")
         ));
     }
 

@@ -157,7 +157,7 @@ impl WindowSwitcher {
         session_order: &[WindowId],
         selected: Option<WindowId>,
     ) -> Option<WindowSwitcherPresentation> {
-        let dt = input.as_raw().dt_seconds.max(0.0);
+        let dt = input.dt().max(0.0);
         self.advance_visibility(dt);
         if self.visibility <= 0.001 && !self.open {
             self.presentation = None;
@@ -369,10 +369,10 @@ impl WindowSwitcher {
         // in its own pass; both must agree that the selected card is on top.
         cards.sort_by_key(|card| Some(card.window) == selected);
 
-        let raw = input.as_raw();
+        let (cx, cy) = input.cursor();
         let previous_hovered = self.hovered;
-        self.hovered = if self.open && contains(panel, raw.cursor.x, raw.cursor.y) {
-            preview::hit_test(&cards, selected, raw.cursor.x, raw.cursor.y)
+        self.hovered = if self.open && contains(panel, cx, cy) {
+            preview::hit_test(&cards, selected, cx, cy)
         } else {
             None
         };
@@ -453,11 +453,10 @@ impl Chrome for WindowSwitcher {
             return;
         };
 
-        let raw = input.as_raw();
         // Hover is resolved in `prepare`, before the damage assessment reads
         // `anim_pending`; a pointer move that crosses a card must repaint the
         // frame that observes it, not the following one.
-        let pressed = raw.mouse_pressed.first().copied().unwrap_or(false);
+        let pressed = input.mouse_pressed(optics_ui::MouseButton::Left);
         if self.open && pressed {
             if let Some(id) = self.hovered
                 && windows

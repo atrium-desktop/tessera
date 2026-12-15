@@ -265,6 +265,7 @@ pub trait Backend {
 }
 
 pub mod drm;
+pub mod headless;
 pub mod host;
 pub mod nested;
 pub mod sync;

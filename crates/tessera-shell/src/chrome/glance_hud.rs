@@ -1,51 +1,141 @@
-//! Transient read-only Glance HUD (ADR-0255).
+//! The Glance HUD: one floating status body at its Hot Zone mount (ADR-0312).
 //!
-//! Raised on demand by `Double Super`, a workspace switch, or its mounted Hot
-//! Zone (top edge by default). Displays wall-clock time, workspace position,
-//! and host-reported ambient machine status (Wi-Fi, Bluetooth, battery, audio
-//! level/mute, Do Not Disturb) in a compact floating pill near the top centre,
-//! then fades out cleanly with zero idle cost.
+//! It appears in two forms:
+//!
+//! - **A moment**: one reading raised by a change, shown for about two
+//!   seconds and never taking input. Host and compositor readings (volume,
+//!   brightness, a wireless or Bluetooth link, an audio output, a battery
+//!   crossing `[battery] warn_at`; formerly the system OSD), and the HUD's own
+//!   output switching workspace, which the HUD observes in the workspace
+//!   snapshot. A newer moment replaces the current one.
+//! - **The card**: a summary opened by a click on the component's Hot Zone,
+//!   `Double Super` or its key binding, which also close it: the time and
+//!   date, workspace dots, icons for the readings that differ from normal, and
+//!   a battery gauge with what its level means in time. Like a popup, it stays
+//!   until dismissed and a press anywhere outside it closes it; a click on it
+//!   opens the Control Center. A reading that arrives while it is open is shown
+//!   inside it for a moment instead of replacing it.
+//!
+//! The body grows out of the mounted edge, reshapes between forms, and folds
+//! back into the edge when it leaves. Recording and the microphone are not the
+//! HUD's: the always-on [`super::PrivacyIndicator`] reports them (ADR-0313).
 //!
 //! Invariants enforced:
-//! - `[INV-GLANCE-01]` Never captures pointer or keyboard input.
-//! - `[INV-GLANCE-02]` Zero idle cost when dismissed (no damage, no frame clock).
+//! - `[INV-GLANCE-01]` A moment never takes input; the open card takes the
+//!   pointer over the output, so an outside press dismisses it, and never the
+//!   keyboard.
+//! - `[INV-GLANCE-02]` Zero idle cost: once folded, no composition, damage,
+//!   frames, wake or input region.
 
-use optics_ui::{Align, Frame, Input, LayoutOpts, Rect};
+use optics_ui::{Align, CornerRadii, Frame, Input, Rect};
 use tessera_design::{Design, SurfaceRole, materials};
-use tessera_desktop::hot_zone::{HotZoneCapability, HotZoneTarget};
-use tessera_desktop::system::{BluetoothLinkState, SystemStatus, WifiLinkState};
+use tessera_desktop::hot_zone::{HotZoneBinding, HotZoneCapability, HotZoneTarget};
+use tessera_desktop::system::SystemStatus;
 use tessera_desktop::window::Window;
-use tessera_desktop::workspace::WorkspaceSnapshot;
-use tessera_i18n::{Localizer, Message};
+use tessera_desktop::workspace::{WorkspaceId, WorkspaceSnapshot};
+use tessera_i18n::Localizer;
 
+use std::time::{Duration, Instant};
+
+use super::glance::{
+    Anchor, CARD_DOTS_H, CARD_ICON, CARD_ICON_GAP, CARD_LINE_H, CARD_PAD, CARD_TIME_H, GAUGE_H,
+    GAUGE_SPAN, GAUGE_W, MAX_DOTS, MOMENT_BAR_GAP, MOMENT_BAR_H, MOMENT_DETAIL_H, MOMENT_GLYPH,
+    MOMENT_PAD, MOMENT_TITLE_H, MomentBody, Readings, card_size, chrome_output, dots_at, fill_at,
+    gauge_at, mark_at, moment_size, text_at,
+};
 use crate::clock::clock_strings;
-use crate::component::{Chrome, ChromeCommand, ChromeEvents, ChromeUpdate};
+use crate::component::{Chrome, ChromeCommand, ChromeEvents, ChromeUpdate, full_output_region};
+use crate::widgets::geom::contains;
+use crate::widgets::motion::blend;
 
-/// Total on-screen lifetime of one Glance HUD raise (ms).
-const GLANCE_TTL_MS: u64 = 2_400;
-/// Solid hold duration before the exit fade begins (ms).
-const GLANCE_HOLD_MS: u64 = 1_800;
-/// Exit fade duration (ms).
-const GLANCE_FADE_MS: u64 = GLANCE_TTL_MS - GLANCE_HOLD_MS;
-/// Top inset below the output top edge (logical px).
-const GLANCE_TOP_INSET: f32 = 16.0;
-/// Fixed pill height (logical px).
-const GLANCE_HEIGHT: f32 = 40.0;
-/// Horizontal padding inside the pill.
-const GLANCE_PAD_X: f32 = 16.0;
-/// Retirement drain frames after the HUD fades to zero (ADR-0227).
+/// How long a moment holds before it folds. Long enough to read a two-word
+/// headline and a number.
+const MOMENT: Duration = Duration::from_millis(2_200);
+/// Body follow rate: about 200 ms to grow, reshape or fold.
+const BODY_RATE: f32 = 18.0;
+/// The body has arrived when every edge is within this distance (px).
+const SETTLED_PX: f32 = 0.5;
+/// Content fades in over the last stretch of the body's travel (px).
+const CONTENT_FADE_PX: f32 = 24.0;
+/// Retirement drain frames after the body folds (ADR-0227).
 const RETIRE_DRAIN_FRAMES: u8 = 4;
 
-/// Read-only transient Glance HUD component.
+/// What the body is showing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Form {
+    Moment(MomentBody),
+    /// The card, with a reading shown inside it until it expires.
+    Card(Option<MomentBody>),
+}
+
+fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
+    let mix = |a: f32, b: f32| a + (b - a) * t;
+    Rect {
+        x: mix(a.x, b.x),
+        y: mix(a.y, b.y),
+        w: mix(a.w, b.w),
+        h: mix(a.h, b.h),
+    }
+}
+
+fn distance(a: Rect, b: Rect) -> f32 {
+    [
+        (a.x - b.x).abs(),
+        (a.y - b.y).abs(),
+        (a.x + a.w - b.x - b.w).abs(),
+        (a.y + a.h - b.y - b.h).abs(),
+    ]
+    .into_iter()
+    .fold(0.0, f32::max)
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x.min(b.x);
+    let y0 = a.y.min(b.y);
+    Rect {
+        x: x0,
+        y: y0,
+        w: (a.x + a.w).max(b.x + b.w) - x0,
+        h: (a.y + a.h).max(b.y + b.h) - y0,
+    }
+}
+
+/// Time until the wall clock's next minute, when the card's time changes.
+fn until_next_minute() -> Duration {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    Duration::from_millis(60_000 - (now.as_millis() % 60_000) as u64)
+}
+
+/// The Glance HUD chrome component.
 pub struct GlanceHud {
-    active: bool,
-    raised_ms: u64,
-    now_ms: u64,
+    /// What is wanted on screen; `None` folds the body away.
+    form: Option<Form>,
+    /// When the current moment, or the card's inline reading, expires.
+    ///
+    /// Timers read the monotonic clock, never the frame delta: the host clamps
+    /// `dt` for motion, so a timer summing it would outlive its deadline by
+    /// every idle gap it slept through.
+    until: Option<Instant>,
+    /// The body's live box, `None` while folded away.
+    body: Option<Rect>,
+    /// The box the body has to repaint from on the next frame.
+    previous: Option<Rect>,
+    /// The size of the last form shown, so a fold heads to its own edge.
+    fold_size: (f32, f32),
     retire_frames: u8,
-    last_rect: Option<Rect>,
+    mount: Option<HotZoneBinding>,
     system_status: SystemStatus,
+    /// The HUD's output and the workspace it showed, so a switch there raises
+    /// the workspace moment. A different output is a hotplug, not a switch.
+    workspace_seen: Option<(String, WorkspaceId)>,
+    /// Immersive chrome owns the output; the card stands aside.
+    immersive: bool,
     reduced_motion: bool,
     design: Design,
+    display: (f32, f32),
+    readings: Readings,
 }
 
 impl Default for GlanceHud {
@@ -58,125 +148,394 @@ impl GlanceHud {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            active: false,
-            raised_ms: 0,
-            now_ms: 0,
+            form: None,
+            until: None,
+            body: None,
+            previous: None,
+            fold_size: (0.0, 0.0),
             retire_frames: 0,
-            last_rect: None,
+            mount: None,
             system_status: SystemStatus::default(),
+            workspace_seen: None,
+            immersive: false,
             reduced_motion: false,
             design: Design::dark(),
+            display: (0.0, 0.0),
+            readings: Readings::default(),
         }
     }
 
-    /// Raise (or refresh the hold timer of) the Glance HUD.
-    pub fn show(&mut self) {
-        self.active = true;
-        self.raised_ms = self.now_ms;
-        self.retire_frames = 0;
+    /// Raise a moment. An open card keeps its place and shows the reading
+    /// inside; the workspace moment it does not need, its dots already move.
+    fn moment(&mut self, moment: MomentBody, now: Instant) {
+        match &mut self.form {
+            Some(Form::Card(_)) if moment == MomentBody::Workspace => return,
+            Some(Form::Card(inline)) => *inline = Some(moment),
+            _ => self.form = Some(Form::Moment(moment)),
+        }
+        self.until = Some(now + MOMENT);
+    }
+
+    /// Retire the moment, or the card's inline reading, once due.
+    fn expire(&mut self, now: Instant) {
+        if self.until.is_none_or(|until| now < until) {
+            return;
+        }
+        self.until = None;
+        match &mut self.form {
+            Some(Form::Moment(_)) => self.form = None,
+            Some(Form::Card(inline)) => *inline = None,
+            None => {}
+        }
+    }
+
+    /// Open the card, replacing a moment. Not while immersive chrome (Pivot,
+    /// a sheet, the Overview, a modal prompt) owns the output: the card would
+    /// open beneath it and share its pointer.
+    pub fn open(&mut self) {
+        if !self.card_open() && !self.immersive {
+            self.form = Some(Form::Card(None));
+            self.until = None;
+        }
+    }
+
+    pub fn close(&mut self) {
+        if self.card_open() {
+            self.form = None;
+        }
+    }
+
+    pub fn toggle(&mut self) {
+        if self.card_open() {
+            self.close();
+        } else {
+            self.open();
+        }
     }
 
     #[must_use]
-    pub fn is_visible(&self) -> bool {
-        self.active && self.now_ms.saturating_sub(self.raised_ms) < GLANCE_TTL_MS
+    pub fn card_open(&self) -> bool {
+        matches!(self.form, Some(Form::Card(_)))
     }
 
-    fn opacity_at(&self, age_ms: u64) -> f32 {
-        if age_ms <= GLANCE_HOLD_MS {
-            1.0
-        } else if age_ms >= GLANCE_TTL_MS {
-            0.0
-        } else if self.reduced_motion {
-            1.0
-        } else {
-            let t = (age_ms - GLANCE_HOLD_MS) as f32 / GLANCE_FADE_MS as f32;
-            1.0 - crate::widgets::motion::smoothstep(t)
+    fn anchor(&self) -> Anchor {
+        Anchor::resolve(self.mount, self.display)
+    }
+
+    /// The card's own height, without an inline reading.
+    fn card_height(&self) -> f32 {
+        card_size(&self.readings).1
+    }
+
+    fn size(&self, form: &Form) -> (f32, f32) {
+        match form {
+            Form::Moment(moment) => moment_size(moment, &self.readings),
+            Form::Card(None) => card_size(&self.readings),
+            // The reading continues the card below its content.
+            Form::Card(Some(inline)) => {
+                let (w, h) = card_size(&self.readings);
+                (w, h + moment_size(inline, &self.readings).1 - CARD_PAD)
+            }
         }
     }
 
-    /// Format the compact ambient readout line for the current snapshots.
-    ///
-    /// Every label goes through `i18n`: the HUD is user-facing chrome and
-    /// ships in every catalog locale.
-    fn format_summary(
+    /// Where the wanted form sits.
+    fn target(&self) -> Option<Rect> {
+        let form = self.form.as_ref()?;
+        Some(self.anchor().place(self.size(form), self.display))
+    }
+
+    /// The point the body grows from and folds into: the middle of the
+    /// mounted edge of the form it shows, or showed last.
+    fn origin(&self) -> Rect {
+        let size = self
+            .form
+            .as_ref()
+            .map_or(self.fold_size, |form| self.size(form));
+        self.anchor().origin(size, self.display)
+    }
+
+    fn goal(&self) -> Rect {
+        self.target().unwrap_or_else(|| self.origin())
+    }
+
+    fn animating(&self) -> bool {
+        match self.body {
+            Some(body) => distance(body, self.goal()) > SETTLED_PX,
+            None => self.form.is_some(),
+        }
+    }
+
+    fn halo(&self, rect: Rect) -> Rect {
+        materials::elevation_bounds(&self.design, SurfaceRole::Chip, rect, 1.0)
+    }
+
+    /// Raise the workspace moment when the HUD's own output switched.
+    fn observe_workspace(&mut self, workspaces: &WorkspaceSnapshot, now: Instant) {
+        let seen = chrome_output(&self.system_status, workspaces)
+            .and_then(|output| Some((output.connector.clone(), output.current?)));
+        if let (Some((was_on, was)), Some((on, is))) = (&self.workspace_seen, &seen)
+            && was_on == on
+            && was != is
+        {
+            self.moment(MomentBody::Workspace, now);
+        }
+        self.workspace_seen = seen;
+    }
+
+    fn render_moment(
         &self,
-        workspaces: &WorkspaceSnapshot,
+        frame: &mut Frame,
+        rect: Rect,
+        moment: &MomentBody,
+        opacity: f32,
         i18n: &Localizer,
-    ) -> (String, String, String) {
-        let (time, _date) = clock_strings();
-
-        let (current, total) = workspaces.outputs.first().map_or((1, 1), |output| {
-            let total = output.workspaces.len().max(1);
-            let current = output
-                .current
-                .and_then(|id| output.workspaces.iter().position(|ws| ws.id == id))
-                .map_or(1, |i| i + 1);
-            (current, total)
-        });
-        let ws_text = i18n.glance_workspace_position(current, total);
-
-        let status = &self.system_status;
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(wifi_enabled) = status.wifi_enabled {
-            let label = match status.wifi_state {
-                WifiLinkState::Connected => status
-                    .wifi_ssid
-                    .clone()
-                    .unwrap_or_else(|| i18n.text(Message::Wifi).to_string()),
-                WifiLinkState::Connecting | WifiLinkState::Scanning => {
-                    format!("{}…", i18n.text(Message::Wifi))
-                }
-                WifiLinkState::Disconnected | WifiLinkState::Disabled if wifi_enabled => {
-                    i18n.text(Message::Wifi).to_string()
-                }
-                WifiLinkState::Disconnected | WifiLinkState::Disabled => i18n.wireless_disabled(),
+    ) {
+        let design = &self.design;
+        let base = frame.opacity();
+        frame.set_opacity(base * opacity);
+        let inner = Rect {
+            x: rect.x + MOMENT_PAD,
+            y: rect.y + MOMENT_PAD,
+            w: rect.w - MOMENT_PAD * 2.0,
+            h: rect.h - MOMENT_PAD * 2.0,
+        };
+        let head = Rect {
+            h: MOMENT_TITLE_H,
+            ..inner
+        };
+        mark_at(
+            frame,
+            "tessera-glance-moment-mark",
+            Rect {
+                x: head.x,
+                y: head.y + (head.h - MOMENT_GLYPH) * 0.5,
+                w: MOMENT_GLYPH,
+                h: MOMENT_GLYPH,
+            },
+            moment.mark(&self.system_status),
+            design,
+        );
+        let text_x = head.x + MOMENT_GLYPH + 10.0;
+        let level = moment.level();
+        // The headline already carries any number ("Volume · 40%"); the bar
+        // below shows the level.
+        text_at(
+            frame,
+            "tessera-glance-moment-title",
+            Rect {
+                x: text_x,
+                w: head.x + head.w - text_x,
+                ..head
+            },
+            &moment.title(&self.readings, i18n),
+            design.typography.label,
+            500.0,
+            design.colors.menu_text,
+            Align::Start,
+        );
+        let mut y = head.y + head.h;
+        if let Some(detail) = moment.detail() {
+            text_at(
+                frame,
+                "tessera-glance-moment-detail",
+                Rect {
+                    x: text_x,
+                    y,
+                    w: head.x + head.w - text_x,
+                    h: MOMENT_DETAIL_H,
+                },
+                detail,
+                design.typography.footnote,
+                0.0,
+                design.colors.menu_text.with_alpha(160),
+                Align::Start,
+            );
+            y += MOMENT_DETAIL_H;
+        }
+        y += MOMENT_BAR_GAP;
+        let bar = Rect {
+            x: inner.x,
+            y,
+            w: inner.w,
+            h: MOMENT_BAR_H,
+        };
+        if let Some(level) = level {
+            // The bar turns a number into a feeling; the critical tone is the
+            // one the compositor escalated.
+            fill_at(
+                frame,
+                "tessera-glance-moment-track",
+                bar,
+                design.colors.slider_track,
+                MOMENT_BAR_H * 0.5,
+            );
+            let fill = match moment {
+                MomentBody::Reading(params) if params.critical => design.colors.critical,
+                _ => design.colors.slider_fill,
             };
-            parts.push(label);
+            fill_at(
+                frame,
+                "tessera-glance-moment-fill",
+                Rect {
+                    w: (bar.w * f32::from(level.min(100)) / 100.0).round(),
+                    ..bar
+                },
+                fill,
+                MOMENT_BAR_H * 0.5,
+            );
+        } else if matches!(moment, MomentBody::Workspace)
+            && (2..=MAX_DOTS).contains(&self.readings.workspace.1)
+        {
+            dots_at(
+                frame,
+                "tessera-glance-moment-dot",
+                bar,
+                self.readings.workspace,
+                design,
+            );
         }
-        if let Some(bt_enabled) = status.bluetooth_enabled {
-            let connected = status
-                .bluetooth_devices
-                .iter()
-                .filter(|d| d.connected)
-                .count();
-            let label = match status.bluetooth_state {
-                BluetoothLinkState::Connected if connected > 1 => {
-                    format!("{} ·{connected}", i18n.text(Message::Bluetooth))
-                }
-                _ if bt_enabled => i18n.text(Message::Bluetooth).to_string(),
-                _ => i18n.bluetooth_disabled(),
-            };
-            parts.push(label);
-        }
-        if let Some(bat) = &status.battery {
-            parts.push(if bat.charging {
-                i18n.charging_battery(bat.percent)
-            } else {
-                format!("{}%", bat.percent)
-            });
-        }
-        if let Some(vol) = status.volume {
-            parts.push(if status.muted {
-                i18n.text(Message::Muted).to_string()
-            } else {
-                i18n.volume_level(vol)
-            });
-        }
-        if status.do_not_disturb {
-            parts.push(i18n.text(Message::DoNotDisturb).to_string());
-        }
-
-        (time, ws_text, parts.join("  ·  "))
+        frame.set_opacity(base);
     }
 
-    fn pill_rect(display: (f32, f32), width: f32) -> Rect {
-        let w = width.clamp(220.0, (display.0 - 32.0).max(220.0));
-        Rect {
-            x: ((display.0 - w) * 0.5).max(0.0),
-            y: GLANCE_TOP_INSET,
-            w,
-            h: GLANCE_HEIGHT,
+    fn render_card(&self, frame: &mut Frame, rect: Rect, opacity: f32, i18n: &Localizer) {
+        let design = &self.design;
+        let readings = &self.readings;
+        let base = frame.opacity();
+        frame.set_opacity(base * opacity);
+        let (time, date) = clock_strings();
+        let inner = Rect {
+            x: rect.x + CARD_PAD,
+            y: rect.y + CARD_PAD,
+            w: rect.w - CARD_PAD * 2.0,
+            h: rect.h - CARD_PAD * 2.0,
+        };
+        let secondary = design.colors.menu_text.with_alpha(160);
+
+        // Row one: the time, then the status icons and the battery.
+        let top = Rect {
+            h: CARD_TIME_H,
+            ..inner
+        };
+        text_at(
+            frame,
+            "tessera-glance-time",
+            top,
+            &time,
+            design.typography.hero,
+            600.0,
+            design.colors.menu_text,
+            Align::Start,
+        );
+        let mut right = inner.x + inner.w;
+        if let Some(battery) = &readings.battery {
+            let percent_w = 34.0;
+            right -= percent_w;
+            text_at(
+                frame,
+                "tessera-glance-battery-percent",
+                Rect {
+                    x: right,
+                    w: percent_w,
+                    ..top
+                },
+                &format!("{}%", battery.percent),
+                design.typography.label,
+                500.0,
+                design.colors.menu_text,
+                Align::End,
+            );
+            right -= 4.0 + GAUGE_SPAN;
+            gauge_at(
+                frame,
+                Rect {
+                    x: right,
+                    y: top.y + (top.h - GAUGE_H) * 0.5,
+                    w: GAUGE_W,
+                    h: GAUGE_H,
+                },
+                battery,
+                design,
+            );
+            // Leave room for the charging bolt drawn left of the gauge.
+            right -= CARD_ICON_GAP + if battery.charging { 15.0 } else { 0.0 };
         }
+        for (i, mark) in readings.icons.iter().enumerate().rev() {
+            right -= CARD_ICON;
+            let cell = Rect {
+                x: right,
+                y: top.y + (top.h - CARD_ICON) * 0.5,
+                w: CARD_ICON,
+                h: CARD_ICON,
+            };
+            mark_at(
+                frame,
+                &format!("tessera-glance-icon-{i}"),
+                cell,
+                *mark,
+                design,
+            );
+            right -= CARD_ICON_GAP;
+        }
+
+        // Row two: the date, then what the battery level means.
+        let line = Rect {
+            y: top.y + top.h + 2.0,
+            h: CARD_LINE_H,
+            ..inner
+        };
+        let half = inner.w * 0.5;
+        text_at(
+            frame,
+            "tessera-glance-date",
+            Rect { w: half, ..line },
+            &date,
+            design.typography.footnote,
+            0.0,
+            secondary,
+            Align::Start,
+        );
+        if let Some(battery) = &readings.battery {
+            text_at(
+                frame,
+                "tessera-glance-battery-caption",
+                Rect {
+                    x: line.x + half,
+                    w: half,
+                    ..line
+                },
+                &battery.caption,
+                design.typography.footnote,
+                0.0,
+                secondary,
+                Align::End,
+            );
+        }
+
+        // Row three: where you are among the workspaces.
+        let (current, total) = readings.workspace;
+        if total > 1 {
+            let row = Rect {
+                y: line.y + line.h + 2.0,
+                h: CARD_DOTS_H - 2.0,
+                ..inner
+            };
+            if total > MAX_DOTS {
+                text_at(
+                    frame,
+                    "tessera-glance-workspace",
+                    row,
+                    &i18n.glance_workspace_position(current, total),
+                    design.typography.caption,
+                    0.0,
+                    secondary,
+                    Align::Center,
+                );
+            } else {
+                dots_at(frame, "tessera-glance-dot", row, readings.workspace, design);
+            }
+        }
+        frame.set_opacity(base);
     }
 }
 
@@ -190,8 +549,14 @@ impl Chrome for GlanceHud {
     }
 
     fn command(&mut self, command: &ChromeCommand<'_>, _out: &mut ChromeEvents) {
-        if matches!(command, ChromeCommand::ShowGlanceHud) {
-            self.show();
+        match command {
+            ChromeCommand::ShowOsd(params) => {
+                self.moment(MomentBody::Reading((**params).clone()), Instant::now());
+            }
+            ChromeCommand::ToggleGlanceHud => self.toggle(),
+            ChromeCommand::OpenGlanceHud => self.open(),
+            ChromeCommand::CloseGlanceHud => self.close(),
+            _ => {}
         }
     }
 
@@ -200,6 +565,15 @@ impl Chrome for GlanceHud {
             ChromeUpdate::SystemStatus(status) => self.system_status = status.clone(),
             ChromeUpdate::ReducedMotion(reduced) => self.reduced_motion = reduced,
             ChromeUpdate::Appearance(design) => self.design = *design,
+            ChromeUpdate::HotZones(policy) => {
+                self.mount = policy.mount_of(HotZoneTarget::GlanceHud);
+            }
+            ChromeUpdate::LauncherActive(immersive) => {
+                self.immersive = immersive;
+                if immersive {
+                    self.close();
+                }
+            }
             _ => {}
         }
     }
@@ -208,21 +582,34 @@ impl Chrome for GlanceHud {
         &mut self,
         input: &Input,
         _windows: &[Window],
-        _workspaces: &WorkspaceSnapshot,
+        workspaces: &WorkspaceSnapshot,
     ) {
-        let dt_ms = (input.as_raw().dt_seconds.max(0.0) * 1000.0) as u64;
-        self.now_ms = self.now_ms.saturating_add(dt_ms);
-        if self.active {
-            let age = self.now_ms.saturating_sub(self.raised_ms);
-            if age >= GLANCE_TTL_MS {
-                self.active = false;
-                self.retire_frames = RETIRE_DRAIN_FRAMES;
-            }
-        } else if self.retire_frames > 0 {
-            self.retire_frames -= 1;
-            if self.retire_frames == 0 {
-                self.last_rect = None;
-            }
+        let dt = input.dt().max(0.0);
+        let now = Instant::now();
+        self.display = input.display_size();
+        self.observe_workspace(workspaces, now);
+        self.expire(now);
+
+        self.previous = self.body;
+        if let Some(form) = &self.form {
+            self.fold_size = self.size(form);
+        }
+        if self.form.is_none() && self.body.is_none() {
+            self.retire_frames = self.retire_frames.saturating_sub(1);
+            return;
+        }
+        let goal = self.goal();
+        let from = self.body.unwrap_or_else(|| self.origin());
+        let mut next = lerp_rect(from, goal, blend(BODY_RATE, dt, self.reduced_motion));
+        if distance(next, goal) <= SETTLED_PX {
+            next = goal;
+        }
+        if self.form.is_none() && next == goal {
+            // Folded back into the edge: drain the vacated pixels.
+            self.body = None;
+            self.retire_frames = RETIRE_DRAIN_FRAMES;
+        } else {
+            self.body = Some(next);
         }
     }
 
@@ -233,76 +620,85 @@ impl Chrome for GlanceHud {
         _windows: &[Window],
         workspaces: &WorkspaceSnapshot,
         i18n: &Localizer,
-        _out: &mut ChromeEvents,
+        out: &mut ChromeEvents,
     ) {
-        if !self.active {
-            return;
-        }
-        let age = self.now_ms.saturating_sub(self.raised_ms);
-        let opacity = self.opacity_at(age);
-        if opacity <= 0.001 {
-            return;
-        }
+        self.display = input.display_size();
+        self.readings = Readings::derive(&self.system_status, workspaces, i18n);
 
-        let raw = input.as_raw();
-        let display = (raw.display_size.x, raw.display_size.y);
-        let (time, ws_text, status_text) = self.format_summary(workspaces, i18n);
-        let full_line = if status_text.is_empty() {
-            format!("{time}   |   {ws_text}")
-        } else {
-            format!("{time}   |   {ws_text}   |   {status_text}")
+        // The open card is a popup: a press on it goes where every reading
+        // has a control, a press anywhere else dismisses it.
+        let left_pressed = input.mouse_pressed(optics_ui::MouseButton::Left);
+        let any_pressed = left_pressed
+            || input.mouse_pressed(optics_ui::MouseButton::Right)
+            || input.mouse_pressed(optics_ui::MouseButton::Middle);
+        if self.card_open() && any_pressed {
+            let (cx, cy) = input.cursor();
+            let on_card = self.target().is_some_and(|card| contains(card, cx, cy));
+            if on_card && left_pressed {
+                out.open_control_center = true;
+            }
+            self.close();
+            out.scene_changed = true;
+        }
+        let Some(body) = self.body else {
+            return;
         };
 
-        let est_w = (full_line.chars().count() as f32 * 8.2 + GLANCE_PAD_X * 2.0 + 16.0)
-            .clamp(220.0, (display.0 - 32.0).max(220.0));
-        let rect = Self::pill_rect(display, est_w);
-        self.last_rect = Some(rect);
-
         let design = self.design;
-        frame.set_opacity(opacity);
-        let mut body = materials::surface(&design, SurfaceRole::Chip);
-        body.corner_radii = optics_ui::CornerRadii::uniform(GLANCE_HEIGHT * 0.5);
+        let mut style = materials::surface(&design, SurfaceRole::Chip);
+        style.corner_radii = CornerRadii::uniform(design.radii.card.min(body.h * 0.5).max(0.0));
+        // Growing from a point, the body also fades in with its size.
+        let full = self.target().unwrap_or(body);
+        let presence = ((body.w * body.h) / (full.w * full.h).max(1.0))
+            .sqrt()
+            .clamp(0.0, 1.0);
+        let base = frame.opacity();
+        frame.set_opacity(base * presence);
         materials::place_floating(
             frame,
             "tessera-glance-hud",
             SurfaceRole::Chip,
             &design,
-            rect,
-            opacity,
             body,
-            |frame| {
-                let original = frame.theme();
-                frame.set_theme(original.with_fg(design.colors.menu_text));
-                frame
-                    .row()
-                    .with_opts(&LayoutOpts {
-                        width: rect.w,
-                        height: rect.h,
-                        padding: optics_ui::Insets::all(GLANCE_PAD_X),
-                        cross: Align::Center,
-                        ..Default::default()
-                    })
-                    .show(|frame| {
-                        frame.label_with(
-                            &full_line,
-                            &optics_ui::LabelOpts {
-                                size: design.typography.label,
-                                ..Default::default()
-                            },
-                        );
-                    });
-                frame.set_theme(original);
-            },
+            presence,
+            style,
+            |_| {},
         );
-        frame.set_opacity(1.0);
+        frame.set_opacity(base);
+
+        // The content fades in over the last stretch of the body's travel.
+        let Some(target) = self.target() else {
+            return;
+        };
+        let content = (1.0 - distance(body, target) / CONTENT_FADE_PX).clamp(0.0, 1.0);
+        if content <= 0.001 {
+            return;
+        }
+        match self.form.clone() {
+            Some(Form::Card(inline)) => {
+                let card = Rect {
+                    h: self.card_height(),
+                    ..target
+                };
+                self.render_card(frame, card, content, i18n);
+                if let Some(inline) = inline {
+                    let reading = Rect {
+                        y: card.y + card.h - CARD_PAD,
+                        h: target.h - card.h + CARD_PAD,
+                        ..target
+                    };
+                    self.render_moment(frame, reading, &inline, content, i18n);
+                }
+            }
+            Some(Form::Moment(moment)) => {
+                self.render_moment(frame, target, &moment, content, i18n);
+            }
+            None => {}
+        }
     }
 
     fn anim_pending(&self) -> bool {
-        if !self.active || self.reduced_motion {
-            return false;
-        }
-        let age = self.now_ms.saturating_sub(self.raised_ms);
-        (GLANCE_HOLD_MS..GLANCE_TTL_MS).contains(&age)
+        self.animating()
     }
 
     fn damage_pending(&self) -> bool {
@@ -310,43 +706,62 @@ impl Chrome for GlanceHud {
     }
 
     fn requires_composition(&self) -> bool {
-        self.active || self.retire_frames > 0
+        self.body.is_some() || self.form.is_some() || self.retire_frames > 0
     }
 
     fn animation_deadline_in(&self) -> Option<std::time::Duration> {
-        if !self.active {
+        if self.animating() {
             return None;
         }
-        let age = self.now_ms.saturating_sub(self.raised_ms);
-        if age >= GLANCE_TTL_MS {
-            return None;
-        }
-        let next_ms = if self.reduced_motion || age >= GLANCE_HOLD_MS {
-            GLANCE_TTL_MS - age
-        } else {
-            GLANCE_HOLD_MS - age
-        };
-        Some(std::time::Duration::from_millis(next_ms.max(1)))
+        let expires = self.until.map_or(Duration::MAX, |until| {
+            until
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1))
+        });
+        Some(match self.form.as_ref()? {
+            Form::Moment(_) => expires,
+            // The card's clock reads minutes: wake when it turns over.
+            Form::Card(_) => expires.min(until_next_minute()),
+        })
     }
 
     fn damage_regions(&self, _windows: &[Window], display: (f32, f32)) -> Option<Vec<Rect>> {
-        if !self.active && self.retire_frames == 0 {
+        let reach = [self.body, self.previous, self.target()]
+            .into_iter()
+            .flatten()
+            .reduce(union);
+        let Some(reach) = reach else {
             return Some(Vec::new());
-        }
-        let rect = self
-            .last_rect
-            .unwrap_or_else(|| Self::pill_rect(display, 480.0));
-        let halo = materials::elevation_bounds(&self.design, SurfaceRole::Chip, rect, 1.0);
+        };
+        let halo = self.halo(reach);
         let x0 = halo.x.max(0.0);
         let y0 = halo.y.max(0.0);
-        let x1 = (halo.x + halo.w).min(display.0);
-        let y1 = (halo.y + halo.h).min(display.1);
         Some(vec![Rect {
             x: x0,
             y: y0,
-            w: (x1 - x0).max(0.0),
-            h: (y1 - y0).max(0.0),
+            w: ((halo.x + halo.w).min(display.0) - x0).max(0.0),
+            h: ((halo.y + halo.h).min(display.1) - y0).max(0.0),
         }])
+    }
+
+    fn painted_regions(&self, _windows: &[Window], _display: (f32, f32)) -> Option<Vec<Rect>> {
+        Some(
+            self.body
+                .map(|body| vec![self.halo(body)])
+                .unwrap_or_default(),
+        )
+    }
+
+    fn pointer_damage_regions(
+        &self,
+        _x: f32,
+        _y: f32,
+        _display: (f32, f32),
+        _windows: &[Window],
+        _workspaces: &WorkspaceSnapshot,
+    ) -> Option<Vec<Rect>> {
+        // Hover changes nothing it paints; a press goes through `render`.
+        Some(Vec::new())
     }
 
     fn captures_pointer(
@@ -357,7 +772,16 @@ impl Chrome for GlanceHud {
         _windows: &[Window],
         _workspaces: &WorkspaceSnapshot,
     ) -> bool {
-        false
+        self.card_open()
+    }
+
+    fn input_region(
+        &self,
+        display: (f32, f32),
+        _windows: &[Window],
+        _workspaces: &WorkspaceSnapshot,
+    ) -> Vec<Rect> {
+        full_output_region(self.card_open(), display)
     }
 
     fn captures_keyboard(&self) -> bool {
@@ -365,80 +789,206 @@ impl Chrome for GlanceHud {
     }
 
     fn osd_active(&self) -> bool {
-        self.is_visible()
+        self.form.is_some()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::component::{OsdKind, OsdParams};
+    use tessera_desktop::hot_zone::{EdgePosition, HotZoneSlot};
+    use tessera_desktop::workspace::{OutputId, OutputSnapshot, WorkspaceEntry};
 
-    #[test]
-    fn glance_hud_starts_idle_and_never_captures_input() {
-        let hud = GlanceHud::new();
-        assert!(!hud.is_visible());
-        assert!(!hud.anim_pending());
-        assert!(!hud.requires_composition());
-        assert!(!hud.captures_keyboard());
-        assert!(!hud.captures_pointer(
-            960.0,
-            24.0,
-            (1920.0, 1080.0),
-            &[],
-            &WorkspaceSnapshot {
-                outputs: Vec::new(),
-            }
-        ));
-    }
+    const DISPLAY: (f32, f32) = (1920.0, 1080.0);
 
-    #[test]
-    fn show_holds_then_fades_then_retires_cleanly() {
+    fn mounted() -> GlanceHud {
         let mut hud = GlanceHud::new();
-        hud.show();
-        assert!(hud.is_visible());
-        assert!(hud.animation_deadline_in().is_some());
-        assert!(!hud.anim_pending());
-
-        // Advance into the fade window.
-        hud.now_ms = GLANCE_HOLD_MS + 100;
-        assert!(hud.anim_pending());
-        assert!(hud.opacity_at(GLANCE_HOLD_MS + 100) < 1.0);
-
-        // Advance past TTL.
-        hud.now_ms = GLANCE_TTL_MS + 10;
-        assert!(!hud.is_visible());
-    }
-
-    #[test]
-    fn readout_is_localized_in_every_catalog_language() {
-        use tessera_desktop::system::BatteryStatus;
-
-        let mut hud = GlanceHud::new();
-        hud.system_status.wifi_enabled = Some(false);
-        hud.system_status.wifi_state = WifiLinkState::Disabled;
-        hud.system_status.volume = Some(40);
-        hud.system_status.muted = true;
-        hud.system_status.do_not_disturb = true;
-        hud.system_status.battery = Some(BatteryStatus {
-            percent: 80,
-            charging: true,
+        hud.mount = Some(HotZoneBinding {
+            position: EdgePosition::Center,
+            ..HotZoneBinding::new(HotZoneSlot::Top, HotZoneTarget::GlanceHud)
         });
-        let workspaces = WorkspaceSnapshot {
-            outputs: Vec::new(),
-        };
+        hud.display = DISPLAY;
+        hud
+    }
 
-        let zh = Localizer::new("zh-CN");
-        let (_, ws, status) = hud.format_summary(&workspaces, &zh);
-        assert_eq!(ws, zh.glance_workspace_position(1, 1));
-        assert!(status.contains(&zh.wireless_disabled()), "{status}");
-        assert!(status.contains(&zh.charging_battery(80)), "{status}");
-        assert!(status.contains(zh.text(Message::Muted)), "{status}");
-        assert!(status.contains(zh.text(Message::DoNotDisturb)), "{status}");
-        for english in ["Wi-Fi Off", "Muted", "DND", "WS "] {
-            assert!(
-                !status.contains(english) && !ws.contains(english),
-                "{english} leaked: {ws} {status}"
-            );
+    /// Expire what is due at `now` and settle the body on its goal.
+    fn settle(hud: &mut GlanceHud, now: Instant) {
+        hud.expire(now);
+        hud.body = hud.target();
+    }
+
+    fn volume(level: u8) -> OsdParams {
+        OsdParams {
+            kind: OsdKind::Volume,
+            title: format!("Volume · {level}%"),
+            detail: None,
+            level: Some(level),
+            critical: false,
         }
+    }
+
+    fn reading(level: u8) -> MomentBody {
+        MomentBody::Reading(volume(level))
+    }
+
+    fn snapshot(current: u64) -> WorkspaceSnapshot {
+        WorkspaceSnapshot {
+            outputs: vec![OutputSnapshot {
+                id: OutputId(1),
+                connector: "eDP-1".into(),
+                current: Some(WorkspaceId(current)),
+                workspaces: (1..=3)
+                    .map(|id| WorkspaceEntry {
+                        id: WorkspaceId(id),
+                        label: None,
+                        tiled: false,
+                        toplevels: Vec::new(),
+                    })
+                    .collect(),
+            }],
+        }
+    }
+
+    fn no_workspaces() -> WorkspaceSnapshot {
+        WorkspaceSnapshot {
+            outputs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn folded_it_costs_nothing_and_takes_no_input() {
+        let hud = mounted();
+        assert!(!hud.requires_composition());
+        assert!(!hud.anim_pending());
+        assert!(!hud.damage_pending());
+        assert!(!hud.osd_active());
+        assert_eq!(hud.animation_deadline_in(), None);
+        assert!(hud.input_region(DISPLAY, &[], &no_workspaces()).is_empty());
+        assert!(!hud.captures_keyboard());
+    }
+
+    #[test]
+    fn a_moment_lasts_its_time_on_the_clock_and_never_takes_input() {
+        let mut hud = mounted();
+        let t0 = Instant::now();
+        hud.moment(reading(40), t0);
+        settle(&mut hud, t0 + Duration::from_millis(100));
+        hud.moment(reading(45), t0 + Duration::from_millis(100));
+        assert_eq!(
+            hud.form,
+            Some(Form::Moment(reading(45))),
+            "a burst of steps is one moment"
+        );
+        assert!(hud.input_region(DISPLAY, &[], &no_workspaces()).is_empty());
+        assert!(!hud.captures_pointer(960.0, 20.0, DISPLAY, &[], &no_workspaces()));
+        let raised = t0 + Duration::from_millis(100);
+        settle(&mut hud, raised + MOMENT - Duration::from_millis(1));
+        assert!(hud.osd_active(), "still inside its window");
+        // However few frames were drawn meanwhile, the deadline is the clock's.
+        settle(&mut hud, raised + MOMENT);
+        assert!(
+            !hud.osd_active(),
+            "it leaves on time without being dismissed"
+        );
+    }
+
+    #[test]
+    fn the_open_card_is_a_popup_until_dismissed() {
+        let mut hud = mounted();
+        let mut out = ChromeEvents::default();
+        hud.command(&ChromeCommand::ToggleGlanceHud, &mut out);
+        assert!(hud.card_open());
+        settle(&mut hud, Instant::now() + Duration::from_secs(600));
+        assert!(hud.card_open(), "an opened card waits to be dismissed");
+        // It takes the whole output, so an outside press reaches it.
+        assert_eq!(
+            hud.input_region(DISPLAY, &[], &no_workspaces()),
+            full_output_region(true, DISPLAY)
+        );
+        assert!(hud.captures_pointer(5.0, 900.0, DISPLAY, &[], &no_workspaces()));
+        assert!(!hud.captures_keyboard(), "typing still reaches the window");
+        hud.command(&ChromeCommand::ToggleGlanceHud, &mut out);
+        assert!(!hud.card_open(), "the same request closes it");
+        assert!(hud.input_region(DISPLAY, &[], &no_workspaces()).is_empty());
+    }
+
+    #[test]
+    fn immersive_chrome_closes_the_card_and_keeps_it_closed() {
+        let mut hud = mounted();
+        hud.open();
+        hud.update(ChromeUpdate::LauncherActive(true));
+        assert!(!hud.card_open(), "Pivot, a sheet or a prompt takes over");
+        hud.open();
+        assert!(!hud.card_open(), "nor does it open beneath them");
+        // Moments still report changes while they are up.
+        hud.moment(reading(10), Instant::now());
+        assert!(hud.osd_active());
+        hud.update(ChromeUpdate::LauncherActive(false));
+        hud.open();
+        assert!(hud.card_open());
+    }
+
+    #[test]
+    fn a_reading_shows_inside_the_open_card_and_then_leaves_it() {
+        let mut hud = mounted();
+        let t0 = Instant::now();
+        hud.open();
+        settle(&mut hud, t0);
+        let plain = hud.target().unwrap();
+        hud.moment(reading(30), t0);
+        assert!(hud.card_open(), "the card keeps its place");
+        let grown = hud.target().unwrap();
+        assert!(grown.h > plain.h, "the reading continues the card");
+        assert_eq!((grown.x, grown.y, grown.w), (plain.x, plain.y, plain.w));
+        settle(&mut hud, t0 + MOMENT);
+        assert!(hud.card_open());
+        assert_eq!(hud.target().unwrap(), plain, "the reading leaves on time");
+        // The privacy indicator clears the tallest card.
+        let largest = super::super::glance::largest_rect(hud.mount, DISPLAY);
+        assert!(largest.h >= grown.h, "{largest:?} vs {grown:?}");
+    }
+
+    #[test]
+    fn a_switch_on_the_huds_output_raises_the_workspace_moment() {
+        let mut hud = mounted();
+        let now = Instant::now();
+        // The first snapshot is a state, not a switch.
+        hud.observe_workspace(&snapshot(1), now);
+        assert!(hud.form.is_none());
+        hud.observe_workspace(&snapshot(1), now);
+        assert!(hud.form.is_none(), "an unchanged workspace raises nothing");
+        hud.observe_workspace(&snapshot(2), now);
+        assert_eq!(hud.form, Some(Form::Moment(MomentBody::Workspace)));
+
+        // A hotplug that moves the HUD to another output is not a switch.
+        hud.form = None;
+        let mut moved = snapshot(3);
+        moved.outputs[0].connector = "DP-1".into();
+        hud.observe_workspace(&moved, now);
+        assert!(hud.form.is_none());
+
+        // The open card's dots already move; it needs no moment.
+        hud.open();
+        moved.outputs[0].current = Some(WorkspaceId(1));
+        hud.observe_workspace(&moved, now);
+        assert_eq!(hud.form, Some(Form::Card(None)));
+    }
+
+    #[test]
+    fn a_settled_form_needs_no_frames_and_wakes_once() {
+        let mut hud = mounted();
+        hud.moment(reading(30), Instant::now());
+        hud.body = hud.target();
+        assert!(!hud.anim_pending(), "a settled moment does not animate");
+        let wake = hud.animation_deadline_in().unwrap();
+        assert!(wake <= MOMENT && wake > MOMENT / 2, "{wake:?}");
+        hud.open();
+        hud.body = hud.target();
+        let wake = hud.animation_deadline_in().unwrap();
+        assert!(
+            wake <= Duration::from_secs(60),
+            "the open card wakes when its minute turns over"
+        );
     }
 }

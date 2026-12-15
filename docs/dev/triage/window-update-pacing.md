@@ -45,17 +45,19 @@ and [Root test suites](../../../tests/README.md#window-update-pacing)).
 
 ### 1. Reproduce off-screen first (CI / private Wayland socket)
 
-Verify protocol ordering, pixel visibility, buffer reuse, and offline physical
-replay without taking a VT:
+Verify protocol ordering, pixel visibility, and buffer reuse without taking a VT:
 
 ```bash
 cargo test -p tessera-tests --no-default-features --features window-pacing --test e2e reference_window_pace::
-python3 -B -m unittest discover -s scripts -p test_window_pace.py
-python3 -B scripts/run-reference-window-pace.py --replay tests/fixtures/window-pace-campaign
-python3 -B scripts/run-reference-window-pace.py --replay tests/fixtures/window-pace-submit-gap
 ```
 
 For Optics client motion-onset verification over a private socket:
+
+```bash
+cargo nextest run --locked -p tessera-tests --no-default-features --features optics-window-pacing --test e2e -E 'test(/^window_pace::/)'
+```
+
+For the ignored 120 Hz deadline timing probe on a quiet worker:
 
 ```bash
 TESSERA_PACE_REQUIRE_EVERY_SLOT=1 ./scripts/with-optics.sh cargo test --locked -p tessera-tests \
@@ -63,49 +65,30 @@ TESSERA_PACE_REQUIRE_EVERY_SLOT=1 ./scripts/with-optics.sh cargo test --locked -
   -- --include-ignored --nocapture --test-threads=1
 ```
 
-### 2. Capture physical scanout on a spare VT (DRM/KMS)
+In an Optics trace (`OPTICS_TRACE_PACE=1`), `surface_lock_ns`, `queue_lock_ns`
+and `wsi_ns` are disjoint parts of `present_ns`. The WSI span covers the host
+call to `vkQueuePresentKHR`. `thread_cpu_ns` overlaps the wall-time spans. A
+large wall time with little CPU time can reflect a blocked call or preemption.
+A present return does not prove the compositor has dispatched that buffer.
 
-Build `release-fast` binaries on the graphical session, then capture a short
-isolated DRM session on a logged-in spare VT (for example, `tty2`). The runner
-switches VTs, runs cold first-window, warm second-window, live wallpaper swap,
-and a 25 ms positive delay control, restores the original VT, and evaluates the
-raw evidence offline:
+### 2. Attribute a gap from compositor traces
 
-```bash
-export TESSERA_DEV_PROFILE=release-fast
-./scripts/run-drm-session.sh --build-only
-cargo build --locked -p tessera-tests --no-default-features --features window-pacing --profile "$TESSERA_DEV_PROFILE" --bin tessera-window-pace
-capture=$(mktemp -d)/vt2
-python3 -B scripts/run-reference-window-pace.py \
-  --capture-dir "$capture" --connector eDP-1 --refresh-mhz 120000 \
-  --frames 241 --runs 2 --detail --control \
-  --wallpaper assets/wallpapers/parallax-alpine/far.png \
-  --reload-wallpaper assets/wallpapers/procedural-generation.png
-```
-
-The runner checks the session build record before switching VTs. Pass
-`--bin-dir` only to measure an independently prepared build.
-
-Pass `--detail` to add `tessera::cpu_frame`, `tessera::gpu_frame`,
-`tessera::shell_frame`, and wallpaper loader traces; omit `--detail` for
-lightweight baseline runs. Exit `0` means zero natural missed vblanks and an
-accurately detected delay control; exit `1` reports a measured regression; exit
-`2` reports missing or inconsistent evidence (including missing `frame-stats`
-agreement or missing `shell_stage_records` in `--detail` mode).
-
-### 3. Attribute a gap from the report
-
-Every physical gap in `analyze-window-pace.py` places client commit, server
-commit, recording start, `frame.submit()` return, KMS atomic commit, and input
-fence signal (`render_ready`) on one monotonic clock relative to the previous
-physical flip (`from_previous_flip_us`):
+Enable `RUST_LOG=info,tessera::app_frame=trace,tessera::scanout=trace` (and
+optionally `tessera::cpu_frame=trace,tessera::gpu_frame=trace,tessera::shell_frame=trace`)
+with `TESSERA_LOG_FORMAT=json` on a spare VT DRM session (`./scripts/run-drm-session.sh`).
+Place client commit, server commit, recording start, `frame.submit()` return,
+KMS atomic commit, and input fence signal (`render_ready`) on `CLOCK_MONOTONIC`
+relative to the previous physical flip:
 
 | Observation on the missed frame | Responsible layer | First place to inspect |
 |---|---|---|
-| `client_commit` arrives after the previous flip's latch deadline | Application / toolkit pacer | Client `OPTICS_TRACE_PACE` (`check-window-pace.py`), `display_pacer.c` |
+| `client_commit` arrives after the previous flip's latch deadline | Application / toolkit pacer | Client `OPTICS_TRACE_PACE`, `display_pacer.c` |
 | `acquire_hold_ns` spans a refresh period (`acquire_ready=false`) | Client GPU queue / explicit sync | Client render workload or fence export (`wp_linux_drm_syncobj_v1`) |
 | `record_start` is late relative to `previous_flip_dispatch` | Compositor frame thread before render | `wallpaper_activations`, `cpu_queries_us`, `cpu_scene_us`, `damage_causes` |
 | `record_to_submit_us` or `frame_submit_cpu_us` exceeds budget | Compositor recording / Vulkan submit / kernel `EXECBUFFER2` | Output slot warmup, first-use BO allocation, `shell_overlap` |
+| `export_begin` to `export_end` is long | Optics export and the calling thread | Compare memory handle reuse, sync file export and scheduler delays |
+| `export_end` to `host_entry` is long | Tessera output group | Check mirrors, retained sources and overlay construction |
+| `host_entry` to `kms_commit` is long | Display backend before atomic submission | Check framebuffer import and mode or plane preflight |
 | `gpu_ms` high with `repaint_px` small and `repaint_bbox_px >> repaint_px` | Disjoint-damage clear or draw overdraw | `optics` `backend_vk.c` `pass_areas` clear and draw scissor replay |
 | `gpu_ms` high with `damage_px == output_px` and unexpected `damage_causes` | Spurious full-screen damage | `damage.rs`, `settings.rs` (`chrome_dirty`), `window_manager.rs` (`outputs_revision`) |
 | `render_ready` signaled well before vblank, yet kernel flipped one slot late | Display engine / KMS latch deadline | Driver / kernel trace for the same CRTC and `flip_sequence` |
@@ -181,43 +164,28 @@ Optics `0.0.105`):
 
 Across all five independent cold launches (**3,600 natural window-update
 intervals**), zero refresh slots were missed (`max <= 8.338 ms`), and all five
-25 ms delay controls were caught on the exact injected serial. The repository
-retains a compact passing v2 capture (`tests/fixtures/window-pace-campaign`)
-and a real submission-gap regression (`tests/fixtures/window-pace-submit-gap`)
-for offline CI replay.
+25 ms delay controls were caught on the exact injected serial.
 
 ## Anti-regression guardrails
 
-Preventing future long-tail regressions relies on four automated boundaries
+Preventing future long-tail regressions relies on three automated boundaries
 rather than post-hoc triage:
 
-1. **Pre-drop frame-budget gates (`scripts/analyze-window-pace.py`, `scripts/run-reference-window-pace.py`).**
-   Every `--detail` campaign (live capture and offline `--replay`) automatically
-   enforces refresh-proportional budgets alongside zero missed vblanks:
-   - `gpu_p99_ms <= 50%` of the refresh period (4.167 ms at 120 Hz)
-   - `gpu_max_ms <= 75%` of the refresh period (6.250 ms at 120 Hz)
-   - `cpu_max_us <= 40%` of the refresh period (3,333 µs at 120 Hz)
-   - Zero unexpected full-output repaints (`full_repaint_frames == 0`) and
-     partial-damage pixel ceiling (`repaint_max_px <= 25%` of `output_px`) on
-     steady-state window runs
-   - Zero spurious `chrome_dirty` or `outputs` damage causes across all runs
-     (including live wallpaper config reloads), plus zero `forced` full redraws
-     on steady-state runs
-2. **Universal Chrome idle and convergence contract (`crates/tessera-shell/src/tests.rs`).**
+1. **Universal Chrome idle and convergence contract (`crates/tessera-shell/src/tests.rs`).**
    `idle_default_chrome_stays_quiescent_across_frames` and
    `every_transient_chrome_converges_to_zero_composition_and_idle` exercise
    every registered `Chrome` component through activation and dismissal/expiry,
    requiring convergence within bounded frames to `!anim_pending()`,
    `!damage_pending()`, `!requires_composition()`, `next_animation_deadline().is_none()`,
    and an empty `input_region`.
-3. **Separated compositor damage vs. output-policy invalidation (`crates/tessera/src/runtime/`).**
+2. **Separated compositor damage vs. output-policy invalidation (`crates/tessera/src/runtime/`).**
    `DamageTracking` keeps `output_policy_dirty` independent of `chrome_dirty`,
    and `CompositorRuntime::mark_compositor_chrome_dirty()` only flags full
    chrome damage when compositor-owned chrome actually composes pixels
    (out-of-process `tessera-shell` panels carry their own Wayland surface
    damage). `classify_config_reload` isolates wallpaper-only reloads from
    display, layout, and chrome invalidation.
-4. **Dual-repo real-GPU partial-damage suites.**
+3. **Dual-repo real-GPU partial-damage suites.**
    Optics `test_partial_paint.c` (under `VK_LAYER_KHRONOS_validation`) and
    Tessera `disjoint_damage_updates_both_regions_and_preserves_untouched_gap`
    pin per-area clear and straddling-draw replay on real Vulkan hardware.
@@ -229,11 +197,7 @@ rather than post-hoc triage:
   dock updates on Intel i915/ANV. Video or 3D wallpapers, VRR, multi-output
   mirrored/extended topologies, GPU-saturated 3D games, and other GPUs/drivers
   require their own dedicated measurements.
-- **Do not paper over client bugs.** If `from_previous_flip_us.client_commit`
-  or `acquire_hold_ns` shows the application submitted late or withheld its own
-  animation, attribute the stall to the client rather than relaxing compositor
-  pacing or bypassing explicit sync.
-- **Third-party / Optics live traces.** For non-reference Optics applications,
-  collect live datagrams with `../optics/tools/probes/capture_wayland_pace.py`
-  and run `scripts/check-window-pace.py` against the compositor's
-  `tessera::scanout` and `tessera::shell_frame` logs.
+- **Do not paper over client bugs.** If client timestamps or `acquire_hold_ns`
+  show the application submitted late or withheld its own animation, attribute
+  the stall to the client rather than relaxing compositor pacing or bypassing
+  explicit sync.

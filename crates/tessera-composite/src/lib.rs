@@ -168,41 +168,8 @@ struct OrderedSurfaceOptions<'a> {
     /// normally (ADR-0277, `[INV-ARCH-172]`).
     underlay_hole_surface: Option<usize>,
     mapped_style: Option<MappedSurfaceStyle>,
-    /// Per-window blurred shadow images, pre-rendered by the composition
-    /// root through the Optics shadow operator (ADR-0139). Keyed by window
-    /// id; each entry carries the physical-pixel rect the image covers so
-    /// this layer can place it under the window tree without owning any
-    /// effect state.
-    soft_shadows: Option<&'a SoftShadowLayer<'a>>,
     /// Policy selecting which shadow style to draw (ADR-0139 data).
     shadow_style: tessera_desktop::window::WindowShadowStyle,
-}
-
-/// Pre-rendered per-window shadow images plus their placement rects,
-/// produced at a pass boundary by the composition root and consumed here.
-pub struct SoftShadowLayer<'a> {
-    /// (window id, image, physical-space placement) triples in draw order.
-    pub entries: &'a [SoftShadowEntry<'a>],
-}
-
-/// One pre-rendered blurred shadow and where it lands, in physical output
-/// pixels. The image is a borrowed Optics effect output (premultiplied);
-/// drawing it straight composites correctly.
-pub struct SoftShadowEntry<'a> {
-    pub window: tessera_desktop::window::WindowId,
-    /// Raw `optics_gfx_image` borrowed from the composition root's shadow filter
-    /// for this frame slot (ADR-0074 frame-slot lifetime). The renderer only
-    /// reads it inside this frame's canvas passes.
-    pub raw: *mut optics_gfx::sys::optics_gfx_image,
-    /// Marker tying the borrow to the layer's lifetime without taking a
-    /// reference the filter owns (the filter is re-applied only on the next
-    /// frame rotation, after this frame submits).
-    pub _borrow: std::marker::PhantomData<&'a optics_gfx::Image>,
-    /// Placement in physical pixels, already accounting for the blur margin.
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
 }
 
 fn mapped_surface_modulation(style: MappedSurfaceStyle) -> (u8, u8) {
@@ -353,9 +320,16 @@ fn surface_is_excluded(
 
 /// Whether this window gets a compositor-owned shadow: floating, mapped,
 /// interactive, not maximized/fullscreen, with a non-empty extent. Shared
-/// by the inline stroke path and the Optics blurred-shadow path (ADR-0139).
+/// by both the inline stroke (`Resize`) and analytic Gaussian (`Soft`) shadow
+/// paths (ADR-0139).
 pub fn window_casts_shadow(window: &tessera_desktop::window::Window) -> bool {
-    window_casts_resize_shadow(window)
+    !window.read_only
+        && !window.minimized
+        && !window.state.maximized
+        && !window.state.fullscreen
+        && window.layout_role == tessera_desktop::layout::LayoutRole::Floating
+        && window.size.w > 0
+        && window.size.h > 0
 }
 
 /// Whether compositor feedback modulates the window's *own* pixels this
@@ -368,16 +342,6 @@ pub fn window_casts_shadow(window: &tessera_desktop::window::Window) -> bool {
 /// when the window is offloaded (ADR-0269, `[INV-ARCH-161]`).
 pub fn window_modulates_own_pixels(window: &tessera_desktop::window::Window) -> bool {
     window.attention_pulse || window.suspended_by_modal || window.transition.is_some()
-}
-
-fn window_casts_resize_shadow(window: &tessera_desktop::window::Window) -> bool {
-    !window.read_only
-        && !window.minimized
-        && !window.state.maximized
-        && !window.state.fullscreen
-        && window.layout_role == tessera_desktop::layout::LayoutRole::Floating
-        && window.size.w > 0
-        && window.size.h > 0
 }
 
 /// Paint a subtle four-logical-pixel compositor shadow immediately below a
@@ -423,6 +387,51 @@ fn draw_window_resize_shadow(
             1.0,
         );
     }
+}
+
+/// Analytic soft drop shadow design constants (ADR-0139).
+/// `WindowShadowStyle::reach` owns the derived 3-sigma footprint (`sigma = 10.0`,
+/// `offset_y = 12.0`); `CanvasCommands::draw_rrect_shadow` takes `blur = 2 * sigma`.
+const SOFT_SHADOW_BLUR_RADIUS: f32 = 20.0;
+const SOFT_SHADOW_OFFSET_Y: f32 = 12.0;
+const SOFT_SHADOW_CORNER_RADIUS: f32 = 12.0;
+const SOFT_SHADOW_ALPHA_FOCUS: f32 = 0.45;
+const SOFT_SHADOW_ALPHA_IDLE: f32 = 0.30;
+
+/// Paint an analytic outer-only Gaussian drop shadow beneath a floating window
+/// in a single batched SDF draw call (zero offscreen masks or compute passes).
+pub fn draw_window_soft_shadow(
+    canvas: &optics_gfx::CanvasCommands<'_>,
+    window: &tessera_desktop::window::Window,
+    rect: tessera_primitives::Rect,
+    opacity: f32,
+) {
+    let opacity = opacity.clamp(0.0, 1.0);
+    if opacity <= 0.001 || rect.size.w <= 0 || rect.size.h <= 0 {
+        return;
+    }
+    let base_alpha = if window.state.activated {
+        SOFT_SHADOW_ALPHA_FOCUS
+    } else {
+        SOFT_SHADOW_ALPHA_IDLE
+    };
+    let alpha = (base_alpha * opacity * 255.0).round().clamp(0.0, 255.0) as u8;
+    if alpha == 0 {
+        return;
+    }
+    canvas.draw_rrect_shadow(
+        rect.origin.x as f32,
+        rect.origin.y as f32,
+        rect.size.w as f32,
+        rect.size.h as f32,
+        SOFT_SHADOW_CORNER_RADIUS,
+        0.0,
+        0.0,
+        SOFT_SHADOW_OFFSET_Y,
+        SOFT_SHADOW_BLUR_RADIUS,
+        0.0,
+        optics_gfx::rgba(0, 0, 0, alpha),
+    );
 }
 
 impl Renderer {
@@ -680,8 +689,8 @@ impl Renderer {
     /// in a separate global pass) preserves both subtree and window z-order.
     /// Modal dimming and attention feedback follow the last surface of each
     /// window tree, before any higher window is painted.
-    /// The style selects between the inline stroke shadow, the pre-rendered
-    /// Optics blurred shadow (`soft_shadows`), and none (ADR-0139).
+    /// The style selects between the inline stroke shadow, the analytic
+    /// Gaussian drop shadow (`WindowShadowStyle::Soft`), and none (ADR-0139).
     #[allow(clippy::too_many_arguments)]
     pub fn draw_surfaces_ordered_with_window_shadows(
         &mut self,
@@ -691,7 +700,6 @@ impl Renderer {
         shm: &[SurfacePixels<'_>],
         dmabuf: &[SurfaceDmabuf],
         windows: &[tessera_desktop::window::Window],
-        soft_shadows: Option<&SoftShadowLayer<'_>>,
         shadow_style: tessera_desktop::window::WindowShadowStyle,
     ) {
         self.draw_surfaces_ordered_impl(
@@ -702,46 +710,9 @@ impl Renderer {
             dmabuf,
             OrderedSurfaceOptions {
                 windows: Some(windows),
-                soft_shadows,
                 shadow_style,
                 ..Default::default()
             },
-        );
-    }
-
-    /// Ordered mixed-backing drawing with shadows, excluding the client
-    /// surface trees that another output layer will scan out.
-    ///
-    /// The caller must have proven the excluded window opaque and topmost, and
-    /// must own the old/new Primary damage when the excluded set changes. The
-    /// excluded tree's surfaces and modal/attention feedback contribute no
-    /// pixels to this pass; its compositor-owned outer shadow is still drawn
-    /// at the window's z-order so it shows around the overlay plane
-    /// (ADR-0269).
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_surfaces_ordered_with_window_shadows_excluding(
-        &mut self,
-        device: &optics_gfx::Device,
-        canvas: &optics_gfx::CanvasCommands<'_>,
-        order: &[usize],
-        shm: &[SurfacePixels<'_>],
-        dmabuf: &[SurfaceDmabuf],
-        windows: &[tessera_desktop::window::Window],
-        soft_shadows: Option<&SoftShadowLayer<'_>>,
-        shadow_style: tessera_desktop::window::WindowShadowStyle,
-        excluded: &HashSet<tessera_desktop::window::WindowId>,
-    ) {
-        self.draw_surfaces_ordered_with_window_shadows_and_underlay(
-            device,
-            canvas,
-            order,
-            shm,
-            dmabuf,
-            windows,
-            soft_shadows,
-            shadow_style,
-            excluded,
-            None,
         );
     }
 
@@ -757,7 +728,6 @@ impl Renderer {
         shm: &[SurfacePixels<'_>],
         dmabuf: &[SurfaceDmabuf],
         windows: &[tessera_desktop::window::Window],
-        soft_shadows: Option<&SoftShadowLayer<'_>>,
         shadow_style: tessera_desktop::window::WindowShadowStyle,
         excluded: &HashSet<tessera_desktop::window::WindowId>,
         underlay_hole_surface: Option<usize>,
@@ -770,7 +740,6 @@ impl Renderer {
             dmabuf,
             OrderedSurfaceOptions {
                 windows: Some(windows),
-                soft_shadows,
                 shadow_style,
                 window_exclude: Some(excluded),
                 underlay_hole_surface,
@@ -896,36 +865,6 @@ impl Renderer {
         );
     }
 
-    /// Compatibility entry point for callers that only supply xdg-role
-    /// surfaces. New scene composition should use
-    /// [`draw_surfaces_ordered`](Self::draw_surfaces_ordered).
-    pub fn draw_toplevels_ordered(
-        &mut self,
-        device: &optics_gfx::Device,
-        canvas: &optics_gfx::CanvasCommands<'_>,
-        order: &[usize],
-        shm: &[SurfacePixels<'_>],
-        dmabuf: &[SurfaceDmabuf],
-    ) {
-        self.draw_surfaces_ordered(device, canvas, order, shm, dmabuf);
-    }
-
-    /// Compatibility entry point for mapped xdg-role-only drawing.
-    pub fn draw_toplevels_ordered_mapped(
-        &mut self,
-        device: &optics_gfx::Device,
-        canvas: &optics_gfx::CanvasCommands<'_>,
-        order: &[usize],
-        shm: &[SurfacePixels<'_>],
-        dmabuf: &[SurfaceDmabuf],
-        map: &dyn Fn(
-            Option<tessera_desktop::window::WindowId>,
-            tessera_primitives::Rect,
-        ) -> tessera_primitives::Rect,
-    ) {
-        self.draw_surfaces_ordered_mapped(device, canvas, order, shm, dmabuf, map);
-    }
-
     fn draw_surfaces_ordered_impl(
         &mut self,
         device: &optics_gfx::Device,
@@ -988,66 +927,48 @@ impl Renderer {
                             r.size.h as f32,
                         )
                     });
-                    match options.shadow_style {
-                        tessera_desktop::window::WindowShadowStyle::None => {}
-                        tessera_desktop::window::WindowShadowStyle::Resize => {
-                            if window_casts_resize_shadow(window) {
-                                // Use live transition/Show-Desktop geometry when active;
-                                // fall back to `window.position` so below-parent subsurfaces
-                                // never shift a steady-state window's border shadow.
-                                let shadow_origin = if surf_geom.transition_size.is_some()
-                                    || surf_geom.output_clip.is_some()
-                                {
-                                    surf_geom.position
-                                } else {
-                                    window.position
-                                };
-                                let shadow_rect = tessera_primitives::Rect {
-                                    origin: shadow_origin,
-                                    size: surf_geom.transition_size.unwrap_or(window.size),
-                                };
-                                if let Some((cx, cy, cw, ch)) = shadow_clip {
-                                    canvas.save();
-                                    canvas.clip_rect(cx, cy, cw, ch);
-                                    draw_window_resize_shadow(
-                                        canvas,
-                                        window,
-                                        shadow_rect,
-                                        shadow_opacity,
-                                    );
-                                    canvas.restore();
-                                } else {
-                                    draw_window_resize_shadow(
-                                        canvas,
-                                        window,
-                                        shadow_rect,
-                                        shadow_opacity,
-                                    );
-                                }
+                    if options.shadow_style != tessera_desktop::window::WindowShadowStyle::None
+                        && window_casts_shadow(window)
+                    {
+                        // Use live transition/Show-Desktop geometry when active;
+                        // fall back to `window.position` so below-parent subsurfaces
+                        // never shift a steady-state window's border shadow.
+                        let shadow_origin = if surf_geom.transition_size.is_some()
+                            || surf_geom.output_clip.is_some()
+                        {
+                            surf_geom.position
+                        } else {
+                            window.position
+                        };
+                        let shadow_rect = tessera_primitives::Rect {
+                            origin: shadow_origin,
+                            size: surf_geom.transition_size.unwrap_or(window.size),
+                        };
+                        if let Some((cx, cy, cw, ch)) = shadow_clip {
+                            canvas.save();
+                            canvas.clip_rect(cx, cy, cw, ch);
+                        }
+                        match options.shadow_style {
+                            tessera_desktop::window::WindowShadowStyle::None => {}
+                            tessera_desktop::window::WindowShadowStyle::Resize => {
+                                draw_window_resize_shadow(
+                                    canvas,
+                                    window,
+                                    shadow_rect,
+                                    shadow_opacity,
+                                );
+                            }
+                            tessera_desktop::window::WindowShadowStyle::Soft => {
+                                draw_window_soft_shadow(
+                                    canvas,
+                                    window,
+                                    shadow_rect,
+                                    shadow_opacity,
+                                );
                             }
                         }
-                        tessera_desktop::window::WindowShadowStyle::Soft => {
-                            if window_casts_resize_shadow(window)
-                                && let Some(entry) = options.soft_shadows.and_then(|layer| {
-                                    layer.entries.iter().find(|entry| entry.window == window_id)
-                                })
-                            {
-                                // SAFETY: the entry's raw pointer is the shadow
-                                // filter's slot output for this frame; the
-                                // composition root guarantees it stays valid
-                                // through this frame's passes (ADR-0074).
-                                unsafe {
-                                    canvas.draw_raw_image_with(
-                                        entry.raw,
-                                        (entry.x, entry.y, entry.w, entry.h),
-                                        &optics_gfx::ImageDrawOpts {
-                                            clip: shadow_clip,
-                                            opacity: shadow_opacity,
-                                            ..optics_gfx::ImageDrawOpts::default()
-                                        },
-                                    );
-                                }
-                            }
+                        if shadow_clip.is_some() {
+                            canvas.restore();
                         }
                     }
                 }
@@ -1839,19 +1760,11 @@ pub fn punch_underlay_hole_rect(
             },
         },
     };
-    let brush = optics_gfx::sys::optics_gfx_brush {
-        kind: optics_gfx::sys::optics_gfx_brush_kind::OPTICS_GFX_BRUSH_SOLID,
-        blend: optics_gfx::sys::optics_gfx_blend_mode::OPTICS_GFX_BLEND_SRC,
-        opacity: 1.0,
-        __bindgen_anon_1: optics_gfx::sys::optics_gfx_brush__bindgen_ty_1 {
-            solid: optics_gfx::sys::optics_gfx_brush_solid_data {
-                color: optics_gfx::rgba(0, 0, 0, 0),
-            },
-        },
-    };
+    let brush = optics_gfx::Brush::solid(optics_gfx::rgba(0, 0, 0, 0))
+        .with_blend(optics_gfx::BlendMode::Src);
     let opts = optics_gfx::sys::optics_gfx_canvas_draw_geometry_opts {
         geom: &geom,
-        brush: &brush,
+        brush: brush.as_raw(),
     };
     // SAFETY: `canvas.as_raw()` is an active canvas session and `geom`/`brush`
     // are fully initialized stack structs consumed synchronously.

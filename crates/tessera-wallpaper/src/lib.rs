@@ -25,6 +25,9 @@ use parallax::{ParallaxScene, PreparedParallax};
 use still::StillSource;
 use video::VideoSource;
 
+/// Built-in fallback wallpaper image bytes bundled with `tessera-wallpaper`.
+pub const DEFAULT_WALLPAPER_BYTES: &[u8] = include_bytes!("../assets/procedural-generation.png");
+
 fn check_regular_file(path: &Path) -> Result<(), Error> {
     let metadata =
         std::fs::metadata(path).map_err(|error| Error::Open(path.to_path_buf(), error))?;

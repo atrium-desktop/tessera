@@ -35,8 +35,6 @@
 //!    recovers the dispatched receipt, then `interaction_domain_reset` returns
 //!    control cleanly to `HUMAN_INTERACTION_DOMAIN`.
 
-mod applications;
-
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::path::Path;
@@ -784,7 +782,6 @@ enum CompositorOp {
         reply: mpsc::Sender<Result<ActorWaitOutcome, String>>,
     },
     ReclaimBeforeNextAction,
-    Close(WindowId),
     PhysicalTypeKeys {
         window: WindowId,
         codes: Vec<u32>,
@@ -804,12 +801,15 @@ fn spawn_real_wayland_compositor(
     let (op_tx, op_rx) = mpsc::channel::<CompositorOp>();
 
     let handle = std::thread::spawn(move || {
-        // Point XDG_RUNTIME_DIR for Server::new() to our isolated test runtime_dir.
-        let mut server = WaylandServer::new().expect("real tessera_wayland::Server::new");
-        server.set_runtime_dir(runtime_dir.clone());
-        let wl_socket_path =
-            PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR"))
-                .join(server.socket());
+        // Bind the real Wayland server strictly inside the isolated test
+        // runtime directory (never the host session's /run/user/$UID).
+        let (mut server, wl_socket_path) = {
+            let _env = crate::common::env::EnvGuard::set("XDG_RUNTIME_DIR", &runtime_dir);
+            let mut server = WaylandServer::new().expect("real tessera_wayland::Server::new");
+            server.set_runtime_dir(runtime_dir.clone());
+            let path = runtime_dir.join(server.socket());
+            (server, path)
+        };
         ready_tx.send(wl_socket_path).unwrap();
 
         let mut observations = ObservationLeaseRegistry::try_new().unwrap();
@@ -829,7 +829,6 @@ fn spawn_real_wayland_compositor(
             server.presentation_complete();
             match op_rx.recv_timeout(Duration::from_millis(5)) {
                 Ok(CompositorOp::Shutdown) => break,
-                Ok(CompositorOp::Close(id)) => server.close_toplevel(id),
                 Ok(CompositorOp::Windows(reply)) => {
                     let _ = reply.send(server.derive_visible_windows(None).windows);
                 }
@@ -1642,11 +1641,6 @@ fn green_target(resp: &Value) -> Option<(i32, i32)> {
 
 #[test]
 fn e2e_real_wayland_windows_concurrent_human_typing_vision_click_and_chinese_text() {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-
     let uniq = format!(
         "tessera-real-wl-e2e-{}-{}",
         std::process::id(),
@@ -1991,6 +1985,9 @@ fn e2e_real_wayland_windows_concurrent_human_typing_vision_click_and_chinese_tex
         std::thread::sleep(Duration::from_millis(5));
     }
     ai.kill_hard();
+    // Exercise managed-domain recovery, PNG chunk/CRC32 integrity, and slow-reader
+    // backpressure across two fresh bridge lifetimes before reconnecting.
+    probe_managed_recovery(&ipc_socket, &runtime_dir, &data_dir, "real-wl-agent-1");
     let mut ai_reconnected =
         McpAiClient::spawn(&ipc_socket, &runtime_dir, &data_dir, "real-wl-agent-1");
     let lookup = tool_json(&ai_reconnected.call_tool(
@@ -2158,4 +2155,141 @@ fn e2e_real_wayland_windows_concurrent_human_typing_vision_click_and_chinese_tex
     comp_tx.send(CompositorOp::Shutdown).unwrap();
     comp_handle.join().unwrap();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+fn verify_png_chunks(png: &[u8]) {
+    assert!(
+        png.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "missing PNG signature"
+    );
+    let mut pos = 8;
+    let mut has_idat = false;
+    let mut last_kind = [0u8; 4];
+    while pos + 12 <= png.len() {
+        let size = u32::from_be_bytes(png[pos..pos + 4].try_into().unwrap()) as usize;
+        let end = pos + size + 12;
+        assert!(end <= png.len(), "truncated PNG chunk");
+        let expected_crc = u32::from_be_bytes(png[end - 4..end].try_into().unwrap());
+        assert_eq!(
+            crc32(&png[pos + 4..end - 4]),
+            expected_crc,
+            "corrupt PNG chunk"
+        );
+        last_kind.copy_from_slice(&png[pos + 4..pos + 8]);
+        if &last_kind == b"IDAT" && size > 0 {
+            has_idat = true;
+        }
+        pos = end;
+        if &last_kind == b"IEND" {
+            break;
+        }
+    }
+    assert!(
+        has_idat && pos == png.len() && &last_kind == b"IEND",
+        "incomplete PNG"
+    );
+}
+
+fn probe_managed_recovery(ipc: &Path, runtime: &Path, data_dir: &Path, instance_id: &str) {
+    use std::os::fd::AsRawFd;
+
+    let trace_path = runtime.join("bridge.jsonl");
+    let existing_lines = std::fs::read_to_string(&trace_path)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    let mut previous_scene: Option<Value> = None;
+    for _ in 0..2 {
+        let mut bridge = McpAiClient::spawn(ipc, runtime, data_dir, instance_id);
+        let _ = unsafe {
+            libc::fcntl(
+                bridge.stdout.get_ref().as_raw_fd(),
+                libc::F_SETPIPE_SZ,
+                4096,
+            )
+        };
+        let status = tool_json(&bridge.call_tool("interaction_domain_status", json!({})));
+        assert_eq!(status["managed"], true);
+        assert_eq!(status["interaction_domain"]["state"], "active");
+        let domain = status["interaction_domain"]["id"].as_u64().unwrap();
+        let groups = status["interaction_groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["control_interaction_domain"], domain);
+        let group_windows = groups[0]["windows"].as_array().unwrap();
+        assert_eq!(group_windows.len(), 1);
+        let window_id = group_windows[0].as_u64().unwrap();
+
+        bridge.send_request(
+            "tools/call",
+            json!({"name": "interaction_domain_capture", "arguments": {}}),
+        );
+        assert!(!bridge.stdout.fill_buf().unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(300));
+        let capture_resp = bridge.receive_response();
+        let capture = tool_json(&capture_resp);
+        assert_eq!(capture["interaction_domain_id"], domain);
+        let windows = capture["windows"].as_array().unwrap();
+        let placements = capture["placements"].as_array().unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(placements.len(), 1);
+        assert_eq!(placements[0]["window"], window_id);
+        assert_eq!(windows[0]["id"], window_id);
+        assert_eq!(windows[0]["enabled"], true);
+        assert_eq!(windows[0]["visible"], true);
+        assert_eq!(windows[0]["read_only"], false);
+
+        let image = capture_resp["result"]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|part| part["type"] == "image")
+            .unwrap();
+        assert_eq!(image["mimeType"], "image/png");
+        let png = decode_base64(image["data"].as_str().unwrap());
+        assert_eq!(capture["image_bytes"].as_u64().unwrap() as usize, png.len());
+        verify_png_chunks(&png);
+
+        let scene_key = json!([
+            domain,
+            window_id,
+            capture["compositor_lifetime"],
+            capture["width"],
+            capture["height"],
+            capture["scale_milli"],
+            placements[0],
+        ]);
+        if let Some(prev) = &previous_scene {
+            assert_eq!(prev, &scene_key, "recovered a different scene");
+        }
+        previous_scene = Some(scene_key);
+        bridge.finish();
+    }
+
+    let all_lines = std::fs::read_to_string(&trace_path).unwrap();
+    let probe_events: Vec<Value> = all_lines
+        .lines()
+        .skip(existing_lines)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        probe_events.len(),
+        4,
+        "expected two status + two capture trace events"
+    );
+    for (idx, event) in probe_events.iter().enumerate() {
+        assert_eq!(event["format"], "tessera-mcp-v1");
+        assert_eq!(event["written"], true);
+        assert_eq!(event["outcome"], "ok");
+        if idx % 2 == 0 {
+            assert_eq!(event["tool"], "interaction_domain_status");
+        } else {
+            assert_eq!(event["tool"], "interaction_domain_capture");
+            assert_eq!(event["attached"], true);
+            assert!(event["image_bytes"].as_u64().unwrap() > 0);
+            assert!(
+                event["write_us"].as_u64().unwrap() >= 250_000,
+                "capture did not block on slow reader"
+            );
+        }
+    }
 }

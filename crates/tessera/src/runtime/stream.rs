@@ -1359,10 +1359,7 @@ impl CompositorRuntime<'_> {
             let ready = match target.surface.read_pixels_ready() {
                 Ok(ready) => ready,
                 Err(error) => {
-                    log::warn!(
-                        "stream {stream_id}: offscreen readback readiness failed: {error}{}",
-                        gfx_last_error_detail()
-                    );
+                    log::warn!("stream {stream_id}: offscreen readback readiness failed: {error}");
                     *stage = OffscreenStreamStage::Idle;
                     stream.dropped += 1;
                     stream.last_frame = Some(now);

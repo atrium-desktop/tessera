@@ -411,8 +411,8 @@ mod tests {
 
     #[test]
     fn video_source_decodes_advances_respects_reduced_motion_and_drops_cleanly() {
-        let sample =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/wallpapers/wallpaper.mp4");
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/wallpapers/wallpaper.mp4");
         if !sample.is_file() {
             return;
         }

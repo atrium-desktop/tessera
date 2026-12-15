@@ -383,7 +383,8 @@ impl CommandScopePolicy for Scope {
             || matches!(
                 cmd,
                 Command::InjectOutputInput { connector, .. }
-                    if tessera_desktop::output::valid_virtual_connector_name(connector)
+                    if (tessera_desktop::output::valid_virtual_connector_name(connector)
+                        || connector == "nested")
                         && (self.pregrants(ActorCapability::ManageVirtualOutput)
                             || self.pregrants(ActorCapability::PersistVirtualOutput))
             );

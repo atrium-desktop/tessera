@@ -288,23 +288,20 @@ pub(super) fn begin_interaction_domain_capture(
             optics_gfx::Surface::offscreen_readback(device, physical_size.0, physical_size.1)
                 .map_err(|error| {
                     format!(
-                        "allocate interaction_domain {} render target: {error}{}",
-                        interaction_domain.0,
-                        gfx_last_error_detail()
+                        "allocate interaction_domain {} render target: {error}",
+                        interaction_domain.0
                     )
                 })?;
         surface.prepare_readback().map_err(|error| {
             format!(
-                "prepare interaction_domain {} readback: {error}{}",
-                interaction_domain.0,
-                gfx_last_error_detail()
+                "prepare interaction_domain {} readback: {error}",
+                interaction_domain.0
             )
         })?;
         let canvas = optics_gfx::Canvas::new(&surface).map_err(|error| {
             format!(
-                "create interaction_domain {} canvas: {error}{}",
-                interaction_domain.0,
-                gfx_last_error_detail()
+                "create interaction_domain {} canvas: {error}",
+                interaction_domain.0
             )
         })?;
         targets.insert(
@@ -324,9 +321,8 @@ pub(super) fn begin_interaction_domain_capture(
         .begin_frame_timeout(2_000_000)
         .map_err(|error| {
             format!(
-                "begin interaction_domain {} frame: {error}{}",
-                interaction_domain.0,
-                gfx_last_error_detail()
+                "begin interaction_domain {} frame: {error}",
+                interaction_domain.0
             )
         })?;
     let session = begin_opaque_frame(
@@ -336,9 +332,8 @@ pub(super) fn begin_interaction_domain_capture(
     )
     .map_err(|error| {
         format!(
-            "begin interaction_domain {} canvas: {error}{}",
-            interaction_domain.0,
-            gfx_last_error_detail()
+            "begin interaction_domain {} canvas: {error}",
+            interaction_domain.0
         )
     })?;
     let scale = output.scale_milli as f32 / 1000.0;
@@ -353,16 +348,14 @@ pub(super) fn begin_interaction_domain_capture(
     session.restore();
     session.end().map_err(|error| {
         format!(
-            "end interaction_domain {} canvas: {error}{}",
-            interaction_domain.0,
-            gfx_last_error_detail()
+            "end interaction_domain {} canvas: {error}",
+            interaction_domain.0
         )
     })?;
     frame.request_readback().map_err(|error| {
         format!(
-            "request interaction_domain {} readback: {error}{}",
-            interaction_domain.0,
-            gfx_last_error_detail()
+            "request interaction_domain {} readback: {error}",
+            interaction_domain.0
         )
     })?;
     frame
@@ -370,9 +363,8 @@ pub(super) fn begin_interaction_domain_capture(
         .and_then(optics_gfx::SubmittedFrame::present)
         .map_err(|error| {
             format!(
-                "submit interaction_domain {} frame: {error}{}",
-                interaction_domain.0,
-                gfx_last_error_detail()
+                "submit interaction_domain {} frame: {error}",
+                interaction_domain.0
             )
         })?;
     let full_region =

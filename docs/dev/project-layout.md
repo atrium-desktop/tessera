@@ -35,7 +35,7 @@ crates/
   tessera-mcp             Model Context Protocol adapter daemon
   tessera-network         pure network snapshots, backend contract, and service protocol (ADR-0242)
   tessera-network-system  NetworkManager/iwd backends and the tessera-networkd service (ADR-0242)
-  tessera-platform        DRM/KMS, nested display, seat, and input adapters
+  tessera-platform        DRM/KMS, nested, and headless display, seat, and input adapters
   tessera-primitives      foundational physical geometry, color, buffer descriptor, identity, and input primitives (ADR-0164)
   tessera-protocol        versioned wire DTOs and audit vocabulary (zero socket/GPU dependencies)
   tessera-scene           glTF/VRM native scene runtime on Optics gfx (ADR-0262)
@@ -47,11 +47,17 @@ crates/
   tessera-wayland-protocols generated Wayland C ABI interface tables
   tessera-wl-client       shared Wayland client event-loop and XKB keyboard helpers
   tessera-test-support    shared test-only infrastructure (dev-dependency only)
-tests/                    root external suites: common/, integration/, e2e/
-assets/                   data compiled into binaries (cursors, icons, wallpapers)
-system/                   files installed beside the binaries; mirrors the install prefix (ADR-0241)
-xtask/                    repository architecture gates and Optics pin management (`cargo run -p xtask --`)
+tests/                    root external suites: common/, integration/, e2e/, fixtures/
+data/                     installable system integration files and `manifest.toml` (ADR-0311)
+xtask/                    repository architecture gates, DESTDIR staging installer, and Optics pin management (`cargo run -p xtask --`)
+Makefile                  standard GNU/DESTDIR packaging wrapper over `xtask install` (ADR-0311)
 ```
+
+Embedded binary assets live inside the crate that owns them
+(`crates/tessera-assets/assets/cursors/`, `crates/tessera-shell/assets/icons/`,
+`crates/tessera-wallpaper/assets/`, `crates/tessera-avatar/assets/debug/`);
+example and test media live under `docs/examples/` and `tests/fixtures/`
+(ADR-0311).
 
 Repository-level tool configuration sits at the root:
 

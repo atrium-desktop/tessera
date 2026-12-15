@@ -114,15 +114,15 @@ ownership. The nested backend remains for development. Both implement the
 
 **Status.** In progress — code complete, pending hardware verification. The
 backend abstraction ships in
-([`tessera-platform`](../../crates/tessera-platform)) with two implementations behind
-the `Backend` trait: nested (development) and DRM/KMS. The DRM backend does
+([`tessera-platform`](../../crates/tessera-platform)) with three implementations behind
+the `Backend` trait: nested (development), headless (offscreen automated E2E/CI), and DRM/KMS. The DRM backend does
 atomic modesetting with a TEST_ONLY preflight, scans out gfx offscreen
 dma-bufs (GBM-less) through a two-slot page-flip ring with explicit-sync
 `IN_FENCE_FD` when the plane set allows, takes input from libinput
 (pointer, keyboard, touch, touchpad gestures, tablet tools), owns the session
 through libseat with VT switch suspend/resume, and handles udev hotplug with
 per-connector workspace restore (ADR-0025) and surface recreation when the
-modifier set changes. `TESSERA_BACKEND=auto|drm|nested` selects the target at
+modifier set changes. `TESSERA_BACKEND=auto|drm|nested|headless` selects the target at
 startup.
 
 **Verification.** tessera starts from a TTY on a single monitor, lights the

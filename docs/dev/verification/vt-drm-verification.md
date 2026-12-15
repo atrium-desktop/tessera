@@ -14,24 +14,19 @@ on the desktop. Switch to a spare VT, log in through getty as the seat user
 and run `./scripts/run-drm-session.sh --no-build` from the same checkout. The
 launcher isolates the IPC socket, configuration, data, state and session bus.
 
-For the [automated composition trial](../triage/video-gpu-handoff.md#live-shm-trial),
-leave the spare login idle and return to the desktop. Replace 2 with the
-reserved VT. The first command checks both sessions without activating
-the spare. The second builds the binaries before taking the display.
+For automated verification before switching to a physical VT, run the
+headless desktop automation and offscreen performance suites documented in
+[Automated Testing Standards](../standards/testing.md#test-plans) and
+[Video & GPU Handoff](../triage/video-gpu-handoff.md#automated-regression-check):
 
 ```bash
-cargo run --locked -p xtask -- test --vt 2 --check
-cargo run --locked -p xtask -- test --vt 2 --trace
+cargo nextest run --locked -p tessera-tests --test e2e -E 'test(desktop_automation::)'
+cargo nextest run --locked -p tessera-composite --run-ignored only --no-capture \
+  -E 'test(perf_suite::measure_standard_composition_matrix)'
 ```
 
-The controller uses a transient user service, activates the logged-in session through
-logind and runs the DRM launcher. Its stop hook returns to the original
-session after success, failure or timeout if the test VT is still active.
-The launching process needs no controlling terminal. The interactive
-launcher still expects a real VT on standard input by default.
-
 The original desktop loses active seat access while the test VT is active.
-Leave its processes running. Return to the original VT after the trial.
+Leave its processes running. Return to the original VT after manual testing.
 Both sessions share the GPU, so check for background work. The manual
 instructions below use the default socket and assume a single session.
 

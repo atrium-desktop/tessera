@@ -103,5 +103,5 @@ env -u TESSERA_WALLPAPER -u TESSERA_WALLPAPER_MODEL \
 ```
 
 The example config references the three images under
-`assets/wallpapers/parallax-alpine/`. Copy those images beside a normal user
+`docs/examples/parallax-wallpaper/layers/`. Copy those images beside a normal user
 configuration, or replace their paths with another separated image set.

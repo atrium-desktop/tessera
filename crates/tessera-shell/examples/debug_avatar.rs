@@ -12,7 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let directory = std::env::var_os("TESSERA_AVATAR_DEBUG_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/debug/persona")
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tessera-avatar/assets/debug")
         });
     let motion = directory.join("avatar.vrma");
     let config = tessera_avatar::persona::PortraitConfig::new(vec![

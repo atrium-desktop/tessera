@@ -317,6 +317,11 @@ impl CompositorRuntime<'_> {
                 }
             }
             SettingsAction::SetDisplayTopology { topology } => {
+                if self.host.name() == "headless" {
+                    return Err(
+                        "display topology settings are unavailable in a headless session".into(),
+                    );
+                }
                 if self.host.name() != "drm" {
                     return Err(
                         "the outer compositor owns display settings in a nested session".into(),

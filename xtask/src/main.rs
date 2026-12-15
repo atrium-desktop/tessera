@@ -1,9 +1,7 @@
-//! Repository automation for the Tessera workspace: architecture gates and
-//! release-pin management. Run as `cargo run -p xtask -- <command>` (or the
-//! `cargo xtask` alias from `.cargo/config.example.toml`) from anywhere in the
-//! checkout; every path is resolved from the workspace root.
-//!
-//! Test plans delegate Rust discovery and execution to cargo-nextest.
+//! Repository automation for the Tessera workspace: architecture gates,
+//! i18n codegen, installation staging, and release-pin management. Run as
+//! `cargo run -p xtask -- <command>` (or `cargo xtask`) from anywhere in the
+//! checkout. Workspace tests run directly through `cargo nextest run`.
 
 mod error;
 mod tasks;
@@ -16,7 +14,6 @@ fn print_usage() {
         "Tessera workspace automation\n\n\
          Usage: cargo xtask <COMMAND>\n\n\
          Commands:\n  \
-           test [--help] [--suite SUITE] [--backend BACKEND]\n  \
            package-conformity [--fix]\n  \
            check-boundaries\n  \
            check-bootstrap-admission\n  \
@@ -24,7 +21,7 @@ fn print_usage() {
            check-adrs\n  \
            check-docs\n  \
            check-install-manifest\n  \
-           check-system-files\n  \
+           install --destdir <DIR> [OPTIONS]\n  \
            check-panics [--update]\n  \
            check-profile\n  \
            i18n [--write]\n  \
@@ -43,17 +40,6 @@ fn main() -> Result<()> {
             print_usage();
             Ok(())
         }
-        "test" => {
-            let status = std::process::Command::new("python3")
-                .arg("-B")
-                .arg(workspace::root().join("scripts/run-tests.py"))
-                .args(args)
-                .status()?;
-            if !status.success() {
-                std::process::exit(status.code().unwrap_or(1));
-            }
-            Ok(())
-        }
         "package-conformity" => {
             let mut parsed = tasks::package_conformity::Args::default();
             for arg in args {
@@ -70,7 +56,85 @@ fn main() -> Result<()> {
         "check-adrs" => tasks::check_adrs::run(),
         "check-docs" => tasks::check_docs::run(),
         "check-install-manifest" => tasks::check_install_manifest::run(),
-        "check-system-files" => tasks::check_system_files::run(),
+        "install" => {
+            let mut parsed = tasks::install::Args::default();
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "-h" | "--help" => {
+                        tasks::install::print_usage();
+                        return Ok(());
+                    }
+                    "--destdir" => {
+                        let val = args.next().ok_or("--destdir requires DIR")?;
+                        parsed.destdir = Some(val.into());
+                    }
+                    s if s.starts_with("--destdir=") => {
+                        parsed.destdir = Some(s["--destdir=".len()..].into());
+                    }
+                    "--prefix" => {
+                        parsed.prefix = Some(args.next().ok_or("--prefix requires PATH")?);
+                    }
+                    s if s.starts_with("--prefix=") => {
+                        parsed.prefix = Some(s["--prefix=".len()..].to_owned());
+                    }
+                    "--bindir" => {
+                        parsed.bindir = Some(args.next().ok_or("--bindir requires PATH")?);
+                    }
+                    s if s.starts_with("--bindir=") => {
+                        parsed.bindir = Some(s["--bindir=".len()..].to_owned());
+                    }
+                    "--datadir" => {
+                        parsed.datadir = Some(args.next().ok_or("--datadir requires PATH")?);
+                    }
+                    s if s.starts_with("--datadir=") => {
+                        parsed.datadir = Some(s["--datadir=".len()..].to_owned());
+                    }
+                    "--sysconfdir" => {
+                        parsed.sysconfdir = Some(args.next().ok_or("--sysconfdir requires PATH")?);
+                    }
+                    s if s.starts_with("--sysconfdir=") => {
+                        parsed.sysconfdir = Some(s["--sysconfdir=".len()..].to_owned());
+                    }
+                    "--systemd-user-unit-dir" => {
+                        parsed.systemd_user_unit_dir =
+                            Some(args.next().ok_or("--systemd-user-unit-dir requires PATH")?);
+                    }
+                    s if s.starts_with("--systemd-user-unit-dir=") => {
+                        parsed.systemd_user_unit_dir =
+                            Some(s["--systemd-user-unit-dir=".len()..].to_owned());
+                    }
+                    "--systemd-system-unit-dir" => {
+                        parsed.systemd_system_unit_dir = Some(
+                            args.next()
+                                .ok_or("--systemd-system-unit-dir requires PATH")?,
+                        );
+                    }
+                    s if s.starts_with("--systemd-system-unit-dir=") => {
+                        parsed.systemd_system_unit_dir =
+                            Some(s["--systemd-system-unit-dir=".len()..].to_owned());
+                    }
+                    "--bin-dir" => {
+                        let val = args.next().ok_or("--bin-dir requires DIR")?;
+                        parsed.bin_dir = Some(val.into());
+                    }
+                    s if s.starts_with("--bin-dir=") => {
+                        parsed.bin_dir = Some(s["--bin-dir=".len()..].into());
+                    }
+                    "--component" => {
+                        parsed
+                            .components
+                            .push(args.next().ok_or("--component requires NAME")?);
+                    }
+                    s if s.starts_with("--component=") => {
+                        parsed.components.push(s["--component=".len()..].to_owned());
+                    }
+                    "--data-only" => parsed.data_only = true,
+                    "--dry-run" => parsed.dry_run = true,
+                    other => bail!("unknown argument for install: {other}"),
+                }
+            }
+            tasks::install::run(parsed)
+        }
         "check-panics" => {
             let mut parsed = tasks::check_panics::Args::default();
             for arg in args {

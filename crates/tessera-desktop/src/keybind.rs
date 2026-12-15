@@ -50,8 +50,8 @@ pub enum Action {
     /// Toggle session-scoped Always-on-Top on the currently focused toplevel
     /// (ADR-0084, ADR-0256).
     ToggleAlwaysOnTop,
-    /// Raise the transient read-only Glance HUD (ADR-0255).
-    ShowGlanceHud,
+    /// Open or close the Glance HUD's card (ADR-0312).
+    ToggleGlanceHud,
     /// Open the interactive screenshot region selector.
     Screenshot,
     /// Secure the current session with the trusted lock client.
@@ -75,7 +75,7 @@ impl Action {
             Action::TogglePivot
                 | Action::ToggleControlCenter
                 | Action::ToggleNotifications
-                | Action::ShowGlanceHud
+                | Action::ToggleGlanceHud
                 | Action::Screenshot
                 | Action::Lock
                 | Action::Quit
@@ -217,7 +217,7 @@ pub fn action_from_name(s: &str) -> Option<Action> {
         "always_on_top" | "alwaysontop" | "toggle_always_on_top" | "pin_window" => {
             Action::ToggleAlwaysOnTop
         }
-        "glance_hud" | "glance" | "hud" | "show_glance_hud" => Action::ShowGlanceHud,
+        "glance_hud" | "glance" | "hud" | "show_glance_hud" => Action::ToggleGlanceHud,
         "screenshot" | "snapshot" | "prtsc" => Action::Screenshot,
         "lock" | "lockscreen" | "lock_screen" => Action::Lock,
         "quit" | "exit" => Action::Quit,

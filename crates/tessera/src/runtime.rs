@@ -79,8 +79,7 @@ use tessera_composite::presentation::{
 use wallpaper_loader::*;
 use window_capture::*;
 
-const DEFAULT_WALLPAPER: &[u8] =
-    include_bytes!("../../../assets/wallpapers/procedural-generation.png");
+const DEFAULT_WALLPAPER: &[u8] = tessera_wallpaper::DEFAULT_WALLPAPER_BYTES;
 
 #[cfg(test)]
 mod tests;
@@ -138,15 +137,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         configured_display_topology(config.as_ref()),
         configured_output_policies(config.as_ref()),
     )?;
-    let is_nested = host_bootstrap.name() == "nested";
+    let is_non_drm = host_bootstrap.name() != "drm";
 
     // Resolve the compositor scheduling plan and frame watchdog from config
     // once, before any worker thread is spawned, so every thread can adopt
     // the same frame/feeder/background split. The plan pins/elevates the
-    // frame thread on bare-metal DRM and leaves nested preview sessions
+    // frame thread on bare-metal DRM and leaves nested/headless sessions
     // unpinned so they do not collide with the outer host compositor's
     // dedicated CPU core; the watchdog surfaces stalls in both modes.
-    let sched_plan = plan_from_config(config.as_ref(), is_nested);
+    let sched_plan = plan_from_config(config.as_ref(), is_non_drm);
     let sched_watchdog = watchdog_from_config(config.as_ref());
     // Publish the process-wide plan so worker threads tagged `mark_*` in this
     // and helper crates read one coherent frame/feeder/background split.
@@ -219,7 +218,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         host.scale()
     );
 
-    let window_shadows = WindowShadowRenderer::new(device)?;
     // Frozen-frame snapshot behind the screenshot selector: allocated lazily
     // on the first trigger, reused across later sessions.
     let screenshot_freeze = ScreenshotFreeze::new();
@@ -290,7 +288,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     host.set_wakeup_fd(capture_worker.wakeup_fd());
     // Publish the session environment now that the socket name is known, so
     // launched clients and D-Bus-activated services can connect back.
-    session::publish(server.socket(), host.name() == "nested");
+    session::publish(server.socket(), host.name() != "drm");
     // With `Type=notify` the unit is only considered started now: the
     // environment is exported and the Wayland socket is listening.
     session::notify_ready();
@@ -473,6 +471,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Register the held-Super switcher last so its selection chrome stacks
     // above the Dock while the renderer supplies live window previews below.
     shell.add(Box::new(tessera_shell::WindowSwitcher::new()));
+    // The privacy indicator is registered last so it stacks above every other
+    // compositor chrome, the switcher and modal prompts included (ADR-0313).
+    shell.add(Box::new(tessera_shell::PrivacyIndicator::new()));
     // Every transient component is idle at startup. One that already claims
     // visible pixels would veto direct scanout until it changes state, which
     // may mean the whole session. Warn once now rather than leave the cost
@@ -853,7 +854,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             .as_ref()
             .map(|config| config.idle)
             .unwrap_or_default(),
-        host.name() == "nested",
+        host.name() != "drm",
         ipc.is_some(),
         child_spawner::ChildSpawner::new(capture_worker.wake_handle())?,
     );
@@ -949,7 +950,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         host,
         surface,
         canvas,
-        window_shadows,
         backdrop: backdrop::ChromeBackdrop::default(),
         freeze_backdrop: backdrop::ChromeBackdrop::default(),
         capture: CaptureState {

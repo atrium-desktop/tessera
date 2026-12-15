@@ -211,7 +211,7 @@ impl ControlCenter {
                                                     // Status indicator / action on right
                                                     if is_curr {
                                                         f.set_theme(themes::hud(&hud).with_fg(hud.accent));
-                                                        f.icon(Glyph::Check.id(), 16.0);
+                                                        f.icon(optics_ui::Icon::Check, 16.0);
                                                         f.spacer(4.0);
                                                         let (disconn_resp, _) = f.row().with_opts(&LayoutOpts {
                                                                 width: 76.0,

@@ -15,6 +15,7 @@ negative_knowledge: true
 - Deciders: Tessera Maintainers
 - Extends: [ADR-0215](0215-audio-output-selection-is-live-service-state.md) (playback routing and the handle discipline this mirrors), [ADR-0175](0175-bluetooth-peripheral-subsystem-and-bluez-bridge.md) (the subsystem shape), [ADR-0162](0162-wireless-network-subsystem-and-iwd-bridge.md) (the same shape, one direction earlier)
 - Related: [ADR-0128](0128-peer-identity-bound-built-in-scopes-and-capture-indicator.md) (the screen-capture indicator this is deliberately *not*), [ADR-0159](0159-package-boundaries-follow-capabilities.md) (why this is a module and not a crate)
+- Amended by: [ADR-0313](0313-privacy-indicator-outranks-every-presentation.md) — `microphone_active` gains an always-on indicator dot that outranks every presentation
 
 ---
 

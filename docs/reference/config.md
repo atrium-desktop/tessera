@@ -65,12 +65,13 @@ not written back to TOML.
 | `XCURSOR_SIZE` | `[ui] cursor_size`, then `24` | Highest-precedence cursor size override. Values outside 8–128 are ignored. |
 | `TESSERA_WALLPAPER` | `[wallpaper]`, then bundled image | Process-start source override. Accepts an image, animated image, short video, or model-only `.glb` and disables the configured source mode for that process. |
 | `TESSERA_WALLPAPER_MODEL` | configured model, then unset | Process-start 3D-model override. Set to `builtin` for the procedural knot or to a `.glb` path. Ignored when `TESSERA_WALLPAPER` is a `.glb` or the configured mode is parallax. |
-| `TESSERA_BACKEND` | `auto` | Presentation backend target: `auto`, `drm`, or `nested`. When `auto`, automatically selects `nested` if `$WAYLAND_DISPLAY` is present, or `drm` on bare-metal virtual terminals. Explicit values override detection for CI, direct DRM testing within existing sessions, or display-manager transitions. |
+| `TESSERA_BACKEND` | `auto` | Presentation backend target: `auto`, `drm`, `nested`, or `headless`. When `auto`, automatically selects `nested` if `$WAYLAND_DISPLAY` is present, or `drm` on bare-metal virtual terminals. `headless` runs an offscreen virtual output (`VIRTUAL-headless`) with full Vulkan rendering and IPC capture for automated testing and CI. |
+| `TESSERA_HEADLESS_OUTPUT` | `1280x720@60@1.0` | Virtual output geometry, refresh rate, and scale (`WxH[@Hz[@scale]]`) when `TESSERA_BACKEND=headless`. |
 | `TESSERA_IPC_SOCKET` | `$XDG_RUNTIME_DIR/tessera.sock` | Session IPC socket path. The compositor binds it, and `tessera-idle`, the `tessera` CLI, `tessera-settings` and `tessera-mcp` connect to it when no `--socket` flag is given. It must be an absolute path: the compositor refuses to start on an empty or relative value, and clients refuse to connect. It selects only the endpoint: scope executable checks and lock-screen refusal still apply. The compositor passes it on to the applications it launches. See [IPC](ipc.md). |
 | `TESSERA_PREVIEW` | unset | Direct component preview routing: `pivot` (or `launcher`, `spotlight`), `control-center` (or `control_center`), `overview`, or `switcher`. Opens directly into the requested surface on startup and isolates state in a temporary disposable sandbox directory. |
 | `TESSERA_PRESENTATION_MODE` | `auto` | Unified hardware presentation bypass policy (ADR-0291): `auto` (default, enables Direct Scanout -> Overlay -> Underlay with atomic `TEST_ONLY` proof and fail-closed GPU composition) or `composite` (forces GPU composition on Primary for diagnostics). Replaces the legacy `TESSERA_OVERLAY_OFFLOAD` and `TESSERA_UNDERLAY_OFFLOAD` gates. |
 | `TESSERA_COLOR_SCHEME` | `[appearance] color_scheme`, then `system` | Process-start appearance scheme override: `dark`, `light`, or `system`. Overrides persistent configuration for the session and exports to toolkit portals without mutating configuration. Also accepts `TESSERA_THEME` as an alias. |
-| `TESSERA_AVATAR_DEBUG_ASSETS` | unset | Set to `1` in debug builds to prepend `assets/debug/persona/` to avatar discovery before system stills. Ignored in release builds. |
+| `TESSERA_AVATAR_DEBUG_ASSETS` | unset | Set to `1` in debug builds to prepend `crates/tessera-avatar/assets/debug/` to avatar discovery before system stills. Ignored in release builds. |
 | `TESSERA_AVATAR_DEBUG_DIR` | unset | Explicit directory override for local debug avatar assets in debug builds. Ignored in release builds. |
 
 The launcher captures image/video, 3D, and client layers into one quarter-scale
@@ -595,16 +596,16 @@ ADR-0305).
 
 The CPU and memory limits must be granted one level **above** the compositor's
 own unit. `LimitRTPRIO`, `LimitNICE`, `LimitMEMLOCK`, and `LimitRTTIME` on
-`system/lib/systemd/user/tessera.service` only request a ceiling: a process can
+`data/systemd/user/tessera.service.in` only request a ceiling: a process can
 never raise a limit above its parent's hard limit, and the parent of every user
 unit is the systemd user manager (`user@UID.service`), which logind starts with
 the PAM defaults `0 / 0 / 8 MiB`. The shipped
-`system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf`
+`data/systemd/system/user@.service.d/50-tessera-compositor-limits.conf`
 raises the manager itself to `LimitRTPRIO=50`, `LimitNICE=-15`,
 `LimitMEMLOCK=512M` (bounded to avoid granting unlimited memory locking to
 every user process), `LimitRTTIME=2000000` (2 s realtime spin ceiling), and
 `MemoryLow=256M`, paired with `MemoryLow=256M` drop-ins on `user.slice` and
-`user-.slice` plus `system/lib/systemd/user/session.slice.d/50-tessera-compositor.conf`
+`user-.slice` plus `data/systemd/user/session.slice.d/50-tessera-compositor.conf`
 (`CPUWeight=1000` and `MemoryLow=256M`, ADR-0305, ADR-0306).
 
 For hardware GPU preemption (`VK_QUEUE_GLOBAL_PRIORITY_HIGH`/`REALTIME`), Linux
@@ -899,7 +900,7 @@ Each `[[hot_zones.binding]]` entry has these fields:
 | Target | Allowed slots | Default trigger | Effect |
 |--------|---------------|-----------------|--------|
 | `dock` | edges only | `hover` | Reveals the Dock on the slot's edge. |
-| `glance-hud` | any | `hover` | Shows the read-only Glance HUD (clock, workspace, system readings). |
+| `glance-hud` | any | `click` | Mounts the Glance HUD: its moments appear beside the slot, and a click opens or closes its card (time, workspace, readings). |
 | `overview` | any | `click` | Toggles the window and workspace overview. |
 | `control-center` | any | `click` | Opens Control Center. |
 | `notifications` | any | `click` | Opens notification history. |

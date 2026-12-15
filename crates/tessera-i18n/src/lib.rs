@@ -233,10 +233,28 @@ impl Localizer {
         interpolate(&material, "reason", reason)
     }
 
-    /// The recording indicator's label: a localized "screen recording"
-    /// marker carrying the live capture-stream count (ADR-0128).
-    pub fn recording_stream_count(self, count: u32) -> String {
-        self.text_with(Message::RecordingWithCount, "count", count)
+    /// A short duration as a person reads it: `"40 min"`, `"2 h"`,
+    /// `"2 h 15 min"`.
+    pub fn duration(self, minutes: u16) -> String {
+        let (hours, minutes) = (minutes / 60, minutes % 60);
+        match (hours, minutes) {
+            (0, minutes) => self.text_with(Message::DurationMinutes, "minutes", minutes),
+            (hours, 0) => self.text_with(Message::DurationHours, "hours", hours),
+            (hours, minutes) => {
+                let text = self.text_with(Message::DurationHoursMinutes, "hours", hours);
+                interpolate(&text, "minutes", minutes)
+            }
+        }
+    }
+
+    /// How long the battery lasts at the present draw (ADR-0312).
+    pub fn battery_time_left(self, minutes: u16) -> String {
+        self.text_with(Message::BatteryTimeLeft, "time", self.duration(minutes))
+    }
+
+    /// How long until the battery is full at the present charge rate.
+    pub fn battery_time_to_full(self, minutes: u16) -> String {
+        self.text_with(Message::BatteryTimeToFull, "time", self.duration(minutes))
     }
 }
 
@@ -341,6 +359,11 @@ mod tests {
         assert_eq!(zh.text(Message::NoActiveAgentWorkspaces), "暂无活动工作区");
         assert_eq!(en.agent_workspace_count(2), "2 workspaces");
         assert_eq!(en.glance_workspace_position(2, 4), "Workspace 2/4");
+        assert_eq!(en.battery_time_left(40), "40 min left");
+        assert_eq!(en.battery_time_left(120), "2 h left");
+        assert_eq!(en.battery_time_to_full(135), "Full in 2 h 15 min");
+        assert_eq!(zh.battery_time_left(135), "剩余 2 小时 15 分钟");
+        assert_eq!(zh.battery_time_to_full(30), "30 分钟后充满");
         assert_eq!(zh.glance_workspace_position(1, 1), "工作区 1/1");
         assert_eq!(en.text(Message::QuickControls), "Quick Controls");
         assert_eq!(zh.text(Message::QuickControls), "快捷控制");

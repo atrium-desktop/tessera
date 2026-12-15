@@ -48,10 +48,12 @@ jobs:
         run: cargo run --package xtask -- check-vtables
       - name: ADR registry
         run: cargo run --package xtask -- check-adrs
-      - name: Dist files (ADR-0241)
-        run: cargo run --package xtask -- check-system-files
-      - name: Install manifest completeness
+      - name: Install manifest, data tree, and templates (ADR-0311)
         run: cargo run --package xtask -- check-install-manifest
+      - name: Verify DESTDIR data staging (ADR-0311)
+        run: |
+          make install-data DESTDIR="$RUNNER_TEMP/stage-data" PREFIX=/usr/local SYSCONFDIR=/etc
+          grep -qx 'ExecStart=/usr/local/bin/tessera' "$RUNNER_TEMP/stage-data/usr/local/lib/systemd/user/tessera.service"
       - name: Documentation links, anchors, and audience scope
         run: cargo run --package xtask -- check-docs
       - name: Build-profile contracts (ADR-0279)
@@ -73,11 +75,11 @@ jobs:
             libffi-dev libexpat1-dev meson ninja-build libxkbcommon-dev \
             libclang-dev pkg-config mold desktop-file-utils shellcheck
       - name: Prepare Wayland development files
-        run: python3 -B scripts/wayland_toolchain.py >> "$GITHUB_ENV"
+        run: python3 -B scripts/lib/wayland_toolchain.py >> "$GITHUB_ENV"
       - name: Validate desktop entries
-        run: desktop-file-validate system/share/applications/*.desktop
+        run: desktop-file-validate data/applications/*.desktop
       - name: Shell script lint
-        run: shellcheck -x system/bin/* scripts/*.sh .githooks/pre-commit
+        run: shellcheck -x data/bin/* scripts/*.sh .githooks/pre-commit
       - name: Clippy (native-free crates)
         run: >-
           cargo clippy --locked
@@ -116,8 +118,24 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
-      - name: Test core and private Wayland workloads
-        run: cargo run --locked -p xtask -- test --ci
+      - name: Prepare Wayland development files
+        run: python3 -B scripts/lib/wayland_toolchain.py >> "$GITHUB_ENV"
+      - name: Test session and build scripts
+        run: python3 -B -m unittest discover -s scripts/tests -t scripts
+      - name: Test native-free crates, integration, and reference Wayland client
+        run: |
+          runtime=$(mktemp -d)
+          trap 'rm -rf "$runtime"' EXIT
+          XDG_RUNTIME_DIR="$runtime" cargo nextest run --profile ci --locked \
+            -p xtask -p tessera-desktop -p tessera-primitives -p tessera-authority \
+            -p tessera-audit -p tessera-config -p tessera-ipc -p tessera-protocol \
+            -p tessera-launch-services -p tessera-env -p tessera-control \
+            -p tessera-mcp -p tessera-idle -p tessera-wayland
+          XDG_RUNTIME_DIR="$runtime" cargo nextest run --profile ci --locked \
+            -p tessera-tests --no-default-features --test integration
+          XDG_RUNTIME_DIR="$runtime" cargo nextest run --profile ci --locked \
+            -p tessera-tests --no-default-features --features window-pacing \
+            --test e2e -E 'test(reference_window_pace::)'
 
   # Exercise the downstream contract: Rust bindings come from the locked
   # optics Git source, while native libraries come from a system install.
@@ -140,15 +158,14 @@ jobs:
             libfreetype-dev libharfbuzz-dev libfontconfig1-dev libfribidi-dev \
             libpng-dev libturbojpeg0-dev libwebp-dev librsvg2-dev libcairo2-dev \
             libglfw3-dev libxkbcommon-dev libsystemd-dev libclang-dev \
-            libinput-dev libseat-dev libpam0g-dev python3-pip mold \
-            dbus-daemon qt6-base-dev qt6-wayland
+            libinput-dev libseat-dev libpam0g-dev python3-pip mold
           # optics' meson.build requires >=1.8.0; Ubuntu 24.04's apt ships 1.3.2.
           sudo python3 -m pip install --break-system-packages 'meson>=1.8'
           # optics builds with c_std=c23; Ubuntu 24.04's GCC 13 has no
           # c23 mode, so compile the C libraries with Clang.
           sudo apt-get install -y clang
       - name: Prepare Wayland development files
-        run: python3 -B scripts/wayland_toolchain.py >> "$GITHUB_ENV"
+        run: python3 -B scripts/lib/wayland_toolchain.py >> "$GITHUB_ENV"
       - name: Install Slang compiler
         run: |
           # optics authors every shader in Slang (Optics ADR-0156) and compiles
@@ -165,43 +182,70 @@ jobs:
         with:
           tool: nextest
       - name: Test the locked Optics application's window pacing
-        run: TESSERA_OPTICS_READY=1 cargo run --locked -p xtask -- test --suite window-pacing --ci --output "$RUNNER_TEMP/pacing"
+        run: |
+          runtime=$(mktemp -d)
+          trap 'rm -rf "$runtime"' EXIT
+          LP_NUM_THREADS=1 XDG_RUNTIME_DIR="$runtime" MESA_SHADER_CACHE_DIR="$runtime/cache" \
+            cargo nextest run --profile ci --locked -p tessera-tests \
+            --no-default-features --features optics-window-pacing --test e2e \
+            -E 'test(/^window_pace::/)'
       - name: Build workspace binaries
         run: cargo build --locked --workspace --bins
       # The fast job lints only native-free crates; this covers the rest,
       # including the tessera-shell motion rule (ADR-0174, ADR-0240).
       - name: Clippy (full workspace)
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Exercise real MCP stdio, Wayland takeover and Qt save
-        run: TESSERA_OPTICS_READY=1 cargo run --locked -p xtask -- test --suite computer-use --ci --output "$RUNNER_TEMP/mcp"
-      - name: Test full workspace
-        run: cargo nextest run --profile ci --locked --workspace
-      - name: Verify offscreen repaint area and record frame timings
-        env:
-          TESSERA_OPTICS_READY: "1"
+      - name: Test full workspace (including headless desktop automation and MCP E2E)
         run: |
-          cargo run --locked -p xtask -- test --suite performance --ci --output "$RUNNER_TEMP/covered"
-          {
-            echo '### Offscreen composition'
-            echo 'Frame timings depend on the runner. Only repaint area is checked.'
-            echo
-            sed 's/^/    /' "$RUNNER_TEMP/covered/offscreen.csv"
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Validate archived measurements and render the offline report
+          runtime=$(mktemp -d)
+          trap 'rm -rf "$runtime"' EXIT
+          XDG_RUNTIME_DIR="$runtime" cargo nextest run --profile ci --locked --workspace
+      - name: Run standard offscreen composition benchmark matrix
         run: |
-          cargo run --locked -p xtask -- test history --db "$RUNNER_TEMP/history.sqlite" \
-            --html "$RUNNER_TEMP/covered/performance.html" "$RUNNER_TEMP/covered"
-      - name: Archive verification reports
+          mkdir -p "$RUNNER_TEMP/perf"
+          TESSERA_OFFSCREEN_CSV="$RUNNER_TEMP/perf/offscreen.csv" \
+          TESSERA_PERF_REPORT_JSON="$RUNNER_TEMP/perf/perf-report.json" \
+            cargo nextest run --profile ci --locked -p tessera-composite \
+            --run-ignored only --no-capture \
+            -E 'test(perf_suite::measure_standard_composition_matrix)'
+          python3 - "$RUNNER_TEMP/perf/perf-report.json" <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, pathlib, sys
+          data = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          print("### Standard offscreen composition matrix\n")
+          print("Wall-clock timings depend on the runner; deterministic Layer 1 work gates fail CI.\n")
+          print("| ID | Scenario | Area% | Full p50 | Part p50 | Part p99 | Speedup | Jitter | Tier |")
+          print("| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |")
+          for s in data["scenarios"]:
+              area = f"{s['work']['repaint_ratio'] * 100:.2f}%"
+              full = s.get("full_ms")
+              part = s.get("partial_ms")
+              norm = s["normalized"]
+              if full and part:
+                  print(
+                      f"| `{s['id']}` | `{s['name']}` | {area} "
+                      f"| {full['p50']:.3f}ms | {part['p50']:.3f}ms | {part['p99']:.3f}ms "
+                      f"| {norm['speedup_ratio']:.2f}x | {norm['jitter_ratio']:.2f}x "
+                      f"| `{norm['achieved_tier']}` |"
+                  )
+              else:
+                  print(f"| `{s['id']}` | `{s['name']}` | {area} | - | - | - | - | - | `{norm['achieved_tier']}` |")
+          cpu = data["cpu_microbenchmarks"]
+          print(
+              f"\n**CPU `damage_assess`:** N=4 p50={cpu['damage_assess_4_p50_us']:.2f}us "
+              f"(p99={cpu['damage_assess_4_p99_us']:.2f}us) | "
+              f"N=64 p50={cpu['damage_assess_64_p50_us']:.2f}us "
+              f"(p99={cpu['damage_assess_64_p99_us']:.2f}us) | "
+              f"64/4 scaling={cpu['scaling_ratio_64_over_4']:.2f}x"
+          )
+          PY
+      - name: Archive performance reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: tessera-verification
+          name: tessera-performance
           path: |
-            ${{ runner.temp }}/pacing/report.json
-            ${{ runner.temp }}/mcp/report.json
-            ${{ runner.temp }}/covered/report.json
-            ${{ runner.temp }}/covered/offscreen.csv
-            ${{ runner.temp }}/covered/performance.html
+            ${{ runner.temp }}/perf/offscreen.csv
+            ${{ runner.temp }}/perf/perf-report.json
       - name: Check selective chrome builds
         run: |
           cargo check --locked -p tessera-shell-client --no-default-features

@@ -95,28 +95,26 @@ not run.
   must stay consistent with this predicate
   (`!self.space_use.client_owns_output()` — the frame's single resolved
   ownership verdict, ADR-0183).
-- **Window shadows**: `Server::unoccluded` projects the frame's own window
-  observation ([ADR-0284](../../adr/0284-window-state-is-observed-once-and-diffed-into-facts.md))
-  to feed the shadow pass, so covered windows never record an offscreen mask or a
-  Gaussian blur dispatch — and the projection never re-derives the window set.
-  Shadow outputs are reused per frame slot keyed by window-local
-  `(size, scale, activated)`.
+- **Window shadows**: Soft shadows render inline via Optics's analytic
+  `CanvasCommands::draw_rrect_shadow` SDF draw call (zero offscreen masks and
+  zero compute passes). `PreparedDesktopFrames::collect` already filters out
+  fully occluded windows before `draw_surfaces_ordered_impl` runs, so covered
+  windows never emit a shadow quad either.
 - **Owners**: `crates/tessera/src/runtime/presentation.rs`
-  (`begin_desktop_output`, `wallpaper_occluded`, shadow `prepare` call site),
-  `crates/tessera/src/runtime/rendering.rs` (`WindowShadowRenderer::prepare`),
-  `crates/tessera-wayland/src/server/input/routing.rs` (`unoccluded`).
+  (`begin_desktop_output`, `wallpaper_occluded`),
+  `crates/tessera/src/runtime/rendering.rs` (`PreparedDesktopFrames::collect`),
+  `crates/tessera-composite/src/lib.rs` (`draw_window_soft_shadow`).
 - **Failure Mode**: A steady GPU tax (a full-screen clear + wallpaper blit, or
-  N windows × (mask pass + 3 blur dispatches) per frame) on a frame whose
-  result is entirely hidden.
+  occluded-window shadow/surface draws) on a frame whose result is entirely
+  hidden.
 
 ### Scope: the occlusion filter is for the plain client scene
 
-`draw_overview_scene` replaces the client scene with a thumbnail grid and does
-**not** consume the shadow layer; filtering occluded windows there would only
-suppress work nothing uses. The overview therefore keeps the frame's full
-window observation. Window-switcher cards route through `draw_client_scene` and
-keep the unoccluded set. This mirrors `[INV-ARCH-65]`'s rule that the elided
-base pass requires a *dead* scene.
+`draw_overview_scene` replaces the client scene with a thumbnail grid and
+paints analytic shadows per overview tile directly; filtering occluded windows
+there would suppress thumbnails the overview needs. Window-switcher cards route
+through `draw_client_scene` and keep the visible desktop set. This mirrors
+`[INV-ARCH-65]`'s rule that the elided base pass requires a *dead* scene.
 
 ---
 
@@ -296,7 +294,7 @@ markers.
 | `direct scanout blocked (geometry-mismatch)` / `(non-zero-origin)` only when a second display is connected | Union presentation domain: eligibility is measured against the union, not the candidate's output (ADR-0185, not yet implemented) | `crates/tessera-platform/src/drm/output.rs` (`DisplaySet::size`), `crates/tessera/src/runtime/presentation.rs` (`physical_size`) |
 | The client renders steadily but presentation beats against a fixed vblank (visible judder at 55–90 fps) | No VRR support: the backend never programs `VRR_ENABLED` and never uses async flips, so every frame snaps to the fixed refresh interval | `crates/tessera-platform/src/drm/` (no VRR property is discovered or set; a separate decision) |
 | Frame rate pinned to the slowest connected display's refresh rate | One atomic batch spans every CRTC and the domain retires only when the last flips (ADR-0185, not yet implemented) | `crates/tessera-platform/src/drm/device.rs` (`commit_scanout`, `pending_flips`) |
-| Compositor GPU busy on a frame that is entirely a fullscreen client | Wallpaper or occluded-window shadow/blur not elided | `crates/tessera/src/runtime/presentation.rs` (`wallpaper_occluded`), `crates/tessera/src/runtime/rendering.rs` (`WindowShadowRenderer::prepare`) |
+| Compositor GPU busy on a frame that is entirely a fullscreen client | Wallpaper or occluded-window surface/shadow draws not elided | `crates/tessera/src/runtime/presentation.rs` (`wallpaper_occluded`), `crates/tessera/src/runtime/rendering.rs` (`PreparedDesktopFrames::collect`) |
 | Steady per-frame KMS ioctl traffic under direct scanout | Client framebuffer cache miss (identity unknown, or unbounded eviction) | `crates/tessera-platform/src/drm/device.rs` (`import_scanout_client`, `reap_client_fb_cache`) |
 | One-frame flicker on entering fullscreen | Scene snapshots pushed after the plane decision | `crates/tessera/src/runtime/presentation.rs` (`sync_shell_and_ipc_snapshots` call order) |
 | Random full-output composites while a game owns the screen | `[INV-ARCH-71]` merge clearing pointer-only, or `cursor_motion_plain` rejecting clamped motion | `crates/tessera/src/runtime/input.rs` (`FrameState::merge`, `cursor_motion_plain`) |

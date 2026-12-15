@@ -33,7 +33,7 @@
     protocols unchanged.
   </description>
 
-  <interface name="tessera_shell_v1" version="4">
+  <interface name="tessera_shell_v1" version="5">
     <description summary="shell role manager">
       Assigns the panel role to one wl_surface of the shell generation.
     </description>
@@ -60,7 +60,7 @@
     </request>
   </interface>
 
-  <interface name="tessera_shell_panel_v1" version="4">
+  <interface name="tessera_shell_panel_v1" version="5">
     <description summary="the shell's output-sized panel surface">
       The panel covers the primary output's logical rectangle, stacked above
       client windows and below compositor-owned chrome. A null buffer unmaps
@@ -247,10 +247,11 @@
       <arg name="critical" type="uint" summary="1 for the escalated tone"/>
     </event>
 
-    <event name="show_glance">
-      <description summary="raise the glance HUD">
-        The user asked for the read-only glance HUD (a key binding, a
-        workspace switch or a hot zone).
+    <event name="show_glance" deprecated-since="5">
+      <description summary="retired: never sent">
+        Retired in version 5 and never sent: the shell observes workspace
+        switches in its own workspace snapshot. The event keeps its opcode
+        so the events after it keep theirs.
       </description>
     </event>
 
@@ -272,6 +273,8 @@
       <entry name="control_center" value="0"/>
       <entry name="pivot" value="1"/>
       <entry name="notifications" value="2" since="4"/>
+      <entry name="glance" value="3" since="5"
+             summary="the glance HUD card"/>
     </enum>
 
     <enum name="present_mode">

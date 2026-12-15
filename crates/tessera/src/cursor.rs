@@ -16,7 +16,7 @@
 //!   themes working without making bitmaps the contract.
 //!
 //! A full original vector cursor theme is embedded in the binary
-//! (`assets/cursors/tessera-user-light`, original MIT SVG art maintained
+//! (`crates/tessera-assets/assets/cursors/tessera-user-light`, original MIT SVG art maintained
 //! in-tree) so a crisp standalone cursor always exists with zero external
 //! files.
 //!

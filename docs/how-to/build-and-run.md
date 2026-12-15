@@ -57,7 +57,7 @@ Tessera links three native libraries from the
 release this workspace pins, or build that release once from source:
 
 ```bash
-git clone --branch "v0.0.107" --depth 1 \
+git clone --branch "v0.0.108" --depth 1 \
   https://github.com/ming2k/optics.git ../optics
 meson setup ../optics/build ../optics \
   -Dtests=false -Dbuildtype=debugoptimized
@@ -68,7 +68,7 @@ pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders
 ```
 
 Each version printed by the last command must equal the release the workspace
-pins (`v0.0.107` here; the `tag` on the `optics-gfx` dependency in `Cargo.toml` is
+pins (`v0.0.108` here; the `tag` on the `optics-gfx` dependency in `Cargo.toml` is
 authoritative — move both together). Pre-1.0 the Rust bindings and the library
 `SONAME` reject any other release instead of silently reading a different
 descriptor layout.
@@ -202,10 +202,21 @@ notification history command. The compositor ignores the retired live
 preview request. If you install `tessera-mcp`, include it in the same upgrade. [Computer use](../reference/tessera-mcp.md)
 requires native IPC 40.
 
-The canonical logical prefix is `/usr`. Files under `system/` mirror the
-installed tree (`system/<path>` -> `/usr/<path>`, except `system/etc/<path>` ->
-`/etc/<path>`); files under `system/bin/` are `0755` and every other `system/`
-file is `0644`.
+The canonical logical prefix is `/usr`. The machine-readable install contract
+lives in `data/manifest.toml` (ADR-0311); files under `data/` are grouped by
+function, and `.in` templates (such as `data/systemd/user/tessera.service.in`)
+expand `@bindir@` and other GNU/systemd directory variables at staging time.
+
+After `cargo build --locked --release --workspace`, stage the full package (or
+individual components via `COMPONENTS=core,agent,casting`) into `DESTDIR`:
+
+```bash
+make install DESTDIR="$pkgdir" PREFIX=/usr SYSCONFDIR=/etc
+```
+
+`DESTDIR` is required; `make install` and `cargo run --locked -p xtask -- install`
+never write directly into `/` or `~/.local`. Pass `make install-data DESTDIR=...`
+(or `--data-only`) to stage only `data/` and `LICENSE` without compiled binaries.
 
 | Source | Destination | Component |
 |--------|-------------|-----------|
@@ -214,26 +225,26 @@ file is `0644`.
 | `target/release/tessera-lock` | `/usr/bin/tessera-lock` | core |
 | `target/release/tessera-settings` | `/usr/bin/tessera-settings` | core |
 | `target/release/tessera-shell` | `/usr/bin/tessera-shell` | core |
-| `target/release/tessera-mcp` | `/usr/bin/tessera-mcp` | agent integration |
+| `target/release/tessera-mcp` | `/usr/bin/tessera-mcp` | agent |
 | `target/release/tessera-networkd` | `/usr/bin/tessera-networkd` | core |
 | `target/release/tessera-cast` | `/usr/bin/tessera-cast` | casting |
 | `target/release/tessera-castd` | `/usr/bin/tessera-castd` | casting |
-| `system/bin/tessera-session` | `/usr/bin/tessera-session` | core |
-| `system/lib/systemd/user/tessera.service` | `/usr/lib/systemd/user/tessera.service` | core |
-| `system/lib/systemd/user/tessera-shutdown.target` | `/usr/lib/systemd/user/tessera-shutdown.target` | core |
-| `system/lib/systemd/user/session.slice.d/50-tessera-compositor.conf` | `/usr/lib/systemd/user/session.slice.d/50-tessera-compositor.conf` | core |
-| `system/lib/systemd/system/user.slice.d/50-tessera-compositor-memory.conf` | `/usr/lib/systemd/system/user.slice.d/50-tessera-compositor-memory.conf` | core |
-| `system/lib/systemd/system/user-.slice.d/50-tessera-compositor-memory.conf` | `/usr/lib/systemd/system/user-.slice.d/50-tessera-compositor-memory.conf` | core |
-| `system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf` | `/usr/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf` | core |
-| `system/share/applications/com.hihusky.Tessera.Settings.desktop` | `/usr/share/applications/com.hihusky.Tessera.Settings.desktop` | core |
-| `system/share/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg` | `/usr/share/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg` | core |
-| `system/etc/pam.d/tessera-lock` | `/etc/pam.d/tessera-lock` | core |
+| `data/bin/tessera-session` | `/usr/bin/tessera-session` | core |
+| `data/systemd/user/tessera.service.in` | `/usr/lib/systemd/user/tessera.service` | core |
+| `data/systemd/user/tessera-shutdown.target` | `/usr/lib/systemd/user/tessera-shutdown.target` | core |
+| `data/systemd/user/session.slice.d/50-tessera-compositor.conf` | `/usr/lib/systemd/user/session.slice.d/50-tessera-compositor.conf` | core |
+| `data/systemd/system/user.slice.d/50-tessera-compositor-memory.conf` | `/usr/lib/systemd/system/user.slice.d/50-tessera-compositor-memory.conf` | core |
+| `data/systemd/system/user-.slice.d/50-tessera-compositor-memory.conf` | `/usr/lib/systemd/system/user-.slice.d/50-tessera-compositor-memory.conf` | core |
+| `data/systemd/system/user@.service.d/50-tessera-compositor-limits.conf` | `/usr/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf` | core |
+| `data/applications/com.hihusky.Tessera.Settings.desktop` | `/usr/share/applications/com.hihusky.Tessera.Settings.desktop` | core |
+| `data/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg` | `/usr/share/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg` | core |
+| `data/pam/tessera-lock` | `/etc/pam.d/tessera-lock` | core |
 | `LICENSE` | `/usr/share/licenses/tessera/LICENSE` | core |
 
 Notes for packagers and system installs:
 
 - **Scheduling, CPU weight, and memory-reclaim drop-ins**:
-  `system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf`
+  `data/systemd/system/user@.service.d/50-tessera-compositor-limits.conf`
   raises `RLIMIT_RTPRIO` / `RLIMIT_NICE` / `RLIMIT_MEMLOCK` (bounded to `512M`
   instead of `infinity`) and installs a `LimitRTTIME=2000000` (2 s) realtime
   spin safety net on the systemd user manager so the frame loop runs at bounded
@@ -241,7 +252,7 @@ Notes for packagers and system installs:
   `tessera-shell` receive `nice -5` (ADR-0280, ADR-0306). Because cgroup v2
   evaluates `cpu.weight` only among siblings of the same parent and clamps
   `memory.low` to the minimum across every ancestor,
-  `system/lib/systemd/user/session.slice.d/50-tessera-compositor.conf` sets
+  `data/systemd/user/session.slice.d/50-tessera-compositor.conf` sets
   both `CPUWeight=1000` (10:1 over sibling `app.slice`) and `MemoryLow=256M`,
   while the companion `50-tessera-compositor-memory.conf` drop-ins under
   `user.slice.d` and `user-.slice.d` propagate `MemoryLow=256M` down from the
@@ -358,7 +369,7 @@ D-Bus before starting `tessera.service`.
 | Missing an `optics-gfx`, `optics-ui`, or `optics-text` pkg-config file | Install the matching Optics release, or point `PKG_CONFIG_PATH` at its `.pc` files |
 | `error while loading shared libraries: liboptics_gfx*.so` | Run `sudo ldconfig` after installing Optics, or configure the loader cache for your prefix |
 | Building Optics fails because `slangc` is not found | Install Slang 2026.17+ (a recent Vulkan SDK bundles it) and put `slangc` on `PATH` |
-| Building Optics fails because `spirv-val` is not found | Install SPIRV-Tools (`spirv-tools` on Debian/Ubuntu and Arch); Optics v0.0.107 validates every shader artifact |
+| Building Optics fails because `spirv-val` is not found | Install SPIRV-Tools (`spirv-tools` on Debian/Ubuntu and Arch); Optics v0.0.108 validates every shader artifact |
 | Control Center reports the network or casting service as unavailable | The sibling `tessera-networkd` / `tessera-castd` is not built beside the compositor; rebuild them with the command in [Build the source tree](#build-the-source-tree) |
 | `tessera.sock` is already in use, or startup logs `AuditError::Locked` | Another Tessera session of the same user already owns the session state; stop it first, or give this instance its own socket path as described in the [IPC reference](../reference/ipc.md#socket-path) |
 | Black screen from a hardware session | Check the modifier intersection in the log, and on a hybrid-GPU machine select the other card with `TESSERA_DRM_DEVICE` |

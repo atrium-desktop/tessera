@@ -30,7 +30,7 @@ pub(crate) fn configure_supervised_child(command: &mut std::process::Command, ta
     use std::os::unix::process::CommandExt;
     // SAFETY: `pre_exec` runs between fork and exec, where only
     // async-signal-safe calls are permitted. `prepare_supervised_child_for_global_plan`
-    // invokes only `sched_setaffinity`, `sched_setscheduler`, and `setpriority`
+    // invokes only direct Linux affinity, scheduler and priority syscalls
     // with zero allocation.
     unsafe {
         command.pre_exec(move || {
@@ -88,7 +88,7 @@ pub(crate) fn publish(socket_name: &str, nested: bool) {
     }
     if nested {
         log::info!(
-            "session: nested backend; D-Bus/systemd activation environment left to the host"
+            "session: non-DRM backend; D-Bus/systemd activation environment left to the host"
         );
         return;
     }

@@ -1,16 +1,16 @@
 ---
 id: ADR-0241
 title: "system/ mirrors the install prefix and is checked against its manifest"
-status: accepted
+status: superseded
 date: 2026-11-16
 scope: system, docs/dev/packaging, xtask, ci
-superseded_by: null
+superseded_by: ADR-0311
 negative_knowledge: true
 ---
 
 # ADR-0241: system/ mirrors the install prefix and is checked against its manifest
 
-- Status: Accepted
+- Status: Superseded by [ADR-0311](0311-functional-data-tree-crate-owned-assets-and-declarative-destdir-install.md)
 - Date: 2026-11-16
 - Deciders: Tessera Maintainers
 - Consulted: `docs/dev/packaging.md` (install manifest), `xtask` (gates), CI

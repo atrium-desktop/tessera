@@ -19,7 +19,9 @@ Wayland compositor built on gfx and optics-ui.
 Reusable models and mechanisms do not belong in this crate. They live in the
 corresponding `tessera-*` library so the executable remains wiring and lifecycle
 code. The executable selects the presentation backend from `TESSERA_BACKEND`:
-`auto` nests inside an existing session and drives DRM/KMS on a bare TTY.
+`auto` nests inside an existing session and drives DRM/KMS on a bare TTY, and
+`headless` presents to an offscreen virtual output (`VIRTUAL-headless`) for
+automated E2E verification.
 
 ## Shell Process
 

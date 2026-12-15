@@ -2398,7 +2398,7 @@ fn hot_zone_rejects_conflicting_positions_and_invalid_secondary_actions() {
     for binding in [
         "slot='top-right'\nposition='end'\ntarget='notifications'",
         "slot='left'\ntarget='notifications'\nsecondary='notifications'",
-        "slot='bottom'\ntarget='glance-hud'\nsecondary='control-center'",
+        "slot='bottom'\ntarget='glance-hud'\ntrigger='hover'\nsecondary='control-center'",
         "slot='top-left'\ntarget='control-center'\nsecondary='dock'",
         "slot='right'\ntarget='control-center'\nposition='end'\n[[hot_zones.binding]]\nslot='right'\ntarget='notifications'\nposition='end'",
     ] {

@@ -535,13 +535,12 @@ impl Chrome for HotZones {
         _windows: &[Window],
         _workspaces: &WorkspaceSnapshot,
     ) {
-        let raw = input.as_raw();
-        let display = (raw.display_size.x, raw.display_size.y);
+        let display = input.display_size();
         if display.0 <= 0.0 || display.1 <= 0.0 {
             return;
         }
-        let cursor = (raw.cursor.x, raw.cursor.y);
-        let dt = raw.dt_seconds.clamp(0.0, 0.1);
+        let cursor = input.cursor();
+        let dt = input.dt().clamp(0.0, 0.1);
         self.advance_slots(cursor, display, dt);
     }
 
@@ -558,15 +557,17 @@ impl Chrome for HotZones {
             out.hot_zone_summon = Some(summon);
         }
 
-        let raw = input.as_raw();
-        let display = (raw.display_size.x, raw.display_size.y);
+        let display = input.display_size();
         if display.0 <= 0.0 || display.1 <= 0.0 {
             return;
         }
-        let cursor = (raw.cursor.x, raw.cursor.y);
-        let down = [raw.mouse_down[0], raw.mouse_down[1]];
-        let pressed = [0, 1].map(|i| raw.mouse_pressed[i] || down[i] && !self.prev_down[i]);
-        let released = [0, 1].map(|i| raw.mouse_released[i] || !down[i] && self.prev_down[i]);
+        let cursor = input.cursor();
+        let buttons = [optics_ui::MouseButton::Left, optics_ui::MouseButton::Right];
+        let down = buttons.map(|b| input.mouse_down(b));
+        let pressed =
+            [0, 1].map(|i| input.mouse_pressed(buttons[i]) || down[i] && !self.prev_down[i]);
+        let released =
+            [0, 1].map(|i| input.mouse_released(buttons[i]) || !down[i] && self.prev_down[i]);
         self.prev_down = down;
 
         let dwell_threshold = self.dwell_threshold();
@@ -964,24 +965,24 @@ mod tests {
         let binding = hz
             .policy
             .binding_for(
-                HotZoneSlot::Top,
+                HotZoneSlot::Bottom,
                 tessera_desktop::hot_zone::EdgePosition::Center,
             )
             .unwrap();
         let threshold = hz.dwell_threshold();
 
-        // Dwell inside top edge trigger past threshold.
-        hz.advance_slots((960.0, 2.0), display, threshold * 0.6);
+        // Dwell inside the bottom edge trigger (the Dock hovers) past threshold.
+        hz.advance_slots((960.0, 1078.0), display, threshold * 0.6);
         assert!(hz.pending_summon.is_none());
         assert!(hz.anim_pending());
 
-        hz.advance_slots((960.0, 2.0), display, threshold * 0.6);
+        hz.advance_slots((960.0, 1078.0), display, threshold * 0.6);
         assert_eq!(
             hz.pending_summon,
-            Some((HotZoneSlot::Top, HotZoneTarget::GlanceHud))
+            Some((HotZoneSlot::Bottom, HotZoneTarget::Dock))
         );
         // Accent boost remains 1.0 on the summon frame (no colour flicker back to neutral).
-        let rt = hz.runtime(HotZoneSlot::Top);
+        let rt = hz.runtime(HotZoneSlot::Bottom);
         assert!(rt.hover_latched);
         assert_eq!(HotZones::dwell_boost_for(binding, rt, threshold), 1.0);
     }

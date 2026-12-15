@@ -15,7 +15,9 @@ fn main() {
         }
     }
     if !rpath_dirs.is_empty() {
-        println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+            println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
+        }
         for dir in &rpath_dirs {
             println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
         }

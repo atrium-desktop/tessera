@@ -68,7 +68,8 @@ when locating a session from another terminal.
 ```
 
 Nested sessions open the Control Center by default. Set `TESSERA_PREVIEW=`
-to disable it. DRM uses a private D-Bus session when `dbus-run-session`
+to disable it, or to `glance`, `pivot`, `overview` or `switcher` to open that
+surface instead. DRM uses a private D-Bus session when `dbus-run-session`
 is available. Set `TESSERA_DEV_DBUS_RUN_SESSION=0` to keep the host bus.
 
 ### Without the wrappers

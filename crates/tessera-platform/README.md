@@ -9,6 +9,9 @@ operating system platform interfaces, and development host targets.
 - Own platform-specific window, display, resize, and input device state.
 - Provide the **nested** Wayland host window used for development inside an
   existing session.
+- Provide the **headless** offscreen virtual output (`VIRTUAL-headless`,
+  configured via `TESSERA_HEADLESS_OUTPUT`) used for automated E2E testing and
+  CI without a display server or DRM master.
 - Provide the **DRM/KMS** platform driver that presents to display hardware
   directly from a bare TTY with `libinput` event processing and `libseat` session
   management (VT console switching, hotplug detection, explicit sync via `IN_FENCE_FD`).
@@ -31,7 +34,8 @@ ignores direct-display-only calls (VT switch, surface recreation).
 ## Use
 
 The composition root selects a target through `host::Host` from `TESSERA_BACKEND`:
-`auto` nests when `$WAYLAND_DISPLAY` is set and drives KMS on a bare TTY:
+`auto` nests when `$WAYLAND_DISPLAY` is set and drives KMS on a bare TTY, while
+`headless` opens an offscreen virtual output for automated testing and CI:
 
 ```rust
 use tessera_platform::host::{BackendKind, Host};

@@ -77,6 +77,9 @@ pub fn drain(shell: &mut Shell) -> Vec<Intent> {
     if shell.take_toggle_pivot() {
         shell.toggle_pivot();
     }
+    if shell.take_open_control_center() {
+        shell.open_control_center();
+    }
     if let Some(text) = shell.take_clipboard_copy() {
         intents.push(Intent::Copy(text));
     }

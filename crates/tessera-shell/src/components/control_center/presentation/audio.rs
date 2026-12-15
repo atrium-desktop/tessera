@@ -353,7 +353,7 @@ fn render_output_rows(
                             // The marker is the server's statement, not a
                             // cached click.
                             f.set_theme(themes::hud(hud).with_fg(hud.accent));
-                            f.icon(Glyph::Check.id(), 16.0);
+                            f.icon(optics_ui::Icon::Check, 16.0);
                         }
                     });
                 if row.clicked
@@ -418,7 +418,7 @@ fn render_input_rows(
                         f.spacer(0.0);
                         if is_default {
                             f.set_theme(themes::hud(hud).with_fg(hud.accent));
-                            f.icon(Glyph::Check.id(), 16.0);
+                            f.icon(optics_ui::Icon::Check, 16.0);
                         }
                     });
                 if row.clicked

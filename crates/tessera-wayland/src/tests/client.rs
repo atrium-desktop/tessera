@@ -12,7 +12,7 @@ pub(super) struct Peer {
     pub(super) configures: Vec<(u32, u32, u32)>,
     pub(super) closed: bool,
     pub(super) osds: Vec<(u32, String, String, i32, u32)>,
-    pub(super) glances: u32,
+    pub(super) retired: u32,
     pub(super) others: u32,
     pub(super) pings: Vec<u32>,
     pub(super) feedback: super::dmabuf_server::Feedback,

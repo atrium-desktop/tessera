@@ -169,67 +169,28 @@ pub(super) fn begin_window_capture(
     let physical_width = geometry.physical_width;
     let physical_height = geometry.physical_height;
     let surface = optics_gfx::Surface::offscreen_readback(device, physical_width, physical_height)
-        .map_err(|error| {
-            format!(
-                "allocate window {} render target: {error}{}",
-                window.0,
-                gfx_last_error_detail()
-            )
-        })?;
-    surface.prepare_readback().map_err(|error| {
-        format!(
-            "prepare window {} readback: {error}{}",
-            window.0,
-            gfx_last_error_detail()
-        )
-    })?;
-    let mut canvas = optics_gfx::Canvas::new(&surface).map_err(|error| {
-        format!(
-            "create window {} canvas: {error}{}",
-            window.0,
-            gfx_last_error_detail()
-        )
-    })?;
-    let mut frame = surface.begin_frame_timeout(2_000_000).map_err(|error| {
-        format!(
-            "begin window {} frame: {error}{}",
-            window.0,
-            gfx_last_error_detail()
-        )
-    })?;
+        .map_err(|error| format!("allocate window {} render target: {error}", window.0))?;
+    surface
+        .prepare_readback()
+        .map_err(|error| format!("prepare window {} readback: {error}", window.0))?;
+    let mut canvas = optics_gfx::Canvas::new(&surface)
+        .map_err(|error| format!("create window {} canvas: {error}", window.0))?;
+    let mut frame = surface
+        .begin_frame_timeout(2_000_000)
+        .map_err(|error| format!("begin window {} frame: {error}", window.0))?;
     let session = begin_opaque_frame(&mut canvas, &mut frame, interaction_domain_clear(scheme))
-        .map_err(|error| {
-            format!(
-                "begin window {} canvas: {error}{}",
-                window.0,
-                gfx_last_error_detail()
-            )
-        })?;
+        .map_err(|error| format!("begin window {} canvas: {error}", window.0))?;
     draw_window_tree(device, renderer, server, &session, window, &geometry);
-    session.end().map_err(|error| {
-        format!(
-            "end window {} canvas: {error}{}",
-            window.0,
-            gfx_last_error_detail()
-        )
-    })?;
-    frame.request_readback().map_err(|error| {
-        format!(
-            "request window {} readback: {error}{}",
-            window.0,
-            gfx_last_error_detail()
-        )
-    })?;
+    session
+        .end()
+        .map_err(|error| format!("end window {} canvas: {error}", window.0))?;
+    frame
+        .request_readback()
+        .map_err(|error| format!("request window {} readback: {error}", window.0))?;
     frame
         .submit()
         .and_then(optics_gfx::SubmittedFrame::present)
-        .map_err(|error| {
-            format!(
-                "submit window {} frame: {error}{}",
-                window.0,
-                gfx_last_error_detail()
-            )
-        })?;
+        .map_err(|error| format!("submit window {} frame: {error}", window.0))?;
     Ok(PreparedWindowCapture {
         surface,
         readback: PendingReadback {

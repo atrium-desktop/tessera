@@ -156,8 +156,8 @@ typedef struct tessera_scene_material_desc {
     optics_gfx_vec4 base_color;
 
     /* Render-target formats the pipeline must be compatible with.
-     * Translate via optics_gfx_format_from_vk(optics_gfx_surface_vk_format(...))
-     * for the colour target; pass the depth format you'll attach in
+     * Query the colour target format via optics_gfx_frame_get_target_info(...)
+     * (Optics ADR-0200); pass the depth format you'll attach in
      * optics_gfx_pass_desc.depth, or OPTICS_GFX_FORMAT_UNDEFINED for no depth. */
     optics_gfx_format color_format;
     optics_gfx_format depth_format;

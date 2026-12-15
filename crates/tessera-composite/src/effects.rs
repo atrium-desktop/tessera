@@ -1,7 +1,7 @@
 //! Deferred effect outputs and the boundary that makes them sampleable.
 //!
-//! Optics applies a reusable effect (`optics_gfx::ShadowFilter`, `optics_gfx::BlurFilter`,
-//! and the `tessera-material` surfaces) by *registering* a pass (Optics ADR-0147): the
+//! Optics applies a reusable effect (`optics_gfx::BlurFilter` and the
+//! `tessera-material` surfaces) by *registering* a pass (Optics ADR-0147): the
 //! output handle is valid the moment `apply` returns, but its pixels are not
 //! written until something requires them. Two consequences reach this
 //! workspace and they point in opposite directions:
@@ -29,12 +29,6 @@
 pub trait DeferredEffectOutput {
     /// Raw `optics_gfx_image` of the output. Borrowed from the filter's frame slot.
     fn raw_image(&self) -> *mut optics_gfx::sys::optics_gfx_image;
-}
-
-impl DeferredEffectOutput for optics_gfx::ShadowedImage<'_> {
-    fn raw_image(&self) -> *mut optics_gfx::sys::optics_gfx_image {
-        self.as_raw()
-    }
 }
 
 impl DeferredEffectOutput for optics_gfx::BlurredImage<'_> {

@@ -1,4 +1,4 @@
-use crate::presentation::{crop_rgba, gfx_last_error_detail};
+use crate::presentation::crop_rgba;
 
 /// Immutable GPU readback staging detached from the presentation surface and
 /// handed to the capture worker. Region captures already contain only their
@@ -66,18 +66,15 @@ pub fn request_frame_readback(
             width: crop.size.w as u32,
             height: crop.size.h as u32,
         };
-        frame.request_readback_region(region).map_err(|error| {
-            format!(
-                "frame region readback request: {error}{}",
-                gfx_last_error_detail()
-            )
-        })?;
+        frame
+            .request_readback_region(region)
+            .map_err(|error| format!("frame region readback request: {error}"))?;
         translate_cursor_to_region(&mut cursor, crop);
         (region.width, region.height, None)
     } else {
-        frame.request_readback().map_err(|error| {
-            format!("frame readback request: {error}{}", gfx_last_error_detail())
-        })?;
+        frame
+            .request_readback()
+            .map_err(|error| format!("frame readback request: {error}"))?;
         (full_size.0, full_size.1, None)
     };
     Ok(PendingReadback {
@@ -105,7 +102,7 @@ pub fn read_captured_pixels(
 ) -> Result<CapturedPixels, String> {
     let readback = surface
         .take_readback()
-        .map_err(|error| format!("detach shot readback: {error}{}", gfx_last_error_detail()))?;
+        .map_err(|error| format!("detach shot readback: {error}"))?;
     let region = readback.region();
     if region.width != pending.width || region.height != pending.height {
         return Err(format!(
@@ -135,7 +132,7 @@ pub fn read_captured_pixels_owned(
     let mut full_rgba = vec![0u8; pending.width as usize * pending.height as usize * 4];
     surface
         .read_pixels(&mut full_rgba)
-        .map_err(|error| format!("detach shot readback: {error}{}", gfx_last_error_detail()))?;
+        .map_err(|error| format!("detach shot readback: {error}"))?;
     Ok(CapturedPixels {
         width: pending.width,
         height: pending.height,

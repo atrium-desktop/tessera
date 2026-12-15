@@ -125,13 +125,13 @@ impl Chrome for ControlledWindowGuard {
         i18n: &Localizer,
         out: &mut ChromeEvents,
     ) {
-        let raw = input.as_raw();
-        let cursor = (raw.cursor.x, raw.cursor.y);
-        let down = raw.mouse_down.first().copied().unwrap_or(false);
+        let cursor = input.cursor();
+        let down = input.mouse_down(optics_ui::MouseButton::Left);
         if let Some(request) = self.track_mirror_drag(windows, cursor, down) {
             out.mirror_move = Some(request);
         }
-        let display = (raw.display_size.x.max(1.0), raw.display_size.y.max(1.0));
+        let (display_w, display_h) = input.display_size();
+        let display = (display_w.max(1.0), display_h.max(1.0));
         for window in windows.iter().filter(|window| is_guarded_window(window)) {
             let Some(rect) = clipped_window_rect(window, display) else {
                 continue;

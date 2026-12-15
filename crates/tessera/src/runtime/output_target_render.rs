@@ -947,10 +947,11 @@ impl CompositorRuntime<'_> {
                                 "{}: target frame unavailable for {connector}: {error}",
                                 self.host.name()
                             );
-                            if error.0 == optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY {
+                            if error.0 == optics_gfx::sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY
+                            {
                                 transient_retry = Some(RetryWait::BackendEvent);
                             } else if error.0
-                                == optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_TIMEOUT
+                                == optics_gfx::sys::optics_gfx_result::OPTICS_GFX_ERROR_TIMEOUT
                             {
                                 transient_retry.get_or_insert(RetryWait::Deadline);
                             } else {
@@ -1011,40 +1012,6 @@ impl CompositorRuntime<'_> {
                                 .chrome_intersects_render_area(*area, scale, logical_size)
                         })
                     };
-                    let windows = self.unoccluded_windows(overview_active);
-                    let rendered_shadows =
-                        if shadow_style == tessera_desktop::window::WindowShadowStyle::Soft {
-                            self.window_shadows.prepare(
-                                self.device,
-                                &mut group_targets.canvases[idx],
-                                &mut frame,
-                                |id| self.server.window_render_rect(id),
-                                &windows,
-                                scale,
-                                shadow_style,
-                                target_namespace(connector),
-                            )
-                        } else {
-                            Vec::new()
-                        };
-                    let soft_shadow_entries: Vec<tessera_composite::SoftShadowEntry<'_>> =
-                        rendered_shadows
-                            .iter()
-                            .map(|shadow| tessera_composite::SoftShadowEntry {
-                                window: shadow.window,
-                                raw: shadow.raw,
-                                _borrow: std::marker::PhantomData,
-                                x: shadow.x,
-                                y: shadow.y,
-                                w: shadow.w,
-                                h: shadow.h,
-                            })
-                            .collect();
-                    let soft_shadow_layer = (!soft_shadow_entries.is_empty()).then_some(
-                        tessera_composite::SoftShadowLayer {
-                            entries: soft_shadow_entries.as_slice(),
-                        },
-                    );
                     let output_offloaded_layer = active_overlays
                         .get(connector)
                         .map(|(active, _)| OffloadedSceneLayer::from_placement(active));
@@ -1105,7 +1072,6 @@ impl CompositorRuntime<'_> {
                                             overview_emphasis.as_ref(),
                                             window_switcher,
                                             color_scheme,
-                                            soft_shadow_layer.as_ref(),
                                             shadow_style,
                                             output_offloaded_layer,
                                             prepared_desktop.as_ref(),
@@ -1162,7 +1128,6 @@ impl CompositorRuntime<'_> {
                                 overview_emphasis.as_ref(),
                                 window_switcher,
                                 color_scheme,
-                                soft_shadow_layer.as_ref(),
                                 shadow_style,
                                 output_offloaded_layer,
                                 prepared_desktop.as_ref(),
@@ -1360,9 +1325,14 @@ impl CompositorRuntime<'_> {
                             break;
                         }
                     };
+                    let export_begin = gpu_sample
+                        .filter(|_| log::log_enabled!(target: gpu_timing::CPU_TARGET, log::Level::Trace))
+                        .map(|_| tessera_wayland::monotonic_ns() / 1_000);
                     let export_start = std::time::Instant::now();
                     let export_result =
                         export_target_dmabuf(&group_targets.surfaces[idx], explicit_sync);
+                    let export_times =
+                        export_begin.map(|begin| (begin, tessera_wayland::monotonic_ns() / 1_000));
                     self.active_frame_profile.stages.submit_us =
                         self.active_frame_profile.stages.submit_us.saturating_add(
                             tessera_composite::presentation::duration_to_us(export_start.elapsed()),
@@ -1374,7 +1344,8 @@ impl CompositorRuntime<'_> {
                                 "{}: target export failed for {connector}: {error}",
                                 self.host.name()
                             );
-                            if error.0 == optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY {
+                            if error.0 == optics_gfx::sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY
+                            {
                                 transient_retry = Some(RetryWait::BackendEvent);
                             } else {
                                 permanently_failed.insert(connector.clone());
@@ -1385,6 +1356,7 @@ impl CompositorRuntime<'_> {
                     };
                     submitted_frames.push((idx, submitted));
                     rendered_sources.push(RenderedSource {
+                        export_times,
                         connector: connector.clone(),
                         target_idx: idx,
                         format: group_targets.meta[idx].format,
@@ -1547,11 +1519,11 @@ impl CompositorRuntime<'_> {
                                     self.host.name()
                                 );
                                 if error.0
-                                    == optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY
+                                    == optics_gfx::sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY
                                 {
                                     transient_retry = Some(RetryWait::BackendEvent);
                                 } else if error.0
-                                    == optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_TIMEOUT
+                                    == optics_gfx::sys::optics_gfx_result::OPTICS_GFX_ERROR_TIMEOUT
                                 {
                                     transient_retry.get_or_insert(RetryWait::Deadline);
                                 } else {
@@ -1661,7 +1633,7 @@ impl CompositorRuntime<'_> {
                                         self.host.name()
                                     );
                                     if error.0
-                                        == optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY
+                                        == optics_gfx::sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY
                                     {
                                         transient_retry = Some(RetryWait::BackendEvent);
                                     } else {
@@ -1720,7 +1692,11 @@ impl CompositorRuntime<'_> {
                                 },
                             ));
                         }
-                        source_connectors.push((source.connector.clone(), source.gpu_sample));
+                        source_connectors.push((
+                            source.connector.clone(),
+                            source.gpu_sample,
+                            source.export_times,
+                        ));
                         commit_batch.push(RenderTargetCommit {
                             connector: source.connector,
                             dmabuf: source.dmabuf,
@@ -1754,6 +1730,9 @@ impl CompositorRuntime<'_> {
                     let had_group_overlay = !group_overlays.is_empty();
                     let had_group_underlay = group_overlays.iter().any(|layer| layer.underlay);
 
+                    let host_entry =
+                        log::log_enabled!(target: gpu_timing::CPU_TARGET, log::Level::Trace)
+                            .then(|| tessera_wayland::monotonic_ns() / 1_000);
                     let commit_start = std::time::Instant::now();
                     let commit_result = self
                         .host
@@ -1800,7 +1779,16 @@ impl CompositorRuntime<'_> {
                                     group_targets.meta[idx].last_mirror_cursor_rect = cursor_rect;
                                 }
                             }
-                            presented_sources.extend(source_connectors);
+                            // Keep trace writes out of the pre-commit interval.
+                            for (connector, sample, times) in source_connectors {
+                                if let (Some(frame), Some((begin, end)), Some(entry)) =
+                                    (sample, times, host_entry)
+                                {
+                                    log::trace!(target: gpu_timing::CPU_TARGET,
+                                        "frame={frame} export_begin_mono_us={begin} export_end_mono_us={end} host_entry_mono_us={entry}");
+                                }
+                                presented_sources.push((connector, sample));
+                            }
                             submitted_groups.push(committed_group_outputs);
                         }
                         Err(error) => {

@@ -57,16 +57,9 @@ impl Scene {
             ))
             .map_err(ShellError::Graphics)?;
             let parent = encoder.finish().map_err(ShellError::Graphics)?;
-            let opts = optics_gfx::sys::optics_gfx_canvas_submit_display_list_opts {
-                list: parent.as_raw(),
-                bindings: std::ptr::null(),
-                binding_count: 0,
-            };
-            optics_gfx::Error::check_raw(optics_gfx::sys::optics_gfx_canvas_submit_display_list(
-                canvas.cast(),
-                &opts,
-            ))
-            .map_err(ShellError::Graphics)
+            optics_gfx::CanvasCommands::borrow_raw(canvas.cast())
+                .submit_display_list(&parent)
+                .map_err(ShellError::Graphics)
         }
     }
 }

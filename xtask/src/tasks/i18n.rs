@@ -99,7 +99,11 @@ const INTERPOLATIONS: &[(&str, &str, &[&str])] = &[
         "material_drawn_as",
         &["material", "reason"],
     ),
-    ("recording_stream_count", "recording_with_count", &["count"]),
+    ("duration", "duration_minutes", &["minutes"]),
+    ("duration", "duration_hours", &["hours"]),
+    ("duration", "duration_hours_minutes", &["hours", "minutes"]),
+    ("battery_time_left", "battery_time_left", &["time"]),
+    ("battery_time_to_full", "battery_time_to_full", &["time"]),
 ];
 
 #[derive(Debug, Default)]

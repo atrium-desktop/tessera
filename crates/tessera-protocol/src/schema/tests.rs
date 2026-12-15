@@ -2238,6 +2238,29 @@ fn virtual_output_and_renegotiate_requests_round_trip_and_project_kind() {
     assert_eq!(cmd.validate(), Ok(()));
     assert_eq!(cmd.op_class(), ActorCapability::InjectInput);
     assert!(cmd.required_cap().input);
+
+    let scope = Scope {
+        ops: Some(vec![ActorCapability::ManageVirtualOutput]),
+        ..Scope::default()
+    };
+    for allowed in ["VIRTUAL-1", "VIRTUAL-headless", "nested"] {
+        assert!(
+            scope.permits(&Command::InjectOutputInput {
+                connector: allowed.into(),
+                actions: vec![SyntheticInputAction::KeyPress { code: 30 }],
+            }),
+            "expected ManageVirtualOutput to allow {allowed}"
+        );
+    }
+    for denied in ["eDP-1", "DP-1", "HDMI-A-1"] {
+        assert!(
+            !scope.permits(&Command::InjectOutputInput {
+                connector: denied.into(),
+                actions: vec![SyntheticInputAction::KeyPress { code: 30 }],
+            }),
+            "ManageVirtualOutput must never permit physical connector {denied}"
+        );
+    }
 }
 
 #[test]

@@ -63,7 +63,6 @@ pub struct ShellOsd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellCommand {
     ShowOsd(ShellOsd),
-    ShowGlance,
     BatteryAlert {
         percent: u8,
         critical: bool,
@@ -98,6 +97,7 @@ pub enum ShellSurface {
     ControlCenter = 0,
     Pivot = 1,
     Notifications = 2,
+    Glance = 3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1170,9 +1170,6 @@ impl crate::Server {
                     );
                 }
             }
-            ShellCommand::ShowGlance => unsafe {
-                ffi::wl_resource_post_event(resource, ffi::TESSERA_SHELL_PANEL_V1_SHOW_GLANCE);
-            },
             ShellCommand::BatteryAlert { percent, critical } => unsafe {
                 ffi::wl_resource_post_event(
                     resource,
@@ -1188,9 +1185,12 @@ impl crate::Server {
                 );
             },
             ShellCommand::Present { surface, mode } => unsafe {
-                if *surface == ShellSurface::Notifications
-                    && ffi::wl_resource_get_version(resource) < 4
-                {
+                let since = match surface {
+                    ShellSurface::Notifications => 4,
+                    ShellSurface::Glance => 5,
+                    ShellSurface::ControlCenter | ShellSurface::Pivot => 1,
+                };
+                if ffi::wl_resource_get_version(resource) < since {
                     return false;
                 }
                 ffi::wl_resource_post_event(

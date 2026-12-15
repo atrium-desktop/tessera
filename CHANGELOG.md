@@ -14,6 +14,63 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+### Changed
+- Update the pinned Optics libraries and Rust bindings to `v0.0.108`.
+- **One floating status surface: the Glance HUD absorbs the system OSD
+  (ADR-0312).** The HUD appears where its Hot Zone is mounted (top centre by
+  default) and follows it to any edge or corner. A change shows a *moment* for
+  about two seconds: volume, brightness, a wireless or Bluetooth link, the
+  audio output, a `[battery] warn_at` threshold, or the workspace changing on
+  the HUD's screen. Clicking the Hot Zone, or tapping `Super` twice, opens a
+  *card* with the time and date, workspace dots, icons for readings that are
+  not normal, and a battery gauge that says what its level means in time
+  ("2 h 15 min left", "Full in 40 min"). The `glance-hud` Hot Zone's default
+  trigger is now `click`, so passing the pointer along the edge no longer
+  raises it. Clicking the card opens the Control Center. Readings no longer
+  appear above the Dock.
+- **Always-on privacy indicator (ADR-0313).** While the screen is recorded or
+  cast, or an application uses the microphone, a small capsule beside the
+  Glance HUD shows a red (screen) or orange (microphone) dot for as long as
+  the capture lasts. It stays over fullscreen windows, prompts, the window
+  switcher and the screenshot freeze, cannot be dismissed, and is part of
+  captured frames. While it is visible a fullscreen client is composited
+  instead of scanned out directly. This restores ADR-0128's recording
+  indicator, which no surface had drawn.
+- **The battery reading covers every battery and its time is steady
+  (ADR-0312).** Machines with two packs report the whole charge,
+  energy-weighted, and batteries are recognized by type rather than a `BAT*`
+  name, so peripheral batteries never count. The time estimate is smoothed and
+  reads "Calculating…" for half a minute after you plug in or unplug.
+- The Glance card stays open until you click outside it, click its Hot Zone or
+  tap `Super` twice, and closes when Pivot, a sheet, the Overview or a prompt
+  takes over; a reading that arrives meanwhile appears inside it. The
+  workspace moment reports the HUD's own screen, whatever switched it.
+- **Fixed:** transient readings outlived their two seconds after an idle gap,
+  because their lifetime summed frame deltas the shell clamps to 0.1 s. Their
+  timers now read the monotonic clock.
+- `tessera system status` prints the battery's time to empty or full, or
+  "estimating".
+- The Control Center's battery label adds the time left or the time to full.
+- **Breaking (protocol):** `tessera_shell_v1` is version 5: `present` gains the
+  `glance` surface and `show_glance` is retired (never sent; its opcode is
+  kept). The shell binds version 5 only.
+- **Breaking (packagers): `system/` is now functional `data/` driven by
+  `data/manifest.toml` and `DESTDIR`-only staging (ADR-0311).** Installable
+  non-binary files now live under `data/` (`data/bin/`, `data/systemd/`,
+  `data/pam/`, `data/applications/`, `data/icons/`), `tessera.service` is
+  parameterized as `data/systemd/user/tessera.service.in` (`ExecStart=@bindir@/tessera`),
+  and distribution packages can stage full or per-component builds (`core`,
+  `agent`, `casting`) via `make install DESTDIR="$pkgdir" PREFIX=/usr SYSCONFDIR=/etc`
+  or `cargo run --locked -p xtask -- install --destdir ...`. `xtask check-install-manifest`
+  now enforces the entire binary + `data/` + template + documentation contract in
+  one gate (replacing `check-system-files`).
+- Relocated embedded binary assets from the retired root `assets/` directory to
+  their owning crates (`crates/tessera-assets/assets/cursors/`,
+  `crates/tessera-shell/assets/icons/`, `crates/tessera-wallpaper/assets/`,
+  `crates/tessera-avatar/assets/debug/`) and moved example/test wallpapers to
+  `docs/examples/parallax-wallpaper/layers/` and `tests/fixtures/wallpapers/`
+  (ADR-0311).
+
 ## [0.0.116] - 2026-12-13
 
 ### Added

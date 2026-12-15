@@ -2,7 +2,7 @@
 
 use super::*;
 use tessera_design::icons::Glyph;
-use tessera_desktop::system::BatteryStatus;
+use tessera_desktop::system::{BatteryStatus, BatteryTime};
 
 pub(super) fn battery_gauge(f: &mut Frame, battery: BatteryStatus, color: Color) {
     if battery.charging {
@@ -51,10 +51,24 @@ pub(super) fn battery_reading(
     i18n: &Localizer,
 ) -> Option<(BatteryStatus, String)> {
     let battery = status.battery?;
-    let mut label = if battery.charging {
-        i18n.charging_battery(battery.percent)
-    } else {
-        format!("{}%", battery.percent)
+    // A level alone says little; the time it buys says what it means.
+    let moving = battery.charging || status.power.on_battery;
+    let mut label = match (battery.charging, battery.time) {
+        (_, BatteryTime::Estimating) if moving => format!(
+            "{}% · {}",
+            battery.percent,
+            i18n.text(Message::BatteryEstimating)
+        ),
+        (true, BatteryTime::Minutes(minutes)) => format!(
+            "{}% · {}",
+            battery.percent,
+            i18n.battery_time_to_full(minutes)
+        ),
+        (true, _) => i18n.charging_battery(battery.percent),
+        (false, BatteryTime::Minutes(minutes)) if status.power.on_battery => {
+            format!("{}% · {}", battery.percent, i18n.battery_time_left(minutes))
+        }
+        (false, _) => format!("{}%", battery.percent),
     };
     if status.power.power_saver {
         label.push_str(" · ");
@@ -72,6 +86,7 @@ fn battery_reading_follows_the_host_independently_of_idle_mode() {
     status.battery = Some(BatteryStatus {
         percent: 42,
         charging: false,
+        time: tessera_desktop::system::BatteryTime::Unknown,
     });
     for mode in PowerMode::ALL {
         status.power_mode = mode;
@@ -91,9 +106,29 @@ fn battery_reading_follows_the_host_independently_of_idle_mode() {
     status.battery = Some(BatteryStatus {
         percent: 51,
         charging: true,
+        time: tessera_desktop::system::BatteryTime::Unknown,
     });
     assert_eq!(
         battery_reading(&status, &Localizer::new("zh-CN")),
         Some((status.battery.unwrap(), "51% · 充电中".into()))
+    );
+    status.battery = Some(BatteryStatus {
+        percent: 51,
+        charging: true,
+        time: tessera_desktop::system::BatteryTime::Minutes(40),
+    });
+    assert_eq!(
+        battery_reading(&status, &en).unwrap().1,
+        "51% · Full in 40 min"
+    );
+    status.battery = Some(BatteryStatus {
+        percent: 64,
+        charging: false,
+        time: tessera_desktop::system::BatteryTime::Minutes(135),
+    });
+    status.power.on_battery = true;
+    assert_eq!(
+        battery_reading(&status, &en).unwrap().1,
+        "64% · 2 h 15 min left"
     );
 }

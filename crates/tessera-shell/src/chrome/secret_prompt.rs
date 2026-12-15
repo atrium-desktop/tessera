@@ -189,10 +189,9 @@ impl Chrome for SecretPrompt {
         if !self.active {
             return;
         }
-        let raw = input.as_raw();
-        let display = (raw.display_size.x, raw.display_size.y);
-        let cursor = raw.cursor;
-        let pressed = raw.mouse_pressed.first().copied().unwrap_or(false);
+        let display = input.display_size();
+        let cursor = input.cursor();
+        let pressed = input.mouse_pressed(optics_ui::MouseButton::Left);
         let design = self.design;
         let layout = PromptLayout::for_display(display, self.modal_reserved, self.reason.is_some());
 
@@ -308,8 +307,8 @@ impl Chrome for SecretPrompt {
             |_| {},
         );
 
-        let cancel_hovered = contains(layout.cancel, cursor.x, cursor.y);
-        let accept_hovered = contains(layout.accept, cursor.x, cursor.y);
+        let cancel_hovered = contains(layout.cancel, cursor.0, cursor.1);
+        let accept_hovered = contains(layout.accept, cursor.0, cursor.1);
         let clicked_cancel = pressed && cancel_hovered;
         let clicked_accept = pressed && accept_hovered;
         render_action_button(

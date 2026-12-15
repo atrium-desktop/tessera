@@ -104,5 +104,5 @@ D-Bus before starting `tessera.service`.
 ## License
 
 Project source code is licensed under the [MIT License](LICENSE). The
-bundled SVG cursor themes under `assets/cursors/` are original art maintained
+bundled SVG cursor themes under `crates/tessera-assets/assets/cursors/` are original art maintained
 in-tree and are MIT-licensed like the rest of the project.

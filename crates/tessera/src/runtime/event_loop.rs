@@ -4,6 +4,7 @@ use tessera_wayland::PresentedSurfaces;
 const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 const FALLBACK_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_micros(16_667);
 const MODEL_WALLPAPER_INTERVAL: std::time::Duration = std::time::Duration::from_micros(16_667);
+const READBACK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1);
 
 impl CompositorRuntime<'_> {
     fn presentation_availability(&self) -> PresentationAvailability {
@@ -135,16 +136,15 @@ impl CompositorRuntime<'_> {
         }
         let presented = match self.host {
             Host::Drm(drm) => drm.secure_flips_presented(&self.secure_presentation.flips),
-            Host::Nested(_) => {
-                self.secure_presentation
-                    .nested
-                    .as_ref()
-                    .is_some_and(|completions| {
-                        completions.iter().all(|completion| {
-                            completion.is_complete(tessera_platform::sync::sync_file_is_signaled)
-                        })
+            Host::Nested(_) | Host::Headless(_) => self
+                .secure_presentation
+                .nested
+                .as_ref()
+                .is_some_and(|completions| {
+                    completions.iter().all(|completion| {
+                        completion.is_complete(tessera_platform::sync::sync_file_is_signaled)
                     })
-            }
+                }),
         };
         if presented {
             self.server.presentation_complete();
@@ -176,15 +176,13 @@ impl CompositorRuntime<'_> {
         // at the stream's next frame deadline even on a static screen.
         // Window streams (ADR-0127) render independently of presentation:
         // the loop additionally wakes at a dirty window stream's max-fps
-        // deadline. While a frame is already traversing the SHM readback
-        // lane (readback bound, or the worker converting it), the capture
-        // worker's completion eventfd is registered in the backend poll set
-        // (the worker signals *before* sending through the channel), so the
-        // completion itself wakes the loop — no poll quantum is needed and
-        // none may be added: a floor here would re-introduce the 1 kHz
-        // dispatch churn the eventfd was wired up to remove. Streams are
-        // not served while the session is locked or the backend is
-        // inactive, so they must not keep the loop awake then either.
+        // deadline. Once a captured frame is handed to the capture worker for
+        // encoding or conversion, the worker's completion eventfd is
+        // registered in the backend poll set (the worker signals *before*
+        // sending through the channel), so completion itself wakes the loop —
+        // no poll quantum is needed while the worker runs. Streams are not
+        // served while the session is locked or the backend is inactive, so
+        // they must not keep the loop awake then either.
         let stream_wait = if !self.server.session_locked() && self.host.is_active() {
             self.capture
                 .streams
@@ -220,6 +218,20 @@ impl CompositorRuntime<'_> {
         // safety deadline (or a 2 ms probe for unmaterialized future syncobj points).
         let staged_dmabuf_wait = self.server.next_staged_dmabuf_wake_in();
         let chrome_deadline = merge_wakes(chrome_deadline, staged_dmabuf_wait);
+        // GPU readback fences (`read_pixels_ready`) do not expose a pollable
+        // fd. Poll briefly only while a readback is actually in flight on the
+        // GPU (matching `OffscreenStreamStage::AwaitingReadback`); on backends
+        // without vblank/frame callbacks (such as headless) or for offscreen
+        // window/domain captures on an idle desktop, sleeping until
+        // `MAINTENANCE_INTERVAL` would stall readback completion by 1 s.
+        let readback_wait = (self.capture.pending_capture.is_some()
+            || self.capture.pending_window_capture.is_some()
+            || self
+                .interaction_domains
+                .pending_interaction_domain_capture
+                .is_some())
+        .then_some(READBACK_POLL_INTERVAL);
+        let chrome_deadline = merge_wakes(chrome_deadline, readback_wait);
         // Media wallpapers expose their next source frame directly. A 3D
         // wallpaper is intentionally capped at 60 Hz independently of shell
         // and client pacing; using the render timestamp retains that cadence
@@ -423,6 +435,7 @@ impl CompositorRuntime<'_> {
                 &target.surface,
                 &mut target.canvas,
                 self.clear,
+                self.host.explicit_sync(),
                 |pass| {
                     if let Some((_, size, scale)) = baseline {
                         draw_wallpaper_background(
@@ -548,7 +561,7 @@ impl CompositorRuntime<'_> {
             let lock_baseline = if self.server.lock_confirmation_pending() && frame.session_locked {
                 match self.host {
                     Host::Drm(drm) => Some(drm.flip_submission_baseline()),
-                    Host::Nested(_) => None,
+                    Host::Nested(_) | Host::Headless(_) => None,
                 }
             } else {
                 None
@@ -792,7 +805,7 @@ fn frame_stats_snapshot_from_summary(
         stage_avg: frame_stages_to_wire(summary.stage_avg),
         stage_max: frame_stages_to_wire(summary.stage_max),
         output_flips: match host {
-            Host::Nested(_) => Vec::new(),
+            Host::Nested(_) | Host::Headless(_) => Vec::new(),
             Host::Drm(backend) => backend
                 .flip_samples()
                 .map(

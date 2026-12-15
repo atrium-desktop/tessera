@@ -19,7 +19,7 @@ from . import build, optics
 def vt_name():
     identifier = os.getenv("TESSERA_DEV_LOGIND_SESSION")
     if identifier:
-        # The VT runner is a user service without a controlling terminal.
+        # A user service launched against an explicit VT session has no controlling terminal.
         raw = subprocess.check_output(
             ["loginctl", "--no-ask-password", "show-session", "--", identifier],
             text=True, timeout=5)

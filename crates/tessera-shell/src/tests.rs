@@ -1317,7 +1317,6 @@ fn a_backdrop_material_reports_the_bodies_of_the_built_scene() {
 fn default_chrome_shell() -> Shell {
     let mut shell = Shell::headless().unwrap();
     shell.add(Box::new(crate::ControlledWindowGuard::new()));
-    shell.add(Box::new(crate::SystemOsd::new()));
     shell.add(Box::new(crate::GlanceHud::new()));
     shell.add(Box::new(crate::Toast::new()));
     #[cfg(feature = "chrome-pivot")]
@@ -1339,6 +1338,7 @@ fn default_chrome_shell() -> Shell {
         tessera_desktop::hot_zone::HotZonePolicy::default(),
     )));
     shell.add(Box::new(crate::WindowSwitcher::new()));
+    shell.add(Box::new(crate::PrivacyIndicator::new()));
     shell
 }
 
@@ -1352,6 +1352,58 @@ fn idle_default_chrome_never_blocks_direct_scanout() {
         shell.idle_composition_violations(),
         Vec::<&str>::new(),
         "transient chrome claims visible pixels while idle and would block direct scanout"
+    );
+}
+
+/// A live capture is the one thing that outranks direct scanout (ADR-0313):
+/// the privacy indicator stays composed over a fullscreen client and through
+/// a modal prompt, settles without frames, and leaves nothing behind when the
+/// capture ends.
+#[test]
+fn a_live_capture_outranks_direct_scanout_and_settles() {
+    let display = (1536.0, 960.0);
+    let mut shell = default_chrome_shell();
+    shell.set_space_use(tessera_desktop::window::SpaceUse::Fullscreen);
+    shell.set_system_status(SystemStatus {
+        microphone_active: true,
+        ..SystemStatus::default()
+    });
+    let requirements = shell.composition_requirements(display);
+    assert!(requirements.visible_pixels);
+    assert_eq!(requirements.blocker, Some("PrivacyIndicator"));
+
+    let center = (display.0 * 0.5, display.1 * 0.5);
+    let mut settled = false;
+    for _ in 0..32 {
+        shell.prepare_frame(&input_at(display, 1.0 / 60.0, center));
+        present(&mut shell);
+        if !shell.anim_pending()
+            && !shell.damage_pending()
+            && shell.next_animation_deadline().is_none()
+        {
+            settled = true;
+            break;
+        }
+    }
+    assert!(settled, "a static indicator owes no frames");
+    assert!(shell.requires_composition(), "and stays on screen");
+    assert!(
+        shell.input_region(display).is_empty(),
+        "it never takes the pointer"
+    );
+
+    shell.set_system_status(SystemStatus::default());
+    assert_converges_to_idle(
+        "PrivacyIndicator",
+        &mut shell,
+        display,
+        center,
+        1.0 / 60.0,
+        32,
+    );
+    assert_eq!(
+        shell.composition_requirements(display),
+        CompositionRequirements::default()
     );
 }
 
@@ -1584,27 +1636,36 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
     let center = (960.0, 540.0);
     let dt = 1.0 / 60.0;
 
-    // 1. SystemOsd (timed expiry under both normal and reduced motion)
-    for reduced in [false, true] {
-        let mut shell = Shell::headless().unwrap();
-        shell.set_reduced_motion(reduced);
-        shell.add(Box::new(crate::SystemOsd::new()));
-        shell.show_osd(crate::component::OsdParams {
-            kind: crate::component::OsdKind::Volume,
-            title: "Volume".into(),
-            detail: Some("50%".into()),
-            level: Some(50),
-            critical: false,
-        });
-        shell.prepare_frame(&input_at(display, dt, center));
-        assert!(shell.requires_composition(), "SystemOsd should be visible");
+    // 1. A Glance HUD reading moment, formerly the system OSD. Its lifetime
+    // is wall-clock time, not summed frame deltas, so the test waits it out
+    // once for both motion modes.
+    let mut moments: Vec<(bool, Shell)> = [false, true]
+        .into_iter()
+        .map(|reduced| {
+            let mut shell = Shell::headless().unwrap();
+            shell.set_reduced_motion(reduced);
+            shell.add(Box::new(crate::GlanceHud::new()));
+            shell.show_osd(crate::component::OsdParams {
+                kind: crate::component::OsdKind::Volume,
+                title: "Volume · 50%".into(),
+                detail: None,
+                level: Some(50),
+                critical: false,
+            });
+            shell.prepare_frame(&input_at(display, dt, center));
+            assert!(shell.requires_composition(), "the moment should be visible");
+            (reduced, shell)
+        })
+        .collect();
+    std::thread::sleep(std::time::Duration::from_millis(2_300));
+    for (reduced, shell) in &mut moments {
         assert_converges_to_idle(
-            if reduced {
-                "SystemOsd(reduced)"
+            if *reduced {
+                "GlanceHud moment(reduced)"
             } else {
-                "SystemOsd"
+                "GlanceHud moment"
             },
-            &mut shell,
+            shell,
             display,
             center,
             0.05,
@@ -1612,19 +1673,30 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
         );
     }
 
-    // 2. GlanceHud (timed expiry under both normal and reduced motion)
+    // 2. The Glance HUD card: it waits to be dismissed, then folds away.
     for reduced in [false, true] {
         let mut shell = Shell::headless().unwrap();
         shell.set_reduced_motion(reduced);
         shell.add(Box::new(crate::GlanceHud::new()));
-        shell.show_glance_hud();
-        shell.prepare_frame(&input_at(display, dt, center));
-        assert!(shell.requires_composition(), "GlanceHud should be visible");
+        shell.toggle_glance_hud();
+        for _ in 0..30 {
+            shell.prepare_frame(&input_at(display, 0.05, center));
+            present(&mut shell);
+        }
+        assert!(
+            shell.requires_composition(),
+            "the card stays until dismissed"
+        );
+        assert!(
+            !shell.anim_pending(),
+            "a settled card owes no frames between minutes"
+        );
+        shell.toggle_glance_hud();
         assert_converges_to_idle(
             if reduced {
-                "GlanceHud(reduced)"
+                "GlanceHud card(reduced)"
             } else {
-                "GlanceHud"
+                "GlanceHud card"
             },
             &mut shell,
             display,

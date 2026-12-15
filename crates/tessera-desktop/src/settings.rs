@@ -789,7 +789,13 @@ mod tests {
             on_battery: true,
             power_saver: false,
         };
-        let at = |percent, charging| Some(BatteryStatus { percent, charging });
+        let at = |percent, charging| {
+            Some(BatteryStatus {
+                percent,
+                charging,
+                time: crate::system::BatteryTime::Unknown,
+            })
+        };
         let effective =
             |power, level| resolve_material(Material::LiquidGlass, policy.ceilings(power, level));
 

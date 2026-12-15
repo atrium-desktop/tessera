@@ -472,12 +472,10 @@ impl CompositorRuntime<'_> {
             }
         }
         if self.capture.pending_capture.is_some() {
-            let readiness = self.surface.read_pixels_ready().map_err(|error| {
-                format!(
-                    "shot readback readiness: {error}{}",
-                    gfx_last_error_detail()
-                )
-            });
+            let readiness = self
+                .surface
+                .read_pixels_ready()
+                .map_err(|error| format!("shot readback readiness: {error}"));
             match readiness {
                 Ok(false) => {}
                 Ok(true) => {
@@ -531,12 +529,7 @@ impl CompositorRuntime<'_> {
                 .expect("checked above")
                 .surface
                 .read_pixels_ready()
-                .map_err(|error| {
-                    format!(
-                        "window capture readback readiness: {error}{}",
-                        gfx_last_error_detail()
-                    )
-                });
+                .map_err(|error| format!("window capture readback readiness: {error}"));
             match readiness {
                 Ok(false) => {}
                 Ok(true) => {
@@ -618,9 +611,8 @@ impl CompositorRuntime<'_> {
                 .and_then(|target| {
                     target.surface.read_pixels_ready().map_err(|error| {
                         format!(
-                            "interaction_domain {} readback readiness: {error}{}",
-                            interaction_domain.0,
-                            gfx_last_error_detail()
+                            "interaction_domain {} readback readiness: {error}",
+                            interaction_domain.0
                         )
                     })
                 });
@@ -767,8 +759,13 @@ impl CompositorRuntime<'_> {
                 // raised at dispatch would announce a move that may never have
                 // happened (ADR-0215).
                 let moved_to = audio_output_default_change(&self.probes.system_status, &detected);
+                // The material ceilings read the level and the source, never
+                // the time estimate, so a moving estimate is not a power move.
+                let level = |status: &tessera_desktop::system::SystemStatus| {
+                    status.battery.map(|b| (b.percent, b.charging))
+                };
                 let power_moved = self.probes.system_status.power != detected.power
-                    || self.probes.system_status.battery != detected.battery;
+                    || level(&self.probes.system_status) != level(&detected);
                 self.probes.system_status = detected;
                 publish_system_status_parts(
                     &self.probes.system_status,

@@ -25,7 +25,7 @@ use super::core::{MemoryLock, SchedPlan, ThreadRole};
 
 /// The drop-in that grants the privileges, relative to the workspace root.
 const DROP_IN_SOURCE: &str =
-    "system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf";
+    "data/systemd/system/user@.service.d/50-tessera-compositor-limits.conf";
 
 /// Where that drop-in installs, and the path the operator must create.
 const DROP_IN_TARGET: &str =
@@ -45,8 +45,7 @@ const MIN_RTTIME_US: u64 = 500_000;
 const DEFAULT_CGROUP_CPU_WEIGHT: u64 = 100;
 
 /// The `session.slice` drop-in that pairs `CPUWeight=1000` and `MemoryLow=256M`.
-const SESSION_SLICE_DROP_IN: &str =
-    "system/lib/systemd/user/session.slice.d/50-tessera-compositor.conf";
+const SESSION_SLICE_DROP_IN: &str = "data/systemd/user/session.slice.d/50-tessera-compositor.conf";
 
 /// `getrlimit`'s "no limit" value. `rlim_t` is `u64` on Linux and
 /// `RLIM_INFINITY` is all-ones, asserted at compile time below so the two

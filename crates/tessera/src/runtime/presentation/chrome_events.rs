@@ -602,7 +602,10 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
             HotZoneTarget::GlanceHud => {
                 parts
                     .server
-                    .send_shell_command(&tessera_wayland::ShellCommand::ShowGlance);
+                    .send_shell_command(&tessera_wayland::ShellCommand::Present {
+                        surface: tessera_wayland::ShellSurface::Glance,
+                        mode: tessera_wayland::ShellPresentMode::Toggle,
+                    });
                 let _ = parts.status_refresh_tx.try_send(());
             }
             HotZoneTarget::Overview => shell_client::toggle_overview(parts.shell, parts.server),

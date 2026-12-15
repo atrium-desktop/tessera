@@ -35,7 +35,8 @@ nested instance, use the same name for startup and socket discovery.
 
 | Variable | Values | Default | Purpose |
 |----------|--------|---------|---------|
-| `TESSERA_BACKEND` | `auto`, `nested`, `drm` | `auto` | Selects presentation host. In a graphical Wayland terminal, `auto` picks `nested`; on a bare TTY it selects `drm`. Force `nested` when running automated tests that must not fall back to DRM. |
+| `TESSERA_BACKEND` | `auto`, `nested`, `headless`, `drm` | `auto` | Selects presentation host. In a graphical Wayland terminal, `auto` picks `nested`; on a bare TTY it selects `drm`. Use `headless` for offscreen CI/E2E automation or `nested` for visual local testing without falling back to DRM. |
+| `TESSERA_HEADLESS_OUTPUT` | `WxH[@Hz[@scale]]` (e.g. `1920x1080@120@2.0`) | `1280x720@60@1.0` | Virtual output geometry, refresh rate, and scale factor when `TESSERA_BACKEND=headless`. |
 | `TESSERA_DRM_DEVICE` | Path (e.g. `/dev/dri/card0`) | Auto-selected primary GPU | Explicitly selects the DRM primary and render device on multi-GPU systems. |
 
 ---
@@ -100,3 +101,15 @@ instance inside a live desktop session), these variables isolate volatile state:
 |----------|--------|---------|---------|
 | `RUST_LOG` | `error`, `warn`, `info`, `debug`, `trace` | `info` | Directs logging verbosity per module (e.g. `RUST_LOG="info,tessera_backend=debug"`). |
 | `TESSERA_LOG_FORMAT` | `text`, `json` | `text` | Switches logger output between human-readable text and structured JSON. |
+
+---
+
+### 7. Automated E2E & Performance Benchmarking
+
+| Variable | Values | Default | Purpose |
+|----------|--------|---------|---------|
+| `TESSERA_AUTOMATION_BACKEND` | `headless`, `nested` | `headless` | Presentation backend used by `DesktopDriver` in `tests/e2e/desktop_automation.rs`. Set `nested` to watch the automation suite execute visually inside a window. |
+| `TESSERA_AUTOMATION_PACE_MS` | Milliseconds (e.g. `300`) | `0` | Optional delay after each `DesktopDriver` action for visual inspection during `nested` playback. |
+| `TESSERA_PERF_REPORT_JSON` | File path | Unset | Output path for the schema-v1 JSON report from `perf_suite::measure_standard_composition_matrix` (see [Performance Standards](standards/performance.md)). |
+| `TESSERA_PERF_BASELINE` | File path | Unset | Saved schema-v1 `perf-report.json` to compare against during `measure_standard_composition_matrix`; fails on any Layer 1 `repaint_px` regression. |
+| `TESSERA_OFFSCREEN_CSV` | File path | Unset | Optional ABBA CSV dump for `covered_video_4k` written alongside the JSON report. |

@@ -1,6 +1,7 @@
 //! Link the native session dependencies and preserve local Optics rpaths.
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
     let mut local_link_dirs = Vec::new();
     for var in [
         "DEP_OPTICS_UI_LINK_PATHS",
@@ -43,9 +44,11 @@ fn main() {
         }
     }
     if !local_rpaths.is_empty() {
-        println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
-    }
-    for dir in local_rpaths {
-        println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+            println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
+        }
+        for dir in local_rpaths {
+            println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
+        }
     }
 }

@@ -170,12 +170,12 @@ impl Chrome for Toast {
         _i18n: &Localizer,
         _out: &mut ChromeEvents,
     ) {
-        let disp = input.as_raw().display_size;
+        let disp = input.display_size();
         let design = self.design;
         let now = Instant::now();
         let visible_count = self.presentable(now).count();
         if visible_count > 0 {
-            self.last_band = self.band((disp.x, disp.y), visible_count, Self::halo_reach(&design));
+            self.last_band = self.band(disp, visible_count, Self::halo_reach(&design));
             self.retire_frames = 0;
         } else {
             if self.last_band.is_none() {
@@ -191,7 +191,7 @@ impl Chrome for Toast {
             }
             return;
         }
-        let (bounds, stack) = self.layout((disp.x, disp.y), visible_count);
+        let (bounds, stack) = self.layout(disp, visible_count);
         for (slot, posted) in self.presentable(now).take(stack.visible).enumerate() {
             let opacity = Self::opacity_for(
                 now.saturating_duration_since(posted.at),

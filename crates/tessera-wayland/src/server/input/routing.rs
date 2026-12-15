@@ -522,32 +522,6 @@ impl Server {
         Some(events)
     }
 
-    /// Which of the frame's observed windows are presentation-visible but not
-    /// completely covered by opaque windows above them.
-    ///
-    /// A **projection**, not a second observation: the caller passes the set it
-    /// already derived this frame, so the occlusion walk is the only work done
-    /// and the answer is guaranteed to describe the same snapshot the damage
-    /// pass assessed. Compositor-owned window shadows consume it so a background
-    /// window under a fullscreen surface never records an offscreen mask or a
-    /// Gaussian blur dispatch.
-    ///
-    /// Only for consumers whose input *is* the frame's snapshot. A caller that
-    /// has not observed the set yet — an IPC reader, a test fixture — must use
-    /// [`Self::derive_visible_windows`] instead.
-    #[must_use]
-    pub fn unoccluded<'a>(
-        &self,
-        windows: &'a [tessera_desktop::window::Window],
-    ) -> Vec<&'a tessera_desktop::window::Window> {
-        let visible = self.render_visible();
-        let occluded = self.occluded_window_ids_with(&visible);
-        windows
-            .iter()
-            .filter(|window| visible.contains(&window.id) && !occluded.contains(&window.id))
-            .collect()
-    }
-
     /// Resolve who presents the outputs for this frame (ADR-0183, ADR-0259).
     ///
     /// `live_surfaces()` is ordered bottom-to-top (Z-order). A visible,

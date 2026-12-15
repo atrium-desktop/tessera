@@ -326,16 +326,10 @@ flushing the associated icon and glyph uploads. `panel_canvas_end`, `panel_submi
 time the corresponding Optics calls. The shell reads the clock only when this
 trace target is enabled. Actual scanout still comes from the kernel flip.
 
-For each reported physical gap, `check-window-pace.py` groups intersecting
-shell calls by PID and stage under `shell_overlap`. It reports the count, the
-nanoseconds inside the gap and the duration of the longest complete call.
-`shell_stage_records` counts observed shell span records in the input log. A
-zero count means this capture provides no shell timing evidence, and the
-reference runner rejects a `--detail` capture whose cold run lacks shell spans.
-Time overlap identifies which work to investigate. An ioctl trace or an isolated
-control can then test whether that work delayed the output. With
-`TESSERA_LOG_FORMAT=json`, each process writes a complete line at once. Both
-pacing tools identify the line number of a malformed matching JSON record.
+With `TESSERA_LOG_FORMAT=json`, each process writes one complete JSON log line
+per record. Time overlap between `tessera::shell_frame` spans and physical
+`tessera::scanout` gaps identifies which work to investigate; an ioctl trace or
+an isolated control can then test whether that work delayed the output.
 
 The software `feedback` event gives the advertised monotonic timestamp, the
 Wayland presentation sequence, the owning connector and its accepted output
@@ -382,73 +376,11 @@ components have a successful, timestamped signal.
 
 Start an Optics client with `OPTICS_TRACE_PACE=1` and
 `OPTICS_TRACE_PACE_FILE` set to a new file. Close its window normally to
-export the client rings. Use the numeric window ID from `tessera --json window
-list` or the compositor trace. Supply one compositor process's log and the
-trace produced by that same client.
-
-```bash
-python3 scripts/analyze-window-pace.py compositor.log --window 3 \
-  --optics client.trace > window-3.csv
-```
-
-For a capture that can survive the client exiting unexpectedly, use Optics'
-live collector. Each writer numbers its own datagrams. The regular shutdown
-trace also records the lifetime counts and any dropped datagrams.
-
-```bash
-trace_dir=$(mktemp -d)
-OPTICS_TRACE_PACE_FILE="$trace_dir/shutdown.trace" \
-  python3 ../optics/tools/probes/capture_wayland_pace.py "$trace_dir/client.live" -- \
-  ../optics/build/examples/showcase/default_theme --pace-label
-python3 scripts/check-window-pace.py --compositor compositor.log \
-  --client "$trace_dir/client.live" --shutdown "$trace_dir/shutdown.trace" \
-  --connector eDP-1 --refresh-mhz 120000 --start-ns "$start_ns" --end-ns "$end_ns"
-```
-
-Record the monotonic measurement boundaries while the output is visible.
-The checker defaults to 1,800 seconds. It checks the software presentation
-interval and the kernel scanout interval of new application buffers, and
-reports any gap above 50 ms including at the window boundaries. It reports
-data loss and uncorrelated feedback. A failure requiring attribution keeps
-the workload open for investigation.
-
-For a workload with a known onset of continuous visible motion, add
-`--continuous-phase initial-motion "$motion_start_ns" "$motion_end_ns"`.
-Choose the duration in the replay before collecting results and record the
-input marker on the same monotonic clock. The option can be repeated. Each
-phase uses the physical flips of this window's new buffers in the half-open
-interval and applies the same P99, P99.9 and 50 ms budgets, including the
-50 ms check at the boundaries. A failing phase fails the whole run. The
-parent measurement must still meet its minimum duration. Use input to first
-changed frame for a single click and count redundant buffers in idle phases.
-
-By default the checker details the ten longest window gaps greater than
-1.5 refresh periods, or 12.5 ms at 120 Hz. A single missed refresh at
-120 Hz therefore qualifies for a detail row. Use `--explain-above-ms` to
-set a fixed diagnostic threshold. Each entry gives the number of feedback
-objects completed on its final output frame. New traces also identify shell
-panel feedback. `output_flip_gap` includes timing when the output itself
-skipped a refresh. With per-window tracing, `output_flip` also gives the
-final frame's timing when the window missed a refresh while the output kept
-flipping.
-Add `--all-gaps` to inspect every such interval, including clusters near the
-beginning of an interaction. The `above_1_5_periods` count always covers all
-intervals between observations in each series. Measurement boundaries are
-reported separately. Both options only affect reporting.
-
-The analyzer reads Tessera's text and JSON log formats. The CSV has one
-row per terminal feedback event. Omit `--optics` for other
-Wayland clients. Clients that only request frame callbacks still appear in
-the raw log. A missing observation leaves its column empty. The join uses
-wire object lifetimes, the exact advertised sequence and timestamp, and the
-output frame ID. `flip_status` distinguishes an observed physical flip, absent
-output frame ID (`no_frame`), missing flip event for that frame (`missing`),
-and multiple conflicting physical flips (`ambiguous`). The lightweight and
-GPU records for the same CRTC, flip sequence, frame and timestamp yield one
-physical flip. A lightweight gap supplies fence data only for a matching
-frame, CRTC and sequence. GPU queries can arrive after the kernel flip.
-Feedback follows the existing visibility and sampling policy, including the
-whole-scene fallback when overview thumbnails cannot be enumerated.
+export the client rings, and inspect the compositor's JSON `tessera::app_frame`
+and `tessera::scanout` logs together with the client trace on the same
+`CLOCK_MONOTONIC` clock. Feedback follows the existing visibility and sampling
+policy, including the whole-scene fallback when overview thumbnails cannot be
+enumerated.
 
 - `surface_commit_ns` marks Wayland dispatch. `promote_ns` marks when a
   staged buffer became eligible for sampling. `acquire_hold_ns` is its

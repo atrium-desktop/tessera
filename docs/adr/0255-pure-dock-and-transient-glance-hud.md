@@ -15,6 +15,7 @@ negative_knowledge: true
 - Deciders: Tessera Maintainers
 - Supersedes: [ADR-0218](0218-dock-reading-column-is-a-six-unit-bento-and-status-lives-on-the-dock.md) (the Dock Bento reading column and workspace pager are removed)
 - Amends: [ADR-0213](0213-flat-chrome-and-removal-of-the-status-hud.md) (workspace position moves from the Dock's leading Bento cell to the transient Glance HUD and Overview rail)
+- Amended by: [ADR-0312](0312-glance-hud-moments-and-a-clicked-card.md) (the Glance HUD absorbs the system OSD as moments and opens a card by click at its Hot Zone mount; hover is no longer its trigger)
 - Related: [ADR-0239](0239-the-control-center-is-a-right-anchored-sheet.md), [ADR-0254](0254-dual-channel-reachability-and-component-mounted-hot-zones.md), [ADR-0214](0214-tiered-system-readings-and-a-barrier-only-at-the-end.md)
 
 ---

@@ -11,6 +11,7 @@ pub(super) struct RenderedSource {
     pub(super) scale: f32,
     pub(super) mode: (u32, u32),
     pub(super) source_damage: FrameDamage,
+    pub(super) export_times: Option<(u64, u64)>,
     pub(super) gpu_sample: Option<std::num::NonZeroU64>,
 }
 

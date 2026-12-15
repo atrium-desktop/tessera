@@ -375,27 +375,57 @@ fn dispatch_until(server: &mut Server, due: u64) -> (u64, u64) {
     (flushed, last)
 }
 
-// Read Linux scheduling counters outside the timed loop. These are
-// cumulative runnable delays, not time spent blocked on Vulkan or Wayland.
-fn scheduler_snapshot(pid: u32) -> std::collections::BTreeMap<String, u64> {
-    let mut snapshot = std::collections::BTreeMap::new();
-    let mut tasks = vec![("observer".to_owned(), PathBuf::from("/proc/thread-self"))];
-    if let Ok(entries) = fs::read_dir(format!("/proc/{pid}/task")) {
-        tasks.extend(entries.flatten().map(|entry| {
-            (
-                entry.file_name().to_string_lossy().into_owned(),
-                entry.path(),
-            )
-        }));
-    }
-    for (id, path) in tasks {
-        if let Ok(line) = fs::read_to_string(path.join("schedstat"))
-            && let Some(wait) = line.split_whitespace().nth(1).and_then(|v| v.parse().ok())
-        {
-            snapshot.insert(id, wait);
+// Optional per-slot counters supplement perf switches. A switch out without
+// preemption does not say when the task became runnable again. Keep procfs
+// discovery, parsing allocations and serialization out of the measured loop.
+struct TaskWait {
+    id: String,
+    counter: fs::File,
+    samples: Vec<Option<u64>>,
+}
+
+impl TaskWait {
+    fn open_all(pid: u32, samples: usize) -> Vec<Self> {
+        let mut tasks = vec![("observer".to_owned(), PathBuf::from("/proc/thread-self"))];
+        if let Ok(entries) = fs::read_dir(format!("/proc/{pid}/task")) {
+            tasks.extend(entries.flatten().map(|entry| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    entry.path(),
+                )
+            }));
         }
+        tasks
+            .into_iter()
+            .filter_map(|(id, path)| {
+                Some(Self {
+                    id,
+                    counter: fs::File::open(path.join("schedstat")).ok()?,
+                    samples: Vec::with_capacity(samples),
+                })
+            })
+            .collect()
     }
-    snapshot
+
+    fn total_us(&self) -> Option<u64> {
+        let first = self.samples.first().copied().flatten()?;
+        let last = self.samples.last().copied().flatten()?;
+        Some(last.checked_sub(first)? / 1000)
+    }
+
+    fn sample(&mut self) {
+        use std::os::unix::fs::FileExt;
+        let mut buf = [0; 128];
+        let wait = self.counter.read_at(&mut buf, 0).ok().and_then(|n| {
+            std::str::from_utf8(&buf[..n])
+                .ok()?
+                .split_ascii_whitespace()
+                .nth(1)?
+                .parse()
+                .ok()
+        });
+        self.samples.push(wait);
+    }
 }
 
 /// Two seconds at 120 Hz, with each deadline measured from the original input.
@@ -413,6 +443,25 @@ fn live_optics_motion_onset_at_fixed_refresh_deadlines() {
             .unwrap_or_else(|| tempfile::tempdir().unwrap().keep().join("optics.trace"))
     });
     let delay_frame_120 = std::env::var("TESSERA_PACE_INJECT_DELAY").as_deref() == Ok("1");
+    // nice(1) can continue after a rejected request. Verify the effective
+    // policy on the observer that will spawn the client and its workers.
+    let ui_scheduling = std::env::var_os("TESSERA_PACE_UI_SCHEDULING").is_some();
+    if ui_scheduling {
+        // SAFETY: both calls query the calling thread, without any pointers.
+        let (policy, nice) = unsafe {
+            (
+                libc::sched_getscheduler(0),
+                libc::getpriority(libc::PRIO_PROCESS, 0),
+            )
+        };
+        assert_eq!((policy, nice), (libc::SCHED_OTHER, -5));
+        let sched = fs::read_to_string("/proc/thread-self/sched").unwrap();
+        assert!(
+            sched.lines().any(|line| line.starts_with("se.slice ")
+                && line.split_ascii_whitespace().last() == Some("250000")),
+            "UI slice was not applied"
+        );
+    }
     let mut replay = Replay::start(&binary, work.path(), trace.as_deref(), delay_frame_120);
     let mut frame = replay.pending(|_| true);
     assert_eq!(frame.number, 0);
@@ -422,7 +471,15 @@ fn live_optics_motion_onset_at_fixed_refresh_deadlines() {
     let start_ms = replay.server.monotonic_ms();
     let mut samples = Vec::with_capacity(SLOTS as usize + 1);
     let mut observations = Vec::with_capacity(SLOTS as usize);
-    let before = scheduler_snapshot(replay.probe.0.id());
+    let client_pid = replay.probe.0.id();
+    // SAFETY: gettid has no arguments or pointer preconditions.
+    let observer_tid = unsafe { libc::gettid() };
+    let per_slot = std::env::var_os("TESSERA_PACE_SWITCH_TRACE").is_some();
+    let mut counters =
+        TaskWait::open_all(client_pid, if per_slot { SLOTS as usize + 1 } else { 2 });
+    for task in &mut counters {
+        task.sample();
+    }
     let origin = tessera_wayland::monotonic_ns();
     let deadline = |slot: u32| origin + u64::from(slot) * 1_000_000_000 / u64::from(HZ);
     samples.push((0, origin, frame, None));
@@ -437,6 +494,11 @@ fn live_optics_motion_onset_at_fixed_refresh_deadlines() {
         let now = tessera_wayland::monotonic_ns();
         max_late_ns = max_late_ns.max(now - due);
         observations.push((slot, flushed, last, now, sample.number));
+        if per_slot {
+            for task in &mut counters {
+                task.sample();
+            }
+        }
         // A dispatch spanning the deadline cannot prove when the new
         // pixels became visible. Never credit that slot as on time.
         if now >= deadline(slot + 1) || flushed == 0 || last > due {
@@ -447,18 +509,20 @@ fn live_optics_motion_onset_at_fixed_refresh_deadlines() {
         let callbacks = replay.present(frame, start_ms.wrapping_add(slot * 1000 / HZ));
         samples.push((slot, now, frame, Some(callbacks)));
     }
-    let after = scheduler_snapshot(replay.probe.0.id());
+    if !per_slot {
+        for task in &mut counters {
+            task.sample();
+        }
+    }
     replay.close(frame.window);
-    let waiting = |id: &str| {
-        after
-            .get(id)?
-            .checked_sub(*before.get(id)?)
-            .map(|ns| ns / 1000)
-    };
-    let client_waits: Vec<_> = before
-        .keys()
-        .filter(|id| id.as_str() != "observer")
-        .filter_map(|id| waiting(id))
+    let observer_wait = counters
+        .iter()
+        .find(|task| task.id == "observer")
+        .and_then(TaskWait::total_us);
+    let client_waits: Vec<_> = counters
+        .iter()
+        .filter(|task| task.id != "observer")
+        .filter_map(TaskWait::total_us)
         .collect();
 
     let mut changed_at = vec![0_u32];
@@ -511,10 +575,17 @@ fn live_optics_motion_onset_at_fixed_refresh_deadlines() {
             })
         })
         .collect();
+    let runqueue_ns: std::collections::BTreeMap<_, _> = counters
+        .into_iter()
+        .filter(|_| per_slot)
+        .map(|task| (task.id, task.samples))
+        .collect();
     let report = serde_json::json!({
+        "runqueue_ns": runqueue_ns,
         "observations": observations,
         "scheduler": {
-            "observer_runqueue_us": waiting("observer"),
+            "ui_scheduling": ui_scheduling, "client_pid": client_pid, "observer_tid": observer_tid,
+            "observer_runqueue_us": observer_wait,
             "client_threads_sampled": client_waits.len(),
             "max_client_thread_runqueue_us": client_waits.iter().max(),
         },
@@ -541,9 +612,14 @@ fn live_optics_motion_onset_at_fixed_refresh_deadlines() {
                 && ["main", "presenter"].iter().all(|writer| capture
                     .lines()
                     .any(|line| line == format!("# {writer} overwritten=0 callback_timeouts=0")))
-                && capture
-                    .lines()
-                    .any(|line| line.starts_with("presenter ") && line.contains(" result=0")),
+                && capture.lines().any(|line| {
+                    line.starts_with("presenter ")
+                        && line.contains(" surface_lock_ns=")
+                        && line.contains(" queue_lock_ns=")
+                        && line.contains(" wsi_ns=")
+                        && line.contains(" thread_cpu_ns=")
+                        && line.contains(" result=0")
+                }),
             "incomplete Optics trace: {}",
             path.display()
         );

@@ -1,10 +1,11 @@
 //! Tessera's chrome glyph set (ADR-0262).
 //!
 //! Since Optics v0.0.88 (Optics ADR-0174) optics-ui bundles no icon pack:
-//! only the four chevrons stay built in, and every other glyph is vector
-//! geometry the host registers on each `optics_ui` context. Tessera owns the
-//! glyphs its chrome draws here, as precompiled 24×24 path commands
-//! (`glyphs`), so nothing parses SVG at runtime.
+//! only the four chevrons and check mark stay built in (`optics_ui::Icon`),
+//! and every other glyph is vector geometry the host registers on each
+//! `optics_ui` context. Tessera owns the glyphs its chrome draws here, as
+//! precompiled 24×24 path commands (`glyphs`), so nothing parses SVG at
+//! runtime.
 //!
 //! Registration is per context and must happen before anything else
 //! registers icons on it: [`install`] registers every [`Glyph`] in
@@ -31,7 +32,6 @@ pub enum Glyph {
     BellOff,
     Bluetooth,
     Cast,
-    Check,
     Crop,
     Edit,
     Eye,
@@ -81,14 +81,13 @@ pub enum Glyph {
 
 impl Glyph {
     /// Every glyph, in registration order.
-    pub const ALL: [Glyph; 47] = [
+    pub const ALL: [Glyph; 46] = [
         Glyph::AlertTriangle,
         Glyph::BatteryCharging,
         Glyph::Bell,
         Glyph::BellOff,
         Glyph::Bluetooth,
         Glyph::Cast,
-        Glyph::Check,
         Glyph::Crop,
         Glyph::Edit,
         Glyph::Eye,
@@ -156,7 +155,6 @@ impl Glyph {
             Glyph::BellOff => glyphs::BELL_OFF,
             Glyph::Bluetooth => glyphs::BLUETOOTH,
             Glyph::Cast => glyphs::CAST,
-            Glyph::Check => glyphs::CHECK,
             Glyph::Crop => glyphs::CROP,
             Glyph::Edit => glyphs::EDIT,
             Glyph::Eye => glyphs::EYE,

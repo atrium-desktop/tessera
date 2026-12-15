@@ -91,7 +91,7 @@ fn main() {
         .expect("bindgen failed to generate tessera-scene bindings");
     write_bindings(&bindings);
 
-    relay_gfx_rpaths();
+    optics_build::relay_rpaths(&["DEP_OPTICS_GFX_RPATHS"], false);
 }
 
 /// Compile every scene shader through `optics-sc` into `OUT_DIR`.
@@ -146,23 +146,6 @@ fn compile_shaders(out_dir: &Path) {
             ..ShaderCompile::default()
         })
         .unwrap_or_else(|error| panic!("compiling {name}: {error}"));
-    }
-}
-
-/// Let this crate's own test binaries load the gfx shared library in the
-/// dynamic development link mode (`OPTICS_DYNAMIC=1`); static builds publish
-/// no rpaths and this is a no-op.
-fn relay_gfx_rpaths() {
-    let Ok(rpaths) = std::env::var("DEP_OPTICS_GFX_RPATHS") else {
-        return;
-    };
-    let dirs: Vec<&str> = rpaths.split(';').filter(|dir| !dir.is_empty()).collect();
-    if dirs.is_empty() {
-        return;
-    }
-    println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
-    for dir in dirs {
-        println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
     }
 }
 

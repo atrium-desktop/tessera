@@ -44,10 +44,7 @@ impl Engine {
         let mut host = host;
         let surface = host.create_surface(&device)?;
         if let Err(error) = surface.prepare_readback() {
-            log::warn!(
-                "capture: could not preallocate readback staging: {error}{}",
-                tessera_composite::presentation::gfx_last_error_detail()
-            );
+            log::warn!("capture: could not preallocate readback staging: {error}");
         }
         let canvas = optics_gfx::Canvas::new(&surface)?;
         host.set_buffer_scale();

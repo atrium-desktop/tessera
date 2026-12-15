@@ -1,0 +1,125 @@
+# Declarative install manifest for Tessera (ADR-0311).
+#
+# Single source of truth for distribution packaging (`make install DESTDIR=...`
+# / `cargo run -p xtask -- install --destdir ...`), CI verification
+# (`cargo run -p xtask -- check-install-manifest`), and the Install Manifest
+# table in `docs/how-to/build-and-run.md`.
+#
+# Standard directory variables expanded at install time:
+#   @bindir@                 default: <prefix>/bin                  (/usr/bin)
+#   @datadir@                default: <prefix>/share                (/usr/share)
+#   @sysconfdir@             default: /etc
+#   @systemduserunitdir@     default: <prefix>/lib/systemd/user     (/usr/lib/systemd/user)
+#   @systemdsystemunitdir@   default: <prefix>/lib/systemd/system   (/usr/lib/systemd/system)
+
+[[binary]]
+name = "tessera"
+dest = "@bindir@/tessera"
+component = "core"
+
+[[binary]]
+name = "tessera-idle"
+dest = "@bindir@/tessera-idle"
+component = "core"
+
+[[binary]]
+name = "tessera-lock"
+dest = "@bindir@/tessera-lock"
+component = "core"
+
+[[binary]]
+name = "tessera-settings"
+dest = "@bindir@/tessera-settings"
+component = "core"
+
+[[binary]]
+name = "tessera-shell"
+dest = "@bindir@/tessera-shell"
+component = "core"
+
+[[binary]]
+name = "tessera-mcp"
+dest = "@bindir@/tessera-mcp"
+component = "agent"
+
+[[binary]]
+name = "tessera-networkd"
+dest = "@bindir@/tessera-networkd"
+component = "core"
+
+[[binary]]
+name = "tessera-cast"
+dest = "@bindir@/tessera-cast"
+component = "casting"
+
+[[binary]]
+name = "tessera-castd"
+dest = "@bindir@/tessera-castd"
+component = "casting"
+
+[[file]]
+source = "data/bin/tessera-session"
+dest = "@bindir@/tessera-session"
+mode = "0755"
+component = "core"
+
+[[file]]
+source = "data/systemd/user/tessera.service.in"
+dest = "@systemduserunitdir@/tessera.service"
+mode = "0644"
+component = "core"
+template = true
+
+[[file]]
+source = "data/systemd/user/tessera-shutdown.target"
+dest = "@systemduserunitdir@/tessera-shutdown.target"
+mode = "0644"
+component = "core"
+
+[[file]]
+source = "data/systemd/user/session.slice.d/50-tessera-compositor.conf"
+dest = "@systemduserunitdir@/session.slice.d/50-tessera-compositor.conf"
+mode = "0644"
+component = "core"
+
+[[file]]
+source = "data/systemd/system/user.slice.d/50-tessera-compositor-memory.conf"
+dest = "@systemdsystemunitdir@/user.slice.d/50-tessera-compositor-memory.conf"
+mode = "0644"
+component = "core"
+
+[[file]]
+source = "data/systemd/system/user-.slice.d/50-tessera-compositor-memory.conf"
+dest = "@systemdsystemunitdir@/user-.slice.d/50-tessera-compositor-memory.conf"
+mode = "0644"
+component = "core"
+
+[[file]]
+source = "data/systemd/system/user@.service.d/50-tessera-compositor-limits.conf"
+dest = "@systemdsystemunitdir@/user@.service.d/50-tessera-compositor-limits.conf"
+mode = "0644"
+component = "core"
+
+[[file]]
+source = "data/applications/com.hihusky.Tessera.Settings.desktop"
+dest = "@datadir@/applications/com.hihusky.Tessera.Settings.desktop"
+mode = "0644"
+component = "core"
+
+[[file]]
+source = "data/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg"
+dest = "@datadir@/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg"
+mode = "0644"
+component = "core"
+
+[[file]]
+source = "data/pam/tessera-lock"
+dest = "@sysconfdir@/pam.d/tessera-lock"
+mode = "0644"
+component = "core"
+
+[[file]]
+source = "LICENSE"
+dest = "@datadir@/licenses/tessera/LICENSE"
+mode = "0644"
+component = "core"

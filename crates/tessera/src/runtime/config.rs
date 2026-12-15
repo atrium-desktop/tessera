@@ -387,6 +387,9 @@ pub(super) fn validate_display_settings(
     server: &tessera_wayland::Server,
     host: &Host,
 ) -> Result<(), String> {
+    if host.name() == "headless" {
+        return Err("display mode settings are unavailable in a headless session".into());
+    }
     if host.name() != "drm" {
         return Err("the outer compositor owns display settings in a nested session".into());
     }

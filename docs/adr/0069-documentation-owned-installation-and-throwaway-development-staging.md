@@ -11,6 +11,7 @@ superseded_by: null
 - Status: Accepted
 - Date: 2026-07-29
 - Amended by: [ADR-0241](0241-system-mirrors-the-install-prefix.md) — installed metadata moved from `contrib/` to the prefix-mirrored `system/`.
+- Amended by: [ADR-0311](0311-functional-data-tree-crate-owned-assets-and-declarative-destdir-install.md) — installed metadata moved to functional `data/` driven by `data/manifest.toml` and `DESTDIR`-only staging (`xtask install` / `Makefile`).
 
 ## Context
 

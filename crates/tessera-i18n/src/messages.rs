@@ -336,7 +336,6 @@ pub enum Message {
     Laptop,
     DesktopChassis,
     Charging,
-    RecordingWithCount,
     Offline,
     QuickControls,
     NowPlaying,
@@ -390,11 +389,20 @@ pub enum Message {
     SwitchToLight,
     EnableDnd,
     DisableDnd,
+    BatteryTimeLeft,
+    BatteryTimeToFull,
+    BatteryCharged,
+    BatteryPluggedIn,
+    DurationMinutes,
+    DurationHours,
+    DurationHoursMinutes,
+    GlanceOpenControlCenter,
+    BatteryEstimating,
 }
 
 impl Message {
     /// Every message, in catalog order.
-    pub const ALL: [Message; 364] = [
+    pub const ALL: [Message; 372] = [
         Message::Applications,
         Message::Untitled,
         Message::UntitledWindow,
@@ -705,7 +713,6 @@ impl Message {
         Message::Laptop,
         Message::DesktopChassis,
         Message::Charging,
-        Message::RecordingWithCount,
         Message::Offline,
         Message::QuickControls,
         Message::NowPlaying,
@@ -759,6 +766,15 @@ impl Message {
         Message::SwitchToLight,
         Message::EnableDnd,
         Message::DisableDnd,
+        Message::BatteryTimeLeft,
+        Message::BatteryTimeToFull,
+        Message::BatteryCharged,
+        Message::BatteryPluggedIn,
+        Message::DurationMinutes,
+        Message::DurationHours,
+        Message::DurationHoursMinutes,
+        Message::GlanceOpenControlCenter,
+        Message::BatteryEstimating,
     ];
 
     /// The catalog key this message reads, which is also its TOML name.
@@ -1075,7 +1091,6 @@ impl Message {
             Message::Laptop => "laptop",
             Message::DesktopChassis => "desktop_chassis",
             Message::Charging => "charging",
-            Message::RecordingWithCount => "recording_with_count",
             Message::Offline => "offline",
             Message::QuickControls => "quick_controls",
             Message::NowPlaying => "now_playing",
@@ -1129,6 +1144,15 @@ impl Message {
             Message::SwitchToLight => "switch_to_light",
             Message::EnableDnd => "enable_dnd",
             Message::DisableDnd => "disable_dnd",
+            Message::BatteryTimeLeft => "battery_time_left",
+            Message::BatteryTimeToFull => "battery_time_to_full",
+            Message::BatteryCharged => "battery_charged",
+            Message::BatteryPluggedIn => "battery_plugged_in",
+            Message::DurationMinutes => "duration_minutes",
+            Message::DurationHours => "duration_hours",
+            Message::DurationHoursMinutes => "duration_hours_minutes",
+            Message::GlanceOpenControlCenter => "glance_open_control_center",
+            Message::BatteryEstimating => "battery_estimating",
         }
     }
 }
@@ -1449,7 +1473,6 @@ pub(crate) fn english(message: Message) -> &'static str {
         Message::Laptop => "Laptop",
         Message::DesktopChassis => "Desktop",
         Message::Charging => "Charging",
-        Message::RecordingWithCount => "Screen recording · {count}",
         Message::Offline => "Offline",
         Message::QuickControls => "Quick Controls",
         Message::NowPlaying => "Now Playing",
@@ -1503,6 +1526,15 @@ pub(crate) fn english(message: Message) -> &'static str {
         Message::SwitchToLight => "Switch to light mode",
         Message::EnableDnd => "Turn on Do Not Disturb",
         Message::DisableDnd => "Turn off Do Not Disturb",
+        Message::BatteryTimeLeft => "{time} left",
+        Message::BatteryTimeToFull => "Full in {time}",
+        Message::BatteryCharged => "Charged",
+        Message::BatteryPluggedIn => "Plugged in",
+        Message::DurationMinutes => "{minutes} min",
+        Message::DurationHours => "{hours} h",
+        Message::DurationHoursMinutes => "{hours} h {minutes} min",
+        Message::GlanceOpenControlCenter => "Open Control Center",
+        Message::BatteryEstimating => "Calculating…",
     }
 }
 
@@ -1822,7 +1854,6 @@ pub(crate) fn simplified_chinese(message: Message) -> &'static str {
         Message::Laptop => "笔记本",
         Message::DesktopChassis => "台式机",
         Message::Charging => "充电中",
-        Message::RecordingWithCount => "屏幕录制 · {count}",
         Message::Offline => "离线",
         Message::QuickControls => "快捷控制",
         Message::NowPlaying => "正在播放",
@@ -1876,5 +1907,14 @@ pub(crate) fn simplified_chinese(message: Message) -> &'static str {
         Message::SwitchToLight => "切换到浅色模式",
         Message::EnableDnd => "开启勿扰模式",
         Message::DisableDnd => "关闭勿扰模式",
+        Message::BatteryTimeLeft => "剩余 {time}",
+        Message::BatteryTimeToFull => "{time}后充满",
+        Message::BatteryCharged => "已充满",
+        Message::BatteryPluggedIn => "已接通电源",
+        Message::DurationMinutes => "{minutes} 分钟",
+        Message::DurationHours => "{hours} 小时",
+        Message::DurationHoursMinutes => "{hours} 小时 {minutes} 分钟",
+        Message::GlanceOpenControlCenter => "打开控制中心",
+        Message::BatteryEstimating => "正在计算…",
     }
 }

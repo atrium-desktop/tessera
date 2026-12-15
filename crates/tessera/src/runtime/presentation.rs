@@ -1204,48 +1204,6 @@ impl CompositorRuntime<'_> {
                     .as_ref()
                     .map(|c| c.ui.window_shadow)
                     .unwrap_or_default();
-                let rendered_shadows =
-                    if shadow_style == tessera_desktop::window::WindowShadowStyle::Soft {
-                        // The frame's own observation, narrowed to windows
-                        // that can reach a pixel. Re-deriving here would walk
-                        // the surface table once per output pass and could
-                        // disagree with the snapshot the damage pass assessed.
-                        let windows = self.unoccluded_windows(overview_active);
-                        self.window_shadows.prepare(
-                            self.device,
-                            self.canvas,
-                            &mut frame,
-                            |id| self.server.window_render_rect(id),
-                            &windows,
-                            scale,
-                            shadow_style,
-                            0,
-                        )
-                    } else {
-                        Vec::new()
-                    };
-                // Borrow the raw effect outputs as draw-only entries for the
-                // renderer. The images stay valid for this frame: the filter
-                // slot is not applied again until the next rotation, after
-                // this frame submits (ADR-0074 lifetime).
-                let soft_shadow_entries: Vec<tessera_composite::SoftShadowEntry<'_>> =
-                    rendered_shadows
-                        .iter()
-                        .map(|shadow| tessera_composite::SoftShadowEntry {
-                            window: shadow.window,
-                            raw: shadow.raw,
-                            _borrow: std::marker::PhantomData,
-                            x: shadow.x,
-                            y: shadow.y,
-                            w: shadow.w,
-                            h: shadow.h,
-                        })
-                        .collect();
-                let soft_shadow_layer = (!soft_shadow_entries.is_empty()).then_some(
-                    tessera_composite::SoftShadowLayer {
-                        entries: soft_shadow_entries.as_slice(),
-                    },
-                );
                 output_damage_scope = frame_damage_scope(&repaint, physical_size);
 
                 // [INV-ARCH-70]: the frame sampled client dma-bufs beyond the
@@ -1318,7 +1276,6 @@ impl CompositorRuntime<'_> {
                                                 overview_emphasis.as_ref(),
                                                 window_switcher.as_ref(),
                                                 color_scheme,
-                                                soft_shadow_layer.as_ref(),
                                                 shadow_style,
                                                 None,
                                                 freeze_prepared_desktop.as_ref(),
@@ -1388,7 +1345,6 @@ impl CompositorRuntime<'_> {
                                 overview_emphasis.as_ref(),
                                 window_switcher.as_ref(),
                                 color_scheme,
-                                soft_shadow_layer.as_ref(),
                                 shadow_style,
                                 None,
                                 freeze_prepared_desktop.as_ref(),
@@ -1599,7 +1555,6 @@ impl CompositorRuntime<'_> {
                                             overview_emphasis.as_ref(),
                                             window_switcher.as_ref(),
                                             color_scheme,
-                                            soft_shadow_layer.as_ref(),
                                             shadow_style,
                                             self.bypass.plane_state
                                                 .primary_active()
@@ -1669,7 +1624,6 @@ impl CompositorRuntime<'_> {
                             overview_emphasis.as_ref(),
                             window_switcher.as_ref(),
                             color_scheme,
-                            soft_shadow_layer.as_ref(),
                             shadow_style,
                             self.bypass
                                 .plane_state
@@ -2466,7 +2420,7 @@ impl CompositorRuntime<'_> {
                     );
                 }
             }
-            Err(error) if error.0 == optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY => {
+            Err(error) if error.0 == optics_gfx::sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY => {
                 log::trace!("frame acquire deferred: image lease still held: {error}");
                 if let Some(capture) = frame_capture.take() {
                     refuse_capture_target(
@@ -2486,7 +2440,7 @@ impl CompositorRuntime<'_> {
                 });
             }
             Err(error)
-                if error.0 == optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_TIMEOUT =>
+                if error.0 == optics_gfx::sys::optics_gfx_result::OPTICS_GFX_ERROR_TIMEOUT =>
             {
                 // A capture bound by the pre-pass never got its frame; refuse
                 // it so the worker lane is released for the next iteration.
@@ -2528,7 +2482,7 @@ impl CompositorRuntime<'_> {
                 match self.surface.resize(nw, nh) {
                     Ok(()) => {}
                     Err(error)
-                        if error.0 == optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY =>
+                        if error.0 == optics_gfx::sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY =>
                     {
                         // A scanout lease still owns the old ring image. Keep
                         // the pending damage and retry once the corresponding
@@ -2577,10 +2531,7 @@ impl CompositorRuntime<'_> {
                 // describe the rebuilt one; render the next frame in full.
                 self.damage.force_full_redraw = true;
                 if let Err(error) = self.surface.prepare_readback() {
-                    log::warn!(
-                        "capture: could not preallocate resized readback staging: {error}{}",
-                        gfx_last_error_detail()
-                    );
+                    log::warn!("capture: could not preallocate resized readback staging: {error}");
                 }
                 // The surface was rebuilt; no backend event exists for it.
                 return Ok(PresentationOutcome::Retry {

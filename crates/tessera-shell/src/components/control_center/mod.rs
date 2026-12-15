@@ -485,8 +485,7 @@ impl ControlCenter {
 
     /// Advance clocks and the portrait watcher before damage is queried.
     fn prepare_frame(&mut self, input: &Input) {
-        let raw = input.as_raw();
-        let dt = raw.dt_seconds.max(0.0);
+        let dt = input.dt().max(0.0);
         self.advance(dt);
         self.reload_avatar_if_ready();
         if self.open && self.surface == Sheet::Controls && self.page == Page::Main {
@@ -849,10 +848,9 @@ impl Chrome for ControlCenter {
             self.prepare_frame(input);
         }
         self.frame_prepared = false;
-        let raw = input.as_raw();
-        let display = (raw.display_size.x, raw.display_size.y);
-        let cursor = (raw.cursor.x, raw.cursor.y);
-        let down = raw.mouse_down.first().copied().unwrap_or(false);
+        let display = input.display_size();
+        let cursor = input.cursor();
+        let down = input.mouse_down(optics_ui::MouseButton::Left);
         let pressed = down && !self.prev_down;
         self.prev_down = down;
         if !self.presented() {
@@ -880,8 +878,10 @@ impl Chrome for ControlCenter {
         self.tip_seen = false;
         f.set_opacity(reveal);
         if self.open && self.surface == Sheet::Notifications && sheet.contains(cursor.0, cursor.1) {
+            let (_, scroll_y) = input.scroll();
+            let (_, scroll_pixels_y) = input.scroll_pixels();
             self.center
-                .scroll_by(sheet.anchor, -raw.scroll_y, -raw.scroll_pixels_y);
+                .scroll_by(sheet.anchor, -scroll_y, -scroll_pixels_y);
         }
         let before = self.navigation_state();
         match self.surface {

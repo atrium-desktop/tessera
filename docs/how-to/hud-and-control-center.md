@@ -1,51 +1,95 @@
 # How to Read Status and Use the Control Center
 
 Tessera has no status bar. The top of the screen belongs to windows, and status
-appears only when you ask for it or when it changes: the Glance HUD on demand,
-and transient readings when a value changes (ADR-0213, ADR-0214, ADR-0255).
+appears in the Glance HUD only when you ask for it or when something changes
+(ADR-0213, ADR-0214, ADR-0312).
 Open Control Center for quick settings and the tray, or Notifications for message history.
 Persistent settings live in the Settings application.
 
 ## Glance at Status
 
-The Glance HUD is a small pill near the top centre of the screen. It shows the
-time, your position among the output's workspaces, and the machine's Wi-Fi,
-Bluetooth, battery, volume and Do Not Disturb state. A reading appears only
-for hardware the machine reports. The HUD stays for about two seconds and
-then fades. It never takes the pointer or the keyboard, and nothing on it can
-be clicked.
+All floating status appears in one place: the Glance HUD, at its Hot Zone
+mount. By default that is the middle of the top screen edge, or the bottom
+edge when the Dock is on top. Move or remove it under
+[Settings → Hot Zones](../reference/settings.md#hot-zones) and the HUD
+follows. Nothing stays on screen while nothing is happening.
 
-Raise it any of three ways:
+With several monitors, the HUD and the rest of the desktop's chrome are on
+the primary one, and it reports that screen's workspace.
 
-- Tap `Super` twice within 300 milliseconds without pressing another key or
-  a pointer button in between. `Super` shortcuts and `Super`-drag are not
-  affected.
-- Switch workspaces with `Super+Left`, `Super+Right`, or a touchpad swipe.
-  The HUD shows where you landed.
-- Move the pointer against the middle of the top screen edge (the bottom edge
-  when the Dock is on top). This Hot Zone can be moved or removed under
-  [Settings → Hot Zones](../reference/settings.md#hot-zones).
+The HUD grows out of that edge in one of two forms, never both at once.
 
-To change a setting the HUD shows, open the Control Center.
+### Moments
 
-## Read a Transient Reading
+When something changes, the HUD shows a single reading for about two seconds
+and then folds away:
 
-When a value changes on its own or in response to a hardware key — a battery
-threshold, a wireless link, a peripheral connecting — a small reading appears
-centred above the Dock for a couple of seconds and then leaves.
+- a hardware key or a host change: volume, brightness, a wireless link, a
+  Bluetooth peripheral, the audio output, with a bar for levels;
+- the workspace changing on the screen the HUD is on, however it was switched
+  (a key, a swipe, Overview, a script): "Workspace 2/4" with a dot per
+  workspace;
+- the battery crossing a `[battery] warn_at` threshold (see below).
 
-A reading draws a gauge for a level (battery, volume, brightness) and a headline
-with an optional detail line otherwise. It cannot be clicked, never takes the
-keyboard, and never stacks: a second change replaces the first reading rather
-than adding to it. Nothing is lost when it leaves, because it was never history.
+A moment cannot be clicked and never takes the keyboard. A newer moment
+replaces the current one, so two volume steps are one reading.
 
-Battery reporting is graduated, because the thresholds are:
+### The card
 
-- every threshold **above the lowest** in `[battery] warn_at` raises a reading;
+Click the HUD's Hot Zone at the screen edge, or tap `Super` twice within 300
+milliseconds without pressing another key or a pointer button in between
+(`Super` shortcuts and `Super`-drag are not affected). The Hot Zone never
+opens on hover, so passing the pointer along the edge does nothing. The card
+shows:
+
+- the time and date;
+- one dot per workspace, the current one filled (more than nine read as a
+  count);
+- icons only for readings that are not normal: Wi-Fi (dimmed when off or not
+  connected), a connected Bluetooth device (headphones for audio), muted
+  sound, Do Not Disturb;
+- the battery: its fill is the level, green with a bolt while charging, with
+  what the level means in time: "2 h 15 min left", "Full in 40 min",
+  "Charged" or "Plugged in". Right after you plug in or unplug it reads
+  "Calculating…" for about half a minute while the draw settles. On a laptop
+  with two batteries the reading covers both.
+
+The card behaves like a menu: it stays open until you click anywhere outside
+it, click the Hot Zone again, or tap `Super` twice. Opening Pivot, the Control
+Center, Notifications or Overview closes it. That first click outside
+only closes the card. Typing keeps going to your window while the card is
+open. Click the card itself to open the Control Center, where every reading
+has its control.
+
+If something changes while the card is open, such as a volume key, the
+reading appears at the bottom of the card for a moment instead of closing it.
+
+### See when something is recording or listening
+
+While the screen is recorded or cast, or an application captures audio, a
+small capsule with a dot sits beside where the Glance HUD opens:
+
+| Dot | Meaning |
+|-----|---------|
+| Red | The screen is being recorded or cast. |
+| Orange | An application is using the microphone. |
+
+It stays for as long as the capture lasts and goes away when it ends. It
+shows over fullscreen windows and prompts, cannot be clicked
+or dismissed, and appears in screenshots and recordings. To stop it, stop the
+capture: the Control Center's audio page names the microphone that is live.
+A microphone opened between status probes can take up to 30 seconds to
+appear (ADR-0313, ADR-0216).
+
+### Low battery
+
+Battery warnings follow `[battery] warn_at` and nothing else:
+
+- every threshold **above the lowest** raises a moment;
 - the **lowest** threshold opens a modal barrier, because that is the crossing
   after which the machine suspends.
 
-With the default `warn_at = [20, 5]` you get a reading at 20% and a barrier at
+With the default `warn_at = [20, 5]` you get a moment at 20% and a barrier at
 5%.
 
 ## Read Notification Popups

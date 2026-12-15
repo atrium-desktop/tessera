@@ -807,53 +807,10 @@ fn apply_bar(f: &mut Frame, kit: &Kit, state: DraftState) -> BarAction {
 
 #[cfg(test)]
 mod tests {
-    use optics_ui::sys;
+    use optics_ui::{A11yNode, A11yRole, a11y_flags};
     use tessera_desktop::settings::{DockSettings, IdleSettings};
 
     use super::*;
-
-    /// One node of the presented accessibility tree.
-    #[derive(Debug, Clone)]
-    struct A11yNode {
-        role: sys::optics_ui_role,
-        name: String,
-        value: String,
-        description: String,
-        flags: u32,
-        bounds: (f32, f32, f32, f32),
-    }
-
-    fn c_text(text: *const std::os::raw::c_char) -> String {
-        if text.is_null() {
-            String::new()
-        } else {
-            // SAFETY: optics-ui hands out NUL-terminated arena strings that
-            // live for the duration of the walk.
-            unsafe { std::ffi::CStr::from_ptr(text) }
-                .to_string_lossy()
-                .into_owned()
-        }
-    }
-
-    unsafe extern "C" fn collect(
-        semantics: *const sys::optics_ui_semantics,
-        bounds: sys::optics_gfx_rect,
-        _id: sys::optics_ui_id,
-        _parent: sys::optics_ui_id,
-        user: *mut std::ffi::c_void,
-    ) {
-        // SAFETY: `user` is the `Vec` passed to the walk below, and
-        // `semantics` is valid for this callback.
-        let (nodes, s) = unsafe { (&mut *user.cast::<Vec<A11yNode>>(), &*semantics) };
-        nodes.push(A11yNode {
-            role: s.role,
-            name: c_text(s.name),
-            value: c_text(s.value),
-            description: c_text(s.description),
-            flags: s.flags,
-            bounds: (bounds.x, bounds.y, bounds.w, bounds.h),
-        });
-    }
 
     /// Build one frame, present it, and return its accessibility tree.
     fn present(
@@ -866,16 +823,7 @@ mod tests {
         ui.frame(input, |f| host.render(f, size, i18n));
         let snapshot = ui.snapshot().unwrap();
         ui.activate(&snapshot).unwrap();
-        let mut nodes: Vec<A11yNode> = Vec::new();
-        // SAFETY: the ui is live; `collect` only touches `nodes`.
-        unsafe {
-            sys::optics_ui_accessibility_walk(
-                ui.as_raw(),
-                Some(collect),
-                std::ptr::from_mut(&mut nodes).cast(),
-            );
-        }
-        nodes
+        snapshot.accessibility_nodes()
     }
 
     fn snapshot(revision: u64) -> SettingsSnapshot {
@@ -889,10 +837,6 @@ mod tests {
         let mut host = SettingsHost::new(None);
         host.apply_snapshot(snapshot(1));
         host
-    }
-
-    fn role_is(node: &A11yNode, role: sys::optics_ui_role) -> bool {
-        node.role == role
     }
 
     fn click(at: (f32, f32), size: (f32, f32), phase: u8) -> optics_ui::Input {
@@ -927,14 +871,13 @@ mod tests {
 
     fn center(node: &A11yNode) -> (f32, f32) {
         (
-            node.bounds.0 + node.bounds.2 * 0.5,
-            node.bounds.1 + node.bounds.3 * 0.5,
+            node.bounds.x + node.bounds.w * 0.5,
+            node.bounds.y + node.bounds.h * 0.5,
         )
     }
 
     #[test]
     fn hot_zones_can_clear_the_shared_action_and_apply_once() {
-        use sys::optics_ui_role as role;
         use tessera_desktop::hot_zone::{EdgePosition, HotZoneSlot};
         let size = (1080., 820.);
         let i18n = Localizer::new("en-US");
@@ -947,15 +890,16 @@ mod tests {
         let action = nodes
             .iter()
             .find(|n| {
-                role_is(n, role::OPTICS_UI_ROLE_DISCLOSURE)
-                    && n.name == i18n.text(Message::Notifications)
+                n.role == A11yRole::Disclosure
+                    && n.name.as_deref() == Some(i18n.text(Message::Notifications))
             })
             .expect("right click opens Notifications");
         let menu = click_at(&mut ui, &mut host, center(action), size, &i18n);
         let empty = menu
             .iter()
             .find(|n| {
-                role_is(n, role::OPTICS_UI_ROLE_MENUITEM) && n.name == i18n.text(Message::ZoneEmpty)
+                n.role == A11yRole::MenuItem
+                    && n.name.as_deref() == Some(i18n.text(Message::ZoneEmpty))
             })
             .expect("choose Unassigned");
         click_at(&mut ui, &mut host, center(empty), size, &i18n);
@@ -964,8 +908,8 @@ mod tests {
         let apply = nodes
             .iter()
             .find(|n| {
-                role_is(n, role::OPTICS_UI_ROLE_BUTTON)
-                    && n.name == i18n.text(Message::SettingsApply)
+                n.role == A11yRole::Button
+                    && n.name.as_deref() == Some(i18n.text(Message::SettingsApply))
             })
             .expect("an explicit edit");
         click_at(&mut ui, &mut host, center(apply), size, &i18n);
@@ -991,7 +935,6 @@ mod tests {
 
     #[test]
     fn every_control_has_an_accessible_name_on_every_page() {
-        use sys::optics_ui_role as role;
         let i18n = Localizer::new("en-US");
         for size in [(1080.0, 760.0), (560.0, 720.0)] {
             let mut host = connected();
@@ -1003,16 +946,18 @@ mod tests {
                 present(&mut ui, &mut host, &idle, size, &i18n);
                 for node in present(&mut ui, &mut host, &idle, size, &i18n) {
                     let interactive = [
-                        role::OPTICS_UI_ROLE_BUTTON,
-                        role::OPTICS_UI_ROLE_CHECKBOX,
-                        role::OPTICS_UI_ROLE_SLIDER,
-                        role::OPTICS_UI_ROLE_TEXTFIELD,
-                        role::OPTICS_UI_ROLE_DISCLOSURE,
+                        A11yRole::Button,
+                        A11yRole::Checkbox,
+                        A11yRole::Slider,
+                        A11yRole::TextField,
+                        A11yRole::Disclosure,
                     ]
                     .contains(&node.role);
                     if interactive {
                         assert!(
-                            !node.name.trim().is_empty() && !node.name.starts_with("##"),
+                            node.name.as_deref().is_some_and(
+                                |name| !name.trim().is_empty() && !name.starts_with("##")
+                            ),
                             "{} at {size:?}: unnamed {node:?}",
                             page.as_str()
                         );
@@ -1024,7 +969,6 @@ mod tests {
 
     #[test]
     fn controls_carry_their_row_title_and_subtitle() {
-        use sys::optics_ui_role as role;
         let i18n = Localizer::new("en-US");
         let size = (1080.0, 760.0);
         let mut host = connected();
@@ -1035,16 +979,19 @@ mod tests {
         let nodes = present(&mut ui, &mut host, &idle, size, &i18n);
         let motion = nodes
             .iter()
-            .find(|node| role_is(node, role::OPTICS_UI_ROLE_CHECKBOX))
+            .find(|node| node.role == A11yRole::Checkbox)
             .expect("the reduced-motion switch");
-        assert_eq!(motion.name, i18n.text(Message::ReducedMotion));
         assert_eq!(
-            motion.description,
-            i18n.text(Message::ReducedMotionDescription)
+            motion.name.as_deref(),
+            Some(i18n.text(Message::ReducedMotion))
+        );
+        assert_eq!(
+            motion.description.as_deref(),
+            Some(i18n.text(Message::ReducedMotionDescription))
         );
         assert!(nodes.iter().any(|node| {
-            role_is(node, role::OPTICS_UI_ROLE_TEXTFIELD)
-                && node.name == i18n.text(Message::AccentColor)
+            node.role == A11yRole::TextField
+                && node.name.as_deref() == Some(i18n.text(Message::AccentColor))
         }));
         // A slider reads out the same formatted value the row shows.
         let full = present(
@@ -1063,16 +1010,15 @@ mod tests {
             .iter()
             .chain(nodes.iter())
             .find(|node| {
-                role_is(node, role::OPTICS_UI_ROLE_SLIDER)
-                    && node.name == i18n.text(Message::TextScale)
+                node.role == A11yRole::Slider
+                    && node.name.as_deref() == Some(i18n.text(Message::TextScale))
             })
             .expect("the text-scale slider");
-        assert_eq!(text_scale.value, "100%");
+        assert_eq!(text_scale.value.as_deref(), Some("100%"));
     }
 
     #[test]
     fn a_menu_opens_below_its_trigger_and_works_from_the_keyboard() {
-        use sys::optics_ui_role as role;
         let i18n = Localizer::new("en-US");
         let size = (1080.0, 760.0);
         let mut host = connected();
@@ -1083,31 +1029,30 @@ mod tests {
         let nodes = present(&mut ui, &mut host, &idle, size, &i18n);
         let trigger = nodes
             .iter()
-            .find(|node| role_is(node, role::OPTICS_UI_ROLE_DISCLOSURE))
+            .find(|node| node.role == A11yRole::Disclosure)
             .expect("the material menu")
             .clone();
 
         let nodes = click_at(&mut ui, &mut host, center(&trigger), size, &i18n);
         let menu = nodes
             .iter()
-            .find(|node| role_is(node, role::OPTICS_UI_ROLE_MENU))
+            .find(|node| node.role == A11yRole::Menu)
             .expect("the menu opens on click");
-        let trigger_bottom = trigger.bounds.1 + trigger.bounds.3;
+        let trigger_bottom = trigger.bounds.y + trigger.bounds.h;
         assert!(
-            menu.bounds.1 >= trigger_bottom - 1.0,
+            menu.bounds.y >= trigger_bottom - 1.0,
             "the menu covers its trigger: {menu:?} over {trigger:?}"
         );
-        assert!(menu.bounds.0 >= 0.0 && menu.bounds.0 + menu.bounds.2 <= size.0);
+        assert!(menu.bounds.x >= 0.0 && menu.bounds.x + menu.bounds.w <= size.0);
         let items: Vec<_> = nodes
             .iter()
-            .filter(|node| role_is(node, role::OPTICS_UI_ROLE_MENUITEM))
+            .filter(|node| node.role == A11yRole::MenuItem)
             .collect();
         assert_eq!(items.len(), 4, "one item per material");
-        let selected_flag = sys::OPTICS_UI_A11Y_SELECTED as u32;
         assert_eq!(
             items
                 .iter()
-                .filter(|item| item.flags & selected_flag != 0)
+                .filter(|item| item.flags & a11y_flags::SELECTED != 0)
                 .count(),
             1,
             "exactly the current material is marked selected"
@@ -1122,9 +1067,7 @@ mod tests {
         present(&mut ui, &mut host, &enter, size, &i18n);
         let nodes = present(&mut ui, &mut host, &idle, size, &i18n);
         assert!(
-            !nodes
-                .iter()
-                .any(|node| role_is(node, role::OPTICS_UI_ROLE_MENU)),
+            !nodes.iter().any(|node| node.role == A11yRole::Menu),
             "choosing closes the menu"
         );
         assert_eq!(
@@ -1137,7 +1080,6 @@ mod tests {
     #[test]
     fn the_display_picker_locks_while_a_display_has_pending_edits() {
         use crate::modules::display::tests::output;
-        use sys::optics_ui_role as role;
         let i18n = Localizer::new("en-US");
         let size = (1080.0, 760.0);
         let mut host = SettingsHost::new(Some("display"));
@@ -1161,8 +1103,8 @@ mod tests {
             nodes
                 .iter()
                 .filter(|node| {
-                    role_is(node, role::OPTICS_UI_ROLE_BUTTON)
-                        && (node.name == "eDP-1" || node.name == "DP-1")
+                    node.role == A11yRole::Button
+                        && matches!(node.name.as_deref(), Some("eDP-1" | "DP-1"))
                 })
                 .count()
         };
@@ -1172,12 +1114,12 @@ mod tests {
         // Edit the shown display: click near the high end of its scale slider.
         let scale = nodes
             .iter()
-            .find(|node| role_is(node, role::OPTICS_UI_ROLE_SLIDER))
+            .find(|node| node.role == A11yRole::Slider)
             .expect("the scale slider")
             .clone();
         let right = (
-            scale.bounds.0 + scale.bounds.2 - 2.0,
-            scale.bounds.1 + scale.bounds.3 * 0.5,
+            scale.bounds.x + scale.bounds.w - 2.0,
+            scale.bounds.y + scale.bounds.h * 0.5,
         );
         click_at(&mut ui, &mut host, right, size, &i18n);
         assert_eq!(host.modules.draft_state(host.selected()), DraftState::Dirty);
@@ -1191,7 +1133,6 @@ mod tests {
 
     #[test]
     fn escape_closes_an_open_menu_before_clearing_the_search() {
-        use sys::optics_ui_role as role;
         let i18n = Localizer::new("en-US");
         let size = (1080.0, 760.0);
         let mut host = connected();
@@ -1203,7 +1144,7 @@ mod tests {
         let nodes = present(&mut ui, &mut host, &idle, size, &i18n);
         let trigger = nodes
             .iter()
-            .find(|node| role_is(node, role::OPTICS_UI_ROLE_DISCLOSURE))
+            .find(|node| node.role == A11yRole::Disclosure)
             .unwrap()
             .clone();
         click_at(&mut ui, &mut host, center(&trigger), size, &i18n);
@@ -1214,18 +1155,13 @@ mod tests {
         escape.push_key(optics_ui::key::ESCAPE, true, false);
         present(&mut ui, &mut host, &escape, size, &i18n);
         let nodes = present(&mut ui, &mut host, &idle, size, &i18n);
-        assert!(
-            !nodes
-                .iter()
-                .any(|node| role_is(node, role::OPTICS_UI_ROLE_MENU))
-        );
+        assert!(!nodes.iter().any(|node| node.role == A11yRole::Menu));
         assert!(host.escape(), "with no menu open, Escape clears the search");
         assert_eq!(host.search_query(), "");
     }
 
     #[test]
     fn controls_grow_with_the_text_scale() {
-        use sys::optics_ui_role as role;
         let i18n = Localizer::new("en-US");
         let size = (1080.0, 760.0);
         let height_at = |scale: f64| {
@@ -1239,8 +1175,8 @@ mod tests {
             present(&mut ui, &mut host, &idle, size, &i18n);
             present(&mut ui, &mut host, &idle, size, &i18n)
                 .into_iter()
-                .find(|node| role_is(node, role::OPTICS_UI_ROLE_DISCLOSURE))
-                .map(|node| node.bounds.3)
+                .find(|node| node.role == A11yRole::Disclosure)
+                .map(|node| node.bounds.h)
                 .unwrap()
         };
         let normal = height_at(1.0);
@@ -1473,8 +1409,7 @@ mod tests {
             nodes
                 .iter()
                 .find(|node| {
-                    node.role == sys::optics_ui_role::OPTICS_UI_ROLE_BUTTON
-                        && node.name == i18n.text(label)
+                    node.role == A11yRole::Button && node.name.as_deref() == Some(i18n.text(label))
                 })
                 .cloned()
         };
@@ -1569,7 +1504,7 @@ mod tests {
         host.queue(SettingsAction::SetWallpaper {
             settings: tessera_desktop::settings::WallpaperSettings {
                 mode: "video".into(),
-                source: Some("assets/wallpapers/wallpaper.mp4".into()),
+                source: Some("tests/fixtures/wallpapers/wallpaper.mp4".into()),
             },
         });
 

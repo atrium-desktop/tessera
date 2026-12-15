@@ -108,8 +108,9 @@ Run `cargo nextest run -p tessera-composite -E 'test(occlusion)'` to compare rep
 images against full redraws during movement and alpha changes. It also
 compares all eight buffer transforms with a CPU reference and checks that a
 skipped hidden update is visible on exposure without a new commit. The optional
-`cargo nextest run -p tessera-composite --run-ignored only --no-capture -E 'test(measure_covered_video_composition)'`
-compares warmed, cached offscreen draws. It excludes video decode, repeated
+`cargo nextest run -p tessera-composite --run-ignored only --no-capture -E 'test(perf_suite::measure_standard_composition_matrix)'`
+compares warmed, cached offscreen draws across the canonical scenarios (including
+`covered_video_4k`). It excludes video decode, repeated
 uploads, readback and KMS. For live validation, use the
 [frame counters](../dev/observability.md) and
 [KMS procedure](../how-to/kms-overlay-validation.md).

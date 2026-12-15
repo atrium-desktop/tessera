@@ -37,9 +37,9 @@ The edge, the approach distance, and the dwell are configurable. See
 
 ## Check Status at a Glance
 
-The Dock holds only applications. To see the time, your workspace, and the
-machine's Wi-Fi, Bluetooth, battery, volume and Do Not Disturb state, raise the
-Glance HUD. See [How to Read Status and Use the Control
+The Dock holds only applications. Click the Glance HUD's Hot Zone (the middle
+of the top edge by default) to see the time, your workspace, the battery and
+the readings that need attention. See [How to Read Status and Use the Control
 Center](hud-and-control-center.md#glance-at-status).
 
 ## Open the Launcher

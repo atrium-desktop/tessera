@@ -1,6 +1,7 @@
 //! Link the Wayland client library and preserve local Optics rpaths.
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
     // The scanner reads this XML from a sibling crate at macro expansion.
     // Cargo otherwise has no dependency edge from this client to the file.
     println!("cargo:rerun-if-changed=../tessera-wayland-protocols/protocols/tessera-shell-v1.xml");
@@ -43,9 +44,11 @@ fn main() {
         }
     }
     if !local_rpaths.is_empty() {
-        println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
-    }
-    for dir in local_rpaths {
-        println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+            println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
+        }
+        for dir in local_rpaths {
+            println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
+        }
     }
 }

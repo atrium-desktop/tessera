@@ -33,9 +33,9 @@ pub enum DecorationPolicy {
 }
 
 /// Compositor drop-shadow style for floating windows (ADR-0139): the
-/// *policy* is data here; the drawing mechanism lives in the Optics stack
-/// (`optics_gfx::shadow_filter` renders a blurred mask; `tessera-composite` composites
-/// the result). Effect-free by design — pure data, no renderer types.
+/// *policy* is data here; the drawing mechanism lives inline in
+/// `tessera-composite` via Optics's canvas primitives. Effect-free by design —
+/// pure data, no renderer types.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -43,41 +43,32 @@ pub enum WindowShadowStyle {
     /// No shadow.
     None,
     /// The historic four-logical-pixel stroke shadow drawn inline by the
-    /// renderer (no GPU effect work).
+    /// renderer.
     #[default]
     Resize,
-    /// A blurred drop shadow through the Optics `optics_gfx_shadow_filter`
-    /// operator: rounded-rect mask, Gaussian blur, directional offset,
-    /// focus-modulated opacity.
+    /// Analytic outer-only Gaussian drop shadow via Optics's batched SDF
+    /// `draw_rrect_shadow`: rounded-rect caster, Gaussian falloff, directional
+    /// offset, focus-modulated opacity.
     Soft,
 }
 
 impl WindowShadowStyle {
-    /// Whether the style records GPU effect passes at all.
-    ///
-    /// The renderer asks this instead of comparing against `Soft` inline, so a
-    /// fourth style cannot be added without answering the question in one place.
-    #[must_use]
-    pub fn uses_effect_passes(self) -> bool {
-        matches!(self, Self::Soft)
-    }
-
     /// How far the painted shadow reaches beyond the window rect, in logical
     /// pixels, on the bottom and right edges — the direction a soft shadow is
     /// offset toward.
     ///
-    /// This is the single definition of shadow reach. Damage assessment, the
-    /// shadow renderer's mask extent, and the focus-change repaint all consume
-    /// it; a second copy of the arithmetic is how a moving window's skirt ends
-    /// up outside the repaint scope and stays behind as a detached edge.
+    /// This is the single definition of shadow reach. Damage assessment and the
+    /// focus-change repaint consume it; a second copy of the arithmetic is how
+    /// a moving window's skirt ends up outside the repaint scope and stays
+    /// behind as a detached edge.
     #[must_use]
     pub fn reach(self) -> i32 {
         match self {
             Self::None => 0,
             Self::Resize => 4,
             // sigma * 3 + vertical offset + 2 px of safety, rounded up. Must
-            // match `WindowShadowRenderer`: the Gaussian skirt and its
-            // directional offset are what actually paint.
+            // match `tessera-composite`'s analytic soft shadow constants: the
+            // 3-sigma Gaussian skirt and its directional offset are what paint.
             Self::Soft => {
                 const SIGMA: f32 = 10.0;
                 const OFFSET_Y: f32 = 12.0;

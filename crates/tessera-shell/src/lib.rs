@@ -23,7 +23,8 @@ pub use components::notifications::Toast;
 
 pub use chrome::{
     AgentFeedback, AppPicker, BatteryAlert, CapabilityPrompt, ConfirmPrompt, ControlledWindowGuard,
-    GlanceHud, HotZones, Overview, ScreenshotSelector, SecretPrompt, SystemOsd, WindowSwitcher,
+    GlanceHud, HotZones, Overview, PrivacyIndicator, ScreenshotSelector, SecretPrompt,
+    WindowSwitcher,
 };
 
 pub mod accessibility;
@@ -83,6 +84,9 @@ fn participates_in_shell_pass(
     window_switcher_active: bool,
     exclusive_presentation_active: bool,
 ) -> bool {
+    if component.privacy_indicator() {
+        return true;
+    }
     if screenshot_freeze {
         return component.screenshot_active();
     }
@@ -636,9 +640,8 @@ impl Shell {
             }
         }
 
-        let raw = input.as_raw();
-        let cursor = (raw.cursor.x, raw.cursor.y);
-        let display = (raw.display_size.x, raw.display_size.y);
+        let cursor = input.cursor();
+        let display = input.display_size();
         let pointer_moved = cursor != self.last_input_cursor;
         // Pure pointer motion outside every chrome component's capture area
         // (and when neither the old nor the new cursor position was captured by
@@ -654,17 +657,24 @@ impl Shell {
                     self.last_input_cursor.1,
                     display,
                 ));
+        let buttons = [
+            optics_ui::MouseButton::Left,
+            optics_ui::MouseButton::Right,
+            optics_ui::MouseButton::Middle,
+        ];
+        let (scroll_x, scroll_y) = input.scroll();
+        let (scroll_pixels_x, scroll_pixels_y) = input.scroll_pixels();
         let input_active = pointer_captured
-            || raw.mouse_pressed.iter().any(|&p| p)
-            || raw.mouse_released.iter().any(|&r| r)
-            || raw.mouse_down.iter().any(|&d| d)
-            || raw.scroll_x != 0.0
-            || raw.scroll_y != 0.0
-            || raw.scroll_pixels_x != 0.0
-            || raw.scroll_pixels_y != 0.0
-            || raw.key_count > 0
-            || raw.text_utf8[0] != 0
-            || raw.preedit_utf8[0] != 0;
+            || buttons
+                .iter()
+                .any(|&b| input.mouse_pressed(b) || input.mouse_released(b) || input.mouse_down(b))
+            || scroll_x != 0.0
+            || scroll_y != 0.0
+            || scroll_pixels_x != 0.0
+            || scroll_pixels_y != 0.0
+            || input.as_raw().key_count > 0
+            || !input.text().is_empty()
+            || input.preedit().is_some();
         self.last_input_cursor = cursor;
 
         // The caret blink advances only inside a build (optics-ui integrates the

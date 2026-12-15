@@ -63,23 +63,21 @@ Keep the desktop running. Stop all builds before timing.
 
 | Question | Entry point | Required environment |
 | --- | --- | --- |
-| Do the pixels, surface order and damage survive an overlap and reveal? | Private socket test below | Build dependencies for the Wayland client and server. No display, media, hardware GPU, VT or systemd. |
-| Does the real tracker subtract precisely the covered interior? | Same test with the default features | Also needs the native build dependencies for Optics. |
-| How much does a compositor redraw under a controlled load? | Nested SHM trial | A Wayland host, Vulkan, D-Bus utilities and Python 3.11+. |
-| How does the same scene behave on an actual output? | DRM SHM trial | An available seat, display, GPU and VT. Remote VT control requires systemd and logind. |
-| What changes with browser decode, DMA-BUF and direct scanout? | Chrome comparison below | Additional external applications, media, driver capabilities and counters. |
+| Do the pixels, surface order and damage survive an overlap and reveal? | `cargo nextest run -p tessera-tests --no-default-features --features window-pacing --test e2e -E 'test(reference_window_pace::)'` | Build dependencies for the Wayland client and server. No display, media, hardware GPU, VT or systemd. |
+| Does the real tracker subtract precisely the covered interior? | `cargo nextest run -p tessera-composite` | Also needs the native build dependencies for Optics. |
+| Does offscreen covered-video composition keep repaint area bounded? | `cargo nextest run -p tessera-composite --run-ignored only --no-capture -E 'test(perf_suite::measure_standard_composition_matrix)'` | Native graphics build and Vulkan. |
+| What changes with browser decode, DMA-BUF and direct scanout on real KMS? | Manual DRM session (`./scripts/run-drm-session.sh`) | Spare VT, display, GPU and `/proc/<pid>/fdinfo`. |
 
 ### Private Wayland regression
 
-Use the [test plans](../standards/testing.md#test-plans). Commands below
-assume a configured `cargo xtask` alias. From a clean checkout use
-`cargo run --locked -p xtask -- test` with the same options.
-Cargo builds both sides of the test.
+Use standard `cargo nextest run` commands documented in the
+[test plans](../standards/testing.md#test-plans). Cargo builds both sides of the
+test automatically.
 
 ```bash
-cargo xtask test
-cargo xtask test --suite composition
-cargo xtask test --suite performance
+cargo nextest run --locked -p tessera-tests --no-default-features --features window-pacing --test e2e -E 'test(reference_window_pace::)'
+cargo nextest run --locked -p tessera-composite
+cargo nextest run --locked -p tessera-composite --run-ignored only --no-capture -E 'test(perf_suite::measure_standard_composition_matrix)'
 ```
 
 The [test](../../../tests/e2e/reference_window_pace.rs) controls two copies
@@ -89,152 +87,21 @@ step. The native test also checks every pixel of the damage mask. Neither
 uses frame-rate thresholds. See the [test suite](../../../tests/README.md)
 for the available modes.
 
-### Live SHM trial
+## Automated regression check
 
-The runner builds the compositor and the two clients before taking a
-display. Both sides of a comparison use the same client executable.
-The workload needs no desktop application, fonts, codec or clip.
-
-```bash
-trial=$(mktemp -d "$HOME/tessera-scene-XXXXXXXX")
-cargo xtask test --backend nested --trace --output "$trial/scene"
-cargo xtask test --vt 2 --check
-```
-
-After reserving the spare VT as described below, use
-`cargo xtask test --vt 2 --output "$trial/drm"`. Add `--config` to
-specify a connector and mode. For an interactive getty without remote
-activation use `cargo xtask test --backend drm` on that active VT.
-
-The default scene runs fullscreen updates, covered updates, a quiet period,
-a 64 × 16 marker, full foreground fills and exposed updates. Both surfaces
-are opaque XRGB shared-memory buffers. The controller waits for acknowledgements
-and records the number of client commits including settling time. Server
-publication deltas cover the sampling interval only. The marker and fill
-exercise two damage shapes without simulating actual terminal layout.
-
-Active phases must publish frames. The observer rejects a counter reset,
-a compositor change or a non-increasing sample clock. Idle phases can have
-zero published frames. A missing area estimate stays absent. Each capture
-records the supplied configuration digest and the loaded Optics library
-digests. Paired trials require matching configurations across builds and
-stable binaries and libraries within each build. Use the same runner version
-for all six trials.
-
-For a physical SHM comparison omit both `--suite compatibility` and `--clip`.
-Missing DRM counters leave engine rates absent. Frame and area observations
-remain available. SHM upload costs differ from imported buffers. Never
-combine SHM and browser results in a single comparison.
-
-## Repeatable Chrome comparison
-
-The [trial runner](../../../scripts/run-video-gpu.py) needs Python 3.11+,
-Flatpak Google Chrome, Foot, a Wayland session or a spare logged-in VT,
-and permission to read the test processes' DRM fdinfo for engine rates.
-`cargo xtask test --suite compatibility` generates a ten-second local H.264
-clip with FFmpeg and runs a nested trial. For separate comparisons, prepare
-one clip and reuse its exact bytes across runs.
+The offscreen covered-video composition check pins the occlusion and partial
+repaint area contract in CI without requiring a physical display or browser:
 
 ```bash
-trial=$(mktemp -d "$HOME/tessera-video-XXXXXXXX")
-ffmpeg -f lavfi -i 'testsrc2=size=1920x1080:rate=60' -t 10 -threads 4 \
-  -c:v libx264 -preset veryfast -crf 22 -pix_fmt yuv420p \
-  -movflags +faststart "$trial/video.mp4"
-cargo xtask test --suite compatibility --clip "$trial/video.mp4" \
-  --output "$trial/nested-1"
+TESSERA_PERF_REPORT_JSON=target/perf-report.json \
+  cargo nextest run --locked -p tessera-composite --run-ignored only --no-capture \
+  -E 'test(perf_suite::measure_standard_composition_matrix)'
 ```
 
-For physical KMS, use the [spare VT procedure](../verification/vt-drm-verification.md#keep-a-running-desktop-on-its-own-vt).
-Log in through getty on the spare VT as the same user, leave the shell idle
-and return to the desktop. Save a configuration for your actual connector
-in `$trial/config.toml`. Verify the resulting mode and scale in each capture.
-The original eDP-1 panel used these settings.
-
-```toml
-schema_version = 2
-[[output]]
-connector = "eDP-1"
-mode = "3072x1920@120"
-scale = 2.0
-```
-
-On systemd with logind and the libseat logind backend, run the
-[VT controller](../../../scripts/run-video-gpu-vt.py) from the desktop
-or tmux. This takes over the physical display until the trial ends.
-Use a spare VT reserved for the test. The idle hint alone cannot prove
-the shell has no work in progress. Replace 2 with the chosen VT number.
-
-```bash
-loginctl list-sessions
-cargo xtask test --suite compatibility --vt 2 --trace \
-  --config "$trial/config.toml" --clip "$trial/video.mp4" --output "$trial/trace"
-cargo xtask test --suite compatibility --vt 2 --compare /path/to/older/build-root \
-  --config "$trial/config.toml" --clip "$trial/video.mp4" --output "$trial/pairs"
-```
-
-The entry point builds A from this checkout. Build B with its complete
-`target/release-fast` siblings before passing its root to `--compare`.
-The controller uses one logind-aware launcher for both. It pins the login
-IDs, checks local ownership and active seat, then requests activation.
-It never sends input to the login shell. The desktop remains running.
-Use `systemctl --user stop tessera-video-vt.service` to stop early.
-The stop hook restores the original session if the test VT is still active.
-Keep the original VT shortcut available in case the service manager fails.
-
-The comparison runs A/B, B/A, A/B and writes `comparison.json` after
-rechecking the clip, browser, display, binaries, window geometry and raw
-engine intervals. Check path and frame counts before interpreting medians.
-Each DRM trial waits seven seconds after requesting fullscreen to allow
-transient UI to disappear. Never infer direct scanout from fullscreen state.
-
-For manual startup from the active spare VT, set `trial` in that shell and run
-
-```bash
-timeout -k 10s 95s python3 -B scripts/run-video-gpu.py --backend drm \
-  --config "$trial/config.toml" --clip "$trial/video.mp4" "$trial/drm-1"
-```
-
-The runner launches a prebuilt development session with private IPC, Wayland
-runtime, configuration and compositor D-Bus. It uses a disposable offline
-Chrome profile and a local file. It requires one upright output. Supply
-`--root /path/to/other/worktree` to run its matching launcher and binaries.
-Keep one new result directory per run. Alternate order for at least three
-trials per version. Record commits, compiler, kernel, driver and power state
-alongside the captured binary and clip hashes, Chrome build and library paths.
-
-Each trial samples fullscreen playback, playback behind Foot, covered pause
-with an idle terminal, a numeric counter, scrolling text, and resumed playback
-after minimizing Foot. The exposed window stays in floating geometry. Inspect
-the actual geometry, foreground state and presentation paths for each phase.
-Foot rounds sizes to its character grid. The simple timer-driven controls
-target 60 updates/s. Use observed counts. Reject a phase with the wrong state,
-inaccessible counters, insufficient active frames or interference from another
-GPU workload. Keep the observer off the display.
-
-### Observe another player
-
-Use the matching CLI and IPC socket. Pass the host PID of the isolated player,
-including another `--player` for a separately launched GPU helper if needed.
-
-```bash
-python3 -B scripts/video_gpu.py --tessera target/release-fast/tessera \
-  --player "$player_pid" --seconds 20 "$trial/covered.jsonl"
-```
-
-[The observer](../../../scripts/video_gpu.py) samples every 500 ms. It groups
-PCI DRM counters by device and client ID across descendants, then divides
-engine nanosecond deltas by elapsed monotonic time. Engine class totals can
-exceed 100% on parallel hardware. Missing or reset counters and client turnover
-invalidate an interval. Review `invalid_intervals` and raw per-client values.
-Empty counters are unavailable. The generic CLI alone reports only compositor
-Render utilization among process-specific counters.
-
-Frame counts, budget misses and paths are cumulative deltas. IPC normally
-refreshes every 16 submissions and on stalls. A flat total can hide a short
-tail. The observer requires 272 new frames before reporting area estimates
-from the final 256-frame window, allowing one publication interval at entry.
-It omits them when there were no acquired targets. Never average overlapping
-rolling windows or interpret a retained window after pause as current activity.
+For manual physical KMS checks on a spare VT, use `./scripts/run-drm-session.sh`
+and follow the [spare VT procedure](../verification/vt-drm-verification.md#keep-a-running-desktop-on-its-own-vt),
+inspecting `tessera --json frame-stats` and `/proc/<pid>/fdinfo` DRM engine
+counters directly.
 
 ## Locate the first expansion
 
@@ -266,7 +133,7 @@ rolling windows or interpret a retained window after pause as current activity.
 
 ```bash
 cargo nextest run -p tessera-composite -E 'test(occlusion) | test(overlay_matches_direct) | test(bypass_requires_opaque_rgb)'
-cargo nextest run -p tessera-composite --run-ignored only --no-capture -E 'test(measure_covered_video_composition)'
+cargo nextest run -p tessera-composite --run-ignored only --no-capture -E 'test(perf_suite::measure_standard_composition_matrix)'
 meson test -C ../optics/build --print-errorlogs damage_history frame_damage partial_paint offscreen present_damage
 ../optics/build/tests/gfx/bench/bench_damage
 ../optics/build/tests/gfx/bench/bench_damage --reverse

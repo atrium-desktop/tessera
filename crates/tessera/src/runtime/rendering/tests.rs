@@ -337,142 +337,63 @@ fn test_inv_arch_94_every_scope_rect_is_clamped_to_the_framebuffer() {
     );
 }
 
-/// Window shadows are deferred effect outputs (Optics ADR-0147): `apply`
-/// registers a pass, and the pixels exist only once something requires them.
-/// `WindowShadowRenderer::prepare` therefore materializes each output at the
-/// boundary it applied from, before the pointer escapes to
-/// `tessera-composite`. Without that, the composite pass samples a pending
-/// image and the draw is rejected — the shadow silently disappears instead of
-/// the window losing its depth.
+/// Soft window shadows draw inline via Optics's analytic outer-only Gaussian
+/// SDF (`CanvasCommands::draw_rrect_shadow`), requiring zero offscreen masks,
+/// zero compute passes, and leaving the caster interior strictly transparent.
 #[test]
-fn window_shadows_are_materialized_before_they_are_composited() {
-    use tessera_desktop::window::{Window, WindowShadowStyle};
+fn analytic_soft_window_shadow_darkens_outer_skirt_and_preserves_caster_interior() {
+    use tessera_desktop::window::Window;
 
     let Ok(device) = optics_gfx::Device::new(true, &[], &[], 0) else {
         return;
     };
     let surface = optics_gfx::Surface::offscreen(&device, 320, 240).unwrap();
     let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
-    let mut renderer = WindowShadowRenderer::new(&device).unwrap();
     let mut window = Window::new(tessera_desktop::window::WindowId(1));
     window.size = tessera_primitives::Size { w: 120, h: 80 };
-    window.position = tessera_primitives::Point { x: 16, y: 24 };
+    window.position = tessera_primitives::Point { x: 60, y: 50 };
+    window.state.activated = true;
+    let rect = tessera_primitives::Rect {
+        origin: window.position,
+        size: window.size,
+    };
 
     let mut frame = surface.begin_frame().unwrap();
-    let shadows = renderer.prepare(
-        &device,
-        &mut canvas,
-        &mut frame,
-        |_| None,
-        std::slice::from_ref(&window),
-        1.0,
-        WindowShadowStyle::Soft,
-        0,
-    );
-    assert_eq!(shadows.len(), 1, "a soft shadow is rendered per window");
-
-    // Every registered pass ran: prepare required each output it returns, so
-    // the plan reports no pruned pass.
-    let counters = tessera_composite::effects::plan_counters(&frame)
-        .expect("a recording frame reports its plan");
-    assert_eq!(counters.executed, counters.registered);
-    assert_eq!(counters.pruned, 0);
-
-    // The pointer is now sampleable: drawing it inside a pass is accepted, and
-    // that is the real assertion — a pending output would be rejected here.
     let session = canvas
         .begin_session(
             &mut frame,
             optics_gfx::CanvasPassOptions {
-                // A white clear, not a black one: the shadow's tint is black
-                // (`ShadowParams::tint_*` are 0), so a black backdrop would
-                // make "the shadow arrived" and "nothing was drawn"
-                // indistinguishable pixel-for-pixel.
                 clear: Some(optics_gfx::rgba(255, 255, 255, 255)),
                 ..Default::default()
             },
         )
         .unwrap();
-    let shadow = &shadows[0];
-    unsafe {
-        session.draw_raw_image_with(
-            shadow.raw,
-            (shadow.x, shadow.y, shadow.w, shadow.h),
-            &optics_gfx::ImageDrawOpts::default(),
-        );
-    }
+    tessera_composite::draw_window_soft_shadow(&session, &window, rect, 1.0);
     session.end().unwrap();
-    assert!(
-        optics_gfx::ErrorInfo::last().is_none_or(|info| {
-            info.code == optics_gfx::sys::optics_gfx_result::OPTICS_GFX_OK
-                || info.function.is_none()
-        }),
-        "the shadow draw must not be rejected: {:?}",
-        optics_gfx::ErrorInfo::last()
-    );
+
+    // Zero deferred compute passes were registered for the analytic shadow.
+    let counters = tessera_composite::effects::plan_counters(&frame)
+        .expect("a recording frame reports its plan");
+    assert_eq!(counters.registered, 0);
+    assert_eq!(counters.executed, 0);
 
     frame.submit().unwrap().present().unwrap();
     let mut pixels = vec![0u8; 320 * 240 * 4];
     surface.read_pixels(&mut pixels).unwrap();
-    assert!(
-        pixels
-            .chunks_exact(4)
-            .any(|pixel| pixel[3] == 255 && pixel[0] < 250),
-        "the composited shadow must darken the white backdrop"
-    );
-}
-
-/// Two windows whose shadows are rebuilt in the same frame share one scratch
-/// mask: the second mask pass overwrites an image the first shadow already
-/// read. That write-after-read is ordered, and the frame must keep recording.
-/// Before Optics ordered it, the second mask pass was rejected and that
-/// window lost its shadow for a frame (a focus change rebuilds two at once).
-#[test]
-fn two_shadows_rebuilt_in_one_frame_both_reach_the_output() {
-    use tessera_desktop::window::{Window, WindowShadowStyle};
-
-    let Ok(device) = optics_gfx::Device::new(true, &[], &[], 0) else {
-        return;
+    let pixel = |x: usize, y: usize| -> &[u8] {
+        let idx = (y * 320 + x) * 4;
+        &pixels[idx..idx + 4]
     };
-    let surface = optics_gfx::Surface::offscreen(&device, 320, 240).unwrap();
-    let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
-    let mut renderer = WindowShadowRenderer::new(&device).unwrap();
-    let windows: Vec<Window> = (1..=2)
-        .map(|id| {
-            let mut window = Window::new(tessera_desktop::window::WindowId(id));
-            window.size = tessera_primitives::Size { w: 80, h: 60 };
-            window.position = tessera_primitives::Point {
-                x: 20 + 140 * (id as i32 - 1),
-                y: 40,
-            };
-            window
-        })
-        .collect();
-
-    let mut frame = surface.begin_frame().unwrap();
-    let shadows = renderer.prepare(
-        &device,
-        &mut canvas,
-        &mut frame,
-        |_| None,
-        &windows,
-        1.0,
-        WindowShadowStyle::Soft,
-        0,
-    );
-    assert_eq!(shadows.len(), 2, "both windows cast a shadow this frame");
-    let session = canvas.begin_session(
-        &mut frame,
-        optics_gfx::CanvasPassOptions {
-            clear: Some(optics_gfx::rgba(255, 255, 255, 255)),
-            ..Default::default()
-        },
-    );
+    // Center of caster silhouette stays pure white (outer-only mask).
+    let inside = pixel(120, 90);
     assert!(
-        session.is_ok(),
-        "the output pass still opens: {:?}",
-        optics_gfx::ErrorInfo::last()
+        inside[0] >= 254 && inside[1] >= 254 && inside[2] >= 254,
+        "analytic shadow must stay transparent inside the caster: {inside:?}"
     );
-    session.unwrap().end().unwrap();
-    frame.submit().unwrap().present().unwrap();
+    // Just below the bottom edge (offset_y = +12) is visibly darkened.
+    let skirt = pixel(120, 138);
+    assert!(
+        skirt[3] == 255 && skirt[0] < 245,
+        "analytic shadow must darken the outer skirt below the window: {skirt:?}"
+    );
 }

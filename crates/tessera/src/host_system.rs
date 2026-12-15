@@ -23,6 +23,7 @@ use crate::host_command::run_host_command;
 pub use tessera_desktop::system::BatteryStatus;
 pub use tessera_desktop::system::NetworkState;
 pub use tessera_desktop::system::SystemStatus;
+use tessera_desktop::system::{BatteryAggregate, BatteryCell, BatteryDirection, BatteryEstimator};
 
 /// Everything the status poller learns from probes that fork a subprocess, as
 /// one coherent record so a new field cannot be silently dropped by the cheap
@@ -105,6 +106,11 @@ pub trait HostSystem: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct LiveHostSystem {
     audio: Arc<dyn AudioBackend>,
+    /// Smooths the battery estimate across probes (ADR-0312). Both the full
+    /// and the cheap pass feed it; the probes run on one helper thread.
+    battery: Arc<Mutex<BatteryEstimator>>,
+    /// The estimator's monotonic clock.
+    started: std::time::Instant,
 }
 
 impl Default for LiveHostSystem {
@@ -117,7 +123,16 @@ impl LiveHostSystem {
     pub fn new() -> Self {
         Self {
             audio: Arc::new(PipeWireBackend::new()),
+            battery: Arc::new(Mutex::new(BatteryEstimator::default())),
+            started: std::time::Instant::now(),
         }
+    }
+
+    /// Read every system battery and fold it into the smoothed estimate.
+    fn battery(&self) -> Option<BatteryStatus> {
+        let reading = BatteryAggregate::fold(&battery_cells(Path::new(POWER_SUPPLIES)))?;
+        let mut estimator = self.battery.lock().unwrap_or_else(|e| e.into_inner());
+        Some(estimator.observe(reading, self.started.elapsed()))
     }
 }
 
@@ -176,11 +191,14 @@ impl HostSystem for LiveHostSystem {
     }
 
     fn detect_status(&self) -> SystemStatus {
-        detect_system_status()
+        self.detect_status_lightweight(&detect_forked_status())
     }
 
     fn detect_status_lightweight(&self, last: &ForkedStatus) -> SystemStatus {
-        detect_system_status_lightweight(last)
+        SystemStatus {
+            battery: self.battery(),
+            ..detect_system_status_lightweight(last)
+        }
     }
 
     fn detect_forked_status(&self) -> ForkedStatus {
@@ -217,6 +235,7 @@ impl Default for MockHostState {
             battery: Some(BatteryStatus {
                 percent: 88,
                 charging: true,
+                time: tessera_desktop::system::BatteryTime::Minutes(25),
             }),
             network: NetworkState::Wifi,
             network_interface: "wlan0".into(),
@@ -391,11 +410,6 @@ fn apply_audio(status: &mut SystemStatus, audio: &AudioSnapshot) {
     status.microphone_active = audio.capturing;
 }
 
-/// Probe live host services through standard Linux interfaces.
-fn detect_system_status() -> SystemStatus {
-    detect_system_status_lightweight(&detect_forked_status())
-}
-
 /// Probe every status field whose source is a cheap `/sys` read, reusing the
 /// fork+exec readings it cannot observe (the sound server's graph, the radio's
 /// soft-block).
@@ -413,7 +427,8 @@ fn detect_system_status_lightweight(last: &ForkedStatus) -> SystemStatus {
         network,
         network_interface,
         wifi_ssid: last.wifi_ssid.clone(),
-        battery: detect_battery(),
+        // The battery is read by the host, which owns its estimator.
+        battery: None,
         power: detect_power(),
         wifi_enabled: last.wifi_enabled,
         wifi_state,
@@ -474,33 +489,77 @@ fn detect_network() -> (NetworkState, String) {
     }
 }
 
-fn detect_battery() -> Option<BatteryStatus> {
-    let entries = fs::read_dir("/sys/class/power_supply").ok()?;
-    for entry in entries.flatten() {
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .to_ascii_uppercase()
-            .starts_with("BAT")
-        {
-            continue;
-        }
-        let Some(percent) = read_u64(&entry.path().join("capacity")) else {
-            continue;
-        };
-        let percent = percent.min(100) as u8;
-        let charging = fs::read_to_string(entry.path().join("status"))
-            .map(|status| status.trim().eq_ignore_ascii_case("charging"))
-            .unwrap_or(false);
-        return Some(BatteryStatus { percent, charging });
-    }
-    None
+/// Where the kernel lists power supplies.
+const POWER_SUPPLIES: &str = "/sys/class/power_supply";
+
+/// A system battery: a `Battery` supply that is not a peripheral's (a mouse
+/// or headset reports `scope` = `Device`). The one classification the battery
+/// reading and the power source share.
+fn is_system_battery(read: &dyn Fn(&str) -> String) -> bool {
+    read("type") == "Battery" && read("scope") != "Device"
+}
+
+/// Every system battery under a `power_supply` tree, normalized to energy.
+///
+/// Energy firmware reports `energy_*` (µWh) and `power_now` (µW); charge
+/// firmware reports `charge_*` (µAh) and `current_now` (µA), converted to
+/// energy through `voltage_min_design` (or `voltage_now`). Some firmware signs
+/// the rate by direction; the magnitude is what moves.
+fn battery_cells(supplies: &Path) -> Vec<BatteryCell> {
+    let Ok(entries) = fs::read_dir(supplies) else {
+        return Vec::new();
+    };
+    let mut cells: Vec<(String, BatteryCell)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let read = |name: &str| {
+                fs::read_to_string(path.join(name))
+                    .map(|value| value.trim().to_owned())
+                    .unwrap_or_default()
+            };
+            if !is_system_battery(&read) {
+                return None;
+            }
+            let percent = read("capacity").parse::<u64>().ok()?.min(100) as u8;
+            let direction = match read("status").to_ascii_lowercase().as_str() {
+                "charging" => BatteryDirection::Charging,
+                "discharging" => BatteryDirection::Discharging,
+                _ => BatteryDirection::Held,
+            };
+            let number = |name: &str| read(name).parse::<f64>().ok().map(f64::abs);
+            let volts = number("voltage_min_design")
+                .or_else(|| number("voltage_now"))
+                .map(|uv| uv / 1e6);
+            let energy = |name: &str, charge: &str| {
+                number(name)
+                    .map(|uwh| uwh / 1e6)
+                    .or_else(|| Some(number(charge)? / 1e6 * volts?))
+            };
+            let rate_w = number("power_now")
+                .map(|uw| uw / 1e6)
+                .or_else(|| Some(number("current_now")? / 1e6 * volts?));
+            Some((
+                entry.file_name().to_string_lossy().into_owned(),
+                BatteryCell {
+                    percent,
+                    direction,
+                    energy_now_wh: energy("energy_now", "charge_now"),
+                    energy_full_wh: energy("energy_full", "charge_full"),
+                    rate_w,
+                },
+            ))
+        })
+        .collect();
+    // Directory order is arbitrary; a stable order keeps the fold stable.
+    cells.sort_by(|a, b| a.0.cmp(&b.0));
+    cells.into_iter().map(|(_, cell)| cell).collect()
 }
 
 /// The power source and profile the chrome material policy reads.
 fn detect_power() -> tessera_desktop::system::PowerState {
     power_state_from(
-        Path::new("/sys/class/power_supply"),
+        Path::new(POWER_SUPPLIES),
         Path::new("/sys/firmware/acpi/platform_profile"),
     )
 }
@@ -523,10 +582,11 @@ fn power_state_from(supplies: &Path, profile: &Path) -> tessera_desktop::system:
                     .map(|value| value.trim().to_owned())
                     .unwrap_or_default()
             };
+            if is_system_battery(&read) {
+                discharging |= read("status").eq_ignore_ascii_case("discharging");
+                continue;
+            }
             match read("type").as_str() {
-                "Battery" if read("scope") != "Device" => {
-                    discharging |= read("status").eq_ignore_ascii_case("discharging");
-                }
                 "Mains" | "USB" | "USB_C" | "USB_PD" | "USB_PD_DRP" | "Wireless" => {
                     external |= read_u64(&path.join("online")) == Some(1);
                 }
@@ -736,6 +796,80 @@ mod tests {
         for root in [unplugged, plugged, desktop] {
             let _ = fs::remove_dir_all(root);
         }
+    }
+
+    #[test]
+    fn every_system_battery_is_read_in_energy_and_peripherals_are_not() {
+        let root = supplies(
+            "bat-cells",
+            &[
+                (
+                    "BAT0",
+                    &[
+                        ("type", "Battery"),
+                        ("capacity", "50"),
+                        ("status", "Discharging"),
+                        ("energy_now", "25000000"),
+                        ("energy_full", "50000000"),
+                        ("power_now", "-10000000"),
+                    ],
+                ),
+                // A charge-reporting second pack: 2 Ah at 12 V is 24 Wh.
+                (
+                    "BAT1",
+                    &[
+                        ("type", "Battery"),
+                        ("capacity", "100"),
+                        ("status", "Full"),
+                        ("charge_now", "2000000"),
+                        ("charge_full", "2000000"),
+                        ("current_now", "0"),
+                        ("voltage_min_design", "12000000"),
+                    ],
+                ),
+                // Named unlike `BAT*`, still the machine's battery.
+                (
+                    "CMB0",
+                    &[
+                        ("type", "Battery"),
+                        ("capacity", "10"),
+                        ("status", "Not charging"),
+                    ],
+                ),
+                (
+                    "hidpp_battery_0",
+                    &[
+                        ("type", "Battery"),
+                        ("scope", "Device"),
+                        ("capacity", "5"),
+                        ("status", "Discharging"),
+                    ],
+                ),
+                ("AC", &[("type", "Mains"), ("online", "0")]),
+            ],
+        );
+        let cells = battery_cells(&root);
+        assert_eq!(
+            cells.len(),
+            3,
+            "the mouse and the adapter are not batteries"
+        );
+        assert_eq!(
+            cells[0],
+            BatteryCell {
+                percent: 50,
+                direction: BatteryDirection::Discharging,
+                energy_now_wh: Some(25.0),
+                energy_full_wh: Some(50.0),
+                rate_w: Some(10.0),
+            },
+            "a negative rate is a direction, not a value"
+        );
+        assert_eq!(cells[1].energy_now_wh, Some(24.0));
+        assert_eq!(cells[1].direction, BatteryDirection::Held);
+        assert_eq!(cells[2].energy_now_wh, None);
+        let _ = fs::remove_dir_all(root);
+        assert!(battery_cells(std::path::Path::new("/nonexistent")).is_empty());
     }
 
     #[test]

@@ -14,13 +14,12 @@
 //! unit-tested in `crates/tessera/src/runtime/sched/delegation.rs`; this suite
 //! pins the shipped contract that verification reports against.
 
-const UNIT: &str = "system/lib/systemd/user/tessera.service";
-const DROP_IN: &str = "system/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf";
-const SESSION_SLICE_DROP_IN: &str =
-    "system/lib/systemd/user/session.slice.d/50-tessera-compositor.conf";
+const UNIT: &str = "data/systemd/user/tessera.service.in";
+const DROP_IN: &str = "data/systemd/system/user@.service.d/50-tessera-compositor-limits.conf";
+const SESSION_SLICE_DROP_IN: &str = "data/systemd/user/session.slice.d/50-tessera-compositor.conf";
 const MEMORY_LOW_CHAIN: [&str; 5] = [
-    "system/lib/systemd/system/user.slice.d/50-tessera-compositor-memory.conf",
-    "system/lib/systemd/system/user-.slice.d/50-tessera-compositor-memory.conf",
+    "data/systemd/system/user.slice.d/50-tessera-compositor-memory.conf",
+    "data/systemd/system/user-.slice.d/50-tessera-compositor-memory.conf",
     DROP_IN,
     SESSION_SLICE_DROP_IN,
     UNIT,
@@ -88,7 +87,7 @@ fn test_inv_arch_174_the_delegation_attaches_to_the_vendor_system_unit() {
     // A drop-in under the *user* unit search path never loads, and one owned by
     // the package under `/etc` would shadow the administrator's own overrides.
     assert!(
-        DROP_IN.starts_with("system/lib/systemd/system/"),
+        DROP_IN.starts_with("data/systemd/system/"),
         "the delegation is a system-unit drop-in, not a user-unit one"
     );
     assert!(
@@ -161,6 +160,16 @@ fn test_inv_arch_174_memory_low_propagates_across_the_entire_cgroup_v2_ancestor_
             "{path} must declare MemoryLow={MEMORY_LOW_VALUE} so cgroup v2 memory protection is not clamped to 0"
         );
     }
+}
+
+#[test]
+fn test_inv_arch_174_the_unit_template_parameterizes_exec_start() {
+    let unit = read(UNIT);
+    assert_eq!(
+        setting(&unit, "ExecStart").as_deref(),
+        Some("@bindir@/tessera"),
+        "{UNIT} must parameterize ExecStart with @bindir@ instead of hardcoding /usr/bin"
+    );
 }
 
 #[test]

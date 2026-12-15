@@ -528,6 +528,9 @@ pub struct ChromeEvents {
     /// The chrome asked to toggle the Pivot system intent surface this frame
     /// (e.g. clicking the dock's Pivot tile). Drained by the main loop.
     pub toggle_pivot: bool,
+    /// The chrome asked to open the Control Center this frame (a click on
+    /// the Glance card, ADR-0312). Presentation-only: drained in the shell.
+    pub open_control_center: bool,
     /// The chrome asked to toggle the Overview this frame (e.g. "Show All
     /// Windows" from a Dock app context menu). Drained by the main loop.
     pub toggle_overview: bool,
@@ -665,9 +668,13 @@ pub enum ChromeCommand<'a> {
     /// rather than stacking: two volume readings in a row are one reading, not
     /// two panels.
     ShowOsd(&'a OsdParams),
-    /// Raise the read-only transient Glance HUD (clock, workspace, ambient
-    /// status) for its display window (ADR-0255).
-    ShowGlanceHud,
+    /// Pin the Glance card open, or close it when it is already pinned: a
+    /// deliberate request (Double Super, its key binding, a hot zone click).
+    ToggleGlanceHud,
+    /// Pin the Glance card open.
+    OpenGlanceHud,
+    /// Close the Glance card.
+    CloseGlanceHud,
     /// Summon the Dock on the given edge slot via its Hot Zone (ADR-0254).
     SummonDock(tessera_desktop::hot_zone::HotZoneSlot),
     /// Force every active high-priority modal overlay to its safe-negative
@@ -893,6 +900,15 @@ pub trait Chrome {
     /// [`Chrome::persistent_decoration`].
     fn visible_during_modal(&self) -> bool {
         self.persistent_decoration()
+    }
+
+    /// Whether this component is a privacy indicator (ADR-0313): it takes
+    /// part in every pass, through modal prompts, exclusive presentations,
+    /// the window switcher and the screenshot freeze, because an indicator
+    /// that steps aside reports nothing. Reserved for chrome that reports a
+    /// live capture; default `false`.
+    fn privacy_indicator(&self) -> bool {
+        false
     }
 
     /// Cursor shape to use while this component owns the pointer at `(x, y)`.

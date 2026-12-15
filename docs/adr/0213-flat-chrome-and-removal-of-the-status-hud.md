@@ -20,6 +20,7 @@ negative_knowledge: true
 - Note (2026-11-25): the *command panel* this record names is the **Control Center**; the surface was renamed, and [ADR-0239](0239-the-control-center-is-a-right-anchored-sheet.md) removed its last `command_panel` aliases and fixes its current shape. The decision applies to it unchanged.
 - Amended by: [ADR-0218](0218-dock-reading-column-is-a-six-unit-bento-and-status-lives-on-the-dock.md) — the dock's Bento cell vocabulary grows from one kind to two
 - Amended by: [ADR-0226](0226-single-pass-chrome-composition-preview-layering-and-modal-dock-inhibition.md) — *Single-Pass Chrome Composition, Live-Preview Thumbnail Layering, and Modal Dock Inhibition*
+- Amended by: [ADR-0312](0312-glance-hud-moments-and-a-clicked-card.md) — the Glance HUD shows transient moments and a clicked card at its Hot Zone mount; still no persistent status
 - Amended by: [ADR-0251](0251-the-dock-sits-a-sliver-off-its-edge.md) — *The Dock Sits a Sliver off Its Edge*
 - Amended by: [ADR-0252](0252-chrome-materials-are-one-swappable-shell-wide-choice.md) — chrome bodies take a user-chosen material (opaque by default); the alpha ≥ 236 invariant becomes "Opaque is 255", and a backdrop capture may return only while the effective material samples it
 - Amended by: [ADR-0255](0255-pure-dock-and-transient-glance-hud.md) — workspace position moves from the Dock's leading Bento cell to the transient Glance HUD and Overview rail.

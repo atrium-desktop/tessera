@@ -121,6 +121,7 @@ impl Handler for CtlHandler {
             battery: Some(tessera_desktop::system::BatteryStatus {
                 percent: 81,
                 charging: true,
+                time: tessera_desktop::system::BatteryTime::Minutes(135),
             }),
             wifi_enabled: Some(true),
             bluetooth_enabled: Some(false),
@@ -512,7 +513,10 @@ fn system_status_command_formats_human_and_json_snapshots() {
     let out = tessera_control::run(&path, &["system".into()]).unwrap();
     assert!(out.contains("audio: 42% (muted)"), "{out}");
     assert!(out.contains("wifi: on; bluetooth: off"), "{out}");
-    assert!(out.contains("battery: 81% charging"), "{out}");
+    assert!(
+        out.contains("battery: 81% charging (2h15m to full)"),
+        "{out}"
+    );
     assert!(out.contains("do not disturb: on"), "{out}");
     // The output inventory lists every routeable device, naming the stable
     // node name that `audio-output` accepts and marking the live default.

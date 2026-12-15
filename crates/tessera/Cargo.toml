@@ -6,7 +6,7 @@ version.workspace = true
 edition.workspace = true
 publish = false
 # The compositor binary embeds the original MIT-licensed cursor theme under
-# assets/cursors.
+# crates/tessera-assets/assets/cursors.
 license.workspace = true
 rust-version.workspace = true
 
@@ -72,6 +72,9 @@ tessera-protocol = { workspace = true }
 tempfile = { workspace = true }
 # Chrome-host integration tests render components through the real shell.
 tessera-shell = { workspace = true, default-features = false }
+
+[package.metadata.cargo-machete]
+ignored = ["optics-gfx-sys", "optics-ui-sys"]
 
 [lints]
 workspace = true

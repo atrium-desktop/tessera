@@ -815,14 +815,7 @@ fn pressing_the_next_chevron_turns_the_page_and_the_last_page_goes_no_further() 
                  input: &Input,
                  out: &mut ChromeEvents| {
         ui.frame(input, |f| {
-            panel.render_tray_shelf_cells(
-                f,
-                anchor,
-                &cells,
-                1.0,
-                (input.as_raw().cursor.x, input.as_raw().cursor.y),
-                &i18n,
-            );
+            panel.render_tray_shelf_cells(f, anchor, &cells, 1.0, input.cursor(), &i18n);
         });
         let snap = ui.snapshot().unwrap();
         ui.activate(&snap).unwrap();
@@ -911,14 +904,7 @@ fn pressing_the_previous_chevron_turns_back_and_the_first_page_goes_no_further()
                  input: &Input,
                  out: &mut ChromeEvents| {
         ui.frame(input, |f| {
-            panel.render_tray_shelf_cells(
-                f,
-                anchor,
-                &cells,
-                1.0,
-                (input.as_raw().cursor.x, input.as_raw().cursor.y),
-                &i18n,
-            );
+            panel.render_tray_shelf_cells(f, anchor, &cells, 1.0, input.cursor(), &i18n);
         });
         let snap = ui.snapshot().unwrap();
         ui.activate(&snap).unwrap();
@@ -996,14 +982,7 @@ fn an_item_on_a_later_page_still_activates_and_opens_its_menu() {
                  input: &Input,
                  out: &mut ChromeEvents| {
         ui.frame(input, |f| {
-            panel.render_tray_shelf_cells(
-                f,
-                anchor,
-                &cells,
-                1.0,
-                (input.as_raw().cursor.x, input.as_raw().cursor.y),
-                &i18n,
-            );
+            panel.render_tray_shelf_cells(f, anchor, &cells, 1.0, input.cursor(), &i18n);
         });
         let snap = ui.snapshot().unwrap();
         ui.activate(&snap).unwrap();
@@ -1082,14 +1061,7 @@ fn a_page_that_stops_existing_falls_back_to_a_real_one() {
 
     // Only two items remain: one page, no pager.
     ui.frame(&input, |f| {
-        panel.render_tray_shelf_cells(
-            f,
-            anchor,
-            &cells[..2],
-            1.0,
-            (input.as_raw().cursor.x, input.as_raw().cursor.y),
-            &i18n,
-        );
+        panel.render_tray_shelf_cells(f, anchor, &cells[..2], 1.0, input.cursor(), &i18n);
     });
     let snap = ui.snapshot().unwrap();
     ui.activate(&snap).unwrap();
@@ -1121,14 +1093,7 @@ fn a_tray_menu_that_scrolled_to_another_page_is_dismissed() {
 
     // Page 0 draws item 0; the menu keeps its anchor.
     ui.frame(&input, |f| {
-        panel.render_tray_shelf_cells(
-            f,
-            anchor,
-            &cells,
-            1.0,
-            (input.as_raw().cursor.x, input.as_raw().cursor.y),
-            &i18n,
-        );
+        panel.render_tray_shelf_cells(f, anchor, &cells, 1.0, input.cursor(), &i18n);
     });
     let snap = ui.snapshot().unwrap();
     ui.activate(&snap).unwrap();
@@ -1137,14 +1102,7 @@ fn a_tray_menu_that_scrolled_to_another_page_is_dismissed() {
     // Page 2 does not draw item 0 any more.
     panel.tray_page = 2;
     ui.frame(&input, |f| {
-        panel.render_tray_shelf_cells(
-            f,
-            anchor,
-            &cells,
-            1.0,
-            (input.as_raw().cursor.x, input.as_raw().cursor.y),
-            &i18n,
-        );
+        panel.render_tray_shelf_cells(f, anchor, &cells, 1.0, input.cursor(), &i18n);
     });
     let snap = ui.snapshot().unwrap();
     ui.activate(&snap).unwrap();
@@ -1669,6 +1627,7 @@ fn the_header_gauge_is_read_only_and_does_not_reserve_a_footer() {
     panel.status.battery = Some(tessera_desktop::system::BatteryStatus {
         percent: 100,
         charging: true,
+        time: tessera_desktop::system::BatteryTime::Unknown,
     });
     assert_eq!(resolved(&mut panel).card.h, card.h);
     let settings = header_button(&panel, 0);

@@ -276,18 +276,13 @@ impl Chrome for Overview {
         i18n: &Localizer,
         out: &mut ChromeEvents,
     ) {
-        let raw = input.as_raw();
-        let display = tessera_primitives::Rect::new(
-            0,
-            0,
-            raw.display_size.x as i32,
-            raw.display_size.y as i32,
-        );
-        let cursor = raw.cursor;
-        let down = raw.mouse_down.first().copied().unwrap_or(false);
+        let (display_w, display_h) = input.display_size();
+        let display = tessera_primitives::Rect::new(0, 0, display_w as i32, display_h as i32);
+        let cursor = input.cursor();
+        let down = input.mouse_down(optics_ui::MouseButton::Left);
         let pressed = down && !self.prev_down;
         let released =
-            raw.mouse_released.first().copied().unwrap_or(false) || (!down && self.prev_down);
+            input.mouse_released(optics_ui::MouseButton::Left) || (!down && self.prev_down);
 
         // Geometry tracks the compositor's thumbnail pass, which sampled
         // `overview_progress` at the start of this frame — i.e. the
@@ -295,7 +290,8 @@ impl Chrome for Overview {
         // advancing so cell frames stay glued to their flying thumbnails;
         // alpha below uses the freshly advanced visibility.
         let frame_t = self.visibility;
-        self.advance(raw.dt_seconds.max(0.0));
+        let dt = input.dt().max(0.0);
+        self.advance(dt);
         self.prev_down = down;
         if self.visibility <= 0.001 && !self.open {
             self.hovered = None;
@@ -367,8 +363,8 @@ impl Chrome for Overview {
         }
         let cursor_moved = self
             .last_cursor
-            .is_none_or(|(lx, ly)| (cursor.x - lx).abs() > 0.5 || (cursor.y - ly).abs() > 0.5);
-        self.last_cursor = Some((cursor.x, cursor.y));
+            .is_none_or(|(lx, ly)| (cursor.0 - lx).abs() > 0.5 || (cursor.1 - ly).abs() > 0.5);
+        self.last_cursor = Some(cursor);
 
         let tiles = geom::rail(display, rail_tiles.len());
         let interaction_domain_tiles = if has_interaction_domain_shelf {
@@ -390,27 +386,27 @@ impl Chrome for Overview {
         for (i, (target, window)) in targets.iter().zip(windows.iter()).enumerate() {
             let w_emph = frame_emphasis.get(&window.id).copied().unwrap_or(0.0);
             let cell = geom::lifted_cell(animated_cell(*target, window, frame_t), w_emph);
-            if contains_rect(cell, cursor.x, cursor.y) {
+            if contains_rect(cell, cursor.0, cursor.1) {
                 self.hovered = Some(i);
                 if cursor_moved && !window.read_only {
                     self.selected = Some(window.id);
                 }
                 if pressed {
                     self.drag_candidate = Some(window.id);
-                    self.drag_origin = Some((cursor.x, cursor.y));
+                    self.drag_origin = Some(cursor);
                 }
             }
         }
         if down
             && self.drag_candidate.is_some()
             && self.drag_origin.is_some_and(|origin| {
-                (cursor.x - origin.0).hypot(cursor.y - origin.1) >= DRAG_THRESHOLD
+                (cursor.0 - origin.0).hypot(cursor.1 - origin.1) >= DRAG_THRESHOLD
             })
         {
             self.dragging = true;
         }
         for (i, tile) in tiles.iter().enumerate() {
-            if contains_rect(*tile, cursor.x, cursor.y) {
+            if contains_rect(*tile, cursor.0, cursor.1) {
                 self.rail_hovered = Some(i);
                 if pressed && self.drag_candidate.is_none() {
                     out.overview_switch = Some(rail_tiles[i].0);
@@ -423,7 +419,7 @@ impl Chrome for Overview {
                 .iter()
                 .zip(interaction_domain_tiles.iter())
             {
-                if contains_rect(*tile, cursor.x, cursor.y)
+                if contains_rect(*tile, cursor.0, cursor.1)
                     && interaction_domain.state == InteractionDomainState::Active
                 {
                     self.interaction_domain_hovered = Some(interaction_domain.id);
@@ -466,7 +462,7 @@ impl Chrome for Overview {
             && self.rail_hovered.is_none()
             && !interaction_domain_tiles
                 .iter()
-                .any(|tile| contains_rect(*tile, cursor.x, cursor.y))
+                .any(|tile| contains_rect(*tile, cursor.0, cursor.1))
         {
             self.open = false;
             self.anim_active = true;
@@ -474,7 +470,7 @@ impl Chrome for Overview {
         }
 
         // Advance per-window hover/selection emphasis for the next frame.
-        self.advance_emphasis(windows, raw.dt_seconds.max(0.0));
+        self.advance_emphasis(windows, dt);
 
         // One frame-scoped switch fades the whole overview uniformly —
         // frames, labels, and any future imagery — stamped per node at
@@ -854,8 +850,8 @@ impl Chrome for Overview {
 
         if self.dragging {
             let ghost = Rect {
-                x: cursor.x - 66.0,
-                y: cursor.y - 24.0,
+                x: cursor.0 - 66.0,
+                y: cursor.1 - 24.0,
                 w: 132.0,
                 h: 48.0,
             };

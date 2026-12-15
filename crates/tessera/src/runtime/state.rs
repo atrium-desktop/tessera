@@ -386,10 +386,6 @@ pub(super) struct CompositorRuntime<'engine> {
     pub(super) surface: &'engine mut optics_gfx::Surface,
     pub(super) host: &'engine mut Host,
     pub(super) device: &'engine optics_gfx::Device,
-    /// Compositor-side blurred window shadows (ADR-0139): owns the Optics
-    /// shadow filter and per-slot mask targets; renders at the frame's pass
-    /// boundary, composites inside the output pass.
-    pub(super) window_shadows: WindowShadowRenderer,
     /// The frosted / liquid-glass backdrop beneath chrome (ADR-0253). Holds
     /// no filter or target while the effective material is painted.
     pub(super) backdrop: super::backdrop::ChromeBackdrop,

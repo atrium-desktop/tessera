@@ -298,7 +298,7 @@ mod tests {
         pointer.left();
         assert!(pointer.position().is_none());
         let input = pointer.take_frame((100.0, 100.0), 0.0);
-        assert!(input.as_raw().mouse_released[0]);
-        assert!(!input.as_raw().mouse_down[0]);
+        assert!(input.mouse_released(MouseButton::Left));
+        assert!(!input.mouse_down(MouseButton::Left));
     }
 }

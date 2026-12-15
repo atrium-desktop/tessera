@@ -243,12 +243,229 @@ impl CastStatus {
     }
 }
 
-/// Battery state read from the host power service.
+/// The system battery as one reading, aggregated over every system battery
+/// the machine has (ADR-0312).
+///
+/// Whether external power is connected is [`PowerState::on_battery`]; a
+/// battery that is neither charging nor on battery is held (full, or at a
+/// charge limit).
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BatteryStatus {
     pub percent: u8,
     pub charging: bool,
+    /// How long the present direction lasts: to empty while discharging, to
+    /// full while charging.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub time: BatteryTime,
+}
+
+/// How long a battery lasts at its present draw.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BatteryTime {
+    /// No estimate: the battery is held, the firmware reports no draw, or the
+    /// estimate is too long to mean anything.
+    #[default]
+    Unknown,
+    /// The direction just changed; the draw is still settling.
+    Estimating,
+    /// Minutes to empty or to full, quantized ([`BatteryEstimator`]).
+    Minutes(u16),
+}
+
+impl BatteryTime {
+    #[must_use]
+    pub fn minutes(self) -> Option<u16> {
+        match self {
+            BatteryTime::Minutes(minutes) => Some(minutes),
+            BatteryTime::Unknown | BatteryTime::Estimating => None,
+        }
+    }
+}
+
+/// What one system battery reports about its direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatteryDirection {
+    Charging,
+    Discharging,
+    /// Full, held at a charge limit, or not reporting.
+    Held,
+}
+
+/// One system battery's sysfs reading, normalized to watt-hours and watts.
+///
+/// Firmware reports either energy (`energy_*` in µWh, `power_now` in µW) or
+/// charge (`charge_*` in µAh, `current_now` in µA); a charge reading becomes
+/// energy through the design voltage. Any value can be missing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BatteryCell {
+    /// The firmware's own level (`capacity`).
+    pub percent: u8,
+    pub direction: BatteryDirection,
+    pub energy_now_wh: Option<f64>,
+    pub energy_full_wh: Option<f64>,
+    /// Magnitude of the present draw or charge rate.
+    pub rate_w: Option<f64>,
+}
+
+/// Every system battery folded into one: what the user has, not what one pack
+/// has.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BatteryAggregate {
+    pub percent: u8,
+    pub direction: BatteryDirection,
+    /// Energy the present direction moves: stored while discharging, missing
+    /// while charging. `None` when any battery cannot say.
+    pub energy_wh: Option<f64>,
+    /// Summed rate of the batteries moving in the present direction. `None`
+    /// when any of them cannot say.
+    pub rate_w: Option<f64>,
+}
+
+impl BatteryAggregate {
+    /// Fold every system battery into one reading, or `None` without any.
+    ///
+    /// The level is energy-weighted when every battery reports energy (a
+    /// small second pack does not count as half the charge), else the mean of
+    /// the firmware levels. Any battery charging makes the whole charge; else
+    /// any discharging makes it discharge: two packs drain in turn.
+    #[must_use]
+    pub fn fold(cells: &[BatteryCell]) -> Option<Self> {
+        if cells.is_empty() {
+            return None;
+        }
+        let direction = if cells
+            .iter()
+            .any(|c| c.direction == BatteryDirection::Charging)
+        {
+            BatteryDirection::Charging
+        } else if cells
+            .iter()
+            .any(|c| c.direction == BatteryDirection::Discharging)
+        {
+            BatteryDirection::Discharging
+        } else {
+            BatteryDirection::Held
+        };
+        let sum =
+            |field: fn(&BatteryCell) -> Option<f64>| cells.iter().map(field).sum::<Option<f64>>();
+        let now = sum(|c| c.energy_now_wh);
+        let full = sum(|c| c.energy_full_wh).filter(|full| *full > 0.0);
+        let percent = match (now, full) {
+            (Some(now), Some(full)) => (now / full * 100.0).round().clamp(0.0, 100.0) as u8,
+            _ => {
+                let total: u32 = cells.iter().map(|c| u32::from(c.percent.min(100))).sum();
+                (total as f64 / cells.len() as f64).round() as u8
+            }
+        };
+        let energy_wh = match direction {
+            BatteryDirection::Discharging => now,
+            BatteryDirection::Charging => now.zip(full).map(|(now, full)| (full - now).max(0.0)),
+            BatteryDirection::Held => None,
+        };
+        let rate_w = cells
+            .iter()
+            .filter(|c| c.direction == direction)
+            .map(|c| c.rate_w)
+            .sum::<Option<f64>>();
+        Some(BatteryAggregate {
+            percent,
+            direction,
+            energy_wh,
+            rate_w,
+        })
+    }
+}
+
+/// Turns successive battery readings into a steady time estimate.
+///
+/// Firmware draw readings swing with load, so the estimate divides by an
+/// exponentially smoothed rate (time constant [`Self::SMOOTHING`]). After the
+/// direction changes, a plug or an unplug, the smoothed rate restarts and the
+/// estimate reads [`BatteryTime::Estimating`] for [`Self::SETTLE`], the way
+/// peer desktops say "Calculating…" instead of showing a first guess.
+#[derive(Debug, Clone, Default)]
+pub struct BatteryEstimator {
+    direction: Option<BatteryDirection>,
+    since: std::time::Duration,
+    last: std::time::Duration,
+    rate_w: Option<f64>,
+}
+
+impl BatteryEstimator {
+    /// Time constant of the rate smoothing.
+    pub const SMOOTHING: std::time::Duration = std::time::Duration::from_secs(60);
+    /// How long a new direction reads as estimating.
+    pub const SETTLE: std::time::Duration = std::time::Duration::from_secs(30);
+    /// Longest estimate worth showing (minutes).
+    const MAX_MINUTES: f64 = 48.0 * 60.0;
+
+    /// Fold one reading taken at `now` (a monotonic clock) into the estimate.
+    pub fn observe(
+        &mut self,
+        reading: BatteryAggregate,
+        now: std::time::Duration,
+    ) -> BatteryStatus {
+        if self.direction != Some(reading.direction) {
+            self.direction = Some(reading.direction);
+            self.since = now;
+            self.rate_w = None;
+        }
+        let sample = reading.rate_w.filter(|rate| *rate > 0.0);
+        self.rate_w = match (self.rate_w, sample) {
+            (Some(previous), Some(sample)) => {
+                let dt = now.saturating_sub(self.last).as_secs_f64();
+                let alpha = 1.0 - (-dt / Self::SMOOTHING.as_secs_f64()).exp();
+                Some(previous + alpha * (sample - previous))
+            }
+            (None, sample) => sample,
+            (previous, None) => previous,
+        };
+        self.last = now;
+
+        let time = match (reading.direction, self.rate_w, reading.energy_wh) {
+            (BatteryDirection::Held, _, _) | (_, None, _) | (_, _, None) => BatteryTime::Unknown,
+            _ if now.saturating_sub(self.since) < Self::SETTLE => BatteryTime::Estimating,
+            (_, Some(rate), Some(energy)) => {
+                let minutes = energy / rate * 60.0;
+                if minutes <= Self::MAX_MINUTES {
+                    BatteryStatus::quantize_minutes(minutes)
+                        .map_or(BatteryTime::Unknown, BatteryTime::Minutes)
+                } else {
+                    BatteryTime::Unknown
+                }
+            }
+        };
+        BatteryStatus {
+            percent: reading.percent,
+            charging: reading.direction == BatteryDirection::Charging,
+            time,
+        }
+    }
+}
+
+impl BatteryStatus {
+    /// Round an estimate the way a person reads it: whole minutes under a
+    /// quarter hour, five-minute steps under two hours, quarter hours
+    /// beyond. Coarser steps where precision is meaningless keep a
+    /// fluctuating power draw from changing the reading every probe.
+    #[must_use]
+    pub fn quantize_minutes(minutes: f64) -> Option<u16> {
+        if !minutes.is_finite() || minutes < 0.5 {
+            return None;
+        }
+        let step = if minutes < 15.0 {
+            1.0
+        } else if minutes < 120.0 {
+            5.0
+        } else {
+            15.0
+        };
+        let rounded = ((minutes / step).round() * step).min(f64::from(u16::MAX));
+        Some(rounded as u16)
+    }
 }
 
 /// Where the machine draws power from, as the chrome material policy reads it
@@ -909,6 +1126,138 @@ pub const KBD_BRIGHTNESS_FALLBACK_TIERS: [u8; 4] = [0, 33, 67, 100];
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cell(
+        percent: u8,
+        direction: BatteryDirection,
+        now: f64,
+        full: f64,
+        rate: Option<f64>,
+    ) -> BatteryCell {
+        BatteryCell {
+            percent,
+            direction,
+            energy_now_wh: Some(now),
+            energy_full_wh: Some(full),
+            rate_w: rate,
+        }
+    }
+
+    #[test]
+    fn two_packs_fold_into_one_battery() {
+        use BatteryDirection::*;
+        // A ThinkPad's internal pack held full while the removable one drains.
+        let folded = BatteryAggregate::fold(&[
+            cell(100, Held, 24.0, 24.0, None),
+            cell(50, Discharging, 36.0, 72.0, Some(12.0)),
+        ])
+        .unwrap();
+        assert_eq!(folded.direction, Discharging);
+        // Energy-weighted: 60 of 96 Wh, not the mean of 100% and 50%.
+        assert_eq!(folded.percent, 63);
+        assert_eq!(folded.energy_wh, Some(60.0));
+        assert_eq!(folded.rate_w, Some(12.0));
+
+        let charging = BatteryAggregate::fold(&[
+            cell(90, Charging, 21.6, 24.0, Some(10.0)),
+            cell(50, Discharging, 36.0, 72.0, Some(2.0)),
+        ])
+        .unwrap();
+        assert_eq!(charging.direction, Charging, "any charging pack charges");
+        assert_eq!(charging.energy_wh, Some(38.4));
+        assert_eq!(charging.rate_w, Some(10.0));
+
+        // Without energy on every pack, the level is the mean of the firmware's.
+        let partial = BatteryAggregate::fold(&[
+            BatteryCell {
+                energy_now_wh: None,
+                ..cell(80, Discharging, 0.0, 0.0, Some(5.0))
+            },
+            cell(40, Discharging, 20.0, 50.0, Some(5.0)),
+        ])
+        .unwrap();
+        assert_eq!(partial.percent, 60);
+        assert_eq!(partial.energy_wh, None);
+        assert!(BatteryAggregate::fold(&[]).is_none());
+    }
+
+    #[test]
+    fn the_estimate_settles_smooths_and_restarts_on_a_plug() {
+        use std::time::Duration;
+        let at = Duration::from_secs;
+        let draining = |rate| BatteryAggregate {
+            percent: 50,
+            direction: BatteryDirection::Discharging,
+            energy_wh: Some(30.0),
+            rate_w: Some(rate),
+        };
+        let mut estimator = BatteryEstimator::default();
+        assert_eq!(
+            estimator.observe(draining(10.0), at(0)).time,
+            BatteryTime::Estimating,
+            "a first reading is a guess"
+        );
+        assert_eq!(
+            estimator.observe(draining(10.0), at(29)).time,
+            BatteryTime::Estimating
+        );
+        // 30 Wh at 10 W: three hours.
+        assert_eq!(
+            estimator.observe(draining(10.0), at(30)).time,
+            BatteryTime::Minutes(180)
+        );
+        // A one-probe spike to 30 W moves the estimate a little, not to an hour.
+        let spiked = estimator
+            .observe(draining(30.0), at(33))
+            .time
+            .minutes()
+            .unwrap();
+        assert!((150..180).contains(&spiked), "{spiked}");
+
+        // Plugging in restarts the estimate in the new direction.
+        let charging = BatteryAggregate {
+            direction: BatteryDirection::Charging,
+            ..draining(20.0)
+        };
+        let status = estimator.observe(charging, at(40));
+        assert!(status.charging);
+        assert_eq!(status.time, BatteryTime::Estimating);
+
+        let held = BatteryAggregate {
+            direction: BatteryDirection::Held,
+            energy_wh: None,
+            rate_w: None,
+            ..draining(0.0)
+        };
+        assert_eq!(estimator.observe(held, at(100)).time, BatteryTime::Unknown);
+    }
+
+    #[test]
+    fn no_draw_or_an_absurd_one_is_no_estimate() {
+        use std::time::Duration;
+        let mut estimator = BatteryEstimator::default();
+        let silent = BatteryAggregate {
+            percent: 70,
+            direction: BatteryDirection::Discharging,
+            energy_wh: Some(40.0),
+            rate_w: None,
+        };
+        assert_eq!(
+            estimator.observe(silent, Duration::ZERO).time,
+            BatteryTime::Unknown,
+            "firmware without a draw never claims to be calculating"
+        );
+        let idle = BatteryAggregate {
+            rate_w: Some(0.001),
+            ..silent
+        };
+        estimator.observe(idle, Duration::from_secs(1));
+        assert_eq!(
+            estimator.observe(idle, Duration::from_secs(60)).time,
+            BatteryTime::Unknown,
+            "a trickle draw is not a forty-thousand-hour estimate"
+        );
+    }
 
     #[test]
     fn default_status_marks_optional_devices_unavailable() {

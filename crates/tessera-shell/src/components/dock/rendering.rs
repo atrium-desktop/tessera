@@ -11,11 +11,11 @@ impl Chrome for Dock {
         i18n: &Localizer,
         out: &mut ChromeEvents,
     ) {
-        let disp = input.as_raw().display_size;
-        let dt = input.as_raw().dt_seconds.max(0.0);
-        let cursor = input.as_raw().cursor;
-        let down = input.as_raw().mouse_down.first().copied().unwrap_or(false);
-        self.last_display = Some((disp.x, disp.y));
+        let disp = input.display_size();
+        let dt = input.dt().max(0.0);
+        let cursor = input.cursor();
+        let down = input.mouse_down(optics_ui::MouseButton::Left);
+        self.last_display = Some(disp);
 
         // A fullscreen client owns the whole output edge: no animation,
         // hover target, popup, or residual tooltip may surface above it.
@@ -34,12 +34,12 @@ impl Chrome for Dock {
 
         self.apply_pending_order();
 
-        let dock_obscured = self.obscured_by_windows(windows, (disp.x, disp.y));
+        let dock_obscured = self.obscured_by_windows(windows, disp);
         self.set_dock_obscured(dock_obscured);
 
         if !self.autohide_stepped_in_prepass {
             let drag_active = self.press.as_ref().is_some_and(|press| press.dragging);
-            self.step_autohide_motion(dt, (cursor.x, cursor.y), (disp.x, disp.y), drag_active);
+            self.step_autohide_motion(dt, cursor, disp, drag_active);
         }
         self.autohide_stepped_in_prepass = false;
 
@@ -79,8 +79,8 @@ impl Chrome for Dock {
         let vertical = position.is_vertical();
         // The strip's long axis: x for a bottom dock, y for a side dock.
         // All tile layout runs along this axis and maps to x/y at the end.
-        let axis_disp = if vertical { disp.y } else { disp.x };
-        let cursor_axis = if vertical { cursor.y } else { cursor.x };
+        let axis_disp = if vertical { disp.1 } else { disp.0 };
+        let cursor_axis = if vertical { cursor.1 } else { cursor.0 };
 
         // ---- press & drag state machines --------------------------------
         // The press itself is armed after hit-testing below; this block
@@ -93,8 +93,8 @@ impl Chrome for Dock {
             &tiles,
             down,
             released_edge,
-            (cursor.x, cursor.y),
-            (disp.x, disp.y),
+            cursor,
+            disp,
             axis_disp,
             cursor_axis,
             n,
@@ -155,19 +155,19 @@ impl Chrome for Dock {
 
         let effective_autohide = self.effective_autohide();
 
-        let live_interactive = self.live_interactive_bounds((disp.x, disp.y));
+        let live_interactive = self.live_interactive_bounds(disp);
 
         // Click outside an expanded autohiding dock dismisses it immediately (Escape hatch).
         if effective_autohide && self.autohide_reveal() > 0.05 && pressed_edge {
-            let inside_panel = rect_contains_half_open(live_interactive, (cursor.x, cursor.y));
-            let inside_menu = self.app_menu.contains(cursor.x, cursor.y, (disp.x, disp.y));
+            let inside_panel = rect_contains_half_open(live_interactive, cursor);
+            let inside_menu = self.app_menu.contains(cursor.0, cursor.1, disp);
             if !inside_panel && !inside_menu {
                 out.scene_changed |= self.dismiss_expanded_autohide();
             }
         }
 
         // Pointer activation band for magnification.
-        let over_rest_bounds = rect_contains_half_open(live_interactive, (cursor.x, cursor.y));
+        let over_rest_bounds = rect_contains_half_open(live_interactive, cursor);
         // The resting rectangle must stay inert while hidden. It is
         // enabled for magnification only after the Dock has begun revealing
         // (ADR-0254). An active drag freezes the wave: the drop preview and the
@@ -202,8 +202,7 @@ impl Chrome for Dock {
             pinned_count,
             &tiles,
         );
-        let geometry =
-            self.resolve_strip_geometry(&eased, &order, section_slot, axis_disp, (disp.x, disp.y));
+        let geometry = self.resolve_strip_geometry(&eased, &order, section_slot, axis_disp, disp);
         let live_section_gap = geometry.section_gap;
         let surface_progress = geometry.surface_progress;
         let content_progress = geometry.content_progress;
@@ -216,8 +215,8 @@ impl Chrome for Dock {
         if let Some(dragged) = drag_strip {
             let s = icon_rects[dragged].w * DRAG_LIFT_SCALE;
             icon_rects[dragged] = Rect {
-                x: cursor.x - s * 0.5,
-                y: cursor.y - s * 0.5,
+                x: cursor.0 - s * 0.5,
+                y: cursor.1 - s * 0.5,
                 w: s,
                 h: s,
             };
@@ -253,7 +252,7 @@ impl Chrome for Dock {
             None
         } else {
             hit_test_tiles(
-                (cursor.x, cursor.y),
+                cursor,
                 live_interactive,
                 content_progress,
                 &icon_rects,
@@ -297,7 +296,7 @@ impl Chrome for Dock {
                 &self.design,
                 remove_label,
                 owner,
-                (disp.x, disp.y),
+                disp,
                 side,
             );
             super::hover_preview::render_tooltip(
@@ -310,13 +309,8 @@ impl Chrome for Dock {
             );
         }
 
-        let right_pressed = !self.launcher_active
-            && input
-                .as_raw()
-                .mouse_pressed
-                .get(1)
-                .copied()
-                .unwrap_or(false);
+        let right_pressed =
+            !self.launcher_active && input.mouse_pressed(optics_ui::MouseButton::Right);
         self.handle_pointer_interactions(
             &tiles,
             &icon_rects,
@@ -327,7 +321,7 @@ impl Chrome for Dock {
             right_pressed,
             drag.suppress_release_click,
             drag.released_target,
-            (cursor.x, cursor.y),
+            cursor,
             !self.launcher_active && over_rest_bounds,
             content_progress,
             menu_was_open,
@@ -336,7 +330,7 @@ impl Chrome for Dock {
             out,
         );
 
-        self.update_hover_surfaces(f, &tiles, &icon_rects, hit, (disp.x, disp.y), position);
+        self.update_hover_surfaces(f, &tiles, &icon_rects, hit, disp, position);
 
         self.app_menu.set_design(self.design);
         // The menu's vacated footprint stays owned until the retirement budget
@@ -346,7 +340,7 @@ impl Chrome for Dock {
         // it again (ADR-0227).
         let menu_was_open = self.app_menu.is_open();
         let menu_bounds_before = menu_was_open
-            .then(|| self.app_menu.damage_bounds((disp.x, disp.y)))
+            .then(|| self.app_menu.damage_bounds(disp))
             .flatten();
         self.app_menu.render(f, input, &self.all_windows, i18n, out);
         let menu_now_open = self.app_menu.is_open();
@@ -370,7 +364,7 @@ impl Chrome for Dock {
             } else {
                 self.menu_damage_rect = None;
             }
-        } else if let Some(envelope) = self.app_menu.damage_bounds((disp.x, disp.y)) {
+        } else if let Some(envelope) = self.app_menu.damage_bounds(disp) {
             let damaging = Self::envelope_to_damage_rect(envelope);
             if self.menu_last_envelope != Some(damaging) {
                 self.menu_last_envelope = Some(damaging);
@@ -451,14 +445,13 @@ impl Chrome for Dock {
             return;
         }
         self.apply_pending_order();
-        let raw = input.as_raw();
-        let display = (raw.display_size.x, raw.display_size.y);
+        let display = input.display_size();
         self.last_display = Some(display);
         let obscured = self.obscured_by_windows(windows, display);
         self.set_dock_obscured(obscured);
 
-        let dt = raw.dt_seconds.max(0.0);
-        let cursor = (raw.cursor.x, raw.cursor.y);
+        let dt = input.dt().max(0.0);
+        let cursor = input.cursor();
         let drag_active = self.press.as_ref().is_some_and(|p| p.dragging);
         self.step_autohide_motion(dt, cursor, display, drag_active);
         self.autohide_stepped_in_prepass = true;

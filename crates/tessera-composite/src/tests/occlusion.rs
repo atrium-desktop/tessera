@@ -1,70 +1,16 @@
 //! Exercise the real canvas and per-image repair ledger with a changing
 //! background, as well as the pure region tests in presentation::damage.
 use super::*;
-use crate::presentation::{
-    ClientDamageTracker, DesktopOcclusion, FrameDamage, SurfaceDamageFrame, frame_damage_scope,
-};
+use crate::presentation::{ClientDamageTracker, DesktopOcclusion, FrameDamage, SurfaceDamageFrame};
 use tessera_primitives::{Point, SurfaceGeometry};
 
-struct Target {
-    renderer: Renderer,
-    canvas: optics_gfx::Canvas,
-    surface: optics_gfx::Surface,
-    size: (u32, u32),
-}
-
-impl Target {
-    fn new(device: &optics_gfx::Device, size: (u32, u32), scale: f32, readback: bool) -> Self {
-        let make_surface = if readback {
-            optics_gfx::Surface::offscreen_readback
-        } else {
-            optics_gfx::Surface::offscreen
-        };
-        let surface = make_surface(device, size.0, size.1).unwrap();
-        let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
-        canvas.set_scale(scale);
-        Self {
-            renderer: Renderer::new(),
-            canvas,
-            surface,
-            size,
-        }
-    }
-
-    fn draw(
-        &mut self,
-        device: &optics_gfx::Device,
-        frames: &[SurfacePixels<'_>],
-        damage: &FrameDamage,
-    ) -> FrameDamage {
-        self.renderer.begin_frame();
-        let mut frame = self
-            .surface
-            .begin_frame_with_damage(&damage.to_gfx_damage())
-            .unwrap();
-        let repaint = FrameDamage::from_gfx_damage(frame.repaint_scope().unwrap());
-        let session = self
-            .canvas
-            .begin_session(
-                &mut frame,
-                optics_gfx::CanvasPassOptions {
-                    clear: Some(0xff00_0000),
-                    damage: frame_damage_scope(&repaint, self.size),
-                },
-            )
-            .unwrap();
-        self.renderer
-            .draw_surfaces_ordered(device, &session, &[1, 2], frames, &[]);
-        session.end().unwrap();
-        frame.submit().unwrap().present().unwrap();
-        repaint
-    }
-
-    fn pixels(&self) -> Vec<u8> {
-        let mut pixels = vec![0; (self.size.0 * self.size.1 * 4) as usize];
-        self.surface.read_pixels(&mut pixels).unwrap();
-        pixels
-    }
+fn draw_two(
+    target: &mut OffscreenTarget,
+    device: &optics_gfx::Device,
+    frames: &[SurfacePixels<'_>],
+    damage: &FrameDamage,
+) -> FrameDamage {
+    target.draw_ordered(device, &[1, 2], frames, damage)
 }
 
 fn delta(
@@ -89,8 +35,8 @@ fn repaired_images_equal_full_render_through_move_and_fade() {
     let device = optics_gfx::Device::new(true, &[], &[], 2).unwrap();
     let size = (120, 90);
     let scale = 1.5;
-    let mut clipped = Target::new(&device, size, scale, true);
-    let mut reference = Target::new(&device, size, scale, true);
+    let mut clipped = OffscreenTarget::new(&device, size, scale, true);
+    let mut reference = OffscreenTarget::new(&device, size, scale, true);
     let mut tracker = ClientDamageTracker::default();
     let front = [35u8, 170, 205, 255].repeat(49 * 37);
     let mut partial = false;
@@ -118,9 +64,9 @@ fn repaired_images_equal_full_render_through_move_and_fade() {
         window.format_opaque = true;
         let frames = [video, window];
         let damage = delta(&mut tracker, &frames, scale, size);
-        let repaint = clipped.draw(&device, &frames, &damage);
+        let repaint = draw_two(&mut clipped, &device, &frames, &damage);
         partial |= matches!(repaint,FrameDamage::Area(ref rects) if rects.len()>=4);
-        reference.draw(&device, &frames, &FrameDamage::Full);
+        draw_two(&mut reference, &device, &frames, &FrameDamage::Full);
         let actual = clipped.pixels();
         let expected = reference.pixels();
         let difference = actual.iter().zip(&expected).position(|(a, b)| a != b);
@@ -129,102 +75,12 @@ fn repaired_images_equal_full_render_through_move_and_fade() {
     assert!(partial, "test must exercise an actual partial repair");
 }
 
-/// Compare identical cached blits on the same queue. Excludes decode, upload,
-/// readback and KMS. Keep timing out of CI pass/fail criteria.
-#[test]
-#[ignore = "manual GPU workload"]
-fn measure_covered_video_composition() {
-    let device = optics_gfx::Device::new(true, &[], &[], 2).unwrap();
-    let size = (3072, 1920);
-    let mut target = Target::new(&device, size, 2.0, false);
-    let back = [110u8, 60, 50, 255].repeat(3072 * 1920);
-    let front = [35u8, 170, 205, 255].repeat(2934 * 1794);
-    let mut video = shm_frame(
-        3072,
-        1920,
-        SurfaceGeometry {
-            buffer_scale: 2,
-            ..Default::default()
-        },
-        &[],
-        true,
-    );
-    video.pixels = &back;
-    let mut window = shm_frame(
-        2934,
-        1794,
-        SurfaceGeometry {
-            position: Point { x: 29, y: 26 },
-            buffer_scale: 2,
-            ..Default::default()
-        },
-        &[],
-        true,
-    );
-    window.id = 2;
-    window.pixels = &front;
-    let declared = [tessera_primitives::Rect::new(0, 0, i32::MAX, i32::MAX)];
-    window.opaque_region = Some(&declared);
-    let mut frames = [video, window];
-    let mut tracker = ClientDamageTracker::default();
-    let _ = delta(&mut tracker, &frames, 2.0, size);
-    frames[0].generation += 1;
-    let partial = delta(&mut tracker, &frames, 2.0, size);
-    let full = FrameDamage::from_rects(vec![tessera_primitives::Rect::new(0, 0, 3072, 1920)]);
-    let mut samples = Vec::new();
-    let full_area = u64::from(size.0) * u64::from(size.1);
-    let visible_area = full_area - 2934 * 1794;
-    for (label, damage) in [
-        ("full", &full),
-        ("covered", &partial),
-        ("covered", &partial),
-        ("full", &full),
-    ] {
-        for _ in 0..12 {
-            target.draw(&device, &frames, damage);
-        }
-        device.wait_idle();
-        let start = std::time::Instant::now();
-        let mut pixels = 0u64;
-        for _ in 0..80 {
-            let scope = target.draw(&device, &frames, damage);
-            pixels += match scope {
-                FrameDamage::Full => u64::from(size.0) * u64::from(size.1),
-                FrameDamage::Area(rects) => {
-                    rects.iter().map(|r| (r.size.w * r.size.h) as u64).sum()
-                }
-                FrameDamage::None => panic!("missing repaint"),
-            };
-        }
-        device.wait_idle();
-        let ms = start.elapsed().as_secs_f64() * 1000.0 / 80.0;
-        let area = pixels / 80;
-        eprintln!("{area} px/frame, {ms:.3} ms/frame");
-        // Area is deterministic. Wall time varies with the device and power state.
-        if label == "full" {
-            assert_eq!(pixels, full_area * 80);
-        } else {
-            // Conservative edge padding can enlarge the exposed strips.
-            assert!((visible_area * 80..full_area * 80).contains(&pixels));
-        }
-        samples.push((label, area, ms));
-    }
-    if let Some(path) = std::env::var_os("TESSERA_OFFSCREEN_CSV") {
-        use std::io::Write;
-        let mut file = std::fs::File::create_new(path).unwrap();
-        writeln!(file, "scope,pixels_per_frame,ms_per_frame").unwrap();
-        for (label, area, ms) in samples {
-            writeln!(file, "{label},{area},{ms:.6}").unwrap();
-        }
-    }
-}
-
 #[test]
 fn raw_texture_transforms_match_upright_pixels_including_crop_and_clip() {
     use tessera_primitives::{Rect, Size};
     let device = optics_gfx::Device::new(true, &[], &[], 2).unwrap();
-    let mut transformed = Target::new(&device, (32, 32), 1.0, true);
-    let mut reference = Target::new(&device, (32, 32), 1.0, true);
+    let mut transformed = OffscreenTarget::new(&device, (32, 32), 1.0, true);
+    let mut reference = OffscreenTarget::new(&device, (32, 32), 1.0, true);
     let pixels = (0..120u8)
         .flat_map(|i| [i * 2, 127 - i, 17, 255])
         .collect::<Vec<_>>();
@@ -259,8 +115,8 @@ fn raw_texture_transforms_match_upright_pixels_including_crop_and_clip() {
             let mut expected = shm_frame(w, h, geometry, &[], true);
             expected.pixels = &upright;
             expected.generation = raw.generation;
-            transformed.draw(&device, &[raw], &FrameDamage::Full);
-            reference.draw(&device, &[expected], &FrameDamage::Full);
+            draw_two(&mut transformed, &device, &[raw], &FrameDamage::Full);
+            draw_two(&mut reference, &device, &[expected], &FrameDamage::Full);
             let actual = transformed.pixels();
             let upright = reference.pixels();
             let diff = actual
@@ -293,8 +149,8 @@ fn fragmented_cover_matches_full_blending_on_every_reused_image() {
     use tessera_primitives::Rect;
     let device = optics_gfx::Device::new(true, &[], &[], 3).unwrap();
     let size = (96, 64);
-    let mut clipped = Target::new(&device, size, 1.0, true);
-    let mut reference = Target::new(&device, size, 1.0, true);
+    let mut clipped = OffscreenTarget::new(&device, size, 1.0, true);
+    let mut reference = OffscreenTarget::new(&device, size, 1.0, true);
     let mut tracker = ClientDamageTracker::default();
     let mut pixels = vec![0; 96 * 64 * 4];
     let mut islands = Vec::new();
@@ -319,11 +175,11 @@ fn fragmented_cover_matches_full_blending_on_every_reused_image() {
         cover.opaque_region = Some(&islands);
         let mut frames = [video, cover];
         let damage = delta(&mut tracker, &frames, 1.0, size);
-        let repaint = clipped.draw(&device, &frames, &damage);
+        let repaint = draw_two(&mut clipped, &device, &frames, &damage);
         partial |= matches!(repaint, FrameDamage::Area(ref regions) if regions.len() > 1);
         // Omit the opacity hint on the reference to exercise a single blended draw.
         frames[1].opaque_region = None;
-        reference.draw(&device, &frames, &FrameDamage::Full);
+        draw_two(&mut reference, &device, &frames, &FrameDamage::Full);
         let actual = clipped.pixels();
         let expected = reference.pixels();
         let mismatch = actual
@@ -340,7 +196,7 @@ fn hidden_only_commit_is_visible_after_exposure_without_a_new_client_commit() {
     use tessera_primitives::Rect;
     let device = optics_gfx::Device::new(true, &[], &[], 2).unwrap();
     let size = (100, 80);
-    let mut target = Target::new(&device, size, 1.0, true);
+    let mut target = OffscreenTarget::new(&device, size, 1.0, true);
     let mut tracker = ClientDamageTracker::default();
     let back = [0u8, 0, 0, 255].repeat(100 * 80);
     let mut changed = back.clone();
@@ -364,7 +220,7 @@ fn hidden_only_commit_is_visible_after_exposure_without_a_new_client_commit() {
     window.format_opaque = true;
     let mut frames = [video, window];
     let damage = delta(&mut tracker, &frames, 1.0, size);
-    target.draw(&device, &frames, &damage);
+    draw_two(&mut target, &device, &frames, &damage);
     let patch = [Rect::new(40, 31, 1, 1)];
     frames[0].generation += 1;
     frames[0].pixels = &changed;
@@ -373,7 +229,7 @@ fn hidden_only_commit_is_visible_after_exposure_without_a_new_client_commit() {
     assert_eq!(delta(&mut tracker, &frames, 1.0, size), FrameDamage::None);
     frames[1].geometry.position.x = 50;
     let damage = delta(&mut tracker, &frames, 1.0, size);
-    target.draw(&device, &frames, &damage);
+    draw_two(&mut target, &device, &frames, &damage);
     let actual = target.pixels();
     assert_eq!(&actual[offset..offset + 4], &[255, 0, 0, 255]);
 }

@@ -291,8 +291,8 @@ pub(super) fn export_target_dmabuf(
 /// Whether a gfx target acquire failure is transient (an in-flight lease or
 /// GPU fence not yet retired) and must retry without destroying the target.
 pub(super) fn gfx_target_acquire_is_transient(error: &optics_gfx::Error) -> bool {
-    error.0 == optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY
-        || error.0 == optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_TIMEOUT
+    error.0 == optics_gfx::sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY
+        || error.0 == optics_gfx::sys::optics_gfx_result::OPTICS_GFX_ERROR_TIMEOUT
 }
 
 /// Whether a DRM target commit failure is transient or a recoverable cursor
@@ -320,6 +320,7 @@ pub(super) fn prepare_output_slots(
     surface: &optics_gfx::Surface,
     canvas: &mut optics_gfx::Canvas,
     clear: u32,
+    explicit_sync: bool,
     mut background: impl FnMut(&optics_gfx::CanvasCommands<'_>),
 ) -> Result<(), optics_gfx::Error> {
     for _ in 0..surface.info().image_count {
@@ -335,7 +336,14 @@ pub(super) fn prepare_output_slots(
         )?;
         background(&pass);
         pass.end()?;
-        frame.submit()?.present()?;
+        let submitted = frame.submit()?;
+        if explicit_sync && surface.is_exportable() {
+            // Exercise the same allocation export as scanout. No external
+            // reader exists yet, so retire the lease and fence immediately.
+            // The next acquire still waits for this slot's in-flight fence.
+            drop(surface.export_dmabuf_explicit()?);
+        }
+        submitted.present()?;
     }
     Ok(())
 }

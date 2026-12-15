@@ -152,7 +152,7 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
 
     let compositor: WlCompositor = globals.bind(&qh, 4..=6, ())?;
     let manager: TesseraShellV1 = globals
-        .bind(&qh, 1..=4, ())
+        .bind(&qh, 5..=5, ())
         .map_err(|_| "the compositor did not grant the shell role to this connection")?;
     let wl_surface = compositor.create_surface(&qh, ());
     let panel = manager.get_panel(&wl_surface, &qh, ());
@@ -190,7 +190,6 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     shell.set_app_catalog(dock.builtin_catalog(&icons));
     #[cfg(feature = "chrome-dock")]
     shell.add(Box::new(tessera_shell::components::dock::Dock::new()));
-    shell.add(Box::new(tessera_shell::SystemOsd::new()));
     shell.add(Box::new(tessera_shell::GlanceHud::new()));
     shell.add(Box::new(tessera_shell::Toast::new()));
     #[cfg(feature = "chrome-pivot")]
@@ -825,6 +824,7 @@ fn apply_preview_request(shell: &mut Shell) {
         match preview.trim().to_ascii_lowercase().as_str() {
             "control-center" | "control_center" => shell.toggle_control_center(),
             "pivot" => shell.toggle_pivot(),
+            "glance" => shell.open_glance_hud(),
             _ => {}
         }
     }

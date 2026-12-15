@@ -798,13 +798,10 @@ impl Chrome for ScreenshotSelector {
             return;
         }
 
-        let raw = input.as_raw();
-        let display = (raw.display_size.x, raw.display_size.y);
-        let cursor = Point {
-            x: raw.cursor.x,
-            y: raw.cursor.y,
-        };
-        let pressed = raw.mouse_pressed.first().copied().unwrap_or(false);
+        let display = input.display_size();
+        let (cx, cy) = input.cursor();
+        let cursor = Point { x: cx, y: cy };
+        let pressed = input.mouse_pressed(optics_ui::MouseButton::Left);
         match self.mode {
             // Region state is prepared before the compositor queries the
             // matching body geometry, so foreground and optics share one rect.
@@ -888,16 +885,13 @@ impl Chrome for ScreenshotSelector {
         if !self.active {
             return;
         }
-        let raw = input.as_raw();
-        let cursor = Point {
-            x: raw.cursor.x,
-            y: raw.cursor.y,
-        };
+        let (cx, cy) = input.cursor();
+        let cursor = Point { x: cx, y: cy };
         match self.mode {
             PickerMode::Region => self.update_pointer(
                 cursor,
-                raw.mouse_pressed.first().copied().unwrap_or(false),
-                raw.mouse_released.first().copied().unwrap_or(false),
+                input.mouse_pressed(optics_ui::MouseButton::Left),
+                input.mouse_released(optics_ui::MouseButton::Left),
             ),
             PickerMode::Pixel => self.current = cursor,
             PickerMode::Window => {

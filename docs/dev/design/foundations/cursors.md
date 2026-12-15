@@ -32,7 +32,7 @@ remain authoritative.
 
 ## Resource and runtime ownership
 
-The SVG themes under `assets/cursors/` are the source of truth for all four
+The SVG themes under `crates/tessera-assets/assets/cursors/` are the source of truth for all four
 groups, with original art covered by the repository MIT license. Lowercase
 kebab-case identifiers are stable; capitalization belongs only in display
 names. The SVGs are checked in and embedded without a network fetch or raster
@@ -61,7 +61,7 @@ Changing polarity never changes geometry, alignment, or timing.
 
 ## Authoring and review
 
-Edit the SVG assets under `assets/cursors/tessera-{user,ai}-{light,dark}/cursors/`
+Edit the SVG assets under `crates/tessera-assets/assets/cursors/tessera-{user,ai}-{light,dark}/cursors/`
 directly and keep `docs/dev/design/foundations/cursors-preview.svg` updated
 alongside visual changes. Stamp each SVG root with `data-hotspot-x` and
 `data-hotspot-y` in its `viewBox` coordinate space.

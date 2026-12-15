@@ -113,7 +113,7 @@ impl Graphics {
                 .device
                 .as_raw()
                 .cast::<optics_ui::sys::optics_gfx_device>(),
-            theme: unsafe { optics_ui::sys::optics_ui_theme_dark() },
+            theme: optics_ui::Theme::dark().raw(),
             clipboard: optics_ui::sys::optics_ui_clipboard {
                 request_text: Some(clipboard::request_text),
                 set_text: Some(clipboard::set_text),

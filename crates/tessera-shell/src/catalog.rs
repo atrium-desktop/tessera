@@ -100,14 +100,12 @@ impl IconCache {
 }
 
 /// Fallback icon used for applications and windows without a desktop icon.
-pub const DEFAULT_APP_ICON_SVG: &[u8] = include_bytes!("../../../assets/icons/unknown.svg");
+pub const DEFAULT_APP_ICON_SVG: &[u8] = include_bytes!("../assets/icons/unknown.svg");
 pub const DEFAULT_ICON_KEY: &str = "__tessera_default_app_icon__";
 
 /// Dock application-launcher icon variants for dark and light appearances.
-pub const LAUNCHER_ICON_DARK_SVG: &[u8] =
-    include_bytes!("../../../assets/icons/applications-dark.svg");
-pub const LAUNCHER_ICON_LIGHT_SVG: &[u8] =
-    include_bytes!("../../../assets/icons/applications-light.svg");
+pub const LAUNCHER_ICON_DARK_SVG: &[u8] = include_bytes!("../assets/icons/applications-dark.svg");
+pub const LAUNCHER_ICON_LIGHT_SVG: &[u8] = include_bytes!("../assets/icons/applications-light.svg");
 pub use crate::component::{LAUNCHER_ICON_DARK_KEY, LAUNCHER_ICON_LIGHT_KEY};
 
 /// Raster extent for an application icon: the launcher asks for a large logical

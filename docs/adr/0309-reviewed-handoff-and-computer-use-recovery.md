@@ -72,7 +72,8 @@ The [Wayland fixture](../../tests/e2e/real_wayland_mcp.rs) exercises two
 clients, input isolation, text purposes and hints, gestures, a successful
 save, a failed save and recovery after losing the bridge reply. Authority
 and IPC tests cover fractional cropping, reused IDs, stale handoff and
-delivery-time scope changes. [Application probes](../../tests/e2e/real_wayland_mcp/applications.rs)
-check a real Qt save and a Chrome page transition through delayed MCP reads.
+delivery-time scope changes. The same [Wayland E2E suite](../../tests/e2e/real_wayland_mcp.rs)
+verifies cross-process recovery, PNG integrity, and delayed MCP reads without
+external Qt or browser dependencies.
 [Platform qualification](../explanation/computer-use-roadmap.md#repeatable-qualification)
 separates these private-server checks from physical takeover and DRM timing.

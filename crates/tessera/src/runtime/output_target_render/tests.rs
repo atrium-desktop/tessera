@@ -276,13 +276,13 @@ fn transient_drm_and_gfx_errors_preserve_output_targets() {
         TargetCommitFailure::Permanent
     );
     assert!(gfx_target_acquire_is_transient(&optics_gfx::Error(
-        optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY
+        optics_gfx::sys::optics_gfx_result::OPTICS_GFX_ERROR_BUSY
     )));
     assert!(gfx_target_acquire_is_transient(&optics_gfx::Error(
-        optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_TIMEOUT
+        optics_gfx::sys::optics_gfx_result::OPTICS_GFX_ERROR_TIMEOUT
     )));
     assert!(!gfx_target_acquire_is_transient(&optics_gfx::Error(
-        optics_gfx_sys::optics_gfx_result::OPTICS_GFX_ERROR_SURFACE_LOST
+        optics_gfx::sys::optics_gfx_result::OPTICS_GFX_ERROR_SURFACE_LOST
     )));
 }
 
@@ -373,6 +373,7 @@ fn prepared_slots_preserve_the_background_outside_first_scene_damage() {
         &surface,
         &mut canvas,
         optics_gfx::rgba(255, 0, 0, 255),
+        false,
         |_| {},
     )
     .unwrap();
@@ -418,6 +419,7 @@ fn disjoint_damage_updates_both_regions_and_preserves_untouched_gap() {
         &surface,
         &mut canvas,
         optics_gfx::rgba(0, 255, 0, 255),
+        false,
         |_| {},
     )
     .unwrap();

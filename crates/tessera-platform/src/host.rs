@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::Backend;
 use crate::drm::{DrmBackend, DrmError};
+use crate::headless::{HeadlessError, HeadlessHost};
 use crate::nested::{DEVICE_EXTENSIONS, INSTANCE_EXTENSIONS, NestedError, NestedHost};
 use crate::sync::CompletionFence;
 use tessera_desktop::output::ModeSpec;
@@ -63,6 +64,8 @@ pub enum BackendKind {
     Drm,
     /// Present into an outer Wayland toplevel for development/testing.
     Nested,
+    /// Offscreen virtual output for headless E2E automation and CI.
+    Headless,
 }
 
 impl FromStr for BackendKind {
@@ -73,6 +76,7 @@ impl FromStr for BackendKind {
             "auto" => Ok(Self::Auto),
             "drm" => Ok(Self::Drm),
             "nested" => Ok(Self::Nested),
+            "headless" => Ok(Self::Headless),
             _ => Err(HostError::InvalidBackend(value.to_owned())),
         }
     }
@@ -83,6 +87,7 @@ impl FromStr for BackendKind {
 pub enum HostError {
     InvalidBackend(String),
     Nested(NestedError),
+    Headless(HeadlessError),
     Drm(DrmError),
     Gfx(optics_gfx::Error),
     DrmRenderer {
@@ -97,9 +102,13 @@ impl std::fmt::Display for HostError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidBackend(name) => {
-                write!(f, "unknown backend {name:?}; expected auto, drm, or nested")
+                write!(
+                    f,
+                    "unknown backend {name:?}; expected auto, drm, nested, or headless"
+                )
             }
             Self::Nested(err) => write!(f, "{err}"),
+            Self::Headless(err) => write!(f, "{err}"),
             Self::Drm(err) => write!(f, "{err}"),
             Self::Gfx(err) => write!(f, "{err}"),
             Self::DrmRenderer {
@@ -120,6 +129,7 @@ impl std::error::Error for HostError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Nested(err) => Some(err),
+            Self::Headless(err) => Some(err),
             Self::Drm(err) => Some(err),
             Self::Gfx(err) => Some(err),
             Self::DrmRenderer { source, .. } => Some(source),
@@ -131,6 +141,12 @@ impl std::error::Error for HostError {
 impl From<NestedError> for HostError {
     fn from(err: NestedError) -> Self {
         Self::Nested(err)
+    }
+}
+
+impl From<HeadlessError> for HostError {
+    fn from(err: HeadlessError) -> Self {
+        Self::Headless(err)
     }
 }
 
@@ -265,12 +281,13 @@ pub struct OverlayLayer<'a> {
 }
 
 /// One runtime-selected compositor host.
-// There is exactly one process-lifetime Host. Keeping both backends inline
+// There is exactly one process-lifetime Host. Keeping the backends inline
 // avoids an allocation and makes ownership explicit; enum stack size is not a
 // per-frame cost.
 #[allow(clippy::large_enum_variant)]
 pub enum Host {
     Nested(NestedHost),
+    Headless(HeadlessHost),
     Drm(DrmBackend),
 }
 
@@ -293,6 +310,7 @@ impl Host {
     ) -> Result<Self, HostError> {
         match kind {
             BackendKind::Nested => Ok(Self::Nested(NestedHost::open(title, width, height)?)),
+            BackendKind::Headless => Ok(Self::Headless(HeadlessHost::open(width, height)?)),
             BackendKind::Drm => Ok(Self::Drm(DrmBackend::open(
                 configured_modes,
                 configured_color,
@@ -344,6 +362,16 @@ impl Host {
                         "nested: explicit dma-buf sync unavailable; using implicit synchronization"
                     );
                 }
+                Ok(device)
+            }
+            Self::Headless(_) => {
+                let device = optics_gfx::Device::new_with_options(optics_gfx::DeviceOptions {
+                    headless: true,
+                    frames_in_flight: FRAMES_IN_FLIGHT,
+                    optional_features: optics_gfx::DeviceFeatures::DMABUF
+                        | optics_gfx::DeviceFeatures::DMABUF_SYNC_FILE,
+                    ..optics_gfx::DeviceOptions::default()
+                })?;
                 Ok(device)
             }
             Self::Drm(host) => {
@@ -421,6 +449,7 @@ impl Host {
                     optics_gfx::Surface::from_vk(device, vk_surface, width, height, false)?
                 })
             }
+            Self::Headless(host) => Ok(host.create_surface(device)?),
             Self::Drm(host) => Ok(host.create_surface(device)?),
         }
     }
@@ -471,6 +500,11 @@ impl Host {
                 }
                 Ok(CompletionFence::Signaled)
             }
+            Self::Headless(_) => {
+                let _ = (surface, damage);
+                frame.present()?;
+                Ok(CompletionFence::Signaled)
+            }
             Self::Drm(host) => Ok(host.present(surface, frame, damage)?),
         }
     }
@@ -494,6 +528,11 @@ impl Host {
                     host.cancel_frame_callback();
                     return Err(error.into());
                 }
+                Ok(CompletionFence::Signaled)
+            }
+            Self::Headless(_) => {
+                let _ = (surface, damage);
+                frame.present()?;
                 Ok(CompletionFence::Signaled)
             }
             Self::Drm(host) => Ok(host.compose_only(surface, frame)?),
@@ -520,6 +559,11 @@ impl Host {
                 }
                 Ok(CompletionFence::Signaled)
             }
+            Self::Headless(_) => {
+                let _ = (surface, damage, targets);
+                frame.present()?;
+                Ok(CompletionFence::Signaled)
+            }
             Self::Drm(host) => Ok(host.present_to(surface, frame, damage, targets)?),
         }
     }
@@ -535,7 +579,9 @@ impl Host {
         overlay: OverlayLayer<'_>,
     ) -> Result<CompletionFence, HostError> {
         match self {
-            Self::Nested(_) => Err(HostError::Drm(DrmError::ScanoutUnsupported)),
+            Self::Nested(_) | Self::Headless(_) => {
+                Err(HostError::Drm(DrmError::ScanoutUnsupported))
+            }
             Self::Drm(host) => Ok(host.present_with_overlay(surface, frame, damage, overlay)?),
         }
     }
@@ -547,7 +593,7 @@ impl Host {
     /// frame is on screen (startup, direct client scanout).
     pub fn presented_dmabuf(&self) -> Option<PresentedDmabuf> {
         match self {
-            Self::Nested(_) => None,
+            Self::Nested(_) | Self::Headless(_) => None,
             Self::Drm(host) => host.presented_dmabuf(),
         }
     }
@@ -563,7 +609,9 @@ impl Host {
         output: &str,
     ) -> Result<optics_gfx::Surface, HostError> {
         match self {
-            Self::Nested(_) => Err(HostError::Drm(DrmError::ScanoutUnsupported)),
+            Self::Nested(_) | Self::Headless(_) => {
+                Err(HostError::Drm(DrmError::ScanoutUnsupported))
+            }
             Self::Drm(host) => Ok(host.create_render_target(device, width, height, output)?),
         }
     }
@@ -572,6 +620,7 @@ impl Host {
     pub fn output_color_pipeline(&self, output: &str) -> tessera_desktop::output::ColorPipeline {
         match self {
             Self::Nested(host) => host.color_pipeline(),
+            Self::Headless(host) => host.color_pipeline(),
             Self::Drm(host) => host.output_color_pipeline(output),
         }
     }
@@ -584,7 +633,9 @@ impl Host {
         target: &str,
     ) -> Result<CompletionFence, HostError> {
         match self {
-            Self::Nested(_) => Err(HostError::Drm(DrmError::ScanoutUnsupported)),
+            Self::Nested(_) | Self::Headless(_) => {
+                Err(HostError::Drm(DrmError::ScanoutUnsupported))
+            }
             Self::Drm(host) => Ok(host.present_render_target(exported, target)?),
         }
     }
@@ -609,7 +660,9 @@ impl Host {
         overlays: &[OverlayLayer<'_>],
     ) -> Result<CompletionFence, HostError> {
         match self {
-            Self::Nested(_) => Err(HostError::Drm(DrmError::ScanoutUnsupported)),
+            Self::Nested(_) | Self::Headless(_) => {
+                Err(HostError::Drm(DrmError::ScanoutUnsupported))
+            }
             Self::Drm(host) => Ok(host.present_render_targets_with_overlays(targets, overlays)?),
         }
     }
@@ -622,7 +675,9 @@ impl Host {
         overlay: OverlayLayer<'_>,
     ) -> Result<CompletionFence, HostError> {
         match self {
-            Self::Nested(_) => Err(HostError::Drm(DrmError::ScanoutUnsupported)),
+            Self::Nested(_) | Self::Headless(_) => {
+                Err(HostError::Drm(DrmError::ScanoutUnsupported))
+            }
             Self::Drm(host) => Ok(host.present_overlay_only(overlay)?),
         }
     }
@@ -631,7 +686,7 @@ impl Host {
     /// Used to crop a mirror target from the source output's slice.
     pub fn output_source_rect(&self, connector: &str) -> Option<tessera_primitives::Rect> {
         match self {
-            Self::Nested(_) => None,
+            Self::Nested(_) | Self::Headless(_) => None,
             Self::Drm(host) => host.output_source_rect(connector),
         }
     }
@@ -648,7 +703,9 @@ impl Host {
         damage: Option<&[tessera_primitives::Rect]>,
     ) -> Result<CompletionFence, HostError> {
         match self {
-            Self::Nested(_) => Err(HostError::Drm(DrmError::ScanoutUnsupported)),
+            Self::Nested(_) | Self::Headless(_) => {
+                Err(HostError::Drm(DrmError::ScanoutUnsupported))
+            }
             Self::Drm(host) => Ok(host.present_scanout(candidate, target, damage)?),
         }
     }
@@ -658,7 +715,7 @@ impl Host {
     /// of blocking every other output.
     pub fn output_presentation_pending(&self, connector: &str) -> bool {
         match self {
-            Self::Nested(_) => false,
+            Self::Nested(_) | Self::Headless(_) => false,
             Self::Drm(host) => host.output_presentation_pending(connector),
         }
     }
@@ -666,14 +723,16 @@ impl Host {
     /// Whether compositor render-target exports should use explicit sync fences.
     pub fn explicit_sync(&self) -> bool {
         match self {
-            Self::Nested(_) => false,
+            Self::Nested(_) | Self::Headless(_) => false,
             Self::Drm(host) => host.explicit_sync(),
         }
     }
 
     pub fn present_cursor(&mut self) -> Result<(), HostError> {
         match self {
-            Self::Nested(_) => Err(HostError::Drm(DrmError::ScanoutUnsupported)),
+            Self::Nested(_) | Self::Headless(_) => {
+                Err(HostError::Drm(DrmError::ScanoutUnsupported))
+            }
             Self::Drm(host) => Ok(host.present_cursor()?),
         }
     }
@@ -681,6 +740,7 @@ impl Host {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Nested(_) => "nested",
+            Self::Headless(_) => "headless",
             Self::Drm(_) => "drm",
         }
     }
@@ -700,6 +760,7 @@ impl Host {
     pub fn presentation_pending(&self) -> bool {
         match self {
             Self::Nested(host) => host.presentation_pending(),
+            Self::Headless(_) => false,
             Self::Drm(host) => host.presentation_pending(),
         }
     }
@@ -707,9 +768,11 @@ impl Host {
     /// Whether the cursor must be painted into the primary framebuffer.
     /// Direct DRM normally uses dedicated KMS cursor planes; it falls back to
     /// software composition if any active output lacks a compatible plane or
-    /// cursor framebuffer allocation failed.
+    /// cursor framebuffer allocation failed. Headless outputs have no host
+    /// cursor plane and compose the cursor into the offscreen image.
     pub fn uses_software_cursor(&self) -> bool {
-        matches!(self, Self::Drm(host) if !host.hardware_cursor_supported())
+        matches!(self, Self::Headless(_))
+            || matches!(self, Self::Drm(host) if !host.hardware_cursor_supported())
     }
 
     pub fn supports_hardware_cursor(&self) -> bool {
@@ -720,7 +783,7 @@ impl Host {
     /// cursor plane, or `None` when hardware cursors are unavailable.
     pub fn hardware_cursor_extent(&self) -> Option<(u32, u32)> {
         match self {
-            Self::Nested(_) => None,
+            Self::Nested(_) | Self::Headless(_) => None,
             Self::Drm(host) => host.hardware_cursor_extent(),
         }
     }
@@ -738,7 +801,7 @@ impl Host {
     /// presentation owns no KMS planes, so there is nothing to retry.
     pub fn poll_hardware_cursor_retry(&mut self) -> bool {
         match self {
-            Self::Nested(_) => false,
+            Self::Nested(_) | Self::Headless(_) => false,
             Self::Drm(host) => host.poll_hardware_cursor_retry(),
         }
     }
@@ -757,7 +820,7 @@ impl Host {
     /// can paint a software fallback in the same frame after any failure.
     pub fn set_hardware_cursor(&mut self, cursor: Option<HardwareCursor<'_>>) -> bool {
         match self {
-            Self::Nested(_) => false,
+            Self::Nested(_) | Self::Headless(_) => false,
             Self::Drm(host) => {
                 if !host.hardware_cursor_supported() {
                     return false;
@@ -778,7 +841,7 @@ impl Host {
     /// scanout (the outer compositor does), so it reports `false`.
     pub fn supports_scanout(&self, fourcc: u32, modifier: u64) -> bool {
         match self {
-            Self::Nested(_) => false,
+            Self::Nested(_) | Self::Headless(_) => false,
             Self::Drm(host) => host.supports_scanout(fourcc, modifier),
         }
     }
@@ -794,7 +857,7 @@ impl Host {
     /// Borrow DRM capabilities without cloning per-plane modifier tables.
     pub fn overlay_planes(&self) -> impl Iterator<Item = OverlayPlaneInfo<'_>> {
         let drm = match self {
-            Self::Nested(_) => None,
+            Self::Nested(_) | Self::Headless(_) => None,
             Self::Drm(host) => Some(host),
         };
         drm.into_iter().flat_map(|host| host.overlay_planes())
@@ -815,7 +878,7 @@ impl Host {
     /// backend now has VRR enabled there; nested presentation has no CRTC.
     pub fn set_output_vrr(&mut self, output: &str, enabled: bool) -> bool {
         match self {
-            Self::Nested(_) => false,
+            Self::Nested(_) | Self::Headless(_) => false,
             Self::Drm(host) => host.set_output_vrr(output, enabled),
         }
     }
@@ -840,7 +903,9 @@ impl Host {
     /// presentation owns no KMS planes.
     pub fn probe_overlay(&mut self, layer: &OverlayLayer<'_>) -> Result<(), HostError> {
         match self {
-            Self::Nested(_) => Err(HostError::Drm(DrmError::ScanoutUnsupported)),
+            Self::Nested(_) | Self::Headless(_) => {
+                Err(HostError::Drm(DrmError::ScanoutUnsupported))
+            }
             Self::Drm(host) => Ok(host.probe_overlay(layer)?),
         }
     }
@@ -854,14 +919,14 @@ impl Host {
         &self,
     ) -> HashMap<String, (u64, Vec<tessera_primitives::dmabuf::DmabufFormat>)> {
         match self {
-            Self::Nested(_) => HashMap::new(),
+            Self::Nested(_) | Self::Headless(_) => HashMap::new(),
             Self::Drm(host) => host.output_dmabuf_scanout(),
         }
     }
 
     pub fn dmabuf_scanout_formats(&self) -> Vec<tessera_primitives::dmabuf::DmabufFormat> {
         match self {
-            Self::Nested(_) => Vec::new(),
+            Self::Nested(_) | Self::Headless(_) => Vec::new(),
             Self::Drm(host) => host.dmabuf_scanout_formats(),
         }
     }
@@ -869,7 +934,7 @@ impl Host {
     /// Linux `dev_t` of the KMS node targeted by the SCANOUT feedback tranche.
     pub fn dmabuf_scanout_device(&self) -> Option<u64> {
         match self {
-            Self::Nested(_) => None,
+            Self::Nested(_) | Self::Headless(_) => None,
             Self::Drm(host) => host.dmabuf_feedback_device(),
         }
     }
@@ -885,7 +950,7 @@ impl Host {
             return Some(device);
         }
         match self {
-            Self::Nested(_) => None,
+            Self::Nested(_) | Self::Headless(_) => None,
             Self::Drm(host) => host.dmabuf_feedback_device(),
         }
     }
@@ -912,6 +977,7 @@ impl Backend for Host {
     fn size(&self) -> Size {
         match self {
             Self::Nested(host) => host.size(),
+            Self::Headless(host) => host.size(),
             Self::Drm(host) => host.size(),
         }
     }
@@ -919,6 +985,7 @@ impl Backend for Host {
     fn physical_size(&self) -> (u32, u32) {
         match self {
             Self::Nested(host) => host.physical_size(),
+            Self::Headless(host) => host.physical_size(),
             Self::Drm(host) => host.physical_size(),
         }
     }
@@ -926,6 +993,7 @@ impl Backend for Host {
     fn scale(&self) -> f32 {
         match self {
             Self::Nested(host) => host.scale(),
+            Self::Headless(host) => host.scale(),
             Self::Drm(host) => host.scale(),
         }
     }
@@ -933,6 +1001,7 @@ impl Backend for Host {
     fn size_u32(&self) -> (u32, u32) {
         match self {
             Self::Nested(host) => host.size_u32(),
+            Self::Headless(host) => host.size_u32(),
             Self::Drm(host) => host.size_u32(),
         }
     }
@@ -940,6 +1009,7 @@ impl Backend for Host {
     fn output_infos(&self) -> Vec<tessera_desktop::output::OutputInfo> {
         match self {
             Self::Nested(host) => host.output_infos(),
+            Self::Headless(host) => host.output_infos(),
             Self::Drm(host) => host.output_infos(),
         }
     }
@@ -951,6 +1021,7 @@ impl Backend for Host {
     ) {
         match self {
             Self::Nested(host) => host.set_configured_topology(topology, policies),
+            Self::Headless(host) => host.set_configured_topology(topology, policies),
             Self::Drm(host) => host.set_configured_topology(topology, policies),
         }
     }
@@ -958,6 +1029,7 @@ impl Backend for Host {
     fn set_configured_modes(&mut self, modes: HashMap<String, ModeSpec>) {
         match self {
             Self::Nested(host) => host.set_configured_modes(modes),
+            Self::Headless(host) => host.set_configured_modes(modes),
             Self::Drm(host) => host.set_configured_modes(modes),
         }
     }
@@ -968,6 +1040,7 @@ impl Backend for Host {
     ) {
         match self {
             Self::Nested(host) => host.set_configured_color_policies(policies),
+            Self::Headless(host) => host.set_configured_color_policies(policies),
             Self::Drm(host) => host.set_configured_color_policies(policies),
         }
     }
@@ -975,6 +1048,7 @@ impl Backend for Host {
     fn set_configured_icc_profiles(&mut self, profiles: HashMap<String, String>) {
         match self {
             Self::Nested(host) => host.set_configured_icc_profiles(profiles),
+            Self::Headless(host) => host.set_configured_icc_profiles(profiles),
             Self::Drm(host) => host.set_configured_icc_profiles(profiles),
         }
     }
@@ -982,6 +1056,7 @@ impl Backend for Host {
     fn set_gamma_gains(&mut self, gains: Option<[f32; 3]>) {
         match self {
             Self::Nested(host) => host.set_gamma_gains(gains),
+            Self::Headless(host) => host.set_gamma_gains(gains),
             Self::Drm(host) => host.set_gamma_gains(gains),
         }
     }
@@ -989,6 +1064,7 @@ impl Backend for Host {
     fn color_pipeline(&self) -> tessera_desktop::output::ColorPipeline {
         match self {
             Self::Nested(host) => host.color_pipeline(),
+            Self::Headless(host) => host.color_pipeline(),
             Self::Drm(host) => host.color_pipeline(),
         }
     }
@@ -996,6 +1072,7 @@ impl Backend for Host {
     fn set_input_config(&mut self, config: InputConfig) -> InputStatus {
         match self {
             Self::Nested(host) => host.set_input_config(config),
+            Self::Headless(host) => host.set_input_config(config),
             Self::Drm(host) => host.set_input_config(config),
         }
     }
@@ -1003,6 +1080,7 @@ impl Backend for Host {
     fn input_status(&self) -> InputStatus {
         match self {
             Self::Nested(host) => host.input_status(),
+            Self::Headless(host) => host.input_status(),
             Self::Drm(host) => host.input_status(),
         }
     }
@@ -1010,6 +1088,7 @@ impl Backend for Host {
     fn dispatch(&mut self) -> bool {
         match self {
             Self::Nested(host) => host.dispatch(),
+            Self::Headless(host) => host.dispatch(),
             Self::Drm(host) => host.dispatch(),
         }
     }
@@ -1017,6 +1096,7 @@ impl Backend for Host {
     fn dispatch_nonblocking(&mut self) -> bool {
         match self {
             Self::Nested(host) => host.dispatch_nonblocking(),
+            Self::Headless(host) => host.dispatch_nonblocking(),
             Self::Drm(host) => host.dispatch_nonblocking(),
         }
     }
@@ -1024,6 +1104,7 @@ impl Backend for Host {
     fn dispatch_timeout(&mut self, timeout: Duration) -> bool {
         match self {
             Self::Nested(host) => host.dispatch_timeout(timeout),
+            Self::Headless(host) => host.dispatch_timeout(timeout),
             Self::Drm(host) => host.dispatch_timeout(timeout),
         }
     }
@@ -1031,6 +1112,7 @@ impl Backend for Host {
     fn set_wakeup_fd(&mut self, fd: std::os::fd::RawFd) {
         match self {
             Self::Nested(host) => host.set_wakeup_fd(fd),
+            Self::Headless(host) => host.set_wakeup_fd(fd),
             Self::Drm(host) => host.set_wakeup_fd(fd),
         }
     }
@@ -1038,6 +1120,7 @@ impl Backend for Host {
     fn take_input(&mut self) -> Vec<InputEvent> {
         match self {
             Self::Nested(host) => host.take_input(),
+            Self::Headless(host) => host.take_input(),
             Self::Drm(host) => host.take_input(),
         }
     }
@@ -1045,6 +1128,7 @@ impl Backend for Host {
     fn take_resize(&mut self) -> Option<Size> {
         match self {
             Self::Nested(host) => host.take_resize(),
+            Self::Headless(host) => host.take_resize(),
             Self::Drm(host) => host.take_resize(),
         }
     }
@@ -1052,6 +1136,7 @@ impl Backend for Host {
     fn surface_needs_recreate(&self) -> bool {
         match self {
             Self::Nested(host) => host.surface_needs_recreate(),
+            Self::Headless(host) => host.surface_needs_recreate(),
             Self::Drm(host) => host.surface_needs_recreate(),
         }
     }
@@ -1059,6 +1144,7 @@ impl Backend for Host {
     fn set_text_input_state(&mut self, state: TextInputState) {
         match self {
             Self::Nested(host) => host.set_text_input_state(state),
+            Self::Headless(host) => host.set_text_input_state(state),
             Self::Drm(host) => host.set_text_input_state(state),
         }
     }
@@ -1066,6 +1152,7 @@ impl Backend for Host {
     fn take_text_input(&mut self) -> Vec<TextInputEvent> {
         match self {
             Self::Nested(host) => host.take_text_input(),
+            Self::Headless(host) => host.take_text_input(),
             Self::Drm(host) => host.take_text_input(),
         }
     }
@@ -1073,6 +1160,7 @@ impl Backend for Host {
     fn take_pointer_gestures(&mut self) -> Vec<PointerGestureEvent> {
         match self {
             Self::Nested(host) => host.take_pointer_gestures(),
+            Self::Headless(host) => host.take_pointer_gestures(),
             Self::Drm(host) => host.take_pointer_gestures(),
         }
     }
@@ -1080,6 +1168,7 @@ impl Backend for Host {
     fn set_cursor_shape(&mut self, shape: u32) {
         match self {
             Self::Nested(host) => host.set_cursor_shape(shape),
+            Self::Headless(host) => host.set_cursor_shape(shape),
             Self::Drm(host) => host.set_cursor_shape(shape),
         }
     }
@@ -1087,6 +1176,7 @@ impl Backend for Host {
     fn hide_cursor(&mut self) {
         match self {
             Self::Nested(host) => host.hide_cursor(),
+            Self::Headless(host) => host.hide_cursor(),
             Self::Drm(host) => host.hide_cursor(),
         }
     }
@@ -1094,6 +1184,7 @@ impl Backend for Host {
     fn set_buffer_scale(&self) {
         match self {
             Self::Nested(host) => host.set_buffer_scale(),
+            Self::Headless(host) => host.set_buffer_scale(),
             Self::Drm(host) => host.set_buffer_scale(),
         }
     }
@@ -1101,28 +1192,31 @@ impl Backend for Host {
     fn is_active(&self) -> bool {
         match self {
             Self::Nested(host) => host.is_active(),
+            Self::Headless(host) => host.is_active(),
             Self::Drm(host) => host.is_active(),
         }
     }
 
     fn outputs_powered(&self) -> bool {
         match self {
-            Self::Nested(_) => true,
+            Self::Nested(_) | Self::Headless(_) => true,
             Self::Drm(host) => host.outputs_powered(),
         }
     }
 
     fn presentation_target_ready(&self) -> bool {
         match self {
-            Self::Nested(_) => true,
+            Self::Nested(_) | Self::Headless(_) => true,
             Self::Drm(host) => host.presentation_target_ready(),
         }
     }
 
     fn set_outputs_powered(&mut self, powered: bool) -> Result<(), String> {
         match self {
-            Self::Nested(_) if powered => Ok(()),
-            Self::Nested(_) => Err("output power control is unavailable in nested mode".into()),
+            Self::Nested(_) | Self::Headless(_) if powered => Ok(()),
+            Self::Nested(_) | Self::Headless(_) => {
+                Err("output power control is unavailable on this backend".into())
+            }
             Self::Drm(host) => host
                 .set_outputs_powered(powered)
                 .map_err(|error| error.to_string()),
@@ -1131,9 +1225,8 @@ impl Backend for Host {
 
     fn switch_vt(&mut self, vt: i32) {
         match self {
-            // The nested backend shares the host's session; VT switching is
-            // the host compositor's business.
-            Self::Nested(_) => {}
+            // Nested and headless backends do not own a physical VT.
+            Self::Nested(_) | Self::Headless(_) => {}
             Self::Drm(host) => host.switch_vt(vt),
         }
     }
@@ -1150,6 +1243,10 @@ mod tests {
         assert_eq!(
             "nested".parse::<BackendKind>().unwrap(),
             BackendKind::Nested
+        );
+        assert_eq!(
+            "headless".parse::<BackendKind>().unwrap(),
+            BackendKind::Headless
         );
         assert!("x11".parse::<BackendKind>().is_err());
     }

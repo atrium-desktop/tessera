@@ -256,6 +256,7 @@ impl Canvas {
 fn main() -> Result<(), Box<dyn Error>> {
     let mut frames = 241;
     let mut stall_at = None;
+    let mut replace_at = None;
     let mut args = std::env::args().skip(1).peekable();
     if args.next_if(|s| s == "--scene").is_some() {
         return scene::run(args);
@@ -263,12 +264,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--frames" => frames = args.next().ok_or("missing frame count")?.parse::<usize>()?,
+            "--replace-at" => {
+                replace_at = Some(
+                    args.next()
+                        .ok_or("missing replacement frame")?
+                        .parse::<usize>()?,
+                )
+            }
             "--stall-at" => {
                 stall_at = Some(args.next().ok_or("missing stall frame")?.parse::<usize>()?)
             }
             "--help" | "-h" => {
                 println!(
-                    "tessera-window-pace [--frames N] [--stall-at FRAME]\ntessera-window-pace --scene Pattern|Cover WIDTH HEIGHT SOCKET\nEmits a JSONL capture after N numbered wl_shm frames. --stall-at delays one commit by 25 ms."
+                    "tessera-window-pace [--frames N] [--stall-at FRAME | --replace-at FRAME]\ntessera-window-pace --scene Pattern|Cover WIDTH HEIGHT SOCKET\nEmits a JSONL capture after N numbered wl_shm frames. --stall-at delays one commit by 25 ms."
                 );
                 return Ok(());
             }
@@ -279,6 +287,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("require 2..1048575 frames and a stall frame in 2..=frames".into());
     }
 
+    if replace_at.is_some_and(|n| !(2..=frames).contains(&n) || stall_at.is_some()) {
+        return Err("require one replacement in 2..=frames without a stall".into());
+    }
     let conn = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<State>(&conn)?;
     let qh = queue.handle();
@@ -286,15 +297,42 @@ fn main() -> Result<(), Box<dyn Error>> {
     let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ())?;
     let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=1, ())?;
     let presentation: wp_presentation::WpPresentation = globals.bind(&qh, 1..=1, ())?;
-    let surface = compositor.create_surface(&qh, ());
-    let xdg = wm.get_xdg_surface(&surface, &qh, ());
-    let window = xdg.get_toplevel(&qh, ());
-    window.set_app_id(APP_ID.into());
-    window.set_title("Tessera Window Pace".into());
-    window.set_min_size(WIDTH as i32, HEIGHT as i32);
-    window.set_max_size(WIDTH as i32, HEIGHT as i32);
+    let create = |app: &str| {
+        let surface = compositor.create_surface(&qh, ());
+        let xdg = wm.get_xdg_surface(&surface, &qh, ());
+        let window = xdg.get_toplevel(&qh, ());
+        window.set_app_id(app.into());
+        window.set_title("Tessera Window Pace".into());
+        window.set_min_size(WIDTH as i32, HEIGHT as i32);
+        window.set_max_size(WIDTH as i32, HEIGHT as i32);
+        (surface, xdg, window)
+    };
+    // Configure the successor without a buffer. Its first map and the old
+    // role's destruction will share a single client flush.
+    let mut successor = if replace_at.is_some() {
+        let next = create("org.tessera.ReplaceAfter");
+        next.0.commit();
+        let mut pending = State::default();
+        while !pending.configured && !pending.closed {
+            queue.blocking_dispatch(&mut pending)?;
+        }
+        if pending.closed {
+            return Err("replacement closed before configure".into());
+        }
+        Some((next, pending.clock_id))
+    } else {
+        None
+    };
+    let app = if replace_at.is_some() {
+        "org.tessera.ReplaceBefore"
+    } else {
+        APP_ID
+    };
+    let (mut surface, xdg, window) = create(app);
+    let original_id = surface.id().protocol_id();
     let mut canvas = Canvas::new(&shm, &qh)?;
     let mut state = State {
+        clock_id: successor.as_ref().and_then(|(_, clock)| *clock),
         samples: Vec::with_capacity(frames),
         ..State::default()
     };
@@ -315,8 +353,15 @@ fn main() -> Result<(), Box<dyn Error>> {
                     std::thread::sleep(Duration::from_millis(25));
                 }
                 canvas.draw(slot, serial)?;
+                if replace_at == Some(serial) {
+                    let ((next, _, _), _) = successor.take().ok_or("missing successor")?;
+                    window.destroy();
+                    xdg.destroy();
+                    surface.destroy();
+                    surface = next;
+                }
                 surface.attach(Some(&canvas.buffers[slot]), 0, 0);
-                if index == 0 {
+                if index == 0 || replace_at == Some(serial) {
                     surface.damage(0, 0, WIDTH as i32, HEIGHT as i32);
                 } else {
                     surface.damage(
@@ -351,8 +396,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     writeln!(
         out,
         "{}",
-        json!({"format":"tessera-window-pace-v1", "app_id":APP_ID,
-        "surface":surface.id().protocol_id(), "clock_id":state.clock_id, "frames":frames, "stall_at":stall_at,
+        json!({"format":"tessera-window-pace-v1", "app_id":app, "replace_at":replace_at,
+        "surface":original_id, "clock_id":state.clock_id, "frames":frames, "stall_at":stall_at,
         "submitted":state.samples.len(), "completed":state.completed})
     )?;
     for (index, s) in state.samples.iter().enumerate() {

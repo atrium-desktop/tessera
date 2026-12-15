@@ -29,7 +29,7 @@ fn picture(server: &Server) -> Option<(usize, u64, usize)> {
     Some((f.id, f.generation, number))
 }
 
-fn start(work: &Path, count: usize) -> (Server, Probe, PathBuf) {
+fn start(work: &Path, count: usize, replace_at: Option<usize>) -> (Server, Probe, PathBuf) {
     let trace = work.join("client.jsonl");
     let mut server = Server::new_without_listener().unwrap();
     server.set_output_geometry(OutputGeometry {
@@ -41,8 +41,12 @@ fn start(work: &Path, count: usize) -> (Server, Probe, PathBuf) {
         ..Default::default()
     });
     let socket = OwnedFd::from(server.connect_client().unwrap());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tessera-window-pace"));
+    if let Some(index) = replace_at {
+        command.args(["--replace-at", &index.to_string()]);
+    }
     let child = Probe(
-        Command::new(env!("CARGO_BIN_EXE_tessera-window-pace"))
+        command
             .args(["--frames", &count.to_string()])
             .env("WAYLAND_SOCKET", "0")
             .env_remove("WAYLAND_DISPLAY")
@@ -72,7 +76,7 @@ fn numbered_pixels_follow_visible_callbacks_through_final_feedback() {
     const WORK: &str = "TESSERA_TEST_WINDOW_PACE_DIR";
     if let Some(work) = std::env::var_os(WORK) {
         tessera_env::init("warn");
-        drive_numbered_pixels(Path::new(&work), COUNT);
+        drive_numbered_pixels(Path::new(&work), COUNT, None);
         return;
     }
     let work = tempfile::tempdir().unwrap();
@@ -89,29 +93,234 @@ fn numbered_pixels_follow_visible_callbacks_through_final_feedback() {
         "{}",
         fs::read_to_string(&trace).unwrap()
     );
-    let result = Command::new("python3")
-        .arg("-B")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/analyze-window-pace.py"))
-        .arg(trace)
-        .arg("--reference")
-        .arg(work.path().join("client.jsonl"))
-        .args(["--wayland-only", "--refresh-mhz", "120000"])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let summary: Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(summary["scope"], "wayland");
-    assert_eq!(summary["frames"], COUNT);
+    verify_wayland_trace(&trace, &work.path().join("client.jsonl"), COUNT, 120_000);
 }
 
-fn drive_numbered_pixels(work: &Path, count: usize) {
-    let (mut server, mut child, _) = start(work, count);
+fn parse_kv_fields(text: &str) -> std::collections::HashMap<&str, &str> {
+    text.split_whitespace()
+        .filter_map(|token| token.split_once('='))
+        .collect()
+}
+
+struct AppFrameEvent<'a> {
+    mono_ns: u64,
+    window: u64,
+    app: &'a str,
+    surface: u64,
+    generation: u64,
+    event: &'a str,
+    detail: &'a str,
+}
+
+fn parse_app_frame(msg: &str) -> Option<AppFrameEvent<'_>> {
+    let rest = msg.strip_prefix("mono_ns=")?;
+    let (mono_str, rest) = rest.split_once(" window=")?;
+    let (win_str, rest) = rest.split_once(" app=\"")?;
+    let (app, rest) = rest.split_once("\" surface=")?;
+    let (surf_str, rest) = rest.split_once(" generation=")?;
+    let (gen_str, rest) = rest.split_once(" event=")?;
+    let (event, detail) = rest.split_once(' ').unwrap_or((rest, ""));
+    Some(AppFrameEvent {
+        mono_ns: mono_str.parse().ok()?,
+        window: win_str.parse().ok()?,
+        app,
+        surface: surf_str.parse().ok()?,
+        generation: gen_str.parse().ok()?,
+        event,
+        detail,
+    })
+}
+
+fn verify_wayland_trace(
+    log_path: &Path,
+    client_path: &Path,
+    expected_frames: usize,
+    refresh_mhz: u64,
+) {
+    use std::collections::{HashMap, HashSet};
+
+    let client_rows = records(client_path);
+    let header = &client_rows[0];
+    let samples = &client_rows[1..];
+    assert_eq!(header["format"], "tessera-window-pace-v1");
+    assert_eq!(header["app_id"], "org.tessera.WindowPace");
+    assert_eq!(header["clock_id"], 1);
+    assert_eq!(header["frames"].as_u64(), Some(expected_frames as u64));
+    assert_eq!(header["submitted"].as_u64(), Some(expected_frames as u64));
+    assert_eq!(header["completed"].as_u64(), Some(expected_frames as u64));
+    assert!(header["stall_at"].is_null());
+    assert_eq!(samples.len(), expected_frames);
+    let surface = header["surface"].as_u64().unwrap();
+    let app_id = header["app_id"].as_str().unwrap();
+
+    for (idx, sample) in samples.iter().enumerate() {
+        let serial = (idx + 1) as u64;
+        assert_eq!(sample["serial"].as_u64(), Some(serial));
+        let trigger = sample["trigger_ns"].as_u64().unwrap();
+        let commit = sample["commit_ns"].as_u64().unwrap();
+        let feedback = sample["feedback_ns"].as_u64().unwrap();
+        let received = sample["received_ns"].as_u64().unwrap();
+        let refresh_ns = sample["refresh_ns"].as_u64().unwrap();
+        assert!(0 < trigger && trigger <= commit && commit <= feedback && feedback <= received);
+        assert!(
+            (u128::from(refresh_ns) * u128::from(refresh_mhz)).abs_diff(1_000_000_000_000)
+                <= 10_000_000_000,
+            "frame {serial} refresh mismatch"
+        );
+    }
+
+    let log_text = fs::read_to_string(log_path).unwrap();
+    let messages: Vec<String> = log_text
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .filter_map(|line| {
+            let record: Value = serde_json::from_str(line).unwrap();
+            (record["target"] == "tessera::app_frame" && record["level"] == "TRACE")
+                .then(|| record["message"].as_str().unwrap().to_string())
+        })
+        .collect();
+
+    let first_key = (
+        samples[0]["feedback_ns"].as_u64().unwrap(),
+        samples[0]["sequence"].as_u64().unwrap(),
+        samples[0]["feedback"].as_u64().unwrap(),
+    );
+    let mut windows = HashSet::new();
+    for msg in &messages {
+        let Some(ev) = parse_app_frame(msg) else {
+            continue;
+        };
+        if ev.app != app_id || ev.surface != surface || ev.event != "feedback" {
+            continue;
+        }
+        let kv = parse_kv_fields(ev.detail);
+        let key = (
+            ev.mono_ns,
+            kv["sequence"].parse::<u64>().unwrap(),
+            kv["feedback"].parse::<u64>().unwrap(),
+        );
+        if key == first_key {
+            windows.insert(ev.window);
+        }
+    }
+    assert_eq!(
+        windows.len(),
+        1,
+        "expected unique reference window in trace"
+    );
+    let window = *windows.iter().next().unwrap();
+
+    let mut pending: HashMap<u64, (u64, u64, String)> = HashMap::new();
+    let mut rows = Vec::new();
+    let mut grants = Vec::new();
+    for msg in &messages {
+        let Some(ev) = parse_app_frame(msg) else {
+            continue;
+        };
+        if ev.window != window || ev.surface != surface {
+            continue;
+        }
+        let kv = parse_kv_fields(ev.detail);
+        match ev.event {
+            "commit" => {
+                if let Some((_, after)) = ev.detail.split_once("feedback_ids=[")
+                    && let Some((ids, _)) = after.split_once(']')
+                {
+                    for raw in ids.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        let id: u64 = raw.parse().unwrap();
+                        assert!(
+                            pending
+                                .insert(
+                                    id,
+                                    (ev.mono_ns, ev.generation, kv["attachment"].to_string())
+                                )
+                                .is_none(),
+                            "duplicate open commit for feedback {id}"
+                        );
+                    }
+                }
+            }
+            "feedback" | "discard" => {
+                let id: u64 = kv["feedback"].parse().unwrap();
+                let (surface_commit_ns, commit_generation, attachment) =
+                    pending.remove(&id).expect("missing commit for feedback");
+                let sequence = kv.get("sequence").and_then(|v| v.parse::<u64>().ok());
+                rows.push((
+                    ev.event.to_string(),
+                    attachment,
+                    surface_commit_ns,
+                    commit_generation,
+                    ev.mono_ns,
+                    sequence,
+                    id,
+                    ev.generation,
+                ));
+            }
+            "callback" => {
+                assert_eq!(kv.get("visible").copied(), Some("true"));
+                assert_eq!(kv.get("count").copied(), Some("1"));
+                grants.push((ev.mono_ns, ev.generation));
+            }
+            _ => {}
+        }
+    }
+
+    assert_eq!(
+        rows.len(),
+        samples.len(),
+        "server/client terminal event count mismatch"
+    );
+    for (idx, (sample, row)) in samples.iter().zip(&rows).enumerate() {
+        let (
+            outcome,
+            attachment,
+            surface_commit_ns,
+            commit_generation,
+            feedback_ns,
+            sequence,
+            feedback,
+            generation,
+        ) = row;
+        assert_eq!(outcome, "feedback");
+        assert_eq!(attachment, "buffer");
+        assert_eq!(
+            (*feedback_ns, sequence.unwrap(), *feedback),
+            (
+                sample["feedback_ns"].as_u64().unwrap(),
+                sample["sequence"].as_u64().unwrap(),
+                sample["feedback"].as_u64().unwrap(),
+            )
+        );
+        assert!(
+            sample["commit_ns"].as_u64().unwrap() <= *surface_commit_ns
+                && *surface_commit_ns <= *feedback_ns
+        );
+        assert_eq!(*generation, commit_generation.wrapping_add(1));
+        if idx > 0 {
+            assert_eq!(*commit_generation, rows[idx - 1].7);
+        }
+    }
+    assert_eq!(
+        grants.len(),
+        rows.len() - 1,
+        "visible callback count mismatch"
+    );
+    for ((row, next_sample), (grant_ns, grant_gen)) in rows.iter().zip(&samples[1..]).zip(&grants) {
+        assert_eq!(*grant_gen, row.7);
+        assert!(row.2 <= *grant_ns && *grant_ns <= next_sample["trigger_ns"].as_u64().unwrap());
+    }
+}
+
+#[test]
+fn replacement_delivers_numbered_pixels_on_a_new_surface() {
+    let work = tempfile::tempdir().unwrap();
+    drive_numbered_pixels(work.path(), 24, Some(12));
+}
+
+fn drive_numbered_pixels(work: &Path, count: usize, replace_at: Option<usize>) {
+    let (mut server, mut child, _) = start(work, count, replace_at);
     let start_ms = server.monotonic_ms();
-    let mut generation = None;
+    let mut previous = None;
     for expected in 1..=count {
         let mut sampled = None;
         assert!(
@@ -123,13 +332,16 @@ fn drive_numbered_pixels(work: &Path, count: usize) {
                     fs::read_to_string(work.join("client.stderr")).unwrap()
                 );
                 sampled = picture(&server);
-                sampled.is_some_and(|(_, g, _)| Some(g) != generation)
+                sampled.is_some_and(|(id, g, _)| Some((id, g)) != previous)
             }),
             "missing frame {expected}"
         );
         let (surface, next_generation, number) = sampled.unwrap();
         assert_eq!(number, expected);
-        generation = Some(next_generation);
+        if let Some((last, _)) = previous {
+            assert_eq!(last != surface, Some(expected) == replace_at);
+        }
+        previous = Some((surface, next_generation));
         if expected == 5 {
             // Dispatch the socket while withholding feedback and callback.
             // The previous pixels and generation must persist across polls.
@@ -165,12 +377,12 @@ fn drive_numbered_pixels(work: &Path, count: usize) {
 #[test]
 fn a_disconnect_preserves_the_outstanding_commit() {
     let work = tempfile::tempdir().unwrap();
-    let (mut server, mut child, trace) = start(work.path(), 8);
+    let (mut server, mut child, trace) = start(work.path(), 8, None);
     assert!(wait_until(Duration::from_secs(3), || {
         server.dispatch();
         picture(&server).is_some_and(|(_, _, n)| n == 1)
     }));
-    // The same interruption used by the VT runner on timeout. No callback or
+    // Simulates an abrupt compositor disconnect on timeout. No callback or
     // feedback has been delivered for the outstanding first picture.
     drop(server);
     assert!(wait_until(Duration::from_secs(3), || child

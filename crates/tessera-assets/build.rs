@@ -37,7 +37,7 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
 
 fn generate_embedded_cursors() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let cursors_root = manifest_dir.join("../../assets/cursors");
+    let cursors_root = manifest_dir.join("assets/cursors");
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
     let themes = [

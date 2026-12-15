@@ -186,7 +186,7 @@ pub enum HotZoneTrigger {
 pub enum HotZoneTarget {
     /// Application Dock (edges only; adapts to horizontal or vertical layout).
     Dock,
-    /// Read-only transient Glance HUD (clock, workspace, ambient system readings).
+    /// Glance HUD: its always-visible marker and the card it opens (ADR-0312).
     GlanceHud,
     /// Window and workspace Overview.
     Overview,
@@ -237,9 +237,11 @@ impl HotZoneTarget {
                 allowed_slots: HotZoneSlotMask::EDGES,
                 default_trigger: HotZoneTrigger::Hover,
             },
+            // A pass along the edge must not raise it (ADR-0312): its marker
+            // already answers the common question, so the card is a click.
             HotZoneTarget::GlanceHud => HotZoneCapability {
                 allowed_slots: HotZoneSlotMask::ALL,
-                default_trigger: HotZoneTrigger::Hover,
+                default_trigger: HotZoneTrigger::Click,
             },
             HotZoneTarget::Overview => HotZoneCapability {
                 allowed_slots: HotZoneSlotMask::ALL,
@@ -569,6 +571,13 @@ impl HotZonePolicy {
                     || binding.secondary == Some(HotZoneTarget::Dock)
             })
             .map(|binding| binding.slot)
+    }
+
+    /// Where a component is mounted: its primary binding, if any. A
+    /// secondary (right-click) action is a shortcut, not a mount.
+    #[must_use]
+    pub fn mount_of(&self, target: HotZoneTarget) -> Option<HotZoneBinding> {
+        self.bindings.iter().copied().find(|b| b.target == target)
     }
 
     /// The binding at a specific edge position. Corners use `Center`.

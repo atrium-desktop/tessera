@@ -513,6 +513,31 @@ pub fn release_inherited_affinity(plan: &SchedPlan) -> std::io::Result<()> {
     Ok(())
 }
 
+// Short interactive bursts (input, rendering and driver submissions) share
+// one refresh budget. Request a shorter fair-class slice for supervised UI
+// children only. This is a latency hint, not a CPU reservation. Linux may
+// ignore sched_runtime for SCHED_OTHER or reject it on older kernels.
+#[cfg(target_os = "linux")]
+const UI_SLICE_NS: u64 = 250_000;
+
+#[cfg(target_os = "linux")]
+fn try_ui_schedule(nice: i32) -> bool {
+    let attr = libc::sched_attr {
+        size: std::mem::size_of::<libc::sched_attr>() as u32,
+        sched_policy: libc::SCHED_OTHER as u32,
+        sched_flags: 0,
+        sched_nice: nice,
+        sched_priority: 0,
+        sched_runtime: UI_SLICE_NS,
+        sched_deadline: 0,
+        sched_period: 0,
+    };
+    // SAFETY: direct Linux syscall on the calling thread. The kernel reads
+    // the initialized version-zero structure synchronously. No allocation,
+    // logging or locks are permitted in the forked child.
+    unsafe { libc::syscall(libc::SYS_sched_setattr, 0, &attr, 0) == 0 }
+}
+
 /// Prepare a supervised session child (`tessera-shell`, `tessera-lock`,
 /// `tessera-idle`) between `fork` and `exec`.
 ///
@@ -523,15 +548,18 @@ pub fn release_inherited_affinity(plan: &SchedPlan) -> std::io::Result<()> {
 /// `RLIMIT_NICE`), falls back to `nice 0`.
 ///
 /// Async-signal-safe: invokes only `sched_setaffinity(2)`,
-/// `sched_setscheduler(2)`, and `setpriority(2)` with zero allocation.
+/// `sched_setattr(2)`, `sched_setscheduler(2)`, and `setpriority(2)` without allocation.
 #[cfg(target_os = "linux")]
 pub fn prepare_supervised_child(plan: &SchedPlan, target_nice: i32) -> std::io::Result<()> {
     let _ = release_inherited_affinity(plan);
+    let clamped = target_nice.clamp(-20, 19);
+    if clamped < 0 && try_ui_schedule(clamped) {
+        return Ok(());
+    }
     let param = libc::sched_param { sched_priority: 0 };
     // SAFETY: direct async-signal-safe syscalls between fork and exec.
     unsafe {
         let _ = libc::sched_setscheduler(0, libc::SCHED_OTHER, &param);
-        let clamped = target_nice.clamp(-20, 19);
         if libc::setpriority(libc::PRIO_PROCESS, 0, clamped) != 0 && clamped < 0 {
             let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 0);
         }

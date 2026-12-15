@@ -660,7 +660,7 @@ fn load_background(
     match config.mode {
         LockScreenBackgroundMode::Builtin => Ok(LockBackground::Wallpaper(Box::new(
             tessera_wallpaper::Wallpaper::from_static_image_bytes(
-                include_bytes!("../../../assets/wallpapers/procedural-generation.png"),
+                tessera_wallpaper::DEFAULT_WALLPAPER_BYTES,
                 "bundled lock background",
             )?,
         ))),
@@ -687,7 +687,7 @@ fn load_background(
                     );
                     Ok(LockBackground::Wallpaper(Box::new(
                         tessera_wallpaper::Wallpaper::from_static_image_bytes(
-                            include_bytes!("../../../assets/wallpapers/procedural-generation.png"),
+                            tessera_wallpaper::DEFAULT_WALLPAPER_BYTES,
                             "bundled lock background",
                         )?,
                     )))
@@ -751,27 +751,9 @@ fn lock_palette(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::CStr;
 
     #[test]
     fn lock_painters_render_credential_marks_without_hash_suffix_and_clean_stats() {
-        unsafe extern "C" fn collect(
-            sem: *const optics_ui::sys::optics_ui_semantics,
-            _rect: optics_ui::sys::optics_gfx_rect,
-            _id: u64,
-            _parent: u64,
-            user: *mut std::ffi::c_void,
-        ) {
-            // SAFETY: Optics passes a valid semantics record and our Vec<String>.
-            unsafe {
-                let names = &mut *user.cast::<Vec<String>>();
-                let sem = &*sem;
-                if !sem.name.is_null() {
-                    names.push(CStr::from_ptr(sem.name).to_string_lossy().into_owned());
-                }
-            }
-        }
-
         let now = Instant::now();
         let mut state = LockState::new(now);
         assert!(state.type_text("secret", now));
@@ -821,15 +803,11 @@ mod tests {
             );
             assert_eq!(stats.duplicate_count, 0, "{style:?} had duplicate ids");
 
-            let mut names = Vec::<String>::new();
-            // SAFETY: `ui` is live and `names` outlives the walk.
-            unsafe {
-                optics_ui::sys::optics_ui_accessibility_walk(
-                    ui.as_raw(),
-                    Some(collect),
-                    std::ptr::from_mut(&mut names).cast(),
-                );
-            }
+            let names: Vec<String> = snapshot
+                .accessibility_nodes()
+                .into_iter()
+                .filter_map(|node| node.name)
+                .collect();
             assert!(
                 names.iter().any(|name| name == expected_marks),
                 "{style:?} missing expected marks {expected_marks:?} in {names:?}"

@@ -6,6 +6,7 @@
 //! compiled in statically and publishes none.
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
     let mut rpath_dirs = Vec::new();
     for var in ["DEP_OPTICS_GFX_RS_RPATHS"] {
         if let Ok(rpaths) = std::env::var(var) {
@@ -17,7 +18,9 @@ fn main() {
         }
     }
     if !rpath_dirs.is_empty() {
-        println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+            println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
+        }
         for dir in &rpath_dirs {
             println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
         }

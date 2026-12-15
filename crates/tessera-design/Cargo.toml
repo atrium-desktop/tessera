@@ -13,8 +13,5 @@ build = "build.rs"
 tessera-desktop.workspace = true
 optics-ui = { workspace = true }
 
-[dev-dependencies]
-optics-gfx = { workspace = true }
-
 [lints]
 workspace = true

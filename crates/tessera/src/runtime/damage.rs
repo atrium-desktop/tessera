@@ -377,6 +377,9 @@ impl CompositorRuntime<'_> {
                 Some((bounds, old))
             });
         let map_is_scoped = map_bounds.is_some();
+        let replacement = map_bounds
+            .as_ref()
+            .is_some_and(|(bounds, _)| bounds.len() == 2);
         let model_requires_full =
             (workspace_changed || interaction_domains_changed) && !map_is_scoped;
         let base_full = first_frame
@@ -630,7 +633,7 @@ impl CompositorRuntime<'_> {
         // the transaction that commits it.
         if log::log_enabled!(target: "tessera::cpu_frame", log::Level::Trace) {
             log::trace!(target: "tessera::cpu_frame",
-                "assessment={} assessed={} primary={} pending={} first={first_frame} forced={forced} freeze={freeze_capture} lock={lock_changed} wallpaper={wallpaper_full} workspace={workspace_changed} slide={workspace_slide} outputs={outputs_changed} domains={interaction_domains_changed} model_full={model_requires_full} chrome_mode={chrome_mode_changed} chrome_dirty={chrome_dirty} unbounded_input={}",
+                "assessment={} assessed={} primary={} pending={} replacement={replacement} first={first_frame} forced={forced} freeze={freeze_capture} lock={lock_changed} wallpaper={wallpaper_full} workspace={workspace_changed} slide={workspace_slide} outputs={outputs_changed} domains={interaction_domains_changed} model_full={model_requires_full} chrome_mode={chrome_mode_changed} chrome_dirty={chrome_dirty} unbounded_input={}",
                 self.damage.client_damage.assessment_sequence(), gpu_timing::damage_kind(&output),
                 gpu_timing::damage_kind(&primary_output), self.damage.pending_damage.as_ref().map_or("none", gpu_timing::damage_kind), !base_full && output_full);
         }

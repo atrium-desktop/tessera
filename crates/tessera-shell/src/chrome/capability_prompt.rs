@@ -404,10 +404,9 @@ impl Chrome for CapabilityPrompt {
         if !self.active {
             return;
         }
-        let raw = input.as_raw();
-        let display = (raw.display_size.x, raw.display_size.y);
-        let cursor = raw.cursor;
-        let pressed = raw.mouse_pressed.first().copied().unwrap_or(false);
+        let display = input.display_size();
+        let cursor = input.cursor();
+        let pressed = input.mouse_pressed(optics_ui::MouseButton::Left);
         let design = self.design;
         let layout = self.layout(display);
 
@@ -492,7 +491,7 @@ impl Chrome for CapabilityPrompt {
                 break;
             };
             let rect = row_rect(layout.list, pos);
-            let hovered = contains(rect, cursor.x, cursor.y);
+            let hovered = contains(rect, cursor.0, cursor.1);
             let (indent, label, gated, check) = match row {
                 DisplayRow::Family(index) => {
                     let family = &self.families[index];
@@ -658,8 +657,8 @@ impl Chrome for CapabilityPrompt {
             );
         }
 
-        let deny_hovered = contains(layout.deny, cursor.x, cursor.y);
-        let allow_hovered = contains(layout.allow, cursor.x, cursor.y);
+        let deny_hovered = contains(layout.deny, cursor.0, cursor.1);
+        let allow_hovered = contains(layout.allow, cursor.0, cursor.1);
         render_action_button(
             frame,
             "tessera-capability-prompt-deny",
@@ -682,13 +681,15 @@ impl Chrome for CapabilityPrompt {
         frame.set_theme(original_theme);
 
         if pressed {
-            self.press_at(cursor.x, cursor.y, display, out);
+            self.press_at(cursor.0, cursor.1, display, out);
         }
 
         // Shell input carries optics-ui-convention scroll deltas: scrolling down
         // is negative. Negate so wheel-down advances the list downward.
-        let wheel = -(raw.scroll_y * WHEEL_ROWS + raw.scroll_pixels_y / ROW_H);
-        if contains(layout.list, cursor.x, cursor.y) && wheel != 0.0 {
+        let (_, scroll_y) = input.scroll();
+        let (_, scroll_pixels_y) = input.scroll_pixels();
+        let wheel = -(scroll_y * WHEEL_ROWS + scroll_pixels_y / ROW_H);
+        if contains(layout.list, cursor.0, cursor.1) && wheel != 0.0 {
             self.wheel += wheel;
             let steps = self.wheel.trunc() as i32;
             self.wheel -= steps as f32;

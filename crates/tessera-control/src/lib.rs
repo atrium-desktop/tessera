@@ -1758,8 +1758,19 @@ fn format_system_status(status: &tessera_protocol::SystemStatus) -> String {
     let battery = status
         .battery
         .map(|battery| {
+            use tessera_desktop::system::BatteryTime;
+            let time = match battery.time {
+                BatteryTime::Minutes(minutes) => format!(
+                    " ({}h{:02}m {})",
+                    minutes / 60,
+                    minutes % 60,
+                    if battery.charging { "to full" } else { "left" }
+                ),
+                BatteryTime::Estimating => " (estimating)".to_owned(),
+                BatteryTime::Unknown => String::new(),
+            };
             format!(
-                "{}%{}",
+                "{}%{}{time}",
                 battery.percent,
                 if battery.charging { " charging" } else { "" }
             )

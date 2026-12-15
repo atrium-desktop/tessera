@@ -11,15 +11,6 @@ from lib import build, optics, session
 def main(command="", *args):
     if command in ("drm", "nested"):
         session.launch(command, list(args))
-    elif command == "compare":
-        backend, directory = args
-        if backend not in ("nested", "drm"):
-            raise ValueError("unknown comparison backend")
-        session.check_session(backend)
-        binaries = Path(directory).resolve()
-        dirs = session.paths(backend, None, binaries)
-        with session.instance_lock(dirs["IPC_SOCKET"].parent):
-            session.exec_session(backend, binaries, dirs, [])
     elif command == "systemd":
         profile, no_build = args
         print(build.session_dir(profile, no_build == "1"))

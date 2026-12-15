@@ -56,8 +56,8 @@ must agree with the installed executable, icon name, and Wayland application
 id. Do not use an absolute build-directory path in packaged metadata.
 
 Cargo does not install desktop entries or icons. Distribution packages and
-installation tooling must install the files under `system/share/` alongside the
-compiled binaries; `system/` mirrors the installed prefix (see
+installation tooling stage the files declared in `data/manifest.toml` alongside
+the compiled binaries via `make install DESTDIR=...` (see
 [Install Manifest](../how-to/build-and-run.md#install-manifest)).
 
 ## Development Staging
@@ -68,10 +68,10 @@ into a throwaway prefix only when a test needs XDG discovery, so the user's
 `~/.local` stays clean.
 
 ```bash
-prefix=$(mktemp -d)
-install -Dm0755 target/debug/tessera-settings "$prefix/bin/tessera-settings"
-cp -r system/share "$prefix/"
-PATH="$prefix/bin:$PATH" XDG_DATA_DIRS="$prefix/share:$XDG_DATA_DIRS" \
+stage=$(mktemp -d)
+make install-data DESTDIR="$stage" PREFIX=/usr
+install -Dm0755 target/debug/tessera-settings "$stage/usr/bin/tessera-settings"
+PATH="$stage/usr/bin:$PATH" XDG_DATA_DIRS="$stage/usr/share:$XDG_DATA_DIRS" \
   TESSERA_BACKEND=nested cargo run -p tessera
 ```
 

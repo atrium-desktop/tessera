@@ -304,25 +304,17 @@ fn encode_png_inner(
         ..PngImage::default()
     };
 
-    let mut size: usize = 0;
-    let ok = unsafe {
-        png_image_write_to_memory(
-            &mut img,
-            ptr::null_mut(),
-            &mut size,
-            0,
-            pixels.as_ptr().cast(),
-            0,
-            ptr::null(),
-        )
-    };
-    if size == 0 || (img.warning_or_error & 0x03) > 1 {
-        let _ = ok;
-        return Err(ImageError::Encode(png_error(&img)));
-    }
-
-    let mut out = vec![0u8; size];
-    let ok = unsafe {
+    // Single-pass encode into an upper-bound buffer so libpng does not compress
+    // the entire image twice (once with NULL just to measure `size`, then again
+    // into the output buffer). Incompressible data plus PNG headers and zlib
+    // stored-block framing fits well inside `expected + height + expected/1024 + 64 KiB`.
+    let initial_cap = expected
+        .saturating_add(height as usize)
+        .saturating_add(expected >> 10)
+        .saturating_add(65_536);
+    let mut out = vec![0u8; initial_cap];
+    let mut size: usize = out.len();
+    let mut ok = unsafe {
         png_image_write_to_memory(
             &mut img,
             out.as_mut_ptr().cast(),
@@ -333,10 +325,35 @@ fn encode_png_inner(
             ptr::null(),
         )
     };
-    if ok == 0 || (img.warning_or_error & 0x03) > 1 {
+    if ok == 0 && (img.warning_or_error & 0x03) <= 1 && size > out.len() {
+        // Fallback if libpng ever reports a larger output than our bound.
+        // Re-initialize `PngImage` so libpng starts from a clean descriptor.
+        img = PngImage {
+            version: PNG_IMAGE_VERSION,
+            width,
+            height,
+            format,
+            flags: if fast { PNG_IMAGE_FLAG_FAST } else { 0 },
+            ..PngImage::default()
+        };
+        out.resize(size, 0);
+        ok = unsafe {
+            png_image_write_to_memory(
+                &mut img,
+                out.as_mut_ptr().cast(),
+                &mut size,
+                0,
+                pixels.as_ptr().cast(),
+                0,
+                ptr::null(),
+            )
+        };
+    }
+    if ok == 0 || size == 0 || (img.warning_or_error & 0x03) > 1 {
         return Err(ImageError::Encode(png_error(&img)));
     }
     out.truncate(size);
+    out.shrink_to_fit();
     Ok(out)
 }
 
@@ -819,5 +836,56 @@ fn tj_error(handle: *mut c_void) -> String {
         unsafe { CStr::from_ptr(ptr) }
             .to_string_lossy()
             .into_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_pass_png_roundtrip_rgb_and_rgba_including_incompressible_noise() {
+        // 1x1 edge case
+        let one_rgb = [12u8, 34, 56];
+        for fast in [false, true] {
+            let png = encode_png_rgb(1, 1, &one_rgb, fast).expect("encode 1x1 RGB");
+            let decoded = decode_memory(&png).expect("decode 1x1 RGB");
+            assert_eq!(decoded.dimensions(), (1, 1));
+            assert_eq!(decoded.get_pixel(0, 0), [12, 34, 56, 255]);
+        }
+
+        // High-entropy pseudo-random 128x96 RGBA & RGB (worst-case compression ratio)
+        let (w, h) = (128u32, 96u32);
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next_byte = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 56) as u8
+        };
+        let rgba: Vec<u8> = (0..(w * h * 4) as usize).map(|_| next_byte()).collect();
+        let rgb: Vec<u8> = rgba
+            .chunks_exact(4)
+            .flat_map(|px| [px[0], px[1], px[2]])
+            .collect();
+
+        for fast in [false, true] {
+            let png_rgba = encode_png_rgba(w, h, &rgba, fast).expect("encode noise RGBA");
+            let decoded_rgba = decode_memory(&png_rgba).expect("decode noise RGBA");
+            assert_eq!(decoded_rgba.dimensions(), (w, h));
+            assert_eq!(decoded_rgba.as_raw(), rgba.as_slice());
+
+            let png_rgb = encode_png_rgb(w, h, &rgb, fast).expect("encode noise RGB");
+            let decoded_rgb = decode_memory(&png_rgb).expect("decode noise RGB");
+            assert_eq!(decoded_rgb.dimensions(), (w, h));
+            for (dec, src) in decoded_rgb
+                .as_raw()
+                .chunks_exact(4)
+                .zip(rgb.chunks_exact(3))
+            {
+                assert_eq!(&dec[..3], src);
+                assert_eq!(dec[3], 255);
+            }
+        }
     }
 }

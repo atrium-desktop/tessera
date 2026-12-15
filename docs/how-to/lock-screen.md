@@ -60,7 +60,7 @@ cargo build --locked --release -p tessera -p tessera-idle -p tessera-lock
 Install the PAM service profile before testing authentication:
 
 ```bash
-sudo install -Dm0644 system/etc/pam.d/tessera-lock /etc/pam.d/tessera-lock
+sudo install -Dm0644 data/pam/tessera-lock /etc/pam.d/tessera-lock
 ```
 
 Run `target/release/tessera`; it discovers the two sibling programs without a

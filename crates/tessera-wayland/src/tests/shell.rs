@@ -63,7 +63,8 @@ impl Dispatch<TesseraShellPanelV1, ()> for Peer {
                 level,
                 critical,
             )),
-            tessera_shell_panel_v1::Event::ShowGlance => state.glances += 1,
+            // Retired in version 5; the compositor never sends it.
+            tessera_shell_panel_v1::Event::ShowGlance => state.retired += 1,
             tessera_shell_panel_v1::Event::BatteryAlert { .. }
             | tessera_shell_panel_v1::Event::BatteryAlertCancel
             | tessera_shell_panel_v1::Event::Present { .. }
@@ -531,7 +532,7 @@ fn panel_requests_preserve_released_opcodes_and_signatures() {
 
 #[test]
 fn legacy_panels_keep_their_backdrop_format_and_never_get_new_surface_values() {
-    for version in 1..=3 {
+    for version in 1..=4 {
         let mut server = shell_server();
         let stream = server.connect_shell_client().unwrap();
         let mut client = Client::new(&mut server, stream);
@@ -542,7 +543,7 @@ fn legacy_panels_keep_their_backdrop_format_and_never_get_new_surface_values() {
             .iter_mut()
             .find(|(_, name, _)| name == "tessera_shell_v1")
             .unwrap();
-        assert_eq!(*advertised, 4);
+        assert_eq!(*advertised, 5);
         *advertised = version;
         let mut panel = bind_panel(&mut server, &mut client);
         assert_eq!(panel.panel.version(), version);
@@ -564,15 +565,24 @@ fn legacy_panels_keep_their_backdrop_format_and_never_get_new_surface_values() {
             && body.opacity == 0.75
             && body.curvature == 0.0
             && body.beak_side == 0));
+        // Notifications arrived in version 4 and the glance card in 5.
+        assert_eq!(
+            server.send_shell_command(&ShellCommand::Present {
+                surface: ShellSurface::Notifications,
+                mode: ShellPresentMode::Open,
+            }),
+            version >= 4
+        );
         assert!(!server.send_shell_command(&ShellCommand::Present {
-            surface: ShellSurface::Notifications,
-            mode: ShellPresentMode::Open,
+            surface: ShellSurface::Glance,
+            mode: ShellPresentMode::Toggle,
         }));
         assert!(server.ping_shell_client());
         assert!(client.roundtrip(&mut server));
         panel.panel.pong(*client.peer.pings.last().unwrap());
         assert!(client.roundtrip(&mut server));
-        assert_eq!(client.peer.others, 0);
+        // Only the notifications presentation a version 4 panel understands.
+        assert_eq!(client.peer.others, u32::from(version >= 4));
     }
 }
 
@@ -583,7 +593,7 @@ fn backdrop_bodies_follow_the_presented_panel_commit() {
     let mut client = Client::new(&mut server, stream);
     let mut panel = bind_panel(&mut server, &mut client);
     panel.map(&mut server, &mut client);
-    assert_eq!(panel.panel.version(), 4);
+    assert_eq!(panel.panel.version(), 5);
     assert!(server.send_shell_command(&ShellCommand::Present {
         surface: ShellSurface::Notifications,
         mode: ShellPresentMode::Open,
@@ -721,7 +731,7 @@ fn liveness_follows_engagement_and_the_answered_ping() {
     assert_eq!(server.shell_liveness(), ShellLiveness::Idle);
 
     // A delivered command engages the shell until it answers a ping.
-    assert!(server.send_shell_command(&ShellCommand::ShowGlance));
+    assert!(server.send_shell_command(&ShellCommand::DismissModal));
     assert_eq!(server.shell_liveness(), ShellLiveness::Engaged);
     assert!(server.ping_shell_client());
     assert!(
@@ -847,7 +857,7 @@ fn a_session_lock_hides_the_panel_and_its_input() {
 #[test]
 fn presentation_commands_reach_the_panel_and_nothing_else() {
     let mut server = shell_server();
-    assert!(!server.send_shell_command(&ShellCommand::ShowGlance));
+    assert!(!server.send_shell_command(&ShellCommand::DismissModal));
     let stream = server.connect_shell_client().unwrap();
     let mut client = Client::new(&mut server, stream);
     let _panel = bind_panel(&mut server, &mut client);
@@ -866,7 +876,7 @@ fn presentation_commands_reach_the_panel_and_nothing_else() {
         level: None,
         critical: true,
     })));
-    assert!(server.send_shell_command(&ShellCommand::ShowGlance));
+    assert!(server.send_shell_command(&ShellCommand::DismissModal));
     // Text the wire cannot carry is refused rather than truncated.
     assert!(!server.send_shell_command(&ShellCommand::ShowOsd(ShellOsd {
         kind: ShellOsdKind::Wireless,
@@ -883,7 +893,7 @@ fn presentation_commands_reach_the_panel_and_nothing_else() {
             (0, "Battery low".into(), "12% remaining".into(), -1, 1),
         ]
     );
-    assert_eq!(client.peer.glances, 1);
+    assert_eq!(client.peer.others, 1);
 }
 
 /// The hand-written opcode constants must name the generated table's events;
@@ -905,6 +915,7 @@ fn shell_panel_event_opcodes_match_the_protocol_table() {
         (ffi::TESSERA_SHELL_PANEL_V1_CONFIGURE, "configure"),
         (ffi::TESSERA_SHELL_PANEL_V1_CLOSED, "closed"),
         (ffi::TESSERA_SHELL_PANEL_V1_SHOW_OSD, "show_osd"),
+        // Retired, never sent; its opcode stays reserved.
         (ffi::TESSERA_SHELL_PANEL_V1_SHOW_GLANCE, "show_glance"),
         (ffi::TESSERA_SHELL_PANEL_V1_BATTERY_ALERT, "battery_alert"),
         (

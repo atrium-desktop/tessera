@@ -262,8 +262,8 @@ impl Chrome for AgentFeedback {
                 && now.saturating_duration_since(activity.latest_at) < VISIBLE_FOR
         });
 
-        let raw = input.as_raw();
-        let display = (raw.display_size.x.max(1.0), raw.display_size.y.max(1.0));
+        let (display_w, display_h) = input.display_size();
+        let display = (display_w.max(1.0), display_h.max(1.0));
         let interaction_domains = &self.interaction_domains;
         let design = &self.design;
         // Contrast polarity follows shell foreground: light on dark chrome,

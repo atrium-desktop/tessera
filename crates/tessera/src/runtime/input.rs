@@ -365,8 +365,6 @@ impl CompositorRuntime<'_> {
                                 ts,
                                 tessera_protocol::Origin::Gesture,
                             );
-                            self.server
-                                .send_shell_command(&tessera_wayland::ShellCommand::ShowGlance);
                         }
                     }
                     GestureAction::WindowCycle => {
@@ -553,8 +551,6 @@ impl CompositorRuntime<'_> {
                     ts,
                     origin,
                 );
-                self.server
-                    .send_shell_command(&tessera_wayland::ShellCommand::ShowGlance);
             }
             Action::WorkspacePrev => {
                 let cmd = tessera_protocol::Command::SwitchWorkspace {
@@ -570,8 +566,6 @@ impl CompositorRuntime<'_> {
                     ts,
                     origin,
                 );
-                self.server
-                    .send_shell_command(&tessera_wayland::ShellCommand::ShowGlance);
             }
             Action::ToggleFullscreen => {
                 if let Some(id) = self.server.focused_toplevel_id() {
@@ -609,9 +603,12 @@ impl CompositorRuntime<'_> {
                     );
                 }
             }
-            Action::ShowGlanceHud => {
+            Action::ToggleGlanceHud => {
                 self.server
-                    .send_shell_command(&tessera_wayland::ShellCommand::ShowGlance);
+                    .send_shell_command(&tessera_wayland::ShellCommand::Present {
+                        surface: tessera_wayland::ShellSurface::Glance,
+                        mode: tessera_wayland::ShellPresentMode::Toggle,
+                    });
                 let _ = self.probes.status_refresh_tx.try_send(());
             }
             Action::Lock => self.idle_process.lock_now(),
@@ -969,7 +966,10 @@ impl CompositorRuntime<'_> {
                                     let now_ms = self.start.elapsed().as_millis() as u64;
                                     if self.double_super.on_super_release(now_ms) {
                                         self.server.send_shell_command(
-                                            &tessera_wayland::ShellCommand::ShowGlance,
+                                            &tessera_wayland::ShellCommand::Present {
+                                                surface: tessera_wayland::ShellSurface::Glance,
+                                                mode: tessera_wayland::ShellPresentMode::Toggle,
+                                            },
                                         );
                                         let _ = self.probes.status_refresh_tx.try_send(());
                                     }
@@ -1491,10 +1491,7 @@ impl CompositorRuntime<'_> {
                 }
                 self.surface.invalidate_damage();
                 if let Err(error) = self.surface.prepare_readback() {
-                    log::warn!(
-                        "capture: could not preallocate resized readback staging: {error}{}",
-                        gfx_last_error_detail()
-                    );
+                    log::warn!("capture: could not preallocate resized readback staging: {error}");
                 }
             }
             if topology_changed {

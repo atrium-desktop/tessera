@@ -116,11 +116,8 @@ impl Pivot {
         self.was_open = open;
 
         let target = if open { 1.0 } else { 0.0 };
-        self.motion.advance(
-            target,
-            input.as_raw().dt_seconds.max(0.0),
-            self.reduced_motion,
-        );
+        self.motion
+            .advance(target, input.dt().max(0.0), self.reduced_motion);
 
         if self.closing && self.motion.visibility <= 0.001 {
             self.retire_band = self.last_band;
@@ -446,10 +443,10 @@ impl Chrome for Pivot {
         i18n: &Localizer,
         out: &mut ChromeEvents,
     ) {
-        let raw = input.as_raw();
-        let display = (raw.display_size.x, raw.display_size.y);
-        let down = raw.mouse_down.first().copied().unwrap_or(false);
-        let pressed = raw.mouse_pressed[0] || (down && !self.prev_down);
+        let display = input.display_size();
+        let down = input.mouse_down(optics_ui::MouseButton::Left);
+        let pressed =
+            input.mouse_pressed(optics_ui::MouseButton::Left) || (down && !self.prev_down);
         self.state.set_locale(*i18n);
 
         if !self.frame_prepared {
@@ -473,7 +470,7 @@ impl Chrome for Pivot {
         if let Some(band) = self.panel_band(display, panel) {
             self.union_band(band);
         }
-        let cursor = (raw.cursor.x, raw.cursor.y);
+        let cursor = input.cursor();
 
         if pressed && self.state.is_open() && !contains(panel, cursor.0, cursor.1) {
             self.close();

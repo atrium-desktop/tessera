@@ -5,6 +5,7 @@
 //! must re-emit the paths itself.
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
     // Keep the Optics paths selected by the -sys crates ahead of unrelated
     // search paths introduced by dependencies such as Vulkan or FreeType
     // (tessera-platform emits `-L /usr/lib`, where stale system copies of the
@@ -42,7 +43,9 @@ fn main() {
     if !rpath_dirs.is_empty() {
         // DT_RPATH (not DT_RUNPATH) so the search also covers transitive
         // NEEDED libs (liboptics_gfx is liboptics_ui's NEEDED, not ours).
-        println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+            println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
+        }
         for dir in &rpath_dirs {
             println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
         }

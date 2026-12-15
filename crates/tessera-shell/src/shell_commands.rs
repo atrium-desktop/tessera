@@ -268,6 +268,11 @@ impl Shell {
         std::mem::take(&mut self.events.toggle_pivot)
     }
 
+    /// Whether the chrome asked to open the Control Center this frame.
+    pub fn take_open_control_center(&mut self) -> bool {
+        std::mem::take(&mut self.events.open_control_center)
+    }
+
     pub fn take_toggle_overview(&mut self) -> bool {
         std::mem::take(&mut self.events.toggle_overview)
     }
@@ -345,9 +350,21 @@ impl Shell {
         self.dirty = true;
     }
 
-    /// Raise the read-only transient Glance HUD (ADR-0255).
-    pub fn show_glance_hud(&mut self) {
-        self.broadcast_command(ChromeCommand::ShowGlanceHud);
+    /// Pin the Glance card open, or close it if it is pinned (ADR-0312).
+    pub fn toggle_glance_hud(&mut self) {
+        self.broadcast_command(ChromeCommand::ToggleGlanceHud);
+        self.dirty = true;
+    }
+
+    /// Pin the Glance card open (ADR-0312).
+    pub fn open_glance_hud(&mut self) {
+        self.broadcast_command(ChromeCommand::OpenGlanceHud);
+        self.dirty = true;
+    }
+
+    /// Close the Glance card (ADR-0312).
+    pub fn close_glance_hud(&mut self) {
+        self.broadcast_command(ChromeCommand::CloseGlanceHud);
         self.dirty = true;
     }
 

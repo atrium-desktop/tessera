@@ -2,7 +2,7 @@
 
 use super::FrameDamage;
 use optics_gfx::Frame;
-use optics_gfx_sys as gfx;
+use optics_gfx::sys as gfx;
 use std::{
     ffi::CStr,
     num::NonZeroU64,
