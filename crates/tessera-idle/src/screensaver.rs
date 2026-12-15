@@ -216,38 +216,8 @@ pub fn spawn(events: Sender<BridgeEvent>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::BufRead;
     use std::sync::mpsc;
-
-    /// A private session bus for one test; killed on drop.
-    struct PrivateBus {
-        child: std::process::Child,
-        address: String,
-    }
-
-    impl PrivateBus {
-        fn start() -> Option<Self> {
-            let mut child = std::process::Command::new("dbus-daemon")
-                .args(["--session", "--nofork", "--print-address"])
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .ok()?;
-            let mut line = String::new();
-            std::io::BufReader::new(child.stdout.take()?)
-                .read_line(&mut line)
-                .ok()?;
-            let address = line.trim().to_owned();
-            (!address.is_empty()).then_some(Self { child, address })
-        }
-    }
-
-    impl Drop for PrivateBus {
-        fn drop(&mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
+    use tessera_test_support::dbus::PrivateBus;
 
     fn expect(events: &mpsc::Receiver<BridgeEvent>, event: BridgeEvent) {
         let got = events
@@ -264,15 +234,13 @@ mod tests {
 
     #[test]
     fn test_inv_arch_167_inhibit_cookie_lifecycle_and_disconnect_cleanup() {
-        let Some(bus) = PrivateBus::start() else {
-            eprintln!("skipping: dbus-daemon is not available");
-            return;
-        };
+        let bus =
+            PrivateBus::start().expect("dbus-daemon must be installed for screensaver bridge test");
         let (events_tx, events) = mpsc::channel();
-        let server = Connection::address(&bus.address).expect("bridge bus connection");
+        let server = Connection::address(bus.address()).expect("bridge bus connection");
         std::thread::spawn(move || serve(&server, &events_tx));
         // Wait for the name to be owned before calling it.
-        let probe = Connection::address(&bus.address).expect("probe connection");
+        let probe = Connection::address(bus.address()).expect("probe connection");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while tessera_dbus::fdo::get_name_owner(&probe, BUS_NAME).is_err() {
             assert!(
@@ -283,7 +251,7 @@ mod tests {
         }
 
         // Inhibit returns a non-zero cookie and activates the hold.
-        let player = Connection::address(&bus.address).expect("player connection");
+        let player = Connection::address(bus.address()).expect("player connection");
         let reply = call(&player, "Inhibit", &("mpv", "playing video"));
         let [Value::Uint32(cookie)] = reply.body.as_slice() else {
             panic!("unexpected Inhibit reply {:?}", reply.body);
@@ -300,7 +268,7 @@ mod tests {
         expect(&events, BridgeEvent::Inhibited(false));
 
         // A caller that disconnects without UnInhibit is cleaned up.
-        let browser = Connection::address(&bus.address).expect("browser connection");
+        let browser = Connection::address(bus.address()).expect("browser connection");
         call(&browser, "Inhibit", &("browser", "fullscreen video"));
         expect(&events, BridgeEvent::Inhibited(true));
         drop(browser);

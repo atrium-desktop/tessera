@@ -40,7 +40,7 @@ use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tessera_authority::authority::{
@@ -1641,15 +1641,11 @@ fn green_target(resp: &Value) -> Option<(i32, i32)> {
 
 #[test]
 fn e2e_real_wayland_windows_concurrent_human_typing_vision_click_and_chinese_text() {
-    let uniq = format!(
-        "tessera-real-wl-e2e-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    );
-    let root = std::env::temp_dir().join(uniq);
+    let scratch = tempfile::Builder::new()
+        .prefix("tessera-real-wl-e2e-")
+        .tempdir()
+        .expect("create private scratch dir");
+    let root = scratch.path().to_path_buf();
     let runtime_dir = root.join("run");
     let data_dir = root.join("data");
     std::fs::create_dir_all(&runtime_dir).unwrap();
@@ -2154,7 +2150,6 @@ fn e2e_real_wayland_windows_concurrent_human_typing_vision_click_and_chinese_tex
     human_handle.join().unwrap();
     comp_tx.send(CompositorOp::Shutdown).unwrap();
     comp_handle.join().unwrap();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn verify_png_chunks(png: &[u8]) {

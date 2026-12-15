@@ -115,6 +115,15 @@ fn validate_object_path(path: &str) -> Result<(), WireError> {
             "object path must not contain '//': {path:?}"
         )));
     }
+    if path.len() > 1
+        && !path[1..]
+            .bytes()
+            .all(|b| b == b'/' || b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(WireError::InvalidFormat(format!(
+            "object path contains invalid characters: {path:?}"
+        )));
+    }
     Ok(())
 }
 
@@ -1222,7 +1231,13 @@ impl<'a> Decoder<'a> {
             .ok_or_else(|| WireError::InvalidSignature(sig.into()))?;
         match first {
             b'y' => Ok(Value::Byte(self.read_u8()?)),
-            b'b' => Ok(Value::Bool(self.read_u32()? != 0)),
+            b'b' => match self.read_u32()? {
+                0 => Ok(Value::Bool(false)),
+                1 => Ok(Value::Bool(true)),
+                other => Err(WireError::InvalidFormat(format!(
+                    "invalid D-Bus boolean value {other}"
+                ))),
+            },
             b'n' => Ok(Value::Int16(self.read_u16()? as i16)),
             b'q' => Ok(Value::Uint16(self.read_u16()?)),
             b'i' => Ok(Value::Int32(self.read_u32()? as i32)),
@@ -1325,5 +1340,136 @@ mod tests {
         assert_eq!(decoded.member.as_deref(), Some("TestMethod"));
         assert_eq!(decoded.body.len(), 2);
         assert_eq!(decoded.body[0].as_str(), Some("hello"));
+    }
+
+    #[test]
+    fn object_path_validation_enforces_dbus_rules() {
+        for valid in ["/", "/a", "/org/freedesktop/DBus", "/a_1/B2/c"] {
+            assert!(
+                OwnedObjectPath::new(valid).is_ok(),
+                "expected valid object path: {valid}"
+            );
+        }
+        for invalid in [
+            "",
+            "org/freedesktop",
+            "/trailing/",
+            "/double//slash",
+            "/bad-char",
+            "/space here",
+        ] {
+            assert!(
+                OwnedObjectPath::new(invalid).is_err(),
+                "expected invalid object path: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn message_type_rejects_unknown_discriminants() {
+        assert_eq!(MessageType::from_u8(1).unwrap(), MessageType::MethodCall);
+        assert_eq!(MessageType::from_u8(2).unwrap(), MessageType::MethodReturn);
+        assert_eq!(MessageType::from_u8(3).unwrap(), MessageType::Error);
+        assert_eq!(MessageType::from_u8(4).unwrap(), MessageType::Signal);
+        assert!(MessageType::from_u8(0).is_err());
+        assert!(MessageType::from_u8(5).is_err());
+    }
+
+    #[test]
+    fn roundtrip_all_wire_primitives_structs_and_alignment_boundaries() {
+        let body = vec![
+            Value::Byte(0xAB),
+            // Forces 4-byte alignment after a 1-byte value.
+            Value::Bool(true),
+            Value::Int16(-1234),
+            Value::Uint16(56789),
+            Value::Int32(-99_999),
+            Value::Uint32(0xDEAD_BEEF),
+            // Forces 8-byte alignment.
+            Value::Int64(-1_234_567_890_123),
+            Value::Uint64(0x0123_4567_89AB_CDEF),
+            Value::Double(3.5),
+            Value::String("tessera-dbus".into()),
+            Value::ObjectPath(OwnedObjectPath::new("/com/hihusky/Tessera").unwrap()),
+            Value::Signature("a{sv}".into()),
+            Value::Array("u".into(), vec![]),
+            Value::Array("q".into(), vec![Value::Uint16(1), Value::Uint16(2)]),
+            // Struct requires 8-byte alignment even after odd-length preceding data.
+            Value::Byte(7),
+            Value::Struct(vec![
+                Value::String("k".into()),
+                Value::Uint64(42),
+                Value::Variant(Box::new(Value::Bool(false))),
+            ]),
+        ];
+
+        let msg = Message::signal(
+            99,
+            None,
+            "/com/hihusky/Tessera",
+            "com.hihusky.Tessera.Test",
+            "Changed",
+            body.clone(),
+        )
+        .unwrap();
+        let (bytes, fds) = msg.encode().unwrap();
+        assert!(fds.is_empty());
+
+        let prefix: [u8; 16] = bytes[..16].try_into().unwrap();
+        assert_eq!(frame_total_len(&prefix).unwrap(), bytes.len());
+
+        let decoded = Message::decode(&bytes, Vec::new()).unwrap();
+        assert_eq!(decoded.msg_type, MessageType::Signal);
+        assert_eq!(decoded.serial, 99);
+        assert_eq!(decoded.body, body);
+    }
+
+    #[test]
+    fn roundtrip_method_return_and_error_reply_headers() {
+        let ret = Message::method_return(10, 5, Some(":1.42"), vec![Value::Uint32(7)]);
+        let (ret_bytes, _) = ret.encode().unwrap();
+        let ret_dec = Message::decode(&ret_bytes, Vec::new()).unwrap();
+        assert_eq!(ret_dec.msg_type, MessageType::MethodReturn);
+        assert_eq!(ret_dec.reply_serial, Some(5));
+        assert_eq!(ret_dec.destination.as_deref(), Some(":1.42"));
+        assert_eq!(ret_dec.body, vec![Value::Uint32(7)]);
+
+        let err = Message::error_reply(
+            11,
+            5,
+            Some(":1.42"),
+            "org.freedesktop.DBus.Error.Failed",
+            "boom",
+        );
+        let (err_bytes, _) = err.encode().unwrap();
+        let err_dec = Message::decode(&err_bytes, Vec::new()).unwrap();
+        assert_eq!(err_dec.msg_type, MessageType::Error);
+        assert_eq!(err_dec.reply_serial, Some(5));
+        assert_eq!(
+            err_dec.error_name.as_deref(),
+            Some("org.freedesktop.DBus.Error.Failed")
+        );
+        assert_eq!(err_dec.body, vec![Value::String("boom".into())]);
+    }
+
+    #[test]
+    fn decode_rejects_malformed_frames_and_invalid_wire_values() {
+        // Truncated below 16-byte header.
+        assert!(Message::decode(&[b'l', 1, 0, 1], Vec::new()).is_err());
+
+        // Big-endian ('B') is unsupported by this little-endian codec.
+        let mut big_endian = [0u8; 16];
+        big_endian[0] = b'B';
+        big_endian[1] = 1;
+        big_endian[3] = 1;
+        assert!(frame_total_len(&big_endian).is_err());
+        assert!(Message::decode(&big_endian, Vec::new()).is_err());
+
+        // Corrupt a valid boolean body value (2 is illegal in D-Bus; only 0 or 1).
+        let msg = Message::method_return(1, 1, None, vec![Value::Bool(true)]);
+        let (mut bytes, _) = msg.encode().unwrap();
+        let last_four = bytes.len() - 4;
+        bytes[last_four..].copy_from_slice(&2u32.to_le_bytes());
+        assert!(Message::decode(&bytes, Vec::new()).is_err());
     }
 }

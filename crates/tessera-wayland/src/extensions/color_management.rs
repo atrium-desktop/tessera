@@ -1636,11 +1636,8 @@ mod tests {
 
     #[test]
     fn test_inv_arch_170_each_output_describes_its_own_pipeline() {
-        if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-            eprintln!("skipping: XDG_RUNTIME_DIR not set");
-            return;
-        }
-        let mut server = crate::Server::new().expect("Server::new");
+        let mut server =
+            crate::Server::new_without_listener().expect("Server::new_without_listener");
         server.set_color_pipeline(ColorPipeline::Sdr);
         server.set_output_color_pipelines(std::collections::HashMap::from([(
             "DP-1".to_owned(),

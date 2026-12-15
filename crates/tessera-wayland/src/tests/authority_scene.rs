@@ -2,17 +2,11 @@ use super::*;
 
 #[test]
 fn agent_seat_lifecycle_is_fail_closed() {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     // ADR-0147 D2: the environment-resolved runtime directory is
     // injected, exactly as the composition root does in production.
-    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
-        .expect("XDG_RUNTIME_DIR");
-    server.set_runtime_dir(runtime_dir);
+    let runtime_dir = tempfile::tempdir().expect("create private runtime dir");
+    server.set_runtime_dir(runtime_dir.path().to_path_buf());
     let bundle = server
         .create_agent_interaction_domain("test-agent", SeatCapabilities::POINTER_KEYBOARD)
         .expect("create agent interaction_domain");
@@ -95,11 +89,7 @@ fn agent_seat_lifecycle_is_fail_closed() {
 
 #[test]
 fn interaction_domain_window_registration_schedules_layout_and_damage_observation() {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     let bundle = server
         .create_agent_interaction_domain("damage-agent", SeatCapabilities::POINTER_KEYBOARD)
         .expect("create agent interaction_domain");
@@ -1031,11 +1021,7 @@ fn client_cursor_surface_snapshot_tracks_mapped_shm_cursor_only() {
 
 #[test]
 fn adr_0299_preview_rejects_membership_race_and_reclaim_clears_held_state() {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     let agent = server
         .create_agent_interaction_domain("adr-0299-agent", SeatCapabilities::POINTER_KEYBOARD)
         .expect("create agent domain");

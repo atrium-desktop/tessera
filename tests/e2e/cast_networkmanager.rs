@@ -31,10 +31,8 @@ fn text(output: &Output) -> String {
 
 #[test]
 fn a_cast_over_networkmanager_streams_to_the_sink_and_leaves_the_group() {
-    let Some(fake) = FakeNetworkManager::start(Activation::Activate) else {
-        eprintln!("dbus-daemon is not installed; skipping");
-        return;
-    };
+    let fake = FakeNetworkManager::start(Activation::Activate)
+        .expect("dbus-daemon must be installed for cast NetworkManager E2E test");
     let caster = binary("tessera-cast");
     let port = free_port();
 
@@ -129,10 +127,8 @@ fn a_cast_over_networkmanager_streams_to_the_sink_and_leaves_the_group() {
 
 #[test]
 fn a_cast_without_permission_fails_fast_and_names_the_cause() {
-    let Some(fake) = FakeNetworkManager::start(Activation::Deny) else {
-        eprintln!("dbus-daemon is not installed; skipping");
-        return;
-    };
+    let fake = FakeNetworkManager::start(Activation::Deny)
+        .expect("dbus-daemon must be installed for cast NetworkManager E2E test");
     let output = Command::new(binary("tessera-cast"))
         .args([
             "cast",
@@ -170,10 +166,8 @@ fn a_cast_without_permission_fails_fast_and_names_the_cause() {
 
 #[test]
 fn discover_lists_only_the_tv_as_castable() {
-    let Some(fake) = FakeNetworkManager::start(Activation::Activate) else {
-        eprintln!("dbus-daemon is not installed; skipping");
-        return;
-    };
+    let fake = FakeNetworkManager::start(Activation::Activate)
+        .expect("dbus-daemon must be installed for cast NetworkManager E2E test");
     let output = Command::new(binary("tessera-cast"))
         .args(["discover", "--settle", "0"])
         .env("DBUS_SYSTEM_BUS_ADDRESS", fake.address())
@@ -193,10 +187,8 @@ fn discover_lists_only_the_tv_as_castable() {
 
 #[test]
 fn sigterm_after_group_formation_leaves_the_group() {
-    let Some(fake) = FakeNetworkManager::start(Activation::Activate) else {
-        eprintln!("dbus-daemon is not installed; skipping");
-        return;
-    };
+    let fake = FakeNetworkManager::start(Activation::Activate)
+        .expect("dbus-daemon must be installed for cast NetworkManager E2E test");
     let caster = binary("tessera-cast");
     let port = free_port();
 

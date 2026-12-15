@@ -1,91 +1,20 @@
 use super::*;
 
-/// End-to-end popup probes: a tiny C client
-/// (`tests/fixtures/popup_probe.c`) drives
-/// real xdg_popup protocol traffic against an in-process `Server`, and the
-/// test feeds it physical input through `forward_input`, asserting on the
-/// wire events the client logs. Ignored by default: building the probe needs
-/// gcc + wayland-scanner + wayland-client headers.
-///
-/// Set TESSERA_POPUP_PROBE to a prebuilt binary to skip the compile step.
-fn probe_binary(tag: &str) -> Option<std::path::PathBuf> {
-    let source_name = if tag == "hidpi" {
-        "hidpi_probe.c"
-    } else {
-        "popup_probe.c"
-    };
-    if let Some(path) = std::env::var_os("TESSERA_POPUP_PROBE") {
-        let path = std::path::PathBuf::from(path);
-        return path.exists().then_some(path);
-    }
-    let source = super::probe_source(source_name);
-    let out =
-        std::env::temp_dir().join(format!("tessera-popup-probe-{}-{tag}", std::process::id()));
-    std::fs::create_dir_all(&out).ok()?;
-    let xdg_xml = "/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml";
-    let header = out.join("xdg-shell-client.h");
-    let code = out.join("xdg-shell-protocol.c");
-    let bin = out.join("popup_probe");
-    let mut generated = vec![code.clone()];
-    let scanned = std::process::Command::new("wayland-scanner")
-        .args(["client-header", xdg_xml])
-        .arg(&header)
-        .status()
-        .ok()?
-        .success()
-        && std::process::Command::new("wayland-scanner")
-            .args(["private-code", xdg_xml])
-            .arg(&code)
-            .status()
-            .ok()?
-            .success();
+/// Build a checked-in C Wayland protocol probe in a private temporary
+/// directory using the workspace's Wayland toolchain.
+fn build_popup_probe(tag: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     if tag == "hidpi" {
-        for (xml, name) in [
-            (
-                "/usr/share/wayland-protocols/stable/viewporter/viewporter.xml",
-                "viewporter",
-            ),
-            (
-                "/usr/share/wayland-protocols/staging/fractional-scale/fractional-scale-v1.xml",
-                "fractional-scale-v1",
-            ),
-        ] {
-            let hdr = out.join(format!("{name}-client.h"));
-            let src = out.join(format!("{name}-protocol.c"));
-            let ok = std::process::Command::new("wayland-scanner")
-                .args(["client-header", xml])
-                .arg(&hdr)
-                .status()
-                .ok()?
-                .success()
-                && std::process::Command::new("wayland-scanner")
-                    .args(["private-code", xml])
-                    .arg(&src)
-                    .status()
-                    .ok()?
-                    .success();
-            if !ok {
-                eprintln!("skipping: wayland-scanner failed for {name}");
-                return None;
-            }
-            generated.push(src);
-        }
+        super::build_client_probe(
+            "hidpi_probe.c",
+            &[
+                "stable/xdg-shell/xdg-shell.xml",
+                "stable/viewporter/viewporter.xml",
+                "staging/fractional-scale/fractional-scale-v1.xml",
+            ],
+        )
+    } else {
+        super::build_client_probe("popup_probe.c", &["stable/xdg-shell/xdg-shell.xml"])
     }
-    if !scanned {
-        eprintln!("skipping: wayland-scanner failed");
-        return None;
-    }
-    let mut build = std::process::Command::new("gcc");
-    build
-        .arg("-o")
-        .arg(&bin)
-        .arg(&source)
-        .args(&generated)
-        .arg("-I")
-        .arg(&out)
-        .args(["-lwayland-client", "-lm"]);
-    let compiled = build.status().ok()?.success();
-    compiled.then_some(bin)
 }
 
 struct ProbeChild {
@@ -94,10 +23,15 @@ struct ProbeChild {
 }
 
 impl ProbeChild {
-    fn spawn(binary: &std::path::Path, socket: &str, args: &[&str]) -> Option<ProbeChild> {
+    fn spawn(
+        runtime_dir: &std::path::Path,
+        binary: &std::path::Path,
+        args: &[&str],
+    ) -> Option<ProbeChild> {
         let mut child = std::process::Command::new(binary)
             .args(args)
-            .env("WAYLAND_DISPLAY", socket)
+            .env("XDG_RUNTIME_DIR", runtime_dir)
+            .env("WAYLAND_DISPLAY", "wayland-0")
             .env("WAYLAND_DEBUG", "client")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -179,16 +113,12 @@ fn pump_until(
     false
 }
 
-fn new_test_server() -> Option<Server> {
+fn new_test_server() -> (tempfile::TempDir, Server) {
     new_test_server_scaled(1.0)
 }
 
-fn new_test_server_scaled(scale: f32) -> Option<Server> {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return None;
-    }
-    let mut server = Server::new().expect("Server::new");
+fn new_test_server_scaled(scale: f32) -> (tempfile::TempDir, Server) {
+    let (runtime_dir, mut server) = super::isolated_test_server();
     server.set_output_geometry(tessera_desktop::output::OutputGeometry {
         mode: tessera_desktop::output::OutputMode {
             width: 1920,
@@ -199,7 +129,7 @@ fn new_test_server_scaled(scale: f32) -> Option<Server> {
         logical_size_override: None,
         ..Default::default()
     });
-    Some(server)
+    (runtime_dir, server)
 }
 
 fn toplevel_rect(server: &Server) -> (tessera_primitives::Point, tessera_primitives::Size) {
@@ -230,17 +160,11 @@ fn keymap() -> tessera_desktop::keybind::Keymap {
 /// A grabbed popup (Qt/GTK menu shape) must receive hover, the click on its
 /// items, and dismiss with `popup_done` on an outside click.
 #[test]
-#[ignore = "needs gcc + wayland-client headers to build the probe client"]
 fn grabbed_menu_popup_receives_hover_click_and_outside_dismiss() {
     let tag = "menu";
-    let Some(binary) = probe_binary(tag) else {
-        return;
-    };
-    let Some(mut server) = new_test_server() else {
-        return;
-    };
-    let socket = server.socket().to_owned();
-    let mut probe = ProbeChild::spawn(&binary, &socket, &["menu"]).expect("spawn probe");
+    let (_build, binary) = build_popup_probe(tag);
+    let (runtime_dir, mut server) = new_test_server();
+    let mut probe = ProbeChild::spawn(runtime_dir.path(), &binary, &["menu"]).expect("spawn probe");
     assert!(
         pump_until(&mut server, &probe, "toplevel-mapped", 500),
         "probe toplevel never mapped:\n{}",
@@ -360,20 +284,14 @@ fn grabbed_menu_popup_receives_hover_click_and_outside_dismiss() {
 /// and keep its requested width — never be resized narrower (which is what
 /// visually truncates Chrome's hover tooltips).
 #[test]
-#[ignore = "needs gcc + wayland-client headers to build the probe client"]
 fn edge_tooltip_slides_without_shrinking() {
     let tag = "tooltip";
-    let Some(binary) = probe_binary(tag) else {
-        return;
-    };
-    let Some(mut server) = new_test_server() else {
-        return;
-    };
-    let socket = server.socket().to_owned();
+    let (_build, binary) = build_popup_probe(tag);
+    let (runtime_dir, mut server) = new_test_server();
     // Anchor near the output's right edge: the 300px-wide popup would extend
     // past 1920, so slide_x must pull it back with the size intact.
-    let mut probe =
-        ProbeChild::spawn(&binary, &socket, &["tooltip", "1800", "100"]).expect("spawn probe");
+    let mut probe = ProbeChild::spawn(runtime_dir.path(), &binary, &["tooltip", "1800", "100"])
+        .expect("spawn probe");
     assert!(
         pump_until(&mut server, &probe, "popup-configure", 800),
         "popup configure never arrived:\n{}",
@@ -385,7 +303,6 @@ fn edge_tooltip_slides_without_shrinking() {
         .into_iter()
         .find(|line| line.contains("popup-configure"))
         .expect("configure line");
-    eprintln!("tooltip configure: {configure}");
     let fields = configure
         .split_whitespace()
         .filter_map(|field| field.split_once('='))
@@ -409,17 +326,11 @@ fn edge_tooltip_slides_without_shrinking() {
 /// the fullscreen state and the full output size, and that clearing the
 /// state restores the saved floating geometry.
 #[test]
-#[ignore = "needs gcc + wayland-client headers to build the probe client"]
 fn compositor_fullscreen_configures_the_client_and_restores() {
     let tag = "fullscreen";
-    let Some(binary) = probe_binary(tag) else {
-        return;
-    };
-    let Some(mut server) = new_test_server() else {
-        return;
-    };
-    let socket = server.socket().to_owned();
-    let mut probe = ProbeChild::spawn(&binary, &socket, &[tag]).expect("spawn probe");
+    let (_build, binary) = build_popup_probe(tag);
+    let (runtime_dir, mut server) = new_test_server();
+    let mut probe = ProbeChild::spawn(runtime_dir.path(), &binary, &[tag]).expect("spawn probe");
     assert!(
         pump_until(&mut server, &probe, "toplevel-mapped", 800),
         "probe toplevel never mapped:\n{}",
@@ -534,9 +445,7 @@ fn chrome_tooltips_keep_their_requested_size() {
         eprintln!("skipping: Flatpak Chrome or XDG_RUNTIME_DIR unavailable");
         return;
     }
-    let Some(mut server) = new_test_server() else {
-        return;
-    };
+    let (_runtime_dir, mut server) = new_test_server();
     // Reproduce the reporter's environment: 3072x1920 @ scale 2 (1536x960 logical).
     server.set_output_geometry(tessera_desktop::output::OutputGeometry {
         mode: tessera_desktop::output::OutputMode {
@@ -916,9 +825,7 @@ fn qt_context_menu_click_round(scale: f32, tag: &str) {
     let Some(binary) = qt_probe_binary(tag) else {
         return;
     };
-    let Some(mut server) = new_test_server_scaled(scale) else {
-        return;
-    };
+    let (_runtime_dir, mut server) = new_test_server_scaled(scale);
     let socket = server.socket().to_owned();
     let mut qt = QtProbe::spawn(&binary, &socket).expect("spawn qt probe");
     assert!(
@@ -1017,16 +924,11 @@ fn qt_context_menu_click_round(scale: f32, tag: &str) {
 /// mapping that forgets the fractional scale would only refresh the left
 /// portion of each new buffer.
 #[test]
-#[ignore = "needs gcc + wayland-client headers to build the probe client"]
 fn fractional_scale_popup_commits_are_copied_in_full() {
-    let Some(binary) = probe_binary("hidpi") else {
-        return;
-    };
-    let Some(mut server) = new_test_server_scaled(2.0) else {
-        return;
-    };
-    let socket = server.socket().to_owned();
-    let mut probe = ProbeChild::spawn(&binary, &socket, &["hidpi"]).expect("spawn hidpi probe");
+    let (_build, binary) = build_popup_probe("hidpi");
+    let (runtime_dir, mut server) = new_test_server_scaled(2.0);
+    let mut probe =
+        ProbeChild::spawn(runtime_dir.path(), &binary, &["hidpi"]).expect("spawn hidpi probe");
     assert!(
         pump_until(&mut server, &probe, "frames-done", 1_500),
         "hidpi probe did not finish its frames:\n{}",
@@ -1039,10 +941,6 @@ fn fractional_scale_popup_commits_are_copied_in_full() {
         .find(|surface| unsafe { !(**surface).xdg_popup.is_null() && (**surface).mapped })
         .expect("hidpi popup did not map");
     let rec = unsafe { &*popup };
-    eprintln!(
-        "hidpi popup buffer={}x{} scale={} src={:?} dst={:?}",
-        rec.width, rec.height, rec.buffer_scale, rec.viewport_src, rec.viewport_dst
-    );
     assert_eq!((rec.width, rec.height), (600, 80));
     // Final frame: left half green (BGRA 00 cc 00 ff), right half blue
     // (BGRA cc 33 00 ff). Sample the middle of each half.
@@ -1053,7 +951,6 @@ fn fractional_scale_popup_commits_are_copied_in_full() {
     };
     let left = sample(150, 40);
     let right = sample(450, 40);
-    eprintln!("left={left:02x?} right={right:02x?}");
     assert_eq!(left, [0x00, 0xcc, 0x00, 0xff], "left half lost its pixels");
     assert_eq!(
         right,
@@ -1069,16 +966,10 @@ fn fractional_scale_popup_commits_are_copied_in_full() {
 /// click is delivered to the owning toplevel and the menu dismisses or
 /// ignores the item.
 #[test]
-#[ignore = "needs gcc + wayland-client headers to build the probe client"]
 fn popup_mapped_under_a_stationary_cursor_receives_enter() {
-    let Some(binary) = probe_binary("menu-stationary") else {
-        return;
-    };
-    let Some(mut server) = new_test_server() else {
-        return;
-    };
-    let socket = server.socket().to_owned();
-    let mut probe = ProbeChild::spawn(&binary, &socket, &["menu"]).expect("spawn probe");
+    let (_build, binary) = build_popup_probe("menu-stationary");
+    let (runtime_dir, mut server) = new_test_server();
+    let mut probe = ProbeChild::spawn(runtime_dir.path(), &binary, &["menu"]).expect("spawn probe");
     assert!(
         pump_until(&mut server, &probe, "toplevel-mapped", 500),
         "probe toplevel never mapped:\n{}",
@@ -1150,56 +1041,15 @@ fn popup_mapped_under_a_stationary_cursor_receives_enter() {
 }
 
 /// Build `tests/fixtures/content_type_probe.c` against xdg-shell and
-/// content-type-v1. `None` (and a skip) when the toolchain is missing.
-fn content_type_probe_binary() -> Option<std::path::PathBuf> {
-    let source = super::probe_source("content_type_probe.c");
-    let out =
-        std::env::temp_dir().join(format!("tessera-content-type-probe-{}", std::process::id()));
-    std::fs::create_dir_all(&out).ok()?;
-    let mut generated = Vec::new();
-    for (xml, name) in [
-        (
-            "/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml",
-            "xdg-shell",
-        ),
-        (
-            "/usr/share/wayland-protocols/staging/content-type/content-type-v1.xml",
-            "content-type-v1",
-        ),
-    ] {
-        let header = out.join(format!("{name}-client.h"));
-        let code = out.join(format!("{name}-protocol.c"));
-        let scanned = std::process::Command::new("wayland-scanner")
-            .args(["client-header", xml])
-            .arg(&header)
-            .status()
-            .ok()?
-            .success()
-            && std::process::Command::new("wayland-scanner")
-                .args(["private-code", xml])
-                .arg(&code)
-                .status()
-                .ok()?
-                .success();
-        if !scanned {
-            eprintln!("skipping: wayland-scanner failed for {name}");
-            return None;
-        }
-        generated.push(code);
-    }
-    let bin = out.join("content_type_probe");
-    let compiled = std::process::Command::new("gcc")
-        .arg("-o")
-        .arg(&bin)
-        .arg(&source)
-        .args(&generated)
-        .arg("-I")
-        .arg(&out)
-        .arg("-lwayland-client")
-        .status()
-        .ok()?
-        .success();
-    compiled.then_some(bin)
+/// content-type-v1 in a private temporary directory.
+fn build_content_type_probe() -> (tempfile::TempDir, std::path::PathBuf) {
+    super::build_client_probe(
+        "content_type_probe.c",
+        &[
+            "stable/xdg-shell/xdg-shell.xml",
+            "staging/content-type/content-type-v1.xml",
+        ],
+    )
 }
 
 fn probe_window_content_type(server: &Server) -> tessera_primitives::ContentType {
@@ -1216,17 +1066,12 @@ fn probe_window_content_type(server: &Server) -> tessera_primitives::ContentType
 /// the window's surface tree, destroy meaning none, inert objects after
 /// surface destruction, and `already_constructed`.
 #[test]
-#[ignore = "needs gcc + wayland-client headers to build the probe client"]
 fn content_type_is_double_buffered_tree_resolved_and_cleaned_up() {
     use tessera_primitives::ContentType;
-    let Some(binary) = content_type_probe_binary() else {
-        return;
-    };
-    let Some(mut server) = new_test_server() else {
-        return;
-    };
-    let socket = server.socket().to_owned();
-    let mut probe = ProbeChild::spawn(&binary, &socket, &["lifecycle"]).expect("spawn probe");
+    let (_build, binary) = build_content_type_probe();
+    let (runtime_dir, mut server) = new_test_server();
+    let mut probe =
+        ProbeChild::spawn(runtime_dir.path(), &binary, &["lifecycle"]).expect("spawn probe");
     let step = |server: &mut Server, probe: &ProbeChild, marker: &str| {
         assert!(
             pump_until(server, probe, marker, 800),
@@ -1266,16 +1111,11 @@ fn content_type_is_double_buffered_tree_resolved_and_cleaned_up() {
 
 /// An out-of-range content type is a protocol error, not a silent "none".
 #[test]
-#[ignore = "needs gcc + wayland-client headers to build the probe client"]
 fn content_type_rejects_unknown_enum_values() {
-    let Some(binary) = content_type_probe_binary() else {
-        return;
-    };
-    let Some(mut server) = new_test_server() else {
-        return;
-    };
-    let socket = server.socket().to_owned();
-    let mut probe = ProbeChild::spawn(&binary, &socket, &["invalid"]).expect("spawn probe");
+    let (_build, binary) = build_content_type_probe();
+    let (runtime_dir, mut server) = new_test_server();
+    let mut probe =
+        ProbeChild::spawn(runtime_dir.path(), &binary, &["invalid"]).expect("spawn probe");
     assert!(
         pump_until(
             &mut server,

@@ -2533,7 +2533,7 @@ fn monotonic_ms_and_ns_are_coherent() {
 
 #[test]
 fn frame_callbacks_are_double_buffered_and_pending_until_commit() {
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     let mut surface = mapped_toplevel_fixture(tessera_desktop::window::WindowId(1), 0x1000);
     let mock_cb = 0x2000usize as *mut ffi::wl_resource;
 
@@ -2564,7 +2564,7 @@ fn frame_callbacks_are_double_buffered_and_pending_until_commit() {
 
 #[test]
 fn synchronized_subsurface_frame_callbacks_stay_pending_until_parent_commit() {
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     let mut parent = mapped_toplevel_fixture(tessera_desktop::window::WindowId(1), 0x1000);
     let mut child = mapped_toplevel_fixture(tessera_desktop::window::WindowId(2), 0x2000);
     child.parent = parent.as_mut();
@@ -2598,7 +2598,7 @@ fn synchronized_subsurface_frame_callbacks_stay_pending_until_parent_commit() {
 
 #[test]
 fn unmapped_surface_never_receives_frame_callbacks_even_on_background_heartbeat() {
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     let mut surface = mapped_toplevel_fixture(tessera_desktop::window::WindowId(1), 0x1000);
     surface.mapped = false; // Unmapped surface
     server.state.surfaces.push(surface.as_mut());
@@ -2612,7 +2612,7 @@ fn unmapped_surface_never_receives_frame_callbacks_even_on_background_heartbeat(
 
 #[test]
 fn presentation_feedback_is_double_buffered_and_pending_until_commit() {
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     let mut surface = mapped_toplevel_fixture(tessera_desktop::window::WindowId(1), 0x1000);
     let mock_fb = 0x2000usize as *mut ffi::wl_resource;
 
@@ -2680,7 +2680,7 @@ fn test_inv_arch_110_tearing_control_double_buffering_and_inert_lifecycle() {
 
 #[test]
 fn show_desktop_glides_visible_windows_to_corners_translucent_without_minimizing() {
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     server.state.output_geometry = tessera_desktop::output::OutputGeometry {
         mode: tessera_desktop::output::OutputMode {
             width: 1920,
@@ -2760,7 +2760,7 @@ fn show_desktop_glides_visible_windows_to_corners_translucent_without_minimizing
 
 #[test]
 fn show_desktop_animates_smoothly_and_reverses_mid_flight() {
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     server.state.output_geometry = tessera_desktop::output::OutputGeometry {
         mode: tessera_desktop::output::OutputMode {
             width: 1920,

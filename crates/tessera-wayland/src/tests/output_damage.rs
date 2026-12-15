@@ -25,11 +25,7 @@ fn persisted_workspace_uses_output_position_not_stable_id() {
 
 #[test]
 fn backend_outputs_reconcile_workspace_connectors_and_geometry() {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     server.set_display_topology(tessera_desktop::output::DisplayTopology::Extend);
     let geometry = |x, width| tessera_desktop::output::OutputGeometry {
         mode: tessera_desktop::output::OutputMode {
@@ -93,11 +89,7 @@ fn backend_outputs_reconcile_workspace_connectors_and_geometry() {
 /// focused output whose geometry `output_logical_rect` reports).
 #[test]
 fn output_policies_apply_scale_position_and_primary() {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     server.set_display_topology(tessera_desktop::output::DisplayTopology::Extend);
     let geometry = |x, width| tessera_desktop::output::OutputGeometry {
         mode: tessera_desktop::output::OutputMode {
@@ -771,11 +763,7 @@ fn app_geometry_memory_is_bounded_like_the_persisted_store() {
 
 #[test]
 fn test_inv_arch_74_physical_output_always_outranks_virtual_primary() {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     server.set_outputs(vec![tessera_desktop::output::OutputInfo {
         connector: "eDP-1".into(),
         geometry: tessera_desktop::output::OutputGeometry {
@@ -838,11 +826,7 @@ fn test_inv_arch_74_physical_output_always_outranks_virtual_primary() {
 
 #[test]
 fn test_inv_arch_76_virtual_output_does_not_evict_the_physical_scene() {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     server.set_outputs(vec![tessera_desktop::output::OutputInfo {
         connector: "eDP-1".into(),
         geometry: tessera_desktop::output::OutputGeometry {
@@ -970,11 +954,7 @@ fn test_inv_arch_76_virtual_output_does_not_evict_the_physical_scene() {
 
 #[test]
 fn test_inv_arch_75_connection_disconnect_reclaims_virtual_outputs_and_relocates_windows() {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     server.set_outputs(vec![tessera_desktop::output::OutputInfo {
         connector: "eDP-1".into(),
         geometry: tessera_desktop::output::OutputGeometry {
@@ -1062,11 +1042,7 @@ fn test_inv_arch_75_connection_disconnect_reclaims_virtual_outputs_and_relocates
 
 #[test]
 fn test_inv_arch_78_output_scoped_input_rejects_out_of_bounds_and_locked_sessions() {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     server.set_outputs(vec![tessera_desktop::output::OutputInfo {
         connector: "eDP-1".into(),
         geometry: tessera_desktop::output::OutputGeometry {
@@ -1370,11 +1346,7 @@ mod damage_sequence_properties {
 
     #[test]
     fn mixed_scale_outputs_use_logical_widths_for_auto_placement() {
-        if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-            eprintln!("skipping: XDG_RUNTIME_DIR not set");
-            return;
-        }
-        let mut server = Server::new().expect("Server::new");
+        let mut server = Server::new_without_listener().expect("Server::new_without_listener");
         server.set_display_topology(tessera_desktop::output::DisplayTopology::Extend);
         let output =
             |connector: &str, width, height, scale, x, kind| tessera_desktop::output::OutputInfo {
@@ -1426,11 +1398,7 @@ mod damage_sequence_properties {
 
     #[test]
     fn mirror_output_shares_the_source_rect_and_owns_no_workspace() {
-        if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-            eprintln!("skipping: XDG_RUNTIME_DIR not set");
-            return;
-        }
-        let mut server = Server::new().expect("Server::new");
+        let mut server = Server::new_without_listener().expect("Server::new_without_listener");
         let geometry = |x, width| tessera_desktop::output::OutputGeometry {
             mode: tessera_desktop::output::OutputMode {
                 width,
@@ -1519,11 +1487,7 @@ mod damage_sequence_properties {
 
 #[test]
 fn test_inv_arch_169_any_transformed_physical_output_is_detected() {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     server.set_display_topology(tessera_desktop::output::DisplayTopology::Extend);
     let info = |connector: &str, x, transform| tessera_desktop::output::OutputInfo {
         connector: connector.into(),
@@ -1586,7 +1550,7 @@ fn test_inv_arch_169_any_transformed_physical_output_is_detected() {
 
 #[test]
 fn unchanged_output_policies_do_not_bump_outputs_revision() {
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     let outputs = vec![tessera_desktop::output::OutputInfo {
         connector: "eDP-1".into(),
         geometry: tessera_desktop::output::OutputGeometry {

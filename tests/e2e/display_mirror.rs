@@ -239,7 +239,7 @@ fn default_display_topology_mirrors_connected_hdmi_via_cli() {
 
 #[test]
 #[ignore = "requires a live physical DRM session with >= 2 connected outputs (e.g. eDP-1 + HDMI-A-1)"]
-fn real_drm_hdmi_session_defaults_to_mirror() {
+fn live_drm_hdmi_session_defaults_to_mirror() {
     let connected: Vec<String> = std::fs::read_dir("/sys/class/drm")
         .expect("/sys/class/drm available")
         .filter_map(Result::ok)

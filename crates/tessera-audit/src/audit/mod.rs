@@ -225,4 +225,32 @@ mod tests {
         assert_eq!(snap.oldest_seq, 1);
         assert_eq!(snap.latest_seq, 3);
     }
+
+    #[test]
+    fn empty_ring_and_zero_capacity_clamping_preserve_sequence_invariants() {
+        let mut log = AuditLog::<AuditEntry<&str, u32, &str>>::new(0);
+        assert_eq!(log.capacity(), 1);
+        assert!(log.is_empty());
+        assert_eq!(log.next_seq(), 1);
+        assert_eq!(log.oldest_seq(), 1);
+        assert_eq!(log.latest_seq(), 0);
+
+        let empty = log.since(0);
+        assert!(empty.entries.is_empty());
+        assert_eq!((empty.oldest_seq, empty.latest_seq), (1, 0));
+
+        log.append(10, "a", 1, "ok");
+        log.append(20, "b", 2, "ok");
+        assert_eq!(log.len(), 1);
+        assert_eq!((log.oldest_seq(), log.latest_seq()), (2, 2));
+
+        // Querying at or past latest_seq returns empty entries with intact bounds.
+        let caught_up = log.since(2);
+        assert!(caught_up.entries.is_empty());
+        assert_eq!((caught_up.oldest_seq, caught_up.latest_seq), (2, 2));
+
+        let future = log.since(999);
+        assert!(future.entries.is_empty());
+        assert_eq!((future.oldest_seq, future.latest_seq), (2, 2));
+    }
 }

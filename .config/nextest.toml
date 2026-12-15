@@ -12,9 +12,10 @@ slow-timeout = { period = "30s", terminate-after = 1 }
 retries = 0
 
 [profile.ci]
-# Generous timeout on CI runners with retries on transient scheduler jitter
+# Generous timeout on CI runners; zero retries so genuine flakiness surfaces
+# immediately instead of being masked by a silent rerun.
 slow-timeout = { period = "60s", terminate-after = 1 }
-retries = 1
+retries = 0
 failure-output = "immediate-final"
 
 [scripts.setup.workspace-binaries]
@@ -29,22 +30,6 @@ command = "cargo build --locked --workspace --bins"
 [scripts.setup.mcp-binary]
 command = "cargo build --locked -p tessera-mcp --bin tessera-mcp"
 
-[test-groups]
-# Single-thread execution group for tests that bind exclusive hardware/system resources
-# (e.g. DRM devices, KMS leases, mock IPC domain sockets, PAM authentication sessions)
-exclusive-system-tests = { max-threads = 1 }
-
-[[profile.default.overrides]]
-filter = 'package(tessera-platform) or package(tessera-ipc)'
-test-group = 'exclusive-system-tests'
-
-# The root integration suite carries the IPC loopback tests formerly owned by
-# tessera-ipc. Keep the same single-thread exclusion for socket/hardware-like
-# resources even though they now share one test binary.
-[[profile.default.overrides]]
-filter = 'package(tessera-tests) and test(ipc::)'
-test-group = 'exclusive-system-tests'
-
 # Prioritize heavy/long-running compositor and renderer test suites first
 # to maximize multi-core worker pool utilization and minimize the tail latency.
 [[profile.default.overrides]]
@@ -58,7 +43,7 @@ platform = "cfg(unix)"
 setup = "mcp-binary"
 
 [[profile.default.scripts]]
-filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|shell_client|cast_networkmanager|tray_smoke)::/)'
+filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|shell_client|cast_networkmanager)::/)'
 platform = "cfg(unix)"
 setup = "workspace-binaries"
 
@@ -68,7 +53,7 @@ platform = "cfg(unix)"
 setup = "mcp-binary"
 
 [[profile.ci.scripts]]
-filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|shell_client|cast_networkmanager|tray_smoke)::/)'
+filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|shell_client|cast_networkmanager)::/)'
 platform = "cfg(unix)"
 setup = "workspace-binaries"
 

@@ -1,16 +1,8 @@
-//! Manual end-to-end smoke test for the SNI tray, against a real session
-//! bus. Run it on a private bus so it cannot clash with a running desktop's
-//! own StatusNotifierWatcher:
-//!
-//! ```sh
-//! dbus-run-session -- cargo nextest run -p tessera-tests --test e2e \
-//!   -E 'test(tray_smoke)' --run-ignored only --no-capture
-//! ```
+//! End-to-end smoke test for the SNI tray against a private `dbus-daemon`.
 //!
 //! Exercises the full loop: watcher name ownership, item registration,
 //! property mirroring into the snapshot, pixmap conversion, and `Activate`
-//! delivery back to the item. Not run by default (needs a session bus with
-//! a free `org.kde.StatusNotifierWatcher` name).
+//! delivery back to the item — completely isolated from the host session bus.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -141,15 +133,16 @@ fn wait_for(condition: impl Fn() -> bool) -> bool {
 }
 
 #[test]
-#[ignore = "needs a session bus with a free StatusNotifierWatcher name"]
 fn watcher_registers_item_and_delivers_activate() {
+    let bus = crate::common::dbus::PrivateBus::start()
+        .expect("dbus-daemon must be installed for tray smoke test");
+    let _session_bus = crate::common::env::EnvGuard::set("DBUS_SESSION_BUS_ADDRESS", bus.address());
+
     let (wake_tx, wake_rx) = std::sync::mpsc::channel();
-    let Some(tray) = tessera_shell::tray::spawn_with_wake(move || {
+    let tray = tessera_shell::tray::spawn_with_wake(move || {
         let _ = wake_tx.send(());
-    }) else {
-        eprintln!("no session bus or watcher name taken; skipping");
-        return;
-    };
+    })
+    .expect("tray watcher must claim StatusNotifierWatcher on private bus");
 
     // Client connection serving the fake item at its default path.
     let calls = Arc::new(Mutex::new(Vec::new()));

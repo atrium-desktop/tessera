@@ -79,7 +79,7 @@ dev = []
 [tessera-idle]
 normal = ["libc", "log", "tessera-dbus", "tessera-desktop", "tessera-env", "tessera-ipc", "tessera-protocol", "wayland-client", "wayland-protocols"]
 build = []
-dev = []
+dev = ["tessera-test-support"]
 
 [tessera-cast]
 normal = ["libc", "log", "serde", "serde_json", "tessera-dbus", "tessera-desktop", "tessera-env"]

@@ -11,10 +11,6 @@ fn new_with_render_caps_carries_dmabuf_format_table() {
     use tessera_primitives::dmabuf::DRM_FORMAT_XRGB8888;
     use tessera_primitives::dmabuf::DmabufFormat;
 
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
     const FAKE_TILE: u64 = 0x0100_0000_0000_0001;
     let formats = vec![
         DmabufFormat {
@@ -26,8 +22,15 @@ fn new_with_render_caps_carries_dmabuf_format_table() {
             modifiers: vec![FAKE_TILE],
         },
     ];
-    let server = Server::new_with_render_caps(true, true, formats.clone())
-        .expect("Server::new_with_render_caps");
+    let server = Server::new_without_listener_with_dmabuf_feedback(
+        true,
+        true,
+        formats.clone(),
+        None,
+        Vec::new(),
+        None,
+    )
+    .expect("Server::new_without_listener_with_dmabuf_feedback");
     // The table is stored on State for dmabuf_bind to read at bind time.
     assert_eq!(
         server.state.dmabuf_formats.len(),
@@ -46,15 +49,11 @@ fn new_with_dmabuf_feedback_carries_separate_scanout_capabilities() {
     use tessera_primitives::dmabuf::DRM_FORMAT_XRGB8888;
     use tessera_primitives::dmabuf::DmabufFormat;
 
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
     const RENDER_MODIFIER: u64 = 0x0100_0000_0000_0001;
     const SCANOUT_MODIFIER: u64 = 0x0100_0000_0000_0002;
     const MAIN_DEVICE: u64 = 0x100;
     const SCANOUT_DEVICE: u64 = 0x200;
-    let server = Server::new_with_dmabuf_feedback(
+    let server = Server::new_without_listener_with_dmabuf_feedback(
         true,
         true,
         vec![DmabufFormat {
@@ -85,10 +84,6 @@ fn dmabuf_feedback_update_skips_semantically_identical_capabilities() {
     use tessera_primitives::dmabuf::DRM_FORMAT_XRGB8888;
     use tessera_primitives::dmabuf::DmabufFormat;
 
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
     let renderer = vec![
         DmabufFormat {
             fourcc: DRM_FORMAT_XRGB8888,
@@ -109,9 +104,15 @@ fn dmabuf_feedback_update_skips_semantically_identical_capabilities() {
             modifiers: vec![3],
         },
     ];
-    let mut server =
-        Server::new_with_dmabuf_feedback(true, true, renderer, Some(10), initial_scanout, Some(20))
-            .expect("Server::new_with_dmabuf_feedback");
+    let mut server = Server::new_without_listener_with_dmabuf_feedback(
+        true,
+        true,
+        renderer,
+        Some(10),
+        initial_scanout,
+        Some(20),
+    )
+    .expect("Server::new_without_listener_with_dmabuf_feedback");
 
     assert!(
         !server.update_dmabuf_feedback(
@@ -261,7 +262,12 @@ fn dmabuf_feedback_updates_scanout_on_the_same_subscription() {
     assert_eq!(client.peer.feedback.tables, [expected, expected]);
     assert_eq!(client.peer.feedback.tranches, [index, index]);
     drop(client);
-    server.dispatch();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while !server.state.dmabuf_feedback_resources.is_empty() && std::time::Instant::now() < deadline
+    {
+        server.dispatch();
+        std::thread::yield_now();
+    }
     assert!(server.state.dmabuf_feedback_resources.is_empty());
 }
 
@@ -270,59 +276,30 @@ fn dmabuf_feedback_updates_scanout_on_the_same_subscription() {
 /// with LINEAR — every previously-working client must stay working.
 #[test]
 fn server_new_has_empty_dmabuf_format_table() {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-    let server = Server::new().expect("Server::new");
+    let server = Server::new_without_listener().expect("Server::new_without_listener");
     assert!(
         server.state.dmabuf_formats.is_empty(),
         "default Server::new must not fabricate modifiers"
     );
 }
 
-/// `Server::new` brings up the display, binds an auto-named socket, and
-/// returns a non-empty socket name. The socket lives in `XDG_RUNTIME_DIR`
-/// (libwayland's convention) and is removed by `wl_display_destroy`.
+/// Binding a Wayland server to a private temporary socket creates the socket
+/// file on disk and removes it cleanly when `Server` is dropped.
 #[test]
 fn server_new_creates_socket() {
-    // Skip on environments without an XDG runtime dir (CI sandboxes).
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-    let server = Server::new().expect("Server::new");
-    let socket = server.socket();
-    assert!(!socket.is_empty(), "socket name must not be empty");
-    let path = std::env::var("XDG_RUNTIME_DIR").unwrap() + "/" + socket;
+    let (_dir, server) = isolated_test_server();
+    let path = std::path::PathBuf::from(server.socket());
     assert!(
-        std::path::Path::new(&path).exists(),
-        "socket file missing: {path}"
+        !path.as_os_str().is_empty(),
+        "socket path must not be empty"
     );
-    // Identity, not mere absence: every server in this test binary shares one
-    // runtime directory, so a server created concurrently may legitimately bind
-    // this same `wayland-N` name after our drop frees it. Asserting "the path
-    // does not exist" therefore races; asserting "the socket *we* bound is
-    // gone" does not. `(dev, inode)` distinguishes the two.
-    let bound = socket_identity(std::path::Path::new(&path));
-    // Drop runs destroy and should remove this server's socket.
+    assert!(path.exists(), "socket file missing: {}", path.display());
     drop(server);
-    match socket_identity(std::path::Path::new(&path)) {
-        None => {}
-        Some(current) => assert_ne!(
-            Some(current),
-            bound,
-            "socket file should be removed after drop: {path}"
-        ),
-    }
-}
-
-/// `(device, inode)` of `path`, or `None` when nothing is there.
-fn socket_identity(path: &std::path::Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path)
-        .ok()
-        .map(|meta| (meta.dev(), meta.ino()))
+    assert!(
+        !path.exists(),
+        "socket file should be removed after drop: {}",
+        path.display()
+    );
 }
 
 /// Manual browser interoperability probe. It is ignored in normal CI because
@@ -738,17 +715,13 @@ fn retired_buffer_waits_for_display_and_gpu_completion() {
 fn test_inv_arch_173_per_surface_dmabuf_feedback_targets_surface_scanout_device() {
     use tessera_primitives::dmabuf::{DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_XRGB8888, DmabufFormat};
 
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
     const IGPU_DEV: u64 = 0xE200;
     const DGPU_DEV: u64 = 0xE201;
     let linear_fmt = vec![DmabufFormat {
         fourcc: DRM_FORMAT_XRGB8888,
         modifiers: vec![DRM_FORMAT_MOD_LINEAR],
     }];
-    let mut server = Server::new_with_dmabuf_feedback(
+    let mut server = Server::new_without_listener_with_dmabuf_feedback(
         true,
         true,
         linear_fmt.clone(),
@@ -756,7 +729,7 @@ fn test_inv_arch_173_per_surface_dmabuf_feedback_targets_surface_scanout_device(
         linear_fmt.clone(),
         Some(IGPU_DEV),
     )
-    .expect("Server::new_with_dmabuf_feedback");
+    .expect("Server::new_without_listener_with_dmabuf_feedback");
 
     // Two outputs on two different GPUs: eDP-1 (iGPU) at x=0 and HDMI-A-1 (dGPU) at x=1920.
     let output =
@@ -906,11 +879,7 @@ fn alpha_modifier_combines_opacity_and_suppresses_opaque_region() {
 
 #[test]
 fn fifo_and_commit_timing_clear_when_surface_presents() {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     let fake_surface_res = 0x5555usize as *mut ffi::wl_resource;
     let mut rec = Box::new(SurfaceRec::new(fake_surface_res));
     rec.fifo_barrier_pending = true;
@@ -947,11 +916,7 @@ fn fifo_and_commit_timing_clear_when_surface_presents() {
 
 #[test]
 fn security_context_metadata_is_queryable_and_hides_privileged_globals() {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        eprintln!("skipping: XDG_RUNTIME_DIR not set");
-        return;
-    }
-    let mut server = Server::new().expect("Server::new");
+    let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     let cid = tessera_authority::interaction_domain::ClientId(999);
     assert!(server.client_security_context(cid).is_none());
     let meta = SecurityContextMetadata {
@@ -993,6 +958,10 @@ fn supervised_input_method_endpoint_sees_only_ime_privileged_globals() {
         assert!(client.global(interface).is_none(), "unexpected {interface}");
     }
     drop(client);
-    server.dispatch();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while server.input_method_client_connected() && std::time::Instant::now() < deadline {
+        server.dispatch();
+        std::thread::yield_now();
+    }
     assert!(!server.input_method_client_connected());
 }

@@ -66,37 +66,40 @@ fn build_client_probe(source: &str, protocols: &[&str]) -> (tempfile::TempDir, s
         let code = out.path().join(format!("{name}-protocol.c"));
         let header = out.path().join(format!("{name}-client.h"));
         for (mode, destination) in [("client-header", header), ("private-code", code.clone())] {
+            let scan = Command::new("wayland-scanner")
+                .arg(mode)
+                .arg(&xml)
+                .arg(destination)
+                .output()
+                .unwrap();
             assert!(
-                Command::new("wayland-scanner")
-                    .arg(mode)
-                    .arg(&xml)
-                    .arg(destination)
-                    .status()
-                    .unwrap()
-                    .success(),
-                "scan {protocol}"
+                scan.status.success(),
+                "scan {protocol}: {}",
+                String::from_utf8_lossy(&scan.stderr)
             );
         }
         compiler.arg(code);
     }
+    let build = compiler
+        .arg("-I")
+        .arg(out.path())
+        .arg("-I")
+        .arg(variable("wayland-client", "includedir"))
+        .arg("-L")
+        .arg(variable("wayland-client", "libdir"))
+        .args([
+            "-lwayland-client",
+            "-lm",
+            "-Werror=implicit-function-declaration",
+            "-Wall",
+            "-Wextra",
+        ])
+        .output()
+        .unwrap();
     assert!(
-        compiler
-            .arg("-I")
-            .arg(out.path())
-            .arg("-I")
-            .arg(variable("wayland-client", "includedir"))
-            .arg("-L")
-            .arg(variable("wayland-client", "libdir"))
-            .args([
-                "-lwayland-client",
-                "-Werror=implicit-function-declaration",
-                "-Wall",
-                "-Wextra"
-            ])
-            .status()
-            .unwrap()
-            .success(),
-        "build {source}"
+        build.status.success(),
+        "build {source}: {}",
+        String::from_utf8_lossy(&build.stderr)
     );
     (out, bin)
 }

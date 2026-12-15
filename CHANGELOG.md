@@ -14,6 +14,16 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+### Changed
+- Update the pinned Optics libraries and Rust bindings to `v0.0.110`.
+- Harden D-Bus wire validation (`tessera-dbus`) to reject invalid object-path
+  characters and non-boolean (`0`/`1`) wire boolean values, and expand unit
+  coverage for D-Bus wire encoding, audit ring sequence invariants, and bounded
+  image/GIF decoding.
+- Isolate Wayland and D-Bus unit, integration, and E2E tests onto listener-free
+  servers and private `dbus-daemon` buses without silent skips, and set
+  `retries = 0` for the CI nextest profile.
+
 ## [0.0.117] - 2026-12-15
 
 ### Changed

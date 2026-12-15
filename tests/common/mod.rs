@@ -7,6 +7,7 @@
 
 #![allow(dead_code, unused_imports)]
 
+pub use tessera_test_support::dbus;
 pub use tessera_test_support::env;
 pub use tessera_test_support::fs;
 pub use tessera_test_support::net;

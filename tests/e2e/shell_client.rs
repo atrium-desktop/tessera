@@ -179,11 +179,11 @@ struct Fixture {
     _runtime: tempfile::TempDir,
 }
 
-fn start_shell() -> Option<Fixture> {
-    if !std::path::Path::new(SOFTWARE_ICD).is_file() {
-        eprintln!("skipping: Mesa's software Vulkan driver is not installed");
-        return None;
-    }
+fn start_shell() -> Fixture {
+    assert!(
+        std::path::Path::new(SOFTWARE_ICD).is_file(),
+        "Mesa software Vulkan driver ({SOFTWARE_ICD}) must be installed for native shell E2E tests"
+    );
     let runtime = tempfile::tempdir().unwrap();
     let handler = Arc::new(ShellHandler::default());
     let ipc = IpcServer::start(&runtime.path().join("tessera.sock"), Arc::clone(&handler)).unwrap();
@@ -233,22 +233,20 @@ fn start_shell() -> Option<Fixture> {
         "shell exited or timed out before binding its panel: {}",
         stderr_of(&shell)
     );
-    Some(Fixture {
+    Fixture {
         shell,
         server,
         handler,
         ipc,
         _runtime: runtime,
-    })
+    }
 }
 
 #[test]
 fn pivot_reports_the_editor_caret_and_applies_ime_transactions() {
     use tessera_primitives::input::{TextInputEvent as Event, TextInputState};
     use tessera_wayland::{ShellCommand, ShellPresentMode, ShellSurface};
-    let Some(mut fixture) = start_shell() else {
-        return;
-    };
+    let mut fixture = start_shell();
     let server = &mut fixture.server;
     let shell = &mut fixture.shell;
     let present = |server: &mut tessera_wayland::Server, mode| {
@@ -331,9 +329,7 @@ fn pivot_reports_the_editor_caret_and_applies_ime_transactions() {
 fn pivot_copies_a_calculation_to_the_private_test_seat() {
     use tessera_primitives::input::{ButtonState, InputEvent, TextInputEvent};
     use tessera_wayland::{ShellCommand, ShellPresentMode, ShellSurface};
-    let Some(mut fixture) = start_shell() else {
-        return;
-    };
+    let mut fixture = start_shell();
     let server = &mut fixture.server;
     let shell = &mut fixture.shell;
     assert!(server.send_shell_command(&ShellCommand::Present {
@@ -406,16 +402,13 @@ fn pivot_copies_a_calculation_to_the_private_test_seat() {
 
 #[test]
 fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
-    let Some(Fixture {
+    let Fixture {
         mut shell,
         mut server,
         handler,
         ipc,
         _runtime,
-    }) = start_shell()
-    else {
-        return;
-    };
+    } = start_shell();
     let log = shell.1.clone();
     // The persistent Dock maps the panel, reserves its edge and reports it.
     let docked = pump(&mut server, &mut shell, Duration::from_secs(10), |server| {

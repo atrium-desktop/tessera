@@ -16,8 +16,9 @@ pub struct PrivateBus {
 }
 
 impl PrivateBus {
-    /// Start a private bus, or `None` when `dbus-daemon` is not installed so
-    /// the caller can skip with a message instead of failing.
+    /// Start a private bus, or `None` when `dbus-daemon` is not installed.
+    /// Callers that require a private bus should fail loudly with `.expect(...)`
+    /// rather than silently skipping.
     pub fn start() -> Option<Self> {
         let mut child = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--nopidfile", "--print-address=1"])

@@ -22,14 +22,12 @@ use crate::common::fake_networkmanager::{
 };
 use crate::common::poll::wait_until;
 
-/// Start the fake and point the system bus at it, or skip.
-fn fake(activation: Activation) -> Option<(FakeNetworkManager, EnvGuard)> {
-    let Some(fake) = FakeNetworkManager::start(activation) else {
-        eprintln!("dbus-daemon is not installed; skipping");
-        return None;
-    };
+/// Start the fake NetworkManager on a private bus and point the system bus at it.
+fn fake(activation: Activation) -> (FakeNetworkManager, EnvGuard) {
+    let fake = FakeNetworkManager::start(activation)
+        .expect("dbus-daemon must be installed for cast NetworkManager integration tests");
     let guard = EnvGuard::set("DBUS_SYSTEM_BUS_ADDRESS", fake.address());
-    Some((fake, guard))
+    (fake, guard)
 }
 
 fn string(value: Option<Value>) -> Option<String> {
@@ -38,18 +36,14 @@ fn string(value: Option<Value>) -> Option<String> {
 
 #[test]
 fn networkmanager_is_selected_when_iwd_is_not_running() {
-    let Some((_fake, _env)) = fake(Activation::Activate) else {
-        return;
-    };
+    let (_fake, _env) = fake(Activation::Activate);
     let radio = radio::open_system().expect("a P2P authority");
     assert_eq!(radio.authority(), "NetworkManager");
 }
 
 #[test]
 fn discovery_lists_the_tv_as_castable_and_skips_the_printers() {
-    let Some((fake, _env)) = fake(Activation::Activate) else {
-        return;
-    };
+    let (fake, _env) = fake(Activation::Activate);
     let radio = radio::open_system().expect("radio");
     let report = discover::discover(radio.as_ref(), 7236, Duration::ZERO).expect("discover");
 
@@ -75,9 +69,7 @@ fn discovery_lists_the_tv_as_castable_and_skips_the_printers() {
 
 #[test]
 fn a_group_is_a_user_owned_volatile_profile_advertising_a_source() {
-    let Some((fake, _env)) = fake(Activation::Activate) else {
-        return;
-    };
+    let (fake, _env) = fake(Activation::Activate);
     let radio = NmRadio::open().expect("radio");
     radio
         .register_source(DisplayCapabilities::source_only(7236))
@@ -144,9 +136,7 @@ fn a_group_is_a_user_owned_volatile_profile_advertising_a_source() {
 
 #[test]
 fn dropping_the_radio_tears_down_its_group_and_stops_the_find() {
-    let Some((fake, _env)) = fake(Activation::Activate) else {
-        return;
-    };
+    let (fake, _env) = fake(Activation::Activate);
     {
         let radio = NmRadio::open().expect("radio");
         radio.request_discovery().expect("find");
@@ -165,9 +155,7 @@ fn dropping_the_radio_tears_down_its_group_and_stops_the_find() {
 
 #[test]
 fn a_failed_activation_is_reported_not_waited_out() {
-    let Some((_fake, _env)) = fake(Activation::Fail) else {
-        return;
-    };
+    let (_fake, _env) = fake(Activation::Fail);
     let radio = NmRadio::open().expect("radio");
     let started = std::time::Instant::now();
     let error = radio.form_group(TV_PEER).expect_err("activation fails");
@@ -183,9 +171,7 @@ fn a_failed_activation_is_reported_not_waited_out() {
 
 #[test]
 fn a_refused_profile_is_an_authorization_failure() {
-    let Some((_fake, _env)) = fake(Activation::Deny) else {
-        return;
-    };
+    let (_fake, _env) = fake(Activation::Deny);
     let radio = NmRadio::open().expect("radio");
     let error = radio.form_group(TV_PEER).expect_err("denied");
     assert!(
@@ -225,9 +211,7 @@ fn session_options() -> SessionOptions {
 
 #[test]
 fn a_session_forms_the_group_negotiates_and_leaves_the_group() {
-    let Some((fake, _env)) = fake(Activation::Activate) else {
-        return;
-    };
+    let (fake, _env) = fake(Activation::Activate);
     let fake = std::sync::Arc::new(fake);
     let mut events = Vec::new();
     let mut sink_thread = None;

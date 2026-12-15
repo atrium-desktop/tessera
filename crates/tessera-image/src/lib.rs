@@ -888,4 +888,82 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn rgba_image_from_raw_validates_length_and_overflow() {
+        assert!(RgbaImage::from_raw(2, 2, vec![0; 16]).is_some());
+        assert!(RgbaImage::from_raw(2, 2, vec![0; 15]).is_none());
+        assert!(RgbaImage::from_raw(u32::MAX, u32::MAX, Vec::new()).is_none());
+    }
+
+    #[test]
+    fn detect_format_identifies_magic_headers_and_rejects_unknown() {
+        assert_eq!(
+            detect_format(b"\x89PNG\r\n\x1a\nrest"),
+            Some(ImageFormat::Png)
+        );
+        assert_eq!(
+            detect_format(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some(ImageFormat::Jpeg)
+        );
+        assert_eq!(detect_format(b"GIF87a...."), Some(ImageFormat::Gif));
+        assert_eq!(detect_format(b"GIF89a...."), Some(ImageFormat::Gif));
+        assert_eq!(
+            detect_format(b"RIFF\x00\x00\x00\x00WEBP"),
+            Some(ImageFormat::Webp)
+        );
+        assert_eq!(detect_format(b"RIFF\x00\x00\x00\x00WAVE"), None);
+        assert_eq!(detect_format(b"short"), None);
+    }
+
+    #[test]
+    fn decode_memory_bounded_enforces_dimension_limit_and_rejects_corrupt_data() {
+        let img = RgbaImage::from_pixel(16, 12, [10, 20, 30, 255]);
+        let png = encode_png_rgba(16, 12, img.as_raw(), true).unwrap();
+
+        assert!(decode_memory_bounded(&png, 16, DEFAULT_MAX_ALLOC).is_ok());
+        assert!(matches!(
+            decode_memory_bounded(&png, 8, DEFAULT_MAX_ALLOC),
+            Err(ImageError::Dimensions(16, 12))
+        ));
+        assert!(matches!(
+            decode_memory(b"not-an-image"),
+            Err(ImageError::UnsupportedFormat)
+        ));
+        assert!(decode_memory(b"\x89PNG\r\n\x1a\ncorrupted").is_err());
+    }
+
+    #[test]
+    fn resize_and_resize_to_fill_preserve_solid_color_across_all_filters() {
+        let color = [64, 128, 192, 255];
+        let src = RgbaImage::from_pixel(24, 12, color);
+        for filter in [Filter::Nearest, Filter::Triangle, Filter::Lanczos3] {
+            let down = resize(&src, 6, 3, filter);
+            assert_eq!(down.dimensions(), (6, 3));
+            assert_eq!(down.get_pixel(3, 1), color);
+
+            let up = resize(&src, 32, 20, filter);
+            assert_eq!(up.dimensions(), (32, 20));
+            assert_eq!(up.get_pixel(16, 10), color);
+
+            let filled = resize_to_fill(&src, 10, 10, filter);
+            assert_eq!(filled.dimensions(), (10, 10));
+            assert_eq!(filled.get_pixel(5, 5), color);
+        }
+    }
+
+    #[test]
+    fn decode_gif_frames_handles_minimal_gif_and_rejects_truncated() {
+        // Minimal valid 1x1 red GIF89a.
+        const GIF_1X1_RED: &[u8] = &[
+            b'G', b'I', b'F', b'8', b'9', b'a', 1, 0, 1, 0, 0x80, 0, 0, 255, 0, 0, 0, 0, 0, 0x2C,
+            0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0, 0x3B,
+        ];
+        let (w, h, frames) = decode_gif_frames(GIF_1X1_RED).expect("decode 1x1 GIF");
+        assert_eq!((w, h), (1, 1));
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].rgba, vec![255, 0, 0, 255]);
+
+        assert!(decode_gif_frames(b"GIF89a").is_err());
+    }
 }

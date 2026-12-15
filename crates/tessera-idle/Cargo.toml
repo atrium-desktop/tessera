@@ -19,5 +19,8 @@ libc.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
 
+[dev-dependencies]
+tessera-test-support.workspace = true
+
 [lints]
 workspace = true

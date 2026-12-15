@@ -101,6 +101,28 @@ impl Server {
         )
     }
 
+    /// Create a listener-free display with explicit renderer and scanout
+    /// dmabuf capabilities so unit tests never touch `XDG_RUNTIME_DIR`.
+    #[cfg(test)]
+    pub(crate) fn new_without_listener_with_dmabuf_feedback(
+        dmabuf_supported: bool,
+        explicit_sync_supported: bool,
+        dmabuf_formats: Vec<tessera_primitives::dmabuf::DmabufFormat>,
+        dmabuf_main_device: Option<u64>,
+        dmabuf_scanout_formats: Vec<tessera_primitives::dmabuf::DmabufFormat>,
+        dmabuf_scanout_device: Option<u64>,
+    ) -> Result<Self, ServerError> {
+        Self::create_display(
+            SocketSpec::None,
+            dmabuf_supported,
+            explicit_sync_supported,
+            dmabuf_formats,
+            dmabuf_main_device,
+            dmabuf_scanout_formats,
+            dmabuf_scanout_device,
+        )
+    }
+
     pub(crate) fn create_display(
         socket_spec: SocketSpec<'_>,
         dmabuf_supported: bool,
