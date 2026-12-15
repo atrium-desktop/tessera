@@ -14,6 +14,8 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.117] - 2026-12-15
+
 ### Changed
 - Update the pinned Optics libraries and Rust bindings to `v0.0.108`.
 - **One floating status surface: the Glance HUD absorbs the system OSD

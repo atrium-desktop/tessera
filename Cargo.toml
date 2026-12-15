@@ -16,7 +16,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.0.116"
+version = "0.0.117"
 edition = "2024"
 # Workspace crates contain MIT-licensed source, including the bundled cursor
 # art under crates/tessera-assets/assets/cursors (original, generated in-tree).
