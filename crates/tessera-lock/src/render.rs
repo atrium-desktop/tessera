@@ -659,10 +659,14 @@ fn load_background(
             Ok(LockBackground::Solid(color))
         }
         LockScreenBackgroundMode::Image => {
-            let source = config
-                .source
-                .as_deref()
-                .expect("validated lock image source");
+            let Some(source) = config.source.as_deref() else {
+                return Ok(LockBackground::Wallpaper(Box::new(
+                    tessera_wallpaper::Wallpaper::from_static_image_bytes(
+                        tessera_wallpaper::DEFAULT_WALLPAPER_BYTES,
+                        "bundled lock background",
+                    )?,
+                )));
+            };
             let path = configured_asset_path(config_path, source);
             match tessera_wallpaper::Wallpaper::from_image_path(&path) {
                 Ok(wallpaper) => Ok(LockBackground::Wallpaper(Box::new(wallpaper))),

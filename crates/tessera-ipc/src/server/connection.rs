@@ -43,7 +43,6 @@ fn server_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn accept_loop<H: Handler + 'static>(
     listener: UnixListener,
     handler: Arc<H>,
@@ -102,7 +101,6 @@ pub(super) fn accept_loop<H: Handler + 'static>(
 /// journal subscription entries so the writer sees its last sender
 /// disappear and exits promptly. Any stream the connection owned is
 /// unregistered and the handler is notified once for the connection.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn serve_connection<H: Handler + 'static>(
     stream: UnixStream,
     handler: Arc<H>,

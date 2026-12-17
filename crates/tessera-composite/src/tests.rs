@@ -870,3 +870,131 @@ fn evict_surface_purges_cached_textures_immediately() {
     renderer.evict_surface(42);
     assert!(!renderer.failed_imports.contains_key(&42));
 }
+
+#[test]
+fn shm_upload_format_uses_srgb_for_opaque_untagged_and_rebuilds_on_change() {
+    use tessera_primitives::{SurfaceGeometry, color::ContentColor};
+
+    let color = ContentColor::Icc(std::sync::Arc::from([]));
+    assert_eq!(
+        shm_upload_format(true, None),
+        (optics_gfx::Format::Bgra8Srgb, true)
+    );
+    assert_eq!(
+        shm_upload_format(false, None),
+        (optics_gfx::Format::Bgra8Unorm, false)
+    );
+    assert_eq!(
+        shm_upload_format(true, Some(&color)),
+        (optics_gfx::Format::Bgra8Unorm, false)
+    );
+
+    let device = optics_gfx::Device::new(true, &[], &[], 2).unwrap();
+    let surface = optics_gfx::Surface::offscreen_readback(&device, 64, 64).unwrap();
+    let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
+    let mut renderer = Renderer::new();
+    let pixels = vec![255u8; 32 * 32 * 4];
+    let mut frame_src = shm_frame(32, 32, SurfaceGeometry::default(), &[], true);
+    frame_src.id = 7;
+    frame_src.pixels = tessera_primitives::SurfaceBytes::Cpu(&pixels);
+    frame_src.format_opaque = true;
+
+    let mut draw = |renderer: &mut Renderer, src: &SurfacePixels<'_>| {
+        let mut frame = surface.begin_frame().unwrap();
+        let session = canvas
+            .begin_session(&mut frame, optics_gfx::CanvasPassOptions::default())
+            .unwrap();
+        renderer.draw_toplevels(&device, &session, std::slice::from_ref(src), (0.0, 0.0));
+        session.end().unwrap();
+        frame.submit().unwrap().present().unwrap();
+    };
+
+    draw(&mut renderer, &frame_src);
+    assert!(
+        renderer.cache[&7].is_srgb,
+        "opaque untagged SHM must use Bgra8Srgb"
+    );
+
+    // Flipping format_opaque must invalidate and rebuild the cached image even at the same generation.
+    frame_src.format_opaque = false;
+    draw(&mut renderer, &frame_src);
+    assert!(
+        !renderer.cache[&7].is_srgb,
+        "translucent SHM must rebuild as Bgra8Unorm"
+    );
+}
+
+#[test]
+fn opaque_rounded_preview_three_band_split_matches_unsplit_pixels() {
+    use tessera_primitives::{Rect, SurfaceGeometry, WindowId};
+
+    let device = optics_gfx::Device::new(true, &[], &[], 2).unwrap();
+    let (surf_w, surf_h) = (200u32, 160u32);
+    let cell = Rect::new(20, 20, 160, 120);
+    let mut pixels = vec![0u8; (cell.size.w * cell.size.h * 4) as usize];
+    for y in 0..cell.size.h {
+        for x in 0..cell.size.w {
+            let idx = ((y * cell.size.w + x) * 4) as usize;
+            pixels[idx] = ((x * 255) / cell.size.w) as u8; // B
+            pixels[idx + 1] = ((y * 255) / cell.size.h) as u8; // G
+            pixels[idx + 2] = (((x + y) * 255) / (cell.size.w + cell.size.h)) as u8; // R
+            pixels[idx + 3] = 255; // A (fully opaque)
+        }
+    }
+
+    let render = |format_opaque: bool| -> Vec<u8> {
+        let surface = optics_gfx::Surface::offscreen_readback(&device, surf_w, surf_h).unwrap();
+        let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
+        let mut renderer = Renderer::new();
+        let mut src = shm_frame(
+            cell.size.w,
+            cell.size.h,
+            SurfaceGeometry::default(),
+            &[],
+            true,
+        );
+        src.id = 1;
+        src.window = Some(WindowId(1));
+        src.pixels = tessera_primitives::SurfaceBytes::Cpu(&pixels);
+        src.format_opaque = format_opaque;
+        let shm = [src];
+        let batch = PreviewSurfaces::new(&[1], &shm, &[]);
+        let map = |_: Option<WindowId>, _: Rect| cell;
+        let style = MappedSurfaceStyle {
+            opacity: 1.0,
+            brightness: 1.0,
+            rounded_clip: cell,
+            corner_radius: 16.0,
+        };
+        let mut frame = surface.begin_frame().unwrap();
+        let session = canvas
+            .begin_session(
+                &mut frame,
+                optics_gfx::CanvasPassOptions {
+                    clear: Some(0xff20_3040),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        renderer.draw_preview_window(&device, &session, &batch, WindowId(1), &map, style);
+        session.end().unwrap();
+        frame.submit().unwrap().present().unwrap();
+        let mut out = vec![0u8; (surf_w * surf_h * 4) as usize];
+        surface.read_pixels(&mut out).unwrap();
+        out
+    };
+
+    let split = render(true);
+    let unsplit = render(false);
+    assert_eq!(split.len(), unsplit.len());
+    let max_diff = split
+        .iter()
+        .zip(&unsplit)
+        .map(|(&a, &b)| a.abs_diff(b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_diff <= 1,
+        "3-band BLEND_SRC + Bgra8Srgb rounded preview diverged from unsplit path by {max_diff} LSB"
+    );
+}

@@ -384,7 +384,6 @@ pub(super) fn write_window_capture<H: Handler>(
 /// stream survives. A dmabuf slot frame (protocol 25) references a
 /// descriptor the consumer received at start, so only the JSON header —
 /// with `slot` set and the slot's byte length — crosses the wire.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn write_stream_frame<H: Handler>(
     stream: &mut UnixStream,
     payload: StreamFramePayload,

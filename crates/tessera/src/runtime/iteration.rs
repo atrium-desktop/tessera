@@ -496,106 +496,98 @@ impl CompositorRuntime<'_> {
             match readiness {
                 Ok(false) => {}
                 Ok(true) => {
-                    let pending = self.capture.pending_capture.take().expect("checked above");
-                    let is_stream = matches!(pending.target, CaptureTarget::Stream);
-                    match read_captured_pixels(self.surface, pending.readback) {
-                        Ok(capture) => {
-                            // The stream lane is one frame deep: no new
-                            // stream readback binds until this job's
-                            // completion arrives.
-                            if is_stream {
-                                self.capture.stream_job_in_flight = true;
+                    if let Some(pending) = self.capture.pending_capture.take() {
+                        let is_stream = matches!(pending.target, CaptureTarget::Stream);
+                        match read_captured_pixels(self.surface, pending.readback) {
+                            Ok(capture) => {
+                                // The stream lane is one frame deep: no new
+                                // stream readback binds until this job's
+                                // completion arrives.
+                                if is_stream {
+                                    self.capture.stream_job_in_flight = true;
+                                }
+                                queue_captured_pixels(
+                                    &self.capture.capture_worker,
+                                    capture,
+                                    pending.target,
+                                    &self.journal,
+                                    &self.ipc,
+                                );
                             }
-                            queue_captured_pixels(
+                            Err(reason) => refuse_capture_target(
                                 &self.capture.capture_worker,
-                                capture,
                                 pending.target,
+                                reason,
                                 &self.journal,
                                 &self.ipc,
-                            );
+                            ),
                         }
-                        Err(reason) => refuse_capture_target(
+                    }
+                }
+                Err(reason) => {
+                    if let Some(pending) = self.capture.pending_capture.take() {
+                        refuse_capture_target(
                             &self.capture.capture_worker,
                             pending.target,
                             reason,
                             &self.journal,
                             &self.ipc,
-                        ),
+                        );
                     }
-                }
-                Err(reason) => {
-                    let pending = self.capture.pending_capture.take().expect("checked above");
-                    refuse_capture_target(
-                        &self.capture.capture_worker,
-                        pending.target,
-                        reason,
-                        &self.journal,
-                        &self.ipc,
-                    );
                 }
             }
         }
         // Zero-copy streams (IPC protocol 25): deliver every slot frame whose
         // acquire fence signaled since the last iteration.
         self.poll_dmabuf_stream_fences();
-        if self.capture.pending_window_capture.is_some() {
-            let readiness = self
-                .capture
-                .pending_window_capture
-                .as_ref()
-                .expect("checked above")
+        if let Some(pending_ref) = self.capture.pending_window_capture.as_ref() {
+            let readiness = pending_ref
                 .surface
                 .read_pixels_ready()
                 .map_err(|error| format!("window capture readback readiness: {error}"));
             match readiness {
                 Ok(false) => {}
                 Ok(true) => {
-                    let pending = self
-                        .capture
-                        .pending_window_capture
-                        .take()
-                        .expect("checked above");
-                    let reply_target = CaptureTarget::WindowReply {
-                        context: pending.context,
-                        reply: pending.reply,
-                    };
-                    // The per-capture offscreen target is a require_readback
-                    // surface: gfx keeps its staging surface-owned and refuses
-                    // take_readback there, so copy the completed frame into an
-                    // owned buffer instead of detaching it.
-                    match read_captured_pixels_owned(&pending.surface, pending.readback) {
-                        Ok(capture) => queue_captured_pixels(
-                            &self.capture.capture_worker,
-                            capture,
-                            reply_target,
-                            &self.journal,
-                            &self.ipc,
-                        ),
-                        Err(reason) => refuse_capture_target(
-                            &self.capture.capture_worker,
-                            reply_target,
-                            reason,
-                            &self.journal,
-                            &self.ipc,
-                        ),
+                    if let Some(pending) = self.capture.pending_window_capture.take() {
+                        let reply_target = CaptureTarget::WindowReply {
+                            context: pending.context,
+                            reply: pending.reply,
+                        };
+                        // The per-capture offscreen target is a require_readback
+                        // surface: gfx keeps its staging surface-owned and refuses
+                        // take_readback there, so copy the completed frame into an
+                        // owned buffer instead of detaching it.
+                        match read_captured_pixels_owned(&pending.surface, pending.readback) {
+                            Ok(capture) => queue_captured_pixels(
+                                &self.capture.capture_worker,
+                                capture,
+                                reply_target,
+                                &self.journal,
+                                &self.ipc,
+                            ),
+                            Err(reason) => refuse_capture_target(
+                                &self.capture.capture_worker,
+                                reply_target,
+                                reason,
+                                &self.journal,
+                                &self.ipc,
+                            ),
+                        }
                     }
                 }
                 Err(reason) => {
-                    let pending = self
-                        .capture
-                        .pending_window_capture
-                        .take()
-                        .expect("checked above");
-                    refuse_capture_target(
-                        &self.capture.capture_worker,
-                        CaptureTarget::WindowReply {
-                            context: pending.context,
-                            reply: pending.reply,
-                        },
-                        reason,
-                        &self.journal,
-                        &self.ipc,
-                    );
+                    if let Some(pending) = self.capture.pending_window_capture.take() {
+                        refuse_capture_target(
+                            &self.capture.capture_worker,
+                            CaptureTarget::WindowReply {
+                                context: pending.context,
+                                reply: pending.reply,
+                            },
+                            reason,
+                            &self.journal,
+                            &self.ipc,
+                        );
+                    }
                 }
             }
         }
@@ -603,18 +595,12 @@ impl CompositorRuntime<'_> {
         // for the capture worker's conversion lane here; their deliveries
         // arrive as `CaptureCompletion::StreamWindow` above.
         self.poll_offscreen_stream_readbacks();
-        if self
+        if let Some(interaction_domain) = self
             .interaction_domains
             .pending_interaction_domain_capture
-            .is_some()
+            .as_ref()
+            .map(|pending| pending.context.interaction_domain)
         {
-            let interaction_domain = self
-                .interaction_domains
-                .pending_interaction_domain_capture
-                .as_ref()
-                .expect("checked above")
-                .context
-                .interaction_domain;
             let readiness = self
                 .interaction_domains
                 .interaction_domain_render_targets
@@ -636,57 +622,71 @@ impl CompositorRuntime<'_> {
             match readiness {
                 Ok(false) => {}
                 Ok(true) => {
-                    let pending = self
+                    if let Some(pending) = self
                         .interaction_domains
                         .pending_interaction_domain_capture
                         .take()
-                        .expect("checked above");
-                    let target = self
-                        .interaction_domains
-                        .interaction_domain_render_targets
-                        .get(&interaction_domain)
-                        .expect("readiness target disappeared");
-                    let reply_target = CaptureTarget::InteractionDomainReply {
-                        context: pending.context,
-                        reply: pending.reply,
-                    };
-                    // The Interaction Domain render target is a require_readback
-                    // offscreen surface: gfx keeps its staging surface-owned and
-                    // refuses take_readback there, so copy the completed frame into
-                    // an owned buffer instead of detaching it.
-                    match read_captured_pixels_owned(&target.surface, pending.readback) {
-                        Ok(capture) => queue_captured_pixels(
-                            &self.capture.capture_worker,
-                            capture,
-                            reply_target,
-                            &self.journal,
-                            &self.ipc,
-                        ),
-                        Err(reason) => refuse_capture_target(
-                            &self.capture.capture_worker,
-                            reply_target,
-                            reason,
-                            &self.journal,
-                            &self.ipc,
-                        ),
+                    {
+                        let reply_target = CaptureTarget::InteractionDomainReply {
+                            context: pending.context,
+                            reply: pending.reply,
+                        };
+                        if let Some(target) = self
+                            .interaction_domains
+                            .interaction_domain_render_targets
+                            .get(&interaction_domain)
+                        {
+                            // The Interaction Domain render target is a require_readback
+                            // offscreen surface: gfx keeps its staging surface-owned and
+                            // refuses take_readback there, so copy the completed frame into
+                            // an owned buffer instead of detaching it.
+                            match read_captured_pixels_owned(&target.surface, pending.readback) {
+                                Ok(capture) => queue_captured_pixels(
+                                    &self.capture.capture_worker,
+                                    capture,
+                                    reply_target,
+                                    &self.journal,
+                                    &self.ipc,
+                                ),
+                                Err(reason) => refuse_capture_target(
+                                    &self.capture.capture_worker,
+                                    reply_target,
+                                    reason,
+                                    &self.journal,
+                                    &self.ipc,
+                                ),
+                            }
+                        } else {
+                            refuse_capture_target(
+                                &self.capture.capture_worker,
+                                reply_target,
+                                format!(
+                                    "interaction_domain {} render target disappeared",
+                                    interaction_domain.0
+                                ),
+                                &self.journal,
+                                &self.ipc,
+                            );
+                        }
                     }
                 }
                 Err(reason) => {
-                    let pending = self
+                    if let Some(pending) = self
                         .interaction_domains
                         .pending_interaction_domain_capture
                         .take()
-                        .expect("checked above");
-                    refuse_capture_target(
-                        &self.capture.capture_worker,
-                        CaptureTarget::InteractionDomainReply {
-                            context: pending.context,
-                            reply: pending.reply,
-                        },
-                        reason,
-                        &self.journal,
-                        &self.ipc,
-                    );
+                    {
+                        refuse_capture_target(
+                            &self.capture.capture_worker,
+                            CaptureTarget::InteractionDomainReply {
+                                context: pending.context,
+                                reply: pending.reply,
+                            },
+                            reason,
+                            &self.journal,
+                            &self.ipc,
+                        );
+                    }
                 }
             }
         }
@@ -1055,19 +1055,13 @@ impl CompositorRuntime<'_> {
                 let invalidated = interaction_domain_action_invalidates_capture(&committed_action);
                 if !invalidated.is_empty() {
                     self.capture.capture_worker.invalidate_security_context();
-                    if self
+                    if let Some(pending) = self
                         .interaction_domains
                         .pending_interaction_domain_capture
-                        .as_ref()
-                        .is_some_and(|pending| {
+                        .take_if(|pending| {
                             invalidated.contains(&pending.context.interaction_domain)
                         })
                     {
-                        let pending = self
-                            .interaction_domains
-                            .pending_interaction_domain_capture
-                            .take()
-                            .expect("capture invalidation predicate checked");
                         refuse_capture_target(
                             &self.capture.capture_worker,
                             CaptureTarget::InteractionDomainReply {

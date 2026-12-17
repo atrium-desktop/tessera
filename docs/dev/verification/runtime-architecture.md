@@ -59,10 +59,9 @@ durable write. Capacity refusal and expiration before execution must leave
 authoritative state untouched. Test both a blocked persistence operation and a
 write that fails after preparation.
 
-## Current migration work
+## Current status
 
-Every ordinary chrome component runs in the shell process. The frame-path
-audit, Optics release dependency and physical validation are tracked in the
-[runtime migration handoff](../runtime-migration-handoff.md). Configuration,
-streaming and capture ingress follow
+Every ordinary chrome component runs in the supervised `tessera-shell` process
+([ADR-0297](../../adr/0297-shell-client-panel-role-and-supervision.md)).
+Configuration, streaming, and capture ingress follow
 [ADR-0296](../../adr/0296-config-commits-and-stream-control-off-the-frame-path.md).

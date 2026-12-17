@@ -232,7 +232,6 @@ pub(super) fn virtual_output_physical_size(
     Ok((width.max(1), height.max(1)))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn begin_interaction_domain_capture(
     targets: &mut std::collections::BTreeMap<
         tessera_authority::interaction_domain::InteractionDomainId,
@@ -315,9 +314,12 @@ pub(super) fn begin_interaction_domain_capture(
             },
         );
     }
-    let target = targets
-        .get_mut(&interaction_domain)
-        .expect("interaction_domain render target was just installed");
+    let target = targets.get_mut(&interaction_domain).ok_or_else(|| {
+        format!(
+            "interaction_domain {} render target missing after installation",
+            interaction_domain.0
+        )
+    })?;
     let mut frame = target
         .surface
         .begin_frame_timeout(2_000_000)

@@ -210,7 +210,12 @@ fn reader_loop(
                 continue;
             }
         };
-        let mut stdout = child.stdout.take().expect("piped stdout configured");
+        let Some(mut stdout) = child.stdout.take() else {
+            log::warn!("wallpaper: video decoder child missing piped stdout");
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        };
         {
             let mut guard = active_child.lock().unwrap_or_else(|e| e.into_inner());
             if shutdown.load(Ordering::Acquire) {

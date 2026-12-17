@@ -4,11 +4,13 @@ Tessera is a Linux Wayland compositor with a compositor-owned desktop shell.
 gfx provides GPU rendering and optics-ui provides immediate-mode UI primitives;
 Tessera owns protocol, policy, lifecycle, and platform integration.
 
-The current shell is embedded. The target runtime separates ordinary
-desktop UI into one restartable Wayland shell client. The compositor
-retains authority and scene-coupled interactions, and background workers
-prepare data and perform service I/O. The ownership table and cutover rules
-are recorded in [ADR-0294](../adr/0294-compositor-authority-and-restartable-desktop-shell.md).
+Tessera separates ordinary desktop UI into one supervised, restartable Wayland
+shell client (`tessera-shell`, built from `tessera-shell-client`,
+[ADR-0297](../adr/0297-shell-client-panel-role-and-supervision.md)). The
+compositor retains authority and scene-coupled chrome, and background workers
+prepare data and perform service I/O. The ownership table and cutover rules are
+recorded in
+[ADR-0294](../adr/0294-compositor-authority-and-restartable-desktop-shell.md).
 
 The current architecture is recorded by [ADR-0158](../adr/0158-clean-break-workspace-boundaries.md), [ADR-0159](../adr/0159-package-boundaries-follow-capabilities.md), [ADR-0160](../adr/0160-consolidate-application-subsystem.md), [ADR-0161](../adr/0161-rename-backend-to-platform.md), [ADR-0163](../adr/0163-decoupled-backdrop-blur-cache-and-continuous-fade.md), and [ADR-0164](../adr/0164-universal-domain-pruning-and-primitives-canonization.md).
 
@@ -56,7 +58,10 @@ orchestration, configuration application, shell registration, IPC handler
 implementation, security decisions, and process supervision.
 
 `tessera-shell` owns the optics-ui host and built-in UI chrome components (`dock`,
-`hud`, `pivot`, `control_center`, `settings`, and shared `widgets`). Components
+`hud`, `pivot`, `control_center`, `notifications`, compositor-owned overlays and
+prompts, and shared `widgets`). Ordinary chrome runs in the supervised
+`tessera-shell-client` process, while Settings ships as the standalone
+`tessera-settings` Wayland application ([ADR-0238](../adr/0238-settings-is-a-standalone-application-behind-its-own-scope.md)). Components
 declare an explicit [`ChromeLayer`] stacking band (`WindowGuard < AmbientFeedback
 < Decoration < Annotation < Modal < Exclusive < Privacy`, [ADR-0314](../adr/0314-aux-plane-roles-and-explicit-chrome-layering.md))
 and emit typed events. The compositor decides whether an event is authorized and

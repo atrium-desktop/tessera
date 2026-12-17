@@ -29,8 +29,8 @@ where request or lifecycle correlation is worth it (see
 All output is written to stderr so journal capture is uniform.
 
 - `RUST_LOG` — a `tracing_subscriber::EnvFilter` directive. Examples:
-  `info`, `debug`, `info,tessera_backend::drm=trace`,
-  `warn,tessera_portal=debug`.
+  `info`, `debug`, `info,tessera_platform::drm=trace`,
+  `warn,tessera_wayland=debug`.
 - `TESSERA_LOG_FORMAT=json` — emit machine-readable JSON for log aggregation.
   Any other value (or unset) selects the human-readable text formatter.
 - `NO_COLOR` — disable ANSI color, matching the convention honored by
@@ -54,7 +54,7 @@ To trace the DRM backend or a specific subsystem without flooding the
 console, scope the filter:
 
 ```bash
-RUST_LOG="info,tessera_backend::drm=debug" cargo run --locked -p tessera
+RUST_LOG="info,tessera_platform::drm=debug" cargo run --locked -p tessera
 ```
 
 ## Log levels

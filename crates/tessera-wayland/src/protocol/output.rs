@@ -353,7 +353,7 @@ pub(crate) unsafe fn send_output_geometry(res: *mut ffi::wl_resource) {
         let global = ffi::wl_resource_get_user_data(res) as *mut OutputGlobal;
         let (mode, scale_i, transform) = output_params(global);
         let version = ffi::wl_resource_get_version(res);
-        let make = CString::new("tessera").unwrap();
+        let make = c"tessera";
         let (origin, model_name) = if global.is_null() {
             (tessera_primitives::Point::default(), "unknown")
         } else {
@@ -362,7 +362,7 @@ pub(crate) unsafe fn send_output_geometry(res: *mut ffi::wl_resource) {
                 (*global).info.connector.as_str(),
             )
         };
-        let model = CString::new(model_name).unwrap_or_else(|_| CString::new("output").unwrap());
+        let model = CString::new(model_name).unwrap_or_else(|_| c"output".to_owned());
         ffi::wl_resource_post_event(
             res,
             ffi::WL_OUTPUT_GEOMETRY,
@@ -387,10 +387,9 @@ pub(crate) unsafe fn send_output_geometry(res: *mut ffi::wl_resource) {
             ffi::wl_resource_post_event(res, ffi::WL_OUTPUT_SCALE, scale_i);
         }
         if version >= 4 {
-            let name = CString::new((*global).info.connector.as_str())
-                .unwrap_or_else(|_| CString::new("unknown").unwrap());
-            let description = CString::new(format!("tessera output {}", (*global).info.connector))
-                .unwrap_or_else(|_| CString::new("tessera output").unwrap());
+            let name = CString::new(model_name).unwrap_or_else(|_| c"unknown".to_owned());
+            let description = CString::new(format!("tessera output {model_name}"))
+                .unwrap_or_else(|_| c"tessera output".to_owned());
             ffi::wl_resource_post_event(res, ffi::WL_OUTPUT_NAME, name.as_ptr());
             ffi::wl_resource_post_event(res, ffi::WL_OUTPUT_DESCRIPTION, description.as_ptr());
         }

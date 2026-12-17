@@ -48,10 +48,11 @@ struct LazyTesseraPlatform {
 
 impl LazyTesseraPlatform {
     fn platform(&mut self) -> Result<&mut TesseraPlatform, PlatformError> {
-        if self.platform.is_none() {
-            self.platform = Some(TesseraPlatform::connect(self.config.clone())?);
+        if let Some(ref mut platform) = self.platform {
+            return Ok(platform);
         }
-        Ok(self.platform.as_mut().expect("platform created above"))
+        let connected = TesseraPlatform::connect(self.config.clone())?;
+        Ok(self.platform.insert(connected))
     }
 }
 
@@ -169,13 +170,12 @@ fn serve_loop(
             continue;
         };
 
-        if id.is_none() {
+        let Some(id) = id else {
             // Cancellation is accepted as a standard notification. Tool
             // calls execute serially, so it is only observable between calls;
             // dropping stdin remains the hard cancellation boundary.
             continue;
-        }
-        let id = id.expect("checked above");
+        };
         let started = trace.as_ref().map(|_| std::time::Instant::now());
         let response = handle_request(host, id, method, &request);
         if let (Some(trace), Some(start)) = (&mut trace, started) {

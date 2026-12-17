@@ -288,7 +288,6 @@ pub struct OverlayLayer<'a> {
 // There is exactly one process-lifetime Host. Keeping the backends inline
 // avoids an allocation and makes ownership explicit; enum stack size is not a
 // per-frame cost.
-#[allow(clippy::large_enum_variant)]
 pub enum Host {
     Nested(NestedHost),
     Headless(HeadlessHost),

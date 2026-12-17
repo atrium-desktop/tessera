@@ -140,7 +140,6 @@ impl DrmBackend {
         hdr_output_metadata_bytes_for(color_caps, sdr_white_nits)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::drm) fn commit_scanout(
         &mut self,
         scanouts: &mut [Option<PrimaryScanout>],

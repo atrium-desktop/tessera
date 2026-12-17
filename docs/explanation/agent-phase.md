@@ -7,8 +7,10 @@ how the pieces fit, why the shape is what it is, and how the result meets
 the current AI ecosystem. The intent is fixed in
 [Vision and Scope](vision.md#the-agent-phase); the decisions are recorded
 in [ADR-0031](../adr/0031-agent-as-scoped-ipc-client.md) and its
-follow-ons. The [computer-use roadmap](computer-use-roadmap.md) describes
-the proposed successor to the current observation and dispatch contract.
+follow-ons. The [computer-use roadmap](computer-use-roadmap.md) tracks the
+scoped observation and dispatch contract shipped in IPC 40–44
+([ADR-0299](../adr/0299-delegating-interaction-groups.md),
+[ADR-0309](../adr/0309-reviewed-handoff-and-computer-use-recovery.md)).
 
 ## Where the Compositor Stops
 

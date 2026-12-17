@@ -356,7 +356,6 @@ pub fn submit_capture_frame(
 /// for streams that negotiated the embedded cursor mode; `draw_cursor`
 /// receives the canvas and the draw request (the sprite lives with the
 /// composition root).
-#[allow(clippy::too_many_arguments)]
 pub fn blit_presented_frame(
     device: &optics_gfx::Device,
     dmabuf: &mut DmabufStream,

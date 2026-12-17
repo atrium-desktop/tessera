@@ -69,7 +69,6 @@ pub trait Handler: Send + Sync {
     fn journal_since(&self, since: u64) -> tessera_protocol::journal::JournalSnapshot;
     /// Publish an external semantic event onto the unified observability bus
     /// (ADR-0260). Returns the assigned monotonic sequence number.
-    #[allow(clippy::too_many_arguments)]
     fn publish_event(
         &self,
         _conn_id: u64,
@@ -569,7 +568,6 @@ pub trait Handler: Send + Sync {
         Err("Actor action receipt lookup unsupported".into())
     }
     /// Wait after an opaque Actor view cursor for a scoped compositor change (ADR-0301).
-    #[allow(clippy::too_many_arguments)]
     fn wait_for_interaction_domain_change(
         &self,
         _conn_id: u64,

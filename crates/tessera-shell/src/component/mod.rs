@@ -210,6 +210,7 @@ pub enum CursorShape {
     Crosshair = 8,
     Text = 9,
     NotAllowed = 15,
+    Grab = 16,
     Grabbing = 17,
     ResizeEw = 26,
     ResizeNs = 27,
@@ -224,6 +225,8 @@ impl CursorShape {
             optics_ui::CursorHint::Text => Some(Self::Text),
             optics_ui::CursorHint::ResizeNs => Some(Self::ResizeNs),
             optics_ui::CursorHint::ResizeEw => Some(Self::ResizeEw),
+            optics_ui::CursorHint::Grab => Some(Self::Grab),
+            optics_ui::CursorHint::Grabbing => Some(Self::Grabbing),
         }
     }
 }

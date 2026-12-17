@@ -31,6 +31,7 @@ responsibility boundary this follows.
 | [Video GPU performance handoff](video-gpu-handoff.md) | High Render usage during covered video, image history and independent Chrome engine controls |
 | [Window Update Pacing Triage](window-update-pacing.md) | Distinguishing a delayed application buffer, compositor submission, disjoint-damage GPU work, and physical DRM flip on a fixed-refresh output |
 | [SHM Damage and Viewport Coordinate Triage](shm-damage-and-viewport-coordinates.md) | SHM text/caret rollback, partial fractional-scale refreshes, viewport-crop stale bands, and frame-damage overflow |
+| [Overview Pacing Triage](overview-pacing.md) | Reading overview pacing traces, distinguishing GPU time from frame cadence, and spotting snapshot upload regressions |
 
 ## Adding a case
 

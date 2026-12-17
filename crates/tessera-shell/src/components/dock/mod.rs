@@ -412,7 +412,6 @@ impl Dock {
         DockState::live_panel_contains(position, cursor, current_panel, display)
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[inline]
     #[must_use]
     pub fn pointer_keeps_revealed(

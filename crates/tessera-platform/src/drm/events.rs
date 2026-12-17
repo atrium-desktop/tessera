@@ -59,7 +59,6 @@ fn relative_motion_event(
 /// into upright space through the same buffer-transform map as
 /// `OutputGeometry::physical_point_to_logical`. `source_size` is the
 /// output's slice of the shared framebuffer, which is already upright.
-#[allow(clippy::too_many_arguments)]
 fn map_absolute_to_content(
     x_fraction: f32,
     y_fraction: f32,

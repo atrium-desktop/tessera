@@ -612,7 +612,6 @@ impl ChromeBackdrop {
 type DispatchError = (&'static str, optics_gfx::Error);
 
 /// Blur `capture` and run the plan's material filter over it.
-#[allow(clippy::too_many_arguments)]
 fn dispatch<'filter>(
     blur: &mut optics_gfx::BlurFilter,
     frosted: Option<&'filter mut tessera_material::FrostedFilter>,
@@ -671,7 +670,6 @@ fn dispatch<'filter>(
 /// 3D wallpaper model, which needs a pass of its own, is not captured.
 /// `scene` runs with the canvas translated so output pixel
 /// `plan.extent.origin` lands on the capture's origin.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn capture_desktop(
     canvas: &mut optics_gfx::Canvas,
     device: &optics_gfx::Device,

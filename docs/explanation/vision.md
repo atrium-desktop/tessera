@@ -118,9 +118,9 @@ To stay small, tessera explicitly does not aim to provide the following:
   compositor. All automation is out-of-process over IPC.
 - **A second renderer.** gfx is the renderer. There is no fallback software
   path beyond what gfx itself provides.
-- **A settings GUI in the compositor.** Configuration is a file. A separate
-  GUI may exist later as a normal Wayland client, but it is not part of the
-  compositor.
+- **A settings GUI in the compositor.** Configuration is a file. The
+  first-party settings UI (`tessera-settings`) runs as a standalone Wayland
+  client over scoped IPC, not inside the compositor.
 - **Mobile, tablet, and TV shells as built-in variants.** The `Chrome` trait
   makes such shells possible as separate compositions; tessera ships only the
   desktop composition.

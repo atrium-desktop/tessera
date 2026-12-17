@@ -41,20 +41,6 @@ Launchers, doctor and the commit hook check that only the local branch uses the 
 
 Review `git log main..local` and `git diff main...local`. Make sure every feature being promoted can use a published Optics release. In a clean main checkout, use `git merge --squash local` only for a fully reviewed batch, or select individual commits. Inspect the staged diff. If an approved upgrade is needed, use `cargo run -p xtask -- optics --set vX.Y.Z` and refresh the canonical lock with `cargo metadata --format-version 1`. Check the graph with `python3 -B scripts/dev.py verify-graph`. Run the locked checks above and the relevant session tests before committing.
 
-### Overview dependency check
-
-The [retained SHM snapshot](../adr/0323-shm-snapshot-storage.md) requires
-`optics_gfx::UploadBuffer`. The [GPU timing path](observability.md) uses
-`Frame::timestamp_begin`, `timestamp_end`, `timestamp_uploads` and
-`collect_timestamps`. Optics `v0.0.110` lacks these bindings. The sibling
-checkout can have the same package version with different code.
-
-Before promoting those changes, select a released Optics revision containing
-both the Rust bindings and their native implementations. Verify the locked
-workspace from the unpatched checkout and run the [overview profile](verification/overview-pacing.md)
-with GPU collection enabled. Keep the resolved Optics revision with the
-results. A successful local dynamic build only covers the sibling checkout.
-
 ## Synchronize local
 
 Keep the local lock unstaged. Compare it with HEAD and preserve any intentional dependency edits separately. If upstream changes require a clean lock for synchronization, save the working lock outside the checkout and restore only Cargo.lock from HEAD. Fast-forward with `git merge --ff-only main` when possible. Squash promotion leaves divergent history. Inspect it, then merge main into local or rebase only the unpromoted commits after preserving all work. Rerun setup to refresh the local lock. Do not discard work or force-push as a routine synchronization step.

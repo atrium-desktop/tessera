@@ -33,7 +33,6 @@ impl OffloadedSceneLayer {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_direct_desktop_scene(
     canvas: &optics_gfx::CanvasCommands<'_>,
     device: &optics_gfx::Device,
@@ -247,10 +246,11 @@ pub(super) fn apply_interaction_domain_action(
             expected_revision,
         } => {
             let actual = server.interaction_domain_revision();
-            if expected_revision.is_some_and(|expected| expected != actual) {
+            if let Some(expected) = expected_revision
+                && expected != actual
+            {
                 return Err(format!(
-                    "InteractionDomain revision conflict: expected {}, actual {actual}",
-                    expected_revision.unwrap()
+                    "InteractionDomain revision conflict: expected {expected}, actual {actual}"
                 ));
             }
             server
@@ -401,7 +401,6 @@ pub(super) fn journal_mutation_effect_and_broadcast(
     entry
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_command_and_journal(
     server: &mut tessera_wayland::Server,
     notifications: &std::sync::Arc<std::sync::Mutex<tessera_desktop::notify::NotificationQueue>>,
@@ -423,7 +422,6 @@ pub(super) fn apply_command_and_journal(
 
 /// Apply one command and return its journal sequence number and recorded
 /// effect — the per-op receipt currency of a Transact batch (ADR-0125).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_command_journaled(
     server: &mut tessera_wayland::Server,
     notifications: &std::sync::Arc<std::sync::Mutex<tessera_desktop::notify::NotificationQueue>>,
@@ -449,7 +447,6 @@ pub(super) fn apply_command_journaled(
 /// a conflict applies nothing and journals nothing — then ops apply in
 /// order through the same chokepoint as `Do`, each returning its journal
 /// sequence number and effect as the receipt.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_transact_batch(
     server: &mut tessera_wayland::Server,
     notifications: &std::sync::Arc<std::sync::Mutex<tessera_desktop::notify::NotificationQueue>>,
@@ -515,7 +512,6 @@ pub(super) fn apply_transact_batch(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_chrome_window_command(
     server: &mut tessera_wayland::Server,
     notifications: &std::sync::Arc<std::sync::Mutex<tessera_desktop::notify::NotificationQueue>>,

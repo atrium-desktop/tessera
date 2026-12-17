@@ -12,15 +12,7 @@ const PREFERRED_ICON_SIZES: &[i32] = &[16, 24, 32, 48, 64, 128];
 
 struct XdgToplevelIconRec {
     name: Option<String>,
-    buffers: Vec<XdgToplevelIconBuffer>,
     immutable: bool,
-}
-
-#[allow(dead_code)]
-struct XdgToplevelIconBuffer {
-    size: i32,
-    scale: i32,
-    bgra: Vec<u8>,
 }
 
 static XDG_TOPLEVEL_ICON_MANAGER_IMPL: ffi::xdg_toplevel_icon_manager_v1_interface_impl =
@@ -83,7 +75,6 @@ unsafe extern "C" fn xdg_toplevel_icon_manager_create_icon(
         }
         let rec = Box::into_raw(Box::new(XdgToplevelIconRec {
             name: None,
-            buffers: Vec::new(),
             immutable: false,
         }));
         ffi::wl_resource_set_implementation(
@@ -196,20 +187,9 @@ unsafe extern "C" fn xdg_toplevel_icon_add_buffer(
             );
             return;
         }
-        ffi::wl_shm_buffer_begin_access(shm);
-        let mut bgra = Vec::with_capacity((w as usize) * (h as usize) * 4);
-        let row_bytes = (w as usize) * 4;
-        for row in 0..(h as usize) {
-            let row_ptr = src.add(row * (stride as usize));
-            bgra.extend_from_slice(std::slice::from_raw_parts(row_ptr, row_bytes));
-        }
-        ffi::wl_shm_buffer_end_access(shm);
+        // Validate the wl_shm buffer contract and immediately release it;
+        // icon lookup currently resolves themed icon names (`set_name`).
         ffi::wl_resource_post_event(buffer, ffi::WL_BUFFER_RELEASE);
-        (*rec).buffers.push(XdgToplevelIconBuffer {
-            size: w,
-            scale,
-            bgra,
-        });
     }
 }
 

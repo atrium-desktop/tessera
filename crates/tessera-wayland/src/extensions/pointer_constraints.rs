@@ -95,7 +95,6 @@ unsafe extern "C" fn pc_confine_pointer(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 unsafe fn create_pointer_constraint(
     client: *mut ffi::wl_client,
     manager: *mut ffi::wl_resource,
@@ -361,7 +360,7 @@ pub(crate) unsafe fn constrain_pointer_motion(state: *mut State, x: f32, y: f32)
             }) {
                 return (x, y);
             }
-            let (cx, cy, _) = bounds
+            let Some((cx, cy, _)) = bounds
                 .iter()
                 .map(|rect| {
                     let min_x = rect.origin.x as f32;
@@ -374,7 +373,9 @@ pub(crate) unsafe fn constrain_pointer_motion(state: *mut State, x: f32, y: f32)
                     (cx, cy, distance)
                 })
                 .min_by(|a, b| a.2.total_cmp(&b.2))
-                .unwrap();
+            else {
+                return (x, y);
+            };
             let origin = crate::surface_draw_origin(&*surface);
             return (origin.x as f32 + cx, origin.y as f32 + cy);
         }

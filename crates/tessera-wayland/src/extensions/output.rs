@@ -161,7 +161,7 @@ pub(crate) unsafe fn send_xdg_output_geometry(
                 .as_ref()
                 .map(|info| info.connector.as_str())
                 .unwrap_or("unknown");
-            let name = CString::new(connector).unwrap_or_else(|_| CString::new("output").unwrap());
+            let name = CString::new(connector).unwrap_or_else(|_| c"output".to_owned());
             ffi::wl_resource_post_event(res, ffi::ZXDG_OUTPUT_V1_NAME, name.as_ptr());
         }
     }

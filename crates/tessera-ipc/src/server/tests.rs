@@ -555,7 +555,6 @@ fn stream_hello(version: u32) -> Request {
 /// writer-channel receiver. The loop exits when the client end drops.
 /// `peer_pid` stands in for the accept-time SO_PEERCRED pid; the identity
 /// hooks on the handler decide what it resolves to.
-#[allow(clippy::too_many_arguments)]
 fn spawn_connection<'scope, 'env>(
     scope: &'scope std::thread::Scope<'scope, 'env>,
     handler: &'env StreamHandler,

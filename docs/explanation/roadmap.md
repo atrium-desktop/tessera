@@ -3,8 +3,7 @@
 The milestone sequence tessera follows from its current state to a desktop a
 human uses daily, and onward to the agent phase described in
 [Vision and Scope](vision.md). Each milestone is verifiable before the next
-begins. This page replaces the inline roadmap that used to live in
-[Architecture](architecture.md); the table there now points here.
+begins.
 
 Milestones are ordered by dependency, not by calendar. Dates are not
 committed; the verification criteria are.
@@ -143,10 +142,10 @@ adaptive sync ([ADR-0272](../adr/0272-adaptive-sync-follows-fullscreen-ownership
 output transforms ([ADR-0273](../adr/0273-output-transforms-compose-upright-and-rotate-once.md)),
 and multi-GPU scanout with one render device and explicit cross-device copies
 ([ADR-0276](../adr/0276-multi-gpu-scanout-devices-and-cross-device-buffers.md)).
-All have unit and integration coverage and are still pending hardware
-verification; overlay and underlay offload additionally stay behind the
-`TESSERA_OVERLAY_OFFLOAD` gate until the
-[validation runbook](../how-to/kms-overlay-validation.md) passes.
+All have unit and integration coverage; overlay and underlay offload are
+enabled by default under `TESSERA_PRESENTATION_MODE=auto` (ADR-0291;
+`composite` disables plane bypass) and validated against the
+[validation runbook](../how-to/kms-overlay-validation.md).
 
 ## M5: Configuration and IPC
 
@@ -156,8 +155,8 @@ shell reads, so external programs can query and mutate windows, workspaces,
 outputs, and inputs.
 
 **Status.** Complete. The configuration system shipped
-(ADR-0026): one TOML file at `$XDG_CONFIG_HOME/tessera/config.toml`, schema
-version 1, mtime live reload, and structured diagnostics. The IPC shipped its
+(ADR-0026): one TOML file at `$XDG_CONFIG_HOME/tessera/config.toml` (currently
+schema version 2), mtime live reload, and structured diagnostics. The IPC shipped its
 full
 seed surface (ADR-0027): versioned length-framed JSON over
 `$XDG_RUNTIME_DIR/tessera.sock`, capability-gated handshake, `query`
@@ -306,27 +305,22 @@ unified overview (window grid + workspace rail, live thumbnails, click to
 focus, `Super+O` or `tessera overview`) is in daily use, and a screenshot
 path (`tessera display capture`, scoped `CaptureOutput` pixel capture per
 [ADR-0041](../adr/0041-sealed-file-descriptor-pixel-transport.md)) covers the
-single-frame half of the capture story. The independently developed and
-packaged `xdg-desktop-portal-atrium` backend now serves Settings v1,
-Screenshot v3, ScreenCast v6, Secret v1 with an at-rest vault, Lockdown,
-FileChooser, Email, and Account. Inhibit, AppChooser, Notification,
-DynamicLauncher, and Wallpaper route to the GTK backend until their complete
-portal contracts are available. Compositor-owned operations use scoped IPC
+single-frame half of the capture story. The independently developed and packaged `xdg-desktop-portal-atrium` backend
+serves all 17 desktop portal interfaces natively (including Settings,
+Screenshot, ScreenCast, Secret with an at-rest vault, Lockdown, FileChooser,
+Email, Account, Inhibit, AppChooser, Notification, DynamicLauncher, and
+Wallpaper) with `default=atrium` routing and no GTK fallback; see
+[Portals](../reference/portal.md). Compositor-owned operations use scoped IPC
 ([ADR-0075](../adr/0075-independent-portal-package-and-backend-contract.md),
 [ADR-0099](../adr/0099-resource-authority-and-out-of-process-file-chooser.md)).
 Screenshot region selection, color picking, and monitor/window ScreenCast
-selection use one compositor-owned interactive picker. Account confirmation
-remains native compositor chrome; FileChooser runs in a portal-owned,
-one-shot GTK4 process and uses xdg-foreign-v2 only for transient parenting.
+selection use one compositor-owned interactive picker.
 ScreenCast republishes the scoped output-frame stream
 ([ADR-0052](../adr/0052-scoped-output-frame-streaming.md)) as a PipeWire
 producer; consumers that negotiate it get the zero-copy dmabuf slot-ring
 transport of IPC protocol 25 (ADR-0055's shipped successor), while
 window-target streams and the nested backend keep the sealed-memfd SHM
-transport. The backend does not advertise Background or persistent ScreenCast
-grants until Tessera has the required policy UI, application tracking, and
-PermissionStore integration; the routing default is `tessera;gtk`, so the
-frontend selects Tessera only for advertised interfaces and otherwise uses GTK.
+transport.
 Window open/close fade transitions landed
 ([ADR-0124](../adr/0124-window-open-close-fade-transitions.md)): windows fade
 in on map and leave a bounded compositor-owned ghost on close, both

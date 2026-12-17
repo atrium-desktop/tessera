@@ -140,7 +140,9 @@ fn measure() -> Result<BTreeMap<String, Counts>> {
         let counts: &mut Counts = by_package.entry(package.name.clone()).or_default();
         for file in workspace::rust_files(&src)? {
             let relative = file.strip_prefix(&src).unwrap_or(&file);
-            let is_test = relative.file_name().is_some_and(|n| n == "tests.rs")
+            let is_test = relative
+                .file_name()
+                .is_some_and(|n| n == "tests.rs" || n == "proptest.rs")
                 || relative.components().any(|c| c.as_os_str() == "tests");
             if is_test {
                 continue;

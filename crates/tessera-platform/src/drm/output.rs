@@ -1927,13 +1927,19 @@ pub(super) fn parse_format_modifiers(blob: &[u8], format: u32) -> Result<Vec<u64
         let bytes = blob
             .get(offset..offset + 4)
             .ok_or(DrmError::MalformedFormats("u32 outside blob"))?;
-        Ok(u32::from_ne_bytes(bytes.try_into().unwrap()))
+        let array: [u8; 4] = bytes
+            .try_into()
+            .map_err(|_| DrmError::MalformedFormats("u32 outside blob"))?;
+        Ok(u32::from_ne_bytes(array))
     };
     let read_u64 = |offset: usize| -> Result<u64, DrmError> {
         let bytes = blob
             .get(offset..offset + 8)
             .ok_or(DrmError::MalformedFormats("u64 outside blob"))?;
-        Ok(u64::from_ne_bytes(bytes.try_into().unwrap()))
+        let array: [u8; 8] = bytes
+            .try_into()
+            .map_err(|_| DrmError::MalformedFormats("u64 outside blob"))?;
+        Ok(u64::from_ne_bytes(array))
     };
 
     let count_formats = read_u32(8)? as usize;

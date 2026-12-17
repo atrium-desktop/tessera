@@ -14,6 +14,7 @@ the architectural role; directory nesting does not grant dependency rights.
 crates/
   tessera                 composition root binary, display resource lifecycle, and session orchestration
   tessera-assets          theme asset decoding: vector sources and premultiplied-BGRA rasters (ADR-0233)
+  tessera-audio           bounded short-form native PipeWire audio playback (ADR-0318)
   tessera-audit           bounded, integrity-checked durable event storage
   tessera-authority       actor identity, credentials, grants, ceilings, capabilities, and observation leases
   tessera-avatar          profile contract, portrait assets, and VRM runtime

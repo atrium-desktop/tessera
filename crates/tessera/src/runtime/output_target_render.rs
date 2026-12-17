@@ -595,7 +595,6 @@ impl CompositorRuntime<'_> {
     /// - `SubmittedFrame`s are held until `present_render_targets()` accepts
     ///   the atomic commit; transient KMS/acquire errors abandon the slot
     ///   without advancing the ring or destroying Vulkan surfaces.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_output_targets(
         &mut self,
         damage: &FrameDamage,

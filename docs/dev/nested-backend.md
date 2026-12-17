@@ -60,7 +60,7 @@ The default `TESSERA_BACKEND=auto` selects nested presentation because the
 terminal inherits `$WAYLAND_DISPLAY`. Set `TESSERA_BACKEND=nested` only when a
 test must fail instead of falling back to DRM if that environment is missing.
 
-A successful start opens an `tessera` window and logs both roles:
+A successful start opens a `tessera` window and logs both roles:
 
 ```text
 optics_gfx: device created for nested backend; ...
@@ -118,7 +118,7 @@ cargo run --locked -p tessera -- window
 cargo run --locked -p tessera -- display
 ```
 
-Only one tessera IPC server can own an `tessera.sock` path. A manually started
+Only one tessera IPC server can own a `tessera.sock` path. A manually started
 nested process continues without IPC and logs an address-in-use warning when
 another Tessera process already owns that path. It does not start a supervised
 idle coordinator in that state, so it cannot send policy actions to the other

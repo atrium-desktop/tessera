@@ -32,6 +32,7 @@ debugging, and hot reload.
 | [`previews.md`](previews.md) | Preview guide | 2 | Using `settings-preview` and `lock-preview`; the authoring contract for new previews. |
 | [`surface-verification.md`](surface-verification.md) | Procedure | 2–4 | Control Center, Settings, and lock screen: previews, agent pixel capture, nested lock, physical lock, production exclusion. |
 | [`overview-pacing.md`](overview-pacing.md) | Procedure | 2–4 | Controlled overview workload, render intervals, native flips and gesture checks. |
+| [`runtime-architecture.md`](runtime-architecture.md) | Verification contract | 1–4 | Runtime ownership boundaries, shell supervision invariants, and non-blocking service-work gates. |
 | [`vt-drm-verification.md`](vt-drm-verification.md) | Procedure | 4 | Bare-metal DRM/KMS session: desktop pass, presentation loop, planes and direct scanout, client GPU acceleration. |
 | [`automated-isolated-vt-drm.md`](automated-isolated-vt-drm.md) | Procedure | 4 | Automated isolated-VT DRM/KMS harness: `logind` VT switching, environment and scheduler isolation, telemetry phases, and safe host recovery. |
 | [`multi-output-acceptance.md`](multi-output-acceptance.md) | Acceptance gate | 4 | Output roles, mirror letterbox, absolute input, simultaneous direct scanout, tentative display revert, per-output targets. |

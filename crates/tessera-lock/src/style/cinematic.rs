@@ -322,7 +322,6 @@ impl StylePainter for CinematicPainter {
 }
 
 /// Cool light sweep traveling along the credential rail while PAM runs.
-#[allow(clippy::too_many_arguments)]
 fn draw_validation_sweep(
     canvas: &CanvasCommands<'_>,
     field_x: f32,

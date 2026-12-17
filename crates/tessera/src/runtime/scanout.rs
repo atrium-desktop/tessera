@@ -362,7 +362,6 @@ impl CompositorRuntime<'_> {
 
     /// Evaluate visible opaque dma-buf surfaces for per-output KMS underlay
     /// offload with Primary hole-punching (ADR-0277, ADR-0291, `[INV-ARCH-172]`).
-    #[allow(clippy::too_many_arguments)]
     fn plan_underlay_layers(
         &self,
         underlay_activity: &mut tessera_composite::presentation::UnderlayActivityTracker,
@@ -533,7 +532,6 @@ impl CompositorRuntime<'_> {
         audits.into_values().collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn plan_overlay_layers(
         &self,
         blockers: tessera_composite::presentation::OutputSceneBlockers,
@@ -601,7 +599,6 @@ impl CompositorRuntime<'_> {
         audits
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn plan_overlay_for_window(
         &self,
         blockers: tessera_composite::presentation::OutputSceneBlockers,

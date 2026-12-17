@@ -270,14 +270,14 @@ impl MockHostSystem {
     /// The mock's mutable session facts, so a test can assert what the host
     /// recorded (a power action, an output blank) after driving it through the
     /// real trait surface.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn state(&self) -> Arc<Mutex<MockHostState>> {
         self.state.clone()
     }
 
     /// The mock sound server this host delegates audio to, so a test can script
     /// capture flags, inventories, and failures directly (ADR-0216).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn audio(&self) -> &crate::audio::MockAudioBackend {
         &self.audio
     }

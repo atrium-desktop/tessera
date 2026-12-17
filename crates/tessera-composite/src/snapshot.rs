@@ -4,6 +4,10 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 use tessera_primitives::{SurfaceBytes, SurfacePixels, UploadStorage};
 
 pub(super) const EARLY_UPLOAD_BYTES: usize = 256 * 1024;
+/// Zero-copy `UploadBuffer` snapshots require no CPU staging pack, so
+/// `prepare_pending_shm` can submit them ahead of frame acquisition under a
+/// separate byte budget without stalling the CPU frame thread.
+pub(super) const EARLY_ZERO_COPY_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
 
 struct Snapshot {
     buffer: UploadBuffer,
@@ -149,5 +153,58 @@ mod tests {
             drop(storage);
             batch.flush().unwrap();
         }
+    }
+
+    #[test]
+    fn prepare_pending_shm_uploads_large_zero_copy_snapshots_early() {
+        let device = Arc::new(Device::new(true, &[], &[], 2).unwrap());
+        let alloc = snapshot_allocator(Arc::clone(&device));
+        let surface = optics_gfx::Surface::offscreen_readback(&device, 320, 240).unwrap();
+        let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
+        let mut renderer = crate::Renderer::new();
+
+        let (w, h) = (320u32, 240u32);
+        let bytes = (w * h * 4) as usize; // 307,200 > EARLY_UPLOAD_BYTES (256 KiB)
+        assert!(bytes > EARLY_UPLOAD_BYTES);
+
+        let initial = vec![0u8; bytes];
+        let mut source = SurfacePixels {
+            id: 42,
+            window: None,
+            generation: 1,
+            pixels: SurfaceBytes::Cpu(&initial),
+            width: w as i32,
+            height: h as i32,
+            geometry: SurfaceGeometry::default(),
+            damage: &[],
+            damage_full: true,
+            format_opaque: true,
+            opaque_region: None,
+            color: None,
+        };
+
+        // First draw populates the cached texture at generation 1.
+        {
+            let mut frame = surface.begin_frame().unwrap();
+            let session = canvas
+                .begin_session(&mut frame, optics_gfx::CanvasPassOptions::default())
+                .unwrap();
+            renderer.draw_toplevels(&device, &session, std::slice::from_ref(&source), (0.0, 0.0));
+            session.end().unwrap();
+            frame.submit().unwrap().present().unwrap();
+        }
+        assert_eq!(renderer.cache[&42].generation, 1);
+
+        // Large CPU-backed full repair (> 256 KiB) is left for the draw path.
+        source.generation = 2;
+        renderer.prepare_pending_shm(&device, std::slice::from_ref(&source));
+        assert_eq!(renderer.cache[&42].generation, 1);
+
+        // Same-size zero-copy UploadBuffer repair (> 256 KiB) is uploaded early.
+        let mut storage = alloc(bytes).expect("allocate UploadBuffer snapshot");
+        storage.try_write().expect("writable").fill(0x5A);
+        source.pixels = SurfaceBytes::Upload(&*storage);
+        renderer.prepare_pending_shm(&device, std::slice::from_ref(&source));
+        assert_eq!(renderer.cache[&42].generation, 2);
     }
 }

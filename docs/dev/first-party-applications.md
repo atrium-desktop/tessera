@@ -31,10 +31,12 @@ A standalone application reaches Tessera through two runtime boundaries:
 - Wayland provides the window, input, rendering, and application identity.
 - `$XDG_RUNTIME_DIR/tessera.sock` provides scoped IPC snapshots and actions.
 
-Do not add the application crate as an `tessera` Rust dependency. Shared
+Do not add the application crate as a `tessera` Rust dependency. Shared
 schemas and models belong in library crates such as `tessera-desktop`,
-`tessera-protocol`, and `tessera-primitives`. A surface that should render in-process belongs in a chrome
-component crate on the `tessera-shell` contract instead.
+`tessera-protocol`, and `tessera-primitives`. Ordinary desktop chrome belongs as
+a module in `tessera-shell` hosted by the supervised `tessera-shell-client`
+process (ADR-0297); only trusted or scene-coupled overlays render in-process in
+the compositor.
 
 An application that needs privileged IPC claims a built-in scope bound to its
 installed executable path (ADR-0128), never ambient privilege: Settings claims

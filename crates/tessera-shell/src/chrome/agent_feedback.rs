@@ -729,7 +729,6 @@ fn operation_region(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_pointer_feedback(
     f: &mut Frame,
     interaction_domain: InteractionDomainId,
@@ -930,7 +929,6 @@ fn render_keycast_hud(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_agent_glyph(
     f: &mut Frame,
     interaction_domain: InteractionDomainId,
@@ -1064,7 +1062,6 @@ fn render_click_ripple(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_background_activity(
     f: &mut Frame,
     interaction_domain: InteractionDomainId,

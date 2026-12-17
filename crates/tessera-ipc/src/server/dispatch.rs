@@ -61,7 +61,6 @@ fn permitted_outputs<H: Handler>(
 /// `peer_pid` is the kernel-verified process id of the connection's peer
 /// (SO_PEERCRED at accept), used to bind built-in scope claims to process
 /// identity (ADR-0128).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn drive_read_loop<H: Handler>(
     read: &mut UnixStream,
     tx: &SyncSender<Outbound>,

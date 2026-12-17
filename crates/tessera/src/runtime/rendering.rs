@@ -279,7 +279,6 @@ impl<'a> PreparedDesktopFrames<'a> {
 /// observed the window set once this frame, and every redraw path (union,
 /// per-output target, freeze capture) must see the same snapshot the damage pass
 /// assessed. Re-deriving here would re-walk the surface table once per output.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_client_scene(
     canvas: &optics_gfx::CanvasCommands<'_>,
     device: &optics_gfx::Device,
@@ -609,7 +608,6 @@ pub(super) fn draw_lock_scene(
 /// the desktop stack. `progress` (0..1) is the chrome's reveal animation:
 /// thumbnails interpolate from each window's real geometry into its grid
 /// cell (and the scrim fades in) instead of popping onto the grid.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_overview_scene(
     canvas: &optics_gfx::CanvasCommands<'_>,
     device: &optics_gfx::Device,
@@ -722,32 +720,65 @@ pub(super) fn draw_overview_scene(
         };
         previews.push((window, cell, visible, shadow));
     }
-    for (window, cell, visible, shadow) in previews.into_iter().rev() {
-        if let Some(shadow) = shadow {
-            shadow.draw(
-                canvas,
-                cell,
-                corner_radius,
-                design.colors.shadow_ink.with_alpha(shadow.alpha).raw(),
-            );
-        }
-        for clip in visible.into_iter().flatten() {
-            draw_overview_window(
-                canvas,
-                device,
-                renderer,
-                window,
-                clip,
-                &batch,
-                tessera_composite::MappedSurfaceStyle {
-                    opacity: 1.0,
-                    brightness: 1.0,
-                    rounded_clip: cell,
-                    corner_radius,
-                },
-            );
-        }
+    // Emit shadows and images in disjoint waves so consecutive unclipped
+    // shadows coalesce into one instanced SDF draw instead of thrashing
+    // SDF <-> IMAGE pipelines per window, while preserving exact z-order
+    // whenever a foreground shadow or cell overlaps an earlier window.
+    struct PlannedPreview<'a> {
+        window: &'a tessera_desktop::window::Window,
+        cell: tessera_primitives::Rect,
+        visible: [Option<tessera_primitives::Rect>; 4],
+        shadow: Option<PreviewShadow>,
     }
+    let mut wave: Vec<PlannedPreview<'_>> = Vec::with_capacity(previews.len());
+    let flush_wave = |wave: &mut Vec<PlannedPreview<'_>>,
+                      renderer: &mut tessera_composite::Renderer| {
+        for item in wave.iter() {
+            if let Some(shadow) = &item.shadow {
+                shadow.draw(
+                    canvas,
+                    item.cell,
+                    corner_radius,
+                    design.colors.shadow_ink.with_alpha(shadow.alpha).raw(),
+                );
+            }
+        }
+        for item in wave.drain(..) {
+            for clip in item.visible.into_iter().flatten() {
+                draw_overview_window(
+                    canvas,
+                    device,
+                    renderer,
+                    item.window,
+                    clip,
+                    &batch,
+                    tessera_composite::MappedSurfaceStyle {
+                        opacity: 1.0,
+                        brightness: 1.0,
+                        rounded_clip: item.cell,
+                        corner_radius,
+                    },
+                );
+            }
+        }
+    };
+    for (window, cell, visible, shadow) in previews.into_iter().rev() {
+        let shadow_rect = shadow.as_ref().map(|s| s.visible_bounds);
+        let overlaps_wave = wave.iter().any(|prev| {
+            prev.cell.intersect(cell).is_some()
+                || shadow_rect.is_some_and(|sb| prev.cell.intersect(sb).is_some())
+        });
+        if overlaps_wave {
+            flush_wave(&mut wave, renderer);
+        }
+        wave.push(PlannedPreview {
+            window,
+            cell,
+            visible,
+            shadow,
+        });
+    }
+    flush_wave(&mut wave, renderer);
 }
 
 /// Snap the viewport once, before projecting its surface tree. Adjacent
@@ -769,6 +800,7 @@ struct PreviewShadow {
     blur: f32,
     offset_y: f32,
     alpha: u8,
+    visible_bounds: tessera_primitives::Rect,
     clip: Option<tessera_primitives::Rect>,
 }
 
@@ -800,6 +832,7 @@ impl PreviewShadow {
             blur,
             offset_y,
             alpha,
+            visible_bounds: visible,
             clip: (visible != bounds).then_some(visible),
         })
     }
@@ -934,15 +967,19 @@ fn draw_overview_window(
     };
     let map =
         |_, natural| tessera_shell::layout::overview::project_to_viewport(source, cell, natural);
-    canvas.save();
-    canvas.clip_rect(
-        visible.origin.x as f32,
-        visible.origin.y as f32,
-        visible.size.w as f32,
-        visible.size.h as f32,
-    );
-    renderer.draw_preview_window(device, canvas, batch, target_id, &map, style);
-    canvas.restore();
+    if visible == cell && renderer.is_single_surface_preview(batch, target_id) {
+        renderer.draw_preview_window(device, canvas, batch, target_id, &map, style);
+    } else {
+        canvas.save();
+        canvas.clip_rect(
+            visible.origin.x as f32,
+            visible.origin.y as f32,
+            visible.size.w as f32,
+            visible.size.h as f32,
+        );
+        renderer.draw_preview_window(device, canvas, batch, target_id, &map, style);
+        canvas.restore();
+    }
 }
 
 /// Workspace rail miniatures: each workspace of the output drawn live into
@@ -950,7 +987,6 @@ fn draw_overview_window(
 /// the chrome's tile frames, captions, and hit-testing line up. A tile is
 /// clipped to its rounded rect so miniature surface trees never spill into
 /// neighbouring tiles.
-#[allow(clippy::too_many_arguments)]
 fn draw_workspace_rail_tiles(
     canvas: &optics_gfx::CanvasCommands<'_>,
     device: &optics_gfx::Device,
@@ -1061,7 +1097,6 @@ fn draw_workspace_rail_tiles(
 /// Super+Tab scene: preserve the live desktop underneath a dim scrim, then
 /// paint every visible window again into the shared horizontal preview strip.
 /// Shell chrome draws labels and the selected-card border over these targets.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_window_switcher_scrim(
     canvas: &optics_gfx::CanvasCommands<'_>,
     logical_size: (u32, u32),
@@ -1133,7 +1168,6 @@ pub(super) fn draw_window_switcher_cards(
     canvas.restore();
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_preview_card_scene(
     canvas: &optics_gfx::CanvasCommands<'_>,
     device: &optics_gfx::Device,

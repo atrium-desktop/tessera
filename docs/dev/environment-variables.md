@@ -99,7 +99,7 @@ instance inside a live desktop session), these variables isolate volatile state:
 
 | Variable | Values | Default | Purpose |
 |----------|--------|---------|---------|
-| `RUST_LOG` | `error`, `warn`, `info`, `debug`, `trace` | `info` | Directs logging verbosity per module (e.g. `RUST_LOG="info,tessera_backend=debug"`). |
+| `RUST_LOG` | `error`, `warn`, `info`, `debug`, `trace` | `info` | Directs logging verbosity per module (e.g. `RUST_LOG="info,tessera_platform=debug"`). |
 | `TESSERA_LOG_FORMAT` | `text`, `json` | `text` | Switches logger output between human-readable text and structured JSON. |
 
 ---

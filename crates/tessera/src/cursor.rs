@@ -444,7 +444,7 @@ impl CursorCache {
             self.cursors.clear();
         }
         let key = (shape, (scale * 4.0).round() as u32);
-        let theme = &self.theme.as_ref().expect("theme just set").2;
+        let (_, _, theme) = self.theme.as_ref()?;
         self.cursors
             .entry(key)
             .or_insert_with(|| {

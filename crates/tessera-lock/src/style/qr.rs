@@ -58,9 +58,14 @@ pub fn encode(payload: &str) -> Result<Box<[bool; MODULES * MODULES]>, QrError> 
         data.push(chunk);
     }
     // Standard pad codewords once the data is aligned.
-    let mut pad = [0xEC, 0x11].iter().cycle();
+    let mut pad_index = 0usize;
     while data.len() < DATA_CODEWORDS {
-        data.push(*pad.next().expect("cycle is infinite"));
+        data.push(if pad_index.is_multiple_of(2) {
+            0xEC
+        } else {
+            0x11
+        });
+        pad_index += 1;
     }
 
     // Error correction: version 3-M is one block of 44 data + 26 EC
@@ -184,21 +189,22 @@ fn build_matrix(codewords: &[u8]) -> Result<Box<[bool; MODULES * MODULES]>, QrEr
     // Choose the mask with the lowest penalty score. Scoring runs on the
     // masked data with the format information still blank (light), matching
     // the reference encoders' evaluation pass.
-    let mut best: Option<(u32, Box<[bool; MODULES * MODULES]>, u32)> = None;
-    for mask in 0..8u32 {
+    let mut best_matrix = matrix.clone();
+    apply_mask(&mut best_matrix, &reserved, 0);
+    let mut best_penalty = penalty_score(&best_matrix);
+    let mut best_mask = 0u32;
+    for mask in 1..8u32 {
         let mut candidate = matrix.clone();
         apply_mask(&mut candidate, &reserved, mask);
         let penalty = penalty_score(&candidate);
-        if best
-            .as_ref()
-            .is_none_or(|(best_penalty, _, _)| penalty < *best_penalty)
-        {
-            best = Some((penalty, candidate, mask));
+        if penalty < best_penalty {
+            best_penalty = penalty;
+            best_matrix = candidate;
+            best_mask = mask;
         }
     }
-    let (_, mut matrix, mask) = best.expect("eight masks are always evaluated");
-    write_format(&mut matrix, mask);
-    Ok(matrix)
+    write_format(&mut best_matrix, best_mask);
+    Ok(best_matrix)
 }
 
 fn set(

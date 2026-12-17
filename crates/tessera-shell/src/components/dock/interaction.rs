@@ -94,7 +94,6 @@ impl Dock {
         had_menu
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_press_and_drag(
         &mut self,
         tiles: &[Tile],
@@ -371,7 +370,6 @@ impl Dock {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn step_magnification_wave(
         &mut self,
         tiles: &[Tile],
@@ -456,7 +454,6 @@ impl Dock {
         eased
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_strip_content(
         &self,
         f: &mut Frame,
@@ -621,7 +618,6 @@ impl Dock {
         f.set_opacity(1.0);
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_pointer_interactions(
         &mut self,
         tiles: &[Tile],
@@ -753,7 +749,6 @@ impl Dock {
         let _ = i18n;
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn update_hover_surfaces(
         &mut self,
         f: &mut Frame,

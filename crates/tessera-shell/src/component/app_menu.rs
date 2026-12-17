@@ -880,7 +880,6 @@ fn build_menu_groups(
     (main_groups, options_groups)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_menu_contents(
     frame: &mut Frame,
     design: &Design,

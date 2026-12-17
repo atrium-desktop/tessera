@@ -288,7 +288,9 @@ impl MotionLibrary {
         // Malformed zero-duration clips must not create an unbounded loop.
         let transition_budget = self.clips.len().max(1) + 1;
         for _ in 0..transition_budget {
-            let playback = self.current.expect("checked above");
+            let Some(playback) = self.current else {
+                return true;
+            };
             let duration = self.clips[playback.clip].animation.duration().max(0.0);
             if duration <= f32::EPSILON {
                 self.select_next_idle();
@@ -299,7 +301,9 @@ impl MotionLibrary {
             }
             let until_end = (duration - playback.elapsed).max(0.0);
             if remaining < until_end {
-                self.current.as_mut().expect("still selected").elapsed += remaining;
+                if let Some(current) = self.current.as_mut() {
+                    current.elapsed += remaining;
+                }
                 return true;
             }
             remaining = (remaining - until_end).max(0.0);

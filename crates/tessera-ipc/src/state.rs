@@ -261,7 +261,7 @@ impl StateStore {
             .file_name()
             .and_then(|file| file.to_str())
             .and_then(|file| file.strip_suffix("capture.png"))
-            .expect("capture path carries the .capture.png suffix");
+            .unwrap_or("tessera.");
         let path = self
             .capture_path
             .with_file_name(format!("{base}{name}-capture.png"));

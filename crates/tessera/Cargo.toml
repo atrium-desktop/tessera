@@ -67,12 +67,7 @@ optics-ui-sys = { workspace = true }
 flate2 = { workspace = true }
 # Tests encode PNG fixtures; production code decodes through `tessera-assets`.
 tessera-image = { workspace = true }
-tessera-desktop = { workspace = true }
-tessera-ipc = { workspace = true }
-tessera-protocol = { workspace = true }
 tempfile = { workspace = true }
-# Chrome-host integration tests render components through the real shell.
-tessera-shell = { workspace = true, default-features = false }
 
 [package.metadata.cargo-machete]
 ignored = ["optics-gfx-sys", "optics-ui-sys"]

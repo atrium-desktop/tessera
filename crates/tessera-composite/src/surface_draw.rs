@@ -76,6 +76,62 @@ impl Texture<'_> {
                         canvas.restore();
                         return;
                     }
+                    // For opaque unmodulated previews, split the rounded cell
+                    // into an unblended `BLEND_SRC` interior band (no RGBA16F
+                    // background read, no per-pixel SDF) plus thin top/bottom
+                    // strips covering only the rounded corners.
+                    if self.format_opaque
+                        && alpha == 255
+                        && brightness == 255
+                        && dst == clip
+                        && inset > 0
+                        && clip.size.h > 2 * inset + 32
+                        && self.geometry.transform == Transform::Normal
+                    {
+                        let (u, v, du, dv) = src.unwrap_or((0.0, 0.0, 1.0, 1.0));
+                        let total_h = clip.size.h as f32;
+                        let mid_h = clip.size.h - 2 * inset;
+                        let mid_opts = ImageDrawOpts {
+                            src: Some((
+                                u,
+                                v + dv * (inset as f32 / total_h),
+                                du,
+                                dv * (mid_h as f32 / total_h),
+                            )),
+                            opaque_only: true,
+                            ..Default::default()
+                        };
+                        canvas.draw_image_with(
+                            self.image,
+                            (
+                                clip.origin.x as f32,
+                                (clip.origin.y + inset) as f32,
+                                clip.size.w as f32,
+                                mid_h as f32,
+                            ),
+                            &mid_opts,
+                        );
+                        let full_dst = rect_f(dst);
+                        canvas.save();
+                        canvas.clip_rect(
+                            clip.origin.x as f32,
+                            clip.origin.y as f32,
+                            clip.size.w as f32,
+                            inset as f32,
+                        );
+                        canvas.draw_image_with(self.image, full_dst, &opts);
+                        canvas.restore();
+                        canvas.save();
+                        canvas.clip_rect(
+                            clip.origin.x as f32,
+                            (clip.origin.y + clip.size.h - inset) as f32,
+                            clip.size.w as f32,
+                            inset as f32,
+                        );
+                        canvas.draw_image_with(self.image, full_dst, &opts);
+                        canvas.restore();
+                        return;
+                    }
                 }
             } else {
                 opts.opaque_only = self.format_opaque;

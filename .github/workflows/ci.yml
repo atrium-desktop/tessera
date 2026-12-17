@@ -246,8 +246,10 @@ jobs:
           path: |
             ${{ runner.temp }}/perf/offscreen.csv
             ${{ runner.temp }}/perf/perf-report.json
-      - name: Check selective chrome builds
+      - name: Check optional and selective feature builds
         run: |
+          cargo check --locked -p tessera --features dbus-system
+          cargo check --locked -p tessera-shell --all-features
           cargo check --locked -p tessera-shell-client --no-default-features
           cargo check --locked -p tessera-shell-client --no-default-features --features chrome-control-center
           cargo check --locked -p tessera-shell-client --no-default-features \

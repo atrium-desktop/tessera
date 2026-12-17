@@ -115,12 +115,6 @@ impl Shell {
         self.events.open_builtin.take()
     }
 
-    /// Present a compositor-owned application through its registered chrome
-    /// component.
-    pub fn open_builtin(&mut self, app: BuiltInApplication) {
-        self.broadcast_command(ChromeCommand::OpenBuiltIn(app));
-    }
-
     /// Replace the normalized system snapshot and notify interested shell
     /// applications and compact status surfaces.
     pub fn set_system_status(&mut self, status: SystemStatus) {
@@ -216,10 +210,6 @@ impl Shell {
     /// Drain ordered system mutations requested by trusted shell UI.
     pub fn take_system_actions(&mut self) -> Vec<SystemAction> {
         std::mem::take(&mut self.events.system_actions)
-    }
-
-    pub fn has_settings_actions(&self) -> bool {
-        !self.events.settings_actions.is_empty()
     }
 
     /// Drain persistent-settings mutations requested by compositor-owned UI.

@@ -177,7 +177,6 @@ impl DockState {
     ///
     /// When `reveal <= 0.001` (hidden), the Dock does not self-reveal — it waits
     /// for its bound Hot Zone to emit `ChromeCommand::SummonDock` (ADR-0254).
-    #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub fn pointer_keeps_revealed(
         &self,

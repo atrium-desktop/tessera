@@ -4,7 +4,7 @@ Install `xdg-desktop-portal-atrium` when portal-aware and sandboxed
 applications must use Tessera settings, screenshots, screen sharing, file
 selection, email handoff, account data, and secrets. The compositor works
 without this package. Installing only the backend executable is not enough:
-xdg-desktop-portal must discover its metadata, select it for an Tessera
+xdg-desktop-portal must discover its metadata, select it for a Tessera
 session, and activate it on the session bus.
 
 ## Prepare the Runtime
@@ -169,7 +169,7 @@ unset. The
 request fails closed while the session is locked or its seat is inactive.
 
 Verify screen sharing from a portal-aware browser or conferencing client.
-After choosing an Tessera monitor or window, inspect the PipeWire producer:
+After choosing a Tessera monitor or window, inspect the PipeWire producer:
 
 ```bash
 pw-dump | grep -A5 xdg-desktop-portal-atrium-screencast

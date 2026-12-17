@@ -184,7 +184,6 @@ pub(crate) fn callout_damage_bounds(
 /// beak) with unified fill, continuous border, analytic shadow, and matching
 /// Frosted / LiquidGlass backdrop registration, then build `content` inside
 /// `layout.body`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn place_callout(
     frame: &mut Frame,
     id: &str,

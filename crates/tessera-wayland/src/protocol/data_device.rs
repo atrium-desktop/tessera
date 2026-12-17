@@ -472,8 +472,9 @@ unsafe fn create_data_offer(
         (*state).track_seat_resource(offer, (*state).active_seat);
         ffi::wl_resource_post_event(dev, ffi::WL_DATA_DEVICE_DATA_OFFER, offer);
         for mime in mime_types {
-            let c = CString::new(mime.as_str()).unwrap();
-            ffi::wl_resource_post_event(offer, ffi::WL_DATA_OFFER_OFFER, c.as_ptr());
+            if let Ok(c) = CString::new(mime.as_str()) {
+                ffi::wl_resource_post_event(offer, ffi::WL_DATA_OFFER_OFFER, c.as_ptr());
+            }
         }
         if is_drag && version >= 3 {
             let actions = if source.is_null() {

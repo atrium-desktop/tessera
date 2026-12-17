@@ -378,6 +378,7 @@ fn cursor_shape_discriminants_match_protocol_table() {
         (CursorShape::Crosshair, "crosshair"),
         (CursorShape::Text, "text"),
         (CursorShape::NotAllowed, "not-allowed"),
+        (CursorShape::Grab, "grab"),
         (CursorShape::Grabbing, "grabbing"),
         (CursorShape::ResizeEw, "ew-resize"),
         (CursorShape::ResizeNs, "ns-resize"),
@@ -410,6 +411,14 @@ fn cursor_shape_from_ui_cursor_hint() {
     assert_eq!(
         CursorShape::from_hint(optics_ui::CursorHint::ResizeEw),
         Some(CursorShape::ResizeEw)
+    );
+    assert_eq!(
+        CursorShape::from_hint(optics_ui::CursorHint::Grab),
+        Some(CursorShape::Grab)
+    );
+    assert_eq!(
+        CursorShape::from_hint(optics_ui::CursorHint::Grabbing),
+        Some(CursorShape::Grabbing)
     );
 }
 
@@ -843,6 +852,7 @@ fn a_built_scene_presents_once_and_is_retained_until_it_does() {
     let layer = optics_gfx::sys::optics_gfx_canvas_save_layer_opts {
         bounds: &bounds,
         opacity: 0.5,
+        ..Default::default()
     };
     // SAFETY: a live open pass and valid layer options. Gfx rejects a
     // snapshot submitted inside a compositing layer. Retrying in the parent

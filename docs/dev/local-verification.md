@@ -240,19 +240,21 @@ process, build only its package, in the same profile as the running compositor:
 | Binary | Package | Build just one |
 | :--- | :--- | :--- |
 | `tessera` | `tessera` | `cargo build --locked --profile release-fast -p tessera` |
+| `tessera-shell` | `tessera-shell-client` | `cargo build --locked --profile release-fast -p tessera-shell-client` |
 | `tessera-idle` | `tessera-idle` | `cargo build --locked --profile release-fast -p tessera-idle` |
 | `tessera-lock` | `tessera-lock` | `cargo build --locked --profile release-fast -p tessera-lock` |
 | `tessera-networkd` | `tessera-network-system` | `cargo build --locked --profile release-fast -p tessera-network-system` |
 | `tessera-castd` | `tessera-cast` | `cargo build --locked --profile release-fast -p tessera-cast` |
 | `tessera-settings` | `tessera-settings` | `cargo build --locked --profile release-fast -p tessera-settings` |
+| `tessera-mcp` | `tessera-mcp` | `cargo build --locked --profile release-fast -p tessera-mcp` |
 
 `tessera-cast` builds both the `tessera-cast` diagnostic CLI and
 `tessera-castd`; choose one with `--bin`. The whole set at once:
 
 ```bash
 cargo build --locked --profile release-fast \
-  -p tessera -p tessera-idle -p tessera-lock \
-  -p tessera-network-system -p tessera-cast -p tessera-settings
+  -p tessera -p tessera-shell-client -p tessera-idle -p tessera-lock \
+  -p tessera-network-system -p tessera-cast -p tessera-settings -p tessera-mcp
 ```
 
 The compositor finds siblings by filename in its own directory, so the profile
@@ -348,7 +350,7 @@ installed by `tessera-env` (ADR-0079). `RUST_LOG` takes per-module directives:
 
 ```bash
 RUST_LOG=debug cargo run --locked -p tessera
-RUST_LOG="info,tessera_backend=debug" \
+RUST_LOG="info,tessera_platform=debug" \
   cargo run --locked --profile release-fast -p tessera
 RUST_LOG=warn TESSERA_LOG_FORMAT=json cargo run --locked -p tessera
 ```
@@ -403,7 +405,7 @@ XDG_STATE_HOME="$runtime/state" TESSERA_IPC_SOCKET="$runtime/tessera.sock" \
 ```
 
 `rust-lldb target/debug/tessera` is the equivalent. To debug a companion
-instead, attach to it as in [§3](#idle-and-lock).
+instead, attach to it as in [§4](#idle-and-lock).
 
 - `dev` keeps line tables, which is enough to step while holding rebuild cost
   down. Set `RUST_BACKTRACE=1` for a captured backtrace.

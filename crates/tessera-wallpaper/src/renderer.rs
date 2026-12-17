@@ -145,6 +145,7 @@ impl SourceKind {
 struct MediaTexture {
     image: optics_gfx::Image,
     generation: u64,
+    opaque: bool,
 }
 
 // SAFETY: Optics permits image creation and release on any thread and
@@ -191,8 +192,13 @@ fn update_texture(
         .as_ref()
         .is_none_or(|t| t.generation != generation || !t.belongs_to(device))
     {
+        let opaque = pixels.chunks_exact(4).all(|px| px[3] == 255);
         let image = upload(device, width, height, pixels)?;
-        *texture = Some(MediaTexture { image, generation });
+        *texture = Some(MediaTexture {
+            image,
+            generation,
+            opaque,
+        });
     }
     Ok(())
 }
@@ -665,6 +671,7 @@ impl Wallpaper {
                 &optics_gfx::ImageDrawOpts {
                     src: cover
                         .then(|| cover_uv((self.width as f32, self.height as f32), (dst_w, dst_h))),
+                    opaque_only: cover && texture.opaque,
                     ..Default::default()
                 },
             );

@@ -108,8 +108,8 @@ impl PersistentConnection {
     where
         E: ClassifyError,
     {
-        self.ensure_live().map_err(PersistentError::Connect)?;
-        match f(self.client.as_mut().expect("ensure_live connects")) {
+        let client = self.ensure_live().map_err(PersistentError::Connect)?;
+        match f(client) {
             Ok(value) => Ok(value),
             Err(error) => {
                 if error.is_transport_failure() {
@@ -120,22 +120,25 @@ impl PersistentConnection {
         }
     }
 
-    fn ensure_live(&mut self) -> Result<(), ConnectError> {
+    fn ensure_live(&mut self) -> Result<&mut Client, ConnectError> {
         if self.client.is_none() {
             self.reconnect()?;
         }
-        self.renew_lease_due()
+        self.renew_lease_due()?;
+        if let Some(ref mut client) = self.client {
+            return Ok(client);
+        }
+        self.reconnect()
     }
 
-    fn reconnect(&mut self) -> Result<(), ConnectError> {
+    fn reconnect(&mut self) -> Result<&mut Client, ConnectError> {
         let connected = connect(&self.params)?;
         self.lease_deadline = connected
             .client
             .lease()
             .map(|lease| Instant::now() + Duration::from_millis(lease.ttl_ms));
         self.principal = connected.principal;
-        self.client = Some(connected.client);
-        Ok(())
+        Ok(self.client.insert(connected.client))
     }
 
     /// Renew once half the granted TTL has elapsed. A renewal failure (an
@@ -145,7 +148,9 @@ impl PersistentConnection {
         let Some(deadline) = self.lease_deadline else {
             return Ok(());
         };
-        let client = self.client.as_mut().expect("ensure_live connects");
+        let Some(client) = self.client.as_mut() else {
+            return Ok(());
+        };
         let Some(lease) = client.lease() else {
             return Ok(());
         };

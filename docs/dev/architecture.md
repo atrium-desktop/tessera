@@ -17,34 +17,38 @@ strictly from outer layers inward; backward or circular dependencies across
 layer boundaries are prohibited.
 
 ```text
-┌───────────────────────────────────────────────────────────────┐
-│  Layer 5: Composition Root (`crates/tessera`)                 │
-│  - Display engine ownership, session orchestration, teardown  │
-├───────────────────────────────────────────────────────────────┤
-│  Layer 4: Presentation & Surfaces                             │
-│  - Chrome host: `tessera-shell`                               │
-│  - Shell process: `tessera-shell-client` (`tessera-shell`)    │
-│  - Standalone surfaces: `tessera-lock`, `tessera-wallpaper`   │
-│  - Portrait runtime: `tessera-avatar`                         │
-├───────────────────────────────────────────────────────────────┤
-│  Layer 3: Capabilities, Platform & Adapters                   │
-│  - GPU composition: `tessera-composite`                       │
-│  - Hardware: `tessera-platform`, `tessera-wayland`            │
-│  - Services & management: `tessera-launch-services`,          │
-│    `tessera-assets`, `tessera-control`, `tessera-mcp`,            │
-│    `tessera-idle`, `tessera-config`, `tessera-design`,        │
-│    `tessera-env`                                              │
-├───────────────────────────────────────────────────────────────┤
-│  Layer 2: Domain Contracts & Wire                              │
-│  - Desktop state: `tessera-desktop`                           │
-│  - Authority: `tessera-authority`                             │
-│  - Wire protocol: `tessera-protocol`, `tessera-ipc`           │
-│  - Durable storage: `tessera-audit`                           │
-├───────────────────────────────────────────────────────────────┤
-│  Layer 1: Axiomatic Primitives                                 │
-│  - Physical values: `tessera-primitives`                      │
-│  - Locale negotiation: `tessera-i18n`                         │
-└───────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐
+│  Layer 5: Composition Root (`crates/tessera`)                   │
+│  - Display engine ownership, session orchestration, teardown    │
+├─────────────────────────────────────────────────────────────────┤
+│  Layer 4: Presentation, Surfaces & First-Party Apps             │
+│  - Chrome host: `tessera-shell`                                 │
+│  - Shell process: `tessera-shell-client` (`tessera-shell`)      │
+│  - Standalone apps & surfaces: `tessera-settings`,              │
+│    `tessera-lock`, `tessera-wallpaper`, `tessera-avatar`        │
+├─────────────────────────────────────────────────────────────────┤
+│  Layer 3: Capabilities, Platform & Adapters                     │
+│  - GPU & native graphics: `tessera-composite`,                  │
+│    `tessera-material`, `tessera-scene`, `tessera-image`         │
+│  - Hardware & Wayland: `tessera-platform`, `tessera-wayland`,   │
+│    `tessera-wl-client`, `tessera-dbus`                          │
+│  - Services & management: `tessera-launch-services`,            │
+│    `tessera-assets`, `tessera-audio`, `tessera-cast`,           │
+│    `tessera-control`, `tessera-mcp`, `tessera-idle`,            │
+│    `tessera-network-system`, `tessera-config`,                  │
+│    `tessera-design`, `tessera-env`                              │
+├─────────────────────────────────────────────────────────────────┤
+│  Layer 2: Domain Contracts & Wire                               │
+│  - Desktop & network state: `tessera-desktop`,                  │
+│    `tessera-network`                                            │
+│  - Authority: `tessera-authority`                               │
+│  - Wire protocol: `tessera-protocol`, `tessera-ipc`             │
+│  - Durable storage: `tessera-audit`                             │
+├─────────────────────────────────────────────────────────────────┤
+│  Layer 1: Axiomatic Primitives                                  │
+│  - Physical values: `tessera-primitives`                        │
+│  - Locale negotiation: `tessera-i18n`                           │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
 The `tessera-wayland-protocols` package is a generated C ABI table owned by the
@@ -106,10 +110,13 @@ remains an ordinary typed crate with no build script and no dependencies.
 - **Red-Line**: A host-service bridge that (a) links no client library, (b) ships
   no binary, and (c) reaches its service only through short-lived CLI probes is a
   **module** of the composition root, not a package — `bluetooth` (ADR-0175) and
-  `audio` (ADR-0216). Each owns a backend trait, one live adapter, one parse seam
-  testable against captured documents, and one contract-faithful mock. Grouping
-  them into a shared "peripheral" package would bundle a frame-path input
-  library, a D-Bus session, and a daemon-owned audio graph behind one manifest.
+  host `audio` control (ADR-0216). Each owns a backend trait, one live adapter,
+  one parse seam testable against captured documents, and one contract-faithful
+  mock. Grouping them into a shared "peripheral" package would bundle a
+  frame-path input library, a D-Bus session, and a daemon-owned audio graph
+  behind one manifest. By contrast, native short-form feedback playback links
+  `libpipewire` and therefore lives in its own capability package,
+  `tessera-audio` ([ADR-0318](../adr/0318-semantic-session-feedback-and-native-playback.md)).
 - **The network service is the counterexample**: it owns a system D-Bus
   connection and ships the `tessera-networkd` process, so it is a package pair —
   `tessera-network` (pure contract and protocol) and

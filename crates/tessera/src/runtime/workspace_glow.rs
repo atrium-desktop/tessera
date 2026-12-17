@@ -199,7 +199,6 @@ impl WorkspaceGlowState {
     /// Dispatch the perimeter glow compute shader for `target_key` on `frame` if
     /// visible. Each physical output connector uses its own filter instance so
     /// multi-output frames never collide on frame-in-flight slab slots.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare<'a>(
         &'a mut self,
         target_key: &str,

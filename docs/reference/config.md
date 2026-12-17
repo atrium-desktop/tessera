@@ -1095,7 +1095,7 @@ with an exact runtime resource grant, then rerun migration. Loading and live
 reload never perform migrations implicitly.
 
 Interaction Domain launch requires `/usr/bin/bwrap`,
-cgroup v2, and an Tessera systemd user service with delegated `cpu`, `memory`,
+cgroup v2, and a Tessera systemd user service with delegated `cpu`, `memory`,
 and `pids` controllers. Missing isolation or controller support rejects the
 launch.
 

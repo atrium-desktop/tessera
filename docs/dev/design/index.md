@@ -6,13 +6,16 @@ pivot, the Control Center, menus, readings, and toasts. Components built by
 different crates must read as one product, so the rules in this directory are
 normative for contributor-written Tessera UI.
 
-Chrome is a quiet functional layer above client content. Every surface is a flat
-painted body: an opaque fill, a hairline boundary, and a painted elevation halo
-that separates it from whatever it floats over. The compositor draws no material
-behind chrome — no backdrop capture, no blur operator, no per-pixel refraction shader
-(ADR-0213). That is a visual decision as much as a cost one: a surface that bends
-the pixels beneath it is a surface asking to be looked at, and chrome is
-infrastructure.
+Chrome is a quiet functional layer above client content. By default, every
+surface is a flat painted body: an opaque fill, a hairline boundary, and a
+painted elevation halo that separates it from whatever it floats over
+([ADR-0213](../../adr/0213-flat-chrome-and-removal-of-the-status-hud.md)). Users may also opt
+into swappable shell-wide chrome materials — translucent, frosted glass, or
+liquid glass — backed by `tessera-material` ([ADR-0252](../../adr/0252-chrome-materials-are-one-swappable-shell-wide-choice.md),
+[ADR-0262](../../adr/0262-tessera-owns-backdrop-materials-scene-runtime-and-chrome-glyphs.md)),
+with automatic demotion when backdrop capture is unavailable. The default stays
+opaque so chrome remains calm infrastructure rather than competing with client
+pixels.
 
 ## System map
 
@@ -50,9 +53,10 @@ implemented; deleting a local literal is not sufficient by itself.
 
 1. **Content first.** Chrome defers to the client's pixels. A surface's body must
    let the window be the brightest, most detailed thing in the frame.
-2. **Painted separation, not sampled.** Elevation is a fill, not a blur. A
-   surface's cost is proportional to its area, so chrome can be on screen all day
-   without a laptop paying for it in heat and battery.
+2. **Painted separation by default.** Elevation is a fill first, not a blur.
+   Opaque chrome costs proportional to its area so a laptop does not pay for
+   backdrop capture in heat and battery unless the user explicitly selects a
+   glass material (ADR-0252).
 3. **Concentric geometry.** Shapes nest with continuous rounded corners.
    A body's corner radius follows its component token, never a magic number.
 4. **One palette, two appearances.** A surface resolves its tone from the active

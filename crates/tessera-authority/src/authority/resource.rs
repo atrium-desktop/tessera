@@ -342,10 +342,11 @@ fn validate_label(value: &str, max: usize, _name: &str) -> Result<(), &'static s
 }
 
 fn hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut value = String::with_capacity(bytes.len() * 2);
-    use std::fmt::Write as _;
-    for byte in bytes {
-        write!(&mut value, "{byte:02x}").expect("writing to String cannot fail");
+    for &byte in bytes {
+        value.push(HEX[(byte >> 4) as usize] as char);
+        value.push(HEX[(byte & 0x0f) as usize] as char);
     }
     value
 }

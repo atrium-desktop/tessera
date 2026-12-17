@@ -82,6 +82,8 @@ pub(super) fn cursor_shape(hint: optics_ui::CursorHint) -> Shape {
         optics_ui::CursorHint::Text => Shape::Text,
         optics_ui::CursorHint::ResizeNs => Shape::NsResize,
         optics_ui::CursorHint::ResizeEw => Shape::EwResize,
+        optics_ui::CursorHint::Grab => Shape::Grab,
+        optics_ui::CursorHint::Grabbing => Shape::Grabbing,
     }
 }
 

@@ -772,11 +772,10 @@ unsafe extern "C" fn params_create_immed(
         // protocol error rather than leaving the client's new-id dangling.
         let buffer = params_finalize(client, params, buffer_id, width, height, format);
         if buffer.is_null() {
-            let msg = CString::new("create_immed: missing plane or invalid dimensions").unwrap();
             ffi::wl_resource_post_error(
                 params,
                 ffi::ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_WL_BUFFER,
-                msg.as_ptr(),
+                c"create_immed: missing plane or invalid dimensions".as_ptr(),
             );
         }
     }

@@ -98,7 +98,6 @@ impl WallpaperLoader {
     pub(super) fn spawn(
         wake: Arc<OwnedFd>,
         device: Arc<optics_gfx::Device>,
-        linear_images: Option<tessera_platform::drm::LinearImageAllocator>,
     ) -> std::io::Result<Self> {
         Self::spawn_with(wake, move |load, cancelled| {
             let (mut prepared, label) = prepare(load, cancelled)?;
@@ -108,39 +107,26 @@ impl WallpaperLoader {
             let trace_start =
                 log::log_enabled!(target: wallpaper_trace_target(), log::Level::Trace)
                     .then(tessera_wayland::monotonic_ns);
-            let mut imported = 0;
-            let mut managed = 0;
+            let mut managed = 0usize;
             let result = prepared.upload_images(&device, |device, width, height, pixels| {
-                if let Some(allocator) = &linear_images {
-                    match allocator.sampled_bgra(device, width, height, pixels) {
-                        Ok(image) => {
-                            imported += 1;
-                            return Ok(image);
-                        }
-                        Err(error) => {
-                            log::debug!("wallpaper: linear image import unavailable: {error}")
-                        }
-                    }
-                }
+                // Upload desktop wallpapers into device-local optimal-tiled
+                // storage (`VK_IMAGE_TILING_OPTIMAL`). Fully opaque images use
+                // `Bgra8Srgb` so the sampler decodes sRGB->linear in hardware;
+                // translucent images (e.g. parallax layers or transparent PNGs)
+                // stay `Bgra8Unorm` so premultiplied sRGB decodes accurately.
                 managed += 1;
-                optics_gfx::Image::from_bytes(
-                    device,
-                    width,
-                    height,
-                    optics_gfx::Format::Bgra8Unorm,
-                    pixels,
-                )
+                let format = if pixels.chunks_exact(4).all(|px| px[3] == 255) {
+                    optics_gfx::Format::Bgra8Srgb
+                } else {
+                    optics_gfx::Format::Bgra8Unorm
+                };
+                optics_gfx::Image::from_bytes(device, width, height, format, pixels)
             });
             if let Some(start_ns) = trace_start {
                 let end_ns = tessera_wayland::monotonic_ns();
-                let transport = match (imported, managed) {
-                    (0, 0) => "none",
-                    (_, 0) => "linear_dmabuf",
-                    (0, _) => "managed",
-                    _ => "mixed",
-                };
+                let transport = if managed > 0 { "managed" } else { "none" };
                 log::trace!(target: wallpaper_trace_target(),
-                    "stage=wallpaper_upload start_ns={start_ns} end_ns={end_ns} thread=worker transport={transport} imported={imported} managed={managed} success={}", result.is_ok());
+                    "stage=wallpaper_upload start_ns={start_ns} end_ns={end_ns} thread=worker transport={transport} imported=0 managed={managed} success={}", result.is_ok());
             }
             result?;
             Ok((prepared, label))
@@ -391,23 +377,39 @@ fn prepare(
                 "bundled procedural-generation.png",
             )?,
         },
-        WallpaperMode::Video => PreparedWallpaper::from_video_path_with_options(
-            configured_path(config.source.as_deref().expect("validated video source")),
-            width,
-            height,
-            options,
-        )?,
+        WallpaperMode::Video => {
+            let source = config.source.as_deref().ok_or_else(|| {
+                wallpaper::Error::Open(
+                    std::path::PathBuf::new(),
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "video wallpaper missing source path",
+                    ),
+                )
+            })?;
+            PreparedWallpaper::from_video_path_with_options(
+                configured_path(source),
+                width,
+                height,
+                options,
+            )?
+        }
         WallpaperMode::ThreeD => {
             let mut prepared = match config.background.as_deref() {
                 Some(background) => auto(&configured_path(background))?,
                 None => PreparedWallpaper::model_only(),
             };
             if model.is_none() {
-                attach_model(
-                    &mut prepared,
-                    config.source.as_deref().expect("validated model source"),
-                    path,
-                )?;
+                let source = config.source.as_deref().ok_or_else(|| {
+                    wallpaper::Error::Open(
+                        std::path::PathBuf::new(),
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "3D wallpaper missing model source path",
+                        ),
+                    )
+                })?;
+                attach_model(&mut prepared, source, path)?;
             }
             prepared
         }

@@ -3,7 +3,6 @@
 //! portal options or filesystem paths.
 
 use super::*;
-use std::fmt::Write as _;
 
 struct ExportedRec {
     state: *mut State,
@@ -138,8 +137,9 @@ unsafe extern "C" fn export_toplevel(
         (*state)
             .xdg_foreign_exports
             .insert(handle.clone(), resource);
-        let handle = CString::new(handle).expect("hex handle contains no NUL");
-        ffi::wl_resource_post_event(resource, ffi::ZXDG_EXPORTED_V2_HANDLE, handle.as_ptr());
+        if let Ok(c_handle) = CString::new(handle) {
+            ffi::wl_resource_post_event(resource, ffi::ZXDG_EXPORTED_V2_HANDLE, c_handle.as_ptr());
+        }
     }
 }
 
@@ -369,9 +369,11 @@ fn fresh_handle(
         let mut bytes = [0u8; 16];
         let mut urandom = std::fs::File::open("/dev/urandom").ok()?;
         std::io::Read::read_exact(&mut urandom, &mut bytes).ok()?;
+        const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut handle = String::with_capacity(32);
         for byte in bytes {
-            write!(&mut handle, "{byte:02x}").expect("writing to a String cannot fail");
+            handle.push(HEX[(byte >> 4) as usize] as char);
+            handle.push(HEX[(byte & 0x0f) as usize] as char);
         }
         if !existing.contains_key(&handle) {
             return Some(handle);

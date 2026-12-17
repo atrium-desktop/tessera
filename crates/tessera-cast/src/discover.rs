@@ -84,7 +84,9 @@ impl DiscoveryReport {
                     .unwrap_or("(unnamed)");
                 match peer.cast_blocker() {
                     None => {
-                        let display = peer.display.expect("castable peers advertise display");
+                        let Some(display) = peer.display else {
+                            continue;
+                        };
                         let endpoint = display
                             .port
                             .filter(|port| *port != 0)

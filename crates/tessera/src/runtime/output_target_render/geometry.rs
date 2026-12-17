@@ -169,7 +169,6 @@ pub(super) fn mirror_cursor_bounds(
 }
 
 /// Compute the mirror-local `FrameDamage` for one mirror target frame.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn compute_mirror_damage(
     needs_present: bool,
     source_damage: Option<&FrameDamage>,

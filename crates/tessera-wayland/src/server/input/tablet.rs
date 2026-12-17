@@ -174,7 +174,6 @@ impl Server {
     /// pressure/distance/tilt/rotation/slider/wheel the backend reported,
     /// closed by `frame`. Pressure and distance are normalized f32 0.0..1.0;
     /// the protocol wants uint 0..65535.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn tablet_axes(
         &mut self,
         tool: u64,

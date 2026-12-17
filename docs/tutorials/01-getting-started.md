@@ -12,12 +12,12 @@ The nested launcher needs the following tools and development files.
 - Rust 1.89 or later, Git, Python 3.11+ and `readelf`
 - Meson, Ninja, `pkg-config`, a C23 compiler, libclang, `slangc` (Slang
   2026.17+), and `spirv-val` from SPIRV-Tools
-- Vulkan, Wayland, xkbcommon, libinput, libseat, `libpng16`, `libturbojpeg`,
-  `libwebp`, `librsvg-2.0` (>= 2.48), and `cairo` development files
+- Vulkan, Wayland, xkbcommon, libinput, libseat, PipeWire 0.3.50+ (`libpipewire-0.3-dev`),
+  `libpng16`, `libturbojpeg`, `libwebp`, `librsvg-2.0` (>= 2.48), and `cairo` development files
 
 The independently sourced
 [xdg-desktop-portal-atrium](https://github.com/atrium-desktop/xdg-desktop-portal-atrium)
-additionally requires PipeWire and SPA development files. The nested
+also uses PipeWire and SPA development files. The nested
 compositor tutorial does not clone, build, or install that package.
 
 ## Start the Nested Compositor

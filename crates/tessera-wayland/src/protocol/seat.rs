@@ -128,7 +128,7 @@ pub(crate) unsafe extern "C" fn seat_bind(
                 .seat(seat_id)
                 .map(|seat| seat.name.as_str())
                 .unwrap_or("revoked");
-            let name = CString::new(name).unwrap_or_else(|_| CString::new("invalid-seat").unwrap());
+            let name = CString::new(name).unwrap_or_else(|_| c"invalid-seat".to_owned());
             ffi::wl_resource_post_event(res, ffi::WL_SEAT_NAME, name.as_ptr());
         }
     }

@@ -1,6 +1,6 @@
 # Portal Backend Reference
 
-`xdg-desktop-portal-atrium` is the private xdg-desktop-portal backend for an
+`xdg-desktop-portal-atrium` is the private xdg-desktop-portal backend for a
 Tessera session. It is built from the independent
 [xdg-desktop-portal-atrium repository](https://github.com/atrium-desktop/xdg-desktop-portal-atrium),
 distributed separately from the compositor, and activated on the session
@@ -91,8 +91,8 @@ backend in this stack and fail cleanly at the frontend.
 The portal-native Secret interface stores one encrypted vault under
 `$XDG_DATA_HOME/tessera/secrets/`. The backend rejects symlinks, unsafe owners
 or modes, oversized files, corrupt vaults, and orphan ciphertext. The
-optional `pam_sigil.so` module can unlock the vault automatically
-unlock. The Portal does not implement the separate
+optional `pam_sigil.so` module can unlock the vault automatically.
+The Portal does not implement the separate
 `org.freedesktop.secrets` API; distributions must provide a complete keyring
 service for un-sandboxed Secret Service clients.
 

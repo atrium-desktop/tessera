@@ -183,19 +183,13 @@ impl WfdSourceSession {
                         // A parameter we cannot serialize correctly must stop
                         // the session, not be sent wrong.
                         let note = format!("refused: {error}");
-                        outbound.push(reply_with_reason(
-                            cseq,
-                            500,
-                            "Internal Server Error",
-                            Vec::new(),
-                        ));
+                        let error_reply =
+                            reply_with_reason(cseq, 500, "Internal Server Error", Vec::new());
+                        outbound.push(error_reply.clone());
                         self.phase = Phase::Terminated;
                         effects.push(Effect::Terminate);
-                        self.trace.record(
-                            Direction::SourceToSink,
-                            outbound.last().expect("just pushed").clone(),
-                            vec![note],
-                        );
+                        self.trace
+                            .record(Direction::SourceToSink, error_reply, vec![note]);
                         return (outbound, effects);
                     }
                 }

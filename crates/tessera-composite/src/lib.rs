@@ -94,7 +94,22 @@ struct CachedImage {
     width: u32,
     height: u32,
     color: Option<tessera_primitives::color::ContentColor>,
+    is_srgb: bool,
     last_used_epoch: u64,
+}
+
+/// Opaque untagged sRGB SHM buffers (`XRGB8888`, `alpha == 1`) have identical
+/// premultiplied and straight RGB, so hardware `Bgra8Srgb` texture decode is
+/// exact and eliminates per-fragment software `pow()` sRGB decoding.
+fn shm_upload_format(
+    format_opaque: bool,
+    color: Option<&tessera_primitives::color::ContentColor>,
+) -> (optics_gfx::Format, bool) {
+    if format_opaque && color.is_none() {
+        (optics_gfx::Format::Bgra8Srgb, true)
+    } else {
+        (optics_gfx::Format::Bgra8Unorm, false)
+    }
 }
 
 const MAX_DMABUF_BUFFERS_PER_SURFACE: usize = 8;
@@ -243,6 +258,7 @@ pub struct PreviewSurfaces<'a> {
     trees: HashMap<tessera_primitives::WindowId, Vec<OrderedSurfaceSource>>,
 }
 
+#[cfg(test)]
 fn preview_trees(
     sources: Vec<OrderedSurfaceSource>,
     owner: impl Fn(OrderedSurfaceSource) -> Option<tessera_primitives::WindowId>,
@@ -258,13 +274,26 @@ fn preview_trees(
 
 impl<'a> PreviewSurfaces<'a> {
     pub fn new(order: &[usize], shm: &'a [SurfacePixels<'a>], dmabuf: &'a [SurfaceDmabuf]) -> Self {
-        let shm_ids: Vec<_> = shm.iter().map(|s| s.id).collect();
-        let dmabuf_ids: Vec<_> = dmabuf.iter().map(|s| s.id).collect();
-        let sources = ordered_surface_sources(order, &shm_ids, &dmabuf_ids);
-        let trees = preview_trees(sources, |source| match source {
-            OrderedSurfaceSource::Shm(i) => shm[i].window,
-            OrderedSurfaceSource::Dmabuf(i) => dmabuf[i].window,
-        });
+        let mut by_id = HashMap::with_capacity(shm.len() + dmabuf.len());
+        for (index, s) in shm.iter().enumerate() {
+            by_id.insert(s.id, OrderedSurfaceSource::Shm(index));
+        }
+        for (index, d) in dmabuf.iter().enumerate() {
+            by_id.insert(d.id, OrderedSurfaceSource::Dmabuf(index));
+        }
+        let mut trees: HashMap<tessera_primitives::WindowId, Vec<OrderedSurfaceSource>> =
+            HashMap::with_capacity(order.len());
+        for id in order {
+            if let Some(source) = by_id.remove(id) {
+                let window = match source {
+                    OrderedSurfaceSource::Shm(i) => shm[i].window,
+                    OrderedSurfaceSource::Dmabuf(i) => dmabuf[i].window,
+                };
+                if let Some(window) = window {
+                    trees.entry(window).or_default().push(source);
+                }
+            }
+        }
         Self { shm, dmabuf, trees }
     }
 }
@@ -723,7 +752,6 @@ impl Renderer {
     /// window tree, before any higher window is painted.
     /// The style selects between the inline stroke shadow, the analytic
     /// Gaussian drop shadow (`WindowShadowStyle::Soft`), and none (ADR-0139).
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_surfaces_ordered_with_window_shadows(
         &mut self,
         device: &optics_gfx::Device,
@@ -751,7 +779,6 @@ impl Renderer {
     /// Ordered mixed-backing drawing with shadows, excluding overlay windows
     /// (ADR-0269) and optionally punching a transparent `(0, 0, 0, 0)` hole at
     /// `underlay_hole_surface`'s exact z-order (ADR-0277, `[INV-ARCH-172]`).
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_surfaces_ordered_with_window_shadows_and_underlay(
         &mut self,
         device: &optics_gfx::Device,
@@ -836,7 +863,6 @@ impl Renderer {
     /// Ordered mapped drawing with one shared appearance for every remapped
     /// surface. This is used by transient scene previews whose complete
     /// surface tree needs one rounded silhouette and color-preserving focus.
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_surfaces_ordered_mapped_with_style(
         &mut self,
         device: &optics_gfx::Device,
@@ -877,14 +903,26 @@ impl Renderer {
             return false;
         };
         let f = &batch.shm[*i];
+        let (_, want_srgb) = shm_upload_format(f.format_opaque, f.color.as_ref());
         f.format_opaque
             && f.geometry.position == source.origin
             && f.geometry.surface_extent(f.width, f.height) == (source.size.w, source.size.h)
             && self.cache.get(&f.id).is_some_and(|entry| {
                 entry.generation == f.generation
                     && entry.color == f.color
+                    && entry.is_srgb == want_srgb
                     && entry.image.size() == (f.width as u32, f.height as u32)
             })
+    }
+
+    /// True when the preview window consists of a single surface whose own
+    /// rounded clip already bounds it to its overview cell.
+    pub fn is_single_surface_preview(
+        &self,
+        batch: &PreviewSurfaces<'_>,
+        window: tessera_primitives::WindowId,
+    ) -> bool {
+        batch.trees.get(&window).is_some_and(|tree| tree.len() == 1)
     }
 
     /// Draw an indexed tree in the original mixed SHM and DMA-BUF order.
@@ -1158,6 +1196,7 @@ impl Renderer {
                                     width: ghost.buffer_width as u32,
                                     height: ghost.buffer_height as u32,
                                     color: ghost.color.clone(),
+                                    is_srgb: false,
                                     last_used_epoch: self.frame_epoch,
                                 },
                             );
@@ -1203,6 +1242,7 @@ impl Renderer {
                             width: ghost.buffer_width as u32,
                             height: ghost.buffer_height as u32,
                             color: ghost.color.clone(),
+                            is_srgb: false,
                             last_used_epoch: self.frame_epoch,
                         },
                     );
@@ -1233,17 +1273,26 @@ impl Renderer {
         device: &optics_gfx::Device,
         frames: &[SurfacePixels<'_>],
     ) {
-        let mut remaining = snapshot::EARLY_UPLOAD_BYTES;
+        let mut remaining_cpu = snapshot::EARLY_UPLOAD_BYTES;
+        let mut remaining_zero_copy = snapshot::EARLY_ZERO_COPY_UPLOAD_BYTES;
         let mut batch = None;
         for f in frames {
-            if remaining == 0 {
-                break;
+            let zero_copy = matches!(f.pixels, tessera_primitives::SurfaceBytes::Upload(_));
+            let remaining = if zero_copy {
+                &mut remaining_zero_copy
+            } else {
+                &mut remaining_cpu
+            };
+            if *remaining == 0 {
+                continue;
             }
             let Some(cached) = self.cache.get(&f.id) else {
                 continue;
             };
+            let (_, want_srgb) = shm_upload_format(f.format_opaque, f.color.as_ref());
             if cached.generation == f.generation
                 || cached.color != f.color
+                || cached.is_srgb != want_srgb
                 || cached.image.size() != (f.width as u32, f.height as u32)
             {
                 continue;
@@ -1256,7 +1305,7 @@ impl Renderer {
                     .saturating_mul(rect.size.h as usize)
                     .saturating_mul(4),
             };
-            if bytes > remaining {
+            if bytes > *remaining {
                 continue;
             }
             if batch.is_none() {
@@ -1265,7 +1314,7 @@ impl Renderer {
                 };
                 batch = Some(scope);
             }
-            remaining -= bytes;
+            *remaining -= bytes;
             self.refresh_shm_texture(f, plan);
         }
         if let Some(mut batch) = batch
@@ -1394,9 +1443,12 @@ impl Renderer {
             // Cache raw pixels in the same orientation as the Wayland buffer.
             // plan_shm_upload maps damage back through the viewport and buffer
             // transform. Changing the transform needs no new texture.
+            let (upload_format, want_srgb) = shm_upload_format(f.format_opaque, f.color.as_ref());
             let cached = self.cache.get(&f.id);
             let reusable = cached.is_some_and(|entry| {
-                entry.image.size() == (f.width as u32, f.height as u32) && entry.color == f.color
+                entry.image.size() == (f.width as u32, f.height as u32)
+                    && entry.color == f.color
+                    && entry.is_srgb == want_srgb
             });
             if !reusable || cached.is_none_or(|entry| entry.generation != f.generation) {
                 if reusable {
@@ -1408,7 +1460,7 @@ impl Renderer {
                             device,
                             f.width as u32,
                             f.height as u32,
-                            optics_gfx::Format::Bgra8Unorm,
+                            upload_format,
                             &f.pixels,
                             tag,
                         )
@@ -1423,6 +1475,7 @@ impl Renderer {
                                 width: f.width as u32,
                                 height: f.height as u32,
                                 color: f.color.clone(),
+                                is_srgb: want_srgb,
                                 last_used_epoch: self.frame_epoch,
                             },
                         );
@@ -1638,6 +1691,7 @@ impl Renderer {
                                     width: f.width as u32,
                                     height: f.height as u32,
                                     color: f.color.clone(),
+                                    is_srgb: false,
                                     last_used_epoch: self.frame_epoch,
                                 },
                             );

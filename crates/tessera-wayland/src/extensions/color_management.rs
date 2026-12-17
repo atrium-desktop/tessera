@@ -1348,7 +1348,6 @@ unsafe extern "C" fn params_creator_unsupported2(
         );
     }
 }
-#[allow(clippy::too_many_arguments)]
 unsafe extern "C" fn params_creator_unsupported8(
     _c: *mut ffi::wl_client,
     r: *mut ffi::wl_resource,
@@ -1461,7 +1460,6 @@ unsafe extern "C" fn params_creator_set_primaries_named(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 unsafe extern "C" fn params_creator_set_primaries(
     _client: *mut ffi::wl_client,
     res: *mut ffi::wl_resource,

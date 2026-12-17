@@ -275,7 +275,6 @@ impl LiveState {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         channels: LiveChannels,
         compositor_lifetime: u64,

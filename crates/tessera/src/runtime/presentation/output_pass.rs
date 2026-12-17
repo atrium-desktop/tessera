@@ -179,7 +179,6 @@ pub(in crate::runtime) fn capture_cursor_snapshot(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Whether any physical output currently has an active mirror target.
 ///
 /// Only mirror targets lack an independent KMS cursor plane; single-output and
@@ -247,7 +246,6 @@ pub(in crate::runtime) fn begin_desktop_output<'c, 'surface>(
 /// (ADR-0273) and paint the wallpaper background into it. The 3D model
 /// wallpaper draws straight into a frame's own target, so a transformed
 /// output shows the 2D background instead.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::runtime) fn begin_desktop_output_into_image<'c, 'borrow, 'surface>(
     canvas: &'c mut optics_gfx::Canvas,
     device: &optics_gfx::Device,

@@ -1217,13 +1217,6 @@ impl CompositorRuntime<'_> {
                 let gpu = gpu_sample.is_some();
                 cpu.end_stage(CpuStage::Queries);
                 gpu_timing::begin(gpu, &frame, c"recorded");
-                // Exact physical render area of the currently open output
-                // pass. Full-output and offscreen-target passes leave it as
-                // `None`. The merged desktop-and-chrome pass uses this scope
-                // to decide whether visible optics-ui chrome intersects the
-                // repaint.
-                #[allow(unused_assignments)]
-                let mut output_damage_scope: Vec<optics_gfx::CanvasRenderArea> = Vec::new();
                 self.renderer.begin_frame();
                 let render_geometry = RenderGeometry {
                     logical_size,
@@ -1282,7 +1275,11 @@ impl CompositorRuntime<'_> {
                     .as_ref()
                     .map(|c| c.ui.window_shadow)
                     .unwrap_or_default();
-                output_damage_scope = frame_damage_scope(&repaint, physical_size);
+                // Exact physical render area of the currently open output
+                // pass. Full-output and offscreen-target passes leave it empty.
+                // The merged desktop-and-chrome pass uses this scope to decide
+                // whether visible optics-ui chrome intersects the repaint.
+                let output_damage_scope = frame_damage_scope(&repaint, physical_size);
 
                 // [INV-ARCH-70]: the frame sampled client dma-bufs beyond the
                 // visible desktop set whenever it drew overview thumbnails,
@@ -2002,26 +1999,17 @@ impl CompositorRuntime<'_> {
                 drain_shell_chrome_events_parts(ShellChromeDrainParts {
                     shell: &mut self.shell,
                     server: self.server,
-                    host: self.host,
                     start: self.start,
                     notif_queue: &self.notif_queue,
                     quit_requested: &mut self.quit_requested,
                     ipc: &self.ipc,
                     journal: &self.journal,
                     live: &self.live,
-                    screenshot_freeze: &mut self.capture.screenshot_freeze,
-                    input_acc: &mut self.input_acc,
                     pending_app_pick: &mut self.prompts.pending_app_pick,
                     pending_secret_prompt: &mut self.prompts.pending_secret_prompt,
                     desktop: &mut self.desktop,
                     pending_confirm_pick: &mut self.prompts.pending_confirm_pick,
                     pending_capability_pick: &mut self.prompts.pending_capability_pick,
-                    system_confirm_requests: &mut self.prompts.system_confirm_requests,
-                    system_status: &mut self.probes.system_status,
-                    idle_process: &mut self.idle_process,
-                    network: &self.probes.network,
-                    bluetooth: &self.probes.bluetooth,
-                    casting: &self.probes.casting,
                     host_actions: &mut self.probes.host_actions,
                     status_refresh_tx: &self.probes.status_refresh_tx,
                     damage: &mut self.damage,

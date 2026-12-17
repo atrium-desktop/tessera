@@ -82,10 +82,10 @@ pub(crate) fn select_render_device(
 /// First-iteration foreign-output capability boundaries (ADR-0276).
 pub(crate) struct ForeignOutputPolicy;
 
-#[allow(dead_code)]
 impl ForeignOutputPolicy {
     /// Direct primary scanout on a foreign output is allowed when the client
     /// buffer imports cleanly on that foreign scanout card under `TEST_ONLY`.
+    #[cfg(test)]
     pub(crate) const fn allows_direct_scanout(_foreign: bool) -> bool {
         true
     }
@@ -98,11 +98,13 @@ impl ForeignOutputPolicy {
 
     /// A foreign output may be a mirror destination (reusing its cross-device
     /// presentation path).
+    #[cfg(test)]
     pub(crate) const fn allows_mirror_destination(_foreign: bool) -> bool {
         true
     }
 
     /// A foreign output may not act as a mirror source in the first iteration.
+    #[cfg(test)]
     pub(crate) const fn allows_mirror_source(foreign: bool) -> bool {
         !foreign
     }
@@ -126,7 +128,7 @@ pub(crate) enum CrossDeviceTransferMode {
 /// supported modifier (choosing `LINEAR` first among shared modifiers for
 /// cross-vendor compatibility), and otherwise falls back to a fenced
 /// `LinearStagingCopy` when the foreign primary plane supports `LINEAR`.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn select_cross_device_transfer(
     peer_import_ok: bool,
     shared_modifiers: &[u64],

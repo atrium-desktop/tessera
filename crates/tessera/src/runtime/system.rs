@@ -441,7 +441,6 @@ impl CompositorRuntime<'_> {
 ///
 /// Executes actions whose authority belongs to the compositor or whose
 /// service handles already provide asynchronous dispatch.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_system_action(
     server: &mut tessera_wayland::Server,
     host: &mut tessera_platform::host::Host,

@@ -602,7 +602,9 @@ impl Daemon {
         let Some(status) = status else {
             return;
         };
-        let process = self.lock_process.take().expect("status came from process");
+        let Some(process) = self.lock_process.take() else {
+            return;
+        };
         if process.confirmed && !status.success() {
             self.reconcile_output_power();
             self.retry_lock_at = Instant::now() + Duration::from_secs(5);

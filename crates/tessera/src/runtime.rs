@@ -230,15 +230,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // PNG compression and file writes run here instead of pausing the
     // compositor frame thread after GPU readback.
     let capture_worker = CaptureWorker::spawn()?;
-    let linear_images = match &*host {
-        tessera_platform::host::Host::Drm(drm) => drm.linear_image_allocator(device),
-        _ => None,
-    };
-    let mut wallpaper_loader = WallpaperLoader::spawn(
-        capture_worker.wake_handle(),
-        std::sync::Arc::clone(device),
-        linear_images,
-    )?;
+    let mut wallpaper_loader =
+        WallpaperLoader::spawn(capture_worker.wake_handle(), std::sync::Arc::clone(device))?;
     wallpaper_loader.configure(
         config.as_ref(),
         config_path.as_deref(),

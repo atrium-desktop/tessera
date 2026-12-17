@@ -413,7 +413,6 @@ pub(super) fn moment_size(moment: &MomentBody, readings: &Readings) -> (f32, f32
     (MOMENT_W, MOMENT_PAD * 2.0 + MOMENT_TITLE_H + detail + bar)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn text_at(
     frame: &mut Frame,
     id: &str,

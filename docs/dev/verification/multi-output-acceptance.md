@@ -131,7 +131,8 @@ Check:
       both coherently.
 - [ ] A client that stops committing does not stall the other output's
       callback/damage scope.
-- [ ] `TESSERA_OVERLAY_OFFLOAD` does not combine with direct primary scanout.
+- [ ] Under default `TESSERA_PRESENTATION_MODE=auto` (ADR-0291), overlay/underlay
+      offload does not combine with direct primary scanout.
 
 ### 5. Tentative display revert
 

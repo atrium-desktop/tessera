@@ -123,7 +123,6 @@ pub(crate) fn rotate_cursor_sprite<'a>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn plan_cursor_plane_commit(
     output_name: &str,
     cursor: Option<CursorPlane>,

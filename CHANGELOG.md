@@ -14,9 +14,12 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.119] - 2026-12-17
+
 ### Developer workflow
 - Preserve custom Git hook paths during setup and reject non-regular Cargo override files.
 - Use `scripts/dev.py setup` to initialize a worktree and `doctor` to validate its locked Optics graph. Session launches no longer refresh the lockfile.
+- Add CI compilation gates for optional `dbus-system` and `tessera-shell --all-features` builds.
 
 ### Added
 - Settings → Sound edits theme, effect volume and event categories. Workspace
@@ -27,6 +30,20 @@ project cuts a tagged release.
   gain, Classic and Soft themes, and optional notification and screenshot sounds.
   Builds now require
   PipeWire development headers. See [ADR-0318](docs/adr/0318-semantic-session-feedback-and-native-playback.md).
+- Promote overview layout lifetime, retained SHM snapshot storage, hardware
+  sRGB upload paths for opaque untagged SHM buffers, and GPU/upload timing
+  observability ([ADR-0321](docs/adr/0321-screen-relative-overview-placement.md),
+  [ADR-0322](docs/adr/0322-overview-layout-lifetime.md),
+  [ADR-0323](docs/adr/0323-shm-snapshot-storage.md)).
+
+### Changed
+- Update the pinned Optics libraries and Rust bindings to `v0.0.112`.
+- Remove superseded in-process shell chrome intent drains left over from the
+  ADR-0297 `tessera-shell` split, eliminate unread `xdg_toplevel_icon_v1`
+  buffer copies, and lower the production panic baseline from 139 to 83 sites
+  (including NUL-safe Wayland MIME offers).
+- Converge architecture, setup, roadmap, and crate documentation with the
+  current workspace topology and prune completed migration handoffs.
 
 ## [0.0.118] - 2026-12-15
 

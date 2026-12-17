@@ -222,17 +222,6 @@ impl CompositorRuntime<'_> {
     }
 
     pub(super) fn drain_settings(&mut self) {
-        // Embedded chrome and the independent Settings application use
-        // the same mutation path. No settings work runs during rendering.
-        let local = self.shell.take_settings_actions();
-        for (revision, action) in local {
-            let request = PendingSettings {
-                origin: tessera_protocol::Origin::Chrome,
-                action,
-                reply: None,
-            };
-            self.submit_settings(revision, request);
-        }
         if self.config_worker.busy() {
             return;
         }
