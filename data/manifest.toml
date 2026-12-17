@@ -123,3 +123,27 @@ source = "LICENSE"
 dest = "@datadir@/licenses/tessera/LICENSE"
 mode = "0644"
 component = "core"
+
+[[file]]
+source = "data/avatars/default/NOTICE"
+dest = "@datadir@/tessera/avatars/default/NOTICE"
+mode = "0644"
+component = "core"
+
+[[file]]
+source = "data/avatars/default/avatar.vrm"
+dest = "@datadir@/tessera/avatars/default/avatar.vrm"
+mode = "0644"
+component = "core"
+
+[[file]]
+source = "data/avatars/default/motions/actions/greeting.vrma"
+dest = "@datadir@/tessera/avatars/default/motions/actions/greeting.vrma"
+mode = "0644"
+component = "core"
+
+[[file]]
+source = "data/avatars/default/motions/idle/breathe.vrma"
+dest = "@datadir@/tessera/avatars/default/motions/idle/breathe.vrma"
+mode = "0644"
+component = "core"

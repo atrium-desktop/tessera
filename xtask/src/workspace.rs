@@ -62,6 +62,9 @@ pub struct Dependency {
     pub name: String,
     /// `None` for a normal edge, otherwise `"dev"` or `"build"`.
     pub kind: Option<String>,
+    pub optional: bool,
+    pub uses_default_features: bool,
+    pub features: Vec<String>,
 }
 
 impl Dependency {

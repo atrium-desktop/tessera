@@ -21,7 +21,7 @@ use tessera_protocol::{
     InteractionDomainActionResult, JournalMutation, ObservationToken, Scope,
 };
 
-use crate::BridgeConfig;
+use crate::{BridgeConfig, BridgeMode};
 use tessera_ipc::{InteractionDomainSession, ManagedInteractionDomain};
 
 const MAX_JOURNAL_ENTRIES: usize = 200;
@@ -147,8 +147,32 @@ mod platform;
 /// The operation families this bridge can ever request: the catalog the
 /// pairing prompt shows and the compositor-approved ceiling is checked
 /// against (ADR-0088).
-fn catalog_ops() -> Vec<ActorCapability> {
+fn catalog_ops(mode: BridgeMode) -> Vec<ActorCapability> {
+    if mode != BridgeMode::Desktop {
+        let mut ops = vec![
+            if mode == BridgeMode::Workspace {
+                ActorCapability::ObserveOwnInteractionDomains
+            } else {
+                ActorCapability::ObserveInteractionDomains
+            },
+            ActorCapability::CreateInteractionDomain,
+            if mode == BridgeMode::Workspace {
+                ActorCapability::SetInteractionDomainState
+            } else {
+                ActorCapability::TransactInteractionDomain
+            },
+            ActorCapability::RevokeInteractionDomain,
+            ActorCapability::CaptureInteractionDomain,
+            ActorCapability::ObserveInteractionDomain,
+            ActorCapability::InjectInteractionDomainInput,
+        ];
+        if mode == BridgeMode::Workspace {
+            ops.push(ActorCapability::LaunchInInteractionDomain);
+        }
+        return ops;
+    }
     vec![
+        ActorCapability::ControlDesktop,
         ActorCapability::ObserveWindows,
         ActorCapability::ObserveWorkspaces,
         ActorCapability::ObserveOutputs,
@@ -180,6 +204,10 @@ fn catalog_ops() -> Vec<ActorCapability> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToolKind {
+    DesktopControl,
+    DesktopObserve,
+    DesktopCapture,
+    DesktopAct,
     DesktopSnapshot,
     DesktopJournal,
     AppsList,
@@ -213,7 +241,11 @@ pub(crate) fn known_tool(name: &str) -> bool {
 }
 
 impl ToolKind {
-    const ALL: [Self; 26] = [
+    const ALL: [Self; 30] = [
+        Self::DesktopControl,
+        Self::DesktopObserve,
+        Self::DesktopCapture,
+        Self::DesktopAct,
         Self::DesktopSnapshot,
         Self::DesktopJournal,
         Self::AppsList,
@@ -249,14 +281,61 @@ impl ToolKind {
             .find(|kind| kind.definition().name == name)
     }
 
+    fn in_mode(self, mode: BridgeMode) -> bool {
+        match self {
+            Self::InteractionDomainStatus
+            | Self::InteractionDomainEnsure
+            | Self::InteractionDomainObserve
+            | Self::InteractionDomainCapture
+            | Self::InteractionDomainAct
+            | Self::InteractionDomainLookup
+            | Self::InteractionDomainWait
+            | Self::InteractionDomainSetState
+            | Self::InteractionDomainReset => true,
+            Self::AppsList | Self::InteractionDomainLaunchApp => {
+                !matches!(mode, BridgeMode::Window(_))
+            }
+            Self::InteractionDomainPreviewTransfer | Self::InteractionDomainTransferWindow => {
+                mode != BridgeMode::Workspace
+            }
+            _ => mode == BridgeMode::Desktop,
+        }
+    }
+
+    fn for_connector(self, mode: BridgeMode, version: u32) -> ToolDefinition {
+        let mut tool = self.definition();
+        if version >= tessera_protocol::WORKSPACE_INPUT_MIN_PROTOCOL_VERSION {
+            match self {
+                Self::InteractionDomainAct if !matches!(mode, BridgeMode::Window(_)) => {
+                    let space = &mut tool.input_schema["properties"]["coordinate_space"];
+                    space["enum"] = json!(["window_local", "workspace_local", "capture_pixel"]);
+                    space["description"] = json!(
+                        "Use window_local for app content, workspace_local for logical points relative to the private virtual output origin (see windows[].bounds), or capture_pixel for the returned raster. Each batch must hit one target_window_id."
+                    );
+                }
+                Self::InteractionDomainWait => {
+                    tool.input_schema = wait_schema(true);
+                    tool.description = "Wait for window_opened (any new toplevel, including a new app), toplevel_joined_group, window_closed or window_region_updated after view_cursor. Observe again to verify the app and window.";
+                }
+                _ => {}
+            }
+        }
+        if let BridgeMode::Window(id) = mode
+            && matches!(
+                self,
+                Self::InteractionDomainPreviewTransfer | Self::InteractionDomainTransferWindow
+            )
+        {
+            tool.input_schema["properties"]["window_id"]["const"] = json!(id.get());
+        }
+        tool
+    }
+
     fn allowed(self, grant: &ToolGrant) -> bool {
-        let observes = |op| {
-            grant
-                .scope
-                .ops
-                .as_ref()
-                .is_some_and(|operations| operations.contains(&op))
-        };
+        let observes = |op| grant.scope.permits_observation(op);
+        let lists_domains = observes(ActorCapability::ObserveInteractionDomains)
+            || (grant.protocol_version >= tessera_protocol::WORKSPACE_AUTHORITY_VERSION
+                && observes(ActorCapability::ObserveOwnInteractionDomains));
         match self {
             Self::DesktopSnapshot => {
                 return grant.capabilities.query
@@ -278,14 +357,20 @@ impl ToolKind {
                     && grant.capabilities.query
                     && observes(ActorCapability::ObserveInteractionDomains);
             }
-            Self::InteractionDomainStatus => {
-                return grant.capabilities.query
-                    && observes(ActorCapability::ObserveInteractionDomains);
-            }
+            Self::InteractionDomainStatus => return grant.capabilities.query && lists_domains,
             Self::AppsList => return grant.capabilities.query,
             _ => {}
         }
         let (capability, op) = match self {
+            Self::DesktopControl
+            | Self::DesktopObserve
+            | Self::DesktopCapture
+            | Self::DesktopAct => {
+                return grant.protocol_version >= tessera_protocol::DESKTOP_CONTROL_VERSION
+                    && grant.capabilities.input
+                    && grant.capabilities.control
+                    && grant.scope.can_request_desktop_control();
+            }
             Self::LaunchApp => (grant.capabilities.control, ActorCapability::LaunchApp),
             Self::FocusWindow => (grant.capabilities.control, ActorCapability::Focus),
             Self::MinimizeWindow => (grant.capabilities.control, ActorCapability::Minimize),
@@ -355,9 +440,11 @@ impl ToolKind {
         {
             return false;
         }
-        let listed =
-            |ops: &Option<Vec<ActorCapability>>| ops.as_ref().is_some_and(|ops| ops.contains(&op));
-        let requestable = listed(&grant.scope.ops) || listed(&grant.scope.ask_ops);
+        let listed = |op| grant.scope.pregrants(op) || grant.scope.asks(op);
+        let requestable = listed(op)
+            || (self == Self::InteractionDomainSetState
+                && grant.protocol_version >= tessera_protocol::WORKSPACE_AUTHORITY_VERSION
+                && listed(ActorCapability::SetInteractionDomainState));
         capability
             && if matches!(
                 self,
@@ -374,9 +461,7 @@ impl ToolKind {
             ) {
                 // Every managed operation resolves the connector's domain through
                 // GetInteractionDomains before using its operation-specific grant.
-                grant.capabilities.query
-                    && observes(ActorCapability::ObserveInteractionDomains)
-                    && requestable
+                grant.capabilities.query && lists_domains && requestable
             } else if self == Self::WindowCapture {
                 // Interaction Domain, input, and pixel-capture operations are never
                 // inherited from an omitted op allowlist; mirror the compositor's
@@ -392,6 +477,34 @@ impl ToolKind {
     fn definition(self) -> ToolDefinition {
         let empty = || json!({"type": "object", "properties": {}, "additionalProperties": false});
         match self {
+            Self::DesktopControl => definition(
+                "desktop_control",
+                "Manage temporary control of the human desktop. Start and resume require fresh local confirmation. Human input pauses control. Never resume automatically.",
+                json!({"type":"object","properties":{"action":{"enum":["start","resume","pause","end","status"]}},"required":["action"],"additionalProperties":false}),
+                false,
+                true,
+            ),
+            Self::DesktopObserve => definition(
+                "desktop_observe",
+                "Observe active desktop windows, workspaces and outputs. Use observation.observation_token once for desktop_act.",
+                empty(),
+                true,
+                false,
+            ),
+            Self::DesktopCapture => definition(
+                "desktop_capture",
+                "Capture the focused output as PNG while control is active. Use desktop_observe for logical coordinates and input authorization.",
+                empty(),
+                true,
+                false,
+            ),
+            Self::DesktopAct => definition(
+                "desktop_act",
+                "Send a balanced batch to one visible window using signed desktop_global logical coordinates. Keyboard requires existing focus. Observe again after each attempt.",
+                act_schema(true),
+                false,
+                true,
+            ),
             Self::DesktopSnapshot => definition(
                 "desktop_snapshot",
                 "Read current Tessera windows, workspaces, outputs, all Interaction Domains, and this connector's granted scope. Call before addressing desktop objects by id.",
@@ -499,7 +612,7 @@ impl ToolKind {
             ),
             Self::InteractionDomainLaunchApp => definition(
                 "interaction_domain_launch_app",
-                "Launch one catalogued desktop application inside the bridge-managed private Agent Interaction Domain and sandbox. Call apps_list first.",
+                "Launch a sandboxed app in the private workspace. Use apps_list for desktop_id. Observe before launch to save view_cursor, then wait for window_opened (v41) and observe to verify. Repeat for multiple apps. This does not switch the human workspace.",
                 json!({"type":"object","properties":{"desktop_id":{"type":"string","minLength":1,"maxLength":512}},"required":["desktop_id"],"additionalProperties":false}),
                 false,
                 false,
@@ -541,8 +654,8 @@ impl ToolKind {
             ),
             Self::InteractionDomainAct => definition(
                 "interaction_domain_act",
-                "Atomically validate and dispatch a bounded input batch through the Agent Interaction Domain's independent seat (protocol v40). Supports window_local logical coordinates, capture_pixel coordinates bound to a directed capture, and direct text-input-v3 commit_text. Returns dispatch disposition (not application confirmation); use interaction_domain_lookup after reply loss and interaction_domain_wait to observe effects.",
-                act_schema(),
+                "Atomically validate and dispatch a bounded input batch through the Agent Interaction Domain's independent seat (protocol v40). Use the coordinate spaces listed in the schema. Supports direct text-input-v3 commit_text. Returns dispatch disposition (not application confirmation); use interaction_domain_lookup after reply loss and interaction_domain_wait to observe effects.",
+                act_schema(false),
                 false,
                 false,
             ),
@@ -559,7 +672,7 @@ impl ToolKind {
             Self::InteractionDomainWait => definition(
                 "interaction_domain_wait",
                 "Wait after an opaque view_cursor for a scoped compositor change (toplevel_joined_group, window_closed, or window_region_updated) with a bounded deadline (up to 30000 ms). Returns matched fact and new cursor, timeout, cancelled, or gap.",
-                wait_schema(),
+                wait_schema(false),
                 true,
                 false,
             ),
@@ -606,8 +719,30 @@ fn id_schema(name: &str) -> Value {
     })
 }
 
-fn act_schema() -> Value {
-    json!({
+fn act_schema(desktop: bool) -> Value {
+    let mut variants = vec![
+        json!({"type":"object","properties":{"type":{"const":"pointer_move"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0}},"required":["type","x","y"],"additionalProperties":false}),
+        json!({"type":"object","properties":{"type":{"const":"click"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"button":{"type":"string","enum":["left","right","middle","side","extra"]}},"required":["type","x","y","button"],"additionalProperties":false}),
+        json!({"type":"object","properties":{"type":{"const":"pointer_button"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"button":{"type":"string","enum":["left","right","middle","side","extra"]},"state":{"type":"string","enum":["pressed","released"]}},"required":["type","button","state"],"additionalProperties":false}),
+        json!({"type":"object","properties":{"type":{"const":"scroll"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"dx":{"type":"number","minimum":-1000,"maximum":1000},"dy":{"type":"number","minimum":-1000,"maximum":1000}},"required":["type","x","y","dx","dy"],"additionalProperties":false}),
+        json!({"type":"object","properties":{"type":{"const":"key_press"},"code":{"type":"integer","minimum":0,"maximum":767,"description":"Linux evdev key code"}},"required":["type","code"],"additionalProperties":false}),
+        json!({"type":"object","properties":{"type":{"const":"key"},"code":{"type":"integer","minimum":0,"maximum":767,"description":"Linux evdev key code"},"state":{"type":"string","enum":["pressed","released"]}},"required":["type","code","state"],"additionalProperties":false}),
+        json!({"type":"object","properties":{"type":{"const":"commit_text"},"text":{"type":"string","minLength":1,"maxLength":tessera_authority::authority::MAX_COMMIT_TEXT_BYTES,"description":"Up to 4000 bytes of UTF-8 text committed via the domain seat text-input-v3 session"}},"required":["type","text"],"additionalProperties":false}),
+    ];
+    if desktop {
+        variants.retain(|item| item["properties"]["type"]["const"] != "commit_text");
+        for item in &mut variants {
+            if item["properties"]["type"]["const"] == "pointer_button" {
+                item["required"] = json!(["type", "button", "state", "x", "y"]);
+            }
+            for axis in ["x", "y"] {
+                if let Some(point) = item["properties"].get_mut(axis) {
+                    *point = json!({"type":"integer","minimum":i32::MIN,"maximum":i32::MAX});
+                }
+            }
+        }
+    }
+    let mut schema = json!({
         "type": "object",
         "properties": {
             "target_window_id": {"type": "integer", "minimum": 1, "description": "Target window id from observation"},
@@ -622,35 +757,50 @@ fn act_schema() -> Value {
                 "minItems": 1,
                 "maxItems": MAX_INPUT_ACTIONS,
                 "items": {
-                    "oneOf": [
-                        {"type":"object","properties":{"type":{"const":"pointer_move"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0}},"required":["type","x","y"],"additionalProperties":false},
-                        {"type":"object","properties":{"type":{"const":"click"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"button":{"type":"string","enum":["left","right","middle","side","extra"]}},"required":["type","x","y","button"],"additionalProperties":false},
-                        {"type":"object","properties":{"type":{"const":"pointer_button"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"button":{"type":"string","enum":["left","right","middle","side","extra"]},"state":{"type":"string","enum":["pressed","released"]}},"required":["type","button","state"],"additionalProperties":false},
-                        {"type":"object","properties":{"type":{"const":"scroll"},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"dx":{"type":"number","minimum":-1000,"maximum":1000},"dy":{"type":"number","minimum":-1000,"maximum":1000}},"required":["type","x","y","dx","dy"],"additionalProperties":false},
-                        {"type":"object","properties":{"type":{"const":"key_press"},"code":{"type":"integer","minimum":0,"maximum":767,"description":"Linux evdev key code"}},"required":["type","code"],"additionalProperties":false},
-                        {"type":"object","properties":{"type":{"const":"key"},"code":{"type":"integer","minimum":0,"maximum":767,"description":"Linux evdev key code"},"state":{"type":"string","enum":["pressed","released"]}},"required":["type","code","state"],"additionalProperties":false},
-                        {"type":"object","properties":{"type":{"const":"commit_text"},"text":{"type":"string","minLength":1,"maxLength":tessera_authority::authority::MAX_COMMIT_TEXT_BYTES,"description":"Up to 4000 bytes of UTF-8 text committed via the domain seat text-input-v3 session"}},"required":["type","text"],"additionalProperties":false}
-                    ]
+                    "oneOf": variants
                 }
             }
         },
         "required": ["target_window_id", "observation_token", "coordinate_space", "actions"],
         "additionalProperties": false
-    })
+    });
+    if desktop {
+        schema["properties"]["coordinate_space"] = json!({"const":"desktop_global"});
+    }
+    schema
 }
 
-fn wait_schema() -> Value {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DesktopControlArgs {
+    action: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DesktopInputArgs {
+    target_window_id: u64,
+    observation_token: String,
+    coordinate_space: String,
+    actions: Vec<InputActionArgs>,
+}
+
+fn wait_schema(window_opened: bool) -> Value {
+    let mut predicates = vec![
+        json!({"type": "object", "properties": {"type": {"const": "toplevel_joined_group"}, "group_id": {"type": "integer", "minimum": 1}}, "required": ["type", "group_id"], "additionalProperties": false}),
+        json!({"type": "object", "properties": {"type": {"const": "window_closed"}, "window_id": {"type": "integer", "minimum": 1}}, "required": ["type", "window_id"], "additionalProperties": false}),
+        json!({"type": "object", "properties": {"type": {"const": "window_region_updated"}, "window_id": {"type": "integer", "minimum": 1}, "region": {"type": "object", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}, "required": ["x", "y", "width", "height"], "additionalProperties": false}}, "required": ["type", "window_id", "region"], "additionalProperties": false}),
+    ];
+    if window_opened {
+        predicates.push(json!({"type":"object","properties":{"type":{"const":"window_opened"}},"required":["type"],"additionalProperties":false}));
+    }
     json!({
         "type": "object",
         "properties": {
             "after_cursor": {"type": "string", "minLength": 1, "description": "Opaque view_cursor returned by observe, capture, act, or a prior wait"},
             "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 30000},
             "predicate": {
-                "oneOf": [
-                    {"type": "object", "properties": {"type": {"const": "toplevel_joined_group"}, "group_id": {"type": "integer", "minimum": 1}}, "required": ["type", "group_id"], "additionalProperties": false},
-                    {"type": "object", "properties": {"type": {"const": "window_closed"}, "window_id": {"type": "integer", "minimum": 1}}, "required": ["type", "window_id"], "additionalProperties": false},
-                    {"type": "object", "properties": {"type": {"const": "window_region_updated"}, "window_id": {"type": "integer", "minimum": 1}, "region": {"type": "object", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}, "required": ["x", "y", "width", "height"], "additionalProperties": false}}, "required": ["type", "window_id", "region"], "additionalProperties": false}
-                ]
+                "oneOf": predicates
             }
         },
         "required": ["after_cursor", "timeout_ms", "predicate"],
@@ -915,6 +1065,7 @@ pub(crate) struct WaitArgs {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum WaitPredicateArgs {
+    WindowOpened,
     ToplevelJoinedGroup { group_id: u64 },
     WindowClosed { window_id: u64 },
     WindowRegionUpdated { window_id: u64, region: RegionArgs },
@@ -925,6 +1076,7 @@ impl TryFrom<WaitPredicateArgs> for tessera_protocol::ActorWaitPredicate {
 
     fn try_from(value: WaitPredicateArgs) -> Result<Self, Self::Error> {
         match value {
+            WaitPredicateArgs::WindowOpened => Ok(Self::WindowOpened),
             WaitPredicateArgs::ToplevelJoinedGroup { group_id } => {
                 if group_id == 0 {
                     return Err(invalid("group_id must be at least 1"));
@@ -989,8 +1141,18 @@ impl TryFrom<InputActionArgs> for tessera_protocol::ActorInputAction {
     type Error = PlatformError;
 
     fn try_from(value: InputActionArgs) -> Result<Self, Self::Error> {
+        value.into_action(false)
+    }
+}
+
+impl InputActionArgs {
+    fn into_action(
+        self,
+        desktop: bool,
+    ) -> Result<tessera_protocol::ActorInputAction, PlatformError> {
+        use tessera_protocol::ActorInputAction as Action;
         let position = |x, y| {
-            if x < 0 || y < 0 {
+            if !desktop && (x < 0 || y < 0) {
                 Err(invalid("input coordinates must be non-negative"))
             } else {
                 Ok(Point { x, y })
@@ -1011,13 +1173,13 @@ impl TryFrom<InputActionArgs> for tessera_protocol::ActorInputAction {
             "released" => Ok(tessera_primitives::input::ButtonState::Released),
             _ => Err(invalid("state must be pressed or released")),
         };
-        match value {
-            InputActionArgs::PointerMove { x, y } => Ok(Self::PointerMove {
+        match self {
+            InputActionArgs::PointerMove { x, y } => Ok(Action::PointerMove {
                 position: position(x, y)?,
             }),
             InputActionArgs::Click { x, y, button } => {
                 let button = parse_button(&button)?;
-                Ok(Self::Click {
+                Ok(Action::Click {
                     position: position(x, y)?,
                     button,
                 })
@@ -1032,10 +1194,10 @@ impl TryFrom<InputActionArgs> for tessera_protocol::ActorInputAction {
                 let state = parse_state(&state)?;
                 let position = match (x, y) {
                     (Some(x), Some(y)) => Some(position(x, y)?),
-                    (None, None) => None,
+                    (None, None) if !desktop => None,
                     _ => return Err(invalid("x and y must both be provided or both omitted")),
                 };
-                Ok(Self::PointerButton {
+                Ok(Action::PointerButton {
                     position,
                     button,
                     state,
@@ -1045,7 +1207,7 @@ impl TryFrom<InputActionArgs> for tessera_protocol::ActorInputAction {
                 if !dx.is_finite() || !dy.is_finite() || dx.abs() > 1_000.0 || dy.abs() > 1_000.0 {
                     return Err(invalid("scroll deltas must be finite and within ±1000"));
                 }
-                Ok(Self::Scroll {
+                Ok(Action::Scroll {
                     position: position(x, y)?,
                     dx,
                     dy,
@@ -1055,16 +1217,19 @@ impl TryFrom<InputActionArgs> for tessera_protocol::ActorInputAction {
                 if code > 0x2ff {
                     return Err(invalid("evdev key code must be at most 767"));
                 }
-                Ok(Self::KeyPress { code })
+                Ok(Action::KeyPress { code })
             }
             InputActionArgs::Key { code, state } => {
                 if code > 0x2ff {
                     return Err(invalid("evdev key code must be at most 767"));
                 }
                 let state = parse_state(&state)?;
-                Ok(Self::Key { code, state })
+                Ok(Action::Key { code, state })
             }
             InputActionArgs::CommitText { text } => {
+                if desktop {
+                    return Err(invalid("commit_text requires a private seat"));
+                }
                 if text.is_empty()
                     || text.len() > tessera_authority::authority::MAX_COMMIT_TEXT_BYTES
                 {
@@ -1073,7 +1238,7 @@ impl TryFrom<InputActionArgs> for tessera_protocol::ActorInputAction {
                 if text.bytes().any(|b| b == 0) {
                     return Err(invalid("commit_text must not contain NUL bytes"));
                 }
-                Ok(Self::CommitText { text })
+                Ok(Action::CommitText { text })
             }
         }
     }
@@ -1205,6 +1370,36 @@ mod tests {
                 ops,
                 ..Scope::default()
             },
+        }
+    }
+
+    #[test]
+    fn desktop_control_requires_a_current_explicit_challenge_and_both_capabilities() {
+        let mut g = grant(Some(vec![ActorCapability::ControlDesktop]));
+        for kind in [
+            ToolKind::DesktopControl,
+            ToolKind::DesktopObserve,
+            ToolKind::DesktopCapture,
+            ToolKind::DesktopAct,
+        ] {
+            g.scope.ask_ops = None;
+            assert!(!kind.allowed(&g));
+            g.scope.ask_ops = Some(vec![ActorCapability::ControlDesktop]);
+            assert!(kind.allowed(&g));
+            assert!(!kind.in_mode(BridgeMode::Workspace));
+            assert!(!kind.in_mode(BridgeMode::Window(std::num::NonZeroU64::MIN)));
+            g.capabilities.input = false;
+            assert!(!kind.allowed(&g));
+            g.capabilities.input = true;
+            g.capabilities.control = false;
+            assert!(!kind.allowed(&g));
+            g.capabilities.control = true;
+            g.protocol_version = 41;
+            assert!(!kind.allowed(&g));
+            g.protocol_version = tessera_protocol::PROTOCOL_VERSION;
+            g.scope.windows = Some(vec![]);
+            assert!(!kind.allowed(&g));
+            g.scope.windows = None;
         }
     }
 
@@ -1475,6 +1670,33 @@ mod tests {
     }
 
     #[test]
+    fn workspace_schema_tracks_the_negotiated_protocol_and_profile() {
+        let spaces = |mode, version| {
+            ToolKind::InteractionDomainAct
+                .for_connector(mode, version)
+                .input_schema["properties"]["coordinate_space"]["enum"]
+                .clone()
+        };
+        let local = json!(["window_local", "capture_pixel"]);
+        assert_eq!(spaces(BridgeMode::Desktop, 40), local);
+        assert_eq!(
+            spaces(BridgeMode::Window(101_u64.try_into().unwrap()), 41),
+            local
+        );
+        assert_eq!(
+            spaces(BridgeMode::Workspace, 41),
+            json!(["window_local", "workspace_local", "capture_pixel"])
+        );
+        for version in [40, 41] {
+            let wait = ToolKind::InteractionDomainWait.for_connector(BridgeMode::Desktop, version);
+            assert_eq!(
+                wait.input_schema.to_string().contains("window_opened"),
+                version >= 41
+            );
+        }
+    }
+
+    #[test]
     fn tool_names_are_connector_local_and_stable() {
         let names = ToolKind::ALL
             .iter()
@@ -1489,7 +1711,7 @@ mod tests {
         assert!(names.contains(&"window_capture"));
         assert!(names.contains(&"apps_list"));
         assert!(names.contains(&"launch_app"));
-        assert_eq!(names.len(), 26);
+        assert_eq!(names.len(), 30);
     }
 
     #[test]

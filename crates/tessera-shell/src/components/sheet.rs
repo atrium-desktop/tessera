@@ -64,11 +64,16 @@ pub(super) fn sheet_layout(
     let bottom = (display.1 - EDGE_MARGIN - reserved.bottom as f32).max(top + 1.0);
     let w = WIDTH.min(right - left);
     let h = natural_h.clamp(1.0, bottom - top);
-    let align = |length: f32, start: f32, end: f32, size: f32| match anchor.position {
-        EdgePosition::Start => start,
-        EdgePosition::End => end - size,
-        position => (length * position.fraction(length).unwrap_or(0.5) - size * 0.5)
-            .clamp(start, (end - size).max(start)),
+    let align = |length: f32, start: f32, end: f32, size: f32| {
+        if anchor.corner {
+            match anchor.position {
+                EdgePosition::Start => start,
+                _ => end - size,
+            }
+        } else {
+            (length * anchor.position.fraction(length).unwrap_or(0.5) - size * 0.5)
+                .clamp(start, (end - size).max(start))
+        }
     };
     let (x, y) = match anchor.edge {
         DockPosition::Top => (align(display.0, left, right, w), top),
@@ -108,8 +113,13 @@ mod tests {
             right: 32,
             ..Reserved::default()
         };
+        let corner = SheetAnchor {
+            edge: DockPosition::Top,
+            position: EdgePosition::End,
+            corner: true,
+        };
         for (w, h) in [(1920.0, 1080.0), (800.0, 700.0), (360.0, 320.0)] {
-            let sheet = sheet_layout((w, h), reserved, 1200.0, SheetAnchor::default());
+            let sheet = sheet_layout((w, h), reserved, 1200.0, corner);
             let card = sheet.card;
             assert_eq!(card.x + card.w, w - 32.0 - EDGE_MARGIN);
             assert_eq!(card.y + card.h, h - 78.0 - EDGE_MARGIN);
@@ -160,6 +170,7 @@ mod tests {
                 SheetAnchor {
                     edge,
                     position: EdgePosition::Center,
+                    corner: false,
                 },
             );
             let start = sheet.shifted(0.).card;
@@ -182,10 +193,61 @@ mod tests {
         let anchor = SheetAnchor {
             edge: DockPosition::Top,
             position: EdgePosition::After,
+            corner: false,
         };
         for (width, expected) in [(1800., 1125.), (1200., 800.), (1000., 500.), (320., 160.)] {
             let card = sheet_layout((width, 900.), Reserved::default(), 200., anchor).card;
             assert_eq!(card.x + 0.5 * card.w, expected);
         }
+    }
+
+    #[test]
+    fn edge_start_and_end_center_on_their_slot_while_corners_hug_the_corner() {
+        let display = (1920., 1080.);
+        // Top-center is flush to top edge and centered horizontally.
+        let top_center = sheet_layout(
+            display,
+            Reserved::default(),
+            200.,
+            SheetAnchor {
+                edge: DockPosition::Top,
+                position: EdgePosition::Center,
+                corner: false,
+            },
+        );
+        assert_eq!(top_center.card.y, EDGE_MARGIN);
+        assert_eq!(top_center.card.x + top_center.card.w * 0.5, 960.0);
+        assert_eq!(top_center.shifted(0.0).card.x, top_center.card.x);
+        assert_eq!(
+            top_center.shifted(0.0).card.y,
+            top_center.card.y - REVEAL_SLIDE
+        );
+
+        // Edge End centers on 7/8 = 1680px rather than hugging the corner.
+        let edge_end = sheet_layout(
+            display,
+            Reserved::default(),
+            200.,
+            SheetAnchor {
+                edge: DockPosition::Top,
+                position: EdgePosition::End,
+                corner: false,
+            },
+        );
+        assert_eq!(edge_end.card.x + edge_end.card.w * 0.5, 1680.0);
+
+        // Corner TopRight hugs the top-right corner.
+        let corner_tr = sheet_layout(
+            display,
+            Reserved::default(),
+            200.,
+            SheetAnchor {
+                edge: DockPosition::Top,
+                position: EdgePosition::End,
+                corner: true,
+            },
+        );
+        assert_eq!(corner_tr.card.x + corner_tr.card.w, 1920.0 - EDGE_MARGIN);
+        assert_eq!(corner_tr.card.y, EDGE_MARGIN);
     }
 }

@@ -147,6 +147,20 @@ pub(super) fn serve_connection<H: Handler + 'static>(
                             scope.observation_response(&*writer_handler, &authorized, observation);
                         write_msg(&mut w, &response)
                     }
+                    Outbound::DesktopObservation {
+                        report,
+                        scope,
+                        generation,
+                        deadline,
+                    } => {
+                        let response = scope.desktop_observation_response(
+                            &*writer_handler,
+                            report,
+                            generation,
+                            deadline,
+                        );
+                        write_msg(&mut w, &response)
+                    }
                     Outbound::ActorWait(delivery) => {
                         write_msg(&mut w, &delivery.response(&*writer_handler))
                     }
@@ -163,11 +177,13 @@ pub(super) fn serve_connection<H: Handler + 'static>(
                         write_stream_started(&mut w, &response, &table)
                     }
                     Outbound::CaptureOutput {
+                        desktop_generation,
                         payload,
                         lease_deadline,
                         scope,
                     } => write_output_capture(
                         &mut w,
+                        desktop_generation,
                         payload,
                         lease_deadline,
                         &*writer_handler,
@@ -187,12 +203,14 @@ pub(super) fn serve_connection<H: Handler + 'static>(
                         &authorized,
                     ),
                     Outbound::CaptureWindow {
+                        desktop_generation,
                         payload,
                         lease_deadline,
                         scope,
                         via_grant,
                     } => write_window_capture(
                         &mut w,
+                        desktop_generation,
                         payload,
                         lease_deadline,
                         &*writer_handler,

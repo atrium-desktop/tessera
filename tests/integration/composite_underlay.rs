@@ -127,7 +127,7 @@ fn underlay_accepts_opaque_video_subsurface_below_primary() {
         .placement("DP-1".into(), rect(100, 100, 1280, 720))
         .expect("accepted plan yields a placement");
     assert!(
-        placement.underlay,
+        placement.is_below_primary(),
         "underlay placement must be marked underlay"
     );
     assert_eq!(placement.zpos, Some(0));

@@ -19,6 +19,8 @@ pub enum ActorCapability {
     ObserveNotifications,
     ObserveJournal,
     ObserveInteractionDomains,
+    /// List only domains controlled by the authenticated subject.
+    ObserveOwnInteractionDomains,
     ObserveSettings,
     ObserveSystem,
 
@@ -40,6 +42,8 @@ pub enum ActorCapability {
     MoveToWorkspace,
 
     // Input injection (unified across window/output/domain via resource scope)
+    /// Request a temporary, physically confirmed desktop control session.
+    ControlDesktop,
     InjectInput,
     InjectInteractionDomainInput,
 
@@ -61,6 +65,7 @@ pub enum ActorCapability {
     WriteSettingsPreferences,
     WriteSettingsIdle,
     WriteSettingsDock,
+    WriteSettingsSounds,
     WriteSettingsHotZones,
     WriteSettingsWallpaper,
 
@@ -116,6 +121,8 @@ pub enum ActorCapability {
     // Interaction Domain lifecycle & authority
     CreateInteractionDomain,
     TransactInteractionDomain,
+    /// Only nonempty transactions consisting entirely of SetState mutations.
+    SetInteractionDomainState,
     RevokeInteractionDomain,
     /// Read window observation state without receiving framebuffer pixels.
     ObserveInteractionDomain,
@@ -140,6 +147,12 @@ impl ActorCapability {
                 Resource::Notification(NotificationSelector::Any),
             ),
             Self::ObserveJournal => (Action::Observe, Resource::Audit),
+            Self::ObserveOwnInteractionDomains => (
+                Action::Observe,
+                Resource::InteractionDomain(DomainSelector::OwnedBy {
+                    owner: Owner::SelfOwned,
+                }),
+            ),
             Self::ObserveInteractionDomains => (
                 Action::Observe,
                 Resource::InteractionDomain(DomainSelector::Any),
@@ -200,6 +213,7 @@ impl ActorCapability {
                 Action::WorkspaceAssignWindow,
                 Resource::Workspace(WorkspaceSelector::Any),
             ),
+            Self::ControlDesktop => (Action::InputInject, Resource::Session),
             Self::InjectInput => (Action::InputInject, Resource::Window(WindowSelector::Any)),
             Self::InjectInteractionDomainInput => (
                 Action::InputInject,
@@ -295,6 +309,12 @@ impl ActorCapability {
                     namespace: SettingNamespace::HotZones,
                 },
             ),
+            Self::WriteSettingsSounds => (
+                Action::SettingsWrite,
+                Resource::Setting {
+                    namespace: SettingNamespace::Sounds,
+                },
+            ),
             Self::WriteSettingsDock => (
                 Action::SettingsWrite,
                 Resource::Setting {
@@ -367,6 +387,10 @@ impl ActorCapability {
                 Action::DomainCreate,
                 Resource::InteractionDomain(DomainSelector::Any),
             ),
+            Self::SetInteractionDomainState => (
+                Action::DomainSetState,
+                Resource::InteractionDomain(DomainSelector::Any),
+            ),
             Self::TransactInteractionDomain => (
                 Action::DomainTransferControl,
                 Resource::InteractionDomain(DomainSelector::Any),
@@ -393,12 +417,13 @@ impl ActorCapability {
     }
 
     /// All orthogonal settings-write capabilities.
-    pub const ALL_SETTINGS_WRITE: [Self; 7] = [
+    pub const ALL_SETTINGS_WRITE: [Self; 8] = [
         Self::WriteSettingsInput,
         Self::WriteSettingsDisplay,
         Self::WriteSettingsPreferences,
         Self::WriteSettingsIdle,
         Self::WriteSettingsDock,
+        Self::WriteSettingsSounds,
         Self::WriteSettingsHotZones,
         Self::WriteSettingsWallpaper,
     ];
@@ -417,13 +442,14 @@ impl ActorCapability {
     ];
 
     /// All read-only observation capabilities.
-    pub const ALL_OBSERVE: [Self; 8] = [
+    pub const ALL_OBSERVE: [Self; 9] = [
         Self::ObserveWindows,
         Self::ObserveWorkspaces,
         Self::ObserveOutputs,
         Self::ObserveNotifications,
         Self::ObserveJournal,
         Self::ObserveInteractionDomains,
+        Self::ObserveOwnInteractionDomains,
         Self::ObserveSettings,
         Self::ObserveSystem,
     ];
@@ -442,6 +468,7 @@ impl ActorCapability {
             "observeoutputs" => Self::ObserveOutputs,
             "observenotifications" => Self::ObserveNotifications,
             "observejournal" => Self::ObserveJournal,
+            "observeowninteractiondomains" => Self::ObserveOwnInteractionDomains,
             "observeinteractiondomains" => Self::ObserveInteractionDomains,
             "observesettings" => Self::ObserveSettings,
             "observesystem" => Self::ObserveSystem,
@@ -457,6 +484,7 @@ impl ActorCapability {
             "cycle" => Self::Cycle,
             "switchworkspace" => Self::SwitchWorkspace,
             "movetoworkspace" => Self::MoveToWorkspace,
+            "controldesktop" => Self::ControlDesktop,
             "injectinput" => Self::InjectInput,
             "injectinteractiondomaininput" => Self::InjectInteractionDomainInput,
             "controlaudiooutput" => Self::ControlAudioOutput,
@@ -475,6 +503,7 @@ impl ActorCapability {
             "writesettingsidle" => Self::WriteSettingsIdle,
             "writesettingshotzones" => Self::WriteSettingsHotZones,
             "writesettingsdock" => Self::WriteSettingsDock,
+            "writesettingssounds" => Self::WriteSettingsSounds,
             "writesettingswallpaper" => Self::WriteSettingsWallpaper,
             "notify" => Self::Notify,
             "dismissnotification" => Self::DismissNotification,
@@ -500,6 +529,7 @@ impl ActorCapability {
             "accessnetworkorigin" => Self::AccessNetworkOrigin,
             "requestpayment" => Self::RequestPayment,
             "createinteractiondomain" => Self::CreateInteractionDomain,
+            "setinteractiondomainstate" => Self::SetInteractionDomainState,
             "transactinteractiondomain" => Self::TransactInteractionDomain,
             "revokeinteractiondomain" => Self::RevokeInteractionDomain,
             "observeinteractiondomain" => Self::ObserveInteractionDomain,
@@ -518,6 +548,7 @@ impl ActorCapability {
             Self::ObserveOutputs => "Observe display metadata",
             Self::ObserveNotifications => "Observe notifications",
             Self::ObserveJournal => "Observe desktop event history",
+            Self::ObserveOwnInteractionDomains => "List own Interaction Domains",
             Self::ObserveInteractionDomains => "Observe Actor interaction authority",
             Self::ObserveSettings => "Observe desktop settings",
             Self::ObserveSystem => "Observe live system status",
@@ -533,6 +564,7 @@ impl ActorCapability {
             Self::Cycle => "Cycle window focus",
             Self::SwitchWorkspace => "Switch workspaces",
             Self::MoveToWorkspace => "Move windows to workspaces",
+            Self::ControlDesktop => "Request temporary desktop viewing and control",
             Self::InjectInput => "Inject synthetic input",
             Self::InjectInteractionDomainInput => "Act in its Interaction Domain",
             Self::ControlAudioOutput => "Control audio output and volume",
@@ -550,6 +582,7 @@ impl ActorCapability {
             Self::WriteSettingsPreferences => "Modify desktop preferences",
             Self::WriteSettingsIdle => "Modify idle settings",
             Self::WriteSettingsDock => "Modify dock settings",
+            Self::WriteSettingsSounds => "Modify sound settings",
             Self::WriteSettingsHotZones => "Modify hot zone bindings",
             Self::WriteSettingsWallpaper => "Modify wallpaper settings",
             Self::Notify => "Send notifications",
@@ -576,6 +609,7 @@ impl ActorCapability {
             Self::AccessNetworkOrigin => "Access an approved network origin",
             Self::RequestPayment => "Request a confirmed payment",
             Self::CreateInteractionDomain => "Create Agent Interaction Domains",
+            Self::SetInteractionDomainState => "Pause or resume Interaction Domains",
             Self::TransactInteractionDomain => "Transfer Interaction Domain authority",
             Self::RevokeInteractionDomain => "Revoke Agent Interaction Domains",
             Self::ObserveInteractionDomain => "Observe its window topology and state",

@@ -144,7 +144,7 @@ pub(crate) fn nudged_origin_if_colliding(
 }
 
 /// Fold a floating rect's origin back to its pre-nudge base (ADR-0131).
-/// Called by both persistence sites before `persist_app_geometry`: while the
+/// Called by `persistable_floating_rect` before `persist_app_geometry`: while the
 /// rect still rests exactly on the nudged origin — whether read from the
 /// live position or from a `saved_floating_rect` captured there — the
 /// compositor-invented offset is removed so it is never written to the
@@ -161,6 +161,78 @@ pub(crate) fn fold_nudged_origin(
         rect.origin = nudge.base;
     }
     rect
+}
+
+/// Resolve the authoritative floating rectangle eligible for persistence
+/// (`window_state_store` / `last_app_geometries`).
+///
+/// Enforces the invariant that maximized, fullscreen, and minimized dock-flight
+/// geometries are never persisted as a window's floating size:
+/// - While maximized or fullscreen, only an explicit non-zero
+///   `saved_floating_rect` is persistable; if none was captured (e.g. pre-map
+///   maximize with no prior history), returns `None` rather than leaking the
+///   work-area or output dimensions.
+/// - While minimized (and floating), persists `saved_minimize_rect` rather than
+///   the temporary dock-icon flight target.
+/// - Otherwise persists the live floating `(position, window.size)`.
+pub(crate) fn persistable_floating_rect(rec: &SurfaceRec) -> Option<tessera_primitives::Rect> {
+    let raw = if rec.window.state.maximized || rec.window.state.fullscreen {
+        rec.saved_floating_rect
+    } else if rec.window.minimized {
+        rec.saved_minimize_rect
+    } else {
+        Some(tessera_primitives::Rect {
+            origin: rec.position,
+            size: rec.window.size,
+        })
+    }?;
+    if raw.size.w <= 0 || raw.size.h <= 0 {
+        return None;
+    }
+    Some(fold_nudged_origin(rec, raw))
+}
+
+/// Look up a remembered floating rectangle for a primary toplevel from the
+/// persistent store or session geometry cache, respecting `remember_window_positions`
+/// and window-rule opt-outs. Used to seed `saved_floating_rect` when a client
+/// requests maximize/fullscreen before its first buffer commit (`0x0` live size).
+pub(crate) unsafe fn remembered_floating_rect(
+    rec: *mut SurfaceRec,
+) -> Option<tessera_primitives::Rect> {
+    unsafe {
+        if rec.is_null() || (*rec).state.is_null() || (*rec).window.parent.is_some() {
+            return None;
+        }
+        let state = &*(*rec).state;
+        if !state.remember_window_positions {
+            return None;
+        }
+        let app_id = (*rec).window.app_id.as_deref()?;
+        if app_id.is_empty() {
+            return None;
+        }
+        let rule = state
+            .window_rules
+            .iter()
+            .find(|r| r.matches(Some(app_id), (*rec).window.title.as_deref()));
+        if !rule.and_then(|r| r.remember).unwrap_or(true) {
+            return None;
+        }
+        if let Some(saved) = state.window_state_store.get(app_id)
+            && let Some(size) = saved.size.and_then(valid_policy_size)
+        {
+            let origin = saved
+                .position
+                .or_else(|| state.last_app_geometries.get(app_id).map(|r| r.origin))
+                .unwrap_or((*rec).position);
+            return Some(tessera_primitives::Rect { origin, size });
+        }
+        state
+            .last_app_geometries
+            .get(app_id)
+            .copied()
+            .filter(|rect| valid_policy_size(rect.size).is_some())
+    }
 }
 
 /// Consume a placement nudge once the window is explicitly repositioned by
@@ -711,16 +783,26 @@ pub(crate) unsafe fn defer_keyboard_focus_after_toplevel_unmap(surface: *mut Sur
 /// so the window never returns to its floating size.
 pub(crate) unsafe fn apply_committed_window_size(rec: *mut SurfaceRec) {
     unsafe {
+        // A minimized toplevel parks its live geometry at the dock flight target;
+        // late client commits must not clobber that animation geometry.
+        if (*rec).window.minimized {
+            return;
+        }
         let committed = (*rec)
             .window_geometry
             .map(|geometry| geometry.size)
             .unwrap_or_else(|| surface_logical_size(&*rec));
-        match (*rec).restore_pending_size {
-            Some(target) if committed != target => {}
-            _ => {
-                (*rec).window.size = committed;
-                (*rec).restore_pending_size = None;
-            }
+        let is_stale_restore_commit = match ((*rec).restore_pending_size, (*rec).restore_stale_size)
+        {
+            (Some(target), _) if committed == target => false,
+            (Some(_), Some(stale)) => committed == stale,
+            (Some(target), None) => committed != target,
+            (None, _) => false,
+        };
+        if !is_stale_restore_commit {
+            (*rec).window.size = committed;
+            (*rec).restore_pending_size = None;
+            (*rec).restore_stale_size = None;
         }
     }
 }

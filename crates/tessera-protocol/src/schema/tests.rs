@@ -887,6 +887,73 @@ fn unscoped_scope_never_asks() {
 }
 
 #[test]
+fn workspace_state_authority_is_narrow_for_both_grant_paths() {
+    use tessera_authority::interaction_domain::{
+        InteractionDomainState, InteractionGroupId, VirtualOutput,
+    };
+    let domain = InteractionDomainId(2);
+    let op = ActorCapability::SetInteractionDomainState;
+    let state = |interaction_domain| InteractionDomainMutation::SetState {
+        interaction_domain,
+        state: InteractionDomainState::Paused,
+    };
+    let transaction = |mutations| InteractionDomainAction::Transact {
+        expected_revision: Some(3),
+        mutations,
+    };
+    for ask in [true, false] {
+        let scope = Scope {
+            interaction_domains: Some(vec![domain]),
+            ops: (!ask).then_some(vec![op]),
+            ask_ops: ask.then_some(vec![op]),
+            ..Scope::default()
+        };
+        let decide = |mutations| scope.decide_interaction_domain_action(&transaction(mutations));
+        assert_eq!(
+            decide(vec![state(domain)]),
+            if ask {
+                AuthorizationDecision::Ask(op)
+            } else {
+                AuthorizationDecision::Permit
+            }
+        );
+        assert_eq!(decide(vec![]), AuthorizationDecision::Deny);
+        for mutation in [
+            state(InteractionDomainId(3)),
+            InteractionDomainMutation::TransferWindow {
+                window: WindowId(1),
+                target: domain,
+                retain_source_as_observer: false,
+                expected_members: Some([WindowId(1)].into()),
+            },
+            InteractionDomainMutation::SetObserver {
+                group: InteractionGroupId(1),
+                interaction_domain: domain,
+                observe: true,
+            },
+            InteractionDomainMutation::ConfigureOutput {
+                interaction_domain: domain,
+                output: VirtualOutput {
+                    width: 800,
+                    height: 600,
+                    scale_milli: 1000,
+                    refresh_mhz: 60000,
+                },
+            },
+        ] {
+            assert_eq!(
+                decide(vec![state(domain), mutation.clone()]),
+                AuthorizationDecision::Deny
+            );
+            assert_eq!(
+                decide(vec![mutation, state(domain)]),
+                AuthorizationDecision::Deny
+            );
+        }
+    }
+}
+
+#[test]
 fn interaction_domain_action_and_capture_have_ask_decisions() {
     let s = Scope {
         ask_ops: Some(vec![
@@ -1045,6 +1112,7 @@ fn command_validation_bounds_private_text_and_exact_paths() {
     for desktop_id in ["", ".", "..", "../app.desktop", "bad\\app.desktop"] {
         assert!(
             Command::LaunchInInteractionDomain {
+                background_workspace: false,
                 interaction_domain: InteractionDomainId(2),
                 desktop_id: desktop_id.into(),
             }
@@ -1055,6 +1123,7 @@ fn command_validation_bounds_private_text_and_exact_paths() {
     }
     assert!(
         Command::LaunchInInteractionDomain {
+            background_workspace: false,
             interaction_domain: InteractionDomainId(2),
             desktop_id: "org.example.App.desktop".into(),
         }

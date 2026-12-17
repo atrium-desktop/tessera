@@ -483,6 +483,7 @@ fn stdio_discovers_manages_captures_and_revokes_interaction_domain() {
         .arg("serve")
         .env("XDG_RUNTIME_DIR", &runtime_dir)
         .env("TESSERA_MCP_DATA_DIR", runtime_dir.join("data"))
+        .env("TESSERA_MCP_MODE", "desktop")
         .env("TESSERA_MCP_INSTANCE_ID", "bridge-integration-test")
         .env(
             "TESSERA_MCP_INTERACTION_DOMAIN_LABEL",
@@ -597,9 +598,10 @@ fn stdio_discovers_manages_captures_and_revokes_interaction_domain() {
                 == tessera_authority::interaction_domain::InteractionDomainState::Revoked)
     );
 
-    let config =
+    let mut config =
         tessera_mcp::BridgeConfig::new(&socket, &runtime_dir, "bridge-test", "Bridge smoke test")
             .expect("smoke config");
+    config.mode = tessera_mcp::BridgeMode::Desktop;
     let mut platform = tessera_mcp::TesseraPlatform::connect(config).expect("smoke platform");
     let report = platform
         .smoke_with_input(Duration::ZERO, Some(WindowId(7)))

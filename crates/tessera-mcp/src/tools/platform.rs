@@ -4,19 +4,24 @@ impl TesseraPlatform {
     /// Probe the compositor grant and acquire the per-scope Interaction Domain recovery lock.
     pub fn connect(config: BridgeConfig) -> Result<Self, PlatformError> {
         config.validate()?;
-        let identity =
-            tessera_ipc::IdentityStore::load(config.data_dir.clone(), &config.instance_id);
+        // Never recover a desktop or multi-app session into a narrower profile.
+        let namespace = match config.mode {
+            BridgeMode::Desktop => format!("desktop:{}", config.instance_id),
+            BridgeMode::Workspace => format!("workspace-v43:{}", config.instance_id),
+            BridgeMode::Window(id) => format!("window:{id}:{}", config.instance_id),
+        };
+        let identity = tessera_ipc::IdentityStore::load(config.data_dir.clone(), &namespace);
         let mut conn = tessera_ipc::PersistentConnection::connect(tessera_ipc::ConnectParams {
             socket: config.socket_path.clone(),
             capabilities: ConnectionCapabilities {
                 query: true,
-                control: true,
+                control: config.mode == BridgeMode::Desktop,
                 input: true,
                 session: false,
                 interaction_domain: true,
             },
             label: config.label.clone(),
-            requested: catalog_ops(),
+            requested: catalog_ops(config.mode),
             credential: tessera_ipc::CredentialSource::Paired(identity),
             // The first connection may block on the interactive pairing
             // prompt, so the handshake gets a generous bound; per-request
@@ -31,6 +36,11 @@ impl TesseraPlatform {
                     client.connection_state().map_err(PlatformError::from)?;
                 Ok((client.protocol_version(), capabilities, scope))
             })?;
+        if config.mode == BridgeMode::Workspace
+            && protocol_version < tessera_protocol::WORKSPACE_AUTHORITY_VERSION
+        {
+            return Err(invalid("workspace mode requires Tessera protocol v43"));
+        }
         let grant = ToolGrant {
             protocol_version,
             capabilities,
@@ -40,7 +50,7 @@ impl TesseraPlatform {
         Ok(Self {
             interaction_domain: InteractionDomainSession::acquire(
                 &config.interaction_domain_label,
-                &config.instance_id,
+                &namespace,
                 &principal,
                 &config.state_dir(),
             )?,
@@ -97,7 +107,7 @@ impl TesseraPlatform {
             ]);
         }
         for kind in required {
-            if !kind.allowed(&self.grant) {
+            if !kind.in_mode(self.config.mode) || !kind.allowed(&self.grant) {
                 return Err(PlatformError::NotGranted(
                     kind.definition().name.to_string(),
                 ));
@@ -459,8 +469,8 @@ impl TesseraPlatform {
         ToolKind::ALL
             .iter()
             .copied()
-            .filter(|kind| kind.allowed(&self.grant))
-            .map(ToolKind::definition)
+            .filter(|kind| kind.in_mode(self.config.mode) && kind.allowed(&self.grant))
+            .map(|kind| kind.for_connector(self.config.mode, self.grant.protocol_version))
             .collect()
     }
 
@@ -490,8 +500,18 @@ impl TesseraPlatform {
     ) -> Result<ToolCallResult, PlatformError> {
         let kind = ToolKind::from_name(name)
             .ok_or_else(|| PlatformError::UnknownTool(name.to_string()))?;
-        if !kind.allowed(&self.grant) {
+        if !kind.in_mode(self.config.mode) || !kind.allowed(&self.grant) {
             return Err(PlatformError::NotGranted(name.to_string()));
+        }
+        if let BridgeMode::Window(id) = self.config.mode
+            && matches!(
+                kind,
+                ToolKind::InteractionDomainPreviewTransfer
+                    | ToolKind::InteractionDomainTransferWindow
+            )
+            && arguments["window_id"].as_u64() != Some(id.get())
+        {
+            return Err(invalid("window_id must match the configured window"));
         }
         self.invoke(kind, arguments)
     }
@@ -499,6 +519,7 @@ impl TesseraPlatform {
     /// Best-effort normal shutdown. Failure is returned so the CLI can report
     /// that the recovery record was intentionally retained for the next run.
     pub fn shutdown(&mut self) -> Result<(), PlatformError> {
+        self.interaction_domain.clear_desktop_capture()?;
         if !self.config.revoke_on_exit {
             return Ok(());
         }
@@ -522,6 +543,61 @@ impl TesseraPlatform {
         arguments: Value,
     ) -> Result<ToolCallResult, PlatformError> {
         match kind {
+            ToolKind::DesktopCapture => {
+                parse::<NoArgs>(arguments)?;
+                let (width, height, png) = run(&mut self.conn, self.config.io_timeout, |client| {
+                    Ok(client.capture_output()?)
+                })?;
+                let image_path = self.interaction_domain.store_desktop_capture(&png)?;
+                let image_bytes = png.len();
+                let image_png = (image_bytes <= MAX_INLINE_MCP_IMAGE_BYTES).then_some(png);
+                Ok(ToolCallResult {
+                    value: json!({"width":width,"height":height,"image_path":image_path,"image_bytes":image_bytes,"image_attached":image_png.is_some(),"output":"focused"}),
+                    image_png,
+                })
+            }
+            ToolKind::DesktopControl | ToolKind::DesktopObserve | ToolKind::DesktopAct => {
+                use tessera_protocol::DesktopAction;
+                let operation = match kind {
+                    ToolKind::DesktopObserve => {
+                        parse::<NoArgs>(arguments)?;
+                        DesktopAction::Observe
+                    }
+                    ToolKind::DesktopAct => {
+                        let args: DesktopInputArgs = parse(arguments)?;
+                        if args.coordinate_space != "desktop_global"
+                            || !(1..=MAX_INPUT_ACTIONS).contains(&args.actions.len())
+                        {
+                            return Err(invalid("expected desktop_global and 1..64 actions"));
+                        }
+                        DesktopAction::Act {
+                            target_window_id: window_id(args.target_window_id)?,
+                            observation_token: tessera_protocol::ObservationToken(
+                                args.observation_token,
+                            ),
+                            actions: args
+                                .actions
+                                .into_iter()
+                                .map(|a| a.into_action(true))
+                                .collect::<Result<_, _>>()?,
+                        }
+                    }
+                    _ => match parse::<DesktopControlArgs>(arguments)?.action.as_str() {
+                        "start" | "resume" => DesktopAction::Start,
+                        "pause" => DesktopAction::Pause,
+                        "end" => DesktopAction::End,
+                        "status" => DesktopAction::Status,
+                        _ => return Err(invalid("unknown desktop control action")),
+                    },
+                };
+                let report = run(&mut self.conn, GRANT_TIMEOUT, |client| {
+                    Ok(client.desktop_control(operation)?)
+                })?;
+                if report.state != tessera_protocol::DesktopState::Active {
+                    self.interaction_domain.clear_desktop_capture()?;
+                }
+                Ok(ToolCallResult::json(json!(report)))
+            }
             ToolKind::DesktopSnapshot => {
                 parse::<NoArgs>(arguments)?;
                 let snapshot = run(&mut self.conn, self.config.io_timeout, |client| {
@@ -890,7 +966,11 @@ impl TesseraPlatform {
         let managed = run(&mut self.conn, GRANT_TIMEOUT, |client| {
             let managed =
                 ensure_interaction_domain(&self.grant, &mut self.interaction_domain, client)?;
-            client.launch_in_interaction_domain(managed.id, &args.desktop_id)?;
+            client.command(Command::LaunchInInteractionDomain {
+                interaction_domain: managed.id,
+                desktop_id: args.desktop_id.clone(),
+                background_workspace: self.config.mode == BridgeMode::Workspace,
+            })?;
             Ok(managed)
         })?;
         Ok(ToolCallResult::json(json!({
@@ -923,7 +1003,11 @@ impl TesseraPlatform {
             ));
         }
         let receipt = run(&mut self.conn, GRANT_TIMEOUT, |client| {
-            let managed = existing_interaction_domain(&mut self.interaction_domain, client)?;
+            let managed = existing_interaction_domain(
+                &mut self.interaction_domain,
+                client,
+                self.config.mode,
+            )?;
             let target = match args.target.as_str() {
                 "agent" => managed.id,
                 "human" => HUMAN_INTERACTION_DOMAIN,
@@ -961,7 +1045,11 @@ impl TesseraPlatform {
             _ => return Err(invalid("state must be `active` or `paused`")),
         };
         let receipt = run(&mut self.conn, GRANT_TIMEOUT, |client| {
-            let managed = existing_interaction_domain(&mut self.interaction_domain, client)?;
+            let managed = existing_interaction_domain(
+                &mut self.interaction_domain,
+                client,
+                self.config.mode,
+            )?;
             let result = client.interaction_domain_action(InteractionDomainAction::Transact {
                 expected_revision: Some(managed.revision),
                 mutations: vec![InteractionDomainMutation::SetState {
@@ -988,7 +1076,11 @@ impl TesseraPlatform {
         let args: CaptureArgs = parse(arguments)?;
         let region = args.region.map(TryInto::try_into).transpose()?;
         let (capture, image_path) = run(&mut self.conn, GRANT_TIMEOUT, |client| {
-            let managed = existing_interaction_domain(&mut self.interaction_domain, client)?;
+            let managed = existing_interaction_domain(
+                &mut self.interaction_domain,
+                client,
+                self.config.mode,
+            )?;
             let capture = client.capture_interaction_domain(managed.id, region)?;
             let image_path = self.interaction_domain.store_capture(&capture.png)?;
             Ok((capture, image_path))
@@ -1055,7 +1147,11 @@ impl TesseraPlatform {
     ) -> Result<ToolCallResult, PlatformError> {
         parse::<NoArgs>(arguments)?;
         let (managed, observation) = run(&mut self.conn, GRANT_TIMEOUT, |client| {
-            let managed = existing_interaction_domain(&mut self.interaction_domain, client)?;
+            let managed = existing_interaction_domain(
+                &mut self.interaction_domain,
+                client,
+                self.config.mode,
+            )?;
             let observation = client.observe_interaction_domain(managed.id)?;
             Ok((managed, observation))
         })?;
@@ -1081,6 +1177,11 @@ impl TesseraPlatform {
         arguments: Value,
     ) -> Result<ToolCallResult, PlatformError> {
         let args: InputArgs = parse(arguments)?;
+        if matches!(self.config.mode, BridgeMode::Window(_))
+            && args.coordinate_space == tessera_protocol::ActorCoordinateSpace::WorkspaceLocal
+        {
+            return Err(invalid("workspace_local is unavailable in window mode"));
+        }
         if args.actions.is_empty() || args.actions.len() > MAX_INPUT_ACTIONS {
             return Err(invalid(format!(
                 "actions must contain from 1 through {MAX_INPUT_ACTIONS} entries"
@@ -1093,7 +1194,11 @@ impl TesseraPlatform {
             .collect::<Result<Vec<_>, PlatformError>>()?;
         let target_window = window_id(args.target_window_id)?;
         let (managed_id, outcome) = run(&mut self.conn, GRANT_TIMEOUT, |client| {
-            let managed = existing_interaction_domain(&mut self.interaction_domain, client)?;
+            let managed = existing_interaction_domain(
+                &mut self.interaction_domain,
+                client,
+                self.config.mode,
+            )?;
             let outcome =
                 client.act_in_interaction_domain_typed(tessera_protocol::ActorActionIntent {
                     interaction_domain: managed.id,
@@ -1175,7 +1280,11 @@ impl TesseraPlatform {
             self.config.io_timeout
         };
         let (managed_id, disposition) = run(&mut self.conn, timeout, |client| {
-            let managed = existing_interaction_domain(&mut self.interaction_domain, client)?;
+            let managed = existing_interaction_domain(
+                &mut self.interaction_domain,
+                client,
+                self.config.mode,
+            )?;
             let disposition = client.lookup_actor_action(managed.id, key)?;
             Ok((managed.id, disposition))
         })?;
@@ -1226,7 +1335,11 @@ impl TesseraPlatform {
             timeout += GRANT_TIMEOUT;
         }
         let (managed_id, outcome) = run(&mut self.conn, timeout, |client| {
-            let managed = existing_interaction_domain(&mut self.interaction_domain, client)?;
+            let managed = existing_interaction_domain(
+                &mut self.interaction_domain,
+                client,
+                self.config.mode,
+            )?;
             let outcome = client.wait_for_interaction_domain_change(
                 managed.id,
                 args.after_cursor,
@@ -1287,9 +1400,21 @@ fn actor_receipt_json(receipt: &tessera_protocol::ActorActionReceipt) -> Value {
 fn existing_interaction_domain(
     interaction_domain: &mut InteractionDomainSession,
     client: &mut Client,
+    mode: BridgeMode,
 ) -> Result<ManagedInteractionDomain, PlatformError> {
-    let (_, managed) = interaction_domain.locate(client)?;
-    managed.ok_or(PlatformError::NoManagedInteractionDomain)
+    let (snapshot, managed) = interaction_domain.locate(client)?;
+    let managed = managed.ok_or(PlatformError::NoManagedInteractionDomain)?;
+    if let BridgeMode::Window(id) = mode {
+        for group in snapshot.interaction_groups {
+            if (group.control_interaction_domain == managed.id
+                || group.observer_interaction_domains.contains(&managed.id))
+                && !group.windows.contains(&WindowId(id.get()))
+            {
+                return Err(invalid("managed domain contains another window group"));
+            }
+        }
+    }
+    Ok(managed)
 }
 
 fn interaction_domain_op_allowed(grant: &ToolGrant, op: ActorCapability) -> bool {

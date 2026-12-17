@@ -48,6 +48,8 @@ pub use migration::{ConfigMigration, MigrationOutcome, migrate_file, migrate_tex
 /// than guessed at; bumping this is a real event documented in the CHANGELOG.
 pub const SUPPORTED_SCHEMA_VERSION: u32 = 2;
 
+pub use tessera_desktop::settings::{SoundConfig, SoundTheme};
+
 /// The top-level configuration object, deserialized from the TOML file.
 ///
 /// Sections are flat top-level fields; new milestones add fields here rather
@@ -162,6 +164,10 @@ pub struct Config {
     /// as `[idle]`.
     #[serde(default)]
     pub idle: IdleSettings,
+
+    /// Session sound feedback, independent of the system volume.
+    #[serde(default)]
+    pub sounds: SoundConfig,
 
     /// Low-battery warning thresholds, written as `[battery]`.
     #[serde(default)]

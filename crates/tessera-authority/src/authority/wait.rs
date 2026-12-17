@@ -11,6 +11,8 @@ const MAX_RETAINED_CHANGES_PER_DOMAIN: usize = 512;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ActorWaitPredicate {
+    /// Any newly joined toplevel, including the first window of a new app.
+    WindowOpened,
     /// A toplevel joins the specified interaction group.
     ToplevelJoinedGroup { group: InteractionGroupId },
     /// The specified window closes.
@@ -201,6 +203,9 @@ pub fn fact_matches_predicate(
     permits_window: &impl Fn(WindowId) -> bool,
 ) -> bool {
     match (fact, predicate) {
+        (ActorChangeFact::ToplevelJoinedGroup { window, .. }, ActorWaitPredicate::WindowOpened) => {
+            permits_window(*window)
+        }
         (
             ActorChangeFact::ToplevelJoinedGroup { group, window },
             ActorWaitPredicate::ToplevelJoinedGroup {
@@ -347,6 +352,18 @@ mod tests {
                 window: WindowId(55)
             }
         );
+        for permitted in [false, true] {
+            let opened = log
+                .check_retained(
+                    Some(&p),
+                    domain,
+                    &c0,
+                    &ActorWaitPredicate::WindowOpened,
+                    |id| permitted && id == WindowId(55),
+                )
+                .unwrap();
+            assert_eq!(opened.is_some(), permitted);
+        }
         // Different principal cannot resume this cursor.
         assert!(
             log.check_retained(

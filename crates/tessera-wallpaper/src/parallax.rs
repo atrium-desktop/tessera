@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::{Error, Source, StillSource};
+use super::{Error, Source, StillSource};
 
 const PARALLAX_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 const MOTION_EPSILON: f32 = 0.000_5;
@@ -193,7 +193,7 @@ impl PreparedParallax {
                 ));
             }
             previous_depth = spec.depth;
-            crate::check_regular_file(&spec.path)?;
+            super::check_regular_file(&spec.path)?;
             let source = StillSource::load(&spec.path)?;
             let (width, height) = source.dimensions();
             layers.push(ImagePlane {

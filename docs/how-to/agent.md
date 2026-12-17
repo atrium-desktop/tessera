@@ -45,7 +45,12 @@ entirely to force re-pairing.
 
 Run `target/release/tessera-mcp print-config` once and save that entry for
 your MCP client. With Tessera running, use the same generated ID for the
-checks and smoke test in this shell.
+checks in this shell. The default `workspace` profile keeps a private seat.
+It requires protocol 43. Before upgrading from 41 or 42, release managed
+domains and revoke the old workspace pairing. Pair again to use the narrower
+pause and resume permission.
+For a reviewed window or temporary handoff, set the same mode in the shell
+and saved entry. See [work scopes](../reference/tessera-mcp.md#choose-a-work-scope).
 
 ```bash
 export TESSERA_MCP_INSTANCE_ID='<ID from the saved entry>'
@@ -58,10 +63,11 @@ the command fails closed; run it again to re-trigger pairing.
 
 ## Run the Visual Smoke Test
 
-Run a live, reversible smoke test before connecting the agent:
+The optional notification smoke test uses the desktop profile and its
+separate pairing. It does not request control of the physical seat.
 
 ```bash
-target/release/tessera-mcp smoke
+TESSERA_MCP_MODE=desktop target/release/tessera-mcp smoke
 ```
 
 Watch for an agent notification, and check `tessera interaction-domain list`
@@ -89,7 +95,7 @@ To verify the real Agent operation feedback path, first open a disposable
 window and find its id with `tessera window`, then run:
 
 ```bash
-target/release/tessera-mcp smoke --input-window <window-id> --observe-seconds 10
+TESSERA_MCP_MODE=desktop target/release/tessera-mcp smoke --input-window <window-id> --observe-seconds 10
 ```
 
 This opt-in probe requires a single-window group. It temporarily transfers
@@ -114,7 +120,7 @@ generates a different connector ID. The saved entry looks like this.
 command = ["/absolute/path/to/tessera-mcp"]
 enabled = true
 read_only = false
-environment = { TESSERA_MCP_INSTANCE_ID = "stable-random-connector-id" }
+environment = { TESSERA_MCP_MODE = "workspace", TESSERA_MCP_INSTANCE_ID = "stable-random-connector-id" }
 ```
 
 Register the bridge as a write-capable stdio MCP server in the agent

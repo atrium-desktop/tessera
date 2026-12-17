@@ -5,7 +5,7 @@ use std::os::raw::c_void;
 
 pub use crate::component::{
     AgentActivity, AppCatalog, AppPickParams, BatteryAlertParams, CapabilityPickParams,
-    CapabilityPickResult, Chrome, ChromeCommand, ChromeEvents, ChromeUpdate,
+    CapabilityPickResult, Chrome, ChromeCommand, ChromeEvents, ChromeLayer, ChromeUpdate,
     CompositionRequirements, ConfirmAnswer, ConfirmPickParams, CursorShape, Input,
     InteractionDomainIntent, MirrorMove, OsdKind, OsdParams, PickerMode, PinAction, Reserved,
     ResourceStats, SecretPromptParams, SystemAction, SystemStatus, WindowAction,
@@ -22,9 +22,10 @@ pub mod clock;
 pub use components::notifications::Toast;
 
 pub use chrome::{
-    AgentFeedback, AppPicker, BatteryAlert, CapabilityPrompt, ConfirmPrompt, ControlledWindowGuard,
-    GlanceHud, HotZones, Overview, PrivacyIndicator, ScreenshotSelector, SecretPrompt,
-    WindowSwitcher,
+    AgentFeedback, AnnotationAction, AnnotationMode, AnnotationStroke, AnnotationText,
+    AnnotationTool, AppPicker, BatteryAlert, CapabilityPrompt, ConfirmPrompt,
+    ControlledWindowGuard, GlanceHud, HotZones, Overview, PrivacyIndicator, ScreenAnnotation,
+    ScreenshotSelector, SecretPrompt, WindowSwitcher,
 };
 
 pub mod accessibility;
@@ -401,8 +402,9 @@ impl Shell {
         self.dirty = true;
     }
 
-    /// Register a chrome component. Components render once per frame, in
-    /// registration order.
+    /// Register a chrome component. Components are stably ordered by ascending
+    /// [`Chrome::layer`] (`z-order`, ADR-0314); within the same layer they
+    /// render in registration order.
     pub fn add(&mut self, mut component: Box<dyn Chrome>) {
         self.dirty = true;
         component.update(ChromeUpdate::SystemStatus(&self.system_status));
@@ -427,7 +429,13 @@ impl Shell {
         if let Some(settings) = &self.settings {
             component.update(ChromeUpdate::Settings(settings));
         }
-        self.components.push(component);
+        let layer = component.layer();
+        let insert_at = self
+            .components
+            .iter()
+            .position(|existing| existing.layer() > layer)
+            .unwrap_or(self.components.len());
+        self.components.insert(insert_at, component);
     }
 
     fn broadcast_command(&mut self, command: ChromeCommand<'_>) {

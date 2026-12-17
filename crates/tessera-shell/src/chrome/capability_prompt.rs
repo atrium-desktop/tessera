@@ -392,6 +392,10 @@ impl Default for CapabilityPrompt {
 }
 
 impl Chrome for CapabilityPrompt {
+    fn layer(&self) -> crate::ChromeLayer {
+        crate::ChromeLayer::Modal
+    }
+
     fn render(
         &mut self,
         frame: &mut Frame,

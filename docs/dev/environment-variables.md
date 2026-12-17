@@ -108,7 +108,13 @@ instance inside a live desktop session), these variables isolate volatile state:
 
 | Variable | Values | Default | Purpose |
 |----------|--------|---------|---------|
-| `TESSERA_AUTOMATION_BACKEND` | `headless`, `nested` | `headless` | Presentation backend used by `DesktopDriver` in `tests/e2e/desktop_automation.rs`. Set `nested` to watch the automation suite execute visually inside a window. |
+| `TESSERA_AUTOMATION_BACKEND` | `headless`, `nested` | `headless` | The [explicit overview profile](verification/overview-pacing.md) also accepts `nested-private` and `drm`. Ordinary automation never selects DRM. |
+| `TESSERA_AUTOMATION_TRACE_DIR` | Directory | Unset | Retain one log per compositor and the post-warmup overview sample. |
+| `TESSERA_PROFILE_CLIENTS` | 6, 33, 64 | 6 | Number of mapped overview windows. |
+| `TESSERA_PROFILE_ACTIVE` | 0 through client count | All | Number of full-frame producers. Zero selects the static control. |
+| `TESSERA_PROFILE_SECONDS` | 0–3600 | 0 | Minimum sampling time after warm-up, subject to the bounded toggle loop. |
+| `TESSERA_PROFILE_CONNECTOR` | Connector name | Unset | Required for the explicit single-output DRM profile. |
+| `TESSERA_PROFILE_DETAIL` | Set | Unset | Collect detailed GPU, fence and iteration timings during a traced DRM profile. |
 | `TESSERA_AUTOMATION_PACE_MS` | Milliseconds (e.g. `300`) | `0` | Optional delay after each `DesktopDriver` action for visual inspection during `nested` playback. |
 | `TESSERA_PERF_REPORT_JSON` | File path | Unset | Output path for the schema-v1 JSON report from `perf_suite::measure_standard_composition_matrix` (see [Performance Standards](standards/performance.md)). |
 | `TESSERA_PERF_BASELINE` | File path | Unset | Saved schema-v1 `perf-report.json` to compare against during `measure_standard_composition_matrix`; fails on any Layer 1 `repaint_px` regression. |

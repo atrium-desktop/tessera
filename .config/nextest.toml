@@ -30,11 +30,24 @@ command = "cargo build --locked --workspace --bins"
 [scripts.setup.mcp-binary]
 command = "cargo build --locked -p tessera-mcp --bin tessera-mcp"
 
+# Limit concurrent full-stack Vulkan compositor E2E processes so GPU queues
+# and capture deadlines are not starved on multi-core hosts or CI runners.
+[test-groups.gpu-e2e]
+max-threads = 1
+
 # Prioritize heavy/long-running compositor and renderer test suites first
 # to maximize multi-core worker pool utilization and minimize the tail latency.
 [[profile.default.overrides]]
 filter = 'package(tessera-wayland) or package(tessera-composite) or package(tessera-shell) or package(tessera-tests)'
 priority = 100
+
+[[profile.default.overrides]]
+filter = 'package(tessera-tests) and binary(e2e)'
+test-group = 'gpu-e2e'
+
+[[profile.ci.overrides]]
+filter = 'package(tessera-tests) and binary(e2e)'
+test-group = 'gpu-e2e'
 
 # Every profile that runs the root suites needs the sibling binaries.
 [[profile.default.scripts]]
@@ -43,7 +56,7 @@ platform = "cfg(unix)"
 setup = "mcp-binary"
 
 [[profile.default.scripts]]
-filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|shell_client|cast_networkmanager)::/)'
+filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|settings_gestures|shell_client|cast_networkmanager)::/)'
 platform = "cfg(unix)"
 setup = "workspace-binaries"
 
@@ -53,7 +66,7 @@ platform = "cfg(unix)"
 setup = "mcp-binary"
 
 [[profile.ci.scripts]]
-filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|shell_client|cast_networkmanager)::/)'
+filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|settings_gestures|shell_client|cast_networkmanager)::/)'
 platform = "cfg(unix)"
 setup = "workspace-binaries"
 

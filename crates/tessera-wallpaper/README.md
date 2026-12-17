@@ -3,6 +3,10 @@
 `tessera-wallpaper` composes image, short-video, glTF, and multi-plane parallax
 wallpaper sources as the bottom-most compositor layers.
 
+The default `renderer` feature provides the rendering API. Consumers that
+need only `DEFAULT_WALLPAPER_BYTES` disable default features and pull in no
+runtime dependencies. Workspace renderers enable `renderer` explicitly.
+
 ## Responsibilities
 
 - Decode supported still and animated image formats through `image`.

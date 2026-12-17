@@ -1,0 +1,17 @@
+[package]
+name = "tessera-audio"
+description = "Bounded short-form playback for Tessera"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+crossbeam-queue.workspace = true
+pipewire.workspace = true
+rustix.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

@@ -71,15 +71,11 @@ impl CompositorRuntime<'_> {
                         let _ = reply.send(Err("prompt expired before it opened".to_owned()));
                         continue;
                     }
-                    if self.prompts.pending_pick.is_some()
-                        || self.prompts.pending_app_pick.is_some()
-                    {
+                    if self.protected_desktop() {
                         let _ =
                             reply.send(Err("another interactive pick is in progress".to_owned()));
-                    } else if self.server.session_locked() || !self.host.is_active() {
+                    } else if self.desktop_unavailable() {
                         let _ = reply.send(Err("session is locked or inactive".to_owned()));
-                    } else if self.shell.screenshot_active() {
-                        let _ = reply.send(Err("the selector is already open".to_owned()));
                     } else {
                         self.prompts.pending_pick = Some(PendingPick {
                             conn_id: request.conn_id,

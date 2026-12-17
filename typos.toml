@@ -5,6 +5,8 @@ extend-ignore-identifiers-re = [
     "xkb_.*",
     "drm_.*",
     "vulkan_.*",
+    # PipeWire Rust binding `Buffer::datas_mut()` method name
+    "datas_mut",
 ]
 
 [default.extend-words]

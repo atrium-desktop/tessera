@@ -14,6 +14,7 @@ Run every command below from the Tessera repository root.
 | Linux with a Vulkan 1.3 runtime and loader | The compositor renders through Optics `optics-gfx` |
 | Rust 1.89 or newer | The workspace uses edition 2024; `rust-toolchain.toml` pins the exact compiler, so `rustup` selects it for you |
 | Meson, Ninja, `pkg-config`, a C23 compiler, libclang, `slangc` (Slang 2026.17+), and `spirv-val` (SPIRV-Tools) | Meson builds Optics when no package is available; the shader tools are also required by Tessera's native shader crates (`build.rs` compiles them) |
+| PipeWire 0.3.50+ development headers (libpipewire-0.3-dev) | Native system sound playback. The session can run without a sound server. |
 | Wayland client libraries, xkbcommon, libinput, libseat | Nested-host and input integration |
 | XKB keyboard layouts and X11 locale Compose tables | Dead keys and Compose sequences in the Wayland shell and settings client |
 | `libpng16`, `libturbojpeg`, `libwebp`, `librsvg-2.0` (>= 2.48), `cairo` development files | Screenshot encoding, wallpaper, theme assets, and cursors |
@@ -237,6 +238,10 @@ never write directly into `/` or `~/.local`. Pass `make install-data DESTDIR=...
 | `data/systemd/system/user-.slice.d/50-tessera-compositor-memory.conf` | `/usr/lib/systemd/system/user-.slice.d/50-tessera-compositor-memory.conf` | core |
 | `data/systemd/system/user@.service.d/50-tessera-compositor-limits.conf` | `/usr/lib/systemd/system/user@.service.d/50-tessera-compositor-limits.conf` | core |
 | `data/applications/com.hihusky.Tessera.Settings.desktop` | `/usr/share/applications/com.hihusky.Tessera.Settings.desktop` | core |
+| `data/avatars/default/NOTICE` | `/usr/share/tessera/avatars/default/NOTICE` | core |
+| `data/avatars/default/avatar.vrm` | `/usr/share/tessera/avatars/default/avatar.vrm` | core |
+| `data/avatars/default/motions/actions/greeting.vrma` | `/usr/share/tessera/avatars/default/motions/actions/greeting.vrma` | core |
+| `data/avatars/default/motions/idle/breathe.vrma` | `/usr/share/tessera/avatars/default/motions/idle/breathe.vrma` | core |
 | `data/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg` | `/usr/share/icons/hicolor/scalable/apps/com.hihusky.Tessera.Settings.svg` | core |
 | `data/pam/tessera-lock` | `/etc/pam.d/tessera-lock` | core |
 | `LICENSE` | `/usr/share/licenses/tessera/LICENSE` | core |

@@ -710,4 +710,27 @@ impl Shell {
             (a, b) => a.or(b),
         }
     }
+
+    /// Whether the screen annotation glass is active (`Editing` or `Pinned`,
+    /// ADR-0316).
+    pub fn annotation_active(&self) -> bool {
+        self.components.iter().any(|c| c.annotation_active())
+    }
+
+    /// Combined stroke revision across registered annotation components,
+    /// bumped on every stroke mutation (draw, undo, redo, clear, destroy).
+    pub fn annotation_revision(&self) -> u64 {
+        self.components
+            .iter()
+            .fold(0u64, |acc, c| acc.wrapping_add(c.annotation_revision()))
+    }
+
+    /// Vector strokes currently visible on the screen annotation glass for
+    /// compositor-native path rendering (ADR-0316).
+    pub fn annotation_strokes(&self) -> Vec<crate::AnnotationStroke> {
+        self.components
+            .iter()
+            .flat_map(|c| c.annotation_strokes())
+            .collect()
+    }
 }

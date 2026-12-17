@@ -215,16 +215,14 @@ fn screenshot_file_uri_list_percent_encodes_path_bytes() {
 
 #[test]
 fn only_user_initiated_screenshots_update_the_human_clipboard() {
-    assert!(screenshot_updates_human_clipboard(
-        &tessera_protocol::Origin::Chrome
-    ));
-    assert!(screenshot_updates_human_clipboard(
+    assert!(is_interactive_screenshot(&tessera_protocol::Origin::Chrome));
+    assert!(is_interactive_screenshot(
         &tessera_protocol::Origin::Keybinding
     ));
-    assert!(!screenshot_updates_human_clipboard(
-        &tessera_protocol::Origin::Ipc { conn_id: 7 }
-    ));
-    assert!(!screenshot_updates_human_clipboard(
+    assert!(!is_interactive_screenshot(&tessera_protocol::Origin::Ipc {
+        conn_id: 7
+    }));
+    assert!(!is_interactive_screenshot(
         &tessera_protocol::Origin::Internal
     ));
 }
@@ -480,6 +478,7 @@ fn builtin_scopes_are_fail_closed_allowlists() {
     }));
     assert!(
         !owner.permits(&tessera_protocol::Command::LaunchInInteractionDomain {
+            background_workspace: false,
             interaction_domain: tessera_authority::interaction_domain::InteractionDomainId(9),
             desktop_id: "foot.desktop".into(),
         })
@@ -510,6 +509,7 @@ fn builtin_scopes_are_fail_closed_allowlists() {
         .expect("built-in InteractionDomain recovery scope");
     assert!(
         admin.permits(&tessera_protocol::Command::LaunchInInteractionDomain {
+            background_workspace: false,
             interaction_domain: tessera_authority::interaction_domain::InteractionDomainId(9),
             desktop_id: "foot.desktop".into(),
         })

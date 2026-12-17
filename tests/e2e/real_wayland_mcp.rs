@@ -1501,6 +1501,7 @@ impl McpAiClient {
             .env("TESSERA_MCP_SOCKET", socket)
             .env("XDG_RUNTIME_DIR", runtime_dir)
             .env("TESSERA_MCP_DATA_DIR", data_dir)
+            .env("TESSERA_MCP_MODE", "desktop")
             .env("TESSERA_MCP_INSTANCE_ID", instance_id)
             .env("TESSERA_MCP_LABEL", "Real Wayland E2E AI")
             .stdin(Stdio::piped())
@@ -2287,4 +2288,151 @@ fn probe_managed_recovery(ipc: &Path, runtime: &Path, data_dir: &Path, instance_
             );
         }
     }
+}
+
+#[test]
+fn desktop_handoff_routes_only_to_the_topmost_focused_client() {
+    use tessera_authority::interaction_domain::HUMAN_SEAT;
+    use tessera_desktop::output::{
+        OutputGeometry, OutputInfo, OutputKind, OutputMode, OutputRole, OutputRoleSource, Scale,
+    };
+    use tessera_primitives::{Point, Transform, input::SyntheticInputAction as Action};
+    let scratch = tempfile::tempdir().unwrap();
+    let mut server = {
+        let _env = crate::common::env::EnvGuard::set("XDG_RUNTIME_DIR", scratch.path());
+        WaylandServer::new().unwrap()
+    };
+    server.set_runtime_dir(scratch.path().to_path_buf());
+    server.set_outputs(vec![OutputInfo {
+        connector: "TEST-1".into(),
+        geometry: OutputGeometry {
+            mode: OutputMode {
+                width: 1920,
+                height: 1080,
+                refresh_mhz: 60000,
+            },
+            scale: Scale::IDENTITY,
+            transform: Transform::Normal,
+            logical_origin: Point { x: 0, y: 0 },
+            logical_size_override: None,
+        },
+        kind: OutputKind::External,
+        available_modes: vec![],
+        color_caps: Default::default(),
+        role: OutputRole::Extend,
+        role_source: OutputRoleSource::Auto,
+        vrr: Default::default(),
+        scanout_device: Default::default(),
+    }]);
+    let main = server.output_infos()[0].clone();
+    let mut left = main.clone();
+    left.connector = "TEST-2".into();
+    left.geometry.scale = Scale(1.5);
+    left.geometry.logical_origin = Point { x: -1480, y: 0 };
+    server.set_display_topology(tessera_desktop::output::DisplayTopology::Extend);
+    server.set_outputs(vec![main, left]);
+    server.set_output_policies(
+        [(
+            "TEST-2".into(),
+            tessera_desktop::output::OutputPolicy {
+                position: Some(Point { x: -1480, y: 0 }),
+                scale: Some(1.5),
+                ..Default::default()
+            },
+        )]
+        .into(),
+    );
+    assert_eq!(
+        server
+            .output_infos()
+            .iter()
+            .find(|o| o.connector == "TEST-2")
+            .unwrap()
+            .geometry
+            .logical_rect(),
+        Rect::new(-1480, 0, 1280, 720)
+    );
+    let socket = scratch.path().join(server.socket());
+    let (a_tx, a_rx) = mpsc::channel();
+    let (b_tx, b_rx) = mpsc::channel();
+    let (a_events, a_thread) =
+        spawn_real_wayland_client(socket.clone(), "Under", "test.under", None, a_rx);
+    let (b_events, b_thread) = spawn_real_wayland_client(socket, "Over", "test.over", None, b_rx);
+    let pump = |server: &mut WaylandServer, ready: &dyn Fn(&WaylandServer) -> bool| {
+        let until = Instant::now() + Duration::from_secs(4);
+        while !ready(server) {
+            assert!(Instant::now() < until, "Wayland client did not settle");
+            server.dispatch();
+            server.send_frame_callbacks(
+                server.monotonic_ms(),
+                tessera_wayland::PresentedSurfaces::All,
+            );
+            server.presentation_complete();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    pump(&mut server, &|s| {
+        s.derive_visible_windows(None).windows.len() == 2
+    });
+    let scene = server.derive_visible_windows(None);
+    let find = |title| {
+        scene
+            .windows
+            .iter()
+            .find(|w| w.title.as_deref() == Some(title))
+            .unwrap()
+            .id
+    };
+    let (under, over) = (find("Under"), find("Over"));
+    for window in [under, over] {
+        server.set_window_geometry(window, Rect::new(120, 100, 800, 600));
+    }
+    server.focus_surface_by_id(over);
+    let click = Action::Click {
+        position: Point { x: 120, y: 120 },
+        button: 0x110,
+    };
+    let key = Action::KeyPress { code: 30 };
+    assert!(server.prepare_desktop_input(under, &[click]).is_none());
+    assert!(server.prepare_desktop_input(under, &[key]).is_none());
+    let events = server
+        .prepare_desktop_input(over, &[click, key])
+        .expect("actionable foreground");
+    server
+        .forward_agent_input_to(HUMAN_SEAT, over, &events)
+        .unwrap();
+    for tx in [&a_tx, &b_tx] {
+        let (ack, rx) = mpsc::channel();
+        tx.send(ClientCmd::Sync(ack)).unwrap();
+        pump(&mut server, &|_| rx.try_recv().is_ok());
+    }
+    assert!(a_events.lock().unwrap().pointer_buttons.is_empty());
+    assert!(a_events.lock().unwrap().keyboard_keys.is_empty());
+    assert_eq!(
+        b_events.lock().unwrap().pointer_buttons,
+        [(0x110, 1), (0x110, 0)]
+    );
+    assert_eq!(b_events.lock().unwrap().keyboard_keys, [(30, 1), (30, 0)]);
+    server.focus_surface_by_id(under);
+    assert!(server.prepare_desktop_input(over, &[click]).is_none());
+    assert!(server.prepare_desktop_input(over, &[key]).is_none());
+    // Window-local coordinates become signed logical coordinates exactly
+    // once, independent of the physical pixel scale of the left monitor.
+    server.set_window_geometry(under, Rect::new(-1200, 80, 800, 600));
+    let events = server.prepare_desktop_input(under, &[click, key]).unwrap();
+    assert!(
+        matches!(events[0], tessera_primitives::input::InputEvent::PointerMotion {x, y, ..} if x == -1080.0 && y == 200.0)
+    );
+    // A spanning window can intersect a screen even when the exact point
+    // falls in the 200-unit gap between the two logical output rectangles.
+    server.set_window_geometry(under, Rect::new(-250, 80, 800, 600));
+    assert!(server.prepare_desktop_input(under, &[click]).is_none());
+    assert!(server.prepare_desktop_input(under, &[key]).is_some());
+    server.set_window_geometry(under, Rect::new(-1200, 800, 800, 600));
+    assert_eq!(server.focused_toplevel_id(), Some(under));
+    assert!(server.prepare_desktop_input(under, &[key]).is_none());
+    a_tx.send(ClientCmd::Stop).unwrap();
+    b_tx.send(ClientCmd::Stop).unwrap();
+    a_thread.join().unwrap();
+    b_thread.join().unwrap();
 }

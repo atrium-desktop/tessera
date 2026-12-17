@@ -39,5 +39,6 @@
 #define TESSERA_MATERIAL_OBSERVE_KIND_ACRYLIC "filter_acrylic"
 #define TESSERA_MATERIAL_OBSERVE_KIND_LIQUID_GLASS "filter_liquid_glass"
 #define TESSERA_MATERIAL_OBSERVE_KIND_BACKDROP_LAYER "filter_backdrop_layer"
+#define TESSERA_MATERIAL_OBSERVE_KIND_WORKSPACE_GLOW "filter_workspace_glow"
 
 #endif /* TESSERA_MATERIAL_OBSERVE_H */

@@ -143,43 +143,28 @@ impl GpuTiming {
         let pending = self.pending.get_mut(frame.index() as usize)?;
         if let Some(sample) = pending.take() {
             let sample_age_us = record_start_mono_us.saturating_sub(sample.record_start_mono_us);
-            // Each marker is a static C string. The C API can report a count
-            // longer than the supplied buffer, so only iterate what it wrote.
-            let mut results = [gfx::optics_gfx_timestamp_result {
-                label: std::ptr::null(),
-                ms: 0.0,
-            }; 8];
-            let mut count = results.len() as u32;
-            let opts = gfx::optics_gfx_frame_collect_timestamps_opts {
-                out: results.as_mut_ptr(),
-                inout_count: &mut count,
-            };
-            // SAFETY: frame and caller-owned output storage are live.
-            let status = unsafe { gfx::optics_gfx_frame_collect_timestamps(frame.as_raw(), &opts) };
-            if status == gfx::optics_gfx_result::OPTICS_GFX_OK {
-                for result in results.iter().take(count as usize) {
-                    if !result.label.is_null() {
-                        // SAFETY: all markers passed below are static C strings.
-                        let stage = unsafe { CStr::from_ptr(result.label) }.to_string_lossy();
-                        log::trace!(
-                            target: LOG_TARGET,
-                            "target={target} frame={} slot={} image_index={} assessment={} sample_age_us={sample_age_us} damage_px={} repaint_px={} repaint_rects={} repaint_bbox_px={} output_px={} stage={stage} gpu_ms={:.3} record_start_mono_us={}",
-                            sample.id,
-                            frame.index(),
-                            sample.image_index,
-                            sample.assessment,
-                            sample.damage_px,
-                            sample.repaint_px,
-                            sample.repaint_rects,
-                            sample.repaint_bbox_px,
-                            sample.output_px,
-                            result.ms,
-                            sample.record_start_mono_us,
-                        );
-                    }
-                }
+            if let Err(error) = frame.collect_timestamps(|label, ms| {
+                let stage = label.to_string_lossy();
+                log::trace!(
+                    target: LOG_TARGET,
+                    "target={target} frame={} slot={} image_index={} assessment={} sample_age_us={sample_age_us} damage_px={} repaint_px={} repaint_rects={} repaint_bbox_px={} output_px={} stage={stage} gpu_ms={:.3} record_start_mono_us={}",
+                    sample.id,
+                    frame.index(),
+                    sample.image_index,
+                    sample.assessment,
+                    sample.damage_px,
+                    sample.repaint_px,
+                    sample.repaint_rects,
+                    sample.repaint_bbox_px,
+                    sample.output_px,
+                    ms,
+                    sample.record_start_mono_us,
+                );
+            }) {
+                log::warn!(target: LOG_TARGET, "target={target} frame={} timestamp collection failed: {error}", sample.id);
             }
         }
+        frame.timestamp_uploads(c"upload-batches");
         let id = NonZeroU64::new(NEXT_SAMPLE.fetch_add(1, Ordering::Relaxed))?;
         let (repaint_rects, repaint_bbox_px) = damage_shape(repaint, output_px);
         *pending = Some(Sample {
@@ -202,8 +187,9 @@ impl GpuTiming {
         let Some(frame) = sample else { return };
         let target = if log::log_enabled!(target: LOG_TARGET, log::Level::Trace) {
             LOG_TARGET
-        } else if log::log_enabled!(target: "tessera::app_frame", log::Level::Trace)
-            && log::log_enabled!(target: "tessera::scanout", log::Level::Trace)
+        } else if log::log_enabled!(target: "tessera::scanout", log::Level::Trace)
+            && (log::log_enabled!(target: "tessera::app_frame", log::Level::Trace)
+                || log::log_enabled!(target: "tessera::flip_detail", log::Level::Trace))
         {
             "tessera::scanout"
         } else {
@@ -246,14 +232,12 @@ pub(super) fn damage_shape(damage: &FrameDamage, output_px: u64) -> (usize, u64)
 
 pub(super) fn begin(enabled: bool, frame: &Frame<'_>, stage: &'static CStr) {
     if enabled && log::log_enabled!(target: LOG_TARGET, log::Level::Trace) {
-        // SAFETY: the live frame is recording; the label outlives slot reuse.
-        unsafe { gfx::optics_gfx_frame_timestamp_begin(frame.as_raw(), stage.as_ptr()) };
+        frame.timestamp_begin(stage);
     }
 }
 
 pub(super) fn end(enabled: bool, frame: &Frame<'_>) {
     if enabled && log::log_enabled!(target: LOG_TARGET, log::Level::Trace) {
-        // SAFETY: the live frame is recording.
-        unsafe { gfx::optics_gfx_frame_timestamp_end(frame.as_raw()) };
+        frame.timestamp_end();
     }
 }

@@ -50,7 +50,12 @@ fn main() {
     for dir in &include_dirs {
         build.include(dir);
     }
-    for file in ["frosted.c", "liquid_glass.c", "material_frame.c"] {
+    for file in [
+        "frosted.c",
+        "liquid_glass.c",
+        "material_frame.c",
+        "workspace_glow.c",
+    ] {
         build.file(manifest.join("csrc/src").join(file));
     }
     build.compile("tessera_material");
@@ -143,6 +148,12 @@ fn compile_shaders(out_dir: &Path) {
         (
             "backdrop_stats.comp",
             "backdrop_stats.comp",
+            ShaderStage::Compute,
+            false,
+        ),
+        (
+            "workspace_glow.comp",
+            "workspace_glow.comp",
             ShaderStage::Compute,
             false,
         ),

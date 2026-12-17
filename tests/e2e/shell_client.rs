@@ -544,10 +544,12 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
     });
     assert_eq!(
         pump_frames(&mut server, &mut shell, Duration::from_secs(3), |s| {
-            cards(s).iter().any(|r| r[0] > 380. && r[1] < 20.)
+            cards(s)
+                .iter()
+                .any(|r| r[0] > 150. && r[0] < 260. && r[1] < 20.)
         }),
         Some(true),
-        "no upper-right banner: {:?}",
+        "no top banner: {:?}",
         server.shell_backdrop_bodies()
     );
     assert!(!server.shell_immersive());

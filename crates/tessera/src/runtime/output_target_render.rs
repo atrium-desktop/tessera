@@ -167,8 +167,9 @@ impl CompositorRuntime<'_> {
         let Some(presented) = self.host.presented_dmabuf() else {
             return Ok((Vec::new(), CompletionFence::Signaled));
         };
-        let acquire_timeout_ns = frame_acquire_timeout_ns(self.presentation_interval());
-        let groups = self.presentation_groups().to_vec();
+        let plan = self.presentation_plan();
+        let acquire_timeout_ns = frame_acquire_timeout_ns(plan.interval);
+        let groups = plan.groups.clone();
         let outputs = self.server.output_infos();
         let software_cursor = self.uses_software_cursor();
         let explicit_sync = self.host.explicit_sync();
@@ -181,7 +182,7 @@ impl CompositorRuntime<'_> {
         let mut blocked_groups = Vec::new();
         let mut kms_fences: Vec<CompletionFence> = Vec::new();
 
-        for group in &groups {
+        for group in groups.iter() {
             if group
                 .outputs
                 .iter()
@@ -542,7 +543,7 @@ impl CompositorRuntime<'_> {
     ) -> std::collections::BTreeMap<
         String,
         (
-            tessera_composite::presentation::OverlayPlacement,
+            tessera_composite::presentation::AuxPlanePlacement,
             tessera_primitives::SurfaceDmabuf,
         ),
     > {
@@ -568,7 +569,7 @@ impl CompositorRuntime<'_> {
     pub(super) fn active_overlay_dmabuf(
         &self,
     ) -> Option<(
-        tessera_composite::presentation::OverlayPlacement,
+        tessera_composite::presentation::AuxPlanePlacement,
         tessera_primitives::SurfaceDmabuf,
     )> {
         let active = self.bypass.plane_state.primary_active()?.clone();
@@ -634,8 +635,9 @@ impl CompositorRuntime<'_> {
             damage
         };
 
-        let acquire_timeout_ns = frame_acquire_timeout_ns(self.presentation_interval());
-        let groups = self.presentation_groups().to_vec();
+        let plan = self.presentation_plan();
+        let acquire_timeout_ns = frame_acquire_timeout_ns(plan.interval);
+        let groups = plan.groups.clone();
         let outputs = self.server.output_infos();
         let primary = outputs
             .iter()
@@ -659,9 +661,14 @@ impl CompositorRuntime<'_> {
             .as_ref()
             .map(|config| config.ui.window_shadow)
             .unwrap_or_default();
-        let overview_progress = self.shell.overview_progress();
-        let overview_active = self.shell.overview_active() || overview_progress > 0.001;
-        let overview_emphasis = overview_active.then(|| self.shell.overview_emphasis());
+        let reveal = self.shell.overview_reveal();
+        let overview_active = reveal.is_some();
+        let overview_progress = reveal.unwrap_or_default();
+        let overview_layout = if overview_active {
+            self.shell.overview_layout()
+        } else {
+            None
+        };
         let wallpaper_occluded = !overview_active
             && !self.server.workspace_slide_pending()
             && !self.server.transitions_pending()
@@ -733,7 +740,7 @@ impl CompositorRuntime<'_> {
 
         let mut targets = std::mem::take(&mut self.output_targets);
 
-        for group in &groups {
+        for group in groups.iter() {
             if group
                 .outputs
                 .iter()
@@ -797,7 +804,7 @@ impl CompositorRuntime<'_> {
                                 output: &active.output,
                                 target: active.target,
                                 zpos: active.zpos,
-                                underlay: active.underlay,
+                                underlay: active.is_below_primary(),
                                 primary_zpos: active.primary_zpos,
                             }) {
                             Ok(kms_fence) => {
@@ -1053,7 +1060,7 @@ impl CompositorRuntime<'_> {
                                     logical_size,
                                     self.clear,
                                     !wallpaper_occluded,
-                                    |canvas| {
+                                    |canvas, wallpaper| {
                                         canvas.save();
                                         canvas.translate(-(origin.x as f32), -(origin.y as f32));
                                         let drawn = draw_direct_desktop_scene(
@@ -1061,6 +1068,7 @@ impl CompositorRuntime<'_> {
                                             self.device,
                                             self.renderer,
                                             self.server,
+                                            wallpaper,
                                             &self.windows.windows,
                                             &self.all_windows.windows,
                                             RenderGeometry {
@@ -1069,7 +1077,7 @@ impl CompositorRuntime<'_> {
                                             },
                                             overview_active,
                                             overview_progress,
-                                            overview_emphasis.as_ref(),
+                                            overview_layout.as_deref(),
                                             window_switcher,
                                             color_scheme,
                                             shadow_style,
@@ -1102,12 +1110,23 @@ impl CompositorRuntime<'_> {
                         }
                         None => None,
                     };
+                    let workspace_glow_output = self.workspace_glow.prepare(
+                        connector,
+                        self.device,
+                        &frame,
+                        mode.0,
+                        mode.1,
+                        scale,
+                        std::time::Instant::now(),
+                        self.config.as_ref().is_some_and(|c| c.ui.reduced_motion),
+                    );
                     cpu.end_stage(CpuStage::Filter);
                     let render_start = std::time::Instant::now();
                     let mut shell_submit_us: u32 = 0;
                     let mut submit_elapsed_us: u32 = 0;
                     let submitted = (|| -> Result<optics_gfx::SubmittedFrame<'_>, String> {
                         let mut draw_body = |session: &optics_gfx::CanvasCommands<'_>,
+                                             wallpaper: Option<&wallpaper::Wallpaper>,
                                              cpu: &mut gpu_timing::CpuRecording|
                          -> Result<(), String> {
                             session.save();
@@ -1117,6 +1136,7 @@ impl CompositorRuntime<'_> {
                                 self.device,
                                 self.renderer,
                                 self.server,
+                                wallpaper,
                                 &self.windows.windows,
                                 &self.all_windows.windows,
                                 RenderGeometry {
@@ -1125,7 +1145,7 @@ impl CompositorRuntime<'_> {
                                 },
                                 overview_active,
                                 overview_progress,
-                                overview_emphasis.as_ref(),
+                                overview_layout.as_deref(),
                                 window_switcher,
                                 color_scheme,
                                 shadow_style,
@@ -1149,6 +1169,13 @@ impl CompositorRuntime<'_> {
                                     scale,
                                 );
                                 session.restore();
+                            }
+                            if is_primary {
+                                let annotation_strokes = self.shell.annotation_strokes();
+                                draw_annotation_strokes(session, &annotation_strokes, scale);
+                            }
+                            if let Some(glow) = workspace_glow_output.as_ref() {
+                                glow.draw(session);
                             }
                             if is_primary && shell_composes && chrome_in_damage_scope {
                                 let shell_submit_start = std::time::Instant::now();
@@ -1227,7 +1254,7 @@ impl CompositorRuntime<'_> {
                             )
                             .map_err(|error| error.to_string())?;
                             cpu.end_stage(CpuStage::Begin);
-                            draw_body(&session, &mut cpu)?;
+                            draw_body(&session, self.wallpaper.as_ref(), &mut cpu)?;
                             cpu.end_stage(CpuStage::DrawOverlays);
                             session.end().map_err(|error| error.to_string())?;
                             cpu.end_stage(CpuStage::End);
@@ -1271,7 +1298,7 @@ impl CompositorRuntime<'_> {
                             )
                             .map_err(|error| error.to_string())?;
                             cpu.end_stage(CpuStage::Begin);
-                            draw_body(&session, &mut cpu)?;
+                            draw_body(&session, self.wallpaper.as_ref(), &mut cpu)?;
                             cpu.end_stage(CpuStage::DrawOverlays);
                             session.end().map_err(|error| error.to_string())?;
                             cpu.end_stage(CpuStage::End);
@@ -1719,7 +1746,7 @@ impl CompositorRuntime<'_> {
                                 output: &active.output,
                                 target: active.target,
                                 zpos: active.zpos,
-                                underlay: active.underlay,
+                                underlay: active.is_below_primary(),
                                 primary_zpos: active.primary_zpos,
                             })
                             .collect();
@@ -1785,7 +1812,7 @@ impl CompositorRuntime<'_> {
                                     (sample, times, host_entry)
                                 {
                                     log::trace!(target: gpu_timing::CPU_TARGET,
-                                        "frame={frame} export_begin_mono_us={begin} export_end_mono_us={end} host_entry_mono_us={entry}");
+                                        "frame={frame} export_begin_mono_us={begin} export_end_mono_us={end} host_entry_mono_us={entry} output={connector} overview={overview_progress:.4}");
                                 }
                                 presented_sources.push((connector, sample));
                             }

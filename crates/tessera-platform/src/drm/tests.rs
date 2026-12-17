@@ -5,9 +5,9 @@ fn fake_overlay_plane(
     zpos: bool,
     in_fence_fd: bool,
     damage_clips: bool,
-) -> OverlayPlaneCapabilities {
+) -> AuxPlaneCapabilities {
     let raw = |value| std::num::NonZeroU32::new(value).expect("non-zero test handle");
-    OverlayPlaneCapabilities {
+    AuxPlaneCapabilities {
         handle: plane::Handle::from(raw(30)),
         possible_crtcs: Vec::new(),
         formats: Vec::new(),
@@ -15,7 +15,7 @@ fn fake_overlay_plane(
         alpha,
         in_fence_fd,
         fb_damage_clips: damage_clips,
-        props: OverlayPlaneProperties {
+        props: AuxPlaneProperties {
             fb_id: property::Handle::from(raw(31)),
             crtc_id: property::Handle::from(raw(32)),
             src_x: property::Handle::from(raw(33)),
@@ -280,21 +280,11 @@ fn cursor_plane_rect_clips_hotspot_and_output_boundaries() {
 }
 
 #[test]
-fn poll_deadline_shapes_timeout_values() {
-    // No deadline blocks indefinitely and never expires.
-    assert_eq!(poll_ms_remaining(None), -1);
+fn pump_deadline_expires_only_when_reached() {
+    let now = std::time::Instant::now();
     assert!(!deadline_passed(None));
-
-    // A future deadline yields a bounded positive remaining budget.
-    let future = std::time::Instant::now() + Duration::from_secs(60);
-    let remaining = poll_ms_remaining(Some(future));
-    assert!((1..=60_000).contains(&remaining));
-    assert!(!deadline_passed(Some(future)));
-
-    // A passed deadline degrades to a non-blocking poll.
-    let past = std::time::Instant::now() - Duration::from_secs(1);
-    assert_eq!(poll_ms_remaining(Some(past)), 0);
-    assert!(deadline_passed(Some(past)));
+    assert!(!deadline_passed(Some(now + Duration::from_secs(60))));
+    assert!(deadline_passed(Some(now)));
 }
 
 #[test]
@@ -628,8 +618,14 @@ fn flip_timing_uses_the_kernel_event_and_is_scoped_to_the_slot() {
         duration: Duration::from_millis(ms),
         crtc: crtc(id),
     };
-    first.submitted(Some(Duration::from_millis(10)), None, None);
+    first.submitted(
+        Some(Duration::from_millis(10)),
+        Some(Duration::from_millis(11)),
+        None,
+        None,
+    );
     first.complete(&event(u32::MAX, 12, 1), "eDP-1", true);
+    assert_eq!(first.commit_returned, None);
     other.complete(&event(60, 15, 2), "DP-1", false);
     assert_eq!(first.latest.unwrap().commit_to_flip_us, Some(2_000));
     assert_eq!(first.latest.unwrap().interval_us, None);
@@ -648,7 +644,23 @@ fn flip_timing_uses_the_kernel_event_and_is_scoped_to_the_slot() {
     assert!(other.latest.unwrap().last_vblank_gap.is_none());
     assert_eq!(other.intervals.stats().samples, 0);
 
-    first.complete(&event(0, 44, 1), "eDP-1", true);
+    for (seq, ms, id, mono) in [
+        (0, 44, 1, true),  // sequence reset
+        (0, 52, 1, true),  // duplicate sequence
+        (1, 52, 1, true),  // duplicate timestamp
+        (2, 48, 1, true),  // backwards timestamp
+        (3, 56, 2, true),  // new CRTC
+        (4, 64, 2, false), // changed clock domain
+    ] {
+        first.complete(&event(seq, ms, id), "eDP-1", mono);
+        assert_eq!(first.latest.unwrap().interval_us, None);
+        assert!(first.latest.unwrap().last_vblank_gap.is_none());
+        assert_eq!(first.intervals.stats().samples, 0);
+        assert_eq!(first.commit_to_flip.stats().samples, 0);
+    }
+    first.complete(&event(5, 72, 2), "eDP-1", false);
+    assert_eq!(first.latest.unwrap().interval_us, Some(8000));
+    assert_eq!(first.intervals.stats().samples, 1);
     assert!(first.latest.unwrap().last_vblank_gap.is_none());
 }
 

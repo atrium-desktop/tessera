@@ -14,14 +14,9 @@ impl Shell {
 
     /// Replace the host's snapshot of live toplevels.
     ///
-    /// `identity_changed` is the derivation's answer to "does any chrome
-    /// surface paint something different now" ([`tessera_desktop::window::Scope::chrome`]) — identity,
-    /// focus, modality, attention, content type, or the set itself. A snapshot
-    /// that only moved is stored for hit-testing but does **not** invalidate the
-    /// scene: chrome lays a window out from its own dock/tile/card geometry, so
-    /// a window drag repaints the desktop without re-laying-out the shell. That
-    /// distinction is the difference between a drag costing one composite and a
-    /// drag costing a full chrome rebuild per frame.
+    /// Identity and membership changes always invalidate chrome. Placement
+    /// changes also invalidate an open or closing overview, whose anchors
+    /// follow those positions. Ordinary desktop drags avoid a shell rebuild.
     pub fn set_windows(
         &mut self,
         windows: Vec<Window>,
@@ -29,7 +24,7 @@ impl Shell {
         membership_changed: bool,
     ) {
         self.windows = windows;
-        if identity_changed {
+        if identity_changed || self.overview_active() || self.overview_progress() > 0.0 {
             self.dirty = true;
         }
         for component in self.components.iter_mut() {
@@ -204,6 +199,12 @@ impl Shell {
         }
     }
 
+    pub fn set_desktop_control(&mut self, active: bool) {
+        for component in &mut self.components {
+            component.update(ChromeUpdate::DesktopControl(active));
+        }
+    }
+
     /// Publish one successfully applied Agent input operation to interested
     /// trusted chrome components.
     pub fn report_agent_activity(&mut self, activity: AgentActivity) {
@@ -294,6 +295,11 @@ impl Shell {
         self.broadcast_command(ChromeCommand::ToggleOverview);
     }
 
+    /// Signed travel since gesture start, positive toward an open overview.
+    pub fn overview_swipe(&mut self, travel: Option<f32>) {
+        self.broadcast_command(ChromeCommand::OverviewSwipe(travel));
+    }
+
     /// Whether overview mode is currently open. The main loop swaps the
     /// desktop scene for the overview thumbnail grid while this holds or
     /// the reveal animation is still running (see [`Shell::overview_progress`]).
@@ -310,18 +316,46 @@ impl Shell {
             .fold(0.0_f32, f32::max)
     }
 
-    /// Per-window hover/selection emphasis from the overview component, shared
-    /// with the compositor's thumbnail pass for synchronized micro-lift and shadow.
-    pub fn overview_emphasis(
+    /// A newly opened overview owns its first frame even at zero progress.
+    /// Closing releases input before the final preview has left the output.
+    pub fn overview_reveal(&self) -> Option<f32> {
+        let progress = self.overview_progress();
+        (self.overview_active() || progress > 0.001).then_some(progress)
+    }
+
+    pub fn overview_layout(
         &self,
-    ) -> std::collections::HashMap<tessera_desktop::window::WindowId, f32> {
-        let mut out = std::collections::HashMap::new();
-        for c in &self.components {
-            for (id, w) in c.overview_emphasis() {
-                out.insert(id, w);
-            }
+    ) -> Option<std::sync::Arc<crate::layout::overview::OverviewLayout>> {
+        self.components.iter().find_map(|c| c.overview_layout())
+    }
+
+    /// Deliver each button change and drag sample in host event order.
+    /// An uncaptured sample cancels any pending press.
+    pub fn route_hot_zone_pointer(
+        &mut self,
+        display: (f32, f32),
+        cursor: Option<(f32, f32)>,
+        down: [bool; 2],
+    ) {
+        // A modal or frozen scene can own the same coordinate. Deliver a
+        // cancellation in that case so a stale press cannot survive it.
+        let cursor = cursor.filter(|_| {
+            !self.screenshot_freeze
+                && !self.immersive_elsewhere
+                && !self.window_switcher_active()
+                && !self.exclusive_presentation_active()
+                && !self.components.iter().any(|c| {
+                    c.modal_active() || c.overview_active() || c.pivot_active() || c.sheet_active()
+                })
+        });
+        let command = ChromeCommand::HotZonePointer {
+            display,
+            cursor,
+            down,
+        };
+        for component in &mut self.components {
+            component.command(&command, &mut self.events);
         }
-        out
     }
 
     /// Drain a Hot Zone summon emitted this frame (ADR-0254).
@@ -331,7 +365,7 @@ impl Shell {
         tessera_desktop::hot_zone::HotZoneSlot,
         tessera_desktop::hot_zone::HotZoneTarget,
     )> {
-        self.events.hot_zone_summon.take()
+        self.events.hot_zone_summons.pop_front()
     }
 
     pub fn hot_zone_policy(&self) -> &tessera_desktop::hot_zone::HotZonePolicy {
@@ -570,6 +604,24 @@ impl Shell {
         self.broadcast_command(ChromeCommand::OpenBuiltIn(
             tessera_desktop::app::BuiltInApplication::ScreenshotSelector,
         ));
+    }
+
+    /// Create the screen annotation glass or toggle between Editing and Pinned
+    /// passthrough modes (ADR-0316).
+    pub fn toggle_annotation(&mut self) {
+        self.broadcast_command(ChromeCommand::Annotation(crate::AnnotationAction::Toggle));
+    }
+
+    /// Clear all strokes and text notes from the screen annotation glass
+    /// without destroying it (ADR-0316).
+    pub fn clear_annotation(&mut self) {
+        self.broadcast_command(ChromeCommand::Annotation(crate::AnnotationAction::Clear));
+    }
+
+    /// Destroy the screen annotation glass and release all annotations
+    /// (ADR-0316).
+    pub fn destroy_annotation(&mut self) {
+        self.broadcast_command(ChromeCommand::Annotation(crate::AnnotationAction::Destroy));
     }
 
     /// Open an interactive picker session for a portal IPC request

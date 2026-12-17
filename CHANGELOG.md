@@ -14,6 +14,20 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+### Developer workflow
+- Preserve custom Git hook paths during setup and reject non-regular Cargo override files.
+- Use `scripts/dev.py setup` to initialize a worktree and `doctor` to validate its locked Optics graph. Session launches no longer refresh the lockfile.
+
+### Added
+- Settings → Sound edits theme, effect volume and event categories. Workspace
+  slide sounds are opt-in. Protocol 44 introduces scoped sound preference
+  edits ([ADR-0320](docs/adr/0320-workspace-sound-timing-and-settings.md)).
+- Volume changes and low battery warnings have short sound cues. The
+  [sounds configuration](docs/reference/config.md#system-sounds) controls
+  gain, Classic and Soft themes, and optional notification and screenshot sounds.
+  Builds now require
+  PipeWire development headers. See [ADR-0318](docs/adr/0318-semantic-session-feedback-and-native-playback.md).
+
 ## [0.0.118] - 2026-12-15
 
 ### Changed

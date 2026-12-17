@@ -52,12 +52,9 @@ pub enum PresentationOutcome {
 enum PresentationState {
     /// No visible work is known.
     Idle,
-    /// A redraw may start immediately.
-    Queued,
-    /// The runtime has consumed a queued redraw and is synchronously building
-    /// its outcome. `estimated_deadline` preserves a no-damage callback cycle
-    /// when real damage queued an early assessment inside that cycle.
-    Rendering { estimated_deadline: Option<Instant> },
+    /// Optional software refresh boundary that released this redraw.
+    Queued(Option<Instant>),
+    Rendering(RenderTiming),
     /// A frame is owned by the presentation backend until vblank.
     WaitingForVblank {
         /// Visible state changed while the submitted frame was in flight.
@@ -90,6 +87,28 @@ enum PresentationState {
     /// Presentation is unavailable, with the reason retained so losing the
     /// backend after output power-off still invalidates the input epoch.
     Suspended(PresentationAvailability),
+}
+
+/// A transaction may run before a callback deadline or after a software
+/// refresh boundary. Only the latter supplies phase for the next period.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RenderTiming {
+    Immediate,
+    BeforeCallback(Instant),
+    Paced(Instant),
+}
+
+impl RenderTiming {
+    fn next_deadline(self, start: Instant, period: Duration) -> Instant {
+        // Preserve phase across ordinary dispatch jitter. Once closer to
+        // the next tick than the last one, rebase instead of issuing a burst.
+        match self {
+            Self::Paced(boundary) if start.saturating_duration_since(boundary) <= period / 2 => {
+                boundary + period
+            }
+            _ => start + period,
+        }
+    }
 }
 
 /// State-machine facade used by the compositor loop.
@@ -133,14 +152,14 @@ impl PresentationScheduler {
         Self {
             // The first frame is compositor-owned work and must not wait for
             // an input event to make the desktop visible.
-            state: PresentationState::Queued,
+            state: PresentationState::Queued(None),
         }
     }
 
     pub fn set_availability(&mut self, availability: PresentationAvailability) -> ActivationChange {
         if availability == PresentationAvailability::Available {
             if matches!(self.state, PresentationState::Suspended(_)) {
-                self.state = PresentationState::Queued;
+                self.state = PresentationState::Queued(None);
                 return ActivationChange::Resumed;
             }
             return ActivationChange::None;
@@ -167,7 +186,7 @@ impl PresentationScheduler {
         self.state = match self.state {
             PresentationState::WaitingForVblank { redraw_queued, .. } => {
                 if redraw_queued {
-                    PresentationState::Queued
+                    PresentationState::Queued(None)
                 } else {
                     PresentationState::Idle
                 }
@@ -189,7 +208,7 @@ impl PresentationScheduler {
             PresentationState::Retrying {
                 wait: RetryWait::BackendEvent,
                 ..
-            } => PresentationState::Queued,
+            } => PresentationState::Queued(None),
             other => other,
         };
     }
@@ -205,18 +224,18 @@ impl PresentationScheduler {
         {
             // A parked retry promotes to a fresh render; this is not an
             // estimated-vblank callback boundary.
-            self.state = PresentationState::Queued;
+            self.state = PresentationState::Queued(None);
             return false;
         }
         if let PresentationState::WaitingForEstimatedVblank {
             deadline,
             redraw_queued,
-            ..
+            paced,
         } = self.state
             && now >= deadline
         {
             self.state = if redraw_queued {
-                PresentationState::Queued
+                PresentationState::Queued(paced.then_some(deadline))
             } else {
                 PresentationState::Idle
             };
@@ -227,9 +246,9 @@ impl PresentationScheduler {
 
     pub fn queue_redraw(&mut self) {
         self.state = match self.state {
-            PresentationState::Idle => PresentationState::Queued,
-            PresentationState::Queued => PresentationState::Queued,
-            PresentationState::Rendering { .. } => {
+            PresentationState::Idle => PresentationState::Queued(None),
+            PresentationState::Queued(_) => self.state,
+            PresentationState::Rendering(_) => {
                 panic!("redraw queued during a synchronous render transaction")
             }
             PresentationState::WaitingForVblank {
@@ -262,7 +281,7 @@ impl PresentationScheduler {
     pub fn can_redraw(&self) -> bool {
         matches!(
             self.state,
-            PresentationState::Queued
+            PresentationState::Queued(_)
                 | PresentationState::WaitingForEstimatedVblank {
                     redraw_queued: true,
                     paced: false,
@@ -276,25 +295,21 @@ impl PresentationScheduler {
         !matches!(
             self.state,
             PresentationState::WaitingForEstimatedVblank { .. }
-                | PresentationState::Rendering {
-                    estimated_deadline: Some(_)
-                }
+                | PresentationState::Rendering(RenderTiming::BeforeCallback(_))
         )
     }
 
     /// Consume the queued edge and enter the synchronous render transaction.
     pub fn begin_redraw(&mut self) {
         self.state = match self.state {
-            PresentationState::Queued => PresentationState::Rendering {
-                estimated_deadline: None,
-            },
+            PresentationState::Queued(boundary) => PresentationState::Rendering(
+                boundary.map_or(RenderTiming::Immediate, RenderTiming::Paced),
+            ),
             PresentationState::WaitingForEstimatedVblank {
                 deadline,
                 redraw_queued: true,
                 paced: false,
-            } => PresentationState::Rendering {
-                estimated_deadline: Some(deadline),
-            },
+            } => PresentationState::Rendering(RenderTiming::BeforeCallback(deadline)),
             _ => panic!("redraw began outside a queued presentation state"),
         };
     }
@@ -306,10 +321,9 @@ impl PresentationScheduler {
         pacing_anchor: Instant,
         refresh_interval: Duration,
     ) {
-        assert!(
-            matches!(self.state, PresentationState::Rendering { .. }),
-            "submission completed outside a render transaction"
-        );
+        let PresentationState::Rendering(timing) = self.state else {
+            panic!("submission completed outside a render transaction");
+        };
         self.state = if presentation_pending {
             PresentationState::WaitingForVblank {
                 redraw_queued: redraw_after_present,
@@ -318,7 +332,7 @@ impl PresentationScheduler {
             }
         } else {
             PresentationState::WaitingForEstimatedVblank {
-                deadline: pacing_anchor + refresh_interval,
+                deadline: timing.next_deadline(pacing_anchor, refresh_interval),
                 redraw_queued: redraw_after_present,
                 paced: true,
             }
@@ -332,10 +346,10 @@ impl PresentationScheduler {
         now: Instant,
         refresh_interval: Duration,
     ) {
-        let PresentationState::Rendering { estimated_deadline } = self.state else {
+        let PresentationState::Rendering(timing) = self.state else {
             panic!("no-damage outcome completed outside a render transaction");
         };
-        if let Some(deadline) = estimated_deadline {
+        if let RenderTiming::BeforeCallback(deadline) = timing {
             // A redraw queued during the closed callback cycle found no new
             // output damage. Keep the original deadline; replacing it would
             // let a frame-only client postpone the boundary forever.
@@ -346,7 +360,7 @@ impl PresentationScheduler {
             };
         } else if redraw_after_cycle {
             self.state = PresentationState::WaitingForEstimatedVblank {
-                deadline: now + refresh_interval,
+                deadline: timing.next_deadline(now, refresh_interval),
                 redraw_queued: true,
                 paced: true,
             };
@@ -380,7 +394,7 @@ impl PresentationScheduler {
 
     pub fn retry_at(&mut self, not_before: Instant, wait: RetryWait) {
         assert!(
-            matches!(self.state, PresentationState::Rendering { .. }),
+            matches!(self.state, PresentationState::Rendering(_)),
             "retry completed outside a render transaction"
         );
         self.state = PresentationState::Retrying { not_before, wait };
@@ -449,20 +463,20 @@ impl PresentationScheduler {
             } if now.saturating_duration_since(submitted_at) >= Self::RECOVERY_TIMEOUT
         );
         if due {
-            self.state = PresentationState::Queued;
+            self.state = PresentationState::Queued(None);
         }
         due
     }
 
     pub fn wait_timeout(&self, idle_timeout: Duration, now: Instant) -> Duration {
         match self.state {
-            PresentationState::Queued
+            PresentationState::Queued(_)
             | PresentationState::WaitingForEstimatedVblank {
                 redraw_queued: true,
                 paced: false,
                 ..
             } => Duration::ZERO,
-            PresentationState::Rendering { .. } => {
+            PresentationState::Rendering(_) => {
                 panic!("event wait requested during a render transaction")
             }
             PresentationState::Retrying { not_before, wait } => match wait {
@@ -534,14 +548,15 @@ impl PresentationScheduler {
 /// - For multiple disjoint groups, this drops to `false` as soon as *any*
 ///   group has all of its CRTCs ready, allowing the faster group to advance on
 ///   its own hardware vblank.
-pub fn presentation_groups_pending<S: AsRef<str>>(
-    groups: &[Vec<S>],
+pub fn presentation_groups_pending(
+    groups: impl IntoIterator<Item = impl IntoIterator<Item = impl AsRef<str>>>,
     is_output_pending: impl Fn(&str) -> bool,
 ) -> bool {
-    !groups.is_empty()
-        && groups.iter().all(|group| {
+    let mut groups = groups.into_iter().peekable();
+    groups.peek().is_some()
+        && groups.all(|group| {
             group
-                .iter()
+                .into_iter()
                 .any(|connector| is_output_pending(connector.as_ref()))
         })
 }
@@ -617,6 +632,54 @@ mod tests {
         assert!(!state.tick(now + FRAME - Duration::from_nanos(1)));
         assert!(!state.can_redraw());
         assert!(!state.tick(now + FRAME));
+        assert!(state.can_redraw());
+    }
+
+    #[test]
+    fn software_phase_does_not_accumulate_dispatch_latency() {
+        for hz in [60, 120, 144, 240] {
+            let period = Duration::from_nanos(1_000_000_000 / hz);
+            let mut state = PresentationScheduler::new();
+            let mut target = Instant::now();
+            state.begin_redraw();
+            state.submitted(false, true, target, period);
+            for i in 1..=1000 {
+                target += period;
+                let actual = target + Duration::from_micros(100 + i % 200);
+                assert!(!state.tick(actual));
+                state.queue_redraw();
+                state.begin_redraw();
+                assert!(state.frame_callbacks_allowed());
+                if i % 5 == 0 {
+                    state.no_damage(false, true, actual, period);
+                } else {
+                    state.submitted(false, true, actual, period);
+                }
+                assert_eq!(
+                    state.wait_timeout(FRAME * 2, actual),
+                    target + period - actual
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn late_software_wakeup_rebases_and_a_real_flip_replaces_the_timer() {
+        let mut state = PresentationScheduler::new();
+        let start = Instant::now();
+        state.begin_redraw();
+        state.submitted(false, true, start, FRAME);
+        let late = start + FRAME * 3;
+        state.tick(late);
+        state.begin_redraw();
+        state.submitted(false, true, late, FRAME);
+        assert_eq!(state.wait_timeout(FRAME * 2, late), FRAME);
+        state.tick(late + FRAME);
+        state.begin_redraw();
+        state.submitted(true, true, late + FRAME, FRAME);
+        assert!(!state.tick(late + FRAME * 2));
+        assert!(!state.can_redraw());
+        state.reconcile_backend(false);
         assert!(state.can_redraw());
     }
 
@@ -891,7 +954,10 @@ mod tests {
     #[test]
     fn presentation_groups_pending_respects_mirror_and_independent_groups() {
         // Empty set cannot be pending.
-        assert!(!presentation_groups_pending::<&str>(&[], |_| true));
+        assert!(!presentation_groups_pending(
+            std::iter::empty::<[&str; 0]>(),
+            |_| true
+        ));
 
         // Single output: tracks its own CRTC flip.
         let single = vec![vec!["eDP-1"]];

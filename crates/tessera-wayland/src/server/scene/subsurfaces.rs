@@ -100,7 +100,8 @@ impl Server {
         let mut out = Vec::new();
         for role_pointer in self.state.live_surfaces() {
             let role_surface = unsafe { &*role_pointer };
-            if !role_surface.mapped
+            if role_surface.children.is_empty()
+                || !role_surface.mapped
                 || (role_surface.xdg_toplevel.is_null() && role_surface.xdg_popup.is_null())
             {
                 continue;
@@ -175,7 +176,7 @@ impl Server {
                 height: surface.height,
                 generation: surface.generation,
                 format_opaque: surface.shm_opaque,
-                pixels: &surface.pixels,
+                pixels: surface.pixels.view(),
                 geometry,
                 damage: &surface.committed_damage,
                 damage_full: surface.committed_damage_full,
@@ -210,7 +211,8 @@ impl Server {
         let mut out = Vec::new();
         for role_pointer in self.state.live_surfaces() {
             let role_surface = unsafe { &*role_pointer };
-            if !role_surface.mapped
+            if role_surface.children.is_empty()
+                || !role_surface.mapped
                 || (role_surface.xdg_toplevel.is_null() && role_surface.xdg_popup.is_null())
             {
                 continue;
@@ -330,7 +332,8 @@ impl Server {
         let mut out = Vec::new();
         for role_pointer in self.state.live_surfaces() {
             let role_surface = unsafe { &*role_pointer };
-            if !role_surface.mapped
+            if role_surface.children.is_empty()
+                || !role_surface.mapped
                 || (role_surface.xdg_toplevel.is_null() && role_surface.xdg_popup.is_null())
             {
                 continue;
@@ -432,7 +435,7 @@ impl Server {
                 height: s.height,
                 generation: s.generation,
                 format_opaque: s.shm_opaque,
-                pixels: &s.pixels,
+                pixels: s.pixels.view(),
                 geometry: tessera_primitives::SurfaceGeometry {
                     position: tessera_primitives::Point {
                         x: origin.x + delta.0,
@@ -486,7 +489,8 @@ impl Server {
         let mut out = Vec::new();
         for role_pointer in self.state.live_surfaces() {
             let role_surface = unsafe { &*role_pointer };
-            if !role_surface.mapped
+            if role_surface.children.is_empty()
+                || !role_surface.mapped
                 || (role_surface.xdg_toplevel.is_null() && role_surface.xdg_popup.is_null())
             {
                 continue;

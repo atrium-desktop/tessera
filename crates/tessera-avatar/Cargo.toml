@@ -10,26 +10,33 @@ rust-version.workspace = true
 
 [dependencies]
 # XDG portrait asset discovery.
-tessera-launch-services = { workspace = true }
+tessera-launch-services = { workspace = true, optional = true }
 # POSIX account lookups (getpwuid) for the local profile defaults.
 libc = { workspace = true }
 # GPU texture upload path shared with the compositor.
-optics-gfx = { workspace = true }
+optics-gfx = { workspace = true, optional = true }
 tessera-scene = { workspace = true, optional = true }
 tessera-image = { workspace = true, optional = true }
-log.workspace = true
+log = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 
 [features]
 default = []
 # Full portrait runtime. The lightweight `persona::Profile` contract remains
 # available without this feature.
 persona = [
+    "dep:tessera-launch-services",
+    "dep:optics-gfx",
+    "dep:log",
+    "dep:tempfile",
+    "dep:serde", "dep:serde_json", "dep:sha2",
     "dep:tessera-scene",
     "dep:tessera-image",
 ]
 
-[dev-dependencies]
-tempfile = { workspace = true }
 
 [lints]
 workspace = true

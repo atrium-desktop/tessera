@@ -66,6 +66,39 @@ TESSERA_AUTOMATION_BACKEND=nested TESSERA_AUTOMATION_PACE_MS=300 \
   -E 'test(desktop_automation::full_desktop_automation_lifecycle_and_real_interaction)'
 ```
 
+### Settings touchpad gestures
+
+Run `cargo nextest run --locked -p tessera-tests --test e2e -E 'test(settings_gestures::)'`
+with Mesa lavapipe installed. The test uses a private Wayland connection and
+temporary XDG directories. It samples the real Settings buffers and checks
+the saved camera in a second process. The test uses a static copy of the
+bundled VRM so idle animation cannot pass a gesture assertion.
+
+Input starts at Tessera's Wayland server. The pinch and finger-scroll samples
+come from libinput 1.31.0 in an isolated Linux 6.12 guest with a virtual
+type-B touchpad. The regression replays those samples without access to host
+input devices. Physical sensor behavior, driver configuration and hardware
+latency require separate device testing.
+
+### Show Desktop hot corner
+
+Run the isolated nested test with
+`cargo nextest run --locked -p tessera-tests --test e2e -E 'test(nested_show_desktop)'`.
+It starts a headless Tessera parent and a nested Tessera desktop. The parent
+clicks inside the nested window so the child receives Wayland pointer events
+through its normal hot-corner handler. Direct IPC input to the child would be
+rejected over compositor chrome.
+
+Each click and the following pointer move arrive in one input batch. The test
+reverses the reveal twice and checks focus after each click. It compares both
+upper slide paths on the nested desktop and the entire virtual extension
+against empty desktop captures. Three Wayland clients keep their geometry and
+minimize state. The focused client's input counters verify that a click while
+hidden stays on the desktop and a key after restoration reaches the client.
+
+Physical input, direct scanout and hardware planes require
+[VT/DRM verification](../docs/dev/verification/vt-drm-verification.md).
+
 ## Window update pacing
 
 The reference workload is `tessera-window-pace`, a test-only Wayland client
@@ -84,16 +117,19 @@ the client JSONL capture directly against the production server's
 `tessera::app_frame` JSON trace inside the Rust e2e test, without a desktop
 session or render device.
 
-The same client supports `--scene Pattern|Cover WIDTH HEIGHT SOCKET` for
-controlled overlap tests. Each instance connects to the controller's Unix
-stream socket. Send `F` for one full update, `C` for a 64 × 16 marker,
-`f` or `c` for continuous updates targeting 60 Hz, `i` for idle and `q`
-to exit. The first commit always populates the entire buffer. Each command
-except quit returns the cumulative commit count as a big-endian u64
-after a Wayland round trip. This confirms submission, not presentation.
-The existing pacing mode still uses actual presentation feedback.
+For overview workloads, follow the [single profile procedure](../docs/dev/verification/overview-pacing.md).
+It covers static and whole-window streaming loads on headless, nested and
+native DRM outputs. The profile uses `--scene Pattern|Cover WIDTH HEIGHT SOCKET`.
+The Unix stream commands are `F` for a complete frame, `f` to stream complete
+frames at a target of 60 Hz, `?` to read the counter without changing the
+deadline or committing a frame, `i` to idle and `q` to exit. Only the private
+overlap regression sends `P` after mapping to change a centered 32 × 32
+patch once. This checks pixel preservation and damage coordinates. Each
+non-quit command returns the cumulative commit count as a big-endian u64
+after a Wayland round trip. Use the separate callback-paced mode for
+presentation feedback.
 
-The private test drives both clients one commit at a time. It inspects
+The private test checks single commits and timed streaming. It inspects
 the latest hidden pixels after the cover exits without a new background
 commit. With native features the test also compares the compositor's
 visible damage to an independent pixel mask.

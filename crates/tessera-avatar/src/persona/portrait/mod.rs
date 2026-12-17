@@ -5,6 +5,14 @@
 //! Presentation hosts own fallback visuals and surrounding chrome.
 
 mod mask;
+mod presentation;
+pub use presentation::{Binding, Draft, ModelSource, Presentation};
+#[derive(Clone, Copy)]
+pub enum Trigger {
+    Lock,
+    Controls,
+}
+
 mod source;
 mod still;
 mod vrm;
@@ -80,20 +88,30 @@ enum Content {
 /// Prepared portrait content selected through the shared persona contract.
 pub struct Portrait {
     content: Content,
+    presentation: Presentation,
 }
 
 impl Portrait {
+    /// Upload the same validated pixels used for the saved portrait.
+    pub fn from_image(device: &Device, image: &tessera_image::RgbaImage) -> Result<Self, Error> {
+        Ok(Self {
+            presentation: Presentation::default(),
+            content: Content::Still(still::from_image(device, image)?),
+        })
+    }
+
     /// Resolve and build the first usable configured candidate.
     pub fn load(
         device: &Device,
         config: &PortraitConfig,
         camera: VrmCamera,
     ) -> Result<Option<Self>, Error> {
-        for candidate in config.candidates() {
+        for candidate in config.ordered().iter() {
             match candidate {
                 PortraitCandidate::Still(path) => match still::build(device, path) {
                     Ok(texture) => {
                         return Ok(Some(Self {
+                            presentation: Presentation::default(),
                             content: Content::Still(texture),
                         }));
                     }
@@ -105,10 +123,16 @@ impl Portrait {
                     legacy_motion,
                 } => {
                     let legacy_motion = legacy_motion.is_file().then_some(legacy_motion.as_path());
-                    match vrm::Avatar::load(device, model, legacy_motion, camera) {
-                        Ok(avatar) => {
+                    let presentation = Presentation::for_model(model, camera);
+                    match vrm::Avatar::load(device, model, legacy_motion, presentation.camera) {
+                        Ok(mut avatar) => {
+                            if presentation.idle != Binding::Automatic {
+                                avatar.model.idle(&presentation.idle);
+                                avatar.advance(0.)?;
+                            }
                             return Ok(Some(Self {
                                 content: Content::Vrm(Box::new(avatar)),
+                                presentation,
                             }));
                         }
                         Err(vrm::Error::Io(path, _)) if path == *model => continue,
@@ -189,6 +213,37 @@ impl Portrait {
         }
     }
 
+    /// Sample both the new camera and animation time in one render pass.
+    pub fn preview(&mut self, camera: VrmCamera, delta: f32) -> Result<bool, Error> {
+        match &mut self.content {
+            Content::Still(_) => Ok(false),
+            Content::Vrm(avatar) => avatar.model.preview(camera, delta).map_err(Error::Avatar),
+        }
+    }
+    pub fn bind_idle(&mut self, binding: &Binding) {
+        if let Content::Vrm(avatar) = &mut self.content {
+            avatar.model.idle(binding);
+        }
+    }
+    pub fn trigger(&mut self, trigger: Trigger) -> Option<&str> {
+        let binding = match trigger {
+            Trigger::Lock => &self.presentation.lock,
+            Trigger::Controls => &self.presentation.controls,
+        };
+        let Content::Vrm(avatar) = &mut self.content else {
+            return None;
+        };
+        match binding {
+            Binding::Off => None,
+            Binding::Clip(name) if avatar.play_motion(name) => avatar.current_motion(),
+            Binding::Automatic
+                if matches!(trigger, Trigger::Lock) && avatar.play_motion("greeting") =>
+            {
+                avatar.current_motion()
+            }
+            _ => avatar.play_random_action(),
+        }
+    }
     pub fn play_motion(&mut self, name: &str) -> bool {
         match &mut self.content {
             Content::Still(_) => false,
@@ -202,4 +257,25 @@ impl Portrait {
             Content::Vrm(avatar) => avatar.play_random_action(),
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires Vulkan"]
+fn bundled_greeting_returns_to_idle() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/avatars/default");
+    let config = PortraitConfig::new(vec![PortraitCandidate::Vrm {
+        model: root.join("avatar.vrm"),
+        legacy_motion: root.join("avatar.vrma"),
+    }]);
+    let device = Device::new(true, &[], &[], 1).unwrap();
+    let mut portrait = Portrait::load(&device, &config, VrmCamera::new(28., 0.25, 0.48, 0.))
+        .unwrap()
+        .unwrap();
+    assert_eq!(portrait.current_motion(), Some("breathe"));
+    assert!(portrait.play_motion("greeting"));
+    assert!(portrait.advance(0.65).unwrap());
+    assert_eq!(portrait.current_motion(), Some("greeting"));
+    assert!(portrait.advance(0.8).unwrap());
+    assert_eq!(portrait.current_motion(), Some("breathe"));
 }

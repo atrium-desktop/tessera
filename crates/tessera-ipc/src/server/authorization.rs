@@ -181,6 +181,11 @@ pub(super) fn filter_windows(
     windows
         .into_iter()
         .filter(|window| scope.permits_window(window.id))
+        .map(|mut window| {
+            window.parent = None;
+            window.parent_id = window.parent_id.filter(|id| scope.permits_window(*id));
+            window
+        })
         .collect()
 }
 
@@ -210,11 +215,18 @@ pub(super) fn filter_workspaces(
     snapshot
 }
 
+pub(super) fn may_list_domains(scope: &Scope, subject: Option<&str>) -> bool {
+    scope.permits_observation(ActorCapability::ObserveInteractionDomains)
+        || (subject.is_some()
+            && scope.permits_observation(ActorCapability::ObserveOwnInteractionDomains))
+}
+
 pub(super) fn filter_interaction_domains(
     mut snapshot: tessera_authority::interaction_domain::InteractionDomainSnapshot,
     scope: &Scope,
     subject: Option<&str>,
 ) -> tessera_authority::interaction_domain::InteractionDomainSnapshot {
+    let include_human = scope.permits_observation(ActorCapability::ObserveInteractionDomains);
     let principal_subjects = snapshot
         .principals
         .iter()
@@ -225,10 +237,11 @@ pub(super) fn filter_interaction_domains(
             return false;
         }
         let Some(subject) = subject else {
-            return true;
+            return include_human;
         };
-        interaction_domain.kind
-            == tessera_authority::interaction_domain::InteractionDomainKind::Human
+        (include_human
+            && interaction_domain.kind
+                == tessera_authority::interaction_domain::InteractionDomainKind::Human)
             || principal_subjects
                 .get(&interaction_domain.controller)
                 .copied()
@@ -462,4 +475,45 @@ pub(super) fn authorize_subject_interaction_domain_action(
     allowed
         .then_some(())
         .ok_or_else(|| "out of scope: InteractionDomain is owned by another principal".into())
+}
+
+/// Keep wire compatibility separate from the authoritative, live grant.
+pub(super) fn wire_scope(mut scope: Scope, version: u32) -> Scope {
+    if version < tessera_protocol::SOUND_SETTINGS_VERSION {
+        for ops in [&mut scope.ops, &mut scope.ask_ops].into_iter().flatten() {
+            ops.retain(|op| *op != ActorCapability::WriteSettingsSounds);
+        }
+    }
+    scope
+}
+
+/// Both journal snapshots and push delivery can carry new tagged variants.
+pub(super) fn journal_decodable(entry: &JournalEntry, version: u32) -> bool {
+    use ActorCapability::WriteSettingsSounds;
+    use tessera_protocol::journal::AgentAuthAction;
+    version >= tessera_protocol::SOUND_SETTINGS_VERSION
+        || !matches!(
+            &entry.mutation,
+            JournalMutation::Settings {
+                action: tessera_protocol::SettingsAction::SetSounds { .. },
+                ..
+            } | JournalMutation::AgentAuth {
+                action: AgentAuthAction::Granted {
+                    op: WriteSettingsSounds,
+                    ..
+                } | AgentAuthAction::GrantRevoked {
+                    op: WriteSettingsSounds
+                },
+                ..
+            } | JournalMutation::ResourceGrant {
+                capability: WriteSettingsSounds,
+                ..
+            } | JournalMutation::ResourceGrantAttempt {
+                capability: Some(WriteSettingsSounds),
+                ..
+            } | JournalMutation::CapabilityUse {
+                capability: WriteSettingsSounds,
+                ..
+            }
+        )
 }

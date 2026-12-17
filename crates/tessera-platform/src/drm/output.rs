@@ -771,18 +771,6 @@ pub(super) fn candidate_cards_with_override(
         .collect()
 }
 
-/// Milliseconds until `deadline`, shaped as a `poll(2)` timeout: `None`
-/// blocks indefinitely and an already-passed deadline polls without blocking.
-pub(super) fn poll_ms_remaining(deadline: Option<std::time::Instant>) -> i32 {
-    match deadline {
-        None => -1,
-        Some(deadline) => deadline
-            .saturating_duration_since(std::time::Instant::now())
-            .as_millis()
-            .min(i32::MAX as u128) as i32,
-    }
-}
-
 /// Whether an optional pump deadline has been reached. `None` never expires.
 pub(super) fn deadline_passed(deadline: Option<std::time::Instant>) -> bool {
     deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
@@ -1186,7 +1174,7 @@ pub(super) fn select_outputs(
             .filter(|plane| plane.possible_crtcs.contains(&output.crtc))
             .cloned()
             .collect();
-        output.planes.overlay = OverlayPlaneAllocation::disabled(discovered);
+        output.planes.overlay = AuxPlaneAllocation::disabled(discovered);
     }
     let scanout_formats = match scanout_format_intersection(card, &outputs) {
         Ok(formats) => formats,
@@ -1585,7 +1573,7 @@ pub(super) fn build_output(
     .into_iter()
     .filter_map(|fourcc| {
         let modifiers = plane_modifiers(card, choice.plane, fourcc).ok()?;
-        (!modifiers.is_empty()).then_some(crate::host::OverlayFormatInfo {
+        (!modifiers.is_empty()).then_some(crate::host::AuxPlaneFormatInfo {
             fourcc: fourcc as u32,
             modifiers,
         })
@@ -1633,7 +1621,7 @@ pub(super) fn build_output(
             },
             cursor: None,
             disabled_cursor: None,
-            overlay: OverlayPlaneAllocation::disabled(Vec::new()),
+            overlay: AuxPlaneAllocation::disabled(Vec::new()),
         },
         mode: candidate.mode,
         source_size,

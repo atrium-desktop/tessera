@@ -611,6 +611,7 @@ impl DrmBackend {
             self.release_scanout_options(scanouts);
             return Err(self.commit_error(error));
         }
+        let commit_returned = crate::drm::FlipTiming::trace_return();
         for blob in damage_blobs {
             let _ = self.card().destroy_property_blob(blob);
         }
@@ -634,8 +635,12 @@ impl DrmBackend {
                     unretired.slot
                 );
             }
-            slot.flip_timing
-                .submitted(commit_started, None, scanout.acquire_fence.take());
+            slot.flip_timing.submitted(
+                commit_started,
+                commit_returned,
+                None,
+                scanout.acquire_fence.take(),
+            );
             slot.retiring = slot.current.take();
             slot.current = Some(scanout);
             slot.source = Some(source);

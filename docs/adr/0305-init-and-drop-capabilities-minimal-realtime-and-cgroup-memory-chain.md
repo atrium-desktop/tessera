@@ -51,7 +51,8 @@ ADR-0280 and ADR-0302 established delegated CPU scheduling limits, `VK_KHR_globa
 - Restrict realtime scheduling strictly to `ThreadRole::Frame` using `SCHED_RR | SCHED_RESET_ON_FORK` (removing `SchedPolicy::Fifo`).
 - Move `ThreadRole::FrameFeeder` (`CaptureWorker`, `WallpaperLoader` workers) to `SCHED_OTHER` at `nice -5` (matching `tessera-shell`'s `SUPERVISED_UI_NICE = -5`): above ordinary `nice 0` applications and `+10` background probes under EEVDF, never inside RT.
 - Pass `sched::mark_session_spawner` into `tessera_ipc::Server::start_with_journal_broadcaster_and_thread_init` (backed by a default `SCHED_OTHER nice 0` demotion inside `tessera-ipc`) so neither `tessera-ipc-accept` nor its child connection/writer threads inherit `SCHED_RR` or a dedicated frame-CPU affinity pin when `pin_frame = true`.
-- Arm the `SIGXCPU` + `RLIMIT_RTTIME` watchdog at `run_loop` entry (after one-time startup work such as icon decoding completes); lowering `RLIMIT_RTTIME` requires zero capabilities, so it runs cleanly after `drop_all()`.
+- Install the graceful `SIGXCPU` demotion handler immediately on realtime promotion. A login session can already enforce `RLIMIT_RTTIME` during startup. Bound the limits at `run_loop` entry after dropping capabilities.
+- Keep application discovery and icon decoding on the background scanner from the first request. Start with embedded icons, wake the loop when results arrive and upload bounded slices even on an idle desktop. A synchronous theme lookup during startup exhausted an inherited 500 ms realtime budget on a physical VT before the old handler was installed.
 
 ### 3. Complete cgroup v2 `MemoryLow=256M` Ancestor Chain
 - Propagate `MemoryLow=256M` through every ancestor in the cgroup v2 tree:

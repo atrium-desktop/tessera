@@ -8,9 +8,11 @@
 #![forbid(unsafe_code)]
 
 pub mod colors;
+pub mod device;
 pub mod icons;
 pub mod materials;
 pub mod settings;
+pub mod sound;
 pub mod themes;
 pub mod tokens;
 

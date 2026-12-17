@@ -788,20 +788,26 @@ pub(crate) unsafe extern "C" fn surface_commit(
         // later commit.
         if !(*rec).xdg_surface.is_null() && !(*rec).xdg_configured {
             if !(*rec).xdg_toplevel.is_null() {
-                let initial_size = initial_toplevel_size(rec);
-                if let Some(size) = initial_size {
-                    (*rec).window.size = size;
+                if (*rec).window.state.maximized || (*rec).window.state.fullscreen {
+                    reconfigure_with_state(rec);
+                } else {
+                    let initial_size = initial_toplevel_size(rec);
+                    if let Some(size) = initial_size {
+                        (*rec).window.size = size;
+                    }
+                    let mut states = ffi::wl_array::empty();
+                    ffi::wl_resource_post_event(
+                        (*rec).xdg_toplevel,
+                        ffi::XDG_TOPLEVEL_CONFIGURE,
+                        initial_size.map(|size| size.w).unwrap_or(0),
+                        initial_size.map(|size| size.h).unwrap_or(0),
+                        &mut states as *mut ffi::wl_array,
+                    );
+                    send_xdg_surface_configure(rec);
                 }
-                let mut states = ffi::wl_array::empty();
-                ffi::wl_resource_post_event(
-                    (*rec).xdg_toplevel,
-                    ffi::XDG_TOPLEVEL_CONFIGURE,
-                    initial_size.map(|size| size.w).unwrap_or(0),
-                    initial_size.map(|size| size.h).unwrap_or(0),
-                    &mut states as *mut ffi::wl_array,
-                );
+            } else {
+                send_xdg_surface_configure(rec);
             }
-            send_xdg_surface_configure(rec);
             (*rec).xdg_configured = true;
         }
 
@@ -1406,26 +1412,11 @@ unsafe extern "C" fn surface_resource_destroy(resource: *mut ffi::wl_resource) {
             if (*rec).window.parent.is_none()
                 && let Some(app_id) = (*rec).window.app_id.as_deref()
                 && !app_id.is_empty()
+                && let Some(rect) = persistable_floating_rect(&*rec)
             {
-                let rect = fold_nudged_origin(
-                    &*rec,
-                    (*rec)
-                        .saved_floating_rect
-                        .unwrap_or(tessera_primitives::Rect {
-                            origin: (*rec).position,
-                            size: (*rec).window.size,
-                        }),
-                );
-                if rect.size.w > 0 && rect.size.h > 0 {
-                    let ws_idx = state.workspace_number_for_window((*rec).window.id);
+                let ws_idx = state.workspace_number_for_window((*rec).window.id);
 
-                    state.persist_app_geometry(
-                        app_id,
-                        rect,
-                        ws_idx,
-                        Some((*rec).window.layout_role),
-                    );
-                }
+                state.persist_app_geometry(app_id, rect, ws_idx, Some((*rec).window.layout_role));
             }
             let seats = state.seats.keys().copied().collect::<Vec<_>>();
             for seat in seats {

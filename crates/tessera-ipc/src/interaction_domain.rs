@@ -182,6 +182,16 @@ impl InteractionDomainSession {
         self.store.write_capture(png)
     }
 
+    /// Discard the last physical desktop image without changing domain state.
+    pub fn clear_desktop_capture(&self) -> Result<(), SessionError> {
+        self.store.clear_desktop_capture()
+    }
+
+    /// Physical desktop pixels must never replace the private domain image.
+    pub fn store_desktop_capture(&self, png: &[u8]) -> Result<PathBuf, SessionError> {
+        self.store.write_capture_named("desktop", png)
+    }
+
     /// Atomically persist the latest per-window capture under its own name
     /// so it never overwrites the directed Interaction Domain capture.
     pub fn store_window_capture(&self, png: &[u8]) -> Result<PathBuf, SessionError> {

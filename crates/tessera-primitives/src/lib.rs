@@ -14,7 +14,7 @@ pub mod stream;
 
 pub use geometry::{
     ClosingGhostView, ContentType, MinimizeWarp, Point, PresentationHint, PresentationPolicy, Rect,
-    ScanoutSource, Size, SurfaceDmabuf, SurfaceGeometry, SurfacePixels, Transform,
-    logical_surface_extent,
+    ScanoutSource, Size, SnapshotAllocator, SurfaceBytes, SurfaceDmabuf, SurfaceGeometry,
+    SurfacePixels, Transform, UploadStorage, logical_surface_extent,
 };
 pub use identity::*;

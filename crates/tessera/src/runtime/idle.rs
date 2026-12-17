@@ -27,14 +27,6 @@ pub(super) enum IdleControl {
     Disconnect,
 }
 
-/// Reserved registry id for the session-owned power mode (ADR-0140,
-/// `SystemAction::SetPowerMode`; historically the Control Center's Always On
-/// row). Real IPC connection ids count up from 1, so `u64::MAX` can never
-/// collide; holding the mode in the same registry keeps the two inhibitor
-/// sources folded into one effective flag — a disconnecting IPC client can
-/// never clear the session's mode, nor vice versa.
-pub(super) const SESSION_IDLE_INHIBIT_ID: u64 = u64::MAX;
-
 /// IPC connections currently holding a global idle inhibitor.
 #[derive(Default)]
 pub(super) struct IdleInhibits {
@@ -87,7 +79,7 @@ impl CompositorRuntime<'_> {
                         reply.send(Err("idle request expired before execution".to_owned()));
                         continue;
                     }
-                    self.server.note_user_activity();
+                    self.server.simulate_user_activity();
                     reply.send(Ok(()));
                 }
                 IdleControl::Disconnect => {

@@ -1,4 +1,5 @@
 mod dimmer;
+mod gamepad;
 mod logind;
 mod screensaver;
 
@@ -181,19 +182,28 @@ struct Daemon {
     session_lock_announced: bool,
     /// Inhibitor state and lock requests from the ScreenSaver bridge thread.
     screensaver_events: Receiver<screensaver::BridgeEvent>,
-    screensaver_hold: ScreenSaverHold,
+    inhibitor_hold: InhibitorHold,
     exit: bool,
 }
 
-/// The compositor inhibitor held on behalf of session-bus ScreenSaver
-/// callers (ADR-0271): one scoped IPC connection that carries
-/// `SetIdleInhibit(true)` while any cookie is live. Dropping the connection
+/// The compositor inhibitor held on behalf of external idle-inhibit sources
+/// (session-bus `org.freedesktop.ScreenSaver` per ADR-0271 and logind
+/// `BlockInhibited=idle` from `org.freedesktop.portal.Inhibit` /
+/// `systemd-inhibit`): one scoped IPC connection that carries
+/// `SetIdleInhibit(true)` while any source is active. Dropping the connection
 /// releases it, so a crashed daemon never leaves the session inhibited.
 #[derive(Default)]
-struct ScreenSaverHold {
-    wanted: bool,
+struct InhibitorHold {
+    screensaver: bool,
+    logind: bool,
     client: Option<tessera_ipc::Client>,
     retry_at: Option<Instant>,
+}
+
+impl InhibitorHold {
+    fn wanted(&self) -> bool {
+        self.screensaver || self.logind
+    }
 }
 
 fn main() {
@@ -235,7 +245,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let sleep_inhibitor = SleepInhibitor::initial(options.logind, Instant::now());
     let (screensaver_tx, screensaver_rx) = mpsc::channel();
     if options.screensaver {
-        screensaver::spawn(screensaver_tx);
+        screensaver::spawn(screensaver_tx.clone());
+    }
+    if options.gamepad {
+        gamepad::spawn(screensaver_tx);
     }
 
     let connection = Connection::connect_to_env()?;
@@ -267,7 +280,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         logind: options.logind,
         session_lock_announced: false,
         screensaver_events: screensaver_rx,
-        screensaver_hold: ScreenSaverHold::default(),
+        inhibitor_hold: InhibitorHold::default(),
         exit: false,
     };
     event_queue.roundtrip(&mut daemon)?;
@@ -468,7 +481,7 @@ impl Daemon {
 
     fn maintenance(&mut self) {
         self.read_sleep_events();
-        self.reconcile_screensaver_hold();
+        self.reconcile_inhibitor_hold();
         self.check_locker();
         self.try_start_lock();
         self.reconcile_output_power();
@@ -477,12 +490,12 @@ impl Daemon {
         }
     }
 
-    fn reconcile_screensaver_hold(&mut self) {
+    fn reconcile_inhibitor_hold(&mut self) {
         let mut simulate_activity = false;
         while let Ok(event) = self.screensaver_events.try_recv() {
             match event {
                 screensaver::BridgeEvent::Inhibited(active) => {
-                    self.screensaver_hold.wanted = active;
+                    self.inhibitor_hold.screensaver = active;
                 }
                 screensaver::BridgeEvent::SimulateUserActivity => {
                     simulate_activity = true;
@@ -499,21 +512,22 @@ impl Daemon {
         // A compositor restart closes the held connection and releases its
         // inhibitor; notice that and re-establish it right away.
         if self
-            .screensaver_hold
+            .inhibitor_hold
             .client
             .as_ref()
             .is_some_and(tessera_ipc::Client::peer_closed)
         {
             log::warn!(
-                "idle: compositor closed the ScreenSaver inhibitor connection; re-establishing"
+                "idle: compositor closed the external idle inhibitor connection; re-establishing"
             );
-            self.screensaver_hold.client = None;
-            self.screensaver_hold.retry_at = None;
+            self.inhibitor_hold.client = None;
+            self.inhibitor_hold.retry_at = None;
         }
-        let hold = &mut self.screensaver_hold;
-        if !hold.wanted {
+        let wanted = self.inhibitor_hold.wanted();
+        let hold = &mut self.inhibitor_hold;
+        if !wanted {
             if hold.client.take().is_some() {
-                log::info!("idle: ScreenSaver inhibitors released; idle timers resume");
+                log::info!("idle: external idle inhibitors released; idle timers resume");
             }
             hold.retry_at = None;
             return;
@@ -540,23 +554,23 @@ impl Daemon {
             Ok(client) => {
                 hold.client = Some(client);
                 hold.retry_at = None;
-                log::info!("idle: holding the compositor idle inhibitor for ScreenSaver callers");
+                log::info!("idle: holding the compositor idle inhibitor for external callers");
             }
             Err(error) => {
                 hold.retry_at = Some(now + Duration::from_secs(5));
                 log::warn!(
-                    "idle: could not forward ScreenSaver inhibitor; retrying in 5s: {error}"
+                    "idle: could not forward external idle inhibitor; retrying in 5s: {error}"
                 );
             }
         }
     }
 
     fn forward_simulated_activity(&mut self) {
-        if let Some(client) = self.screensaver_hold.client.as_mut() {
+        if let Some(client) = self.inhibitor_hold.client.as_mut() {
             if let Err(error) = client.simulate_user_activity() {
                 log::warn!("idle: failed to forward SimulateUserActivity on held IPC: {error}");
-                self.screensaver_hold.client = None;
-                self.screensaver_hold.retry_at = None;
+                self.inhibitor_hold.client = None;
+                self.inhibitor_hold.retry_at = None;
             }
             return;
         }
@@ -626,6 +640,12 @@ impl Daemon {
                     );
                     self.require_lock();
                     self.apply_secure_actions();
+                }
+                SleepEvent::IdleInhibited(active) => {
+                    if self.inhibitor_hold.logind != active {
+                        log::info!("idle: logind idle inhibitor active={active}");
+                        self.inhibitor_hold.logind = active;
+                    }
                 }
             }
         }
@@ -941,8 +961,11 @@ struct Options {
     control_socket: PathBuf,
     lock_now: bool,
     logind: bool,
-    /// Serve `org.freedesktop.ScreenSaver` on the session bus (ADR-0271).
+    /// Serve `org.freedesktop.ScreenSaver`, `org.freedesktop.PowerManagement.Inhibit`,
+    /// and `org.gnome.SessionManager` on the session bus (ADR-0271).
     screensaver: bool,
+    /// Monitor `/dev/input/js*` for drift-filtered gamepad activity.
+    gamepad: bool,
 }
 
 impl Options {
@@ -966,6 +989,7 @@ impl Options {
             lock_now: false,
             logind: true,
             screensaver: true,
+            gamepad: true,
         };
         let mut control_socket_explicit = false;
         let mut args = args.map(|arg| arg.to_string_lossy().into_owned());
@@ -974,6 +998,7 @@ impl Options {
                 "--lock-now" => options.lock_now = true,
                 "--no-logind" => options.logind = false,
                 "--no-screensaver" => options.screensaver = false,
+                "--no-gamepad" => options.gamepad = false,
                 "--socket" => {
                     options.ipc_socket = PathBuf::from(args.next().ok_or("--socket needs a path")?);
                 }
@@ -1020,7 +1045,8 @@ impl Options {
                          \n  --dim-percent 1..100\
                          \n  --mode balanced|awake|secure\
                          \n  --no-logind                Disable host sleep integration\
-                         \n  --no-screensaver           Do not serve org.freedesktop.ScreenSaver"
+                         \n  --no-screensaver           Do not serve session-bus idle inhibit interfaces\
+                         \n  --no-gamepad               Do not monitor /dev/input/js* gamepad activity"
                     );
                     std::process::exit(0);
                 }

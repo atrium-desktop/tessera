@@ -61,7 +61,7 @@ The × on each card dismisses one message. **Clear all** includes hidden entries
 ## Interaction
 
 `Super+S` toggles Control Center and `Super+N` toggles Notifications.
-The last top-edge slot and the top-right corner open Control Center on left-click and Notifications on
+The top edge's right-of-center (`after`) slot opens Control Center on left-click and Notifications on
 right-click. The sliders button in Notifications returns to Control Center.
 Switching resets detail pages, tray popovers and session controls.
 A four-finger swipe down opens controls. A swipe up, a press outside the

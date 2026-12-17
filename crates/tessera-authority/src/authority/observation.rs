@@ -31,6 +31,24 @@ pub struct ActorBinding {
 )]
 pub struct ObservationToken(pub String);
 
+impl ObservationToken {
+    pub fn generate() -> Result<Self, String> {
+        let mut bytes = [0u8; 32];
+        std::io::Read::read_exact(
+            &mut std::fs::File::open("/dev/urandom")
+                .map_err(|error| format!("generate observation token: {error}"))?,
+            &mut bytes,
+        )
+        .map_err(|error| format!("generate observation token: {error}"))?;
+        let mut encoded = String::with_capacity(bytes.len() * 2);
+        use std::fmt::Write as _;
+        for byte in bytes {
+            write!(&mut encoded, "{byte:02x}").expect("writing to a String cannot fail");
+        }
+        Ok(Self(encoded))
+    }
+}
+
 /// Coordinate space of pointer positions in an [`ActorActionIntent`] (ADR-0300).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -38,6 +56,9 @@ pub enum ActorCoordinateSpace {
     /// Logical coordinates local to `target_window`.
     #[default]
     WindowLocal,
+    /// Logical coordinates on the private Interaction Domain virtual output.
+    /// The named window must receive the point in both directed scenes.
+    WorkspaceLocal,
     /// Pixel coordinates in the delivered directed capture raster (top-left origin,
     /// half-open `[0, width) x [0, height)`), resolved through the capture's immutable
     /// scene mapping.
@@ -724,19 +745,7 @@ impl ObservationLeaseRegistry {
         self.next_action_id = action_id;
 
         let token = loop {
-            let mut bytes = [0u8; 32];
-            std::io::Read::read_exact(
-                &mut std::fs::File::open("/dev/urandom")
-                    .map_err(|error| format!("generate observation token: {error}"))?,
-                &mut bytes,
-            )
-            .map_err(|error| format!("generate observation token: {error}"))?;
-            let mut encoded = String::with_capacity(bytes.len() * 2);
-            use std::fmt::Write as _;
-            for byte in bytes {
-                write!(&mut encoded, "{byte:02x}").expect("writing to a String cannot fail");
-            }
-            let token = ObservationToken(encoded);
+            let token = ObservationToken::generate()?;
             if !self.leases.contains_key(&token) {
                 break token;
             }
@@ -863,19 +872,30 @@ impl ObservationLeaseRegistry {
         };
 
         match intent.coordinate_space {
-            ActorCoordinateSpace::CapturePixel => {
+            ActorCoordinateSpace::CapturePixel | ActorCoordinateSpace::WorkspaceLocal => {
                 let obs_scene = lease
                     .scene
                     .as_ref()
                     .ok_or(ActorActionRefusal::MissingCaptureMapping)?;
-                let mapping = obs_scene
-                    .mapping
-                    .as_ref()
-                    .ok_or(ActorActionRefusal::MissingCaptureMapping)?;
+                let mapping = if intent.coordinate_space == ActorCoordinateSpace::CapturePixel {
+                    Some(
+                        obs_scene
+                            .mapping
+                            .as_ref()
+                            .ok_or(ActorActionRefusal::MissingCaptureMapping)?,
+                    )
+                } else {
+                    None
+                };
+                let output_point = |p: Point| match mapping {
+                    Some(mapping) => mapping.pixel_to_logical_output(p.x, p.y),
+                    None if p.x >= 0 && p.y >= 0 => Ok((f64::from(p.x), f64::from(p.y))),
+                    None => Err(ActorActionRefusal::OutOfBounds),
+                };
                 let cur_scene = current_scene.ok_or(ActorActionRefusal::MissingCaptureMapping)?;
 
                 if let Some((position, button)) = single_click {
-                    let (ox, oy) = mapping.pixel_to_logical_output(position.x, position.y)?;
+                    let (ox, oy) = output_point(position)?;
                     let local_pos = verify_receiving_surface_continuity(
                         intent.target_window,
                         obs_scene,
@@ -897,7 +917,7 @@ impl ObservationLeaseRegistry {
                     });
                 }
 
-                // Multi-action or non-click CapturePixel batch: require strict full-window match
+                // Multi-action or non-click directed batch: require strict full-window match
                 // AND verify every pixel target hits the expected window in both scenes.
                 if observed != current_window {
                     return Err(ActorActionRefusal::WindowStateChanged);
@@ -908,7 +928,7 @@ impl ObservationLeaseRegistry {
                 let mut resolved_actions = Vec::with_capacity(intent.actions.len());
                 for action in &intent.actions {
                     let resolved_pos = if let Some(px) = action.pointer_position() {
-                        let (ox, oy) = mapping.pixel_to_logical_output(px.x, px.y)?;
+                        let (ox, oy) = output_point(px)?;
                         let local = verify_receiving_surface_continuity(
                             intent.target_window,
                             obs_scene,
@@ -1195,6 +1215,72 @@ mod tests {
                 ActorActionRefusal::OutOfBounds
             );
         }
+    }
+
+    #[test]
+    fn workspace_coordinates_hit_only_the_observed_target_and_resolve_scaling() {
+        let mut registry = ObservationLeaseRegistry::try_new().unwrap();
+        let owner = actor(1, "agent-a");
+        let mut snap = snapshot(4);
+        let mut other = snap.windows[0].clone();
+        other.id = WindowId(8);
+        snap.windows.push(other);
+        let mut scene = two_sibling_scene(None, 1, 1, 1, false);
+        scene.surfaces[1].root_window = WindowId(8);
+        scene.surfaces[1].output_rect = Rect::new(500, 20, 200, 300);
+        scene.surfaces[1].logical_size = Size { w: 400, h: 600 };
+        scene.surfaces[1].local_origin = Point { x: 0, y: 0 };
+        let mut act = |target, points: &[i32], current: &DirectedSceneSnapshot| {
+            let lease = registry
+                .issue_with_scene(
+                    owner.clone(),
+                    snap.clone(),
+                    Some(scene.clone()),
+                    "c".into(),
+                    64,
+                )
+                .unwrap();
+            registry.consume_with_scene(
+                &owner,
+                &ActorActionIntent {
+                    interaction_domain: snap.interaction_domain,
+                    target_window: WindowId(target),
+                    observation: lease.token,
+                    coordinate_space: ActorCoordinateSpace::WorkspaceLocal,
+                    actions: points
+                        .iter()
+                        .map(|&x| ActorInputAction::PointerMove {
+                            position: Point { x, y: 70 },
+                        })
+                        .collect(),
+                },
+                &snap,
+                Some(current),
+                |_| true,
+            )
+        };
+        assert_eq!(
+            act(8, &[550], &scene).unwrap().resolved_actions,
+            vec![ResolvedActorAction::Synthetic(
+                SyntheticInputAction::PointerMove {
+                    position: Point { x: 100, y: 100 }
+                }
+            )]
+        );
+        assert!(matches!(
+            act(7, &[100, 550], &scene),
+            Err(ActorActionRefusal::WindowOutOfScope)
+        ));
+        assert!(matches!(
+            act(8, &[700], &scene),
+            Err(ActorActionRefusal::OutOfBounds)
+        ));
+        let mut moved = scene.clone();
+        moved.surfaces[1].output_rect.origin.x += 1;
+        assert!(matches!(
+            act(8, &[550], &moved),
+            Err(ActorActionRefusal::GeometryChanged)
+        ));
     }
 
     #[test]

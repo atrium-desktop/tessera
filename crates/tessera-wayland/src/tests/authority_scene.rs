@@ -1,6 +1,53 @@
 use super::*;
 
 #[test]
+fn sandbox_apps_share_a_background_workspace_without_switching_the_human_view() {
+    use tessera_primitives::WindowId;
+    let mut server = Server::new_without_listener().unwrap();
+    let domain = server
+        .create_agent_interaction_domain("Agent", SeatCapabilities::POINTER_KEYBOARD)
+        .unwrap()
+        .interaction_domain;
+    let current = server
+        .state
+        .workspaces
+        .current_workspace(server.state.output)
+        .unwrap();
+    let human = server.state.authority.register_client(None);
+    server.state.register_window(human, WindowId(1)).unwrap();
+    server.state.workspaces.place_toplevel(current, WindowId(1));
+    for id in [WindowId(2), WindowId(3)] {
+        server.reserve_interaction_domain_workspace(domain);
+        let client = server.state.authority.register_client(None);
+        server
+            .state
+            .client_initial_interaction_domains
+            .insert(client, domain);
+        server.state.register_window(client, id).unwrap();
+        assert!(server.state.place_domain_mirror(id));
+        assert!(!server.state.authority.seat_controls_window(HUMAN_SEAT, id));
+        assert_eq!(
+            server
+                .state
+                .workspaces
+                .current_workspace(server.state.output),
+            Some(current)
+        );
+    }
+    let workspace = server.state.workspaces.workspace_of(WindowId(2)).unwrap();
+    assert_ne!(workspace, current);
+    assert_eq!(
+        server.state.workspaces.workspace_of(WindowId(3)),
+        Some(workspace)
+    );
+    assert!(!server.state.place_domain_mirror(WindowId(1)));
+    assert_eq!(
+        server.state.workspaces.workspace_of(WindowId(1)),
+        Some(current)
+    );
+}
+
+#[test]
 fn agent_seat_lifecycle_is_fail_closed() {
     let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     // ADR-0147 D2: the environment-resolved runtime directory is
@@ -844,7 +891,7 @@ fn client_surface_order_keeps_each_window_tree_occluded_as_a_unit() {
     background_popup_child.parent = background_popup.as_mut();
     background_popup_child.width = 1;
     background_popup_child.height = 1;
-    background_popup_child.pixels = vec![0, 0, 0, 0xff];
+    background_popup_child.pixels = vec![0, 0, 0, 0xff].into();
     background_popup.children = vec![background_popup_child.as_mut()];
 
     state.surfaces = vec![
@@ -1003,7 +1050,7 @@ fn client_cursor_surface_snapshot_tracks_mapped_shm_cursor_only() {
     assert!(crate::server::client_cursor_surface_from_rec(&rec, hotspot).is_none());
 
     // Mapped SHM with pixels -> Some with exact metadata.
-    rec.pixels = vec![0xFF; 16 * 16 * 4];
+    rec.pixels = vec![0xFF; 16 * 16 * 4].into();
     let snap = crate::server::client_cursor_surface_from_rec(&rec, hotspot)
         .expect("mapped SHM cursor surface produces snapshot");
     assert_eq!(snap.id, 0x500);

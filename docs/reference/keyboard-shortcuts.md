@@ -110,12 +110,12 @@ the bottom, the defaults are:
 | Bottom edge center | Rest the pointer | Reveal a hidden Dock |
 | Top edge center | Rest the pointer | Show the Glance HUD |
 | Top-left corner | Click | Open or close the overview |
-| Last top-edge slot or top-right corner | Left-click | Open Control Center |
-| Last top-edge slot or top-right corner | Right-click | Open Notifications |
+| Top edge right-of-center (`after`) | Left-click | Open Control Center |
+| Top edge right-of-center (`after`) | Right-click | Open Notifications |
 | Bottom-right corner | Click | Show the desktop |
 
-On displays below 800 logical pixels wide, use the top-right corner or the
-keyboard shortcuts. The defaults follow `[dock] position`. Every zone is silent while a
+On displays narrower than 1200 logical pixels, use the keyboard shortcuts or
+rebind a slot that fits the display. The defaults follow `[dock] position`. Every zone is silent while a
 fullscreen window owns the output. Rebind or remove zones in
 [Settings → Hot Zones](settings.md#hot-zones) or with [`[hot_zones]`](config.md#hot-zones).
 

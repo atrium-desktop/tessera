@@ -123,7 +123,6 @@ fn window_feedback_follows_complete_mixed_backing_tree_before_modal() {
         },
         None,
         None,
-        None,
     );
     assert_eq!(
         surfaces,
@@ -137,6 +136,21 @@ fn window_feedback_follows_complete_mixed_backing_tree_before_modal() {
             painted(Shm(3), Some(WindowId(3)), true),
         ]
     );
+}
+
+#[test]
+fn preview_trees_preserve_mixed_order_and_omit_unowned_or_unlisted_surfaces() {
+    use OrderedSurfaceSource::{Dmabuf, Shm};
+    use tessera_primitives::WindowId;
+    let sources = ordered_surface_sources(&[11, 12, 20, 13, 30, 11], &[12, 20, 30, 40], &[11, 13]);
+    let trees = preview_trees(sources, |s| match s {
+        Shm(2) => None,
+        Shm(1) => Some(WindowId(2)),
+        _ => Some(WindowId(1)),
+    });
+    assert_eq!(trees.len(), 2);
+    assert_eq!(trees[&WindowId(1)], [Dmabuf(0), Shm(0), Dmabuf(1)]);
+    assert_eq!(trees[&WindowId(2)], [Shm(1)]);
 }
 
 #[test]
@@ -156,7 +170,6 @@ fn workspace_feedback_excludes_filtered_and_unordered_windows() {
             }))
         },
         Some(&filter),
-        None,
         None,
     );
     assert_eq!(
@@ -183,7 +196,6 @@ fn excluded_window_tree_and_feedback_leave_the_primary_pass_but_keep_shadow() {
                 _ => unreachable!(),
             }))
         },
-        None,
         None,
         Some(&excluded),
     );
@@ -213,7 +225,6 @@ fn excluded_overlay_window_keeps_its_shadow_anchor_in_z_order() {
             _ => unreachable!(),
         },
         None,
-        None,
         Some(&excluded),
     );
     assert_eq!(
@@ -233,7 +244,6 @@ fn unowned_surfaces_do_not_receive_window_feedback() {
     let surfaces = ordered_window_surfaces(
         vec![Shm(0), Shm(1)],
         |source| (source == Shm(0)).then_some(WindowId(1)),
-        None,
         None,
         None,
     );
@@ -485,7 +495,7 @@ fn shm_frame<'a>(
         width,
         height,
         generation: 1,
-        pixels: &[],
+        pixels: tessera_primitives::SurfaceBytes::Cpu(&[]),
         geometry,
         damage,
         damage_full,
@@ -524,6 +534,48 @@ fn shm_upload_plan_distinguishes_full_empty_and_region() {
 }
 
 #[test]
+fn preview_uploads_charge_actual_damage_and_leave_overflow_for_draw() {
+    use tessera_primitives::{Rect, SurfaceGeometry};
+
+    let device = optics_gfx::Device::new(true, &[], &[], 2).unwrap();
+    let surface = optics_gfx::Surface::offscreen_readback(&device, 320, 240).unwrap();
+    let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
+    let mut renderer = Renderer::new();
+    let initial = vec![0u8; 320 * 240 * 4];
+    let mut updated = initial.clone();
+    for row in updated.chunks_exact_mut(320 * 4).take(128) {
+        row[..256 * 4].fill(255);
+    }
+    let half_budget = [Rect::new(0, 0, 256, 128)];
+    let mut sources = [1, 2, 3, 4].map(|id| {
+        let mut source = shm_frame(320, 240, SurfaceGeometry::default(), &half_budget, true);
+        source.id = id;
+        source.pixels = tessera_primitives::SurfaceBytes::Cpu(&initial);
+        source
+    });
+    let mut draw = |renderer: &mut Renderer, sources: &[SurfacePixels<'_>]| {
+        let mut frame = surface.begin_frame().unwrap();
+        let session = canvas
+            .begin_session(&mut frame, optics_gfx::CanvasPassOptions::default())
+            .unwrap();
+        renderer.draw_toplevels(&device, &session, sources, (0.0, 0.0));
+        session.end().unwrap();
+        frame.submit().unwrap().present().unwrap();
+    };
+    draw(&mut renderer, &sources);
+    for source in &mut sources {
+        source.generation += 1;
+        source.pixels = tessera_primitives::SurfaceBytes::Cpu(&updated);
+        source.damage_full = source.id == 1;
+    }
+    renderer.prepare_pending_shm(&device, &sources);
+    let generations = |r: &Renderer| [1, 2, 3, 4].map(|id| r.cache[&id].generation);
+    assert_eq!(generations(&renderer), [1, 2, 2, 1]);
+    draw(&mut renderer, &sources);
+    assert_eq!(generations(&renderer), [2; 4]);
+}
+
+#[test]
 fn pending_flip_upload_reuses_the_texture_and_draw_reads_the_new_region() {
     use tessera_primitives::{Rect, SurfaceGeometry};
     let device = optics_gfx::Device::new(true, &[], &[], 2).unwrap();
@@ -536,7 +588,7 @@ fn pending_flip_upload_reuses_the_texture_and_draw_reads_the_new_region() {
     }
     let damage = [Rect::new(1, 1, 1, 1)];
     let mut source = shm_frame(4, 2, SurfaceGeometry::default(), &damage, true);
-    source.pixels = &pixels;
+    source.pixels = tessera_primitives::SurfaceBytes::Cpu(&pixels);
     let mut draw = |renderer: &mut Renderer, source: &SurfacePixels<'_>| {
         let mut frame = surface.begin_frame().unwrap();
         let session = canvas
@@ -558,7 +610,7 @@ fn pending_flip_upload_reuses_the_texture_and_draw_reads_the_new_region() {
     let handle = renderer.cache[&source.id].image.as_raw();
     let mut updated = pixels;
     updated[22] = 255;
-    source.pixels = &updated;
+    source.pixels = tessera_primitives::SurfaceBytes::Cpu(&updated);
     source.damage_full = false;
     source.generation += 1;
     renderer.prepare_pending_shm(&device, std::slice::from_ref(&source));
@@ -574,7 +626,7 @@ fn pending_flip_upload_reuses_the_texture_and_draw_reads_the_new_region() {
     // outside its committed footprint. They must never reach the output.
     source.geometry.output_clip = Some(Rect::new(1, 1, 1, 1));
     let opaque_white = [255u8; 32];
-    source.pixels = &opaque_white;
+    source.pixels = tessera_primitives::SurfaceBytes::Cpu(&opaque_white);
     source.damage_full = true;
     source.generation += 1;
     draw(&mut renderer, &source);

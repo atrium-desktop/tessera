@@ -28,8 +28,11 @@ use super::motion::{MotionInfo, MotionLibrary};
 /// Ratios are relative to the model's measured height, so one profile remains
 /// useful across VRMs with different authored scales. The renderer follows
 /// animated head translation while preserving this composition.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct VrmCamera {
+    pub yaw: f32,
+    pub pitch: f32,
     /// Vertical perspective field of view in degrees, in `(1, 179)`.
     pub vertical_fov_degrees: f32,
     /// Fraction of total model height visible in the square portrait.
@@ -38,6 +41,12 @@ pub struct VrmCamera {
     pub center_from_top_ratio: f32,
     /// Horizontal target offset as a fraction of total model height.
     pub horizontal_offset_ratio: f32,
+}
+
+impl Default for VrmCamera {
+    fn default() -> Self {
+        Self::new(28., 0.25, 0.48, 0.)
+    }
 }
 
 impl VrmCamera {
@@ -49,6 +58,8 @@ impl VrmCamera {
         horizontal_offset_ratio: f32,
     ) -> Self {
         Self {
+            yaw: 0.,
+            pitch: 0.,
             vertical_fov_degrees,
             visible_height_ratio,
             center_from_top_ratio,
@@ -56,7 +67,7 @@ impl VrmCamera {
         }
     }
 
-    fn validate(self) -> Result<Self, CameraError> {
+    pub(crate) fn validate(self) -> Result<Self, CameraError> {
         if !self.vertical_fov_degrees.is_finite()
             || !(1.0..179.0).contains(&self.vertical_fov_degrees)
         {
@@ -71,6 +82,9 @@ impl VrmCamera {
         if !self.horizontal_offset_ratio.is_finite() {
             return Err(CameraError::HorizontalOffset(self.horizontal_offset_ratio));
         }
+        if !(-180.0..=180.0).contains(&self.yaw) || !(-85.0..=85.0).contains(&self.pitch) {
+            return Err(CameraError::Orbit);
+        }
         Ok(self)
     }
 }
@@ -78,6 +92,7 @@ impl VrmCamera {
 /// Invalid caller-provided VRM camera parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CameraError {
+    Orbit,
     VerticalFov(f32),
     VisibleHeight(f32),
     CenterFromTop(f32),
@@ -87,6 +102,7 @@ pub enum CameraError {
 impl std::fmt::Display for CameraError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Orbit => f.write_str("invalid camera orbit"),
             Self::VerticalFov(v) => {
                 write!(
                     f,
@@ -196,6 +212,7 @@ impl From<CameraError> for VrmError {
 pub struct Model {
     scene: Scene,
     motions: MotionLibrary,
+    pose_changed: bool,
     bounds: Bounds,
     rest_head: Option<[f32; 3]>,
     camera: VrmCamera,
@@ -260,6 +277,7 @@ impl Model {
         let mut model = Self {
             scene,
             motions,
+            pose_changed: false,
             bounds,
             rest_head,
             camera,
@@ -312,6 +330,13 @@ impl Model {
         self.motions.current_name()
     }
 
+    pub(in crate::persona::portrait) fn idle(
+        &mut self,
+        binding: &crate::persona::portrait::Binding,
+    ) {
+        self.motions.bind_idle(binding);
+        self.pose_changed = true;
+    }
     pub fn play_motion(&mut self, name: &str) -> bool {
         self.motions.play(name)
     }
@@ -328,14 +353,25 @@ impl Model {
     /// Advance the selected clip and refresh the reusable GPU texture. Returns
     /// `Ok(false)` for a rest-pose model so hosts can stay event-driven.
     pub fn advance(&mut self, delta_seconds: f32) -> Result<bool, VrmError> {
-        if !self.motions.advance(delta_seconds) {
+        if !self.motions.advance(delta_seconds) && !self.pose_changed {
             return Ok(false);
         }
         self.render()?;
         Ok(true)
     }
 
+    pub(in crate::persona::portrait) fn preview(
+        &mut self,
+        camera: VrmCamera,
+        delta: f32,
+    ) -> Result<bool, VrmError> {
+        let camera = camera.validate()?;
+        self.pose_changed |= camera != self.camera;
+        self.camera = camera;
+        self.advance(delta)
+    }
     fn render(&mut self) -> Result<(), VrmError> {
+        self.pose_changed = false;
         if let Some((animation, elapsed, animation_path)) = self.motions.sample() {
             self.scene
                 .apply_animation(animation, elapsed, false)
@@ -471,13 +507,16 @@ fn framing_camera(
     ];
     // VRM's humanoid forward axis is -Z, so the camera belongs on the -Z
     // side looking toward +Z. A +Z eye shows the back of a conforming avatar.
+    let (sy, cy) = config.yaw.to_radians().sin_cos();
+    let (sp, cp) = config.pitch.to_radians().sin_cos();
+    let radius = frame.distance + frame.depth * 0.5;
     let eye = [
-        center[0],
-        center[1],
-        bounds.min[2] + tracking_offset[2] - frame.distance,
+        center[0] + radius * sy * cp,
+        center[1] + radius * sp,
+        center[2] - radius * cy * cp,
     ];
-    let near = (frame.distance - frame.depth * 1.5).max(0.01);
-    let far = frame.distance + frame.depth * 3.0 + 1.0;
+    let near = (radius - height).max(0.01);
+    let far = radius + height * 2.0 + 1.0;
     let fov_y = config.vertical_fov_degrees.to_radians();
     let mut camera = Camera::perspective(fov_y, aspect, near, far);
     camera.look_at(eye, center, [0.0, 1.0, 0.0]);

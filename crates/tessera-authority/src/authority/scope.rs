@@ -238,6 +238,16 @@ impl ActorScope {
             .is_some_and(|operations| operations.contains(&op))
     }
 
+    /// Desktop observations include all visible windows and mirrors. A resource
+    /// allowlist on any axis would be violated by a whole-output capture.
+    pub fn can_request_desktop_control(&self) -> bool {
+        self.windows.is_none()
+            && self.workspaces.is_none()
+            && self.outputs.is_none()
+            && self.interaction_domains.is_none()
+            && self.asks(ActorCapability::ControlDesktop)
+    }
+
     /// Decide one explicitly capability-classed Interaction Domain operation.
     /// Observation and action remain separate because the caller supplies the
     /// exact capability rather than relying on an ambient query permission.

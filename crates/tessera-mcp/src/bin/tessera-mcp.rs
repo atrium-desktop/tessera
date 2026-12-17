@@ -178,7 +178,7 @@ fn print_config() -> ExitCode {
     let command = serde_json::to_string(&executable.to_string_lossy()).expect("string JSON");
     println!(
         "[mcp.tessera]\ncommand = [{command}]\nenabled = true\nread_only = false\n\
-         environment = {{ TESSERA_MCP_INSTANCE_ID = \"{instance_id}\" }}"
+         environment = {{ TESSERA_MCP_MODE = \"workspace\", TESSERA_MCP_INSTANCE_ID = \"{instance_id}\" }}"
     );
     ExitCode::SUCCESS
 }

@@ -117,6 +117,28 @@ struct LiveScopeBinding {
 }
 
 impl LiveScopeBinding {
+    fn desktop_permitted(&self, scope: &Scope) -> bool {
+        self.principal.is_some()
+            && self.delegated_subject.is_none()
+            && scope.can_request_desktop_control()
+    }
+
+    fn output_authorized<H: Handler>(&self, handler: &H, generation: Option<u64>) -> bool {
+        let Some(scope) = self.resolve(handler) else {
+            return false;
+        };
+        match generation {
+            Some(epoch) => {
+                self.desktop_permitted(&scope)
+                    && handler.authorize_actor_session(self.session).is_ok()
+                    && self.principal.as_deref().is_some_and(|principal| {
+                        handler.desktop_generation(self.connection_id, principal) == Some(epoch)
+                    })
+            }
+            None => scope.pregrants(ActorCapability::CaptureOutput),
+        }
+    }
+
     fn resolve<H: Handler>(&self, handler: &H) -> Option<Scope> {
         effective_scope(
             handler,
@@ -269,6 +291,12 @@ enum Outbound {
         scope: LiveScopeBinding,
         authorized: Scope,
     },
+    DesktopObservation {
+        report: tessera_protocol::DesktopReport,
+        scope: LiveScopeBinding,
+        generation: u64,
+        deadline: std::time::Instant,
+    },
     ActorWait(writer::ActorWaitDelivery),
     Event(Event),
     /// Zero-copy fan-out for unified observability bus entries (ADR-0260):
@@ -285,6 +313,7 @@ enum Outbound {
         table: StreamSlotTable,
     },
     CaptureOutput {
+        desktop_generation: Option<u64>,
         payload: CaptureOutputPayload,
         lease_deadline: std::time::Instant,
         scope: LiveScopeBinding,
@@ -296,6 +325,7 @@ enum Outbound {
         authorized: Scope,
     },
     CaptureWindow {
+        desktop_generation: Option<u64>,
         payload: CaptureWindowPayload,
         lease_deadline: std::time::Instant,
         scope: LiveScopeBinding,
@@ -333,6 +363,9 @@ impl JournalBroadcaster {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|_, sender| {
+                if !journal_decodable(&entry, sender.version) {
+                    return true;
+                }
                 if let Some(topics) = &sender.topics
                     && !topics.contains(&entry.topic)
                 {

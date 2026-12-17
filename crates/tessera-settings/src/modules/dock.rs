@@ -7,8 +7,8 @@ use tessera_desktop::settings::SettingsSnapshot;
 use tessera_i18n::Message;
 
 use crate::module::{
-    ApplyPolicy, Kit, ModuleAvailability, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata,
-    PageTint, SettingsModule,
+    ApplyPolicy, Kit, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata, PageTint,
+    SettingsModule,
 };
 
 pub(crate) const DOCK_MODULE_ID: ModuleId = ModuleId::new("dock");
@@ -52,7 +52,6 @@ impl SettingsModule for DockModule {
             category: ModuleCategory::Personalization,
             keywords: &["dock", "minimize", "animation", "genie", "scale", "suck"],
             apply_policy: ApplyPolicy::Instant,
-            availability: ModuleAvailability::Available,
         }
     }
 
@@ -62,8 +61,12 @@ impl SettingsModule for DockModule {
             .iter()
             .position(|style| *style == self.settings.minimize_animation)
             .unwrap_or(0);
-        let changed = kit.group(frame, "dock-minimize", None, None, |group| {
-            group.segmented(
+        let (node, replay, changed) = kit.group(frame, "dock-minimize", None, None, |group| {
+            let (node, replay) = group.canvas(
+                Message::DockReplay,
+                (group.inner_width() * 0.52).clamp(160., 260.),
+            );
+            let changed = group.segmented(
                 "dock-minimize-animation",
                 i18n.text(Message::MinimizeAnimation),
                 None,
@@ -73,7 +76,9 @@ impl SettingsModule for DockModule {
                     i18n.text(Message::MinimizeAnimationScale),
                     i18n.text(Message::MinimizeAnimationSuck),
                 ],
-            )
+            );
+            group.note(None, i18n.text(Message::DockHint));
+            (node, replay, changed)
         });
         if changed {
             self.settings.minimize_animation = ANIMATIONS[selected.min(ANIMATIONS.len() - 1)];
@@ -81,6 +86,13 @@ impl SettingsModule for DockModule {
                 settings: self.settings,
             });
         }
+        kit.panel.set(Some((
+            node,
+            crate::kit::Panel::Dock {
+                style: self.settings.minimize_animation,
+                replay: replay || changed,
+            },
+        )));
     }
 
     fn update_settings(&mut self, snapshot: &SettingsSnapshot) {

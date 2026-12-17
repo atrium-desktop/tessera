@@ -1,7 +1,7 @@
 use crate::*;
 use std::collections::HashSet;
 use std::io::Write;
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd};
 
 // ----- zwp_linux_dmabuf_v1 ------------------------------------------------
 
@@ -262,7 +262,7 @@ fn format_table_bytes(pairs: &[(u32, u64)]) -> Vec<u8> {
     bytes
 }
 
-fn sealed_format_table_fd(bytes: &[u8]) -> std::io::Result<RawFd> {
+fn sealed_format_table_fd(bytes: &[u8]) -> std::io::Result<std::fs::File> {
     let fd = unsafe {
         memfd_create(
             c"tessera-dmabuf-feedback".as_ptr(),
@@ -273,8 +273,8 @@ fn sealed_format_table_fd(bytes: &[u8]) -> std::io::Result<RawFd> {
         return Err(std::io::Error::last_os_error());
     }
 
-    // SAFETY: `fd` is newly created and exclusively owned here. On every
-    // error `File` closes it; success transfers ownership to libwayland.
+    // SAFETY: `fd` is newly created and exclusively owned here. Returning
+    // `File` ensures the fd is closed after `wl_resource_post_event` dups it.
     let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
     file.write_all(bytes)?;
     let seals = F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE;
@@ -284,7 +284,7 @@ fn sealed_format_table_fd(bytes: &[u8]) -> std::io::Result<RawFd> {
             std::io::Error::last_os_error()
         );
     }
-    Ok(file.into_raw_fd())
+    Ok(file)
 }
 
 fn borrowed_wl_array<T>(values: &[T]) -> ffi::wl_array {
@@ -371,21 +371,23 @@ unsafe fn send_dmabuf_feedback_for(
         }
         let table = format_table_bytes(&pairs);
         let table_size = u32::try_from(table.len()).expect("dmabuf feedback table fits u32");
-        let table_fd = match sealed_format_table_fd(&table) {
-            Ok(fd) => fd,
+        let table_file = match sealed_format_table_fd(&table) {
+            Ok(file) => file,
             Err(error) => {
                 log::error!("[dmabuf] cannot create feedback format table: {error}");
                 return None;
             }
         };
 
-        // libwayland consumes/closes the fd after marshalling the event.
+        // libwayland dups the fd when marshalling the event and does not close
+        // the caller's fd, so `table_file` is dropped right after posting.
         ffi::wl_resource_post_event(
             feedback,
             ffi::ZWP_LINUX_DMABUF_FEEDBACK_V1_FORMAT_TABLE,
-            table_fd,
+            table_file.as_raw_fd(),
             table_size,
         );
+        drop(table_file);
 
         // `dev_t` is sent as an opaque native byte array. MAIN_DEVICE names
         // the renderer; a preferred SCANOUT tranche below targets the output's

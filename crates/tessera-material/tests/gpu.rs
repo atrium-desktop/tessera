@@ -247,3 +247,73 @@ fn frosted_and_liquid_glass_callout_beaks_sample_blurred_backdrop() {
         );
     }
 }
+
+#[test]
+fn workspace_glow_illuminates_four_cool_white_edges_without_touching_interior() {
+    let Ok(device) = optics_gfx::Device::new(true, &[], &[], 0) else {
+        eprintln!("skipping: no Vulkan device");
+        return;
+    };
+    let surface = optics_gfx::Surface::offscreen(&device, W, H).unwrap();
+    let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
+    let mut glow = tessera_material::WorkspaceGlowFilter::new(&device).unwrap();
+
+    let mut frame = surface.begin_frame().unwrap();
+    let output = glow
+        .apply(
+            &frame,
+            &tessera_material::WorkspaceGlowParams {
+                output_width: W,
+                output_height: H,
+                band_px: 20,
+                corner_radius: 10.0,
+                time_s: 1.25,
+                intensity: 1.0,
+                pulse: 0.25,
+                reduced_motion: false,
+            },
+        )
+        .expect("workspace glow dispatch");
+
+    let session = canvas
+        .begin_session(
+            &mut frame,
+            optics_gfx::CanvasPassOptions {
+                clear: Some(optics_gfx::rgba(0, 0, 0, 255)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    output.draw(&session);
+    session.end().unwrap();
+
+    frame.submit().unwrap().present().unwrap();
+
+    let mut pixels = vec![0u8; (W * H * 4) as usize];
+    surface.read_pixels(&mut pixels).unwrap();
+
+    // Every one of the four perimeter midpoints must glow cool-white
+    // (regardless of RGBA vs BGRA surface byte order).
+    for (label, x, y) in [
+        ("top", W / 2, 0),
+        ("bottom", W / 2, H - 1),
+        ("left", 0, H / 2),
+        ("right", W - 1, H / 2),
+    ] {
+        let p = pixel(&pixels, x, y);
+        let lo = p[0].min(p[2]);
+        let hi = p[0].max(p[2]);
+        assert!(
+            lo > 80 && p[1] >= lo && hi >= p[1],
+            "{label} edge pixel {p:?} should be a bright cool-white rim"
+        );
+    }
+
+    // Center interior pixel must be strictly untouched black.
+    let center = pixel(&pixels, W / 2, H / 2);
+    assert_eq!(
+        center,
+        [0, 0, 0, 255],
+        "workspace glow must leave interior pixels strictly untouched"
+    );
+}

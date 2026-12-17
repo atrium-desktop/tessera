@@ -283,6 +283,7 @@ pub enum NotificationSelector {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingNamespace {
+    Sounds,
     Any,
     Input,
     Display,
@@ -405,6 +406,7 @@ pub enum Action {
     // InteractionDomain mutations
     DomainCreate,
     DomainTransferControl,
+    DomainSetState,
     DomainSetObserver,
     DomainConfigure,
     DomainRevoke,

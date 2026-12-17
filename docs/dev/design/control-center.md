@@ -33,7 +33,7 @@ uses no space and has no hit targets.
   percentage above it. The audio reading and chevron open the same picker.
 - Now playing follows available sliders. Only the centered tray stays pinned
   below the scroll area, with app names on hover and paging on overflow.
-- Right-click the last top-edge slot or the top-right corner for Notifications.
+- Right-click the top edge's right-of-center (`after`) slot for Notifications.
   Left-click opens Control Center. Hovering reveals both actions.
 - Popups and history share the same card, spring and edge alignment.
   The newest five messages fit on a large output. Shorter outputs show

@@ -43,6 +43,7 @@ pub(super) struct ObservationDiscardRequest {
 }
 
 pub(super) struct IpcCommandRequest {
+    pub(super) desktop_generation: Option<u64>,
     pub(super) origin: tessera_protocol::Origin,
     pub(super) command: tessera_protocol::Command,
 }
@@ -51,6 +52,7 @@ pub(super) struct IpcCommandRequest {
 /// (ADR-0125), applied in order on the main loop; the reply carries the
 /// authoritative per-op receipt or a journal precondition conflict.
 pub(super) struct TransactRequest {
+    pub(super) desktop_generation: Option<u64>,
     pub(super) origin: tessera_protocol::Origin,
     pub(super) expected_journal_seq: Option<u64>,
     pub(super) expected_interaction_domain_revision: Option<u64>,

@@ -178,7 +178,14 @@ pub(crate) fn transform_pixels<'a>(
             }
             let src_off = (sy * width + sx) * BPP;
             let dst_off = (dy * new_w + dx) * BPP;
-            dst[dst_off..dst_off + BPP].copy_from_slice(&src[src_off..src_off + BPP]);
+            if let (Some(dst_px), Some(src_px)) = (
+                dst.get_mut(dst_off..dst_off + BPP),
+                src.get(src_off..src_off + BPP),
+            ) {
+                for (d, &s) in dst_px.iter_mut().zip(src_px) {
+                    *d = s;
+                }
+            }
         }
     }
     Cow::Owned(dst)

@@ -78,7 +78,7 @@ macro_rules! soft_limit {
 }
 
 /// The privileges that gate frame-loop CPU scheduling, memory lockdown,
-/// cgroup v2 memory-reclaim protection, and hardware GPU queue preemption
+/// cgroup v2 memory-reclaim protection, and elevated GPU queue priority
 /// (ADR-0280, ADR-0302, ADR-0305).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Privilege {
@@ -86,7 +86,7 @@ pub(crate) struct Privilege {
     nice: u64,
     memlock: u64,
     rttime: u64,
-    /// Effective `CAP_SYS_NICE` (Linux capability bit 23), required by DRM
+    /// Effective `CAP_SYS_NICE` (Linux capability bit 23), checked by some DRM
     /// Vulkan drivers to grant `VK_QUEUE_GLOBAL_PRIORITY_HIGH/REALTIME`.
     cap_sys_nice: bool,
     /// Ordered `(cgroup_name, memory_low_bytes)` chain from the top-level
@@ -373,10 +373,9 @@ pub(crate) fn diagnosis(privilege: &Privilege, plan: &SchedPlan) -> Option<Strin
     }
     if missing_gpu_cap {
         parts.push(
-            "effective CAP_SYS_NICE is absent; Vulkan DRM drivers require CAP_SYS_NICE to grant \
-             VK_QUEUE_GLOBAL_PRIORITY_HIGH/REALTIME for GPU preemption under 3D load. Grant it \
-             with `sudo setcap cap_sys_nice+ep /usr/bin/tessera` (and optionally `/usr/bin/tessera-shell` \
-             for shell-side GPU preemption)."
+            "effective CAP_SYS_NICE is absent. The driver may decline elevated Vulkan queue \
+             priority. Check the DRM queue priority log and the deployment instructions in \
+             tessera.service."
                 .to_string(),
         );
     }
@@ -577,8 +576,9 @@ mod tests {
         let message =
             diagnosis(&no_cap, &full_plan()).expect("missing CAP_SYS_NICE must be diagnosed");
         assert!(message.contains("CAP_SYS_NICE"), "{message}");
-        assert!(message.contains("setcap cap_sys_nice+ep"), "{message}");
-        // A nested session does not request realtime/GPU preemption and stays silent.
+        assert!(message.contains("tessera.service"), "{message}");
+        assert!(!message.contains("sudo"), "{message}");
+        // A nested session does not request realtime scheduling and stays silent.
         assert_eq!(diagnosis(&no_cap, &nested_plan()), None);
     }
 

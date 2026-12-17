@@ -92,11 +92,6 @@ const DETAIL_MIN_H: f32 = 520.0;
 /// Space a scrolling column leaves for its scrollbar.
 const SCROLL_GUTTER: f32 = 12.0;
 
-/// The panel explicitly owns its VRM composition. Keeping the parameters here
-/// lets another host choose a different crop without changing the VRM
-/// renderer or the shared portrait source policy.
-const AVATAR_CAMERA: tessera_avatar::persona::VrmCamera =
-    tessera_avatar::persona::VrmCamera::new(28.0, 0.25, 0.48, 0.0);
 /// Header avatar diameter.
 const AVATAR_SIZE: f32 = 40.0;
 
@@ -188,6 +183,8 @@ pub struct ControlCenter {
     reveal: Spring,
     /// Frames left in the post-settle retirement window (ADR-0227).
     retire_frames: u8,
+    /// Previous sheet footprint retired when the anchor changes while visible.
+    retired_sheet: Option<(Rect, u8)>,
     page: Page,
     /// The session strip (Suspend · Restart · Power off) under the header.
     session_open: bool,
@@ -288,7 +285,11 @@ impl ControlCenter {
             TrayProjection::new(device, handle)
         });
         let portrait_config = PortraitConfig::current();
-        let avatar = match Portrait::load_transactional(device, &portrait_config, AVATAR_CAMERA) {
+        let avatar = match Portrait::load_transactional(
+            device,
+            &portrait_config,
+            tessera_avatar::persona::VrmCamera::default(),
+        ) {
             Ok(loaded) => loaded,
             Err(error) => {
                 log::warn!("control-center: avatar load failed, using initials: {error}");
@@ -321,6 +322,7 @@ impl ControlCenter {
             rebuild: false,
             reveal: Spring::new(0.0),
             retire_frames: 0,
+            retired_sheet: None,
             page: Page::Main,
             session_open: false,
             preferences: None,
@@ -386,7 +388,7 @@ impl ControlCenter {
 
     /// Presented, or still repairing the pixels it last covered.
     fn active(&self) -> bool {
-        self.presented() || self.retire_frames > 0
+        self.presented() || self.retire_frames > 0 || self.retired_sheet.is_some()
     }
 
     fn reveal(&self) -> f32 {
@@ -423,10 +425,12 @@ impl ControlCenter {
         self.open = true;
         self.page = Page::Main;
         if surface == Sheet::Controls
-            && let Some(name) = self
-                .avatar
-                .as_mut()
-                .and_then(|avatar| avatar.play_random_action().map(str::to_owned))
+            && !self.reduced_motion
+            && let Some(name) = self.avatar.as_mut().and_then(|avatar| {
+                avatar
+                    .trigger(tessera_avatar::persona::portrait::Trigger::Controls)
+                    .map(str::to_owned)
+            })
         {
             log::debug!("control-center: playing avatar action {name:?}");
         }
@@ -496,6 +500,8 @@ impl ControlCenter {
         // interleave with output render passes.
         if self.open
             && self.surface == Sheet::Controls
+            && !self.reduced_motion
+            && self.page == Page::Main
             && self.avatar.as_ref().is_some_and(Portrait::is_animated)
             && let Some(avatar) = &mut self.avatar
             && let Err(error) = avatar.advance(dt)
@@ -531,18 +537,14 @@ impl ControlCenter {
         let Some(device) = &self.device else {
             return;
         };
-        let previous_motion = self
-            .avatar
-            .as_ref()
-            .and_then(Portrait::current_motion)
-            .map(str::to_owned);
-        match Portrait::load_transactional(device, &self.portrait_config, AVATAR_CAMERA) {
+        match Portrait::load_transactional(
+            device,
+            &self.portrait_config,
+            tessera_avatar::persona::VrmCamera::default(),
+        ) {
             Ok(Some(mut replacement)) => {
-                let restored = previous_motion
-                    .as_deref()
-                    .is_some_and(|name| replacement.play_motion(name));
-                if !restored && self.open {
-                    replacement.play_random_action();
+                if self.open && self.surface == Sheet::Controls && !self.reduced_motion {
+                    replacement.trigger(tessera_avatar::persona::portrait::Trigger::Controls);
                 }
                 self.avatar = Some(replacement);
                 self.avatar_warned = false;
@@ -595,6 +597,12 @@ impl ControlCenter {
         let was_moving = !self.reveal_settled();
         self.reveal
             .advance_substep(self.reveal_target(), REVEAL_SPRING, dt, 1.0 / 60.0, reduced);
+        if let Some((_, frames)) = &mut self.retired_sheet {
+            *frames = frames.saturating_sub(1);
+            if *frames == 0 {
+                self.retired_sheet = None;
+            }
+        }
         if !self.reveal_settled() {
             self.retire_frames = 0;
         } else if was_moving {
@@ -639,6 +647,8 @@ impl ControlCenter {
     fn avatar_animating(&self) -> bool {
         (self.open
             && self.surface == Sheet::Controls
+            && !self.reduced_motion
+            && self.page == Page::Main
             && self.avatar.as_ref().is_some_and(Portrait::is_animated))
             || self.avatar_reload_pending()
     }
@@ -738,6 +748,8 @@ impl ControlCenter {
 
     /// Resolve and cache the sheet for `display`.
     fn resolve_sheet(&mut self, display: (f32, f32)) -> SheetLayout {
+        let prev = self.sheet;
+        let had_display = self.display.0 > 0.0 && self.display.1 > 0.0;
         self.display = display;
         let height = match self.surface {
             Sheet::Controls => self.controls_natural_height(),
@@ -747,6 +759,9 @@ impl ControlCenter {
             }
         };
         self.sheet = sheet_layout(display, self.reserved, height, self.anchor());
+        if had_display && self.presented() && prev.anchor != self.sheet.anchor {
+            self.retired_sheet = Some((prev.footprint(self.halo_reach()), RETIRE_FRAMES));
+        }
         self.sheet
     }
 
@@ -823,6 +838,10 @@ impl ControlCenter {
 mod presentation;
 
 impl Chrome for ControlCenter {
+    fn layer(&self) -> crate::ChromeLayer {
+        crate::ChromeLayer::Modal
+    }
+
     fn hot_zone_capability(&self) -> Option<tessera_desktop::hot_zone::HotZoneCapability> {
         Some(tessera_desktop::hot_zone::HotZoneTarget::ControlCenter.capability())
     }
@@ -1030,6 +1049,9 @@ impl Chrome for ControlCenter {
             ChromeUpdate::AppCatalog(catalog) => self.icons = catalog.icons.clone(),
             ChromeUpdate::SystemStatus(status) => self.status = status.clone(),
             ChromeUpdate::Appearance(design) => self.design = *design,
+            ChromeUpdate::HotZones(policy) => {
+                self.anchors = policy.sheet_anchors();
+            }
             ChromeUpdate::Settings(snapshot) => {
                 self.anchors = snapshot.hot_zones.sheet_anchors();
                 self.preferences = Some(snapshot.preferences.clone());
@@ -1060,7 +1082,7 @@ impl Chrome for ControlCenter {
     }
 
     fn damage_pending(&self) -> bool {
-        self.retire_frames > 0
+        self.retire_frames > 0 || self.retired_sheet.is_some()
     }
 
     fn damage_regions(&self, _windows: &[Window], _display: (f32, f32)) -> Option<Vec<Rect>> {
@@ -1080,6 +1102,9 @@ impl ControlCenter {
     /// slide, plus the tray popover.
     fn footprint(&self) -> Option<Vec<Rect>> {
         let mut rects = vec![self.sheet.footprint(self.halo_reach())];
+        if let Some((retired, _)) = self.retired_sheet {
+            rects.push(retired);
+        }
         if self.menu_open_for.is_some()
             && let Some(key) = self.menu_open_for.as_deref()
             && let Some(cache) = &self.menu_cache

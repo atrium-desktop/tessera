@@ -1,49 +1,35 @@
 //! The built-in module set, in stable sidebar order.
 
-use tessera_design::icons::Glyph;
-use tessera_i18n::Message;
-
-use crate::module::{
-    ApplyPolicy, ModuleAvailability, ModuleCategory, ModuleId, ModuleMetadata, ModuleRegistry,
-    PageTint,
-};
+use crate::module::ModuleRegistry;
 use crate::modules::{
     AccessibilityModule, AppearanceModule, DisplayModule, DockModule, HotZonesModule, InputModule,
-    PowerModule, UnavailableModule,
+    PowerModule, SoundModule, UsersModule,
 };
 
 /// Construct the built-in module set in stable navigation order.
 pub fn builtin_modules() -> ModuleRegistry {
+    with_device(crate::app::device::Device::default())
+}
+
+pub(crate) fn with_device(device: crate::app::device::Device) -> ModuleRegistry {
+    with_local_data(device, UsersModule::new(String::new(), Vec::new()))
+}
+
+pub(crate) fn with_local_data(
+    device: crate::app::device::Device,
+    users: UsersModule,
+) -> ModuleRegistry {
     let mut modules = ModuleRegistry::default();
     modules.register(DisplayModule::new());
     modules.register(InputModule::new());
     modules.register(PowerModule::new());
     modules.register(AppearanceModule::new());
+    modules.register(SoundModule::default());
     modules.register(DockModule::new());
     modules.register(HotZonesModule::default());
     modules.register(AccessibilityModule::new());
-    modules.register(UnavailableModule::new(ModuleMetadata {
-        id: ModuleId::new("users"),
-        title: Message::UserAccounts,
-        summary: Message::UserAccountsDescription,
-        icon: Glyph::Users.id(),
-        tint: PageTint::Orange,
-        category: ModuleCategory::System,
-        keywords: &["users", "accounts", "password", "avatar", "administrator"],
-        apply_policy: ApplyPolicy::Explicit,
-        availability: ModuleAvailability::BackendUnavailable,
-    }));
-    modules.register(UnavailableModule::new(ModuleMetadata {
-        id: ModuleId::new("window-rules"),
-        title: Message::WindowRules,
-        summary: Message::WindowRulesDescription,
-        icon: Glyph::Grid.id(),
-        tint: PageTint::Pink,
-        category: ModuleCategory::System,
-        keywords: &["window", "rules", "application", "workspace", "floating"],
-        apply_policy: ApplyPolicy::Explicit,
-        availability: ModuleAvailability::BackendUnavailable,
-    }));
+    modules.register(users);
+    modules.register(crate::modules::AboutModule(device));
     modules
 }
 
@@ -52,6 +38,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+    use crate::module::{ModuleCategory, ModuleId};
 
     #[test]
     fn built_in_modules_have_stable_routes() {
@@ -66,11 +53,12 @@ mod tests {
                 "input",
                 "power",
                 "appearance",
+                "sound",
                 "dock",
                 "hot-zones",
                 "accessibility",
                 "users",
-                "window-rules"
+                "about"
             ]
         );
     }
@@ -82,42 +70,22 @@ mod tests {
         let modules = builtin_modules();
         let ids: HashSet<_> = modules.metadata().map(|module| module.id).collect();
         assert_eq!(ids.len(), modules.len());
-        assert_eq!(modules.len(), 9);
+        assert_eq!(modules.len(), 10);
     }
 
     #[test]
     fn a_duplicate_registration_is_refused_not_shadowing() {
         let mut modules = builtin_modules();
         let before = modules.len();
-        let accepted = modules.register(UnavailableModule::new(ModuleMetadata {
-            id: ModuleId::new("display"),
-            title: Message::Display,
-            summary: Message::DisplayDescription,
-            icon: Glyph::Monitor.id(),
-            tint: PageTint::Blue,
-            category: ModuleCategory::Hardware,
-            keywords: &[],
-            apply_policy: ApplyPolicy::Explicit,
-            availability: ModuleAvailability::BackendUnavailable,
-        }));
-        assert!(!accepted);
+        assert!(!modules.register(DisplayModule::new()));
         assert_eq!(modules.len(), before);
-        assert_eq!(
-            modules
-                .get(ModuleId::new("display"))
-                .map(|m| m.availability),
-            Some(ModuleAvailability::Available)
-        );
     }
 
     #[test]
     fn deep_links_resolve_case_insensitively() {
         let modules = builtin_modules();
         assert_eq!(modules.resolve("Display"), Some(ModuleId::new("display")));
-        assert_eq!(
-            modules.resolve(" window-rules "),
-            Some(ModuleId::new("window-rules"))
-        );
+        assert_eq!(modules.resolve(" window-rules "), None);
         assert_eq!(modules.resolve("nonexistent"), None);
     }
 

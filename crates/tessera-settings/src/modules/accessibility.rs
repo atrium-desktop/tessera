@@ -4,8 +4,8 @@ use tessera_desktop::settings::{DesktopPreferences, SettingsAction, SettingsSnap
 use tessera_i18n::Message;
 
 use crate::module::{
-    ApplyPolicy, Kit, ModuleAvailability, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata,
-    PageTint, SettingsModule,
+    ApplyPolicy, Kit, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata, PageTint,
+    SettingsModule,
 };
 
 pub(crate) const ACCESSIBILITY_MODULE_ID: ModuleId = ModuleId::new("accessibility");
@@ -51,7 +51,6 @@ impl SettingsModule for AccessibilityModule {
                 "daltonism",
             ],
             apply_policy: ApplyPolicy::Instant,
-            availability: ModuleAvailability::Available,
         }
     }
 

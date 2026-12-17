@@ -268,4 +268,15 @@ pub mod drm;
 pub mod headless;
 pub mod host;
 pub mod nested;
+mod poll;
 pub mod sync;
+
+fn monotonic_time() -> Option<std::time::Duration> {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock_gettime writes a timespec into valid stack storage.
+    (unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) } == 0)
+        .then(|| std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32))
+}

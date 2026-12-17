@@ -5,8 +5,8 @@
 //! types, and a breaking change to the public contract must fail here.
 
 use tessera_composite::presentation::{
-    OverlayChange, OverlayPlacement, OverlayPlaneFacts, OverlaySceneFacts, OverlayState,
-    OverlaySurfaceFacts, plan_overlay,
+    AuxPlaneChange, AuxPlaneFacts, AuxPlanePlacement, AuxPlaneRole, AuxPlaneState,
+    OverlaySceneFacts, OverlaySurfaceFacts, plan_overlay,
 };
 use tessera_desktop::window::WindowId;
 use tessera_primitives::Rect;
@@ -59,8 +59,8 @@ fn candidate() -> SurfaceDmabuf {
     }
 }
 
-fn plane() -> OverlayPlaneFacts {
-    OverlayPlaneFacts {
+fn plane() -> AuxPlaneFacts {
+    AuxPlaneFacts {
         available: true,
         format_supported: true,
         modifier_supported: true,
@@ -72,29 +72,29 @@ fn plane() -> OverlayPlaneFacts {
 #[test]
 fn accepted_plan_becomes_a_placement_and_buffer_updates_do_not_repaint_primary() {
     let plan = plan_overlay(scene(), Some(surface()), Some(&candidate()), plane());
-    let placement = OverlayPlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480))
+    let placement = AuxPlanePlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480))
         .expect("accepted plan must become a placement");
     assert_eq!(placement.window, WindowId(7));
     assert_eq!(placement.surface_id, 11);
 
-    let mut state = OverlayState::default();
+    let mut state = AuxPlaneState::default();
     assert_eq!(
         state.reconcile(Some(placement.clone())),
-        OverlayChange::Activated
+        AuxPlaneChange::Activated
     );
-    assert!(OverlayChange::Activated.requires_primary_repaint());
+    assert!(AuxPlaneChange::Activated.requires_primary_repaint());
 
-    let next_buffer = OverlayPlacement {
+    let next_buffer = AuxPlanePlacement {
         window: placement.window,
         surface_id: 12,
         output: placement.output.clone(),
         target: placement.target,
         zpos: placement.zpos,
-        underlay: false,
+        role: AuxPlaneRole::AbovePrimary,
         primary_zpos: None,
     };
-    assert_eq!(state.reconcile(Some(next_buffer)), OverlayChange::Updated);
-    assert!(!OverlayChange::Updated.requires_primary_repaint());
+    assert_eq!(state.reconcile(Some(next_buffer)), AuxPlaneChange::Updated);
+    assert!(!AuxPlaneChange::Updated.requires_primary_repaint());
     assert_eq!(state.active().map(|active| active.surface_id), Some(12));
 }
 
@@ -102,27 +102,27 @@ fn accepted_plan_becomes_a_placement_and_buffer_updates_do_not_repaint_primary()
 fn movement_repaints_primary_and_rejected_plan_never_activates() {
     let plan = plan_overlay(scene(), Some(surface()), Some(&candidate()), plane());
     let placement =
-        OverlayPlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480)).unwrap();
-    let mut state = OverlayState::default();
+        AuxPlanePlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480)).unwrap();
+    let mut state = AuxPlaneState::default();
     assert_eq!(
         state.reconcile(Some(placement.clone())),
-        OverlayChange::Activated
+        AuxPlaneChange::Activated
     );
 
-    let moved = OverlayPlacement {
+    let moved = AuxPlanePlacement {
         target: rect(300, 40, 640, 480),
         ..placement
     };
-    assert_eq!(state.reconcile(Some(moved)), OverlayChange::Replaced);
-    assert!(OverlayChange::Replaced.requires_primary_repaint());
+    assert_eq!(state.reconcile(Some(moved)), AuxPlaneChange::Replaced);
+    assert!(AuxPlaneChange::Replaced.requires_primary_repaint());
 
     let mut rejected_scene = scene();
     rejected_scene.session_locked = true;
     let rejected = plan_overlay(rejected_scene, Some(surface()), Some(&candidate()), plane());
     assert!(
-        OverlayPlacement::from_plan(&rejected, "DP-1".into(), rect(100, 100, 640, 480)).is_none()
+        AuxPlanePlacement::from_plan(&rejected, "DP-1".into(), rect(100, 100, 640, 480)).is_none()
     );
-    assert_eq!(state.reconcile(None), OverlayChange::Deactivated);
+    assert_eq!(state.reconcile(None), AuxPlaneChange::Deactivated);
     assert!(state.active().is_none());
 }
 
@@ -146,13 +146,13 @@ fn floating_shadowed_window_is_an_overlay_candidate_until_feedback_modulates_it(
 
     let plan = plan_overlay(scene(), Some(facts(&window)), Some(&candidate()), plane());
     assert!(
-        OverlayPlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480)).is_some(),
+        AuxPlanePlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480)).is_some(),
         "a shadowed floating window must reach TEST_ONLY"
     );
 
     window.suspended_by_modal = true;
     let plan = plan_overlay(scene(), Some(facts(&window)), Some(&candidate()), plane());
-    assert!(OverlayPlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480)).is_none());
+    assert!(AuxPlanePlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480)).is_none());
 }
 
 #[test]
@@ -196,7 +196,7 @@ fn unified_presentation_policy_and_per_output_plane_state_contract() {
     let mut state = PerOutputPlaneState::default();
     assert_eq!(
         state.reconcile_output("DP-1", Some(placement.clone())),
-        OverlayChange::Activated
+        AuxPlaneChange::Activated
     );
     assert!(state.active_for("DP-1").is_some());
     assert!(state.active_for("DP-2").is_none());
@@ -215,21 +215,21 @@ fn unified_presentation_policy_and_per_output_plane_state_contract() {
     // Multi-output simultaneous reconciliation: DP-1 runs Overlay while DP-2
     // runs Underlay independently, and both surface IDs are reported together
     // for damage splitting.
-    let dp2_underlay = OverlayPlacement {
+    let dp2_underlay = AuxPlanePlacement {
         window: WindowId(9),
         surface_id: 42,
         output: "DP-2".into(),
         target: rect(1920, 0, 1280, 720),
         zpos: Some(0),
-        underlay: true,
+        role: AuxPlaneRole::BelowPrimary,
         primary_zpos: Some(1),
     };
     let mut wanted = std::collections::BTreeMap::new();
     wanted.insert("DP-1".into(), placement);
     wanted.insert("DP-2".into(), dp2_underlay);
     let changes = state.reconcile_outputs(wanted);
-    assert_eq!(changes.get("DP-1"), Some(&OverlayChange::Updated));
-    assert_eq!(changes.get("DP-2"), Some(&OverlayChange::Activated));
+    assert_eq!(changes.get("DP-1"), Some(&AuxPlaneChange::Updated));
+    assert_eq!(changes.get("DP-2"), Some(&AuxPlaneChange::Activated));
     let mut ids = state.active_surface_ids();
     ids.sort_unstable();
     assert_eq!(ids, vec![11, 42]);
@@ -276,7 +276,7 @@ fn desktop_occlusion_tracks_mixed_buffers_and_yields_to_plane_ownership() {
         width: 320,
         height: 240,
         generation: 1,
-        pixels: &[],
+        pixels: tessera_primitives::SurfaceBytes::Cpu(&[]),
         format_opaque: false,
         geometry: Default::default(),
         damage: &[],

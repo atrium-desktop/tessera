@@ -441,6 +441,7 @@ impl Handler for TestHandler {
             }
             SettingsAction::SetIdle { settings } => snapshot.idle = settings,
             SettingsAction::SetHotZones { bindings } => snapshot.hot_zones.bindings = bindings,
+            SettingsAction::SetSounds { settings } => snapshot.sounds = settings,
             SettingsAction::SetDock { settings } => snapshot.dock = settings,
             SettingsAction::SetWallpaper { settings } => snapshot.wallpaper = settings,
         }

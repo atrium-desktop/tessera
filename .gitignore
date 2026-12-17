@@ -2,6 +2,8 @@
 /kimi-export-*.md
 /codex-session-*.md
 /.cargo/config.toml
+/.cargo/config
+/work/
 /.muta/
 
 # Local backup bundle from the license-rewrite safety step

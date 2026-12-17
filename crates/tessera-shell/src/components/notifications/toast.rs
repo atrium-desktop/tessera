@@ -221,6 +221,9 @@ impl Chrome for Toast {
             ChromeUpdate::ModalReserved(reserved) => self.reserved = reserved,
             ChromeUpdate::Appearance(design) => self.design = *design,
             ChromeUpdate::ReducedMotion(flag) => self.reduced_motion = flag,
+            ChromeUpdate::HotZones(policy) => {
+                self.anchor = policy.sheet_anchors().notifications;
+            }
             ChromeUpdate::Settings(snapshot) => {
                 self.anchor = snapshot.hot_zones.sheet_anchors().notifications
             }
@@ -408,11 +411,8 @@ mod tests {
         let owned = Toast::new().band((1920.0, 1080.0), 2, halo).unwrap();
         assert_eq!(owned.h, bare.h + halo);
         assert_eq!(owned.x, bare.x - halo);
-        assert_eq!(
-            bare.x + bare.w,
-            1920.0 - crate::component::SCREEN_CORNER_INSET
-        );
-        assert_eq!(owned.x + owned.w, 1920.0, "the band still runs to the edge");
+        assert_eq!(bare.x + bare.w * 0.5, 1200.0);
+        assert_eq!(owned.x + owned.w, bare.x + bare.w + halo);
         assert!(Toast::new().band((1920.0, 1080.0), 0, halo).is_none());
     }
 
@@ -444,7 +444,11 @@ mod tests {
                 display,
                 Reserved::default(),
                 stack.height + 64.,
-                SheetAnchor { edge, position },
+                SheetAnchor {
+                    edge,
+                    position,
+                    corner: false,
+                },
             );
             assert_eq!(sheet.anchor, history.anchor);
             assert_eq!(sheet.card.x, history.card.x);

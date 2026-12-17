@@ -30,11 +30,21 @@ impl Rect {
         }
     }
 
+    // A client can request maximal damage starting at a nonzero offset.
+    // Preserve the exclusive edge until clipping, even beyond i32::MAX.
+    fn right_edge(&self) -> i64 {
+        i64::from(self.origin.x) + i64::from(self.size.w)
+    }
+
+    fn bottom_edge(&self) -> i64 {
+        i64::from(self.origin.y) + i64::from(self.size.h)
+    }
+
     pub fn contains(&self, p: Point) -> bool {
         p.x >= self.origin.x
             && p.y >= self.origin.y
-            && p.x < self.origin.x + self.size.w
-            && p.y < self.origin.y + self.size.h
+            && i64::from(p.x) < self.right_edge()
+            && i64::from(p.y) < self.bottom_edge()
     }
 
     /// A degenerate (zero-area) rectangle covers no pixels.
@@ -47,13 +57,10 @@ impl Rect {
     pub fn intersect(&self, other: Rect) -> Option<Rect> {
         let x0 = self.origin.x.max(other.origin.x);
         let y0 = self.origin.y.max(other.origin.y);
-        let x1 = (self.origin.x + self.size.w).min(other.origin.x + other.size.w);
-        let y1 = (self.origin.y + self.size.h).min(other.origin.y + other.size.h);
-        if x1 <= x0 || y1 <= y0 {
-            None
-        } else {
-            Some(Rect::new(x0, y0, x1 - x0, y1 - y0))
-        }
+        let w = self.right_edge().min(other.right_edge()) - i64::from(x0);
+        let h = self.bottom_edge().min(other.bottom_edge()) - i64::from(y0);
+        // A nonempty intersection is no wider or taller than either input.
+        (w > 0 && h > 0).then(|| Rect::new(x0, y0, w as i32, h as i32))
     }
 
     /// The smallest rectangle covering both this rectangle and `other`. An
@@ -80,14 +87,21 @@ impl Rect {
     /// every occluder's coverage from a target window leaves a non-empty set
     /// exactly when some part of the target is still visible.
     pub fn subtract(&self, hole: Rect) -> Vec<Rect> {
+        let mut out = Vec::new();
+        self.subtract_into(hole, &mut out);
+        out
+    }
+
+    /// Append the disjoint remainder to reusable scratch storage.
+    pub fn subtract_into(&self, hole: Rect, out: &mut Vec<Rect>) {
         if self.is_empty() || hole.is_empty() {
-            return vec![*self];
+            out.push(*self);
+            return;
         }
         let Some(clip) = self.intersect(hole) else {
-            // No overlap: nothing removed.
-            return vec![*self];
+            out.push(*self);
+            return;
         };
-        let mut out = Vec::with_capacity(4);
         let Self {
             origin: Point { x: sx, y: sy },
             size: Size { w: sw, h: sh },
@@ -110,7 +124,6 @@ impl Rect {
             let y = clip.origin.y + clip.size.h;
             out.push(Rect::new(clip.origin.x, y, clip.size.w, -bottom));
         }
-        out
     }
 
     /// Whether `self` is entirely covered by the union of `occluders`. A
@@ -121,21 +134,29 @@ impl Rect {
         if self.is_empty() {
             return true;
         }
+        // Most windows have an exposed top-left pixel. A single uncovered
+        // point disproves coverage without constructing a region.
+        if !occluders
+            .iter()
+            .any(|r| !r.is_empty() && r.contains(self.origin))
+        {
+            return false;
+        }
         let mut fragments = vec![self];
+        let mut next = Vec::new();
         for &occluder in occluders {
-            if occluder.is_empty() {
+            if occluder.is_empty() || self.intersect(occluder).is_none() {
                 continue;
             }
-            let mut next = Vec::new();
-            for fragment in fragments {
-                next.extend(fragment.subtract(occluder));
+            for fragment in fragments.drain(..) {
+                fragment.subtract_into(occluder, &mut next);
             }
-            fragments = next;
-            if fragments.is_empty() {
+            if next.is_empty() {
                 return true;
             }
+            std::mem::swap(&mut fragments, &mut next);
         }
-        fragments.is_empty()
+        false
     }
 }
 
@@ -724,6 +745,35 @@ impl SurfaceGeometry {
             .unwrap_or(Rect::new(0, 0, 0, 0))
     }
 }
+/// Storage allocated by the renderer for a retained, tightly packed snapshot.
+/// A pending device read must make writes fail without blocking the server.
+pub trait UploadStorage: std::any::Any {
+    fn bytes(&self) -> &[u8];
+    fn try_write(&mut self) -> Option<&mut [u8]>;
+}
+
+/// The renderer may decline a request without affecting the client commit.
+pub type SnapshotAllocator = Box<dyn Fn(usize) -> Option<Box<dyn UploadStorage>>>;
+
+/// A surface always exposes its CPU-readable bytes. Only an upload-backed
+/// snapshot can also be submitted directly by its allocating renderer.
+#[derive(Clone, Copy)]
+pub enum SurfaceBytes<'a> {
+    Cpu(&'a [u8]),
+    Upload(&'a dyn UploadStorage),
+}
+
+impl std::ops::Deref for SurfaceBytes<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Cpu(bytes) => bytes,
+            Self::Upload(storage) => storage.bytes(),
+        }
+    }
+}
+
 /// A borrowed view of a surface's current contents, handed from the server to
 /// the renderer. Pixels are tightly packed BGRA8 (`stride == width * 4`).
 /// `generation` increments on every new commit so the renderer can cache the
@@ -738,7 +788,7 @@ pub struct SurfacePixels<'a> {
     pub width: i32,
     pub height: i32,
     pub generation: u64,
-    pub pixels: &'a [u8],
+    pub pixels: SurfaceBytes<'a>,
     /// True when the committed snapshot guarantees opaque alpha (XRGB or
     /// opaque single-pixel content). Presentation opacity still applies.
     pub format_opaque: bool,

@@ -651,3 +651,181 @@ impl FrostedImage<'_> {
         }
     }
 }
+
+// -----------------------------------------------------------------------------
+// Workspace Edge Glow (ADR-0315)
+// -----------------------------------------------------------------------------
+
+/// Parameters for the minimalist cool-white workspace perimeter glow shader
+/// (ADR-0315).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorkspaceGlowParams {
+    /// Full physical output width in pixels.
+    pub output_width: u32,
+    /// Full physical output height in pixels.
+    pub output_height: u32,
+    /// Inward glow strip thickness in physical pixels.
+    pub band_px: u32,
+    /// Rounded screen-corner SDF radius in physical pixels.
+    pub corner_radius: f32,
+    /// Monotonic animation phase in seconds.
+    pub time_s: f32,
+    /// Overall visibility / fade `[0.0, 1.0]`.
+    pub intensity: f32,
+    /// Transient boost `[0.0, 1.0]` when an Agent action fires.
+    pub pulse: f32,
+    /// When `true`, renders a calm static cool-white perimeter glow.
+    pub reduced_motion: bool,
+}
+
+impl Default for WorkspaceGlowParams {
+    fn default() -> Self {
+        Self {
+            output_width: 0,
+            output_height: 0,
+            band_px: 36,
+            corner_radius: 18.0,
+            time_s: 0.0,
+            intensity: 1.0,
+            pulse: 0.0,
+            reduced_motion: false,
+        }
+    }
+}
+
+/// Minimalist cool-white perimeter glow filter for active Workspace Agent
+/// Interaction Domains (ADR-0315).
+///
+/// Dispatches compute work only across four disjoint border strips packed into
+/// two compact slabs so interior pixels incur zero VRAM, compute, or overdraw.
+pub struct WorkspaceGlowFilter {
+    raw: *mut sys::tessera_material_workspace_glow_filter,
+}
+
+impl WorkspaceGlowFilter {
+    pub fn new(device: &optics_gfx::Device) -> Result<Self, Error> {
+        let mut raw = std::ptr::null_mut();
+        Error::check_raw(unsafe {
+            sys::tessera_material_workspace_glow_filter_create(device.as_raw(), &mut raw)
+        })?;
+        Ok(Self { raw })
+    }
+
+    pub fn apply<'filter>(
+        &'filter mut self,
+        frame: &optics_gfx::Frame<'_>,
+        params: &WorkspaceGlowParams,
+    ) -> Result<WorkspaceGlowOutput<'filter>, Error> {
+        let desc = sys::tessera_material_workspace_glow_desc {
+            type_: sys::tessera_material_struct_type::TESSERA_MATERIAL_TYPE_WORKSPACE_GLOW_DESC,
+            next: std::ptr::null(),
+            output_width: params.output_width,
+            output_height: params.output_height,
+            band_px: params.band_px,
+            corner_radius: params.corner_radius,
+            time_s: params.time_s,
+            intensity: params.intensity,
+            pulse: params.pulse,
+            reduced_motion: u32::from(params.reduced_motion),
+        };
+        let mut out = sys::tessera_material_workspace_glow_output::default();
+        let opts = sys::tessera_material_workspace_glow_apply_opts {
+            frame: frame.as_raw(),
+            desc: &desc,
+            out: &mut out,
+        };
+        Error::check_raw(unsafe {
+            sys::tessera_material_workspace_glow_filter_apply(self.raw, &opts)
+        })?;
+        Ok(WorkspaceGlowOutput {
+            horiz: out.horiz,
+            vert: out.vert,
+            output_width: out.output_width,
+            output_height: out.output_height,
+            band_px: out.band_px,
+            inner_height: out.inner_height,
+            _filter: PhantomData,
+        })
+    }
+}
+
+impl Drop for WorkspaceGlowFilter {
+    fn drop(&mut self) {
+        unsafe { sys::tessera_material_workspace_glow_filter_release(self.raw) };
+    }
+}
+
+/// Borrowed output of a [`WorkspaceGlowFilter`] application.
+pub struct WorkspaceGlowOutput<'filter> {
+    horiz: *mut sys::optics_gfx_image,
+    vert: *mut sys::optics_gfx_image,
+    output_width: u32,
+    output_height: u32,
+    band_px: u32,
+    inner_height: u32,
+    _filter: PhantomData<&'filter mut WorkspaceGlowFilter>,
+}
+
+impl WorkspaceGlowOutput<'_> {
+    /// Draw the four disjoint border strips onto `canvas` in output physical
+    /// pixel coordinates, leaving interior pixels untouched.
+    pub fn draw(&self, canvas: &optics_gfx::CanvasCommands<'_>) {
+        if self.horiz.is_null() || self.output_width == 0 || self.output_height == 0 {
+            return;
+        }
+        let w = self.output_width as f32;
+        let h = self.output_height as f32;
+        let band = self.band_px as f32;
+
+        // SAFETY: `self.horiz` and `self.vert` are valid borrowed filter slot
+        // images kept alive by `'filter` for the duration of this frame.
+        unsafe {
+            let horiz_w = sys::optics_gfx_image_width(self.horiz).max(1) as f32;
+            let horiz_h = sys::optics_gfx_image_height(self.horiz).max(1) as f32;
+
+            // Top strip: (0, 0, w, band)
+            canvas.draw_raw_image_with(
+                self.horiz,
+                (0.0, 0.0, w, band),
+                &optics_gfx::ImageDrawOpts {
+                    src: Some((0.0, 0.0, w / horiz_w, band / horiz_h)),
+                    ..Default::default()
+                },
+            );
+            // Bottom strip: (0, h - band, w, band)
+            canvas.draw_raw_image_with(
+                self.horiz,
+                (0.0, h - band, w, band),
+                &optics_gfx::ImageDrawOpts {
+                    src: Some((0.0, band / horiz_h, w / horiz_w, band / horiz_h)),
+                    ..Default::default()
+                },
+            );
+
+            if !self.vert.is_null() && self.inner_height > 0 {
+                let inner_h = self.inner_height as f32;
+                let vert_w = sys::optics_gfx_image_width(self.vert).max(1) as f32;
+                let vert_h = sys::optics_gfx_image_height(self.vert).max(1) as f32;
+
+                // Left strip: (0, band, band, inner_h)
+                canvas.draw_raw_image_with(
+                    self.vert,
+                    (0.0, band, band, inner_h),
+                    &optics_gfx::ImageDrawOpts {
+                        src: Some((0.0, 0.0, band / vert_w, inner_h / vert_h)),
+                        ..Default::default()
+                    },
+                );
+                // Right strip: (w - band, band, band, inner_h)
+                canvas.draw_raw_image_with(
+                    self.vert,
+                    (w - band, band, band, inner_h),
+                    &optics_gfx::ImageDrawOpts {
+                        src: Some((band / vert_w, 0.0, band / vert_w, inner_h / vert_h)),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+}

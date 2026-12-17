@@ -90,8 +90,8 @@ pub(super) fn arm_frame_thread_policy(plan: &core::SchedPlan) {
     core::make_current_frame_thread(plan);
 }
 
-/// Install the `SIGXCPU` graceful demotion handler and bounded `RLIMIT_RTTIME`
-/// watchdog once one-time startup work completes and the frame loop begins.
+/// Bound `RLIMIT_RTTIME` at frame-loop entry. Realtime promotion already
+/// installs the demotion handler for limits inherited at login.
 ///
 /// Requires zero capabilities (lowering `RLIMIT_RTTIME` is unprivileged), so it
 /// safely runs after `CAP_SYS_NICE` has been permanently dropped.

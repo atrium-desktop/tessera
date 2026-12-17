@@ -279,6 +279,7 @@ impl From<&Command> for AuditedCommand {
             Command::LaunchInInteractionDomain {
                 interaction_domain,
                 desktop_id,
+                ..
             } => Self::LaunchInInteractionDomain {
                 interaction_domain: *interaction_domain,
                 desktop_id: desktop_id.clone(),

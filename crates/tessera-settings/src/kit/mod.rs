@@ -62,9 +62,46 @@ pub(crate) fn spacer(f: &mut Frame, height: f32) {
         .show(|_| {});
 }
 
+pub(crate) type Zone = (
+    tessera_desktop::hot_zone::HotZoneSlot,
+    tessera_desktop::hot_zone::EdgePosition,
+);
+
+pub(crate) enum PortraitChange {
+    Photo(Option<String>),
+    Automatic,
+}
+
+pub(crate) enum Panel {
+    Zones {
+        display: (f32, f32),
+        selected: Zone,
+        policy: tessera_desktop::hot_zone::HotZonePolicy,
+    },
+    Dock {
+        style: tessera_desktop::dock::MinimizeAnimationStyle,
+        replay: bool,
+    },
+    Portrait(Option<PortraitChange>),
+    Editor(Option<crate::editor::Command>),
+}
+
+/// A single canvas region, resolved by node id after layout and scrolling.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Illustration {
+    pub node: u64,
+    pub family: tessera_design::device::Family,
+    pub replay: bool,
+}
+
 /// Everything a page needs to draw itself: resolved colors, the design
 /// tokens, the localizer, the width of the page column, and the text scale.
 pub struct Kit<'a> {
+    pub(crate) panel: std::cell::Cell<Option<(u64, Panel)>>,
+    pub(crate) zone_pick: Option<Zone>,
+    pub(crate) portrait_status: Option<Message>,
+    pub(crate) editor: Option<&'a std::cell::RefCell<crate::editor::Editor>>,
+    pub(crate) illustration: std::cell::Cell<Option<Illustration>>,
     pub(crate) palette: Palette,
     pub(crate) design: &'a Design,
     pub(crate) i18n: &'a Localizer,
@@ -192,6 +229,11 @@ impl<'a> Kit<'a> {
         text_scale: f32,
     ) -> Self {
         Self {
+            illustration: Default::default(),
+            panel: Default::default(),
+            zone_pick: None,
+            portrait_status: None,
+            editor: None,
             palette,
             design,
             i18n,
@@ -819,13 +861,91 @@ impl<'k> Group<'_, '_, 'k> {
         })
     }
 
+    /// Reserve a focusable canvas in the scrolled card. The renderer uses the
+    /// resolved bounds, including the scroll offset, for painting and picking.
+    pub(crate) fn canvas(&mut self, label: Message, height: f32) -> (u64, bool) {
+        let width = self.inner_width();
+        self.custom(|f, k| {
+            f.push_style(
+                Style::new()
+                    .with_bg_hover(Color::TRANSPARENT)
+                    .with_bg_pressed(Color::TRANSPARENT),
+            );
+            let r = f
+                .column()
+                .with_opts(&LayoutOpts {
+                    width,
+                    height,
+                    ..Default::default()
+                })
+                .id_label("preview", k.i18n.text(label))
+                .empty();
+            f.pop_style();
+            (r.id, r.clicked)
+        })
+    }
+
+    /// Keep the illustration in the same group and id scope as its caption.
+    pub(crate) fn device_header(
+        &mut self,
+        family: tessera_design::device::Family,
+        title: &str,
+        vendor: &str,
+    ) {
+        let width = self.inner_width();
+        self.custom(|f, k| {
+            f.column()
+                .with_opts(&LayoutOpts {
+                    width,
+                    cross: Align::Center,
+                    gap: metrics().space_sm,
+                    ..Default::default()
+                })
+                .show(|f| {
+                    // Keep the keyboard focus ring, but let the card show
+                    // through the entire pointer target, even when pressed.
+                    f.push_style(
+                        Style::new()
+                            .with_bg_hover(Color::TRANSPARENT)
+                            .with_bg_pressed(Color::TRANSPARENT),
+                    );
+                    let r = f
+                        .column()
+                        .with_opts(&LayoutOpts {
+                            width,
+                            height: (width * 0.68).min(250.),
+                            ..Default::default()
+                        })
+                        .id_label("device-art", k.i18n.text(Message::ReplayDevice))
+                        .empty();
+                    f.pop_style();
+                    k.illustration.set(Some(Illustration {
+                        node: r.id,
+                        family,
+                        replay: r.clicked,
+                    }));
+                    f.text(title)
+                        .size(k.headline_size())
+                        .weight(weight::SEMIBOLD)
+                        .color(k.palette.text)
+                        .wrap(true)
+                        .max_width(width)
+                        .show();
+                    if !vendor.is_empty() {
+                        k.prose(f, vendor, k.body_size(), k.palette.text_secondary, width);
+                    }
+                });
+        });
+    }
+
     /// A read-only value at the end of a row.
     pub(crate) fn value(&mut self, title: &str, subtitle: Option<&str>, value: &str) {
         let kit = self.kit;
         let width = kit.measure(self.f, value, kit.body_size()).ceil();
         let p = kit.palette;
+        let available = self.inner_width();
         self.row(title, subtitle, true, width, |f, kit| {
-            kit.label(f, value, kit.body_size(), weight::REGULAR, p.text_secondary);
+            kit.prose(f, value, kit.body_size(), p.text_secondary, available);
         });
     }
 

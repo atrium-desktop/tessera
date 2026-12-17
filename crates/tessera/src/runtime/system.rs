@@ -93,7 +93,7 @@ pub(super) fn apply_network_snapshot(
 /// probes and display state. Only the frame owner publishes results.
 pub(super) struct HostActions {
     jobs: mpsc::SyncSender<(SystemAction, SystemStatus)>,
-    results: mpsc::Receiver<Result<HostUpdate, String>>,
+    results: mpsc::Receiver<Result<(HostUpdate, std::time::Instant), String>>,
     queued: VecDeque<HostActionRequest>,
     pending: Option<HostActionRequest>,
     wake: Arc<OwnedFd>,
@@ -119,6 +119,24 @@ enum HostUpdate {
 }
 
 impl HostUpdate {
+    // The shell client submits ordinary IPC controls. Authenticated actor
+    // commands and internal reconciliation never preview a volume.
+    fn volume_feedback(&self, status: &SystemStatus, origin: Option<&Origin>) -> bool {
+        if !matches!(
+            origin,
+            Some(Origin::Chrome | Origin::Keybinding | Origin::Gesture | Origin::Ipc { .. })
+        ) {
+            return false;
+        }
+        match self {
+            Self::Volume { level, unmute } => {
+                status.volume != Some(*level) || (*unmute && status.muted)
+            }
+            Self::Mute(false) => status.muted,
+            _ => false,
+        }
+    }
+
     fn publish(self, status: &mut SystemStatus) {
         match self {
             Self::Volume { level, unmute } => {
@@ -179,7 +197,7 @@ fn perform_host_action(
             }
         }
         SystemAction::SetVolume { level } => {
-            if status.volume == Some(level) {
+            if status.volume == Some(level) && !status.muted {
                 return Ok(HostUpdate::None);
             }
             host.set_volume(level)?;
@@ -213,7 +231,7 @@ fn perform_host_action(
             HostUpdate::None
         }
         SystemAction::SetMicrophoneVolume { level } => {
-            if status.microphone_volume == Some(level) {
+            if status.microphone_volume == Some(level) && !status.microphone_muted {
                 return Ok(HostUpdate::None);
             }
             host.set_microphone_volume(level)?;
@@ -276,7 +294,10 @@ impl HostActions {
                 super::sched::mark_background();
                 while let Ok((action, status)) = inbox.recv() {
                     if send_result
-                        .send(perform_host_action(&*host, &status, action))
+                        .send(
+                            perform_host_action(&*host, &status, action)
+                                .map(|update| (update, std::time::Instant::now())),
+                        )
                         .is_err()
                     {
                         break;
@@ -361,10 +382,15 @@ impl CompositorRuntime<'_> {
     fn finish_host_action(
         &mut self,
         request: HostActionRequest,
-        result: Result<HostUpdate, String>,
+        result: Result<(HostUpdate, std::time::Instant), String>,
     ) {
-        let result = result.map(|update| {
+        let result = result.map(|(update, completed_at)| {
+            let adjusted =
+                update.volume_feedback(&self.probes.system_status, request.origin.as_ref());
             update.publish(&mut self.probes.system_status);
+            if adjusted {
+                self.feedback_event(super::feedback::Event::VolumeAdjusted, completed_at);
+            }
             publish_system_status_parts(
                 &self.probes.system_status,
                 &mut self.shell,
@@ -421,7 +447,6 @@ pub(super) fn apply_system_action(
     host: &mut tessera_platform::host::Host,
     notifications: &std::sync::Arc<std::sync::Mutex<tessera_desktop::notify::NotificationQueue>>,
     status: &mut tessera_desktop::system::SystemStatus,
-    idle_inhibits: &mut super::idle::IdleInhibits,
     idle_process: &mut super::session::IdleProcess,
     network: &crate::network::NetworkHandle,
     bluetooth: &crate::bluetooth::BluetoothHandle,
@@ -545,17 +570,16 @@ pub(super) fn apply_system_action(
         }
         SystemAction::SetIdleInhibit { inhibit } => {
             // Legacy single-bit shape (ADR-0140 maps it onto the mode):
-            // "inhibit" meant "keep every stage resumed", which is exactly
-            // the Awake mode; releasing returns to the balanced default.
+            // "inhibit" maps onto Awake; releasing returns to Balanced.
             let mode = if inhibit {
                 tessera_desktop::power::PowerMode::Awake
             } else {
                 tessera_desktop::power::PowerMode::Balanced
             };
-            apply_power_mode(server, status, idle_inhibits, idle_process, mode);
+            apply_power_mode(status, idle_process, mode);
         }
         SystemAction::SetPowerMode { mode } => {
-            apply_power_mode(server, status, idle_inhibits, idle_process, mode);
+            apply_power_mode(status, idle_process, mode);
         }
         _ => return Err("host service action requires the worker".into()),
     }
@@ -578,22 +602,18 @@ fn validate_session_boundary(
 }
 
 /// Apply a session power mode (ADR-0140).
+///
+/// Modes are expressed solely by selective stage arming in `tessera-idle`
+/// (e.g. `Awake` keeps `Dim` armed to prevent burn-in). They never hold a
+/// compositor-wide idle inhibitor, which would also suppress dimming.
 fn apply_power_mode(
-    server: &mut tessera_wayland::Server,
     status: &mut tessera_desktop::system::SystemStatus,
-    idle_inhibits: &mut super::idle::IdleInhibits,
     idle_process: &mut super::session::IdleProcess,
     mode: tessera_desktop::power::PowerMode,
 ) {
-    let session_holds_inhibitor = !mode.locks_automatically();
-    let effective = idle_inhibits.set(
-        super::idle::SESSION_IDLE_INHIBIT_ID,
-        session_holds_inhibitor,
-    );
-    server.set_ipc_idle_inhibit(effective);
     idle_process.set_mode(mode);
     status.power_mode = mode;
-    status.idle_inhibited = session_holds_inhibitor;
+    status.idle_inhibited = !mode.locks_automatically();
 }
 
 /// The reading an applied action is worth, if any.
@@ -690,6 +710,61 @@ mod tests {
     use tessera_desktop::system::SystemAction;
 
     #[test]
+    fn explicit_level_writes_clear_mute_even_at_the_same_level() {
+        let host = crate::host_system::MockHostSystem::new();
+        let mut status = SystemStatus {
+            volume: Some(40),
+            muted: true,
+            microphone_volume: Some(40),
+            microphone_muted: true,
+            ..Default::default()
+        };
+        for (action, audible) in [
+            (SystemAction::SetMicrophoneVolume { level: 40 }, false),
+            (SystemAction::SetVolume { level: 40 }, true),
+        ] {
+            let update = perform_host_action(&host, &status, action.clone()).unwrap();
+            assert_eq!(
+                update.volume_feedback(&status, Some(&Origin::Chrome)),
+                audible
+            );
+            update.publish(&mut status);
+            assert!(matches!(
+                perform_host_action(&host, &status, action),
+                Ok(HostUpdate::None)
+            ));
+        }
+        assert!(!status.muted && !status.microphone_muted);
+    }
+
+    #[test]
+    fn only_interactive_volume_changes_request_feedback() {
+        let status = SystemStatus {
+            volume: Some(40),
+            ..Default::default()
+        };
+        let shell = Origin::Ipc { conn_id: 1 };
+        let actor = Origin::Actor {
+            conn_id: 2,
+            principal: "test".into(),
+        };
+        let update = HostUpdate::Volume {
+            level: 42,
+            unmute: true,
+        };
+        assert!(update.volume_feedback(&status, Some(&shell)));
+        assert!(!update.volume_feedback(&status, Some(&actor)));
+        assert!(!HostUpdate::MicrophoneVolume(50).volume_feedback(&status, Some(&shell)));
+        assert!(
+            !HostUpdate::Volume {
+                level: 40,
+                unmute: false
+            }
+            .volume_feedback(&status, Some(&shell))
+        );
+    }
+
+    #[test]
     fn host_worker_wakes_with_an_update_without_overwriting_other_observations() {
         use std::os::fd::{AsRawFd, FromRawFd};
         use std::time::Duration;
@@ -719,7 +794,7 @@ mod tests {
         ));
         drop(held);
         assert_eq!(unsafe { libc::poll(&mut events, 1, 2_000) }, 1);
-        let update = worker
+        let (update, _) = worker
             .results
             .recv_timeout(Duration::from_secs(1))
             .unwrap()

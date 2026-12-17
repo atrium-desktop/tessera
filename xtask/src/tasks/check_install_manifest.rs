@@ -49,7 +49,7 @@ const DEV_ONLY: [&str; 1] = ["xtask"];
 const KNOWN_COMPONENTS: [&str; 3] = ["core", "agent", "casting"];
 
 /// Functional subdirectories allowed under `data/`.
-const DATA_SUBDIRS: [&str; 5] = ["applications", "bin", "icons", "pam", "systemd"];
+const DATA_SUBDIRS: [&str; 6] = ["applications", "avatars", "bin", "icons", "pam", "systemd"];
 
 /// Retired `system/` prefix directories checked against living docs.
 const RETIRED_SYSTEM_DIRS: [&str; 6] = ["bin", "etc", "lib", "libexec", "sbin", "share"];
@@ -415,7 +415,26 @@ pub fn run() -> Result<()> {
             ));
         }
 
-        if entry.source.starts_with("data/") {
+        if entry.source.starts_with("data/avatars/")
+            && matches!(
+                disk_path.extension().and_then(|ext| ext.to_str()),
+                Some("vrm" | "vrma")
+            )
+        {
+            use std::io::Read;
+            let mut header = [0; 12];
+            let mut file = fs::File::open(&disk_path)?;
+            if file.read_exact(&mut header).is_err()
+                || &header[..8] != b"glTF\x02\0\0\0"
+                || u64::from(u32::from_le_bytes(header[8..].try_into().unwrap()))
+                    != file.metadata()?.len()
+            {
+                violations.push(format!(
+                    "{}: invalid binary glTF header or size",
+                    entry.source
+                ));
+            }
+        } else if entry.source.starts_with("data/") {
             let content = fs::read_to_string(&disk_path)
                 .with_context(|| format!("reading {}", disk_path.display()))?;
             if entry.template {

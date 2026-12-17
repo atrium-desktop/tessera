@@ -10,6 +10,7 @@
 use std::fs;
 use std::io;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -36,6 +37,9 @@ use crate::common::poll::wait_until;
 pub enum AutomationBackend {
     Headless,
     Nested,
+    /// Only constructed by an explicitly selected profile. Never inferred
+    /// by from_env for ordinary desktop automation.
+    Drm,
 }
 
 impl AutomationBackend {
@@ -50,6 +54,7 @@ impl AutomationBackend {
         match self {
             Self::Headless => "headless",
             Self::Nested => "nested",
+            Self::Drm => "drm",
         }
     }
 }
@@ -152,6 +157,7 @@ impl Drop for ManagedChild {
 /// through its production IPC and Wayland sockets.
 pub struct DesktopDriver {
     _root: tempfile::TempDir,
+    _session_bus: Option<crate::common::dbus::PrivateBus>,
     runtime_dir: PathBuf,
     config_dir: PathBuf,
     data_dir: PathBuf,
@@ -168,10 +174,70 @@ pub struct DesktopDriver {
     event_log: Vec<IpcEvent>,
 }
 
+/// The profile never switches seats or starts a second session on a graphical VT.
+fn drm_output_config() -> io::Result<String> {
+    let session = std::env::var("XDG_SESSION_ID").map_err(io::Error::other)?;
+    let tty = fs::read_to_string("/sys/class/tty/tty0/active")?;
+    let status = Command::new("loginctl")
+        .args(["show-session", &session])
+        .output()?;
+    let info = String::from_utf8_lossy(&status.stdout);
+    let uid = fs::metadata("/proc/self")?.uid();
+    if !status.status.success()
+        || ![
+            "Active=yes",
+            "Type=tty",
+            "Remote=no",
+            "LockedHint=no",
+            &format!("TTY={}", tty.trim()),
+            &format!("User={uid}"),
+        ]
+        .iter()
+        .all(|field| info.lines().any(|line| line == *field))
+    {
+        return Err(io::Error::other(
+            "DRM profile needs an active local text login",
+        ));
+    }
+    let connector = std::env::var("TESSERA_PROFILE_CONNECTOR").map_err(io::Error::other)?;
+    if connector.is_empty()
+        || !connector
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(io::Error::other("invalid DRM connector"));
+    }
+    Ok(format!(
+        "[[output]]\nconnector = \"{connector}\"\nscale = 2.0\nvrr = \"off\"\n"
+    ))
+}
+
 impl DesktopDriver {
     /// Start an isolated `tessera` compositor instance and connect a typed
     /// owner-admin IPC client authorized via the disposable session config.
     pub fn spawn(config: DriverConfig) -> io::Result<Self> {
+        Self::spawn_on(config, None)
+    }
+
+    /// Route host Wayland input and presentation through a private parent
+    /// compositor without changing the test process's environment.
+    pub fn spawn_nested(&self) -> io::Result<Self> {
+        Self::spawn_on(
+            DriverConfig {
+                backend: AutomationBackend::Nested,
+                ..DriverConfig::default()
+            },
+            Some(self.runtime_dir.join(&self.wayland_display)),
+        )
+    }
+
+    fn spawn_on(config: DriverConfig, parent: Option<PathBuf>) -> io::Result<Self> {
+        let native = config.backend == AutomationBackend::Drm;
+        let output_config = if native {
+            drm_output_config()?
+        } else {
+            String::new()
+        };
         let root = tempfile::Builder::new().prefix("tessera-auto-").tempdir()?;
         let runtime_dir = root.path().join("run");
         let config_dir = root.path().join("cfg");
@@ -208,14 +274,41 @@ impl DesktopDriver {
         fs::write(
             tessera_cfg_dir.join("config.toml"),
             format!(
-                "schema_version = 2\n\n[ipc.scope_executables]\n{LOCAL_OWNER_ADMIN_SCOPE} = [{}]\n{LOCAL_PORTAL_SCOPE} = [\"{exe_escaped}\"]\n{settings_line}",
+                "schema_version = 2\n{output_config}\n[ipc.scope_executables]\n{LOCAL_OWNER_ADMIN_SCOPE} = [{}]\n{LOCAL_PORTAL_SCOPE} = [\"{exe_escaped}\"]\n{settings_line}",
                 admin_bins.join(", ")
             ),
         )?;
 
         let ipc_socket = runtime_dir.join("tessera.sock");
-        let log_path = root.path().join("compositor.log");
-        let log_file = fs::File::create(&log_path)?;
+        // Only an explicit trace directory retains logs after the session.
+        // Each nested process needs its own timeline and frame ID namespace.
+        let (log_file, log_path, log_filter) = if let Some(dir) =
+            std::env::var_os("TESSERA_AUTOMATION_TRACE_DIR")
+        {
+            fs::create_dir_all(&dir)?;
+            let (file, path) = tempfile::Builder::new()
+                .prefix(config.backend.as_str())
+                .suffix(".log")
+                .tempfile_in(&dir)?
+                .keep()?;
+            eprintln!("compositor trace {}", path.display());
+            (
+                file,
+                path,
+                if native {
+                    if std::env::var_os("TESSERA_PROFILE_DETAIL").is_some() {
+                        "warn,tessera::cpu_frame=trace,tessera::scanout=trace,tessera::flip_detail=trace,tessera::gpu_frame=trace"
+                    } else {
+                        "warn,tessera::cpu_frame=trace,tessera::scanout=trace"
+                    }
+                } else {
+                    "warn,tessera::cpu_frame=trace,tessera::gpu_frame=trace,tessera::pacing=trace,tessera::app_frame=trace"
+                },
+            )
+        } else {
+            let path = root.path().join("compositor.log");
+            (fs::File::create(&path)?, path, "info")
+        };
         let log_err = log_file.try_clone()?;
 
         let mut cmd = Command::new(crate::common::binary("tessera"));
@@ -226,18 +319,35 @@ impl DesktopDriver {
             .env("TESSERA_IPC_SOCKET", &ipc_socket)
             .env("TESSERA_BACKEND", config.backend.as_str())
             .env("TESSERA_PREVIEW", "")
-            .env("RUST_LOG", "info")
+            .env("RUST_LOG", log_filter)
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env_remove("WAYLAND_SOCKET")
             .stdin(Stdio::null())
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(log_err));
-        if config.backend == AutomationBackend::Headless {
+        if native {
+            cmd.env_remove("WAYLAND_DISPLAY")
+                .env_remove("DISPLAY")
+                .env_remove("TESSERA_PREVIEW")
+                .env_remove("TESSERA_HEADLESS_OUTPUT")
+                .env("XDG_CACHE_HOME", root.path().join("cache"))
+                .env("LIBSEAT_BACKEND", "logind");
+        } else if config.backend == AutomationBackend::Headless {
             cmd.env("TESSERA_HEADLESS_OUTPUT", &config.output_spec)
                 .env_remove("WAYLAND_DISPLAY")
                 .env_remove("DISPLAY");
+        } else if let Some(socket) = parent {
+            cmd.env("WAYLAND_DISPLAY", socket);
         }
 
+        let session_bus = if native {
+            let bus = crate::common::dbus::PrivateBus::start()
+                .ok_or_else(|| io::Error::other("DRM profile requires a private dbus-daemon"))?;
+            cmd.env("DBUS_SESSION_BUS_ADDRESS", bus.address());
+            Some(bus)
+        } else {
+            None
+        };
         let mut child = ManagedChild {
             child: Some(cmd.spawn()?),
         };
@@ -320,6 +430,7 @@ impl DesktopDriver {
 
         Ok(Self {
             _root: root,
+            _session_bus: session_bus,
             runtime_dir,
             config_dir,
             data_dir,
@@ -343,6 +454,10 @@ impl DesktopDriver {
 
     pub fn ipc_socket(&self) -> &Path {
         &self.ipc_socket
+    }
+
+    pub fn compositor_pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
     }
 
     /// Spawn a first-party Tessera binary (such as `tessera-settings`) wired
@@ -422,8 +537,56 @@ impl DesktopDriver {
         self.primary_scale
     }
 
+    pub fn trace_offset(&self) -> u64 {
+        fs::metadata(&self.log_path).unwrap().len()
+    }
+
+    /// Keep startup diagnostics in the source log. Only the child timeline
+    /// after warmup belongs to the profile, including delayed GPU queries.
+    pub fn save_profile_trace(&self, start: u64, profile: &serde_json::Value) -> io::Result<()> {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        if std::env::var_os("TESSERA_AUTOMATION_TRACE_DIR").is_some() {
+            let mut source = fs::File::open(&self.log_path)?;
+            let len = source
+                .metadata()?
+                .len()
+                .checked_sub(start)
+                .ok_or_else(|| io::Error::other("trace truncated"))?;
+            source.seek(SeekFrom::Start(start))?;
+            let path = self.log_path.with_extension("sample");
+            // Publish the workload and its trace together, after the bounded
+            // copy succeeds. The original log remains available on failure.
+            let mut sample = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+            writeln!(sample, "overview-profile-v1 {profile}")?;
+            if io::copy(&mut source.take(len), &mut sample)? != len {
+                return Err(io::Error::other("incomplete profile trace"));
+            }
+            sample.persist_noclobber(&path)?;
+            eprintln!("profile trace {}", path.display());
+        }
+        Ok(())
+    }
+
     pub fn compositor_log(&self) -> String {
         fs::read_to_string(&self.log_path).unwrap_or_default()
+    }
+
+    /// Check the complete recording including startup. A later successful
+    /// frame can conceal a rejected render in a rolling telemetry window.
+    pub fn assert_no_presentation_errors(&self) {
+        use std::io::BufRead;
+        let log = fs::File::open(&self.log_path).unwrap();
+        let length = log.metadata().unwrap().len();
+        let mut reader = std::io::BufReader::new(std::io::Read::take(log, length));
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap() > 0 {
+            assert!(
+                !line.contains("compositor: presentation error:")
+                    && !line.contains("compositor: shell chrome render failed:"),
+                "{line}"
+            );
+            line.clear();
+        }
     }
 
     fn step_pause(&self) {
@@ -734,9 +897,33 @@ impl DesktopDriver {
     /// Capture the full rendered output as PNG bytes through the real GPU
     /// readback + encoder worker path.
     pub fn capture_output_png(&mut self) -> io::Result<(u32, u32, Vec<u8>)> {
-        let res = self.client.capture_output();
+        let mut last_err = None;
+        for attempt in 0..4 {
+            match self.client.capture_output() {
+                Ok(png) => {
+                    self.step_pause();
+                    return Ok(png);
+                }
+                Err(err)
+                    if attempt < 3
+                        && (err
+                            .to_string()
+                            .contains("output frame timed out before capture")
+                            || err
+                                .to_string()
+                                .contains("image lease pending before capture")) =>
+                {
+                    last_err = Some(err);
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(err) => {
+                    self.step_pause();
+                    return Err(err);
+                }
+            }
+        }
         self.step_pause();
-        res
+        Err(last_err.expect("transient capture retry exhausted"))
     }
 
     /// Capture and decode the rendered output into an RGBA image for pixel assertions.

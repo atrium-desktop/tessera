@@ -45,6 +45,7 @@ fn generate_embedded_cursors() {
         ("USER_DARK", "tessera-user-dark"),
         ("AI_LIGHT", "tessera-ai-light"),
         ("AI_DARK", "tessera-ai-dark"),
+        ("AI_ACTIONS", "agent-actions"),
     ];
 
     let mut code = String::new();

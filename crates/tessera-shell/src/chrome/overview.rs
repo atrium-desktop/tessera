@@ -6,15 +6,15 @@
 //! and dismissal. It is a view mode over the same snapshots every other
 //! component reads — it never mutates the window model itself.
 
-use std::collections::HashMap;
+use std::sync::Arc;
 
 use optics_ui::{Align, Color, CornerRadii, Frame, Input, Insets, LayoutOpts, Rect};
-use tessera_design::materials::{chrome_place, place_floating, surface_layout};
-use tessera_design::{Design, SurfaceRole};
+use tessera_design::Design;
+use tessera_design::materials::{chrome_place, surface_layout};
 
 use crate::component::{
     Chrome, ChromeCommand, ChromeEvents, ChromeUpdate, CursorShape, IconSet,
-    InteractionDomainIntent, Localizer, Message, ellipsize,
+    InteractionDomainIntent, Localizer, Message, ellipsize, fit_line, window_title,
 };
 use crate::layout::overview as geom;
 use tessera_authority::interaction_domain::InteractionDomain;
@@ -26,19 +26,9 @@ use tessera_desktop::window::Window;
 use tessera_desktop::workspace::WorkspaceSnapshot;
 use tessera_primitives::input::{KeyAction, KeyChar, Mods, XKB_KEY_ISO_Left_Tab, key_action};
 
-/// Reveal/fade speed (per second, exponential approach).
-const FADE_RATE: f32 = 14.0;
-/// Hover/selection emphasis transition speed (per second).
-const EMPHASIS_RATE: f32 = 18.0;
-/// Floating title pill height under a thumbnail, in logical pixels.
-const LABEL_PILL_H: i32 = 26;
-/// Gap between thumbnail bottom edge and its floating title pill.
-const LABEL_PILL_GAP: i32 = 8;
-/// App icon size inside the floating title pill.
+const EMPHASIS_RATE: f32 = 44.0;
 const LABEL_ICON_SIZE: f32 = 16.0;
-/// Horizontal padding inside the floating title pill.
-const LABEL_PILL_PAD_X: f32 = 10.0;
-/// Gap between app icon and title text inside the pill.
+/// Gap between app icon and title text in the caption.
 const LABEL_ICON_GAP: f32 = 6.0;
 /// Pointer travel before a press becomes a drag instead of a click.
 const DRAG_THRESHOLD: f32 = 8.0;
@@ -48,10 +38,12 @@ pub struct Overview {
     open: bool,
     /// Reveal fade: 0 = hidden, 1 = fully open.
     visibility: f32,
+    /// Reveal at gesture takeover, even when a previous transition is settling.
+    swipe_start: Option<f32>,
     anim_active: bool,
     /// Grid cell index under the cursor this frame.
     hovered: Option<usize>,
-    /// Keyboard-selected window id (arrow keys / Tab), synced cleanly with pointer moves.
+    /// Keyboard selection takes priority until the pointer moves.
     selected: Option<tessera_desktop::window::WindowId>,
     /// Selectable target cells from the latest frame, used by `key_char` for
     /// 2D spatial navigation and `Tab` cycling.
@@ -62,13 +54,11 @@ pub struct Overview {
     /// Last pointer position so a stationary cursor does not override keyboard
     /// navigation.
     last_cursor: Option<(f32, f32)>,
-    /// Per-window animated emphasis (`0.0` calm -> `1.0` hovered/selected),
-    /// driving smooth ring transitions and waking quiescent frames on keyboard nav.
-    emphasis: HashMap<tessera_desktop::window::WindowId, f32>,
+    layout: Arc<geom::OverviewLayout>,
     /// Set when keyboard selection changes so the next frame always repaints
     /// even if the compositor was quiescent.
     selection_dirty: bool,
-    /// Decoded application icons for floating window title pills.
+    /// Decoded application icons for window captions.
     icons: IconSet,
     /// Workspace rail tile index under the cursor this frame.
     rail_hovered: Option<usize>,
@@ -100,13 +90,14 @@ impl Overview {
         Overview {
             open: false,
             visibility: 0.0,
+            swipe_start: None,
             anim_active: false,
             hovered: None,
             selected: None,
             nav_cells: Vec::new(),
             focused_window: None,
             last_cursor: None,
-            emphasis: HashMap::new(),
+            layout: Arc::default(),
             selection_dirty: false,
             icons: IconSet::default(),
             rail_hovered: None,
@@ -122,19 +113,43 @@ impl Overview {
         }
     }
 
+    fn close(&mut self) {
+        self.swipe_start = None;
+        self.open = false;
+        self.anim_active = true;
+        self.reset_drag();
+    }
+
     fn advance(&mut self, dt: f32) {
-        let target = if self.open { 1.0 } else { 0.0 };
-        self.visibility = crate::widgets::motion::approach(
-            self.visibility,
-            target,
-            FADE_RATE,
-            dt,
-            self.reduced_motion,
-        );
-        self.anim_active = (self.visibility - target).abs() > 0.002;
-        if !self.anim_active {
-            self.visibility = target;
+        if self.swipe_start.is_some() {
+            self.anim_active = false;
+            return;
         }
+        let target = if self.open { 1.0 } else { 0.0 };
+        let duration = if self.open { 0.22 } else { 0.18 };
+        let step = if self.reduced_motion {
+            1.0
+        } else {
+            dt / duration
+        };
+        let delta = target - self.visibility;
+        self.visibility = if delta.abs() <= step {
+            target
+        } else {
+            self.visibility + step * delta.signum()
+        };
+        self.anim_active = delta != 0.0;
+    }
+
+    fn progress(&self) -> f32 {
+        crate::widgets::motion::smoothstep(self.visibility)
+    }
+
+    fn live_focus(&self) -> Option<tessera_desktop::window::WindowId> {
+        self.selected
+            .or(self.focused_window)
+            .filter(|id| self.nav_cells.iter().any(|(wid, _)| wid == id))
+            .or_else(|| self.nav_cells.first().map(|(id, _)| *id))
     }
 
     fn live_interaction_domains(&self) -> Vec<InteractionDomain> {
@@ -144,14 +159,11 @@ impl Overview {
             .filter(|interaction_domain| {
                 interaction_domain.state != InteractionDomainState::Revoked
             })
-            .filter(|interaction_domain| {
-                interaction_domain.kind == InteractionDomainKind::Human
-                    || (interaction_domain.kind == InteractionDomainKind::Agent
-                        && self
-                            .interaction_domains
-                            .interaction_domains
-                            .iter()
-                            .any(|candidate| candidate.kind == InteractionDomainKind::Agent))
+            .filter(|domain| {
+                matches!(
+                    domain.kind,
+                    InteractionDomainKind::Human | InteractionDomainKind::Agent
+                )
             })
             .cloned()
             .collect()
@@ -236,13 +248,15 @@ impl Overview {
     }
 
     fn advance_emphasis(&mut self, windows: &[Window], dt: f32) {
-        self.emphasis
-            .retain(|id, _| windows.iter().any(|w| w.id == *id));
+        let layout = Arc::make_mut(&mut self.layout);
         let mut any_moving = false;
         for (i, w) in windows.iter().enumerate() {
-            let active = self.hovered == Some(i) || self.selected == Some(w.id);
+            let active = self.hovered == Some(i);
             let target = if active { 1.0 } else { 0.0 };
-            let entry = self.emphasis.entry(w.id).or_insert(0.0);
+            let Some(entry) = layout.emphasis(w.id) else {
+                continue;
+            };
+            any_moving |= *entry != target;
             *entry = crate::widgets::motion::approach(
                 *entry,
                 target,
@@ -250,9 +264,7 @@ impl Overview {
                 dt,
                 self.reduced_motion,
             );
-            if (*entry - target).abs() > 0.005 {
-                any_moving = true;
-            } else {
+            if (*entry - target).abs() <= 0.005 {
                 *entry = target;
             }
         }
@@ -264,6 +276,10 @@ impl Overview {
 }
 
 impl Chrome for Overview {
+    fn layer(&self) -> crate::ChromeLayer {
+        crate::ChromeLayer::Modal
+    }
+
     fn hot_zone_capability(&self) -> Option<tessera_desktop::hot_zone::HotZoneCapability> {
         Some(tessera_desktop::hot_zone::HotZoneTarget::Overview.capability())
     }
@@ -280,18 +296,15 @@ impl Chrome for Overview {
         let display = tessera_primitives::Rect::new(0, 0, display_w as i32, display_h as i32);
         let cursor = input.cursor();
         let down = input.mouse_down(optics_ui::MouseButton::Left);
-        let pressed = down && !self.prev_down;
+        // A complete click can arrive between two paints.
+        let pressed = self.open
+            && (input.mouse_pressed(optics_ui::MouseButton::Left) || (down && !self.prev_down));
         let released =
             input.mouse_released(optics_ui::MouseButton::Left) || (!down && self.prev_down);
 
-        // Geometry tracks the compositor's thumbnail pass, which sampled
-        // `overview_progress` at the start of this frame — i.e. the
-        // visibility left by last frame's advance. Capture it before
-        // advancing so cell frames stay glued to their flying thumbnails;
-        // alpha below uses the freshly advanced visibility.
-        let frame_t = self.visibility;
         let dt = input.dt().max(0.0);
         self.advance(dt);
+        let frame_t = self.progress();
         self.prev_down = down;
         if self.visibility <= 0.001 && !self.open {
             self.hovered = None;
@@ -299,7 +312,7 @@ impl Chrome for Overview {
             self.nav_cells.clear();
             self.focused_window = None;
             self.last_cursor = None;
-            self.emphasis.clear();
+            self.layout = Arc::default();
             self.selection_dirty = false;
             self.rail_hovered = None;
             self.reset_drag();
@@ -308,16 +321,9 @@ impl Chrome for Overview {
 
         // The rail appears whenever the focused output owns more than one
         // workspace — the same condition the thumbnail pass uses.
-        let rail_tiles: Vec<(tessera_desktop::workspace::WorkspaceId, bool)> = workspaces
-            .outputs
-            .first()
-            .map(|o| {
-                o.workspaces
-                    .iter()
-                    .map(|w| (w.id, Some(w.id) == o.current))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let output = workspaces.outputs.first();
+        let current_workspace = output.and_then(|o| o.current);
+        let rail_tiles = output.map(|o| o.workspaces.as_slice()).unwrap_or_default();
         let has_rail = rail_tiles.len() > 1;
         let live_interaction_domains = self.live_interaction_domains();
         let has_interaction_domain_shelf = live_interaction_domains
@@ -328,32 +334,20 @@ impl Chrome for Overview {
             has_rail,
             has_interaction_domain_shelf,
         );
-        // Mission Control proportional packed layout: the same geometry the
-        // compositor's thumbnail pass computes, so hover, keyboard navigation,
-        // and clicks land on the exact cell the user sees.
-        let window_rects: Vec<(tessera_desktop::window::WindowId, tessera_primitives::Rect)> =
-            windows
-                .iter()
-                .map(|w| {
-                    (
-                        w.id,
-                        tessera_primitives::Rect {
-                            origin: w.position,
-                            size: w.size,
-                        },
-                    )
-                })
-                .collect();
-        let targets: Vec<tessera_primitives::Rect> =
-            geom::mission_control_layout(area, &window_rects)
-                .into_iter()
-                .map(|(_, target)| target)
-                .collect();
+        let targets = Arc::make_mut(&mut self.layout).update(
+            display,
+            area,
+            windows,
+            frame_t,
+            dt,
+            self.reduced_motion,
+        );
+        self.anim_active |= self.layout.moving();
         self.nav_cells = windows
             .iter()
             .zip(targets.iter())
             .filter(|(w, _)| !w.read_only)
-            .map(|(w, target)| (w.id, *target))
+            .map(|(w, target)| (w.id, target.target))
             .collect();
         self.focused_window = windows.iter().find(|w| w.state.activated).map(|w| w.id);
         if let Some(sel) = self.selected
@@ -373,28 +367,30 @@ impl Chrome for Overview {
             Vec::new()
         };
 
-        // Capture pre-advance emphasis so hit-testing, focus rings, and pills
-        // stay glued to the compositor's micro-lifted thumbnails this frame.
-        let frame_emphasis = self.emphasis.clone();
-
-        // Hover and drag-source resolution over the exact lifted cells the
-        // texture pass draws. A click focuses; crossing the threshold starts an
-        // authority drag.
+        // Resolve overlaps in compositor stacking order during transitions.
         self.hovered = None;
         self.rail_hovered = None;
         self.interaction_domain_hovered = None;
-        for (i, (target, window)) in targets.iter().zip(windows.iter()).enumerate() {
-            let w_emph = frame_emphasis.get(&window.id).copied().unwrap_or(0.0);
-            let cell = geom::lifted_cell(animated_cell(*target, window, frame_t), w_emph);
-            if contains_rect(cell, cursor.0, cursor.1) {
-                self.hovered = Some(i);
-                if cursor_moved && !window.read_only {
-                    self.selected = Some(window.id);
-                }
-                if pressed {
-                    self.drag_candidate = Some(window.id);
-                    self.drag_origin = Some(cursor);
-                }
+        let chrome_opacity = ((frame_t - 0.65) / 0.35).clamp(0.0, 1.0);
+        if self.open {
+            // Flying captions must never steal a hit from live client pixels.
+            self.hovered = targets
+                .iter()
+                .rposition(|cell| contains_rect(cell.visible, cursor.0, cursor.1))
+                .or_else(|| {
+                    targets.iter().rposition(|cell| {
+                        contains_rect(cell.hit_rect(chrome_opacity > 0.0), cursor.0, cursor.1)
+                    })
+                });
+        }
+        if let Some(i) = self.hovered {
+            let window = &windows[i];
+            if cursor_moved && !window.read_only {
+                self.selected = Some(window.id);
+            }
+            if pressed && !window.read_only {
+                self.drag_candidate = Some(window.id);
+                self.drag_origin = Some(cursor);
             }
         }
         if down
@@ -406,11 +402,11 @@ impl Chrome for Overview {
             self.dragging = true;
         }
         for (i, tile) in tiles.iter().enumerate() {
-            if contains_rect(*tile, cursor.0, cursor.1) {
+            if self.open && contains_rect(*tile, cursor.0, cursor.1) {
                 self.rail_hovered = Some(i);
                 if pressed && self.drag_candidate.is_none() {
-                    out.overview_switch = Some(rail_tiles[i].0);
-                    // Stay open: the refreshed window set animates in.
+                    out.overview_switch = Some(rail_tiles[i].id);
+                    // Keep the overview open on the destination workspace.
                 }
             }
         }
@@ -427,7 +423,7 @@ impl Chrome for Overview {
             }
         }
 
-        if released {
+        if released && self.open {
             if let Some(window) = self.drag_candidate {
                 if self.dragging {
                     if let Some(target) = self.interaction_domain_hovered
@@ -448,8 +444,7 @@ impl Chrome for Overview {
                     .is_some_and(|candidate| candidate.id == window && !candidate.read_only)
                 {
                     out.overview_pick = Some(window);
-                    self.open = false;
-                    self.anim_active = true;
+                    self.close();
                 }
             }
             self.reset_drag();
@@ -464,87 +459,99 @@ impl Chrome for Overview {
                 .iter()
                 .any(|tile| contains_rect(*tile, cursor.0, cursor.1))
         {
-            self.open = false;
-            self.anim_active = true;
-            self.reset_drag();
+            self.close();
         }
 
-        // Advance per-window hover/selection emphasis for the next frame.
+        // Publish shadow emphasis with the same geometry as the captions.
         self.advance_emphasis(windows, dt);
 
-        // One frame-scoped switch fades the whole overview uniformly —
-        // frames, labels, and any future imagery — stamped per node at
-        // build time. Restored at the end of render; optics-ui also resets it
-        // every frame begin.
-        frame.set_opacity(self.visibility);
-
-        // Workspace rail ("Spaces" bar): the translucent top shelf and outer
-        // tile shadows are drawn by the compositor *beneath* the live workspace
-        // miniatures; chrome adds only the crisp frame, active accent ring, and
-        // centered workspace number caption.
+        // The reveal still needs positions and input while chrome is
+        // transparent. Avoid building and shaping an invisible caption tree.
+        if chrome_opacity == 0.0 {
+            return;
+        }
+        // Fade captions late so they never fly across neighbouring content.
+        frame.set_opacity(chrome_opacity);
         let design = self.design;
         let colors = design.colors;
         let radii = design.radii;
         let typography = design.typography;
-        let panel_style = design.surfaces.for_role(SurfaceRole::FloatingPanel);
-        if has_rail {
-            for (i, tile) in tiles.iter().enumerate() {
-                let (_, current) = rail_tiles[i];
-                let hovered = self.rail_hovered == Some(i);
-                let bg = if current {
-                    colors.application_accent.with_alpha(38)
-                } else if hovered {
-                    design.selection.hover_tint
-                } else {
-                    Color::TRANSPARENT
-                };
-                let border = if current {
-                    colors.application_accent.with_alpha(255)
-                } else if hovered {
-                    colors.application_accent.with_alpha(190)
-                } else {
-                    panel_style.border
-                };
-                let tile_ui = to_ui(*tile);
-                frame.place(
-                    &format!("tessera-overview-ws-{i}"),
-                    &chrome_place(
-                        tile_ui,
-                        LayoutOpts {
-                            bg,
-                            border,
-                            border_width: if current {
-                                2.0
-                            } else {
-                                design.strokes.hairline
+        for (i, tile) in tiles.iter().enumerate() {
+            let current = Some(rail_tiles[i].id) == current_workspace;
+            let hovered = self.rail_hovered == Some(i);
+            let content = to_ui(geom::tile_content(*tile));
+            let high = design.contrast == tessera_desktop::settings::Contrast::High;
+            frame.place(
+                &format!("tessera-overview-ws-{i}"),
+                &chrome_place(
+                    content,
+                    LayoutOpts {
+                        bg: if hovered {
+                            design.selection.hover_tint
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                        border: colors.application_text.with_alpha(if high {
+                            255
+                        } else if hovered {
+                            145
+                        } else {
+                            52
+                        }),
+                        border_width: design.strokes.hairline,
+                        corner_radii: CornerRadii::uniform(radii.menu_item),
+                        ..surface_layout()
+                    },
+                ),
+                |_| {},
+            );
+            let caption = Rect {
+                x: content.x,
+                y: content.y + content.h + 3.0,
+                w: content.w,
+                h: 18.0,
+            };
+            let name = rail_tiles[i]
+                .label
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map_or_else(|| (i + 1).to_string(), str::to_owned);
+            let label = ellipsize(frame, &name, typography.label, caption.w);
+            frame.place(
+                &format!("tessera-overview-ws-label-{i}"),
+                &chrome_place(caption, LayoutOpts::default()),
+                move |frame| {
+                    frame.centered(caption.w, caption.h, move |frame| {
+                        frame.label_with(
+                            &label,
+                            &optics_ui::LabelOpts {
+                                size: typography.label,
+                                weight: if current { 600.0 } else { 400.0 },
+                                ..Default::default()
                             },
-                            corner_radii: CornerRadii::uniform(radii.control),
-                            padding: Insets::ZERO,
+                        )
+                    });
+                },
+            );
+            if current {
+                let w = 20.0_f32.min(content.w);
+                let mark = Rect {
+                    x: content.x + (content.w - w) * 0.5,
+                    y: caption.y + 21.0,
+                    w,
+                    h: 2.0,
+                };
+                frame.place(
+                    "tessera-overview-current",
+                    &chrome_place(
+                        mark,
+                        LayoutOpts {
+                            bg: colors.application_text,
+                            corner_radii: CornerRadii::uniform(1.0),
                             ..surface_layout()
                         },
                     ),
                     |_| {},
-                );
-                let caption = Rect {
-                    x: tile.origin.x as f32,
-                    y: (tile.origin.y + tile.size.h - geom::RAIL_LABEL_H) as f32,
-                    w: tile.size.w as f32,
-                    h: geom::RAIL_LABEL_H as f32,
-                };
-                frame.place(
-                    &format!("tessera-overview-ws-label-{i}"),
-                    &chrome_place(caption, surface_layout()),
-                    move |frame| {
-                        frame.centered(caption.w, caption.h, move |frame| {
-                            frame.label_with(
-                                &format!("{}", i + 1),
-                                &optics_ui::LabelOpts {
-                                    size: typography.caption,
-                                    ..Default::default()
-                                },
-                            );
-                        });
-                    },
                 );
             }
         }
@@ -629,221 +636,135 @@ impl Chrome for Overview {
             }
         }
 
-        // Empty workspace state: render a calm, centered floating workspace
-        // capsule so opening Overview on an empty workspace feels intentional.
         if windows.is_empty() && !rail_tiles.is_empty() {
-            let current_idx = rail_tiles
+            let current = rail_tiles
                 .iter()
-                .position(|(_, current)| *current)
-                .map(|i| i + 1)
-                .unwrap_or(1);
-            let hint = i18n.glance_workspace_position(current_idx, rail_tiles.len());
-            let text_w = frame.measure_text(&hint, typography.label).width;
-            let pill_w = (text_w + 28.0).clamp(110.0, (area.size.w - 32).max(110) as f32);
-            let pill_h = 34.0_f32;
-            let pill_rect = Rect {
-                x: area.origin.x as f32 + (area.size.w as f32 - pill_w) * 0.5,
-                y: area.origin.y as f32 + (area.size.h as f32 - pill_h) * 0.5,
-                w: pill_w,
-                h: pill_h,
-            };
-            place_floating(
-                frame,
+                .position(|entry| Some(entry.id) == current_workspace)
+                .unwrap_or(0)
+                + 1;
+            let hint = i18n.glance_workspace_position(current, rail_tiles.len());
+            let rect = to_ui(area);
+            frame.place(
                 "tessera-overview-empty-state",
-                SurfaceRole::FloatingPanel,
-                &design,
-                pill_rect,
-                self.visibility,
-                LayoutOpts {
-                    bg: panel_style
-                        .body
-                        .with_alpha((f32::from(panel_style.body.a()) * 0.88).round() as u8),
-                    border: panel_style.border,
-                    border_width: panel_style.border_width,
-                    corner_radii: CornerRadii::uniform(radii.chip),
-                    padding: Insets::ZERO,
-                    ..surface_layout()
-                },
+                &chrome_place(rect, LayoutOpts::default()),
                 move |frame| {
-                    frame.centered(pill_rect.w, pill_rect.h, move |frame| {
+                    frame.centered(rect.w, rect.h, move |frame| {
                         frame.label_with(
                             &hint,
                             &optics_ui::LabelOpts {
-                                size: typography.label,
+                                size: typography.body,
                                 ..Default::default()
                             },
-                        );
+                        )
                     });
                 },
             );
         }
 
-        // Cell focus rings + floating capsule title pills over the compositor's
-        // shadowed, rounded-clipped live thumbnails. Paint emphasized cells
-        // last to match the compositor's Z-order.
+        let focus = self.live_focus();
         let fallback_title = i18n.text(Message::UntitledWindow);
-        let cell_radius = (geom::CELL_CORNER_RADIUS * frame_t).max(radii.menu_item * frame_t);
-        let mut draw_order: Vec<usize> = (0..windows.len()).collect();
-        draw_order.sort_by(|&a, &b| {
-            let ea = frame_emphasis.get(&windows[a].id).copied().unwrap_or(0.0);
-            let eb = frame_emphasis.get(&windows[b].id).copied().unwrap_or(0.0);
-            ea.total_cmp(&eb).then_with(|| a.cmp(&b))
-        });
-        for i in draw_order {
-            let target = &targets[i];
-            let window = &windows[i];
-            let w_emph = frame_emphasis.get(&window.id).copied().unwrap_or(0.0);
-            let cell = geom::lifted_cell(animated_cell(*target, window, frame_t), w_emph);
-            let cell_ui = to_ui(cell);
-            let is_active = w_emph > 0.5;
-            let calm_border = if window.read_only {
-                // Intentional content color: the amber read-only warning is
-                // content styling, not a scheme-token role.
-                Color::rgba(192, 157, 86, 190)
-            } else {
-                panel_style.border
-            };
-            let active_border = if window.read_only {
-                Color::rgba(192, 157, 86, 255)
-            } else {
-                colors.application_accent.with_alpha(255)
-            };
-            let border = calm_border.lerp(active_border, w_emph);
-            let border_width = design.strokes.hairline + (2.5 - design.strokes.hairline) * w_emph;
-            frame.place(
-                &format!("tessera-overview-cell-{i}"),
-                &chrome_place(
-                    cell_ui,
-                    LayoutOpts {
-                        bg: Color::TRANSPARENT,
-                        border,
-                        border_width,
-                        corner_radii: CornerRadii::uniform(cell_radius),
-                        padding: Insets::ZERO,
-                        ..surface_layout()
-                    },
-                ),
-                |_| {},
-            );
-
-            let mut full_title = resolve_overview_hierarchy_title(window, windows);
-            if full_title.is_empty() {
-                full_title.push_str(fallback_title);
+        for (i, (window, cell)) in windows.iter().zip(&targets).enumerate() {
+            let cell = &cell.visible;
+            let active = focus == Some(window.id) && !self.dragging;
+            let high = design.contrast == tessera_desktop::settings::Contrast::High;
+            if active || high || window.read_only {
+                let mut rect = to_ui(*cell);
+                let outset = if active { 4.0 } else { 0.0 };
+                rect.x -= outset;
+                rect.y -= outset;
+                rect.w += 2.0 * outset;
+                rect.h += 2.0 * outset;
+                let border = if window.read_only && !high {
+                    Color::rgba(192, 157, 86, 255)
+                } else if high {
+                    colors.application_text
+                } else {
+                    colors.application_accent
+                };
+                frame.place(
+                    &format!("tessera-overview-cell-{i}"),
+                    &chrome_place(
+                        rect,
+                        LayoutOpts {
+                            bg: Color::TRANSPARENT,
+                            border,
+                            border_width: if active { 2.0 } else { design.strokes.hairline },
+                            corner_radii: CornerRadii::uniform(radii.control * frame_t + outset),
+                            ..surface_layout()
+                        },
+                    ),
+                    |_| {},
+                );
             }
+
+            let mut full_title = window_title(window, windows, fallback_title);
             if window.read_only {
+                let full_title = full_title.to_mut();
                 full_title.push_str(" · ");
                 full_title.push_str(i18n.text(Message::ReadOnlyMirror));
             }
 
+            let width = cell.size.w as f32;
             let icon = window
                 .app_id
                 .as_deref()
-                .and_then(|app_id| self.icons.get(&app_id.to_ascii_lowercase()))
-                .or_else(|| self.icons.default_icon());
-            let icon_footprint = if icon.is_some() {
+                .and_then(|id| self.icons.for_app(id))
+                .filter(|_| width >= 48.0);
+            let footprint = if icon.is_some() {
                 LABEL_ICON_SIZE + LABEL_ICON_GAP
             } else {
                 0.0
             };
-            let max_pill_w = (cell.size.w as f32)
-                .max(168.0)
-                .min((display.size.w - 32).max(80) as f32);
-            let max_text_w = (max_pill_w - 2.0 * LABEL_PILL_PAD_X - icon_footprint).max(0.0);
-            let fitted_label = ellipsize(frame, &full_title, typography.label, max_text_w);
-            let text_w = if fitted_label.is_empty() {
-                0.0
-            } else {
-                frame.measure_text(&fitted_label, typography.label).width
+            let (label, advance) = fit_line(frame, &full_title, typography.body, width - footprint);
+            if label.is_empty() && icon.is_none() {
+                continue;
+            }
+            let w = (advance + footprint).min(width);
+            let rect = Rect {
+                x: cell.origin.x as f32 + (width - w) * 0.5,
+                y: (cell.origin.y + cell.size.h + geom::LABEL_GAP) as f32,
+                w,
+                h: geom::LABEL_HEIGHT as f32,
             };
-            let pill_w = (2.0 * LABEL_PILL_PAD_X + icon_footprint + text_w)
-                .min(max_pill_w)
-                .max(36.0);
-            let pill_x = (cell.origin.x as f32 + (cell.size.w as f32 - pill_w) * 0.5)
-                .clamp(16.0, (display.size.w as f32 - pill_w - 16.0).max(16.0));
-            let pill_rect = Rect {
-                x: pill_x,
-                y: (cell.origin.y + cell.size.h + LABEL_PILL_GAP) as f32,
-                w: pill_w,
-                h: LABEL_PILL_H as f32,
-            };
-            let pill_bg = panel_style
-                .body
-                .with_alpha((f32::from(panel_style.body.a()) * 0.88).round() as u8)
-                .lerp(colors.application_accent.with_alpha(230), w_emph);
-            let (pill_border, pill_border_width) = if panel_style.border_width > 0.0 {
-                (
-                    panel_style
-                        .border
-                        .lerp(colors.application_accent.with_alpha(255), w_emph),
-                    panel_style.border_width,
-                )
-            } else if w_emph > 0.001 {
-                (
-                    colors
-                        .application_accent
-                        .with_alpha((255.0 * w_emph).round() as u8),
-                    design.strokes.hairline,
-                )
-            } else {
-                (Color::TRANSPARENT, 0.0)
-            };
-            let icon_tint = if is_active {
-                colors.application_text
-            } else {
-                colors.application_text.with_alpha(230)
-            };
-            place_floating(
-                frame,
+            let full_title = full_title.as_ref();
+            frame.place(
                 &format!("tessera-overview-label-{i}"),
-                SurfaceRole::FloatingPanel,
-                &design,
-                pill_rect,
-                self.visibility,
-                LayoutOpts {
-                    bg: pill_bg,
-                    border: pill_border,
-                    border_width: pill_border_width,
-                    corner_radii: CornerRadii::uniform(radii.chip),
-                    padding: Insets::ZERO,
-                    ..surface_layout()
-                },
+                &chrome_place(rect, LayoutOpts::default()),
                 move |frame| {
-                    frame
-                        .row()
-                        .with_opts(&LayoutOpts {
-                            width: pill_rect.w,
-                            height: pill_rect.h,
-                            gap: LABEL_ICON_GAP,
-                            padding: Insets {
-                                top: 0.0,
-                                right: LABEL_PILL_PAD_X,
-                                bottom: 0.0,
-                                left: LABEL_PILL_PAD_X,
-                            },
-                            cross: Align::Center,
-                            ..Default::default()
-                        })
-                        .show(move |frame| {
-                            if let Some(icon) = icon {
-                                unsafe {
-                                    frame.image_tinted(
-                                        icon as *mut optics_ui::sys::optics_gfx_image,
-                                        LABEL_ICON_SIZE,
-                                        LABEL_ICON_SIZE,
-                                        icon_tint,
-                                    );
-                                }
-                            }
-                            if !fitted_label.is_empty() {
-                                frame.label_with(
-                                    &fitted_label,
-                                    &optics_ui::LabelOpts {
-                                        size: typography.label,
-                                        ..Default::default()
-                                    },
+                    let id = format!("overview-caption-{}", window.id.0);
+                    let row = frame.row().id_label(&id, full_title);
+                    let row = if label != full_title {
+                        row.tooltip(full_title)
+                    } else {
+                        row
+                    };
+                    row.with_opts(&LayoutOpts {
+                        width: w,
+                        height: rect.h,
+                        gap: LABEL_ICON_GAP,
+                        padding: Insets::ZERO,
+                        cross: Align::Center,
+                        ..Default::default()
+                    })
+                    .show(move |frame| {
+                        if let Some(icon) = icon {
+                            // SAFETY: the catalog retains the texture for the entire frame.
+                            unsafe {
+                                frame.image(
+                                    icon as *mut optics_ui::sys::optics_gfx_image,
+                                    LABEL_ICON_SIZE,
+                                    LABEL_ICON_SIZE,
                                 );
                             }
-                        });
+                        }
+                        frame.label_with(
+                            &label,
+                            &optics_ui::LabelOpts {
+                                size: typography.body,
+                                ..Default::default()
+                            },
+                        );
+                    });
                 },
             );
         }
@@ -934,10 +855,8 @@ impl Chrome for Overview {
         }
         match key_action(key.keysym, key.ch) {
             KeyAction::Escape => {
-                self.open = false;
-                self.anim_active = true;
+                self.close();
                 self.selected = None;
-                self.reset_drag();
             }
             KeyAction::Left => self.select_step(Some(geom::NavDirection::Left), false),
             KeyAction::Right => self.select_step(Some(geom::NavDirection::Right), false),
@@ -947,20 +866,11 @@ impl Chrome for Overview {
                 self.select_step(None, key.mods.has(Mods::SHIFT));
             }
             KeyAction::Enter => {
-                let pick = self
-                    .selected
-                    .filter(|id| self.nav_cells.iter().any(|(cid, _)| cid == id))
-                    .or_else(|| {
-                        self.focused_window
-                            .filter(|id| self.nav_cells.iter().any(|(cid, _)| cid == id))
-                    })
-                    .or_else(|| self.nav_cells.first().map(|(id, _)| *id));
+                let pick = self.live_focus();
                 if let Some(wid) = pick {
                     out.overview_pick = Some(wid);
-                    self.open = false;
-                    self.anim_active = true;
+                    self.close();
                     self.selected = None;
-                    self.reset_drag();
                 }
             }
             _ => {}
@@ -969,18 +879,28 @@ impl Chrome for Overview {
 
     fn command(&mut self, command: &ChromeCommand<'_>, _out: &mut ChromeEvents) {
         match command {
+            ChromeCommand::OverviewSwipe(travel) if self.open => {
+                if let Some(distance) = travel {
+                    let start = *self.swipe_start.get_or_insert(self.visibility);
+                    if !self.reduced_motion {
+                        self.visibility = (start + distance).clamp(0.0, 1.0);
+                    }
+                } else {
+                    self.swipe_start = None;
+                }
+                self.anim_active = true;
+            }
             ChromeCommand::ToggleOverview => {
                 self.open = !self.open;
                 self.selected = None;
                 self.last_cursor = None;
-                if self.open {
-                    self.anim_active = true;
-                }
+                self.swipe_start = None;
+                self.reset_drag();
+                self.anim_active = true;
             }
             ChromeCommand::CloseOverview | ChromeCommand::DismissModal if self.open => {
-                self.open = false;
+                self.close();
                 self.selected = None;
-                self.anim_active = true;
             }
             _ => {}
         }
@@ -991,11 +911,11 @@ impl Chrome for Overview {
     }
 
     fn overview_progress(&self) -> f32 {
-        self.visibility
+        self.progress()
     }
 
-    fn overview_emphasis(&self) -> Vec<(tessera_desktop::window::WindowId, f32)> {
-        self.emphasis.iter().map(|(&id, &w)| (id, w)).collect()
+    fn overview_layout(&self) -> Option<Arc<geom::OverviewLayout>> {
+        Some(self.layout.clone())
     }
 
     fn anim_pending(&self) -> bool {
@@ -1022,77 +942,12 @@ fn contains_rect(rect: tessera_primitives::Rect, x: f32, y: f32) -> bool {
         && y < (rect.origin.y + rect.size.h) as f32
 }
 
-/// The cell a window's thumbnail occupies this frame: the shared fly-in
-/// interpolation from the window's real geometry to its Mission Control target
-/// rect, keyed on the same progress the compositor's thumbnail pass used.
-fn animated_cell(
-    target: tessera_primitives::Rect,
-    window: &Window,
-    t: f32,
-) -> tessera_primitives::Rect {
-    geom::animated_target(
-        target,
-        tessera_primitives::Rect {
-            origin: window.position,
-            size: window.size,
-        },
-        t,
-    )
-}
-
 fn to_ui(rect: tessera_primitives::Rect) -> Rect {
     Rect {
         x: rect.origin.x as f32,
         y: rect.origin.y as f32,
         w: rect.size.w as f32,
         h: rect.size.h as f32,
-    }
-}
-
-fn resolve_overview_hierarchy_title(window: &Window, windows: &[Window]) -> String {
-    let mut chain = Vec::new();
-    let mut current_id = window.parent_id;
-    let mut depth = 0;
-    while let Some(pid) = current_id {
-        if depth >= 10 {
-            break;
-        }
-        if let Some(parent) = windows.iter().find(|w| w.id == pid) {
-            let p_title = parent
-                .title
-                .as_deref()
-                .or(parent.app_id.as_deref())
-                .unwrap_or_default();
-            if !p_title.is_empty() {
-                chain.push(p_title);
-            }
-            current_id = parent.parent_id;
-            depth += 1;
-        } else {
-            break;
-        }
-    }
-    let own_title = window
-        .title
-        .as_deref()
-        .or(window.app_id.as_deref())
-        .unwrap_or_default();
-
-    if chain.is_empty() {
-        if window.suspended_by_modal {
-            format!("{own_title} ⧗")
-        } else {
-            own_title.to_string()
-        }
-    } else {
-        chain.reverse();
-        let mut full = chain.join(" › ");
-        full.push_str(" › ");
-        full.push_str(own_title);
-        if window.suspended_by_modal {
-            full.push_str(" ⧗");
-        }
-        full
     }
 }
 
@@ -1117,14 +972,89 @@ mod tests {
         };
         let windows = vec![parent.clone(), dialog.clone()];
 
+        assert_eq!(window_title(&parent, &windows, ""), "Editor");
         assert_eq!(
-            resolve_overview_hierarchy_title(&parent, &windows),
-            "Editor"
-        );
-        assert_eq!(
-            resolve_overview_hierarchy_title(&dialog, &windows),
+            window_title(&dialog, &windows, ""),
             "Editor › Find & Replace"
         );
+    }
+
+    #[test]
+    fn swipe_can_reverse_and_release_and_close_reaches_the_desktop() {
+        let mut ov = Overview::new();
+        let mut out = ChromeEvents::default();
+        ov.command(&ChromeCommand::ToggleOverview, &mut out);
+        for t in [0.75, 0.5, 0.25] {
+            ov.command(&ChromeCommand::OverviewSwipe(Some(t)), &mut out);
+            ov.advance(0.5);
+            assert_eq!(ov.visibility, t);
+        }
+        ov.command(&ChromeCommand::OverviewSwipe(None), &mut out);
+        ov.advance(0.22);
+        assert_eq!(ov.progress(), 1.0);
+        ov.command(&ChromeCommand::ToggleOverview, &mut out);
+        assert!(ov.anim_pending());
+        ov.advance(0.09);
+        assert!((ov.progress() - 0.5).abs() < 0.001);
+        ov.advance(0.1);
+        assert_eq!(ov.progress(), 0.0);
+        ov.advance(0.1);
+        assert!(!ov.anim_pending());
+    }
+
+    #[test]
+    fn reversing_an_unfinished_reveal_starts_at_the_displayed_position() {
+        for opening in [true, false] {
+            let mut ov = Overview::new();
+            let mut out = ChromeEvents::default();
+            ov.open = opening;
+            ov.visibility = 0.4;
+            if !opening {
+                // The runtime opens the modal to claim an upward swipe.
+                ov.command(&ChromeCommand::ToggleOverview, &mut out);
+            }
+            let sign = if opening { -1.0 } else { 1.0 };
+            for distance in [0.125, 0.25, 0.125, 0.0] {
+                ov.command(
+                    &ChromeCommand::OverviewSwipe(Some(sign * distance)),
+                    &mut out,
+                );
+                ov.advance(0.25);
+                assert!((ov.visibility - (0.4 + sign * distance)).abs() < 0.0001);
+            }
+            ov.command(&ChromeCommand::OverviewSwipe(None), &mut out);
+            ov.advance(0.3);
+            assert_eq!(ov.progress(), 1.0);
+        }
+    }
+
+    #[test]
+    fn downward_swipe_uses_signed_travel_from_a_fully_open_overview() {
+        let mut ov = Overview::new();
+        let mut out = ChromeEvents::default();
+        ov.command(&ChromeCommand::ToggleOverview, &mut out);
+        ov.advance(0.3);
+        ov.command(&ChromeCommand::OverviewSwipe(Some(-0.5)), &mut out);
+        ov.advance(1.0);
+        assert_eq!(ov.progress(), 0.5);
+        ov.command(&ChromeCommand::OverviewSwipe(None), &mut out);
+        ov.command(&ChromeCommand::ToggleOverview, &mut out);
+        ov.advance(0.2);
+        assert_eq!(ov.progress(), 0.0);
+    }
+
+    #[test]
+    fn reduced_motion_never_exposes_intermediate_geometry() {
+        let mut ov = Overview::new();
+        ov.reduced_motion = true;
+        let mut out = ChromeEvents::default();
+        ov.command(&ChromeCommand::ToggleOverview, &mut out);
+        ov.command(&ChromeCommand::OverviewSwipe(Some(0.3)), &mut out);
+        ov.advance(0.016);
+        assert_eq!(ov.progress(), 0.0);
+        ov.command(&ChromeCommand::OverviewSwipe(None), &mut out);
+        ov.advance(0.016);
+        assert_eq!(ov.progress(), 1.0);
     }
 
     #[test]

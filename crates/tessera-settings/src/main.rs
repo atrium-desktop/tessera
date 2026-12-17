@@ -10,8 +10,8 @@ Usage: tessera-settings [OPTIONS] [PAGE]
 Open Tessera Settings. When a Settings window is already open, it switches
 to PAGE instead of opening a second window.
 
-Pages: display, input, power, appearance, dock, hot-zones, accessibility, users,
-       window-rules
+Pages: display, input, power, appearance, sound, dock, hot-zones, accessibility, users,
+       about
 
 Options:
   --socket PATH   Compositor IPC socket (default: $TESSERA_IPC_SOCKET or $XDG_RUNTIME_DIR/tessera.sock)

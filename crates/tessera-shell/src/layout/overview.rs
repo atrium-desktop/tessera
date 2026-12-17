@@ -1,49 +1,25 @@
-//! Overview grid geometry (M9): the pure layout math behind the unified
-//! window/workspace picker, shared by the compositor's thumbnail pass and
-//! the chrome's label and hit-test pass so both agree on every cell.
-//!
-//! The grid is a near-square arrangement of equal *slots*; each window's
-//! thumbnail is then aspect-fitted inside its slot. Windows claim the slot
-//! nearest their on-screen center (`assign_slots`), so the picker keeps a
-//! spatial echo of the real desktop. No gfx, optics-ui, or Wayland dependency,
-//! so the layout is unit-tested in isolation.
+//! Shared geometry for live previews, navigation and input (ADR-0321, ADR-0322).
+//! Project real window centers and reserve both preview and caption space.
 
+mod session;
+mod spatial;
+pub use session::OverviewLayout;
+
+use tessera_desktop::window::{Window, WindowId};
 use tessera_primitives::{Point, Rect, Size};
 
-pub use tessera_desktop::layout::grid::{fit, grid_with_spacing};
+pub use tessera_desktop::layout::grid::fit;
 
-/// Gap between slots horizontally, in logical pixels.
-pub const SLOT_GAP: i32 = 28;
-/// Vertical gap between rows in the Mission Control layout, leaving room for
-/// each thumbnail's floating title pill underneath without crowding the next row.
-pub const ROW_GAP: i32 = 46;
-/// Margin around the whole grid area, in logical pixels.
+pub const SLOT_GAP: i32 = 36;
 pub const GRID_MARGIN: i32 = 48;
-/// Extra bottom space reserved beneath the lowest row for its floating title pill.
-pub const BOTTOM_LABEL_RESERVE: i32 = 36;
-/// Shared rounded-corner radius for tiled overview thumbnails, used by both the
-/// compositor's rounded clip pass and the chrome's focus ring.
-pub const CELL_CORNER_RADIUS: f32 = 12.0;
-/// Subtle scale lift applied to the hovered or keyboard-selected thumbnail (2%).
-pub const HOVER_LIFT_SCALE: f32 = 0.02;
-/// Soft minimum effective natural dimension (before global scaling) so tiny
-/// utility windows remain recognizable and clickable alongside large windows.
-const MIN_EFFECTIVE_DIM: f32 = 200.0;
-/// Height of the workspace rail along the top edge, in logical pixels.
-pub const RAIL_HEIGHT: i32 = 132;
-/// Width of one workspace rail tile, in logical pixels.
-pub const RAIL_TILE_W: i32 = 160;
-/// Gap between rail tiles, in logical pixels.
-pub const RAIL_GAP: i32 = 12;
-/// Caption strip reserved at the bottom of a rail tile, in logical pixels.
-pub const RAIL_LABEL_H: i32 = 22;
-/// Padding between a rail tile's border and its live content, in logical
-/// pixels.
-pub const RAIL_TILE_PAD: i32 = 6;
-/// Margin inside a rail tile's content area for the miniature grid.
-pub const TILE_GRID_MARGIN: i32 = 4;
-/// Gap between miniature slots inside a rail tile.
-pub const TILE_GRID_GAP: i32 = 4;
+pub const LABEL_GAP: i32 = 10;
+pub const LABEL_HEIGHT: i32 = 20;
+
+pub const RAIL_HEIGHT: i32 = 120;
+pub const RAIL_TILE_W: i32 = 120;
+pub const RAIL_GAP: i32 = 18;
+pub const RAIL_LABEL_H: i32 = 26;
+
 /// Width reserved for the Interaction Domain authority shelf along the right edge.
 pub const INTERACTION_DOMAIN_SHELF_WIDTH: i32 = 188;
 /// Height of one Interaction Domain transfer target.
@@ -88,41 +64,32 @@ pub fn grid_area_with_interaction_domain_shelf(
 /// Workspace rail tile rects along the top edge, horizontally centered as a
 /// block, in workspace order. Shared by the thumbnail pass and hit-testing.
 pub fn rail(display: Rect, count: usize) -> Vec<Rect> {
-    if count == 0 {
+    if count < 2 || display.is_empty() {
         return Vec::new();
     }
-    let y = display.origin.y + RAIL_GAP;
-    let h = RAIL_HEIGHT - 2 * RAIL_GAP;
-    let total = count as i32 * RAIL_TILE_W + (count as i32 - 1) * RAIL_GAP;
-    let mut x = display.origin.x + (display.size.w - total).max(RAIL_GAP) / 2;
-    (0..count)
-        .map(|_| {
-            let tile = Rect::new(x, y, RAIL_TILE_W, h);
-            x += RAIL_TILE_W + RAIL_GAP;
-            tile
-        })
+    let n = count as i32;
+    let gap = RAIL_GAP.min(display.size.w / n / 4);
+    let w = RAIL_TILE_W.min((display.size.w - (n + 1) * gap) / n).max(1);
+    let size = fit(Rect::new(0, 0, w, RAIL_HEIGHT - RAIL_LABEL_H), display.size).size;
+    let w = size.w;
+    let h = size.h + RAIL_LABEL_H;
+    let y = display.origin.y + (RAIL_HEIGHT - h) / 2;
+    let x = display.origin.x + (display.size.w - n * w - (n - 1) * gap) / 2;
+    (0..n)
+        .map(|i| Rect::new(x + i * (w + gap), y, w, h))
         .collect()
 }
 
-/// The live-content area of a rail tile: the tile minus its padding and the
-/// caption strip at the bottom. The compositor draws the workspace's
-/// miniature thumbnails here while the chrome draws the caption underneath.
+/// Caption and current-workspace mark never cover client content.
 pub fn tile_content(tile: Rect) -> Rect {
-    Rect {
-        origin: Point {
-            x: tile.origin.x + RAIL_TILE_PAD,
-            y: tile.origin.y + RAIL_TILE_PAD,
-        },
-        size: Size {
-            w: (tile.size.w - 2 * RAIL_TILE_PAD).max(1),
-            h: (tile.size.h - RAIL_LABEL_H - 2 * RAIL_TILE_PAD).max(1),
-        },
-    }
+    Rect::new(
+        tile.origin.x,
+        tile.origin.y,
+        tile.size.w,
+        (tile.size.h - RAIL_LABEL_H).max(1),
+    )
 }
 
-/// Interaction Domain authority transfer targets along the right edge. The human desktop
-/// and every live agent Interaction Domain use the same geometry so a controlled window can
-/// be dragged in either direction.
 pub fn interaction_domain_shelf(display: Rect, count: usize) -> Vec<Rect> {
     if count == 0 {
         return Vec::new();
@@ -142,36 +109,43 @@ pub fn interaction_domain_shelf(display: Rect, count: usize) -> Vec<Rect> {
         .collect()
 }
 
-/// Compute the slot rectangles for `count` thumbnails laid out in `area`.
-/// Slots are ordered row-major and simply sequential — the caller pairs them
-/// with its own z-ordered window list. Empty input yields no slots.
-pub fn grid(area: Rect, count: usize) -> Vec<Rect> {
-    grid_with_spacing(area, count, GRID_MARGIN, SLOT_GAP)
+/// Project both edges through the same source transform. Adjacent surfaces
+/// share a rounded edge. Keep offscreen coordinates until raster clipping
+/// so a partially visible client retains its original texture coordinates.
+pub fn project_to_viewport(source: Rect, viewport: Rect, rect: Rect) -> Rect {
+    if source.is_empty() || viewport.is_empty() || rect.is_empty() {
+        return Rect::default();
+    }
+    let axis = |start: i32, length: i32, base: i32, extent: i32, at: i32, pixels: i32| {
+        let scale = f64::from(pixels) / f64::from(extent);
+        let offset = f64::from(start) - f64::from(base);
+        let a = (offset * scale).round();
+        let b = ((offset + f64::from(length)) * scale).round();
+        ((f64::from(at) + a) as i32, (b - a) as i32)
+    };
+    let (x, w) = axis(
+        rect.origin.x,
+        rect.size.w,
+        source.origin.x,
+        source.size.w,
+        viewport.origin.x,
+        viewport.size.w,
+    );
+    let (y, h) = axis(
+        rect.origin.y,
+        rect.size.h,
+        source.origin.y,
+        source.size.h,
+        viewport.origin.y,
+        viewport.size.h,
+    );
+    Rect::new(x, y, w, h)
 }
 
 fn center(rect: Rect) -> (i32, i32) {
     (
         rect.origin.x + rect.size.w / 2,
         rect.origin.y + rect.size.h / 2,
-    )
-}
-
-/// Apply the subtle hover/selection micro-lift (`1.0 + HOVER_LIFT_SCALE * emphasis`)
-/// symmetrically around `cell`'s center. Shared by the compositor's thumbnail/shadow
-/// pass and the chrome's focus ring so both move in lockstep.
-pub fn lifted_cell(cell: Rect, emphasis: f32) -> Rect {
-    let e = emphasis.clamp(0.0, 1.0);
-    if e <= 0.001 {
-        return cell;
-    }
-    let scale = 1.0 + HOVER_LIFT_SCALE * e;
-    let w = (cell.size.w as f32 * scale).round().max(1.0) as i32;
-    let h = (cell.size.h as f32 * scale).round().max(1.0) as i32;
-    Rect::new(
-        cell.origin.x - (w - cell.size.w) / 2,
-        cell.origin.y - (h - cell.size.h) / 2,
-        w,
-        h,
     )
 }
 
@@ -184,266 +158,235 @@ pub enum NavDirection {
     Down,
 }
 
-/// Natural-aspect, proportional Mission Control layout: arranges `windows`
-/// into balanced, centered rows inside `area` while preserving each window's
-/// true aspect ratio, relative size, and approximate desktop position.
-///
-/// Unlike a rigid equal-cell grid, wider or larger windows receive
-/// proportionally more space and rows are tightly packed around the center of
-/// `area` with uniform gaps (`SLOT_GAP` horizontally, `ROW_GAP` vertically).
-/// Never upscales a window beyond its natural size (`scale <= 1.0`).
-///
-/// The returned pairs are in the **same order** as the input `windows` slice,
-/// and deterministic for a given input so the compositor's thumbnail pass and
-/// the chrome's frames, labels, and hit-testing agree on every pixel.
-pub fn mission_control_layout(
+/// Keep keyboard destinations stable while pointer hits track the painted frame.
+pub struct PreviewCell {
+    pub target: Rect,
+    pub visible: Rect,
+}
+
+impl PreviewCell {
+    /// Include the caption only while the chrome paints it.
+    pub fn hit_rect(&self, caption_visible: bool) -> Rect {
+        let mut rect = self.visible;
+        if caption_visible {
+            rect.size.h += LABEL_GAP + LABEL_HEIGHT;
+        }
+        rect
+    }
+}
+
+/// The display is the source coordinate system. Shelves and margins only
+/// reduce the destination, never the screen against which offsets are measured.
+fn mission_control_layout(
+    display: Rect,
     area: Rect,
-    windows: &[(tessera_desktop::window::WindowId, Rect)],
-) -> Vec<(tessera_desktop::window::WindowId, Rect)> {
+    windows: &[(WindowId, Rect)],
+) -> Vec<(WindowId, Rect)> {
     let n = windows.len();
     if n == 0 || area.size.w <= 0 || area.size.h <= 0 {
         return Vec::new();
     }
-
-    let margin_x = GRID_MARGIN.min(area.size.w / 8);
-    let margin_top = GRID_MARGIN.min(area.size.h / 8);
-    let margin_bottom =
-        (GRID_MARGIN.min(area.size.h / 8)).max(BOTTOM_LABEL_RESERVE.min(area.size.h / 4));
-    let inner = Rect::new(
-        area.origin.x + margin_x,
-        area.origin.y + margin_top,
-        (area.size.w - 2 * margin_x).max(1),
-        (area.size.h - margin_top - margin_bottom).max(1),
-    );
-
-    // Effective natural dimensions and original centers for each window.
-    // Very small utility windows receive an aspect-preserving floor before
-    // global scaling so they stay readable and clickable next to large windows,
-    // while `natural_max_scale` still prevents upscaling above 1:1.
-    let natural_raw: Vec<(f32, f32)> = windows
-        .iter()
-        .map(|(_, r)| {
-            if r.size.w > 0 && r.size.h > 0 {
-                (r.size.w as f32, r.size.h as f32)
-            } else {
-                (640.0, 480.0)
-            }
-        })
-        .collect();
-    let natural: Vec<(f32, f32)> = natural_raw
-        .iter()
-        .map(|&(w, h)| {
-            let max_dim = w.max(h);
-            if max_dim < MIN_EFFECTIVE_DIM {
-                let boost = MIN_EFFECTIVE_DIM / max_dim.max(1.0);
-                (w * boost, h * boost)
-            } else {
-                (w, h)
-            }
-        })
-        .collect();
-    let centers: Vec<(i32, i32)> = windows.iter().map(|(_, r)| center(*r)).collect();
-
-    // Sort top-to-bottom (ties broken left-to-right, then by WindowId) so
-    // row partitioning preserves the desktop's vertical geography.
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by_key(|&i| (centers[i].1, centers[i].0, windows[i].0.0));
-
-    let max_rows = n.min(12);
-    let mut best_rects: Option<Vec<Rect>> = None;
-    let mut best_score: Option<(f32, i128)> = None;
-
-    for row_count in 1..=max_rows {
-        let mut rows = partition_rows(&order, &natural, row_count);
-        // Within each row, sort left-to-right by original desktop center so
-        // horizontal geography is preserved.
-        for row in &mut rows {
-            row.sort_by_key(|&i| (centers[i].0, windows[i].0.0));
-        }
-
-        let gap_y = if row_count > 1 {
-            let max_gap = ((inner.size.h - row_count as i32) / (row_count as i32 - 1)).max(0);
-            ROW_GAP.min(max_gap)
+    let mx = (area.size.w / 18).min(112);
+    let my = (area.size.h / 16).min(GRID_MARGIN);
+    let width = area.size.w - 2 * mx;
+    let height = area.size.h - 2 * my;
+    let frame = Rect::new(area.origin.x + mx, area.origin.y + my, width, height);
+    let cells = if let Some(cells) = spatial::solve(display, frame, windows) {
+        // Bound the readability cost of long collinear chains. Most layouts
+        // can skip packing. Cauchy-Schwarz bounds the score by frame area,
+        // and rows cannot enlarge a client beyond its native size.
+        const MIN_RELATIVE_EXTENT: f64 = 0.80;
+        let limit = cells.iter().map(|r| visual_extent(*r)).sum::<f64>() / MIN_RELATIVE_EXTENT;
+        let upper = (n as f64 * f64::from(width) * f64::from(height)).sqrt();
+        if limit < upper
+            && limit < windows.iter().map(|(_, r)| visual_extent(*r)).sum::<f64>()
+            && let (packed, score) = packed_rows(display, frame, windows)
+            && score > limit
+        {
+            packed
         } else {
-            0
-        };
-        let avail_h = (inner.size.h - (row_count as i32 - 1) * gap_y).max(1) as f32;
-
-        let mut row_gaps_x = Vec::with_capacity(rows.len());
-        let mut s_w = f32::INFINITY;
-        let mut sum_h = 0.0_f32;
-        for row in &rows {
-            let k = row.len() as i32;
-            let gx = if k > 1 {
-                let max_gap = ((inner.size.w - k) / (k - 1)).max(0);
-                SLOT_GAP.min(max_gap)
-            } else {
-                0
-            };
-            row_gaps_x.push(gx);
-            let avail_w = (inner.size.w - (k - 1) * gx).max(1) as f32;
-            let row_nat_w: f32 = row.iter().map(|&i| natural[i].0).sum();
-            let row_nat_h: f32 = row.iter().map(|&i| natural[i].1).fold(1.0_f32, f32::max);
-            s_w = s_w.min(avail_w / row_nat_w.max(1.0));
-            sum_h += row_nat_h;
+            cells
         }
-        let s_h = avail_h / sum_h.max(1.0);
-        let scale = s_w.min(s_h).min(1.0);
-
-        // Place each row using floored pixel dimensions so rounding never
-        // overflows `inner`.
-        let mut placed = vec![Rect::new(0, 0, 1, 1); n];
-        let mut row_heights = Vec::with_capacity(rows.len());
-        let mut row_widths = Vec::with_capacity(rows.len());
-        for (r_idx, row) in rows.iter().enumerate() {
-            let gx = row_gaps_x[r_idx];
-            let mut rh = 1_i32;
-            let mut rw = 0_i32;
-            for (pos, &i) in row.iter().enumerate() {
-                let w = (natural[i].0 * scale)
-                    .min(natural_raw[i].0)
-                    .floor()
-                    .max(1.0) as i32;
-                let h = (natural[i].1 * scale)
-                    .min(natural_raw[i].1)
-                    .floor()
-                    .max(1.0) as i32;
-                placed[i].size = Size { w, h };
-                rh = rh.max(h);
-                rw += w;
-                if pos > 0 {
-                    rw += gx;
-                }
-            }
-            row_heights.push(rh);
-            row_widths.push(rw);
-        }
-
-        let used_h: i32 = row_heights.iter().sum::<i32>() + (rows.len() as i32 - 1) * gap_y;
-        let mut y = inner.origin.y + (inner.size.h - used_h).max(0) / 2;
-        for (r_idx, row) in rows.iter().enumerate() {
-            let gx = row_gaps_x[r_idx];
-            let rh = row_heights[r_idx];
-            let rw = row_widths[r_idx];
-            let mut x = inner.origin.x + (inner.size.w - rw).max(0) / 2;
-            for &i in row {
-                let w = placed[i].size.w;
-                let h = placed[i].size.h;
-                let wy = y + (rh - h) / 2;
-                placed[i].origin = Point { x, y: wy };
-                x += w + gx;
-            }
-            y += rh + gap_y;
-        }
-
-        // Spatial displacement cost: prefers arrangements that keep windows
-        // closest to their real desktop positions when scales tie.
-        let dist2: i128 = placed
-            .iter()
-            .enumerate()
-            .map(|(i, rect)| {
-                let (px, py) = center(*rect);
-                let dx = i128::from(px - centers[i].0);
-                let dy = i128::from(py - centers[i].1);
-                dx * dx + dy * dy
-            })
-            .sum();
-
-        let better = match best_score {
-            None => true,
-            Some((best_s, best_d)) => {
-                if (scale - best_s).abs() > 0.01 {
-                    scale > best_s
-                } else {
-                    dist2 < best_d
-                }
-            }
-        };
-        if better {
-            best_score = Some((scale, dist2));
-            best_rects = Some(placed);
-        }
-    }
-
-    let rects = best_rects.unwrap_or_default();
+    } else {
+        packed_rows(display, frame, windows).0
+    };
     windows
         .iter()
-        .zip(rects)
-        .map(|((id, _), rect)| (*id, rect))
+        .zip(cells)
+        .map(|((id, _), r)| (*id, r))
         .collect()
 }
 
-/// Partition `order` into `row_count` non-empty contiguous rows minimizing the
-/// maximum row natural width (painter's partition DP for `n <= 32`, greedy
-/// fallback above).
-fn partition_rows(order: &[usize], natural: &[(f32, f32)], row_count: usize) -> Vec<Vec<usize>> {
-    let n = order.len();
-    if row_count <= 1 || n <= 1 {
-        return vec![order.to_vec()];
-    }
-    if row_count >= n {
-        return order.iter().map(|&i| vec![i]).collect();
-    }
+fn visual_extent(rect: Rect) -> f64 {
+    (f64::from(rect.size.w) * f64::from(rect.size.h)).sqrt()
+}
 
-    if n <= 32 {
-        let mut prefix = vec![0.0_f32; n + 1];
-        for (idx, &wi) in order.iter().enumerate() {
-            prefix[idx + 1] = prefix[idx] + natural[wi].0;
-        }
-        let mut dp = vec![vec![f32::INFINITY; n + 1]; row_count + 1];
-        let mut split = vec![vec![0usize; n + 1]; row_count + 1];
-        for j in 1..=n {
-            dp[1][j] = prefix[j];
-            split[1][j] = 0;
-        }
-        for r in 2..=row_count {
-            for j in r..=n {
-                let mut best = f32::INFINITY;
-                let mut best_i = r - 1;
-                for i in (r - 1)..j {
-                    let row_w = prefix[j] - prefix[i];
-                    let cost = dp[r - 1][i].max(row_w);
-                    if cost < best {
-                        best = cost;
-                        best_i = i;
-                    }
-                }
-                dp[r][j] = best;
-                split[r][j] = best_i;
-            }
-        }
-        let mut rows = Vec::with_capacity(row_count);
-        let mut end = n;
-        for r in (1..=row_count).rev() {
-            let start = split[r][end];
-            rows.push(order[start..end].to_vec());
-            end = start;
-        }
-        rows.reverse();
-        return rows;
-    }
-
-    // Greedy fallback for very large window counts.
-    let total_w: f32 = order.iter().map(|&i| natural[i].0).sum();
-    let target = total_w / row_count as f32;
-    let mut rows = Vec::with_capacity(row_count);
-    let mut idx = 0;
-    for r in 0..row_count {
-        let remaining_rows = row_count - r;
-        if remaining_rows == 1 {
-            rows.push(order[idx..].to_vec());
+/// A bounded fallback for coincident anchors, dense sets and poor fits.
+fn packed_rows(display: Rect, area: Rect, windows: &[(WindowId, Rect)]) -> (Vec<Rect>, f64) {
+    let n = windows.len();
+    let width = area.size.w;
+    let height = area.size.h;
+    let ratios: Vec<_> = windows
+        .iter()
+        .map(|(_, r)| r.size.w.max(1) as f32 / r.size.h.max(1) as f32)
+        .collect();
+    let mut order: Vec<_> = (0..n).collect();
+    order.sort_by_key(|&i| {
+        let (x, y) = center(windows[i].1);
+        (y, x, windows[i].0.0)
+    });
+    let coincident = windows
+        .iter()
+        .all(|(_, r)| center(*r) == center(windows[0].1));
+    let mut best = Vec::new();
+    let mut best_score = 0.0;
+    let caption = LABEL_HEIGHT + LABEL_GAP;
+    for count in 1..=n.min(12) {
+        let k = count as i32;
+        let gap_y = SLOT_GAP.min(height / k / 5);
+        let available = height - k * caption - (k - 1) * gap_y;
+        if available < k && count > 1 {
             break;
         }
-        let mut row = vec![order[idx]];
-        let mut acc = natural[order[idx]].0;
-        idx += 1;
-        while n - idx > remaining_rows - 1 && acc + natural[order[idx]].0 * 0.5 <= target {
-            acc += natural[order[idx]].0;
-            row.push(order[idx]);
-            idx += 1;
+        let mut rows = partition_rows(&order, &ratios, count);
+        // Aspect balancing must leave at least one pixel per client.
+        if rows.iter().any(|row| row.len() > width as usize) {
+            rows = (0..count)
+                .map(|i| order[i * n / count..(i + 1) * n / count].to_vec())
+                .collect();
         }
-        rows.push(row);
+        let mut metrics = Vec::with_capacity(count);
+        for row in &mut rows {
+            row.sort_by_key(|&i| (center(windows[i].1).0, windows[i].0.0));
+            let len = row.len() as i32;
+            let gap = SLOT_GAP.min(width / len / 5);
+            let sum: f32 = row.iter().map(|&i| ratios[i]).sum();
+            let native = row
+                .iter()
+                .map(|&i| windows[i].1.size.h)
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            let room = (width - gap * (len - 1)) as f32;
+            let mut h = (room / sum).min(native as f32);
+            // Redistribute unused width once when short utility windows cap out.
+            let mut flexible = 0.0;
+            let mut fixed = 0.0;
+            for &i in row.iter() {
+                if windows[i].1.size.h as f32 <= h {
+                    fixed += windows[i].1.size.w.max(1) as f32;
+                } else {
+                    flexible += ratios[i];
+                }
+            }
+            if flexible > 0.0 {
+                h = h.max((room - fixed) / flexible).min(native as f32);
+            }
+            metrics.push((gap, h));
+        }
+        // Bound the dominance of sparse rows. Scale all rows together when
+        // the output height is the limiting dimension.
+        let cap = 1.25 * available.max(k) as f32 / k as f32;
+        let ideal: f32 = metrics.iter().map(|(_, h)| h.min(cap)).sum();
+        let scale = (available.max(k) as f32 / ideal).min(1.0);
+        let mut placed = vec![Rect::new(0, 0, 1, 1); n];
+        let mut used = 0;
+        let mut score = 0.0;
+        for (row, (gap, h)) in rows.iter().zip(metrics) {
+            // Quantize each dimension independently. Reconstructing width
+            // from a rounded height can make a panorama wider than the frame.
+            let row_height = h.min(cap) * scale;
+            let rh = row_height.floor().max(1.0) as i32;
+            let mut span = 0;
+            for (index, &i) in row.iter().enumerate() {
+                let size = windows[i].1.size;
+                let h = rh.min(size.h.max(1));
+                // Leave a pixel plus the gap for each remaining client.
+                let remaining = (row.len() - index - 1) as i32;
+                let budget = width - span - remaining * (gap + 1);
+                let w =
+                    ((ratios[i] * row_height).floor() as i32).clamp(1, size.w.min(budget).max(1));
+                placed[i] = Rect::new(span, used + rh - h, w, h);
+                span += w + gap;
+                // Linear visual extent avoids rewarding a single huge preview.
+                score += visual_extent(placed[i]);
+            }
+            // Distribute unused horizontal space monotonically in source
+            // order. Identical anchors carry no direction, so center them.
+            let free = (width - span + gap).max(0);
+            for &i in row {
+                let (cx, _) = center(windows[i].1);
+                let offset = if coincident {
+                    free / 2
+                } else {
+                    ((cx - display.origin.x) as f64 / display.size.w.max(1) as f64 * free as f64)
+                        .round()
+                        .clamp(0.0, free as f64) as i32
+                };
+                placed[i].origin.x += area.origin.x + offset;
+            }
+            used += rh + caption + gap_y;
+        }
+        if n.div_ceil(count) > width as usize {
+            // Keep the least crowded candidate until a feasible one exists.
+            score = -(n.div_ceil(count) as f64);
+        }
+        if best.is_empty() || score > best_score {
+            best_score = score;
+            let top = area.origin.y + (area.size.h - used + gap_y).max(0) / 2;
+            // Keep the source elevation within each band. Spend at most
+            // half the inter-band gap, leaving captions clear on both sides.
+            for row in &rows {
+                let elevation = |&i: &usize| center(windows[i].1).1;
+                let (Some(min), Some(max)) = (
+                    row.iter().map(elevation).min(),
+                    row.iter().map(elevation).max(),
+                ) else {
+                    continue;
+                };
+                let (min, max) = (min as f64, max as f64);
+                let mean = (min + max) * 0.5;
+                let projection = (height as f64 / display.size.h.max(1) as f64)
+                    .min((gap_y / 2) as f64 / (max - min).max(1.0));
+                for &i in row {
+                    let dy = (elevation(&i) as f64 - mean) * projection;
+                    let r = &mut placed[i];
+                    let y = top + r.origin.y + dy.round() as i32;
+                    r.origin.y = y.clamp(
+                        area.origin.y,
+                        area.origin.y + (height - caption - r.size.h).max(0),
+                    );
+                }
+            }
+            best = placed;
+        }
     }
+    (best, best_score)
+}
+
+/// Divide the source order by remaining aspect weight. Recompute the
+/// average after every cut so rounding never accumulates in the final band.
+fn partition_rows(order: &[usize], ratios: &[f32], row_count: usize) -> Vec<Vec<usize>> {
+    let mut weight: f64 = ratios.iter().copied().map(f64::from).sum();
+    let mut rest = order;
+    let mut rows = Vec::with_capacity(row_count);
+    for remaining in (2..=row_count).rev() {
+        let target = weight / remaining as f64;
+        let mut used = f64::from(ratios[rest[0]]);
+        let mut cut = 1;
+        while rest.len() - cut >= remaining {
+            let next = f64::from(ratios[rest[cut]]);
+            if used + next * 0.5 > target {
+                break;
+            }
+            used += next;
+            cut += 1;
+        }
+        rows.push(rest[..cut].to_vec());
+        rest = &rest[cut..];
+        weight -= used;
+    }
+    rows.push(rest.to_vec());
     rows
 }
 
@@ -534,7 +477,9 @@ pub fn navigate_spatial(
             continue;
         }
         let score = primary as f32 + 2.5 * perp as f32;
-        if best.is_none_or(|(_, best_score)| score < best_score) {
+        if best.is_none_or(|(other, best_score)| {
+            score < best_score || (score == best_score && id.0 < other.0)
+        }) {
             best = Some((id, score));
         }
     }
@@ -558,38 +503,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_and_degenerate_inputs() {
-        assert!(grid(Rect::new(0, 0, 800, 600), 0).is_empty());
-        assert!(grid(Rect::new(0, 0, 0, 600), 3).is_empty());
+    fn preview_uses_the_whole_fitted_cell_and_shares_child_edges() {
+        let window = Rect::new(40, -20, 320, 240);
+        let cell = Rect::new(10, 20, 185, 138);
+        assert_eq!(project_to_viewport(window, cell, window), cell);
+        let left = project_to_viewport(window, cell, Rect::new(40, -20, 160, 240));
+        let right = project_to_viewport(window, cell, Rect::new(200, -20, 160, 240));
+        assert_eq!(left, Rect::new(10, 20, 93, 138));
+        assert_eq!(right, Rect::new(103, 20, 92, 138));
     }
 
     #[test]
-    fn slots_cover_and_stay_inside() {
-        let area = Rect::new(0, 0, 1280, 800);
-        for count in 1..=9 {
-            let slots = grid(area, count);
-            assert_eq!(slots.len(), count);
-            for slot in &slots {
-                assert!(slot.origin.x >= area.origin.x);
-                assert!(slot.origin.y >= area.origin.y);
-                assert!(slot.origin.x + slot.size.w <= area.origin.x + area.size.w);
-                assert!(slot.origin.y + slot.size.h <= area.origin.y + area.size.h);
-                assert!(slot.size.w > 0 && slot.size.h > 0);
-            }
+    fn rail_preserves_output_aspect_and_projects_global_edges() {
+        for (w, h) in [(1200, 800), (1920, 1080), (800, 1200), (3440, 1440)] {
+            let output = Rect::new(-500, 70, w, h);
+            let tile = tile_content(rail(output, 2)[0]);
+            assert_eq!(project_to_viewport(output, tile, output), tile);
+            assert!((tile.size.w * h - tile.size.h * w).abs() <= w.max(h) / 2);
+            let a = project_to_viewport(output, tile, Rect::new(-600, 70, 433, h));
+            let b = project_to_viewport(output, tile, Rect::new(-167, 70, w - 333, h));
+            assert!(a.origin.x < tile.origin.x);
+            assert_eq!(a.origin.x + a.size.w, b.origin.x);
+            assert_eq!(b.origin.x + b.size.w, tile.origin.x + tile.size.w);
         }
     }
 
     #[test]
-    fn grid_shape_is_near_square() {
-        // 4 windows → 2x2; 5 → 3 cols x 2 rows.
-        let four = grid(Rect::new(0, 0, 1000, 1000), 4);
-        let xs: std::collections::BTreeSet<i32> = four.iter().map(|r| r.origin.x).collect();
-        let ys: std::collections::BTreeSet<i32> = four.iter().map(|r| r.origin.y).collect();
-        assert_eq!(xs.len(), 2);
-        assert_eq!(ys.len(), 2);
-        let five = grid(Rect::new(0, 0, 1000, 1000), 5);
-        let xs: std::collections::BTreeSet<i32> = five.iter().map(|r| r.origin.x).collect();
-        assert_eq!(xs.len(), 3);
+    fn empty_and_degenerate_inputs() {
+        assert!(
+            mission_control_layout(Rect::new(0, 0, 800, 600), Rect::new(0, 0, 800, 600), &[])
+                .is_empty()
+        );
+        assert!(
+            mission_control_layout(
+                Rect::new(0, 0, 800, 600),
+                Rect::new(0, 0, 0, 600),
+                &[(WindowId(1), Rect::new(0, 0, 320, 240))]
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -649,31 +601,8 @@ mod tests {
             let content = tile_content(*tile);
             assert!(content.origin.x >= tile.origin.x);
             assert!(content.origin.y >= tile.origin.y);
-            assert_eq!(
-                content.size.h,
-                tile.size.h - RAIL_LABEL_H - 2 * RAIL_TILE_PAD
-            );
+            assert_eq!(content.size.h, tile.size.h - RAIL_LABEL_H);
         }
-    }
-
-    #[test]
-    fn mini_grid_uses_custom_spacing() {
-        let area = Rect::new(0, 0, 148, 80);
-        let slots = grid_with_spacing(area, 4, 4, 2);
-        assert_eq!(slots.len(), 4);
-        for slot in &slots {
-            assert!(slot.origin.x >= area.origin.x);
-            assert!(slot.origin.y >= area.origin.y);
-            assert!(slot.origin.x + slot.size.w <= area.origin.x + area.size.w);
-            assert!(slot.origin.y + slot.size.h <= area.origin.y + area.size.h);
-            assert!(slot.size.w > 0 && slot.size.h > 0);
-        }
-        // grid() is grid_with_spacing with the default constants.
-        let big = Rect::new(0, 0, 1280, 800);
-        assert_eq!(
-            grid(big, 5),
-            grid_with_spacing(big, 5, GRID_MARGIN, SLOT_GAP)
-        );
     }
 
     #[test]
@@ -703,7 +632,7 @@ mod tests {
             (id(4), Rect::new(1020, 140, 1040, 720)),
             (id(5), Rect::new(1080, 520, 980, 640)),
         ];
-        let laid_out = mission_control_layout(area, &windows);
+        let laid_out = mission_control_layout(area, area, &windows);
         assert_eq!(laid_out.len(), windows.len());
         // Input order preserved.
         for (idx, (wid, _)) in laid_out.iter().enumerate() {
@@ -740,7 +669,7 @@ mod tests {
             (id(1), Rect::new(100, 100, 1200, 800)),
             (id(2), Rect::new(1350, 200, 400, 300)),
         ];
-        let laid_out = mission_control_layout(area, &windows);
+        let laid_out = mission_control_layout(area, area, &windows);
         let big = laid_out[0].1;
         let small = laid_out[1].1;
         // Never upscaled beyond natural size.
@@ -754,6 +683,233 @@ mod tests {
         assert!((big_aspect - 1.5).abs() < 0.05);
         let small_aspect = small.size.w as f32 / small.size.h as f32;
         assert!((small_aspect - (4.0 / 3.0)).abs() < 0.05);
+    }
+
+    #[test]
+    fn spatial_offsets_survive_packing_and_stacking_changes() {
+        let display = Rect::new(0, 0, 1536, 960);
+        let area = grid_area(display, true);
+        let mut windows: Vec<_> = [
+            (250, 350),
+            (800, 180),
+            (1290, 280),
+            (200, 740),
+            (770, 600),
+            (1250, 800),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (x, y))| (WindowId(i as u64), Rect::new(x - 450, y - 300, 900, 600)))
+        .collect();
+        let cells = mission_control_layout(display, area, &windows);
+        assert!(
+            cells[1].1.origin.y < cells[2].1.origin.y && cells[2].1.origin.y < cells[0].1.origin.y,
+            "{cells:?}"
+        );
+        assert!(cells[4].1.origin.y < cells[5].1.origin.y);
+        assert!(
+            cells[0].1.origin.x < cells[1].1.origin.x && cells[1].1.origin.x < cells[2].1.origin.x
+        );
+        windows.reverse();
+        let mut reversed = mission_control_layout(display, area, &windows);
+        reversed.reverse();
+        assert_eq!(cells, reversed);
+    }
+
+    #[test]
+    fn free_anchors_follow_screen_offsets_and_ignore_unrelated_removal() {
+        let display = Rect::new(80, 120, 1400, 900);
+        let area = grid_area_with_interaction_domain_shelf(display, true, true);
+        let mut windows = vec![
+            (WindowId(1), Rect::new(250, 270, 180, 100)),
+            (WindowId(2), Rect::new(960, 560, 180, 100)),
+            (WindowId(3), Rect::new(400, 760, 180, 100)),
+        ];
+        let cells = mission_control_layout(display, area, &windows);
+        windows.pop();
+        assert_eq!(&cells[..2], mission_control_layout(display, area, &windows));
+        windows[0].1.origin.y += 120;
+        let moved = mission_control_layout(display, area, &windows);
+        assert!(moved[0].1.origin.y > cells[0].1.origin.y + 60);
+        assert_eq!(moved[1], cells[1]);
+    }
+
+    #[test]
+    fn collisions_share_displacement_under_reflection() {
+        let display = Rect::new(0, 0, 1600, 1000);
+        let area = grid_area(display, true);
+        let mut windows = [
+            (WindowId(1), Rect::new(400, 235, 480, 320)),
+            (WindowId(2), Rect::new(650, 250, 480, 320)),
+        ];
+        let cells = mission_control_layout(display, area, &windows);
+        for (_, r) in &mut windows {
+            r.origin.x = display.size.w - r.origin.x - r.size.w;
+        }
+        let reflected = mission_control_layout(display, area, &windows);
+        for ((_, a), (_, b)) in cells.iter().zip(reflected) {
+            assert_eq!(a.size, b.size);
+            assert!((a.origin.x + b.origin.x + a.size.w - display.size.w).abs() <= 1);
+            assert_eq!(a.origin.y, b.origin.y);
+        }
+    }
+
+    #[test]
+    fn tiled_centers_remain_aligned() {
+        let display = Rect::new(0, 0, 1600, 1000);
+        let windows: Vec<_> = (0..4)
+            .map(|i| {
+                (
+                    WindowId(i as u64),
+                    Rect::new(i % 2 * 800, i / 2 * 500, 800, 500),
+                )
+            })
+            .collect();
+        let cells = mission_control_layout(display, grid_area(display, true), &windows);
+        assert_eq!(cells[0].1.origin.y, cells[1].1.origin.y);
+        assert_eq!(cells[0].1.origin.x, cells[2].1.origin.x);
+        assert!(
+            cells[3].1.origin.x > cells[2].1.origin.x && cells[3].1.origin.y > cells[1].1.origin.y
+        );
+    }
+
+    #[test]
+    fn coincident_centers_have_balanced_stable_rows() {
+        let display = Rect::new(0, 0, 1200, 800);
+        let area = grid_area(display, true);
+        let windows: Vec<_> = (0..6)
+            .map(|i| (WindowId(i), Rect::new(440, 280, 320, 240)))
+            .collect();
+        let cells = mission_control_layout(display, area, &windows);
+        for row in cells.chunks(3) {
+            assert!(row.iter().all(|(_, r)| r.origin.y == row[0].1.origin.y));
+            assert!(
+                row.windows(2)
+                    .all(|p| p[1].1.origin.x - p[0].1.origin.x - p[0].1.size.w == SLOT_GAP)
+            );
+        }
+    }
+
+    #[test]
+    fn panoramic_clients_fit_even_below_one_logical_pixel_of_scaled_height() {
+        let frame = Rect::new(40, 100, 320, 400);
+        let windows = [(WindowId(1), Rect::new(0, 0, 8192, 12))];
+        let (cells, _) = packed_rows(frame, frame, &windows);
+        assert!(
+            cells[0].origin.x >= 40 && cells[0].size.w <= 320,
+            "{cells:?}"
+        );
+        assert_eq!(cells[0].size.h, 1);
+    }
+
+    #[test]
+    fn crossing_thirty_two_does_not_flatten_free_anchors() {
+        let display = Rect::new(0, 0, 2560, 1600);
+        let mut clients: Vec<_> = (0..64)
+            .map(|i| {
+                let x = 100 + i % 8 * 310;
+                let y = 40 + i / 8 * 190 + (i % 2) * 24;
+                (WindowId(i as u64), Rect::new(x, y, 90, 60))
+            })
+            .collect();
+        let all = mission_control_layout(display, display, &clients);
+        assert!(all[0].1.origin.y < all[1].1.origin.y);
+        for count in [33, 32, 31] {
+            clients.truncate(count);
+            assert_eq!(
+                mission_control_layout(display, display, &clients),
+                all[..count]
+            );
+        }
+    }
+
+    #[test]
+    fn compact_bands_keep_elevation_and_do_not_depend_on_stacking() {
+        let display = Rect::new(0, 0, 800, 600);
+        let mut clients: Vec<_> = (0..96)
+            .map(|i| {
+                (
+                    WindowId(i as u64),
+                    Rect::new(i % 12 * 45 - 150, i * 4 - 70, 600, 400),
+                )
+            })
+            .collect();
+        let cells = mission_control_layout(display, display, &clients);
+        // Several adjacent centers can share a logical pixel at this density.
+        let delta = cells[7].1.origin.y - cells[0].1.origin.y;
+        assert!((1..=SLOT_GAP / 2).contains(&delta), "{delta}");
+        clients.reverse();
+        let mut reversed = mission_control_layout(display, display, &clients);
+        reversed.reverse();
+        assert_eq!(cells, reversed);
+    }
+
+    #[test]
+    fn dense_and_portrait_outputs_reserve_title_space() {
+        for (w, h) in [
+            (360, 640),
+            (800, 600),
+            (960, 1536),
+            (1536, 960),
+            (2560, 720),
+        ] {
+            for n in [1, 2, 3, 6, 9, 12, 20, 33, 64] {
+                let area = grid_area(Rect::new(35, 27, w, h), true);
+                let windows: Vec<_> = (0..n)
+                    .map(|i| {
+                        let (a, b) = [(2000, 560), (360, 1250), (800, 600), (144, 120)][i % 4];
+                        (WindowId(i as u64), Rect::new(i as i32 * 7, 0, a, b))
+                    })
+                    .collect();
+                let cells = mission_control_layout(area, area, &windows);
+                assert_eq!(cells.len(), n);
+                for (i, (_, r)) in cells.iter().enumerate() {
+                    let bottom = r.origin.y + r.size.h + LABEL_HEIGHT + LABEL_GAP;
+                    assert!(
+                        r.origin.x >= area.origin.x && r.origin.x + r.size.w <= area.origin.x + w
+                    );
+                    assert!(r.origin.y >= area.origin.y && bottom <= area.origin.y + area.size.h);
+                    for (_, other) in &cells[..i] {
+                        assert!(
+                            r.origin.x + r.size.w <= other.origin.x
+                                || other.origin.x + other.size.w <= r.origin.x
+                                || bottom <= other.origin.y
+                                || other.origin.y + other.size.h + LABEL_HEIGHT + LABEL_GAP
+                                    <= r.origin.y
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hit_area_tracks_caption_visibility_during_reveal() {
+        let target = Rect::new(30, 40, 200, 100);
+        let mut cell = PreviewCell {
+            visible: Rect::new(0, 0, 400, 200),
+            target,
+        };
+        assert_eq!(cell.hit_rect(false), cell.visible);
+        assert_eq!(cell.hit_rect(true).size.h, 200 + LABEL_GAP + LABEL_HEIGHT);
+        cell.visible = target;
+        assert_eq!(
+            cell.hit_rect(true),
+            Rect::new(30, 40, 200, 100 + LABEL_HEIGHT + LABEL_GAP)
+        );
+    }
+
+    #[test]
+    fn single_workspace_has_no_invisible_hit_target_and_many_fit() {
+        let display = Rect::new(30, 10, 640, 480);
+        assert!(rail(display, 1).is_empty());
+        let tiles = rail(display, 12);
+        assert_eq!(tiles.len(), 12);
+        assert!(
+            tiles
+                .iter()
+                .all(|t| t.origin.x >= 30 && t.origin.x + t.size.w <= 670)
+        );
     }
 
     #[test]

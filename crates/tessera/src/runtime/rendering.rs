@@ -433,6 +433,112 @@ pub(super) fn draw_shell_panel(
     canvas.restore();
 }
 
+/// Render vector strokes, highlighters, arrows, and rectangles from the screen
+/// annotation glass (`ChromeLayer::Annotation`, ADR-0316) natively onto the
+/// Primary canvas with smooth GPU-antialiased paths.
+pub(super) fn draw_annotation_strokes(
+    canvas: &optics_gfx::CanvasCommands<'_>,
+    strokes: &[tessera_shell::AnnotationStroke],
+    scale: f32,
+) {
+    if strokes.is_empty() {
+        return;
+    }
+    let Ok(arena) = optics_gfx::Arena::with_capacity(64 * 1024) else {
+        return;
+    };
+    canvas.save();
+    if scale != 1.0 {
+        canvas.scale(scale, scale);
+    }
+    for stroke in strokes {
+        if stroke.points.is_empty() {
+            continue;
+        }
+        let color = optics_gfx::rgba(
+            stroke.color[0],
+            stroke.color[1],
+            stroke.color[2],
+            stroke.color[3],
+        );
+        let brush = optics_gfx::Brush::solid(color);
+        let style = optics_gfx::StrokeStyle {
+            width: stroke.width,
+            cap: optics_gfx::LineCap::Round,
+            join: optics_gfx::LineJoin::Round,
+            ..Default::default()
+        };
+        match stroke.tool {
+            tessera_shell::AnnotationTool::Pen | tessera_shell::AnnotationTool::Highlighter => {
+                let Ok(path) = optics_gfx::Path::new(&arena) else {
+                    continue;
+                };
+                let pts = &stroke.points;
+                path.move_to(pts[0].0, pts[0].1);
+                if pts.len() == 1 {
+                    path.line_to(pts[0].0 + 0.1, pts[0].1 + 0.1);
+                } else if pts.len() == 2 {
+                    path.line_to(pts[1].0, pts[1].1);
+                } else {
+                    for i in 1..(pts.len() - 1) {
+                        let mid_x = (pts[i].0 + pts[i + 1].0) * 0.5;
+                        let mid_y = (pts[i].1 + pts[i + 1].1) * 0.5;
+                        path.quad_to(pts[i].0, pts[i].1, mid_x, mid_y);
+                    }
+                    let last = pts[pts.len() - 1];
+                    path.line_to(last.0, last.1);
+                }
+                canvas.stroke_path(&path, style, &brush);
+            }
+            tessera_shell::AnnotationTool::Arrow => {
+                if stroke.points.len() < 2 {
+                    continue;
+                }
+                let (x0, y0) = stroke.points[0];
+                let (x1, y1) = stroke.points[1];
+                let Ok(path) = optics_gfx::Path::new(&arena) else {
+                    continue;
+                };
+                path.move_to(x0, y0);
+                path.line_to(x1, y1);
+                let dx = x1 - x0;
+                let dy = y1 - y0;
+                let len = (dx * dx + dy * dy).sqrt();
+                if len > 4.0 {
+                    let head = (len * 0.25).clamp(10.0, 22.0);
+                    let ux = dx / len;
+                    let uy = dy / len;
+                    let px = -uy;
+                    let py = ux;
+                    let back_x = x1 - ux * head;
+                    let back_y = y1 - uy * head;
+                    let wing = head * 0.55;
+                    path.move_to(back_x + px * wing, back_y + py * wing);
+                    path.line_to(x1, y1);
+                    path.line_to(back_x - px * wing, back_y - py * wing);
+                }
+                canvas.stroke_path(&path, style, &brush);
+            }
+            tessera_shell::AnnotationTool::Rect => {
+                if stroke.points.len() < 2 {
+                    continue;
+                }
+                let (x0, y0) = stroke.points[0];
+                let (x1, y1) = stroke.points[1];
+                let rx = x0.min(x1);
+                let ry = y0.min(y1);
+                let rw = (x1 - x0).abs();
+                let rh = (y1 - y0).abs();
+                if rw > 1.0 && rh > 1.0 {
+                    canvas.stroke_rrect(rx, ry, rw, rh, 6.0, 6.0, color, stroke.width);
+                }
+            }
+            tessera_shell::AnnotationTool::Text => {}
+        }
+    }
+    canvas.restore();
+}
+
 /// Input-method popups, drag icons, and client cursor surfaces are protocol
 /// overlays, not ordinary client content. Draw them after compositor chrome
 /// so a Dock or status bar cannot cover the candidate panel or cursor.
@@ -509,20 +615,22 @@ pub(super) fn draw_overview_scene(
     device: &optics_gfx::Device,
     renderer: &mut tessera_composite::Renderer,
     server: &tessera_wayland::Server,
+    wallpaper: Option<&wallpaper::Wallpaper>,
     windows: &[tessera_desktop::window::Window],
     all_windows: &[tessera_desktop::window::Window],
     logical_size: (u32, u32),
     scale: f32,
     scheme: tessera_desktop::settings::ColorScheme,
     progress: f32,
-    emphasis: Option<&std::collections::HashMap<tessera_desktop::window::WindowId, f32>>,
+    layout: Option<&tessera_shell::layout::overview::OverviewLayout>,
 ) {
     // Coalesce every SHM upload across rail miniatures and main thumbnails into
     // one Vulkan upload batch (`vkQueueSubmit`) per frame.
     let _uploads = device.uploads_begin();
 
     let t = progress.clamp(0.0, 1.0);
-    let scrim_alpha = (135.0 * t).round() as u8;
+    let design = tessera_design::Design::for_scheme(scheme);
+    let scrim_alpha = (198.0 * t).round() as u8;
     let (scrim_r, scrim_g, scrim_b) = overview_scrim(scheme);
     canvas.save();
     canvas.fill_rect(
@@ -535,65 +643,44 @@ pub(super) fn draw_overview_scene(
     canvas.restore();
 
     let snapshot = server.workspace_snapshot();
-    let rail = snapshot
-        .outputs
-        .first()
-        .map(|o| o.workspaces.len() > 1)
-        .unwrap_or(false);
-    let interaction_domain_shelf = server
-        .interaction_domain_snapshot()
-        .interaction_domains
-        .iter()
-        .any(|interaction_domain| {
-            interaction_domain.kind
-                == tessera_authority::interaction_domain::InteractionDomainKind::Agent
-                && interaction_domain.state
-                    != tessera_authority::interaction_domain::InteractionDomainState::Revoked
-        });
+    let rail = snapshot.outputs.first().filter(|o| o.workspaces.len() > 1);
+    // Both views sample the same surface trees in this frame. Keep their
+    // selection rules separate, but walk Wayland and index the union once.
+    let mut ids: std::collections::HashSet<_> = windows.iter().map(|w| w.id).collect();
+    let mut membership = std::collections::HashMap::new();
+    if let Some(output) = rail {
+        for (i, workspace) in output.workspaces.iter().enumerate() {
+            membership.extend(workspace.toplevels.iter().map(|&id| (id, i)));
+        }
+        ids.extend(
+            all_windows
+                .iter()
+                .filter(|w| !w.minimized && membership.contains_key(&w.id))
+                .map(|w| w.id),
+        );
+    }
+    let shm = server.client_preview_frames_for(&ids);
+    let dmabuf = server.client_preview_dmabuf_frames_for(&ids);
+    let batch = tessera_composite::PreviewSurfaces::new(
+        &server.client_preview_frame_order_for(&ids),
+        &shm,
+        &dmabuf,
+    );
     let display = tessera_primitives::Rect::new(0, 0, logical_size.0 as i32, logical_size.1 as i32);
 
-    // Top Spaces shelf + workspace rail miniatures: the translucent shelf and
-    // per-tile outer shadows paint *beneath* the live workspace miniatures so
-    // the previews stay crisp and unclouded.
-    if rail {
-        let shelf_h = tessera_shell::layout::overview::RAIL_HEIGHT as f32;
-        let (shelf_bg, divider_col) = super::scheme::overview_rail_shelf(scheme, t);
-        canvas.save();
-        if scale != 1.0 {
-            canvas.scale(scale, scale);
-        }
-        canvas.fill_rect(0.0, 0.0, display.size.w as f32, shelf_h, shelf_bg);
-        canvas.fill_rect(0.0, shelf_h - 1.0, display.size.w as f32, 1.0, divider_col);
-        if let Some(output) = snapshot.outputs.first() {
-            let tiles = tessera_shell::layout::overview::rail(display, output.workspaces.len());
-            let tile_shadow =
-                super::scheme::overview_shadow_color(scheme, (72.0 * t).round() as u8);
-            for tile in &tiles {
-                canvas.draw_rrect_shadow(
-                    tile.origin.x as f32,
-                    tile.origin.y as f32,
-                    tile.size.w as f32,
-                    tile.size.h as f32,
-                    10.0,
-                    0.0,
-                    0.0,
-                    4.0,
-                    14.0,
-                    0.0,
-                    tile_shadow,
-                );
-            }
-        }
-        canvas.restore();
-
+    if let Some(output) = rail {
         draw_workspace_rail_tiles(
             canvas,
             device,
             renderer,
             server,
+            wallpaper,
             all_windows,
-            &snapshot,
+            output,
+            &membership,
+            &batch,
             display,
+            &design,
             scale,
             t,
         );
@@ -602,137 +689,259 @@ pub(super) fn draw_overview_scene(
     if windows.is_empty() {
         return;
     }
-    let area = tessera_shell::layout::overview::grid_area_with_interaction_domain_shelf(
-        display,
-        rail,
-        interaction_domain_shelf,
-    );
-    let window_rects: Vec<(tessera_desktop::window::WindowId, tessera_primitives::Rect)> = windows
-        .iter()
-        .map(|w| {
-            (
-                w.id,
-                tessera_primitives::Rect {
-                    origin: w.position,
-                    size: w.size,
-                },
-            )
-        })
-        .collect();
-    // Mission Control proportional packed layout: pairs each window with its
-    // natural-aspect, centered target rect in input order; the chrome's frames,
-    // labels, and hit-testing compute the exact same layout so cells agree.
-    let targets: Vec<tessera_primitives::Rect> =
-        tessera_shell::layout::overview::mission_control_layout(area, &window_rects)
-            .into_iter()
-            .map(|(_, target)| target)
-            .collect();
+    let Some(layout) = layout else {
+        return;
+    };
 
-    // Collect the workspace's live preview surfaces once for all windows.
-    let shm = server.client_preview_surface_frames();
-    let dmabuf = server.client_preview_surface_dmabuf_frames();
-    let surface_order = server.client_preview_surface_frame_order();
-
-    canvas.save();
-    if scale != 1.0 {
-        canvas.scale(scale, scale);
+    // Keep original stacking order during both directions of travel.
+    let corner_radius = design.radii.control * t * scale;
+    let mut occlusion = PreviewOcclusion::default();
+    let mut previews = Vec::with_capacity(windows.len());
+    for window in windows.iter().rev() {
+        let Some((cell, emphasis)) = layout.preview(window.id) else {
+            continue;
+        };
+        let cell = preview_pixels(cell, scale);
+        if cell.is_empty() {
+            continue;
+        }
+        let source = tessera_primitives::Rect {
+            origin: window.position,
+            size: window.size,
+        };
+        // Only foreground windows can hide this shadow. Its translucent
+        // halo may remain visible even when its entire caster is hidden.
+        let shadow = PreviewShadow::plan(&mut occlusion, cell, emphasis, scale, t);
+        let visible = if renderer.opaque_preview_root(&batch, window.id, source) {
+            let visible = occlusion.preview_clips(cell);
+            occlusion.cover(cell, corner_radius);
+            visible
+        } else {
+            // Keep uploads, imports and synchronization intact.
+            std::array::from_fn(|i| (i == 0).then_some(cell))
+        };
+        previews.push((window, cell, visible, shadow));
     }
-    // Paint in window Z-order, raising any emphasized (hovered/selected) window
-    // to the top so its 2% micro-lift and deeper drop shadow never tuck behind
-    // neighboring thumbnails during fly-in or tight packing.
-    let mut draw_order: Vec<usize> = (0..windows.len()).collect();
-    draw_order.sort_by(|&a, &b| {
-        let ea = emphasis
-            .and_then(|map| map.get(&windows[a].id).copied())
-            .unwrap_or(0.0);
-        let eb = emphasis
-            .and_then(|map| map.get(&windows[b].id).copied())
-            .unwrap_or(0.0);
-        ea.total_cmp(&eb).then_with(|| a.cmp(&b))
-    });
-    let corner_radius = tessera_shell::layout::overview::CELL_CORNER_RADIUS * t;
-    for idx in draw_order {
-        let window = &windows[idx];
-        let target = &targets[idx];
-        let w_emph = emphasis
-            .and_then(|map| map.get(&window.id).copied())
-            .unwrap_or(0.0)
-            .clamp(0.0, 1.0);
-        // Fly-in + synchronized 2% hover/selection micro-lift.
-        let cell = tessera_shell::layout::overview::lifted_cell(
-            tessera_shell::layout::overview::animated_target(
-                *target,
-                tessera_primitives::Rect {
-                    origin: window.position,
-                    size: window.size,
+    for (window, cell, visible, shadow) in previews.into_iter().rev() {
+        if let Some(shadow) = shadow {
+            shadow.draw(
+                canvas,
+                cell,
+                corner_radius,
+                design.colors.shadow_ink.with_alpha(shadow.alpha).raw(),
+            );
+        }
+        for clip in visible.into_iter().flatten() {
+            draw_overview_window(
+                canvas,
+                device,
+                renderer,
+                window,
+                clip,
+                &batch,
+                tessera_composite::MappedSurfaceStyle {
+                    opacity: 1.0,
+                    brightness: 1.0,
+                    rounded_clip: cell,
+                    corner_radius,
                 },
-                t,
-            ),
-            w_emph,
-        );
+            );
+        }
+    }
+}
 
-        // Analytic outer-only Gaussian drop shadow drawn *beneath* this window
-        // thumbnail in a single batched SDF call — physically accurate Z-order
-        // and strictly transparent inside the thumbnail silhouette.
-        let shadow_alpha = ((92.0 + 46.0 * w_emph) * t).round() as u8;
-        let shadow_blur = 20.0 + 10.0 * w_emph;
-        let shadow_oy = 8.0 + 4.0 * w_emph;
+/// Snap the viewport once, before projecting its surface tree. Adjacent
+/// logical edges always share a pixel edge. Clipping here would stretch
+/// partially offscreen clients, so leave that to the canvas scissor.
+fn preview_pixels(rect: tessera_primitives::Rect, scale: f32) -> tessera_primitives::Rect {
+    let axis = |start: i32, extent: i32| {
+        let pixel = |v: i64| (v as f64 * f64::from(scale)).round() as i32;
+        let a = pixel(i64::from(start));
+        let b = pixel(i64::from(start) + i64::from(extent));
+        (a, b.saturating_sub(a))
+    };
+    let (x, w) = axis(rect.origin.x, rect.size.w);
+    let (y, h) = axis(rect.origin.y, rect.size.h);
+    tessera_primitives::Rect::new(x, y, w, h)
+}
+
+struct PreviewShadow {
+    blur: f32,
+    offset_y: f32,
+    alpha: u8,
+    clip: Option<tessera_primitives::Rect>,
+}
+
+impl PreviewShadow {
+    fn plan(
+        occlusion: &mut PreviewOcclusion,
+        cell: tessera_primitives::Rect,
+        emphasis: f32,
+        scale: f32,
+        progress: f32,
+    ) -> Option<Self> {
+        let alpha = ((76.0 + 36.0 * emphasis) * progress).round() as u8;
+        if alpha == 0 {
+            return None;
+        }
+        let blur = (18.0 + 6.0 * emphasis) * scale;
+        let offset_y = (6.0 + 3.0 * emphasis) * scale;
+        // Optics emits the shifted three-sigma quad (sigma = blur / 2)
+        // plus a 1.5 px fringe. Round outward on both vertical edges.
+        let pad = (1.5 * blur).ceil() as i32 + 2;
+        let bounds = tessera_primitives::Rect::new(
+            cell.origin.x - pad,
+            cell.origin.y + offset_y.floor() as i32 - pad,
+            cell.size.w + 2 * pad,
+            cell.size.h + 2 * pad + 1,
+        );
+        let visible = occlusion.visible(bounds)?;
+        Some(Self {
+            blur,
+            offset_y,
+            alpha,
+            clip: (visible != bounds).then_some(visible),
+        })
+    }
+
+    fn draw(
+        &self,
+        canvas: &optics_gfx::CanvasCommands<'_>,
+        cell: tessera_primitives::Rect,
+        radius: f32,
+        color: u32,
+    ) {
+        if let Some(clip) = self.clip {
+            canvas.save();
+            canvas.clip_rect(
+                clip.origin.x as f32,
+                clip.origin.y as f32,
+                clip.size.w as f32,
+                clip.size.h as f32,
+            );
+        }
         canvas.draw_rrect_shadow(
             cell.origin.x as f32,
             cell.origin.y as f32,
             cell.size.w as f32,
             cell.size.h as f32,
-            corner_radius,
+            radius,
             0.0,
             0.0,
-            shadow_oy,
-            shadow_blur,
+            self.offset_y,
+            self.blur,
             0.0,
-            super::scheme::overview_shadow_color(scheme, shadow_alpha),
+            color,
         );
-
-        let target_id = window.id;
-        let base = window.position;
-        let win_size = window.size;
-        let map = move |wid: Option<tessera_desktop::window::WindowId>,
-                        natural: tessera_primitives::Rect| {
-            if wid != Some(target_id) {
-                return tessera_primitives::Rect::new(-100_000, -100_000, 1, 1);
-            }
-            let k = (cell.size.w as f32 / win_size.w.max(1) as f32)
-                .min(cell.size.h as f32 / win_size.h.max(1) as f32);
-            let remap = |v: i32, b: i32| (v - b) as f32 * k;
-            tessera_primitives::Rect::new(
-                cell.origin.x + remap(natural.origin.x, base.x).round() as i32,
-                cell.origin.y + remap(natural.origin.y, base.y).round() as i32,
-                (natural.size.w as f32 * k).round().max(1.0) as i32,
-                (natural.size.h as f32 * k).round().max(1.0) as i32,
-            )
-        };
-        canvas.save();
-        canvas.clip_rect(
-            cell.origin.x as f32,
-            cell.origin.y as f32,
-            cell.size.w as f32,
-            cell.size.h as f32,
-        );
-        renderer.draw_surfaces_ordered_mapped_window_with_style(
-            device,
-            canvas,
-            &surface_order,
-            &shm,
-            &dmabuf,
-            target_id,
-            &map,
-            tessera_composite::MappedSurfaceStyle {
-                opacity: 1.0,
-                brightness: 1.0,
-                rounded_clip: cell,
-                corner_radius,
-            },
-        );
-        canvas.restore();
+        if self.clip.is_some() {
+            canvas.restore();
+        }
     }
+}
+
+/// Walk front to back. Only split cached opaque image draws.
+/// Dropping covers or stopping before a split only draws additional pixels.
+#[derive(Default)]
+struct PreviewOcclusion {
+    covers: std::collections::VecDeque<tessera_primitives::Rect>,
+    pieces: Vec<tessera_primitives::Rect>,
+}
+
+impl PreviewOcclusion {
+    const LIMIT: usize = 64;
+
+    fn cover(&mut self, cell: tessera_primitives::Rect, radius: f32) {
+        // A circular corner meets its diagonal at r * (1 - 1/sqrt(2))
+        // from each edge. Leave one more pixel for filtered coverage.
+        let inset = (radius * (1.0 - std::f32::consts::FRAC_1_SQRT_2)).ceil() as i32 + 1;
+        if cell.size.w <= 2 * inset || cell.size.h <= 2 * inset {
+            return;
+        }
+        if self.covers.len() == Self::LIMIT {
+            self.covers.pop_front();
+        }
+        self.covers.push_back(tessera_primitives::Rect::new(
+            cell.origin.x + inset,
+            cell.origin.y + inset,
+            cell.size.w - 2 * inset,
+            cell.size.h - 2 * inset,
+        ));
+    }
+
+    // One rectangular cover leaves at most four disjoint strips. Bound
+    // draw amplification to that case and split only when at least half
+    // the bounding box would be wasted. Keep the original UV map per strip.
+    fn preview_clips(
+        &mut self,
+        cell: tessera_primitives::Rect,
+    ) -> [Option<tessera_primitives::Rect>; 4] {
+        let Some(bounds) = self.visible(cell) else {
+            return [None; 4];
+        };
+        let area = |r: &tessera_primitives::Rect| i64::from(r.size.w) * i64::from(r.size.h);
+        if (2..=4).contains(&self.pieces.len())
+            && self.pieces.iter().map(area).sum::<i64>() <= area(&bounds) / 2
+        {
+            return std::array::from_fn(|i| self.pieces.get(i).copied());
+        }
+        [Some(bounds), None, None, None]
+    }
+
+    fn visible(&mut self, cell: tessera_primitives::Rect) -> Option<tessera_primitives::Rect> {
+        self.pieces.clear();
+        self.pieces.push(cell);
+        for &cover in self.covers.iter().rev() {
+            if cell.intersect(cover).is_none() {
+                continue;
+            }
+            for i in (0..self.pieces.len()).rev() {
+                let piece = self.pieces[i];
+                if piece.intersect(cover).is_some() {
+                    if self.pieces.len() + 3 > Self::LIMIT {
+                        self.pieces.clear();
+                        return Some(cell);
+                    }
+                    self.pieces.swap_remove(i);
+                    piece.subtract_into(cover, &mut self.pieces);
+                }
+            }
+            if self.pieces.is_empty() {
+                return None;
+            }
+        }
+        self.pieces.iter().copied().reduce(|a, b| a.union(b))
+    }
+}
+
+/// The scissor and rounded image clip belong to one surface tree. A shared
+/// clip across a workspace can extend a client's edge pixels over its peers.
+fn draw_overview_window(
+    canvas: &optics_gfx::CanvasCommands<'_>,
+    device: &optics_gfx::Device,
+    renderer: &mut tessera_composite::Renderer,
+    window: &tessera_desktop::window::Window,
+    visible: tessera_primitives::Rect,
+    batch: &tessera_composite::PreviewSurfaces<'_>,
+    style: tessera_composite::MappedSurfaceStyle,
+) {
+    let cell = style.rounded_clip;
+    let target_id = window.id;
+    // Layout has already fitted the window. Refitting the rounded dimensions
+    // can shrink one edge and leave a gap between adjacent subsurfaces.
+    let source = tessera_primitives::Rect {
+        origin: window.position,
+        size: window.size,
+    };
+    let map =
+        |_, natural| tessera_shell::layout::overview::project_to_viewport(source, cell, natural);
+    canvas.save();
+    canvas.clip_rect(
+        visible.origin.x as f32,
+        visible.origin.y as f32,
+        visible.size.w as f32,
+        visible.size.h as f32,
+    );
+    renderer.draw_preview_window(device, canvas, batch, target_id, &map, style);
     canvas.restore();
 }
 
@@ -747,92 +956,106 @@ fn draw_workspace_rail_tiles(
     device: &optics_gfx::Device,
     renderer: &mut tessera_composite::Renderer,
     server: &tessera_wayland::Server,
+    wallpaper: Option<&wallpaper::Wallpaper>,
     all: &[tessera_desktop::window::Window],
-    snapshot: &tessera_desktop::workspace::WorkspaceSnapshot,
+    output: &tessera_desktop::workspace::OutputSnapshot,
+    membership: &std::collections::HashMap<tessera_primitives::WindowId, usize>,
+    batch: &tessera_composite::PreviewSurfaces<'_>,
     display: tessera_primitives::Rect,
+    design: &tessera_design::Design,
     scale: f32,
     progress: f32,
 ) {
-    let Some(output) = snapshot.outputs.first() else {
-        return;
-    };
     let tiles = tessera_shell::layout::overview::rail(display, output.workspaces.len());
-    canvas.save();
-    if scale != 1.0 {
-        canvas.scale(scale, scale);
+    if tiles.is_empty() {
+        return;
     }
-    for (entry, tile) in output.workspaces.iter().zip(tiles.iter()) {
-        let tile_windows: Vec<&tessera_desktop::window::Window> = entry
-            .toplevels
-            .iter()
-            .filter_map(|id| all.iter().find(|w| w.id == *id))
-            .collect();
-        if tile_windows.is_empty() {
+    use tessera_primitives::Rect;
+    use tessera_shell::layout::overview::{project_to_viewport, tile_content};
+    let source = server
+        .output_infos()
+        .iter()
+        .find(|info| info.connector == output.connector)
+        .map_or_else(
+            || server.output_logical_rect(),
+            |info| info.geometry.logical_rect(),
+        );
+    // Membership selects a tile. The live scene determines stacking.
+    let tiles: Vec<_> = tiles
+        .into_iter()
+        .map(|slot| preview_pixels(tile_content(slot), scale))
+        .collect();
+    let mut stacks = vec![Vec::new(); tiles.len()];
+    for window in all.iter().filter(|w| !w.minimized) {
+        let Some(&index) = membership.get(&window.id) else {
+            continue;
+        };
+        let rect = Rect {
+            origin: window.position,
+            size: window.size,
+        };
+        let tile = tiles[index];
+        let Some(clip) = project_to_viewport(source, tile, rect).intersect(tile) else {
+            continue;
+        };
+        stacks[index].push((window.id, clip));
+    }
+    for (stack, tile) in stacks.into_iter().zip(tiles) {
+        if tile.is_empty() {
             continue;
         }
-        let content = tessera_shell::layout::overview::tile_content(*tile);
-        let slots = tessera_shell::layout::overview::grid_with_spacing(
-            content,
-            tile_windows.len(),
-            tessera_shell::layout::overview::TILE_GRID_MARGIN,
-            tessera_shell::layout::overview::TILE_GRID_GAP,
+        // Let the desktop backdrop show through, including on empty workspaces.
+        canvas.fill_rrect(
+            tile.origin.x as f32,
+            tile.origin.y as f32,
+            tile.size.w as f32,
+            tile.size.h as f32,
+            design.radii.menu_item * scale,
+            0.0,
+            design
+                .colors
+                .application_text
+                .with_alpha((14.0 * progress) as u8)
+                .raw(),
         );
-        let cells: std::collections::HashMap<
-            tessera_desktop::window::WindowId,
-            (
-                tessera_primitives::Rect,
-                tessera_primitives::Point,
-                tessera_primitives::Size,
-            ),
-        > = tile_windows
-            .iter()
-            .zip(slots.iter())
-            .map(|(window, slot)| {
+        if let Some(wallpaper) = wallpaper {
+            wallpaper.draw_cover_preview(
+                canvas,
                 (
-                    window.id,
-                    (
-                        tessera_shell::layout::overview::fit(*slot, window.size),
-                        window.position,
-                        window.size,
-                    ),
-                )
-            })
-            .collect();
-        let map = move |wid: Option<tessera_desktop::window::WindowId>,
-                        natural: tessera_primitives::Rect| {
-            let Some((cell, base, win_size)) = wid.and_then(|id| cells.get(&id)) else {
-                return natural;
-            };
-            let k = cell.size.w as f32 / win_size.w.max(1) as f32;
-            let remap = |v: i32, b: i32| (v - b) as f32 * k;
-            tessera_primitives::Rect::new(
-                cell.origin.x + remap(natural.origin.x, base.x).round() as i32,
-                cell.origin.y + remap(natural.origin.y, base.y).round() as i32,
-                (natural.size.w as f32 * k).round().max(1.0) as i32,
-                (natural.size.h as f32 * k).round().max(1.0) as i32,
-            )
-        };
-        let set: std::collections::HashSet<tessera_desktop::window::WindowId> =
-            tile_windows.iter().map(|w| w.id).collect();
-        let shm = server.client_preview_frames_for(&set);
-        let dmabuf = server.client_preview_dmabuf_frames_for(&set);
-        let order = server.client_preview_frame_order_for(&set);
-        renderer.draw_surfaces_ordered_mapped_with_style(
-            device,
-            canvas,
-            &order,
-            &shm,
-            &dmabuf,
-            &map,
-            tessera_composite::MappedSurfaceStyle {
-                opacity: progress.clamp(0.0, 1.0),
-                brightness: 1.0,
-                rounded_clip: *tile,
-                corner_radius: 10.0,
-            },
-        );
+                    tile.origin.x as f32,
+                    tile.origin.y as f32,
+                    tile.size.w as f32,
+                    tile.size.h as f32,
+                ),
+                design.radii.menu_item * scale,
+                progress * 0.8,
+            );
+        }
+        let map = |_, natural| project_to_viewport(source, tile, natural);
+        for (id, clip) in stack {
+            canvas.save();
+            canvas.clip_rect(
+                clip.origin.x as f32,
+                clip.origin.y as f32,
+                clip.size.w as f32,
+                clip.size.h as f32,
+            );
+            renderer.draw_preview_window(
+                device,
+                canvas,
+                batch,
+                id,
+                &map,
+                tessera_composite::MappedSurfaceStyle {
+                    opacity: progress,
+                    brightness: 1.0,
+                    rounded_clip: tile,
+                    corner_radius: design.radii.menu_item * scale,
+                },
+            );
+            canvas.restore();
+        }
     }
-    canvas.restore();
 }
 
 /// Super+Tab scene: preserve the live desktop underneath a dim scrim, then

@@ -40,6 +40,12 @@ tessera-protocol.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
 
+tessera-image.workspace = true
+tessera-avatar = { workspace = true, features = ["persona"] }
+tessera-dbus.workspace = true
+# Settings reads the bundled fallback image only.
+tessera-wallpaper.workspace = true
+
 [build-dependencies]
 pkg-config.workspace = true
 

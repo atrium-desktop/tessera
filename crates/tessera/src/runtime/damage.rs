@@ -154,7 +154,7 @@ impl CompositorRuntime<'_> {
         &mut self,
         include_client_cursor: bool,
         offloaded_surface_ids: &[usize],
-    ) -> (SplitClientDamage, Vec<usize>) {
+    ) -> (SplitClientDamage, Vec<usize>, super::scanout::PlaneSurfaces) {
         let server = &self.server;
         // Share one visibility/occlusion snapshot across the SHM and dma-buf
         // client lists (see `Server::desktop_frame_sets`): the damage pass
@@ -178,8 +178,7 @@ impl CompositorRuntime<'_> {
             && !server.session_locked()
             && !server.show_desktop_in_effect()
             && !server.transitions_pending()
-            && !self.shell.overview_active()
-            && self.shell.overview_progress() <= 0.001
+            && self.shell.overview_reveal().is_none()
             && !self.shell.window_switcher_active()
         {
             let order =
@@ -204,7 +203,7 @@ impl CompositorRuntime<'_> {
             offloaded_surface_ids,
             &stack,
         );
-        (damage, sampled)
+        (damage, sampled, client_sets.into())
     }
 
     /// Assess this frame's output damage from every change signal the
@@ -216,7 +215,7 @@ impl CompositorRuntime<'_> {
         &mut self,
         assessment: DamageAssessment,
         include_client_cursor_overlay: bool,
-    ) -> AssessedFrameDamage {
+    ) -> (AssessedFrameDamage, super::scanout::PlaneSurfaces) {
         let DamageAssessment {
             had_input,
             input_pointer_only,
@@ -586,7 +585,7 @@ impl CompositorRuntime<'_> {
         // Always collect client damage so surface baseline generations advance
         // in lockstep with client commits across all frames.
         let active_overlay_surfaces = self.bypass.plane_state.active_surface_ids();
-        let (client_split, sampled_surface_ids) =
+        let (client_split, sampled_surface_ids, planes) =
             self.client_damage(include_client_cursor_overlay, &active_overlay_surfaces);
         let overlay_buffer_changed = client_split.overlay_buffer_changed;
         let changed_overlay_surfaces = client_split.changed_overlay_surfaces;
@@ -656,13 +655,16 @@ impl CompositorRuntime<'_> {
                     .sum::<i64>()
             ),
         }
-        AssessedFrameDamage {
-            output,
-            primary_output,
-            overlay_buffer_changed,
-            changed_overlay_surfaces,
-            sampled_surface_ids,
-        }
+        (
+            AssessedFrameDamage {
+                output,
+                primary_output,
+                overlay_buffer_changed,
+                changed_overlay_surfaces,
+                sampled_surface_ids,
+            },
+            planes,
+        )
     }
 }
 

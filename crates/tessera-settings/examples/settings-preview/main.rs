@@ -6,6 +6,7 @@
 //! snapshots and fault modes, then runs the production Settings window against
 //! it (or serves the socket alone under `--mock-server-only`).
 
+mod benchmark;
 mod mock_server;
 
 use std::path::PathBuf;
@@ -13,6 +14,7 @@ use std::time::Duration;
 
 use mock_server::{FaultMode, MockSettingsHandler, Preset};
 
+use tessera_design::device::Family;
 use tessera_settings::app;
 
 const PREVIEW_APP_ID: &str = "dev.tessera.SettingsPreview";
@@ -24,10 +26,13 @@ Development-only inspection host for Tessera Settings (ADR-0278).
 Starts a wire-level mock compositor IPC server so Settings can be inspected,
 interacted with, and pixel-captured without launching a compositor.
 
-Pages: display, input, power, appearance, dock, hot-zones, accessibility, users,
-       window-rules
+Pages: display, input, power, appearance, sound, dock, hot-zones, accessibility, users,
+       about
 
 Options:
+  --benchmark          Run deterministic headless CPU scenarios with --preset
+  --device NAME        Preview a specific illustration on About without probing hardware
+  --list-devices       Print supported illustration names and exit
   --preset NAME        Snapshot preset: desktop (default), multi-display,
                        laptop, minimal
   --mode MODE          Link / authority mode: live (default), read-only,
@@ -45,10 +50,12 @@ Options:
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
     target: Option<String>,
+    device: Option<Family>,
     preset: Preset,
     mode: FaultMode,
     size: Option<(u32, u32)>,
     ready_fd: Option<i32>,
+    benchmark: bool,
     mock_server_only: bool,
     socket: Option<PathBuf>,
 }
@@ -73,10 +80,12 @@ fn parse_size(raw: &str) -> Result<(u32, u32), String> {
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
     let mut parsed = Args {
         target: None,
+        device: None,
         preset: Preset::Desktop,
         mode: FaultMode::Live,
         size: None,
         ready_fd: None,
+        benchmark: false,
         mock_server_only: false,
         socket: None,
     };
@@ -89,6 +98,26 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
             "-V" | "--version" => {
                 println!("settings-preview {}", env!("CARGO_PKG_VERSION"));
                 return Ok(None);
+            }
+            "--list-devices" => {
+                for family in Family::ALL {
+                    println!("{}", family.id());
+                }
+                return Ok(None);
+            }
+            value if value == "--device" || value.starts_with("--device=") => {
+                let id = match value.strip_prefix("--device=") {
+                    Some(id) => id.to_owned(),
+                    None => args.next().ok_or("--device requires a name")?,
+                };
+                let family = Family::ALL
+                    .iter()
+                    .copied()
+                    .find(|f| f.id().eq_ignore_ascii_case(&id))
+                    .ok_or_else(|| format!("unknown device {id:?}, see --list-devices"))?;
+                if parsed.device.replace(family).is_some() {
+                    return Err("--device may only be supplied once".into());
+                }
             }
             "--preset" => {
                 let value = args.next().ok_or("--preset requires a value")?;
@@ -131,6 +160,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
                 }
                 parsed.ready_fd = Some(fd);
             }
+            "--benchmark" => parsed.benchmark = true,
             "--mock-server-only" => {
                 parsed.mock_server_only = true;
             }
@@ -148,6 +178,28 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
                 }
             }
         }
+    }
+    if parsed.benchmark
+        && (parsed.mock_server_only
+            || parsed.socket.is_some()
+            || parsed.ready_fd.is_some()
+            || parsed.device.is_some()
+            || parsed.target.is_some()
+            || parsed.size.is_some()
+            || parsed.mode != FaultMode::Live)
+    {
+        return Err("--benchmark only accepts --preset".into());
+    }
+    if parsed.device.is_some() {
+        if parsed.mock_server_only
+            || parsed
+                .target
+                .as_deref()
+                .is_some_and(|id| !id.eq_ignore_ascii_case("about"))
+        {
+            return Err("--device requires the About window".into());
+        }
+        parsed.target = Some("about".into());
     }
     if parsed.mock_server_only && parsed.socket.is_none() {
         return Err("--mock-server-only requires --socket PATH".into());
@@ -218,6 +270,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    if args.benchmark {
+        return benchmark::run(args.preset);
+    }
     let _ephemeral_dir: Option<EphemeralSocketDir>;
     let socket = match args.socket {
         Some(path) => {
@@ -266,14 +321,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    app::run(app::Options {
+    let options = app::Options {
         socket,
         target: args.target,
         instance: None,
         app_id: PREVIEW_APP_ID.to_owned(),
         initial_size: args.size,
         ready_fd: args.ready_fd,
-    })
+    };
+    match args.device {
+        Some(family) => app::preview_device(options, family),
+        None => app::run(options),
+    }
 }
 
 fn main() {
@@ -291,6 +350,17 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Option<Args>, String> {
         parse_args(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    #[test]
+    fn benchmark_is_headless_and_accepts_a_preset() {
+        let args = parse(&["--benchmark", "--preset", "laptop"])
+            .unwrap()
+            .unwrap();
+        assert!(args.benchmark);
+        assert_eq!(args.preset, Preset::Laptop);
+        assert!(parse(&["--benchmark", "--ready-fd", "1"]).is_err());
+        assert!(parse(&["--benchmark", "about"]).is_err());
     }
 
     #[test]
@@ -312,6 +382,26 @@ mod tests {
         assert_eq!(args.size, Some((540, 720)));
         assert_eq!(args.ready_fd, Some(5));
         assert_eq!(args.target.as_deref(), Some("display"));
+    }
+
+    #[test]
+    fn device_selector_is_exhaustive_and_preview_only() {
+        for &family in Family::ALL {
+            let args = parse(&["--device", family.id()]).unwrap().unwrap();
+            assert_eq!(args.target.as_deref(), Some("about"));
+            assert_eq!(args.device, Some(family));
+        }
+        assert!(parse(&["--device=bogus"]).is_err());
+        assert!(parse(&["--device=ThinkPad", "display"]).is_err());
+        assert!(
+            parse(&[
+                "--device=ThinkPad",
+                "--mock-server-only",
+                "--socket",
+                "/tmp/a"
+            ])
+            .is_err()
+        );
     }
 
     #[test]

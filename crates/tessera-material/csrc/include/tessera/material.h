@@ -16,5 +16,6 @@
 #include <tessera/material/frosted.h>
 #include <tessera/material/liquid_glass.h>
 #include <tessera/material/types.h>
+#include <tessera/material/workspace_glow.h>
 
 #endif /* TESSERA_MATERIAL_H */

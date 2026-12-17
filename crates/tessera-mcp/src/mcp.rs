@@ -10,12 +10,15 @@ mod trace;
 const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const SERVER_INSTRUCTIONS: &str = concat!(
-    "Use desktop_snapshot before desktop IDs. The bridge manages the Agent Interaction Domain ID. ",
+    "Use only tools listed for this connector. The bridge manages the Agent Interaction Domain ID. ",
+    "For explicit desktop handoff use desktop_control start, desktop_observe and desktop_act. Stop on human takeover. Never resume automatically. End control when done. ",
+    "For a private multi-app workspace, use apps_list and interaction_domain_launch_app. Save view_cursor before launch, wait for window_opened if available and observe again. Never switch the human workspace for this workflow. ",
+    "For an existing window use the configured window_id or desktop_snapshot if available. ",
     "Call interaction_domain_ensure then interaction_domain_preview_transfer and confirm the whole group with the user before handoff. ",
     "Call interaction_domain_observe or interaction_domain_capture before interaction_domain_act. ",
     "Save action_id, compositor_lifetime and view_cursor. After reply loss use interaction_domain_lookup. ",
     "Never automatically retry an uncertain outcome. Use interaction_domain_wait to observe compositor changes and verify application outcomes separately. ",
-    "Use window_capture with a window_id from desktop_snapshot for a human-desktop window. First use asks the user."
+    "Each input batch targets one observed window. Use window_local inside an app or workspace_local (when advertised) with virtual output bounds."
 );
 
 trait ToolHost {

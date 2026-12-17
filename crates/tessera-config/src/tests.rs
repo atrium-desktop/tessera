@@ -2372,14 +2372,16 @@ target = "notifications"
         anchors.controls,
         SheetAnchor {
             edge: DockPosition::Right,
-            position: EdgePosition::NearEnd
+            position: EdgePosition::NearEnd,
+            corner: false,
         }
     );
     assert_eq!(
         anchors.notifications,
         SheetAnchor {
             edge: DockPosition::Right,
-            position: EdgePosition::Start
+            position: EdgePosition::Start,
+            corner: false,
         }
     );
 
@@ -2517,4 +2519,65 @@ fn resetting_hot_zones_does_not_erase_an_invalid_binding_on_disk() {
     let result = ConfigStore::new(&path).apply(ConfigEdit::SetHotZones { bindings: None });
     assert!(matches!(result, Err(LoadError::Invalid { .. })));
     assert_eq!(std::fs::read_to_string(path).unwrap(), contents);
+}
+
+#[test]
+fn sound_settings_are_partial_and_strict() {
+    let parse = |body: &str| Config::parse(&format!("schema_version = 2\n[sounds]\n{body}"));
+    let cfg = parse("notifications=true\nvolume=0").unwrap().sounds;
+    assert!(cfg.notifications && cfg.battery);
+    assert_eq!(cfg.volume, 0);
+    assert_eq!(cfg.theme, crate::SoundTheme::Classic);
+    assert!(!cfg.screenshots);
+    let soft = parse("theme='soft'\nscreenshots=true").unwrap().sounds;
+    assert_eq!(soft.theme, crate::SoundTheme::Soft);
+    assert!(soft.screenshots);
+    for invalid in [
+        "theme='unknown'",
+        "volume=101",
+        "volume=-1",
+        "adjustment=true",
+        "enabled=1",
+    ] {
+        assert!(parse(invalid).is_err());
+    }
+}
+
+#[test]
+fn sound_edit_round_trips_every_gate_and_invalid_gain_never_commits() {
+    let path = temp_config_path("sound-policy");
+    std::fs::write(
+        &path,
+        "schema_version = 2\n# keep this\n[ui]\nreduced_motion = true\n",
+    )
+    .unwrap();
+    let store = ConfigStore::new(&path);
+    let settings = SoundConfig {
+        enabled: false,
+        volume: 37,
+        adjustments: false,
+        battery: false,
+        theme: SoundTheme::Soft,
+        notifications: true,
+        screenshots: true,
+        workspaces: true,
+    };
+    store.apply(ConfigEdit::SetSounds { settings }).unwrap();
+    let installed = load(&path).unwrap().unwrap();
+    assert_eq!(installed.sounds, settings);
+    assert!(installed.ui.reduced_motion);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("# keep this"));
+    assert!(
+        store
+            .apply(ConfigEdit::SetSounds {
+                settings: SoundConfig {
+                    volume: 101,
+                    ..settings
+                }
+            })
+            .is_err()
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    std::fs::remove_file(path).unwrap();
 }

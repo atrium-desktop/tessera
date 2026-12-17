@@ -81,8 +81,8 @@ ManagedOOMPreference=omit
 # compositor verifies the effective limits at startup and names the missing
 # drop-in instead of failing silently (ADR-0280, ADR-0306).
 #
-# Note on GPU preemption (ADR-0302, ADR-0305): Linux DRM Vulkan drivers
-# (AMDGPU, i915/Xe, NVIDIA) gate `VK_QUEUE_GLOBAL_PRIORITY_HIGH/REALTIME` on
+# Note on GPU queue priority (ADR-0302, ADR-0305): DRM drivers
+# may gate `VK_QUEUE_GLOBAL_PRIORITY_HIGH/REALTIME` on
 # `CAP_SYS_NICE`. Do NOT use `AmbientCapabilities=CAP_SYS_NICE` on this user
 # unit (rejected with EPERM by unprivileged `systemd --user`) or on
 # `user@.service` (leaks capabilities to every user app and breaks `bwrap`).

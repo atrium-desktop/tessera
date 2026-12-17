@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use tessera_image::{AnimFrame, ImageFormat, RgbaImage};
 
-use crate::{Error, Source};
+use super::{Error, Source};
 
 /// Effectively "display forever"; used for single-frame sources so the
 /// advance loop in `poll` never moves past them.

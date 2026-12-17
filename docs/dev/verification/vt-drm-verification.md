@@ -7,6 +7,10 @@
 Use this guide after a change works in the nested backend and you want to try
 the actual desktop experience on real display and input hardware.
 
+For overview transitions use the [controlled overview profile](overview-pacing.md).
+It launches its own isolated compositor. Run it from the spare text login
+before starting any interactive compositor there.
+
 ## Keep a running desktop on its own VT
 
 For a second Tessera session, prebuild with `./scripts/run-drm-session.sh --build-only`
@@ -119,6 +123,23 @@ For presentation-loop changes, also complete this focused pass:
    atomic presentation domain to retire at the slowest active CRTC. Record
    the modes in the test result; independent mixed-refresh pacing requires
    separately submitted presentation domains.
+
+For Show Desktop and window switching, check the actual display before
+starting a capture, since capture can change hardware plane assignment.
+
+1. Place windows on both outputs, including a playing video, and leave one
+   app minimized. Focus a normal window. Click the bottom-right hot corner
+   and immediately move away. Check every corner for residual pixels, stale
+   video, shadows and spill onto the other output.
+2. Click the former window location. The hidden client must receive no click.
+   Click the corner again and verify focus, stacking, geometry and the
+   minimized app. Repeat while the windows are still moving.
+3. Repeat with reduced motion and with different output scales. Fullscreen
+   ownership suppresses hot zones by design. Raise a floating window above
+   the fullscreen client before testing that the wallpaper appears.
+4. With enough windows to enter carousel mode, hold Super and cycle several
+   laps in both directions. Include rapid repeats and close a window during
+   the session. Check for gaps and verify the focused window on release.
 
 For presentation-plan or KMS plane changes, complete this additional pass:
 

@@ -271,6 +271,63 @@ fn dmabuf_feedback_updates_scanout_on_the_same_subscription() {
     assert!(server.state.dmabuf_feedback_resources.is_empty());
 }
 
+#[test]
+fn dmabuf_feedback_does_not_leak_format_table_memfd() {
+    use std::os::unix::fs::MetadataExt;
+    use tessera_primitives::dmabuf::{DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_XRGB8888, DmabufFormat};
+
+    let count_feedback_memfds = || -> usize {
+        std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                std::fs::read_link(entry.path())
+                    .map(|p| p.to_string_lossy().contains("tessera-dmabuf-feedback"))
+                    .unwrap_or(false)
+            })
+            .count()
+    };
+
+    let device = std::fs::metadata("/dev/null").unwrap().rdev();
+    let renderer = vec![DmabufFormat {
+        fourcc: DRM_FORMAT_XRGB8888,
+        modifiers: vec![DRM_FORMAT_MOD_LINEAR],
+    }];
+    let mut server = Server::create_display(
+        crate::server::SocketSpec::None,
+        true,
+        true,
+        renderer,
+        Some(device),
+        Vec::new(),
+        None,
+    )
+    .unwrap();
+    let stream = server.connect_client().unwrap();
+    let mut client = Client::new(&mut server, stream);
+    let dmabuf: ZwpLinuxDmabufV1 = client.bind("zwp_linux_dmabuf_v1");
+
+    let before = count_feedback_memfds();
+    for _ in 0..16 {
+        let feedback = dmabuf.get_default_feedback(&client.queue.handle(), ());
+        assert!(client.roundtrip(&mut server));
+        feedback.destroy();
+        assert!(client.roundtrip(&mut server));
+    }
+    drop(client);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while !server.state.dmabuf_feedback_resources.is_empty() && std::time::Instant::now() < deadline
+    {
+        server.dispatch();
+        std::thread::yield_now();
+    }
+    let after = count_feedback_memfds();
+    assert!(
+        after <= before,
+        "dmabuf feedback leaked format-table memfds: before={before} after={after}"
+    );
+}
+
 /// `Server::new` (the test/default path, with no renderer) leaves the format
 /// table empty, so `dmabuf_bind` keeps advertising the four 32-bit fourccs
 /// with LINEAR — every previously-working client must stay working.
@@ -801,7 +858,7 @@ fn test_inv_arch_173_per_surface_dmabuf_feedback_targets_surface_scanout_device(
     rec.position = rec.window.position;
     rec.width = 1280;
     rec.height = 720;
-    rec.pixels = vec![0xff; 1280 * 720 * 4];
+    rec.pixels = vec![0xff; 1280 * 720 * 4].into();
     let rec_ptr: *mut SurfaceRec = rec.as_mut();
     server.state.surfaces.push(rec_ptr);
 

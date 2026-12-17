@@ -3,8 +3,8 @@
 
 use crate::kit::{self, Group, Tone};
 use crate::module::{
-    ApplyPolicy, DraftState, Kit, ModuleAvailability, ModuleCategory, ModuleEvents, ModuleId,
-    ModuleMetadata, PageTint, SettingsModule,
+    ApplyPolicy, DraftState, Kit, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata, PageTint,
+    SettingsModule,
 };
 use optics_ui::Frame;
 use tessera_design::icons::Glyph;
@@ -31,7 +31,7 @@ impl Default for HotZonesModule {
             draft: Default::default(),
             conflict: false,
             slot: Slot::Top,
-            position: Position::End,
+            position: Position::After,
             display: None,
         }
     }
@@ -226,6 +226,16 @@ impl HotZonesModule {
     }
 }
 
+const TARGETS: [(Target, Message); 7] = [
+    (Target::ControlCenter, Message::ControlCenter),
+    (Target::Notifications, Message::Notifications),
+    (Target::GlanceHud, Message::ZoneGlance),
+    (Target::Overview, Message::ZoneOverview),
+    (Target::ShowDesktop, Message::ZoneShowDesktop),
+    (Target::Pivot, Message::Applications),
+    (Target::Dock, Message::Dock),
+];
+
 fn choose_target(
     group: &mut Group<'_, '_, '_>,
     id: &str,
@@ -238,15 +248,7 @@ fn choose_target(
     let i18n = group.kit().i18n();
     let mut options = vec![None];
     let mut labels = vec![i18n.text(ZoneEmpty)];
-    for (target, label) in [
-        (Target::ControlCenter, ControlCenter),
-        (Target::Notifications, Notifications),
-        (Target::GlanceHud, ZoneGlance),
-        (Target::Overview, ZoneOverview),
-        (Target::ShowDesktop, ZoneShowDesktop),
-        (Target::Pivot, Applications),
-        (Target::Dock, Dock),
-    ] {
+    for (target, label) in TARGETS {
         if exclude == Some(target) || (target == Target::Dock && !dock_allowed) {
             continue;
         }
@@ -284,15 +286,51 @@ impl SettingsModule for HotZonesModule {
                 "notifications",
             ],
             apply_policy: ApplyPolicy::Explicit,
-            availability: ModuleAvailability::Available,
         }
     }
 
     fn render(&mut self, frame: &mut Frame, kit: &Kit, _out: &mut ModuleEvents) {
         let i18n = kit.i18n();
         let policy = self.draft.resolve();
-        kit.group(frame, "zone-location", None, None, |group| {
-            self.location(group, &policy)
+        let display = self.display.unwrap_or((1920., 1080.));
+        let node = kit.group(frame, "zone-location", None, None, |group| {
+            let height = (group.inner_width() * display.1 / display.0.max(1.)).clamp(154., 244.);
+            let (node, clicked) = group.canvas(Message::ZoneMap, height);
+            if clicked && let Some((slot, position)) = kit.zone_pick {
+                self.slot = slot;
+                self.position = position;
+            }
+            // The caption identifies the mounted components before a click.
+            if let Some((slot, position)) = kit.zone_pick {
+                let label = |target| {
+                    TARGETS
+                        .iter()
+                        .find(|(t, _)| *t == target)
+                        .map_or("", |(_, m)| i18n.text(*m))
+                };
+                if let Some(binding) = policy.binding_for(slot, position) {
+                    let trigger = if binding.trigger == Trigger::Hover {
+                        Message::ZoneHover
+                    } else {
+                        Message::AgentClick
+                    };
+                    let mut text = format!("{} · {}", i18n.text(trigger), label(binding.target));
+                    if let Some(other) = binding.secondary {
+                        text.push_str(&format!(
+                            "     {} · {}",
+                            i18n.text(Message::ZoneRightClick),
+                            label(other)
+                        ));
+                    }
+                    group.note(None, &text);
+                } else {
+                    group.note(None, i18n.text(Message::ZoneEmpty));
+                }
+            } else {
+                group.note(None, i18n.text(Message::ZoneMap));
+            }
+            self.location(group, &policy);
+            node
         });
         kit.group(frame, "zone-actions", None, None, |group| {
             self.actions(group, &policy)
@@ -316,6 +354,14 @@ impl SettingsModule for HotZonesModule {
                 self.draft.bindings = None;
             }
         });
+        kit.panel.set(Some((
+            node,
+            kit::Panel::Zones {
+                display,
+                selected: (self.slot, self.position),
+                policy: self.draft.resolve(),
+            },
+        )));
     }
 
     fn draft_state(&self) -> DraftState {
@@ -388,7 +434,8 @@ mod tests {
         editor.display = Some((980., 1260.));
         assert_eq!(editor.positions(&policy).len(), 5);
         editor.slot = Slot::Top;
-        assert_eq!(editor.positions(&policy).len(), 3);
+        // 980px fits Start, Center, End, plus the dormant default After binding.
+        assert_eq!(editor.positions(&policy).len(), 4);
     }
 
     #[test]

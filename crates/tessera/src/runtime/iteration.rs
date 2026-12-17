@@ -16,6 +16,9 @@ const APP_RESCAN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 const INPUT_STATUS_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub(super) struct IterationWork {
+    pub(super) events: Vec<tessera_primitives::input::InputEvent>,
+    pub(super) text: Vec<tessera_primitives::input::TextInputEvent>,
+    pub(super) gestures: Vec<tessera_primitives::input::PointerGestureEvent>,
     pub(super) pending_synthetic_input:
         Vec<(tessera_protocol::Command, u64, tessera_protocol::Origin)>,
 }
@@ -117,17 +120,24 @@ impl CompositorRuntime<'_> {
     pub(super) fn prepare_iteration(
         &mut self,
     ) -> Result<Option<IterationWork>, Box<dyn std::error::Error>> {
-        // Process security-sensitive protocol transitions before completing
-        // any pixel readback. In particular, an ext-session-lock request that
-        // woke this iteration must become visible before a pending Interaction Domain or
-        // desktop capture can be handed to its requester.
-        self.server.dispatch();
         if super::sched::take_rttime_demoted_notice() {
             log::warn!(
                 "sched[frame]: frame loop exceeded soft RLIMIT_RTTIME budget and was safely demoted to SCHED_OTHER via SIGXCPU"
             );
         }
         self.reconcile_secure_presentation();
+        // Drain hardware first. Revoke desktop input and pixel delivery before
+        // servicing commands or readbacks from the same wake.
+        let mut events = self.host.take_input();
+        let text = self.host.take_text_input();
+        let gestures = self.host.take_pointer_gestures();
+        let physical = !events.is_empty() || !text.is_empty() || !gestures.is_empty();
+        if physical {
+            log::trace!(target:"tessera::pacing", "input_drain_us={} events={} gestures={}",
+                tessera_wayland::monotonic_ns()/1000, events.len(), gestures.len());
+        }
+        let escape = self.desktop.consume_takeover_escape(&mut events);
+        self.interrupt_desktop(physical, escape);
         // A transition is live state only until its animation deadline. The
         // animation scheduler wakes this terminal iteration even without a
         // client commit, so retire settled records before any scene,
@@ -281,7 +291,7 @@ impl CompositorRuntime<'_> {
                     encoded,
                 } => {
                     if self.capture.capture_worker.permits(security_generation)
-                        && screenshot_updates_human_clipboard(&origin)
+                        && is_interactive_screenshot(&origin)
                     {
                         match encoded {
                             Ok(png) => {
@@ -304,6 +314,7 @@ impl CompositorRuntime<'_> {
                     }
                 }
                 CaptureCompletion::ScreenshotSaved {
+                    completed_at,
                     path,
                     mutation,
                     ts_mono_ms,
@@ -318,7 +329,7 @@ impl CompositorRuntime<'_> {
                             // image-only selection with its URI convenience,
                             // sharing the same PNG allocation rather than
                             // copying the multi-megabyte payload again.
-                            if screenshot_updates_human_clipboard(&origin)
+                            if is_interactive_screenshot(&origin)
                                 && let Some(png) = png
                             {
                                 let mut payloads = vec![("image/png".to_owned(), png)];
@@ -347,6 +358,12 @@ impl CompositorRuntime<'_> {
                     };
                     let effect = match result {
                         Ok(()) => {
+                            if is_interactive_screenshot(&origin) {
+                                self.feedback_event(
+                                    super::feedback::Event::ScreenshotSaved,
+                                    completed_at,
+                                );
+                            }
                             log::info!("screenshot: wrote {path}");
                             tessera_protocol::Effect::Applied
                         }
@@ -683,6 +700,8 @@ impl CompositorRuntime<'_> {
         self.drain_secret_prompt_controls();
         self.drain_confirm_pick_controls();
         self.drain_capability_pick_controls();
+        self.interrupt_desktop(false, false);
+        self.refresh_feedback();
         // libseat revokes DRM/input devices while another VT owns the seat.
         // The backend continues dispatching seat events but no rendering or
         // client input may occur until the enable event restores ownership.
@@ -1574,7 +1593,6 @@ impl CompositorRuntime<'_> {
                     self.host,
                     &self.notif_queue,
                     &mut self.probes.system_status,
-                    &mut self.ipc_idle_inhibits,
                     &mut self.idle_process,
                     &self.probes.network,
                     &self.probes.bluetooth,
@@ -1636,7 +1654,10 @@ impl CompositorRuntime<'_> {
                     action: tessera_protocol::SystemAction::SetOutputPower { .. }
                 }
             );
-            if self.server.session_locked() && !allowed_while_locked {
+            let expired = !self
+                .live
+                .command_generation_valid(request.desktop_generation);
+            if expired || (self.server.session_locked() && !allowed_while_locked) {
                 journal_effect_and_broadcast(
                     &self.journal,
                     &self.ipc,
@@ -1644,7 +1665,12 @@ impl CompositorRuntime<'_> {
                     origin,
                     cmd,
                     tessera_protocol::Effect::Refused {
-                        reason: "session is locked".into(),
+                        reason: if expired {
+                            "desktop control expired"
+                        } else {
+                            "session is locked"
+                        }
+                        .into(),
                     },
                 );
                 continue;
@@ -1664,7 +1690,6 @@ impl CompositorRuntime<'_> {
                     self.host,
                     &self.notif_queue,
                     &mut self.probes.system_status,
-                    &mut self.ipc_idle_inhibits,
                     &mut self.idle_process,
                     &self.probes.network,
                     &self.probes.bluetooth,
@@ -1690,6 +1715,7 @@ impl CompositorRuntime<'_> {
             if let tessera_protocol::Command::LaunchInInteractionDomain {
                 interaction_domain,
                 desktop_id,
+                background_workspace,
             } = &cmd
             {
                 let effect = match self
@@ -1738,6 +1764,10 @@ impl CompositorRuntime<'_> {
                                 self.server
                                     .activate_interaction_domain_portal(portal)
                                     .map_err(|error| error.to_string())?;
+                                if *background_workspace {
+                                    self.server
+                                        .reserve_interaction_domain_workspace(*interaction_domain);
+                                }
                                 Ok(launch)
                             })();
                         match launched {
@@ -1858,6 +1888,13 @@ impl CompositorRuntime<'_> {
                 request.reply.send(Err("request admission expired".into()));
                 continue;
             }
+            if !self
+                .live
+                .command_generation_valid(request.desktop_generation)
+            {
+                request.reply.send(Err("desktop control expired".into()));
+                continue;
+            }
             let result = apply_transact_batch(
                 self.server,
                 &self.notif_queue,
@@ -1874,6 +1911,7 @@ impl CompositorRuntime<'_> {
         }
         // Age out expired notifications without blocking the frame thread on
         // background IPC/notification writers (avoids priority inversion).
+        let mut posted = None;
         if let Ok(mut queue) = self.notif_queue.try_lock() {
             queue.expire(self.start.elapsed().as_millis() as u64);
             // One invalidation per iteration covers every mutation path
@@ -1882,13 +1920,29 @@ impl CompositorRuntime<'_> {
             let revision = queue.revision();
             if self.published_notifications_revision != Some(revision) {
                 self.published_notifications_revision = Some(revision);
+                if let Some(n) = queue.recent().last()
+                    && self.feedback.observe_post(n.id)
+                    && !queue.do_not_disturb()
+                {
+                    posted = self
+                        .start
+                        .checked_add(std::time::Duration::from_millis(n.at_ms));
+                }
                 if let Some(ipc) = self.ipc.as_ref() {
                     ipc.broadcast(tessera_protocol::Event::NotificationsChanged { revision });
                 }
             }
         }
 
+        self.refresh_feedback();
+        if let Some(issued) = posted {
+            self.feedback_event(super::feedback::Event::NotificationPosted, issued);
+        }
+
         Ok(Some(IterationWork {
+            events,
+            text,
+            gestures,
             pending_synthetic_input,
         }))
     }
@@ -1938,9 +1992,9 @@ fn app_scan_due(
     !session_locked && now >= next_scan
 }
 
-/// User-initiated compositor surfaces may update the physical clipboard.
+/// User-initiated screenshots may update the clipboard and play a save cue.
 /// IPC and internal captures remain side-effect-free across the Interaction Domain boundary.
-pub(super) fn screenshot_updates_human_clipboard(origin: &tessera_protocol::Origin) -> bool {
+pub(super) fn is_interactive_screenshot(origin: &tessera_protocol::Origin) -> bool {
     matches!(
         origin,
         tessera_protocol::Origin::Chrome | tessera_protocol::Origin::Keybinding

@@ -66,8 +66,7 @@ with `cargo metadata` and rejects a mixed graph. Branch names have no effect.
   cache requires an online rebuild. A failed download or a moved tag stops
   the build. Set `CARGO_NET_OFFLINE=true` to require a
   warm native cache and existing Cargo dependencies.
-- **Local** — The helper checks all patch paths before letting Cargo metadata
-  refresh the worktree lockfile. The session build then uses `--locked`.
+- **Local** — Setup refreshes the local lock explicitly. Session builds validate the patch and use `--locked`.
   It runs Meson in the patched checkout, configuring `build/` on first use, and
   links the shared libraries. Use direct Cargo commands for manual Optics
   overrides. Launchers select linkage independently of the profile.
@@ -95,18 +94,15 @@ worktree in canonical mode and create one long-lived linked development
 worktree:
 
 ```bash
+python3 -B scripts/dev.py setup
 git worktree add -b local ../tessera-local main
 cd ../tessera-local
-cp .cargo/optics-local.toml .cargo/config.toml
-git config core.hooksPath .githooks
+python3 -B scripts/dev.py setup
+python3 -B scripts/dev.py doctor
 ```
 
-Run these commands only in the linked worktree. They install the local
-`[patch]` and `[env]` configuration and enable the repository commit hook.
-The hook is strictly read-only: keep the locally patched `Cargo.lock` unstaged
-when committing on `local`, and the hook refuses any commit that stages
-`Cargo.lock` or `.cargo/config.toml`. Keep the worktree on its long-lived
-local `local` branch and promote completed work via squash merges on `main`.
+Setup enables hooks per worktree. Existing configuration files are preserved.
+Keep the local lockfile unstaged and rerun setup when the patch changes.
 
 The Rust bindings build against the unified optics Meson build tree, so build
 `liboptics_gfx`, `liboptics_text`, and `liboptics_ui` first:
@@ -131,11 +127,10 @@ The `-sys` build scripts locate the tree through
 `meson-uninstalled/optics-ui-uninstalled.pc`, and
 `meson-uninstalled/optics-text-uninstalled.pc`.
 
-Resolve the patched graph once without `--locked`, then use locked commands
-until an Optics manifest changes:
+Verify the patched graph and run the locked checks:
 
 ```bash
-cargo check -p tessera
+python3 -B scripts/dev.py doctor
 cargo check --locked --workspace
 cargo nextest run --locked --workspace
 ```

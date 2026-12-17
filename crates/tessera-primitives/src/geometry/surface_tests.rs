@@ -4,6 +4,18 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    #[test]
+    fn maximal_damage_clips_before_narrowing_the_exclusive_edge() {
+        let damage = Rect::new(1, 2, i32::MAX, i32::MAX);
+        let extent = Rect::new(0, 0, 13, 5);
+        assert_eq!(damage.intersect(extent), Some(Rect::new(1, 2, 12, 3)));
+        assert_eq!(extent.intersect(damage), damage.intersect(extent));
+        let last = Rect::new(i32::MAX, i32::MAX, 1, 1);
+        assert_eq!(damage.intersect(last), Some(last));
+        assert!(damage.contains(last.origin));
+        assert_eq!(damage.intersect(Rect::new(i32::MIN, 0, -1, 10)), None);
+    }
+
     fn transform_strategy() -> impl Strategy<Value = Transform> {
         prop_oneof![
             Just(Transform::Normal),
@@ -106,6 +118,15 @@ mod tests {
 
     proptest! {
         #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+
+        #[test]
+        fn union_coverage_matches_a_pixel_walk(
+            covers in prop::collection::vec((-6i32..8, -6i32..8, 0i32..10, 0i32..10), 0..20)
+        ) {
+            let covers = covers.into_iter().map(|(x,y,w,h)| Rect::new(x,y,w,h)).collect::<Vec<_>>();
+            let expected = (-2..5).all(|x| (-1..4).all(|y| covers.iter().any(|r| r.contains(Point{x,y}))));
+            prop_assert_eq!(Rect::new(-2,-1,7,5).fully_covered_by(&covers), expected);
+        }
 
         #[test]
         fn every_surface_damage_rect_round_trips_through_the_buffer(

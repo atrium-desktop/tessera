@@ -384,7 +384,7 @@ fn opaque_surface<'a>(
         full,
     );
     s.id = id;
-    s.pixels = pixels;
+    s.pixels = tessera_primitives::SurfaceBytes::Cpu(pixels);
     s.opaque_region = Some(opaque);
     s
 }

@@ -15,6 +15,7 @@ negative_knowledge: true
 - Deciders: Tessera Architecture Working Group
 - Consulted: `crates/tessera-composite` (overlay/presentation values), `crates/tessera` (frame orchestration)
 - Amends: [ADR-0235](0235-overlay-offload-is-a-topmost-opaque-single-surface-candidate.md)
+- Amended by: [ADR-0314](0314-aux-plane-roles-and-explicit-chrome-layering.md) — `OverlayPlacement` / `OverlayState` / `OverlayChange` become `AuxPlanePlacement` / `AuxPlaneState` / `AuxPlaneChange` with `AuxPlaneRole`
 
 ---
 

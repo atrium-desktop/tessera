@@ -45,6 +45,7 @@ typedef enum tessera_material_struct_type : uint32_t {
     TESSERA_MATERIAL_TYPE_FROSTED_DESC = 2,
     /* 3..6 belonged to materials Tessera does not carry (acrylic, layered
      * backdrop, mica); they stay reserved. */
+    TESSERA_MATERIAL_TYPE_WORKSPACE_GLOW_DESC = 7,
     /* Append only. Never repurpose. */
 } tessera_material_struct_type;
 /* Quality and accessibility degradation hint. */

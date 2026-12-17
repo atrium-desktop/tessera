@@ -15,7 +15,7 @@ use tessera_desktop::output::ColorPipeline;
 use tessera_desktop::window::WindowId;
 use tessera_primitives::{ContentType, Rect, ScanoutSource, SurfaceDmabuf};
 
-use super::overlay::OverlayPlacement;
+use super::overlay::{AuxPlanePlacement, AuxPlaneRole};
 use super::scanout::{is_yuv_fourcc, plane_color_matches};
 
 /// Sustained in-place cadence window for untagged RGB subsurfaces (ADR-0277).
@@ -135,6 +135,8 @@ pub enum UnderlayRejectReason {
     Overview,
     WindowSwitcher,
     MirrorPresent,
+    WorkspaceGlow,
+    Annotation,
     OutputTransformed,
     NoCandidate,
     CandidateMismatch,
@@ -160,6 +162,8 @@ impl UnderlayRejectReason {
             Self::Overview => "overview",
             Self::WindowSwitcher => "window-switcher",
             Self::MirrorPresent => "mirror-present",
+            Self::WorkspaceGlow => "workspace-glow",
+            Self::Annotation => "annotation",
             Self::OutputTransformed => "output-transformed",
             Self::NoCandidate => "no-candidate",
             Self::CandidateMismatch => "candidate-mismatch",
@@ -193,6 +197,8 @@ pub struct UnderlaySceneFacts {
     pub overview_active: bool,
     pub window_switcher_active: bool,
     pub mirror_present: bool,
+    pub workspace_glow_active: bool,
+    pub annotation_active: bool,
     pub output_transformed: bool,
     /// True when any backdrop-blur / glass region overlaps the candidate's
     /// composited rectangle (ADR-0277: glass sampling a transparent hole would
@@ -284,18 +290,18 @@ impl UnderlayPlan {
         self.rejection
     }
 
-    /// Convert an accepted underlay plan into a unified [`OverlayPlacement`].
-    pub fn placement(&self, output: String, physical_target: Rect) -> Option<OverlayPlacement> {
+    /// Convert an accepted underlay plan into a unified [`AuxPlanePlacement`].
+    pub fn placement(&self, output: String, physical_target: Rect) -> Option<AuxPlanePlacement> {
         if self.rejection.is_some() {
             return None;
         }
-        Some(OverlayPlacement {
+        Some(AuxPlanePlacement {
             window: self.window?,
             surface_id: self.candidate_surface?,
             output,
             target: physical_target,
             zpos: self.zpos,
-            underlay: true,
+            role: AuxPlaneRole::BelowPrimary,
             primary_zpos: self.primary_zpos,
         })
     }
@@ -340,6 +346,12 @@ pub fn plan_underlay(
     }
     if scene.mirror_present {
         return UnderlayPlan::rejected(UnderlayRejectReason::MirrorPresent);
+    }
+    if scene.workspace_glow_active {
+        return UnderlayPlan::rejected(UnderlayRejectReason::WorkspaceGlow);
+    }
+    if scene.annotation_active {
+        return UnderlayPlan::rejected(UnderlayRejectReason::Annotation);
     }
     if scene.output_transformed {
         return UnderlayPlan::rejected(UnderlayRejectReason::OutputTransformed);
@@ -588,7 +600,7 @@ mod tests {
         let plan = plan_underlay(base_scene, Some(base_facts), Some(&surface), base_plane);
         assert!(plan.is_accepted());
         let placement = plan.placement("DP-1".into(), target).unwrap();
-        assert!(placement.underlay);
+        assert!(placement.is_below_primary());
         assert_eq!(placement.zpos, Some(0));
         assert_eq!(placement.primary_zpos, Some(1));
         assert_eq!(placement.surface_id, 77);

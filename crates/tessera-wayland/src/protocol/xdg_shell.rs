@@ -1051,6 +1051,29 @@ pub(crate) fn state_configure_dimensions(size: tessera_primitives::Size) -> (i32
     }
 }
 
+/// Capture the window's current floating rectangle into `saved_floating_rect`
+/// before entering maximized or fullscreen state.
+///
+/// Never captures a zero-sized rectangle (such as a pre-map maximize before the
+/// client's first buffer commit): in that case, seeds `saved_floating_rect`
+/// from the remembered floating geometry in `window_state_store` if available,
+/// and otherwise leaves it `None`.
+pub(crate) unsafe fn capture_floating_rect_if_needed(rec: *mut SurfaceRec) {
+    unsafe {
+        if rec.is_null() || (*rec).saved_floating_rect.is_some() {
+            return;
+        }
+        if (*rec).window.size.w > 0 && (*rec).window.size.h > 0 {
+            (*rec).saved_floating_rect = Some(tessera_primitives::Rect {
+                origin: (*rec).position,
+                size: (*rec).window.size,
+            });
+        } else if let Some(remembered) = remembered_floating_rect(rec) {
+            (*rec).saved_floating_rect = Some(remembered);
+        }
+    }
+}
+
 /// Apply the compositor-side geometry effects of a state transition —
 /// fullscreen covers the whole output, maximization the chrome-inset work
 /// area, and both save the floating rectangle restored on exit — and return
@@ -1062,17 +1085,23 @@ pub(crate) unsafe fn apply_state_geometry(rec: *mut SurfaceRec) -> (i32, i32) {
         if rec.is_null() {
             return (0, 0);
         }
+        // While minimized, the live position/size hold the dock-flight animation
+        // target; focus-drop or suspended-state reconfigures must neither
+        // clobber that flight geometry nor consume `saved_floating_rect`.
+        if (*rec).window.minimized {
+            let size = (*rec)
+                .saved_minimize_rect
+                .map(|r| r.size)
+                .unwrap_or((*rec).window.size);
+            return state_configure_dimensions(size);
+        }
         if (*rec).window.state.fullscreen {
-            if (*rec).saved_floating_rect.is_none() {
-                (*rec).saved_floating_rect = Some(tessera_primitives::Rect {
-                    origin: (*rec).position,
-                    size: (*rec).window.size,
-                });
-            }
+            capture_floating_rect_if_needed(rec);
             // Re-entering a state discards any half-finished restore: the
             // committed sizes that follow belong to the new state, not to the
             // abandoned floating geometry.
             (*rec).restore_pending_size = None;
+            (*rec).restore_stale_size = None;
             if !(*rec).state.is_null() {
                 let rect = (*(*rec).state).output_rect_for_window((*rec).window.id);
                 reposition_toplevel_with_popups(rec, rect.origin);
@@ -1083,13 +1112,9 @@ pub(crate) unsafe fn apply_state_geometry(rec: *mut SurfaceRec) -> (i32, i32) {
                 (0, 0)
             }
         } else if (*rec).window.state.maximized {
-            if (*rec).saved_floating_rect.is_none() {
-                (*rec).saved_floating_rect = Some(tessera_primitives::Rect {
-                    origin: (*rec).position,
-                    size: (*rec).window.size,
-                });
-            }
+            capture_floating_rect_if_needed(rec);
             (*rec).restore_pending_size = None;
+            (*rec).restore_stale_size = None;
             if !(*rec).state.is_null() {
                 let rect = (*(*rec).state).work_area_for_window((*rec).window.id);
                 reposition_toplevel_with_popups(rec, rect.origin);
@@ -1101,14 +1126,22 @@ pub(crate) unsafe fn apply_state_geometry(rec: *mut SurfaceRec) -> (i32, i32) {
             }
         } else {
             if let Some(saved) = (*rec).saved_floating_rect.take() {
+                let stale_size = (*rec).window.size;
                 reposition_toplevel_with_popups(rec, saved.origin);
                 (*rec).window.size = saved.size;
-                // Arm the commit guard only for a real restore. A pre-map
-                // maximize captures a 0x0 rect; pinning commits to that would
-                // wedge the window's live size at zero.
                 if saved.size.w > 0 && saved.size.h > 0 {
                     (*rec).restore_pending_size = Some(saved.size);
+                    (*rec).restore_stale_size =
+                        (stale_size.w > 0 && stale_size.h > 0).then_some(stale_size);
                 }
+            } else if (*rec).layout_target.is_some() {
+                // Exiting maximized/fullscreen with no saved floating geometry
+                // (e.g. a brand-new window that maximized pre-map): clear the
+                // maximized size so the client decides its floating size rather
+                // than replaying the work-area/output dimensions.
+                (*rec).window.size = tessera_primitives::Size { w: 0, h: 0 };
+                (*rec).restore_pending_size = None;
+                (*rec).restore_stale_size = None;
             }
             (*rec).layout_target = None;
             state_configure_dimensions((*rec).window.size)
@@ -1131,6 +1164,7 @@ pub(crate) unsafe fn leave_state_floating_geometry(rec: *mut SurfaceRec) {
         (*rec).window.state.fullscreen = false;
         (*rec).saved_floating_rect = None;
         (*rec).restore_pending_size = None;
+        (*rec).restore_stale_size = None;
     }
 }
 
@@ -1184,6 +1218,7 @@ pub(crate) unsafe fn reconfigure_with_size(rec: *mut SurfaceRec, w: i32, h: i32)
             && (target.w != w || target.h != h)
         {
             (*rec).restore_pending_size = None;
+            (*rec).restore_stale_size = None;
         }
         if (*rec).xdg_toplevel.is_null() {
             return;
@@ -1253,7 +1288,12 @@ unsafe extern "C" fn toplevel_set_maximized(
             return;
         }
         (*rec).window.state.maximized = true;
-        reconfigure_with_state(rec);
+        // Per xdg-shell, state requests before the initial commit take effect
+        // on the initial configure once all startup metadata (`set_app_id`,
+        // `set_parent`) has been sent.
+        if (*rec).xdg_configured {
+            reconfigure_with_state(rec);
+        }
     }
 }
 
@@ -1267,7 +1307,9 @@ unsafe extern "C" fn toplevel_unset_maximized(
             return;
         }
         (*rec).window.state.maximized = false;
-        reconfigure_with_state(rec);
+        if (*rec).xdg_configured {
+            reconfigure_with_state(rec);
+        }
     }
 }
 
@@ -1282,7 +1324,9 @@ unsafe extern "C" fn toplevel_set_fullscreen(
             return;
         }
         (*rec).window.state.fullscreen = true;
-        reconfigure_with_state(rec);
+        if (*rec).xdg_configured {
+            reconfigure_with_state(rec);
+        }
     }
 }
 
@@ -1296,7 +1340,9 @@ unsafe extern "C" fn toplevel_unset_fullscreen(
             return;
         }
         (*rec).window.state.fullscreen = false;
-        reconfigure_with_state(rec);
+        if (*rec).xdg_configured {
+            reconfigure_with_state(rec);
+        }
     }
 }
 
@@ -1375,17 +1421,16 @@ pub(crate) unsafe fn minimize_toplevel_record(rec: *mut SurfaceRec) {
             return;
         }
         let state = (*rec).state;
+        let old = tessera_primitives::Rect {
+            origin: (*rec).position,
+            size: (*rec).window.size,
+        };
+        // Save pre-minimize geometry in its own slot, strictly separate from
+        // `saved_floating_rect`, so minimize/unminimize never disturbs
+        // maximize/fullscreen restore state and works identically under
+        // reduced motion.
+        (*rec).saved_minimize_rect = Some(old);
         if !state.is_null() && !(*state).reduced_motion {
-            let old = tessera_primitives::Rect {
-                origin: (*rec).position,
-                size: (*rec).window.size,
-            };
-            if (*rec).saved_floating_rect.is_none()
-                && !(*rec).window.state.maximized
-                && !(*rec).window.state.fullscreen
-            {
-                (*rec).saved_floating_rect = Some(old);
-            }
             let window_id = (*rec).window.id;
             let target = minimize_flight_target(&*state, window_id, old);
             (*rec).window.transition = Some(minimize_transition(&*state, window_id, old));
@@ -1467,6 +1512,35 @@ pub(crate) unsafe fn minimize_toplevel_record(rec: *mut SurfaceRec) {
             reconfigure_with_state(rec);
         }
         ffi::wl_display_flush_clients((*state).display);
+    }
+}
+
+/// Restore a minimized toplevel's pre-minimize position and size and clear its
+/// minimized flag, returning the restored rectangle.
+///
+/// Consumes `saved_minimize_rect` without touching `saved_floating_rect`:
+/// - For maximized/fullscreen windows, restores to the current work area /
+///   output rect (keeping `saved_floating_rect` intact for a later unmaximize).
+/// - For floating windows, restores the exact pre-minimize rect.
+pub(crate) unsafe fn restore_minimized_geometry(rec: *mut SurfaceRec) -> tessera_primitives::Rect {
+    unsafe {
+        let saved_min = (*rec).saved_minimize_rect.take();
+        let target = if (*rec).window.state.fullscreen && !(*rec).state.is_null() {
+            (*(*rec).state).output_rect_for_window((*rec).window.id)
+        } else if (*rec).window.state.maximized && !(*rec).state.is_null() {
+            (*(*rec).state).work_area_for_window((*rec).window.id)
+        } else if let Some(saved) = saved_min {
+            saved
+        } else {
+            tessera_primitives::Rect {
+                origin: (*rec).position,
+                size: (*rec).window.size,
+            }
+        };
+        reposition_toplevel_with_popups(rec, target.origin);
+        (*rec).window.size = target.size;
+        (*rec).window.minimized = false;
+        target
     }
 }
 
@@ -1587,7 +1661,13 @@ pub(crate) unsafe fn begin_toplevel_interactive_move(rec: *mut SurfaceRec, origi
             (*rec).window.state.fullscreen = false;
             (*rec).window.layout_role = tessera_desktop::layout::LayoutRole::Floating;
             (*rec).layout_target = None;
-            (*rec).restore_pending_size = None;
+            // Arm the commit guard with the restored floating size: the client
+            // still has maximized-sized buffers in flight during the drag, and
+            // latching one would overwrite `window.size` and persist the
+            // maximized size on button release.
+            (*rec).restore_pending_size =
+                (target_size.w > 0 && target_size.h > 0).then_some(target_size);
+            (*rec).restore_stale_size = (curr_size.w > 0 && curr_size.h > 0).then_some(curr_size);
             (*rec).window.size = target_size;
 
             reposition_toplevel_with_popups(rec, reanchored);
@@ -1670,20 +1750,24 @@ unsafe extern "C" fn toplevel_resize(
             return;
         }
         (*rec).window.layout_role = tessera_desktop::layout::LayoutRole::Floating;
-        (*rec).layout_target = None;
         (*rec).window.state.maximized = false;
         (*rec).window.state.fullscreen = false;
         (*rec).window.state.resizing = true;
         reconfigure_with_state(rec);
+        let start_size = if (*rec).window.size.w > 0 && (*rec).window.size.h > 0 {
+            (*rec).window.size
+        } else {
+            (*rec)
+                .window_geometry
+                .map(|geometry| geometry.size)
+                .unwrap_or_else(|| surface_logical_size(&*rec))
+        };
         (*state_ptr).interactive = Some(tessera_desktop::window::Interactive::Resize {
             window_id: (*rec).window.id,
             edges,
             origin: ((*state_ptr).pointer_x, (*state_ptr).pointer_y),
             start_position: (*rec).position,
-            start_size: (*rec)
-                .window_geometry
-                .map(|geometry| geometry.size)
-                .unwrap_or_else(|| surface_logical_size(&*rec)),
+            start_size,
         });
         (*state_ptr).compositor_pointer_grab = false;
     }
@@ -1831,6 +1915,7 @@ impl Server {
                     // A user-driven resize supersedes any pending state
                     // restore; commits during the drag carry stale buffers.
                     (*rec_ptr).restore_pending_size = None;
+                    (*rec_ptr).restore_stale_size = None;
 
                     // One `xdg_toplevel.configure` per *frame*, not per input
                     // event. A high-resolution mouse delivers several motion

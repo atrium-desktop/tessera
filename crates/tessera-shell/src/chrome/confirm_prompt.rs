@@ -122,6 +122,8 @@ impl PromptLayout {
 /// The confirmation chrome component. Inert until the runtime opens it
 /// with [`ChromeCommand::StartConfirmPick`].
 pub struct ConfirmPrompt {
+    desktop_armed: bool,
+    desktop_display: Option<(f32, f32)>,
     active: bool,
     title: String,
     body: String,
@@ -138,6 +140,8 @@ pub struct ConfirmPrompt {
 impl ConfirmPrompt {
     pub fn new() -> ConfirmPrompt {
         ConfirmPrompt {
+            desktop_armed: false,
+            desktop_display: None,
             active: false,
             title: String::new(),
             body: String::new(),
@@ -159,6 +163,8 @@ impl ConfirmPrompt {
         self.body = params.body;
         self.accept_label = params.accept_label.unwrap_or_else(|| "OK".to_string());
         self.style = params.style;
+        self.desktop_display = None;
+        self.desktop_armed = false;
         self.active = true;
     }
 
@@ -172,20 +178,58 @@ impl ConfirmPrompt {
         PromptLayout::for_display(display, self.modal_reserved, self.body_lines().len())
     }
 
+    fn pointer_frame(
+        &mut self,
+        display: (f32, f32),
+        cursor: (f32, f32),
+        pressed: bool,
+        released: bool,
+        out: &mut ChromeEvents,
+    ) {
+        // Edges collected before the first layout (or a relayout) belong
+        // to the previous UI, even if they land exactly on Allow.
+        if self.style == ConfirmPickStyle::Desktop
+            && self.desktop_display.replace(display) != Some(display)
+        {
+            self.desktop_armed = false;
+            return;
+        }
+        if pressed {
+            self.press_at(cursor.0, cursor.1, display, out);
+        }
+        if released {
+            self.release_at(cursor.0, cursor.1, display, out);
+        }
+    }
+
+    fn release_at(&mut self, x: f32, y: f32, display: (f32, f32), out: &mut ChromeEvents) {
+        if std::mem::take(&mut self.desktop_armed)
+            && self.active
+            && contains(self.layout(display).accept, x, y)
+        {
+            self.answer(ConfirmAnswer::Confirmed, out);
+        }
+    }
+
     /// Handle one primary-button press at output-space `(x, y)`: answers on
     /// the style's buttons. Clicks outside the panel are ignored: consent
     /// must be a deliberate choice, never an accidental click.
     fn press_at(&mut self, x: f32, y: f32, display: (f32, f32), out: &mut ChromeEvents) {
+        self.desktop_armed = false;
         let layout = self.layout(display);
         if !contains(layout.panel, x, y) {
             return;
         }
         match self.style {
-            ConfirmPickStyle::YesNo => {
+            ConfirmPickStyle::YesNo | ConfirmPickStyle::Desktop => {
                 if contains(layout.cancel, x, y) {
                     self.answer(ConfirmAnswer::Cancelled, out);
                 } else if contains(layout.accept, x, y) {
-                    self.answer(ConfirmAnswer::Confirmed, out);
+                    if self.style == ConfirmPickStyle::Desktop {
+                        self.desktop_armed = true;
+                    } else {
+                        self.answer(ConfirmAnswer::Confirmed, out);
+                    }
                 }
             }
             ConfirmPickStyle::Grant => {
@@ -207,6 +251,10 @@ impl Default for ConfirmPrompt {
 }
 
 impl Chrome for ConfirmPrompt {
+    fn layer(&self) -> crate::ChromeLayer {
+        crate::ChromeLayer::Modal
+    }
+
     fn render(
         &mut self,
         frame: &mut Frame,
@@ -291,7 +339,7 @@ impl Chrome for ConfirmPrompt {
         }
 
         match self.style {
-            ConfirmPickStyle::YesNo => {
+            ConfirmPickStyle::YesNo | ConfirmPickStyle::Desktop => {
                 let cancel_hovered = contains(layout.cancel, cursor.0, cursor.1);
                 let accept_hovered = contains(layout.accept, cursor.0, cursor.1);
                 render_action_button(
@@ -326,9 +374,13 @@ impl Chrome for ConfirmPrompt {
 
         frame.set_theme(original_theme);
 
-        if pressed {
-            self.press_at(cursor.0, cursor.1, display, out);
-        }
+        self.pointer_frame(
+            display,
+            cursor,
+            pressed,
+            input.mouse_released(optics_ui::MouseButton::Left),
+            out,
+        );
     }
 
     fn captures_keyboard(&self) -> bool {
@@ -378,6 +430,7 @@ impl Chrome for ConfirmPrompt {
         }
         match key_action(key.keysym, key.ch) {
             KeyAction::Enter => match self.style {
+                ConfirmPickStyle::Desktop => {}
                 ConfirmPickStyle::YesNo => self.answer(ConfirmAnswer::Confirmed, out),
                 // The least persistent affirmative is the keyboard default.
                 ConfirmPickStyle::Grant => self.answer(ConfirmAnswer::AllowOnce, out),
@@ -439,6 +492,54 @@ mod tests {
             ch: None,
             mods: tessera_primitives::input::Mods::NONE,
         }
+    }
+
+    #[test]
+    fn desktop_consent_ignores_opening_click_and_disarms_on_relayout() {
+        let mut prompt = ConfirmPrompt::new();
+        let mut out = ChromeEvents::default();
+        let display = (1200., 800.);
+        for _ in 0..2 {
+            prompt.start_confirm_pick(ConfirmPickParams {
+                style: ConfirmPickStyle::Desktop,
+                ..params()
+            });
+            let button = prompt.layout(display).accept;
+            let cursor = (button.x + 5., button.y + 5.);
+            prompt.pointer_frame(display, cursor, true, true, &mut out);
+            assert_eq!(out.confirm_pick_answered, None);
+            prompt.pointer_frame(display, cursor, true, false, &mut out);
+            prompt.pointer_frame((1202., 800.), cursor, false, true, &mut out);
+            prompt.pointer_frame(display, cursor, false, true, &mut out);
+            assert_eq!(out.confirm_pick_answered, None);
+            prompt.pointer_frame(display, cursor, true, false, &mut out);
+            prompt.pointer_frame(display, cursor, false, true, &mut out);
+            assert_eq!(
+                out.confirm_pick_answered.take(),
+                Some(ConfirmAnswer::Confirmed)
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_consent_requires_a_complete_click_inside_allow() {
+        let mut prompt = ConfirmPrompt::new();
+        prompt.start_confirm_pick(ConfirmPickParams {
+            style: ConfirmPickStyle::Desktop,
+            ..params()
+        });
+        let mut out = ChromeEvents::default();
+        let display = (1200., 800.);
+        let button = prompt.layout(display).accept;
+        let (x, y) = (button.x + 5., button.y + 5.);
+        prompt.key_char(&enter(), &mut out);
+        prompt.release_at(x, y, display, &mut out);
+        prompt.press_at(x, y, display, &mut out);
+        prompt.release_at(0., 0., display, &mut out);
+        prompt.press_at(x, y, display, &mut out);
+        assert_eq!(out.confirm_pick_answered, None);
+        prompt.release_at(x, y, display, &mut out);
+        assert_eq!(out.confirm_pick_answered, Some(ConfirmAnswer::Confirmed));
     }
 
     #[test]

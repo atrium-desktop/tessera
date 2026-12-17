@@ -17,6 +17,9 @@ pub(super) struct ConfirmPickControlRequest {
     pub(super) action: ConfirmPickControl,
 }
 
+type ConfirmReply =
+    std::sync::mpsc::Sender<Result<(tessera_shell::component::ConfirmAnswer, u64), String>>;
+
 pub(super) enum ConfirmPickControl {
     /// Open the dialog; the reply completes when the user confirms or
     /// cancels.
@@ -26,7 +29,7 @@ pub(super) enum ConfirmPickControl {
         body: String,
         accept_label: Option<String>,
         style: tessera_shell::component::ConfirmPickStyle,
-        reply: std::sync::mpsc::Sender<Result<tessera_shell::component::ConfirmAnswer, String>>,
+        reply: ConfirmReply,
     },
     /// The IPC handler stopped waiting (interaction timeout): close the
     /// dialog if it is still open for this connection.
@@ -34,10 +37,27 @@ pub(super) enum ConfirmPickControl {
 }
 
 /// A confirmation waiting for user interaction, owned by the main loop.
-pub(super) struct PendingConfirmPick {
-    pub(super) conn_id: u64,
-    pub(super) reply:
-        std::sync::mpsc::Sender<Result<tessera_shell::component::ConfirmAnswer, String>>,
+pub(super) enum PendingConfirmPick {
+    Ipc { conn_id: u64, reply: ConfirmReply },
+    System(tessera_desktop::system::SystemAction),
+}
+
+impl PendingConfirmPick {
+    pub(super) fn resolve(
+        self,
+        answer: tessera_shell::component::ConfirmAnswer,
+        epoch: u64,
+    ) -> Option<tessera_desktop::system::SystemAction> {
+        match self {
+            Self::Ipc { reply, .. } => {
+                let _ = reply.send(Ok((answer, epoch)));
+                None
+            }
+            Self::System(action) => {
+                (answer == tessera_shell::component::ConfirmAnswer::Confirmed).then_some(action)
+            }
+        }
+    }
 }
 
 impl CompositorRuntime<'_> {
@@ -62,17 +82,13 @@ impl CompositorRuntime<'_> {
                         let _ = reply.send(Err("prompt expired before it opened".to_owned()));
                         continue;
                     }
-                    if self.prompts.pending_confirm_pick.is_some()
-                        || self.prompts.pending_secret_prompt.is_some()
-                        || self.prompts.pending_app_pick.is_some()
-                        || self.prompts.pending_pick.is_some()
-                    {
+                    if self.protected_desktop() {
                         let _ =
                             reply.send(Err("another interactive pick is in progress".to_owned()));
-                    } else if self.server.session_locked() || !self.host.is_active() {
+                    } else if self.desktop_unavailable() {
                         let _ = reply.send(Err("session is locked or inactive".to_owned()));
                     } else {
-                        self.prompts.pending_confirm_pick = Some(PendingConfirmPick {
+                        self.prompts.pending_confirm_pick = Some(PendingConfirmPick::Ipc {
                             conn_id: request.conn_id,
                             reply,
                         });
@@ -91,7 +107,7 @@ impl CompositorRuntime<'_> {
                         .prompts
                         .pending_confirm_pick
                         .as_ref()
-                        .is_some_and(|pick| pick.conn_id == request.conn_id)
+                        .is_some_and(|pick| matches!(pick, PendingConfirmPick::Ipc {conn_id, ..} if *conn_id == request.conn_id))
                     {
                         self.abandon_pending_confirm_pick("confirmation timed out");
                     }
@@ -104,24 +120,22 @@ impl CompositorRuntime<'_> {
     /// if any. Used by the timeout path, and by the session-lock path
     /// before the lock screen covers the dialog.
     pub(super) fn abandon_pending_confirm_pick(&mut self, reason: &str) {
-        if let Some(pick) = self.prompts.pending_confirm_pick.take() {
-            let _ = pick.reply.send(Err(reason.to_owned()));
+        if let Some(PendingConfirmPick::Ipc { reply, .. }) =
+            self.prompts.pending_confirm_pick.take()
+        {
+            let _ = reply.send(Err(reason.to_owned()));
         }
         self.shell.cancel_confirm_pick();
     }
 
     /// Park a destructive session action behind the system-level
-    /// confirmation dialog. There is no IPC requester here — the
-    /// compositor's own chrome asked for the transition — so unlike the
-    /// portal picks nothing parks a reply channel; the parked action in
-    /// `pending_system_action` is the whole handshake, and the answer
-    /// delivery in the presentation loop applies or drops it.
+    /// confirmation dialog. The chrome has exactly one answer recipient.
     fn request_system_action_confirmation(
         &mut self,
         action: tessera_desktop::system::SystemAction,
     ) {
         use tessera_desktop::system::SystemAction;
-        if self.server.session_locked() || !self.host.is_active() {
+        if self.desktop_unavailable() {
             // Locked/inactive sessions never open consent chrome; the
             // request simply dies here.
             return;
@@ -134,7 +148,7 @@ impl CompositorRuntime<'_> {
                 "The session ends and the computer powers off.",
             ),
         };
-        self.prompts.pending_system_action = Some(action);
+        self.prompts.pending_confirm_pick = Some(PendingConfirmPick::System(action));
         self.shell
             .start_confirm_pick(tessera_shell::component::ConfirmPickParams {
                 title: title.to_owned(),
@@ -152,14 +166,43 @@ impl CompositorRuntime<'_> {
     /// exactly like the battery alert taking over the band.
     pub(super) fn drain_system_confirm_requests(&mut self) {
         let requests = std::mem::take(&mut self.prompts.system_confirm_requests);
-        if requests.is_empty() {
+        if requests.is_empty() || self.protected_desktop() {
             return;
         }
         shell_client::close_sheets(self.server);
-        for action in requests {
-            if self.prompts.pending_system_action.is_none() {
-                self.request_system_action_confirmation(action);
-            }
+        if let Some(action) = requests.into_iter().next() {
+            self.request_system_action_confirmation(action);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PendingConfirmPick;
+    use tessera_desktop::system::SystemAction;
+    use tessera_shell::component::ConfirmAnswer;
+
+    #[test]
+    fn only_a_system_confirmation_can_release_a_power_action() {
+        let (reply, rx) = std::sync::mpsc::channel();
+        let ipc = PendingConfirmPick::Ipc { conn_id: 9, reply };
+        assert!(ipc.resolve(ConfirmAnswer::Confirmed, 34).is_none());
+        assert_eq!(rx.recv().unwrap().unwrap(), (ConfirmAnswer::Confirmed, 34));
+        for answer in [
+            ConfirmAnswer::AllowOnce,
+            ConfirmAnswer::AllowSession,
+            ConfirmAnswer::AllowAlways,
+            ConfirmAnswer::Cancelled,
+        ] {
+            assert!(
+                PendingConfirmPick::System(SystemAction::PowerOff)
+                    .resolve(answer, 35)
+                    .is_none()
+            );
+        }
+        assert!(matches!(
+            PendingConfirmPick::System(SystemAction::Suspend).resolve(ConfirmAnswer::Confirmed, 36),
+            Some(SystemAction::Suspend)
+        ));
     }
 }

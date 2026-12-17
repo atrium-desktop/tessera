@@ -14,8 +14,8 @@ use tessera_i18n::{Localizer, Message};
 
 use crate::kit::{self, ControlState, Name, SliderSpec, Tone, metrics};
 use crate::module::{
-    ApplyPolicy, DraftState, Kit, ModuleAvailability, ModuleCategory, ModuleEvents, ModuleId,
-    ModuleMetadata, PageTint, SettingsModule,
+    ApplyPolicy, DraftState, Kit, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata, PageTint,
+    SettingsModule,
 };
 
 /// Wallpaper modes, in the order the menu lists them, with their config
@@ -208,7 +208,6 @@ impl SettingsModule for AppearanceModule {
                 "motion",
             ],
             apply_policy: ApplyPolicy::Explicit,
-            availability: ModuleAvailability::Available,
         }
     }
 

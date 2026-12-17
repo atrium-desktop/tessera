@@ -162,3 +162,10 @@ pub struct NestedHost {
     /// dispatches the server itself once the wait wakes.
     wakeup_fd: Option<std::os::fd::RawFd>,
 }
+
+/// The compositor callback timestamp is in an unspecified clock domain.
+/// Use the local monotonic receipt time for matching against render stages.
+fn trace_callback(event: &str) {
+    log::trace!(target: "tessera::pacing", "callback={event} mono_us={}",
+        crate::monotonic_time().unwrap_or_default().as_micros());
+}

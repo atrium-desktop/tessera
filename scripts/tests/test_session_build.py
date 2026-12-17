@@ -70,6 +70,14 @@ class SessionBuildTests(unittest.TestCase):
         self.dynamic = False
         self.enterContext(patch.object(optics, "run", self.command))
 
+    def test_launchers_reject_mismatched_worktrees(self):
+        (self.root / ".git").touch()
+        with patch.object(optics, "run", return_value="local"), self.assertRaisesRegex(ValueError, "local branch"):
+            optics.local_checkout()
+        self.config.write_text(f'[patch."{optics.OPTICS}"]\n')
+        with patch.object(optics, "run", return_value="main"), self.assertRaisesRegex(ValueError, "local branch"):
+            optics.local_checkout()
+
     def command(self, *args, env=None, capture=False):
         self.calls.append((args, env))
         if args[:2] == ("cargo", "metadata"):
@@ -146,7 +154,7 @@ class SessionBuildTests(unittest.TestCase):
             self.assertNotIn(key, env)
         self.assertTrue(any(cmd[:2] == ("git", "clone") and TAG in cmd for cmd, _ in self.calls))
 
-    def test_local_refreshes_lock_and_builds_dynamic(self):
+    def test_local_uses_locked_graph_and_builds_dynamic(self):
         self.enable_patch()
         os.environ.update(PKG_CONFIG_ALL_STATIC="1", PKG_CONFIG_DISABLE_UNINSTALLED="1")
         expected = self.binaries("release-fast")
@@ -154,7 +162,7 @@ class SessionBuildTests(unittest.TestCase):
         self.assertFalse(any(cmd[0] == "git" for cmd, _ in self.calls))
         cmd, env = next(call for call in self.calls if call[0][:2] == ("cargo", "build"))
         metadata = next(cmd for cmd, _ in self.calls if cmd[:2] == ("cargo", "metadata"))
-        self.assertNotIn("--locked", metadata)
+        self.assertIn("--locked", metadata)
         self.assertIn("--locked", cmd)
         self.assertEqual(env["OPTICS_BUILD_DIR"], str(self.local / "build"))
         self.assertEqual(env["OPTICS_DYNAMIC"], "1")
@@ -242,6 +250,32 @@ class SessionBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "--build-only"):
             build.session_dir("", True)
         self.assertTrue(all(cmd[0] == "readelf" for cmd, _ in self.calls))
+
+    def test_only_explicit_setup_refreshes_local_resolution(self):
+        self.enable_patch()
+        optics.resolve_optics(self.local, refresh=True)
+        self.assertNotIn("--locked", self.calls[-1][0])
+        self.source = SOURCE
+        optics.resolve_optics(None, refresh=True)
+        self.assertIn("--locked", self.calls[-1][0])
+
+    def test_config_must_be_a_regular_file(self):
+        self.config.symlink_to(self.root / "missing")
+        with self.assertRaisesRegex(ValueError, "regular Cargo"):
+            optics.cargo_config()
+
+    def test_reject_shadowed_config_and_mismatched_native_source(self):
+        self.enable_patch()
+        shadow = self.config.with_suffix("")
+        shadow.touch()
+        with self.assertRaisesRegex(ValueError, "both Cargo"):
+            optics.local_checkout()
+        shadow.unlink()
+        with self.config.open("a") as file:
+            file.write('[env]\nOPTICS_BUILD_DIR = {value="../other/build",relative=true}\n')
+        with self.assertRaisesRegex(ValueError, "OPTICS_BUILD_DIR"):
+            optics.local_checkout()
+        self.assertEqual(self.calls, [])
 
     def test_partial_patch_is_not_a_release_build(self):
         self.config.write_text(f"[patch.'{optics.OPTICS}']\noptics-ui = {{path='x'}}\n")
@@ -461,7 +495,7 @@ class SessionBuildTests(unittest.TestCase):
         original = SCRIPTS
         shutil.copytree(original / "lib", scripts / "lib")
         shutil.copy(original / "dev.py", scripts)
-        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        subprocess.run(["git", "init", "-q", "-b", "local"], cwd=self.root, check=True)
         subprocess.run(["git", "add", "Cargo.lock"], cwd=self.root, check=True)
         hook = original.parent / ".githooks/pre-commit"
         result = subprocess.run(["sh", hook], cwd=self.root, capture_output=True, text=True)

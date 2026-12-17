@@ -63,7 +63,7 @@ pub struct FrameOutcome {
 }
 
 pub struct Graphics {
-    device: optics_gfx::Device,
+    pub(super) device: optics_gfx::Device,
     ash: AshBridge,
 }
 
@@ -143,6 +143,8 @@ impl Graphics {
             logical_size,
             scale,
             design: None,
+            preview: super::illustration::Preview::default(),
+            panels: Default::default(),
         })
     }
 
@@ -177,9 +179,16 @@ pub struct RenderSurface {
     scale: f32,
     /// The design the optics-ui base theme was last set from.
     design: Option<Design>,
+    preview: super::illustration::Preview,
+    pub(super) panels: super::panels::Panels,
 }
 
 impl RenderSurface {
+    pub(super) fn device_cursor(&self, input: &Input) -> Option<bool> {
+        let dragging = self.preview.dragging();
+        (dragging || self.preview.hit(input.cursor())).then_some(dragging)
+    }
+
     pub fn logical_size(&self) -> (u32, u32) {
         self.logical_size
     }
@@ -205,7 +214,30 @@ impl RenderSurface {
         &mut self,
         host: &mut SettingsHost,
         i18n: &Localizer,
-        input: &Input,
+        input: &mut Input,
+    ) -> Result<FrameOutcome, RenderError> {
+        self.render_if_needed(
+            host,
+            i18n,
+            input,
+            true,
+            &mut super::frame::Trace::default(),
+            || {},
+        )
+    }
+
+    pub(super) fn caret_live(&self) -> bool {
+        self.ui.caret_clock_live()
+    }
+
+    pub(super) fn render_if_needed(
+        &mut self,
+        host: &mut SettingsHost,
+        i18n: &Localizer,
+        input: &mut Input,
+        force: bool,
+        trace: &mut super::frame::Trace,
+        before_present: impl FnOnce(),
     ) -> Result<FrameOutcome, RenderError> {
         let design = *host.design();
         if self.design != Some(design) {
@@ -215,7 +247,31 @@ impl RenderSurface {
         self.ui.set_text_scale(host.text_scale());
         self.ui.set_reduced_motion(host.reduced_motion());
 
+        let size = (self.logical_size.0 as f32, self.logical_size.1 as f32);
+        // The device is a separate canvas pass, outside Optics' damage tree.
+        let gesture =
+            host.illustration.is_some() && !host.overlay_open && self.preview.route_scroll(input);
+        let gesture = gesture
+            || self
+                .panels
+                .studio
+                .as_mut()
+                .is_some_and(|s| s.route(host, input));
+        host.zone_pick = self.panels.pick(input);
+        self.ui.frame(input, |f| host.render(f, size, i18n));
+
+        trace.built = trace.mark();
+        if !force && !self.preview.dragging() && !gesture && !needs_repaint(&mut self.ui) {
+            return Ok(FrameOutcome {
+                animating: false,
+                cursor: self.ui.cursor_hint(),
+            });
+        }
+
+        // Only request a compositor callback for a frame we will commit.
+        before_present();
         let mut frame = self.surface.begin_frame()?;
+        trace.acquired = trace.mark();
         let background = host.background();
         let session = self.canvas.begin_session(
             &mut frame,
@@ -229,21 +285,38 @@ impl RenderSurface {
                 ..Default::default()
             },
         )?;
-        let size = (self.logical_size.0 as f32, self.logical_size.1 as f32);
-        self.ui.frame(input, |f| host.render(f, size, i18n));
         let snapshot = self.ui.snapshot()?;
         // SAFETY: the canvas session is live until `end` below.
         unsafe {
             snapshot.submit(session.as_raw().cast::<optics_ui::sys::optics_gfx_canvas>())?;
         }
-        self.ui.activate(&snapshot)?;
+        let animating = self
+            .preview
+            .render(&mut self.ui, &snapshot, host, input, &session, self.scale)
+            .unwrap_or_else(|error| {
+                // A scratch path failure must not close the Settings window.
+                log::warn!("settings: device illustration unavailable: {error}");
+                false
+            });
+        let panel_active =
+            self.panels
+                .paint(&mut self.ui, &snapshot, host, input, &session, self.scale);
         session.end()?;
-        frame.submit()?.present()?;
+        trace.recorded = trace.mark();
+        let submitted = frame.submit()?;
+        trace.submitted = trace.mark();
+        submitted.present()?;
+        self.ui.activate(&snapshot)?;
         Ok(FrameOutcome {
-            animating: self.ui.anim_pending() || self.ui.caret_flip_pending(),
+            animating: animating || panel_active || self.ui.anim_pending(),
             cursor: self.ui.cursor_hint(),
         })
     }
+}
+
+fn needs_repaint(ui: &mut Ui) -> bool {
+    // SAFETY: Called after Ui::frame ends, before the next build.
+    unsafe { optics_ui::sys::optics_ui_frame_needs_repaint(ui.as_raw()) }
 }
 
 /// Buffer extent for a logical size at a (possibly fractional) scale.
@@ -313,7 +386,82 @@ impl AshBridge {
 
 #[cfg(test)]
 mod tests {
-    use super::physical_size;
+    use super::{Input, Localizer, SettingsHost, Ui, needs_repaint, physical_size};
+    use tessera_desktop::settings::SettingsSnapshot;
+
+    #[test]
+    fn motion_over_an_unchanged_page_can_skip_presentation_then_resume() {
+        let mut host = SettingsHost::new(Some("display"));
+        host.apply_snapshot(SettingsSnapshot::default());
+        let mut ui = Ui::headless().unwrap();
+        let i18n = Localizer::new("en");
+        let size = (960., 680.);
+        let mut skipped = 0;
+        for step in 0..40 {
+            let mut input = Input::new(size, 0.016);
+            input.set_cursor(350. + step as f32, 28.);
+            ui.frame(&input, |f| host.render(f, size, &i18n));
+            if needs_repaint(&mut ui) {
+                let snapshot = ui.snapshot().unwrap();
+                ui.activate(&snapshot).unwrap();
+            } else {
+                skipped += 1;
+            }
+        }
+        assert!(skipped > 0);
+        assert!(host.navigate("input"));
+        ui.frame(&Input::new(size, 0.016), |f| host.render(f, size, &i18n));
+        assert!(needs_repaint(&mut ui));
+    }
+
+    #[test]
+    fn scrolling_a_settled_page_requires_a_new_frame() {
+        let mut host = SettingsHost::new(Some("about"));
+        let mut ui = Ui::headless().unwrap();
+        let i18n = Localizer::new("en");
+        let size = (540., 400.);
+        let mut input = Input::new(size, 0.016);
+        input.set_cursor(200., 200.);
+        for _ in 0..40 {
+            ui.frame(&input, |f| host.render(f, size, &i18n));
+            if !needs_repaint(&mut ui) {
+                break;
+            }
+            let snapshot = ui.snapshot().unwrap();
+            ui.activate(&snapshot).unwrap();
+        }
+        assert!(!needs_repaint(&mut ui));
+        input.set_scroll_pixels(0., -60.);
+        ui.frame(&input, |f| host.render(f, size, &i18n));
+        assert!(needs_repaint(&mut ui));
+    }
+
+    #[test]
+    fn search_caret_can_blink_across_skipped_frames() {
+        let mut host = SettingsHost::new(Some("display"));
+        let mut ui = Ui::headless().unwrap();
+        let i18n = Localizer::new("en");
+        let size = (960., 680.);
+        let input = Input::new(size, 0.1);
+        host.focus_search();
+        let mut flips = 0;
+        let mut skipped = 0;
+        for _ in 0..30 {
+            ui.frame(&input, |f| host.render(f, size, &i18n));
+            if needs_repaint(&mut ui) {
+                flips += usize::from(ui.caret_flip_pending());
+                let snapshot = ui.snapshot().unwrap();
+                ui.activate(&snapshot).unwrap();
+            } else {
+                skipped += 1;
+            }
+        }
+        assert!(ui.caret_clock_live());
+        assert!(
+            flips >= 2 && skipped > 0,
+            "flips={flips}, skipped={skipped}"
+        );
+    }
 
     #[test]
     fn fractional_scales_round_to_whole_device_pixels() {

@@ -59,6 +59,24 @@ User and AI pointers use a 256-unit viewBox and hotspot `(64, 28)`.
 Other shapes retain their semantic hotspots across both families.
 Changing polarity never changes geometry, alignment, or timing.
 
+## Agent actions
+
+![Agent cursor and action badges at double size on light and dark surfaces](agent-actions-preview.svg)
+
+The compositor pairs the 24 px Agent cursor with a 16 px action badge.
+The application chooses the cursor shape independently of the action.
+The badge sits beside the sprite and flips to the left near the right edge.
+It has no input surface or hotspot. Directed captures omit the feedback layer.
+
+The ten SVGs under `crates/tessera-assets/assets/cursors/agent-actions/`
+are embedded once for both polarities. They are private shell artwork.
+External cursor theme lookup remains available for the human pointer.
+The sparkle marks motion, the dot marks a click, and R and M distinguish
+right and middle clicks. Double chevrons follow the dominant scroll axis.
+Click and scroll badges last up to 450 ms. Motion with a button held
+shows the drag glyph. Key events show the keyboard glyph for up to 1.6 s
+when a pointer position is known in the same window.
+
 ## Authoring and review
 
 Edit the SVG assets under `crates/tessera-assets/assets/cursors/tessera-{user,ai}-{light,dark}/cursors/`

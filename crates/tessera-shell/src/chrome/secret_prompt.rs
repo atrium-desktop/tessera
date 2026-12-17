@@ -177,6 +177,10 @@ impl Default for SecretPrompt {
 }
 
 impl Chrome for SecretPrompt {
+    fn layer(&self) -> crate::ChromeLayer {
+        crate::ChromeLayer::Modal
+    }
+
     fn render(
         &mut self,
         frame: &mut Frame,

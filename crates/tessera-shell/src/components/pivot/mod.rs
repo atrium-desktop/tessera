@@ -219,6 +219,10 @@ impl Default for Pivot {
 }
 
 impl Chrome for Pivot {
+    fn layer(&self) -> crate::ChromeLayer {
+        crate::ChromeLayer::Modal
+    }
+
     fn hot_zone_capability(&self) -> Option<tessera_desktop::hot_zone::HotZoneCapability> {
         Some(tessera_desktop::hot_zone::HotZoneTarget::Pivot.capability())
     }

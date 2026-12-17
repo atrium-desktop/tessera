@@ -50,21 +50,21 @@ tessera-audit = { path = "crates/tessera-audit" }
 # Tessera's native crates compile their Slang in build.rs through
 # `optics_build::compile_shader` and validate the reflected vertex-input /
 # colour-output contract; the pin is the Optics release that contains both.
-optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.110", features = ["static"] }
-optics-gfx-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.110", features = ["static"] }
+optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.111", features = ["static"] }
+optics-gfx-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.111", features = ["static"] }
 # optics-ui (immediate-mode UI engine) is the Chrome layer above the graphics
 # canvas: layout, widget store, damage tracking, motion primitives, and the
 # accessibility tree. Since Optics v0.0.88 (Optics ADR-0174) it carries no
 # icon pack: Tessera registers its own vector glyphs per UI context
 # (`tessera-design::icons`). Since Optics v0.0.91 (Optics ADR-0177) it also
 # provides the pure Safe Rust motion primitives at `optics_ui::motion`.
-optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.110", features = ["static"] }
-optics-ui-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.110", features = ["static"] }
+optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.111", features = ["static"] }
+optics-ui-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.111", features = ["static"] }
 # optics-build is the shared Optics build-script plumbing (uninstalled-tree
 # discovery, pkg-config probing, link mode, bindgen defaults). Tessera's own
 # native crates (`tessera-material`, `tessera-scene`) use it to find the gfx
 # headers they compile against, exactly as Optics' -sys crates do.
-optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.110" }
+optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.111" }
 # Tessera-owned native graphics built on the Optics gfx public RHI (ADR-0262).
 # Optics v0.0.88 retired its material, scene and SVG libraries (Optics
 # ADR-0174); the frosted/liquid-glass backdrop materials and the glTF/VRM
@@ -129,7 +129,7 @@ tessera-i18n = { path = "crates/tessera-i18n" }
 # portrait, motion, and hot-reload pipeline (ADR-0080, ADR-0096).
 tessera-avatar = { path = "crates/tessera-avatar" }
 # Compositor wallpaper: image, video, 3D, and multi-plane parallax backgrounds.
-tessera-wallpaper = { path = "crates/tessera-wallpaper" }
+tessera-wallpaper = { path = "crates/tessera-wallpaper", default-features = false }
 # First-party session products. The compositor retains the protocol and
 # fail-closed authority; these packages are ordinary Wayland clients.
 tessera-lock = { path = "crates/tessera-lock" }
@@ -138,6 +138,10 @@ tessera-idle = { path = "crates/tessera-idle" }
 # It is a ScreenCast portal client and holds no compositor scope; the
 # compositor never links it.
 tessera-cast = { path = "crates/tessera-cast" }
+tessera-audio = { path = "crates/tessera-audio" }
+crossbeam-queue = "0.3.12"
+pipewire = { version = "0.10.1", features = ["v0_3_50"] }
+rustix = { version = "1", features = ["time"] }
 # Backend-neutral network vocabulary and the compositor <-> network service
 # protocol (ADR-0242). Pure: no zbus, no system daemon access.
 tessera-network = { path = "crates/tessera-network" }

@@ -250,6 +250,155 @@ fn shm_test_pixel(source: &[u8], width: i32, x: i32, y: i32) -> [u8; 4] {
 }
 
 #[test]
+fn shm_repairs_preserve_stride_neighbors_and_normalize_only_xrgb() {
+    use tessera_primitives::{Rect, SurfaceGeometry};
+    let (w, h) = (13, 5);
+    for stride in [52, 60] {
+        let bytes: Vec<u8> = (0..stride * h + 1).map(|i| (i % 251) as u8).collect();
+        let source = &bytes[1..];
+        for xrgb in [true, false] {
+            for damage in [
+                None,
+                Some(Rect::new(0, 1, 13, 3)),
+                Some(Rect::new(-1, 1, 15, 8)),
+                Some(Rect::new(0, 4, 13, 1)),
+                Some(Rect::new(1, 2, i32::MAX, i32::MAX)),
+                Some(Rect::new(3, 1, 9, 2)),
+            ] {
+                let mut snapshot = vec![0xaa; w * h * 4];
+                let repair = match &damage {
+                    None => SnapshotRepair::Full,
+                    Some(rect) => SnapshotRepair::Rects {
+                        surface: &[],
+                        buffer: std::slice::from_ref(rect),
+                    },
+                };
+                copy_shm_snapshot(
+                    &mut snapshot,
+                    source,
+                    w as i32,
+                    h as i32,
+                    stride,
+                    &SurfaceGeometry::default(),
+                    repair,
+                    xrgb,
+                );
+                for y in 0..h {
+                    for x in 0..w {
+                        let offset = y * stride + x * 4;
+                        let mut expected = [0xaa; 4];
+                        if damage.is_none_or(|r| {
+                            r.contains(tessera_primitives::Point {
+                                x: x as i32,
+                                y: y as i32,
+                            })
+                        }) {
+                            expected.copy_from_slice(&source[offset..offset + 4]);
+                            if xrgb {
+                                expected[3] = 255;
+                            }
+                        }
+                        let at = (y * w + x) * 4;
+                        assert_eq!(snapshot[at..at + 4], expected);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn packed_xrgb_full_copy_matches_row_repairs_including_unaligned_tails() {
+    for width in [1, 7, 8, 9, 31, 32, 33, 319, 320, 321] {
+        let stride = width * 4;
+        let height = 3;
+        let len = stride * height;
+        let source: Vec<_> = (0..len + 19).map(|i| (i % 251) as u8).collect();
+        let mut full = vec![0x55; len + 17];
+        let mut rows = full.clone();
+        let damage = [tessera_primitives::Rect::new(
+            0,
+            0,
+            width as i32,
+            height as i32,
+        )];
+        for (dst, repair) in [
+            (&mut full, SnapshotRepair::Full),
+            (
+                &mut rows,
+                SnapshotRepair::Rects {
+                    surface: &[],
+                    buffer: &damage,
+                },
+            ),
+        ] {
+            copy_shm_snapshot(
+                &mut dst[3..],
+                &source[1..],
+                width as i32,
+                height as i32,
+                stride,
+                &Default::default(),
+                repair,
+                true,
+            );
+        }
+        assert_eq!(full, rows);
+        assert!(full[len + 3..].iter().all(|&v| v == 0x55));
+    }
+}
+
+#[test]
+fn full_snapshot_damage_supersedes_other_rects_only_after_mapping() {
+    use tessera_primitives::{Rect, SurfaceGeometry};
+    let partial = Rect::new(1, 1, 2, 2);
+    let oversized = Rect::new(-1, -1, 20, 20);
+    let surface = [partial, oversized];
+    let damage = SnapshotRepair::Rects {
+        surface: &surface,
+        buffer: &[partial],
+    };
+    assert!(matches!(
+        damage.coalesce_full(&SurfaceGeometry::default(), 8, 4),
+        SnapshotRepair::Full
+    ));
+    let cropped = SurfaceGeometry {
+        viewport_src: Some(Rect::new(2, 1, 4, 2)),
+        ..Default::default()
+    };
+    assert!(matches!(
+        damage.coalesce_full(&cropped, 8, 4),
+        SnapshotRepair::Rects { .. }
+    ));
+    let raw = SnapshotRepair::Rects {
+        surface: &surface,
+        buffer: &[partial, oversized],
+    };
+    assert!(matches!(
+        raw.coalesce_full(&cropped, 8, 4),
+        SnapshotRepair::Full
+    ));
+}
+
+#[test]
+fn shm_snapshot_rejects_short_rows_and_buffers_before_any_copy() {
+    for (stride, src_len, dst_len) in [(7, 16, 16), (8, 15, 16), (8, 16, 15), (12, 23, 16)] {
+        let mut dst = vec![0xaa; dst_len];
+        copy_shm_snapshot(
+            &mut dst,
+            &vec![0xff; src_len],
+            2,
+            2,
+            stride,
+            &Default::default(),
+            SnapshotRepair::Full,
+            true,
+        );
+        assert_eq!(dst, vec![0xaa; dst_len]);
+    }
+}
+
+#[test]
 fn shm_snapshot_repairs_only_the_committing_buffer() {
     // Two commits in one frame attach different buffers. Each repair may take
     // only its own buffer's damage; applying the frame aggregate would write
@@ -518,7 +667,7 @@ fn committed_opaque_region_culls_a_fully_covered_window_tree() {
     background.position = output.origin;
     background.width = output.size.w;
     background.height = output.size.h;
-    background.pixels = vec![0x20; 4];
+    background.pixels = vec![0x20; 4].into();
 
     let mut foreground = Box::new(SurfaceRec::new(0x302usize as *mut ffi::wl_resource));
     foreground.mapped = true;
@@ -528,7 +677,7 @@ fn committed_opaque_region_culls_a_fully_covered_window_tree() {
     foreground.position = output.origin;
     foreground.width = output.size.w;
     foreground.height = output.size.h;
-    foreground.pixels = vec![0xE0; 4];
+    foreground.pixels = vec![0xE0; 4].into();
     foreground.opaque_region = Some(vec![tessera_primitives::Rect::new(
         0,
         0,
@@ -612,6 +761,31 @@ fn committed_opaque_region_culls_a_fully_covered_window_tree() {
         server.client_preview_surface_frame_order(),
         vec![background.resource as usize, foreground.resource as usize]
     );
+
+    // A popup created above the foreground in allocation order remains
+    // part of the lower window. Its exposed child keeps that tree alive.
+    foreground.width = 50;
+    background.width = 40;
+    let mut popup = Box::new(SurfaceRec::new(0x303usize as *mut ffi::wl_resource));
+    popup.mapped = true;
+    popup.xdg_popup = popup.resource;
+    popup.popup_parent = background.as_mut();
+    popup.width = 30;
+    popup.height = 10;
+    let mut child = Box::new(SurfaceRec::new(0x304usize as *mut ffi::wl_resource));
+    child.mapped = true;
+    child.parent = popup.as_mut();
+    child.subsurface_offset.x = 49;
+    child.width = 2;
+    child.height = 2;
+    popup.children.push(child.as_mut());
+    server
+        .state
+        .surfaces
+        .extend([popup.as_mut() as *mut _, child.as_mut() as *mut _]);
+    assert!(!server.occluded_window_ids().contains(&background_id));
+    child.subsurface_offset.x = 48;
+    assert!(server.occluded_window_ids().contains(&background_id));
 }
 
 #[test]
@@ -889,7 +1063,7 @@ fn test_inv_arch_76_virtual_output_does_not_evict_the_physical_scene() {
     physical_rec.window.size = tessera_primitives::Size { w: 400, h: 300 };
     physical_rec.width = 400;
     physical_rec.height = 300;
-    physical_rec.pixels = vec![0xff; 400 * 300 * 4];
+    physical_rec.pixels = vec![0xff; 400 * 300 * 4].into();
     server.state.surfaces.push(physical_rec.as_mut());
 
     let mut virtual_rec = Box::new(SurfaceRec::new(0x720usize as *mut ffi::wl_resource));
@@ -903,7 +1077,7 @@ fn test_inv_arch_76_virtual_output_does_not_evict_the_physical_scene() {
     virtual_rec.window.size = tessera_primitives::Size { w: 400, h: 300 };
     virtual_rec.width = 400;
     virtual_rec.height = 300;
-    virtual_rec.pixels = vec![0xff; 400 * 300 * 4];
+    virtual_rec.pixels = vec![0xff; 400 * 300 * 4].into();
     server.state.surfaces.push(virtual_rec.as_mut());
 
     let snapshot = server.workspace_snapshot();
@@ -1011,7 +1185,7 @@ fn test_inv_arch_75_connection_disconnect_reclaims_virtual_outputs_and_relocates
     rec.window.size = tessera_primitives::Size { w: 400, h: 300 };
     rec.width = 400;
     rec.height = 300;
-    rec.pixels = vec![0xff; 400 * 300 * 4];
+    rec.pixels = vec![0xff; 400 * 300 * 4].into();
     server.state.surfaces.push(rec.as_mut());
 
     let virt_ws = server

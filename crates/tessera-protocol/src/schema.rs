@@ -161,7 +161,15 @@ use crate::journal::{JournalEntry, JournalSnapshot};
 /// Version 39 (ADR-0308) adds independent hot zone bindings to Settings.
 /// Version 40 binds receipt lookup to a compositor lifetime and requires
 /// paired transfers to commit the exact reviewed revision and member set.
-pub const PROTOCOL_VERSION: u32 = 40;
+/// Version 41 adds private workspace coordinates and the window_opened wait predicate.
+/// Version 42 adds ephemeral desktop control for a paired connection.
+/// Version 43 adds own-domain discovery and state-only workspace transactions.
+/// Version 44 adds scoped sound preferences.
+pub const PROTOCOL_VERSION: u32 = 44;
+pub const SOUND_SETTINGS_VERSION: u32 = 44;
+pub const WORKSPACE_AUTHORITY_VERSION: u32 = 43;
+pub const DESKTOP_CONTROL_VERSION: u32 = 42;
+pub const WORKSPACE_INPUT_MIN_PROTOCOL_VERSION: u32 = 41;
 /// Minimum negotiated protocol revision required for the v40 computer-use
 /// Actor operations (`ObserveInteractionDomain`, `CaptureInteractionDomain`,
 /// `ActInInteractionDomain`, `LookupActorAction`,
@@ -311,15 +319,10 @@ pub use tessera_authority::authority::ActorScope as Scope;
 
 impl CommandScopePolicy for Scope {
     fn permits_interaction_domain_action(&self, action: &InteractionDomainAction) -> bool {
-        let op = action.op_class();
-        if !self
-            .ops
+        self.ops
             .as_ref()
-            .is_some_and(|operations| operations.contains(&op))
-        {
-            return false;
-        }
-        self.permits_interaction_domain_action_resources(action)
+            .is_some_and(|ops| action.accepted_capabilities().any(|op| ops.contains(&op)))
+            && self.permits_interaction_domain_action_resources(action)
     }
 
     /// The resource-allowlist half of [`Self::permits_interaction_domain_action`],
@@ -444,8 +447,9 @@ impl CommandScopePolicy for Scope {
         if self.permits_interaction_domain_action(action) {
             return AuthorizationDecision::Permit;
         }
-        let op = action.op_class();
-        if self.asks(op) && self.permits_interaction_domain_action_resources(action) {
+        if let Some(op) = action.accepted_capabilities().find(|op| self.asks(*op))
+            && self.permits_interaction_domain_action_resources(action)
+        {
             AuthorizationDecision::Ask(op)
         } else {
             AuthorizationDecision::Deny
@@ -510,6 +514,17 @@ impl InteractionDomainAction {
             }
         }
         Ok(())
+    }
+
+    /// Prefer the narrow grant. Existing transaction administrators retain
+    /// state changes, but a state grant never covers a mixed transaction.
+    fn accepted_capabilities(&self) -> impl Iterator<Item = ActorCapability> {
+        let state_only = matches!(self, Self::Transact { mutations, .. }
+            if !mutations.is_empty() && mutations.iter().all(|m| matches!(m, InteractionDomainMutation::SetState { .. })));
+        state_only
+            .then_some(ActorCapability::SetInteractionDomainState)
+            .into_iter()
+            .chain(std::iter::once(self.op_class()))
     }
 
     pub fn op_class(&self) -> ActorCapability {
@@ -640,6 +655,9 @@ pub enum Command {
     LaunchInInteractionDomain {
         interaction_domain: InteractionDomainId,
         desktop_id: String,
+        /// Place sandbox mirrors on the domain's own background workspace (v41).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        background_workspace: bool,
     },
     /// Launch a desktop entry on the desktop (no Interaction Domain sandbox),
     /// optionally directing its first toplevel to a workspace at map time.
@@ -901,6 +919,7 @@ pub fn settings_action_capability(action: &SettingsAction) -> ActorCapability {
         SettingsAction::SetDesktopPreferences { .. } => ActorCapability::WriteSettingsPreferences,
         SettingsAction::SetIdle { .. } => ActorCapability::WriteSettingsIdle,
         SettingsAction::SetHotZones { .. } => ActorCapability::WriteSettingsHotZones,
+        SettingsAction::SetSounds { .. } => ActorCapability::WriteSettingsSounds,
         SettingsAction::SetDock { .. } => ActorCapability::WriteSettingsDock,
         SettingsAction::SetWallpaper { .. } => ActorCapability::WriteSettingsWallpaper,
     }
@@ -1702,10 +1721,57 @@ pub struct AgentGrantInfo {
     pub granted_at: u64,
 }
 
+/// One operation on the caller's connection-bound desktop session.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DesktopAction {
+    /// Start or resume after fresh confirmation in trusted compositor chrome.
+    Start,
+    Status,
+    Pause,
+    End,
+    Observe,
+    /// Positions are signed global logical coordinates across active outputs.
+    Act {
+        target_window_id: WindowId,
+        observation_token: ObservationToken,
+        actions: Vec<ActorInputAction>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopState {
+    Inactive,
+    Active,
+    Paused,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DesktopObservation {
+    pub observation_token: ObservationToken,
+    pub ttl_ms: u64,
+    pub windows: Vec<Window>,
+    pub workspaces: WorkspaceSnapshot,
+    pub outputs: Vec<OutputInfo>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DesktopReport {
+    pub state: DesktopState,
+    pub remaining_ms: u64,
+    pub actions_dispatched: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation: Option<DesktopObservation>,
+}
+
 /// A client → server message.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type")]
 pub enum Request {
+    DesktopControl {
+        operation: DesktopAction,
+    },
     /// Handshake opener. Sent exactly once, before any other request.
     Hello {
         /// The major protocol version the client speaks.
@@ -1776,7 +1842,9 @@ pub enum Request {
     },
     /// Forget a principal: its credential dies immediately and its recorded
     /// grants are dropped. Requires `control` and a live lease.
-    ForgetAgentPrincipal { principal: String },
+    ForgetAgentPrincipal {
+        principal: String,
+    },
     /// Replace a principal's approved ceiling. Requires `control` and a
     /// live lease.
     SetAgentCeiling {
@@ -1813,7 +1881,9 @@ pub enum Request {
         resource: ActorResource,
     },
     /// Revoke one resource grant owned by this Actor session.
-    RevokeResourceGrant { id: ResourceGrantId },
+    RevokeResourceGrant {
+        id: ResourceGrantId,
+    },
     /// Fetch the compositor-owned persistent settings snapshot.
     GetSettings,
     /// Fetch live host and compositor-owned session status.
@@ -1828,10 +1898,14 @@ pub enum Request {
         action: SettingsAction,
     },
     /// Commit an Interaction Domain lifecycle operation and return its receipt.
-    InteractionDomain { action: InteractionDomainAction },
+    InteractionDomain {
+        action: InteractionDomainAction,
+    },
     /// Submit a [`Command`]. Fire-and-forget: the server acknowledges queuing
     /// with [`Response::Ok`], not completion. Requires the command's capability.
-    Do { cmd: Command },
+    Do {
+        cmd: Command,
+    },
     /// Opt into server-pushed [`Event`]s on this connection. Idempotent.
     Subscribe,
     /// Opt into server-pushed [`Event::Journal`] entries (ADR-0033, ADR-0260). Separate
@@ -1856,7 +1930,9 @@ pub enum Request {
     },
     /// Renew the connection-bound privileged lease. A lease cannot outlive
     /// this connection and is capped by server policy.
-    RenewLease { ttl_ms: u64 },
+    RenewLease {
+        ttl_ms: u64,
+    },
     /// Capture the focused output as a PNG (M10 pixel capture). The response
     /// metadata is followed by a sealed memfd sent with `SCM_RIGHTS`.
     /// Privacy-sensitive: requires `control`, an explicit
@@ -1881,7 +1957,9 @@ pub enum Request {
     /// `control`, a live lease, and an explicit
     /// [`ActorCapability::CaptureWindow`] scope decision for this window —
     /// never inherited — and it is refused while the session is locked.
-    CaptureWindow { window: WindowId },
+    CaptureWindow {
+        window: WindowId,
+    },
     /// Read window observation state for one Interaction Domain without receiving framebuffer
     /// pixels. The returned observation is a short-lived precondition lease,
     /// not action authority.
@@ -1891,7 +1969,9 @@ pub enum Request {
     /// Commit one observation-bound input intent. Unlike [`Request::Do`],
     /// this waits for main-loop validation and returns an authoritative
     /// receipt or a typed refusal; the observation token is single-use.
-    ActInInteractionDomain { intent: ActorActionIntent },
+    ActInInteractionDomain {
+        intent: ActorActionIntent,
+    },
     /// Look up the retained disposition of a pre-reserved Actor action ID
     /// within the current compositor lifetime (ADR-0301). Re-checks live
     /// domain/window read grants and never leaks other principals' records.
@@ -1948,7 +2028,9 @@ pub enum Request {
         cursor: Option<StreamCursorMode>,
     },
     /// Stop a stream owned by this connection.
-    StreamOutputStop { stream_id: u64 },
+    StreamOutputStop {
+        stream_id: u64,
+    },
     /// Renegotiate a stream owned by this connection in place after a target
     /// geometry change (`Event::StreamGeometryChanged`, version 32, ADR-0186).
     /// Rebuilds the backing dmabuf slot ring (when `dmabuf` is `Some(true)`)
@@ -1965,14 +2047,19 @@ pub enum Request {
     /// Release a dmabuf stream slot (version 25) after the consumer finished
     /// reading it. The compositor must not reuse a slot between delivering
     /// its frame and receiving this release.
-    StreamBufferRelease { stream_id: u64, slot: u32 },
+    StreamBufferRelease {
+        stream_id: u64,
+        slot: u32,
+    },
     /// Create a dynamic virtual extend output in the human interaction domain
     /// (`VIRTUAL-*`, version 32, ADR-0186). Requires `control`, a live lease,
     /// and an explicit [`ActorCapability::ManageVirtualOutput`] scope entry.
     /// Unless `spec.persistent` is set by an owner-admin caller, the output
     /// is bound to this connection and automatically destroyed on disconnect
     /// (`[INV-ARCH-75]`).
-    CreateVirtualOutput { spec: VirtualOutputSpec },
+    CreateVirtualOutput {
+        spec: VirtualOutputSpec,
+    },
     /// Resize or reposition a live virtual extend output (`VIRTUAL-*`,
     /// version 32, ADR-0186). Live streams targeting the connector freeze
     /// with [`Event::StreamGeometryChanged`] and may renegotiate in place via
@@ -1988,7 +2075,9 @@ pub enum Request {
     /// Destroy a live virtual extend output (`VIRTUAL-*`, version 32,
     /// ADR-0186), ending any stream targeting it and relocating its
     /// workspaces and windows back to the primary physical output.
-    DestroyVirtualOutput { connector: String },
+    DestroyVirtualOutput {
+        connector: String,
+    },
     /// Set or clear this connection's global idle inhibitor (the Inhibit
     /// portal, ADR-0075). Authorization mirrors
     /// [`Request::StreamOutputStart`]: `control`, a live lease, and an
@@ -1997,7 +2086,9 @@ pub enum Request {
     /// connection holds one, idle notifications stay resumed. The server
     /// releases the inhibitor automatically when the owning connection
     /// disconnects.
-    SetIdleInhibit { inhibit: bool },
+    SetIdleInhibit {
+        inhibit: bool,
+    },
     /// Reset compositor idle notification timers as user activity (version 36,
     /// ADR-0271). Uses the exact same fail-closed authorization as
     /// [`Request::SetIdleInhibit`]: `control`, a live lease, and an explicit
@@ -2012,7 +2103,9 @@ pub enum Request {
     /// entry in the connection's named scope — never inherited — and it is
     /// refused while the session is locked. One pick at a time compositor-
     /// wide; a concurrent request is refused.
-    PickTarget { kind: PickKind },
+    PickTarget {
+        kind: PickKind,
+    },
     /// Ask the user to choose one application out of `choices` (desktop file
     /// ids) through compositor chrome (the AppChooser portal's compositor
     /// side). `subject` is a human-readable context line ("the file or
@@ -2053,7 +2146,9 @@ pub enum Request {
     /// acknowledgment. Fail-closed like the picks: `control`, a live lease,
     /// and an explicit [`ActorCapability::SetWallpaper`] entry in the connection's
     /// named scope — never inherited.
-    SetWallpaper { path: PathBuf },
+    SetWallpaper {
+        path: PathBuf,
+    },
     /// Read a multi-class snapshot with the journal cursor in a single
     /// round trip (version 28, ADR-0125; the Observe primitive). Requires
     /// `query`; every class is gated by the live scope exactly like the
@@ -2091,6 +2186,9 @@ pub enum Request {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type")]
 pub enum Response {
+    DesktopControl {
+        report: DesktopReport,
+    },
     /// Handshake reply. Carries the negotiated version and the capabilities
     /// the server actually granted.
     Hello {
@@ -2336,6 +2434,7 @@ impl std::fmt::Debug for Response {
         let variant = match self {
             Self::Hello { .. } => "Hello",
             Self::Windows { .. } => "Windows",
+            Self::DesktopControl { .. } => "DesktopControl",
             Self::Workspaces { .. } => "Workspaces",
             Self::Notifications { .. } => "Notifications",
             Self::Outputs { .. } => "Outputs",

@@ -335,6 +335,7 @@ pub(super) unsafe extern "C" fn on_frame_callback_done(
     unsafe {
         let st = &mut *(data as *mut State);
         if st.frame_callback == callback {
+            trace_callback("done");
             st.frame_callback = ptr::null_mut();
             st.frame_callback_deadline = None;
         }
@@ -875,22 +876,6 @@ pub(super) unsafe extern "C" fn on_text_input_done(
         (*(data as *mut State))
             .text_input_events
             .push(TextInputEvent::Done);
-    }
-}
-
-pub(super) mod libc {
-    #[repr(C)]
-    pub struct pollfd {
-        pub fd: i32,
-        pub events: i16,
-        pub revents: i16,
-    }
-
-    pub const POLLIN: i16 = 0x0001;
-
-    unsafe extern "C" {
-        pub fn close(fd: i32) -> i32;
-        pub fn poll(fds: *mut pollfd, nfds: usize, timeout: i32) -> i32;
     }
 }
 

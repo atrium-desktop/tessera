@@ -201,6 +201,16 @@ impl CompositorRuntime<'_> {
             None
         };
         let chrome_deadline = merge_wakes(self.shell.next_animation_deadline(), preview_wait);
+        let workspace_glow_wait = if self.host.is_active()
+            && self
+                .workspace_glow
+                .needs_animation_tick(self.config.as_ref().is_some_and(|c| c.ui.reduced_motion))
+        {
+            Some(std::time::Duration::from_millis(16))
+        } else {
+            None
+        };
+        let chrome_deadline = merge_wakes(chrome_deadline, workspace_glow_wait);
         // Shell and input-method supervision also run when there is no visual
         // work (ADR-0297, ADR-0307).
         let shell_supervision_wait = self
@@ -232,6 +242,15 @@ impl CompositorRuntime<'_> {
                 .is_some())
         .then_some(READBACK_POLL_INTERVAL);
         let chrome_deadline = merge_wakes(chrome_deadline, readback_wait);
+        // The scanner wakes us for the first slice. On a static desktop,
+        // advance subsequent slices without forcing a repaint or waiting
+        // a full maintenance interval per batch.
+        let upload_wait = self
+            .catalog
+            .icon_upload
+            .as_ref()
+            .map(|_| FALLBACK_REFRESH_INTERVAL);
+        let chrome_deadline = merge_wakes(chrome_deadline, upload_wait);
         // Media wallpapers expose their next source frame directly. A 3D
         // wallpaper is intentionally capped at 60 Hz independently of shell
         // and client pacing; using the render timestamp retains that cadence
@@ -265,33 +284,27 @@ impl CompositorRuntime<'_> {
         let timeout = self
             .presentation
             .wait_timeout(self.idle_wait(), std::time::Instant::now());
+        let wait_start = log::log_enabled!(target:"tessera::pacing", log::Level::Trace)
+            .then(tessera_wayland::monotonic_ns);
         let alive = if timeout.is_zero() {
             self.host.dispatch_nonblocking()
         } else {
             self.host.dispatch_timeout(timeout)
         };
+        if let Some(start) = wait_start {
+            log::trace!(target:"tessera::pacing", "wait_start_us={} wake_us={} timeout_us={}",start/1000, tessera_wayland::monotonic_ns()/1000,timeout.as_micros());
+        }
         self.reconcile_presentation_state();
         alive && !self.shell.should_quit() && !self.quit_requested
     }
 
     /// Refresh interval of the host's atomic presentation domain.
     ///
-    /// Tessera currently commits every active CRTC as one ownership batch, so
-    /// the slowest active output bounds when the whole batch retires. Nested
-    /// mode has no authoritative output mode and uses a 60 Hz estimate.
-    /// The result is cached against `outputs_revision` — this sits on the
-    /// per-frame pacing path and a hotplug is the only event that can move
-    /// it.
+    /// Use the shortest active group period. Nested presentation adopts
+    /// the host refresh when advertised, with a fallback for unknown modes.
+    /// Recompute together with the group plan when outputs or windows change.
     pub(super) fn presentation_interval(&mut self) -> std::time::Duration {
-        let groups = self.presentation_groups();
-        let interval = groups
-            .iter()
-            .filter_map(tessera_desktop::output::PresentationGroup::period_ns)
-            .min()
-            .map(std::time::Duration::from_nanos)
-            .unwrap_or(FALLBACK_REFRESH_INTERVAL);
-        self.cached_presentation_interval = (self.server.outputs_revision(), interval);
-        interval
+        self.presentation_plan().interval
     }
 
     /// Cached presentation-group plan for the current output generation.
@@ -300,32 +313,30 @@ impl CompositorRuntime<'_> {
     /// when a window's placement or the output set does. Both are frame
     /// derivations, so this reuses the frame's own window snapshot instead of
     /// re-walking the surface table for a hash.
-    pub(super) fn presentation_groups(&mut self) -> &[tessera_desktop::output::PresentationGroup] {
-        let revision = self.server.outputs_revision();
-        let windows = (
+    pub(super) fn presentation_plan(&mut self) -> &PresentationPlan {
+        let generation = Some((
+            self.server.outputs_revision(),
             self.windows.signature.placement,
             self.windows.signature.membership,
-        );
-        if self.cached_presentation_groups.0 != revision
-            || self.cached_presentation_groups.1 != windows
-        {
+        ));
+        if self.presentation_plan.generation != generation {
             let groups = tessera_desktop::output::presentation_groups_for_windows(
                 self.server.output_infos(),
                 &self.windows.windows,
             );
-            self.cached_presentation_groups = (revision, windows, groups);
-            if let Some(fastest) = self
-                .cached_presentation_groups
-                .2
+            let interval = groups
                 .iter()
                 .filter_map(tessera_desktop::output::PresentationGroup::period_ns)
                 .min()
-            {
-                self.cached_presentation_interval =
-                    (revision, std::time::Duration::from_nanos(fastest));
-            }
+                .map(std::time::Duration::from_nanos)
+                .unwrap_or(FALLBACK_REFRESH_INTERVAL);
+            self.presentation_plan = PresentationPlan {
+                generation,
+                groups: groups.into(),
+                interval,
+            };
         }
-        &self.cached_presentation_groups.2
+        &self.presentation_plan
     }
 
     fn update_animation_state(&mut self) {
@@ -357,8 +368,8 @@ impl CompositorRuntime<'_> {
     /// Whether the presentation backend is currently blocked on an in-flight
     /// hardware page flip for the active presentation group(s).
     ///
-    /// - Non-DRM hosts (nested) own no KMS flip events and return `false`,
-    ///   using `WaitingForEstimatedVblank`.
+    /// - Nested hosts wait for a bounded Wayland frame callback. Hosts
+    ///   without pending presentation use estimated vblank.
     /// - Single-group DRM sessions (1 output, mirrored outputs, or
     ///   same-refresh touching outputs) stay pending until *every* CRTC in the
     ///   group retires its flip, locking frame submission to real hardware
@@ -370,19 +381,13 @@ impl CompositorRuntime<'_> {
         if self.host.name() != "drm" {
             return self.host.presentation_pending();
         }
-        let groups = self.presentation_groups().to_vec();
+        let groups = self.presentation_plan().groups.clone();
         if groups.is_empty() {
             return self.host.presentation_pending();
         }
         if groups.len() == 1 {
             self.vblank_wait_groups.clear();
-            let single = [groups[0].outputs.clone()];
-            return tessera_composite::presentation::presentation_groups_pending(
-                &single,
-                |connector| self.host.output_presentation_pending(connector),
-            );
-        }
-        if !self.vblank_wait_groups.is_empty() {
+        } else if !self.vblank_wait_groups.is_empty() {
             let pending = tessera_composite::presentation::presentation_groups_pending(
                 &self.vblank_wait_groups,
                 |connector| self.host.output_presentation_pending(connector),
@@ -392,10 +397,10 @@ impl CompositorRuntime<'_> {
             }
             return pending;
         }
-        let all_groups: Vec<Vec<String>> = groups.into_iter().map(|g| g.outputs).collect();
-        tessera_composite::presentation::presentation_groups_pending(&all_groups, |connector| {
-            self.host.output_presentation_pending(connector)
-        })
+        tessera_composite::presentation::presentation_groups_pending(
+            groups.iter().map(|group| &group.outputs),
+            |connector| self.host.output_presentation_pending(connector),
+        )
     }
 
     pub(super) fn run_loop(mut self) -> Result<(), Box<dyn std::error::Error>> {
@@ -464,6 +469,14 @@ impl CompositorRuntime<'_> {
         self.previous_render_at = std::time::Instant::now();
         while self.wait_for_work() {
             let dispatch_returned_at = std::time::Instant::now();
+            let detail = log::log_enabled!(target: "tessera::flip_detail", log::Level::Trace);
+            let iteration_start = detail.then(tessera_wayland::monotonic_ns);
+            // Process security-sensitive protocol transitions before completing
+            // any pixel readback. In particular, an ext-session-lock request that
+            // woke this iteration must become visible before a pending Interaction Domain or
+            // desktop capture can be handed to its requester.
+            self.server.dispatch();
+            let wayland_done = detail.then(tessera_wayland::monotonic_ns);
             let preparation = self.prepare_iteration();
             if let Some(watchdog) = self.sched_watchdog.as_ref()
                 && let Some(stall) = watchdog.check_execution_stall(dispatch_returned_at.elapsed())
@@ -481,6 +494,7 @@ impl CompositorRuntime<'_> {
                     continue;
                 }
             };
+            let prepared = detail.then(tessera_wayland::monotonic_ns);
             let frame = match self.process_input(work) {
                 Ok(frame) => frame,
                 Err(error) => {
@@ -536,6 +550,8 @@ impl CompositorRuntime<'_> {
             let was_animating = self.animating;
             let refresh_interval = self.presentation_interval();
             let render_at = std::time::Instant::now();
+            let render_start = detail.then(tessera_wayland::monotonic_ns);
+            log::trace!(target:"tessera::pacing", "render_start_us={}", tessera_wayland::monotonic_ns()/1000);
             // When waking from idle (`!was_animating`), clamp `frame_dt` to one
             // refresh interval rather than `1/15s` (`66.7ms`) so the first frame
             // of a newly-triggered spring or dwell timer does not lurch 4 frames
@@ -579,6 +595,11 @@ impl CompositorRuntime<'_> {
             if let (Host::Drm(drm), Some(baseline)) = (&mut *self.host, lock_baseline) {
                 drm.track_flips_since(&baseline, &mut self.secure_presentation.flips);
             }
+            self.workspace_feedback(
+                matches!(outcome, PresentationOutcome::Submitted)
+                    && !self.bypass.last_submission_was_cursor_only,
+                refresh_interval,
+            );
             self.update_animation_state();
             if matches!(outcome, PresentationOutcome::Submitted)
                 || (matches!(outcome, PresentationOutcome::NoDamage { .. })
@@ -617,6 +638,20 @@ impl CompositorRuntime<'_> {
 
             let refresh_budget_us =
                 tessera_composite::presentation::duration_to_us(refresh_interval);
+            if matches!(outcome, PresentationOutcome::Submitted)
+                && log::log_enabled!(target: "tessera::cpu_frame", log::Level::Trace)
+            {
+                let p = &self.active_frame_profile;
+                log::trace!(target:"tessera::cpu_frame", "stage=submitted overview={:.4} continuing={} interval_us={} total_us={} budget_us={} stages={:?}", self.shell.overview_progress(), was_animating, p.interval_us, p.total_us,refresh_budget_us,p.stages);
+            }
+            if let (Some(start), Some(dispatched), Some(prepared), Some(render)) =
+                (iteration_start, wayland_done, prepared, render_start)
+            {
+                log::trace!(target: "tessera::flip_detail",
+                    "iteration_start_us={} wayland_done_us={} prepared_us={} render_start_us={} iteration_end_us={}",
+                    start / 1000, dispatched / 1000, prepared / 1000, render / 1000,
+                    tessera_wayland::monotonic_ns() / 1000);
+            }
             let watchdog_budget_us = self
                 .sched_watchdog
                 .as_ref()

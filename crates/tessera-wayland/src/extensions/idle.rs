@@ -69,14 +69,7 @@ unsafe extern "C" fn idle_inhibit_create_inhibitor(
             ffi::wl_resource_destroy(res);
             return;
         }
-        let already_idle = (*state).idle_notifications.iter().any(|resource| {
-            if resource.is_null() {
-                return false;
-            }
-            let notification =
-                ffi::wl_resource_get_user_data(*resource) as *mut IdleNotificationRec;
-            !notification.is_null() && !(*notification).ignore_inhibitors && (*notification).idle
-        });
+        let already_idle = any_inhibitable_notification_idle(state);
         let record = Box::new(IdleInhibitorRec {
             state,
             surface,
@@ -120,6 +113,7 @@ pub(crate) unsafe fn idle_inhibit_surface_destroyed(surface: *mut SurfaceRec) {
             return;
         }
         let state = (*surface).state;
+        let mut changed = false;
         for resource in &(*state).idle_inhibitors {
             if resource.is_null() {
                 continue;
@@ -127,8 +121,40 @@ pub(crate) unsafe fn idle_inhibit_surface_destroyed(surface: *mut SurfaceRec) {
             let record = ffi::wl_resource_get_user_data(*resource) as *mut IdleInhibitorRec;
             if !record.is_null() && (*record).surface == surface {
                 (*record).surface = std::ptr::null_mut();
+                changed = true;
             }
         }
+        if changed {
+            update_idle_notifications(state);
+        }
+    }
+}
+
+unsafe fn any_inhibitable_notification_idle(state: *mut State) -> bool {
+    unsafe {
+        (*state).idle_notifications.iter().any(|resource| {
+            if resource.is_null() {
+                return false;
+            }
+            let notification =
+                ffi::wl_resource_get_user_data(*resource) as *mut IdleNotificationRec;
+            !notification.is_null() && !(*notification).ignore_inhibitors && (*notification).idle
+        })
+    }
+}
+
+pub(crate) unsafe fn set_ipc_idle_inhibit(state: *mut State, inhibited: bool) {
+    unsafe {
+        if state.is_null() || (*state).ipc_idle_inhibit == inhibited {
+            return;
+        }
+        log::info!("idle: IPC idle inhibit {inhibited}");
+        (*state).ipc_idle_inhibit = inhibited;
+        // Mirror per-surface late-inhibitor semantics: an inhibitor acquired
+        // after an inhibitable notification already idled takes effect only
+        // after new user activity.
+        (*state).ipc_idle_inhibit_honored = inhibited && !any_inhibitable_notification_idle(state);
+        update_idle_notifications(state);
     }
 }
 
@@ -278,6 +304,8 @@ unsafe fn idle_inhibitor_is_active(record: *mut IdleInhibitorRec) -> bool {
         }
         let root = crate::surface_root_toplevel((*record).surface);
         !root.is_null()
+            && (*root).mapped
+            && !(*root).window.minimized
             && (*(*record).state)
                 .workspaces
                 .visible_toplevels()
@@ -291,12 +319,21 @@ unsafe fn idle_inhibitor_is_active(record: *mut IdleInhibitorRec) -> bool {
 
 pub(crate) unsafe fn update_idle_notifications(state: *mut State) {
     unsafe {
+        update_idle_notifications_at(state, std::time::Instant::now());
+    }
+}
+
+unsafe fn update_idle_notifications_at(state: *mut State, now: std::time::Instant) {
+    unsafe {
         if state.is_null() {
             return;
         }
         // A scoped IPC surfaceless inhibitor counts like an active
-        // per-surface one, gated on the session being unlocked the same way.
-        let inhibited = (!(*state).session_lock_phase.is_active() && (*state).ipc_idle_inhibit)
+        // per-surface one, gated on the session being unlocked and honored
+        // the same way.
+        let inhibited = (!(*state).session_lock_phase.is_active()
+            && (*state).ipc_idle_inhibit
+            && (*state).ipc_idle_inhibit_honored)
             || (*state).idle_inhibitors.iter().any(|resource| {
                 if resource.is_null() {
                     return false;
@@ -304,7 +341,9 @@ pub(crate) unsafe fn update_idle_notifications(state: *mut State) {
                 let record = ffi::wl_resource_get_user_data(*resource) as *mut IdleInhibitorRec;
                 idle_inhibitor_is_active(record)
             });
-        let now = std::time::Instant::now();
+        let was_inhibited = (*state).idle_inhibited;
+        (*state).idle_inhibited = inhibited;
+        let reset_inhibited_timers = inhibited || was_inhibited;
         for resource in &(*state).idle_notifications {
             if resource.is_null() {
                 continue;
@@ -312,6 +351,12 @@ pub(crate) unsafe fn update_idle_notifications(state: *mut State) {
             let record = ffi::wl_resource_get_user_data(*resource) as *mut IdleNotificationRec;
             if record.is_null() {
                 continue;
+            }
+            // Keep inhibitable timers parked at zero while inhibited and reset
+            // them at the instant inhibition ends, so releasing an inhibitor
+            // after long playback never fires stale timeouts immediately.
+            if !(*record).ignore_inhibitors && !(*record).idle && reset_inhibited_timers {
+                (*record).activity_at = now;
             }
             let should_idle = now.duration_since((*record).activity_at) >= (*record).timeout
                 && ((*record).ignore_inhibitors || !inhibited);
@@ -365,5 +410,11 @@ pub(crate) unsafe fn idle_user_activity(state: *mut State) {
                 (*record).honored = true;
             }
         }
+        if (*state).ipc_idle_inhibit {
+            (*state).ipc_idle_inhibit_honored = true;
+        }
     }
 }
+
+#[cfg(test)]
+mod tests;

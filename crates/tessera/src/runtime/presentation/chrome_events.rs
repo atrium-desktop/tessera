@@ -66,12 +66,11 @@ impl CompositorRuntime<'_> {
             input_acc: &mut self.input_acc,
             pending_app_pick: &mut self.prompts.pending_app_pick,
             pending_secret_prompt: &mut self.prompts.pending_secret_prompt,
+            desktop: &mut self.desktop,
             pending_confirm_pick: &mut self.prompts.pending_confirm_pick,
-            pending_system_action: &mut self.prompts.pending_system_action,
             pending_capability_pick: &mut self.prompts.pending_capability_pick,
             system_confirm_requests: &mut self.prompts.system_confirm_requests,
             system_status: &mut self.probes.system_status,
-            ipc_idle_inhibits: &mut self.ipc_idle_inhibits,
             idle_process: &mut self.idle_process,
             network: &self.probes.network,
             bluetooth: &self.probes.bluetooth,
@@ -117,12 +116,11 @@ pub(super) struct ShellChromeDrainParts<'a> {
     pub(super) input_acc: &'a mut InputAccumulator,
     pub(super) pending_app_pick: &'a mut Option<PendingAppPick>,
     pub(super) pending_secret_prompt: &'a mut Option<PendingSecretPrompt>,
+    pub(super) desktop: &'a mut DesktopRuntime,
     pub(super) pending_confirm_pick: &'a mut Option<PendingConfirmPick>,
-    pub(super) pending_system_action: &'a mut Option<tessera_desktop::system::SystemAction>,
     pub(super) pending_capability_pick: &'a mut Option<PendingCapabilityPick>,
     pub(super) system_confirm_requests: &'a mut Vec<tessera_desktop::system::SystemAction>,
     pub(super) system_status: &'a mut tessera_shell::component::SystemStatus,
-    pub(super) ipc_idle_inhibits: &'a mut IdleInhibits,
     pub(super) idle_process: &'a mut session::IdleProcess,
     pub(super) network: &'a crate::network::NetworkHandle,
     pub(super) bluetooth: &'a crate::bluetooth::BluetoothHandle,
@@ -192,28 +190,13 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
             .send(Ok(tessera_protocol::SecretPromptResult::Cancelled));
     }
     // Confirmation delivery (portal consent dialogs and ADR-0088 runtime grants).
-    let confirm_answer = parts.shell.take_confirm_pick_answered();
-    if let Some(answer) = confirm_answer
+    let answer = parts.shell.take_confirm_pick_answered().or_else(|| {
+        (!parts.shell.confirm_pick_active())
+            .then_some(tessera_shell::component::ConfirmAnswer::Cancelled)
+    });
+    if let Some(answer) = answer
         && let Some(pick) = parts.pending_confirm_pick.take()
-    {
-        let _ = pick.reply.send(Ok(answer));
-    }
-    if parts.pending_confirm_pick.is_some()
-        && !parts.shell.confirm_pick_active()
-        && let Some(pick) = parts.pending_confirm_pick.take()
-    {
-        let _ = pick
-            .reply
-            .send(Ok(tessera_shell::component::ConfirmAnswer::Cancelled));
-    }
-    // Destructive system actions parked behind the same consent chrome.
-    if let Some(answer) = confirm_answer
-        && let Some(action) = parts.pending_system_action.take()
-        && matches!(
-            answer,
-            tessera_shell::component::ConfirmAnswer::Confirmed
-                | tessera_shell::component::ConfirmAnswer::AllowOnce
-        )
+        && let Some(action) = pick.resolve(answer, parts.desktop.advance_consent_epoch())
         && parts
             .host_actions
             .enqueue(HostActionRequest {
@@ -225,9 +208,6 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
             .is_some()
     {
         log::warn!("system control: host action queue is full");
-    }
-    if parts.pending_system_action.is_some() && !parts.shell.confirm_pick_active() {
-        *parts.pending_system_action = None;
     }
     // Capability-checklist delivery (ADR-0088 agent pairing).
     if let Some(result) = parts.shell.take_capability_pick_answered()
@@ -496,9 +476,11 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
                 tessera_desktop::system::SystemAction::PowerOff
                     | tessera_desktop::system::SystemAction::Reboot
                     | tessera_desktop::system::SystemAction::Suspend
-            ) && parts.pending_system_action.is_none()
-            {
-                parts.system_confirm_requests.push(action);
+            ) {
+                // Repeated requests must never fall through to direct execution.
+                if parts.pending_confirm_pick.is_none() {
+                    parts.system_confirm_requests.push(action);
+                }
                 continue;
             }
             let command = tessera_protocol::Command::System {
@@ -533,7 +515,6 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
                 parts.host,
                 parts.notif_queue,
                 parts.system_status,
-                parts.ipc_idle_inhibits,
                 parts.idle_process,
                 parts.network,
                 parts.bluetooth,
@@ -589,7 +570,7 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
         parts.idle_process.lock_now();
     }
     // Adaptive Hot Zone activation (ADR-0254).
-    if let Some((slot, target)) = parts.shell.take_hot_zone_summon() {
+    while let Some((slot, target)) = parts.shell.take_hot_zone_summon() {
         use tessera_desktop::hot_zone::HotZoneTarget;
         match target {
             HotZoneTarget::Dock => {

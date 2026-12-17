@@ -1848,7 +1848,8 @@ fn bottom_history_reverses_navigation_and_switches_to_the_controls_anchor() {
         sheet.anchor,
         SheetAnchor {
             edge: Bottom,
-            position: EdgePosition::Start
+            position: EdgePosition::Start,
+            corner: true,
         }
     );
     assert_eq!(sheet.card.x, 12.);
@@ -1865,4 +1866,58 @@ fn bottom_history_reverses_navigation_and_switches_to_the_controls_anchor() {
     assert_eq!(panel.center.scroll, 0.);
     panel.present(Sheet::Controls, false, &mut ChromeEvents::default());
     assert_eq!(panel.resolve_sheet(DISPLAY).anchor, SheetAnchor::default());
+}
+
+#[test]
+fn hot_zone_mount_positions_and_animates_control_center_without_skew_and_retires_moves() {
+    use tessera_desktop::dock::DockPosition;
+    use tessera_desktop::hot_zone::{
+        EdgePosition, HotZoneBinding, HotZonePolicy, HotZoneSlot, HotZoneTarget,
+    };
+
+    let mut panel = ControlCenter::presented_for_test();
+    let initial = panel.resolve_sheet(DISPLAY);
+    // Default is Top + After (edge, not corner).
+    assert_eq!(
+        initial.anchor,
+        SheetAnchor {
+            edge: DockPosition::Top,
+            position: EdgePosition::After,
+            corner: false,
+        }
+    );
+    assert_eq!(initial.card.x + initial.card.w * 0.5, DISPLAY.0 * 5.0 / 8.0);
+    assert_eq!(initial.card.y, crate::component::SCREEN_CORNER_INSET);
+
+    // Rebinding Control Center to Top Center via ChromeUpdate::HotZones centers it
+    // flush against the top edge, slides purely vertically, and retires the old footprint.
+    let policy = HotZonePolicy {
+        bindings: vec![HotZoneBinding::new(
+            HotZoneSlot::Top,
+            HotZoneTarget::ControlCenter,
+        )],
+        ..HotZonePolicy::default()
+    };
+    panel.update(ChromeUpdate::HotZones(&policy));
+    let centered = panel.resolve_sheet(DISPLAY);
+    assert_eq!(
+        centered.anchor,
+        SheetAnchor {
+            edge: DockPosition::Top,
+            position: EdgePosition::Center,
+            corner: false,
+        }
+    );
+    assert_eq!(centered.card.y, crate::component::SCREEN_CORNER_INSET);
+    assert_eq!(centered.card.x + centered.card.w * 0.5, DISPLAY.0 * 0.5);
+    assert_eq!(centered.shifted(0.0).card.x, centered.card.x);
+    assert!(centered.shifted(0.0).card.y < centered.card.y);
+
+    // Old footprint is retained in damage regions until the retirement window drains.
+    let regions = panel.damage_regions(&[], DISPLAY).unwrap();
+    assert_eq!(regions.len(), 2);
+    for _ in 0..RETIRE_FRAMES {
+        panel.advance(0.016);
+    }
+    assert_eq!(panel.damage_regions(&[], DISPLAY).unwrap().len(), 1);
 }

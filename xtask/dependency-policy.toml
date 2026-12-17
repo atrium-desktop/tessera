@@ -2,7 +2,7 @@
 # Review changes here alongside the owning package manifest.
 
 [tessera]
-normal = ["optics-gfx", "optics-gfx-sys", "tessera-material", "optics-ui", "optics-ui-sys", "libc", "log", "serde", "serde_json", "sha2", "tessera-assets", "tessera-audit", "tessera-authority", "tessera-cast", "tessera-control", "tessera-composite", "tessera-config", "tessera-dbus", "tessera-design", "tessera-desktop", "tessera-env", "tessera-ipc", "tessera-launch-services", "tessera-network", "tessera-platform", "tessera-primitives", "tessera-protocol", "tessera-shell", "tessera-wallpaper", "tessera-wayland", "zeroize"]
+normal = ["optics-gfx", "optics-gfx-sys", "tessera-material", "optics-ui", "optics-ui-sys", "libc", "log", "serde", "serde_json", "sha2", "tessera-assets", "tessera-audio", "tessera-audit", "tessera-authority", "tessera-cast", "tessera-control", "tessera-composite", "tessera-config", "tessera-dbus", "tessera-design", "tessera-desktop", "tessera-env", "tessera-ipc", "tessera-launch-services", "tessera-network", "tessera-platform", "tessera-primitives", "tessera-protocol", "tessera-shell", "tessera-wallpaper", "tessera-wayland", "zeroize"]
 build = []
 dev = ["flate2", "tessera-image", "tempfile", "tessera-desktop", "tessera-ipc", "tessera-protocol", "tessera-shell"]
 
@@ -27,9 +27,9 @@ build = []
 dev = []
 
 [tessera-avatar]
-normal = ["optics-gfx", "tessera-image", "libc", "log", "tessera-launch-services", "tessera-scene"]
+normal = ["libc", "log", "optics-gfx", "serde", "serde_json", "sha2", "tempfile", "tessera-image", "tessera-launch-services", "tessera-scene"]
 build = []
-dev = ["tempfile"]
+dev = []
 
 [tessera-platform]
 normal = ["ash", "drm", "optics-gfx", "input", "libc", "libseat", "log", "tessera-desktop", "tessera-primitives", "tessera-wayland-protocols", "udev"]
@@ -133,7 +133,7 @@ build = []
 dev = ["proptest"]
 
 [tessera-settings]
-normal = ["ash", "optics-gfx", "optics-gfx-sys", "optics-ui", "optics-ui-sys", "libc", "log", "tessera-design", "tessera-desktop", "tessera-env", "tessera-i18n", "tessera-ipc", "tessera-primitives", "tessera-protocol", "tessera-wl-client", "wayland-client", "wayland-protocols"]
+normal = ["ash", "libc", "log", "optics-gfx", "optics-gfx-sys", "optics-ui", "optics-ui-sys", "tessera-avatar", "tessera-dbus", "tessera-design", "tessera-desktop", "tessera-env", "tessera-i18n", "tessera-image", "tessera-ipc", "tessera-primitives", "tessera-protocol", "tessera-wallpaper", "tessera-wl-client", "wayland-client", "wayland-protocols"]
 build = ["pkg-config"]
 dev = []
 
@@ -202,3 +202,8 @@ dev = ["tempfile"]
 build = ["pkg-config"]
 dev = []
 normal = []
+
+[tessera-audio]
+normal = ["crossbeam-queue", "log", "pipewire", "rustix"]
+build = []
+dev = []

@@ -88,11 +88,13 @@ now advertised, feedback is tied to the surface commit and completed from the
 presented frame, and the page-flip-metadata refinement remains follow-up.)
 
 The estimated interval follows the presentation domain. With a multi-CRTC
-atomic batch, the slowest active CRTC bounds retirement. Nested mode uses a
-60 Hz estimate because the outer compositor owns the physical clock. Its
-estimated deadline is anchored at render start, so time already spent waiting
-inside an outer FIFO presentation counts toward that cycle instead of charging
-a second refresh interval. Wallpaper media keeps its own absolute source
+atomic batch, the slowest active CRTC bounds retirement. Nested mode follows
+the host frame callback with a bounded timeout. For estimated pacing, the
+first deadline starts at render entry so blocking presentation consumes
+that period. Subsequent timer wakes retain the scheduled phase through
+small delays. A delay beyond half a period rebases the clock to avoid
+catch-up bursts. Hardware retirement and host callbacks govern their own
+timelines independently of this estimate. Wallpaper media keeps its own absolute source
 deadline, and a continuously animated 3D wallpaper retains an independent
 60 Hz budget. Visual deadlines never shorten a real-vblank or
 unavailable-presentation wait.

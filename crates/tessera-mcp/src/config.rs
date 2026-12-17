@@ -6,9 +6,21 @@ use std::time::Duration;
 const DEFAULT_INTERACTION_DOMAIN_LABEL: &str = "Tessera Agent";
 const DEFAULT_IPC_TIMEOUT_SECS: u64 = 5;
 
+/// The connector's tool surface, fixed before pairing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeMode {
+    /// Explicit desktop connector with temporary control.
+    Desktop,
+    /// Only sandboxed apps in the connector's private virtual output.
+    Workspace,
+    /// A single reviewed client group anchored at the configured window.
+    Window(std::num::NonZeroU64),
+}
+
 /// Runtime policy for one tessera-mcp bridge process.
 #[derive(Clone, PartialEq, Eq)]
 pub struct BridgeConfig {
+    pub mode: BridgeMode,
     pub socket_path: PathBuf,
     pub runtime_dir: PathBuf,
     /// Display label presented to the compositor when pairing (ADR-0088).
@@ -34,6 +46,7 @@ impl fmt::Debug for BridgeConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("BridgeConfig")
+            .field("mode", &self.mode)
             .field("socket_path", &self.socket_path)
             .field("runtime_dir", &self.runtime_dir)
             .field("label", &self.label)
@@ -54,6 +67,7 @@ impl BridgeConfig {
         interaction_domain_label: impl Into<String>,
     ) -> Result<Self, ConfigError> {
         let config = Self {
+            mode: BridgeMode::Workspace,
             socket_path: socket_path.into(),
             runtime_dir: runtime_dir.into(),
             label: label.into(),
@@ -106,6 +120,20 @@ impl BridgeConfig {
             .unwrap_or_else(|| interaction_domain_label.clone());
         let instance_id = optional_string(&mut get, "TESSERA_MCP_INSTANCE_ID")?
             .ok_or(ConfigError::Missing("TESSERA_MCP_INSTANCE_ID"))?;
+        let mode = match optional_string(&mut get, "TESSERA_MCP_MODE")?.as_deref() {
+            Some("desktop") => BridgeMode::Desktop,
+            None | Some("workspace") => BridgeMode::Workspace,
+            Some(raw) => BridgeMode::Window(
+                raw.strip_prefix("window:")
+                    .and_then(|id| id.parse().ok())
+                    .ok_or_else(|| {
+                        invalid(
+                            "TESSERA_MCP_MODE",
+                            "expected desktop, workspace or window:<positive id>",
+                        )
+                    })?,
+            ),
+        };
         let data_dir = bridge_data_dir(&mut get);
         let io_timeout = Duration::from_secs(parse_number(
             &mut get,
@@ -116,6 +144,7 @@ impl BridgeConfig {
         )?);
         let revoke_on_exit = parse_bool(&mut get, "TESSERA_MCP_REVOKE_ON_EXIT", false)?;
         let config = Self {
+            mode,
             socket_path,
             runtime_dir,
             label,
@@ -314,12 +343,27 @@ mod tests {
     }
 
     #[test]
+    fn malformed_mode_never_falls_back_to_desktop() {
+        for mode in ["", "window", "window:0", "workspace:42", "all"] {
+            assert!(
+                load(&[
+                    ("XDG_RUNTIME_DIR", "/run/user/1000"),
+                    ("TESSERA_MCP_INSTANCE_ID", "test"),
+                    ("TESSERA_MCP_MODE", mode),
+                ])
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn defaults_have_no_provider_credentials_and_label_falls_back_to_interaction_domain_label() {
         let config = load(&[
             ("XDG_RUNTIME_DIR", "/run/user/1000"),
             ("TESSERA_MCP_INSTANCE_ID", "test"),
         ])
         .expect("config");
+        assert_eq!(config.mode, BridgeMode::Workspace);
         assert_eq!(config.label, "Tessera Agent");
         assert_eq!(config.interaction_domain_label, "Tessera Agent");
         assert_eq!(

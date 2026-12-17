@@ -9,13 +9,13 @@
 //! - [`OutputPlaneAssignment`]: the resolved per-output tier in priority order
 //!   (`DirectScanout` -> `Overlay` -> `Underlay` -> `Composite`).
 //! - [`PerOutputPlaneState`]: per-output active plane tracker replacing the
-//!   legacy single global `OverlayState`.
+//!   legacy single global `AuxPlaneState`.
 
 use std::collections::BTreeMap;
 
 use tessera_primitives::{PresentationPolicy, Rect};
 
-use super::overlay::{OverlayChange, OverlayPlacement, OverlayPlan};
+use super::overlay::{AuxPlaneChange, AuxPlanePlacement, OverlayPlan};
 use super::scanout::PrimaryPlanePlan;
 use super::underlay::UnderlayPlan;
 
@@ -30,6 +30,8 @@ pub struct OutputSceneBlockers {
     pub overview_active: bool,
     pub window_switcher_active: bool,
     pub mirror_present: bool,
+    pub workspace_glow_active: bool,
+    pub annotation_active: bool,
 }
 
 impl OutputSceneBlockers {
@@ -43,30 +45,34 @@ impl OutputSceneBlockers {
             || self.overview_active
             || self.window_switcher_active
             || self.mirror_present
+            || self.workspace_glow_active
+            || self.annotation_active
     }
 }
 
 /// Resolved presentation tier for one physical output, ordered from lowest to
-/// highest GPU cost.
+/// highest GPU cost (ADR-0291, ADR-0314).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutputPlaneAssignment {
     /// Primary plane scans out a single full-output opaque client buffer
     /// directly (zero GPU composition).
     DirectScanout { surface_id: usize },
-    /// Overlay plane above an opaque Primary scans out a topmost opaque
-    /// single-surface client buffer (zero GPU on steady-state buffer swaps).
-    Overlay(OverlayPlacement),
-    /// Underlay plane below an alpha hole-punched Primary scans out an opaque
-    /// video/active client buffer (zero GPU on steady-state buffer swaps).
-    Underlay(OverlayPlacement),
+    /// Auxiliary plane placed above an opaque Primary plane (Overlay) scanning
+    /// out a topmost opaque single-surface client buffer (zero GPU on
+    /// steady-state buffer swaps).
+    AbovePrimary(AuxPlanePlacement),
+    /// Auxiliary plane placed below an alpha hole-punched Primary plane
+    /// (Underlay) scanning out an opaque video/active client buffer (zero GPU
+    /// on steady-state buffer swaps).
+    BelowPrimary(AuxPlanePlacement),
     /// Fail-closed GPU composition onto Primary.
     Composite,
 }
 
 impl OutputPlaneAssignment {
     /// Resolve the winning tier for one output from the policy and tier plans
-    /// in strict priority order: `DirectScanout` -> `Overlay` -> `Underlay` ->
-    /// `Composite`.
+    /// in strict priority order: `DirectScanout` -> `AbovePrimary` (Overlay)
+    /// -> `BelowPrimary` (Underlay) -> `Composite`.
     pub fn resolve(
         policy: PresentationPolicy,
         output: &str,
@@ -85,16 +91,16 @@ impl OutputPlaneAssignment {
         }
         if policy.allows_overlay()
             && let Some((plan, target)) = overlay
-            && let Some(placement) = OverlayPlacement::from_plan(plan, output.to_owned(), target)
+            && let Some(placement) = AuxPlanePlacement::from_plan(plan, output.to_owned(), target)
         {
-            return Self::Overlay(placement);
+            return Self::AbovePrimary(placement);
         }
         if policy.allows_underlay()
             && has_output_target
             && let Some((plan, target)) = underlay
             && let Some(placement) = plan.placement(output.to_owned(), target)
         {
-            return Self::Underlay(placement);
+            return Self::BelowPrimary(placement);
         }
         Self::Composite
     }
@@ -104,21 +110,21 @@ impl OutputPlaneAssignment {
         matches!(self, Self::DirectScanout { .. })
     }
 
-    /// Return the active non-Primary plane placement (`Overlay` or `Underlay`),
-    /// if any.
+    /// Return the active auxiliary-plane placement (`AbovePrimary` or
+    /// `BelowPrimary`), if any.
     #[inline]
-    pub fn bypass_placement(&self) -> Option<&OverlayPlacement> {
+    pub fn bypass_placement(&self) -> Option<&AuxPlanePlacement> {
         match self {
-            Self::Overlay(placement) | Self::Underlay(placement) => Some(placement),
+            Self::AbovePrimary(placement) | Self::BelowPrimary(placement) => Some(placement),
             Self::DirectScanout { .. } | Self::Composite => None,
         }
     }
 
-    /// Consume the assignment and return the non-Primary plane placement, if any.
+    /// Consume the assignment and return the auxiliary-plane placement, if any.
     #[inline]
-    pub fn into_bypass_placement(self) -> Option<OverlayPlacement> {
+    pub fn into_bypass_placement(self) -> Option<AuxPlanePlacement> {
         match self {
-            Self::Overlay(placement) | Self::Underlay(placement) => Some(placement),
+            Self::AbovePrimary(placement) | Self::BelowPrimary(placement) => Some(placement),
             Self::DirectScanout { .. } | Self::Composite => None,
         }
     }
@@ -126,12 +132,12 @@ impl OutputPlaneAssignment {
 
 /// Per-output active bypass plane state machine (`[INV-ARCH-174]`).
 ///
-/// Tracks one active [`OverlayPlacement`] (overlay above Primary or underlay
+/// Tracks one active [`AuxPlanePlacement`] (overlay above Primary or underlay
 /// below Primary) per physical output connector, so multi-output sessions do
 /// not clobber one another's plane assignments.
 #[derive(Debug, Default, Clone)]
 pub struct PerOutputPlaneState {
-    outputs: BTreeMap<String, OverlayPlacement>,
+    outputs: BTreeMap<String, AuxPlanePlacement>,
 }
 
 impl PerOutputPlaneState {
@@ -139,34 +145,34 @@ impl PerOutputPlaneState {
     pub fn reconcile_output(
         &mut self,
         output: &str,
-        wanted: Option<OverlayPlacement>,
-    ) -> OverlayChange {
+        wanted: Option<AuxPlanePlacement>,
+    ) -> AuxPlaneChange {
         match (self.outputs.remove(output), wanted) {
-            (None, None) => OverlayChange::None,
+            (None, None) => AuxPlaneChange::None,
             (None, Some(wanted)) => {
                 self.outputs.insert(output.to_owned(), wanted);
-                OverlayChange::Activated
+                AuxPlaneChange::Activated
             }
-            (Some(_), None) => OverlayChange::Deactivated,
+            (Some(_), None) => AuxPlaneChange::Deactivated,
             (Some(mut active), Some(wanted)) => {
                 let same = active.window == wanted.window
                     && active.output == wanted.output
                     && active.target == wanted.target
                     && active.zpos == wanted.zpos
-                    && active.underlay == wanted.underlay
+                    && active.role == wanted.role
                     && active.primary_zpos == wanted.primary_zpos
-                    && (!active.underlay || active.surface_id == wanted.surface_id);
+                    && (!active.is_below_primary() || active.surface_id == wanted.surface_id);
                 let change = if same {
-                    OverlayChange::Updated
+                    AuxPlaneChange::Updated
                 } else {
-                    OverlayChange::Replaced
+                    AuxPlaneChange::Replaced
                 };
                 active.surface_id = wanted.surface_id;
                 active.window = wanted.window;
                 active.output = wanted.output;
                 active.target = wanted.target;
                 active.zpos = wanted.zpos;
-                active.underlay = wanted.underlay;
+                active.role = wanted.role;
                 active.primary_zpos = wanted.primary_zpos;
                 self.outputs.insert(output.to_owned(), active);
                 change
@@ -176,14 +182,14 @@ impl PerOutputPlaneState {
 
     /// Reconcile a single-output wanted placement across the whole map,
     /// deactivating any stale placement on other outputs.
-    pub fn reconcile_single(&mut self, wanted: Option<OverlayPlacement>) -> OverlayChange {
+    pub fn reconcile_single(&mut self, wanted: Option<AuxPlanePlacement>) -> AuxPlaneChange {
         match wanted {
             None => {
                 if self.outputs.is_empty() {
-                    OverlayChange::None
+                    AuxPlaneChange::None
                 } else {
                     self.outputs.clear();
-                    OverlayChange::Deactivated
+                    AuxPlaneChange::Deactivated
                 }
             }
             Some(placement) => {
@@ -191,9 +197,10 @@ impl PerOutputPlaneState {
                 let had_other = self.outputs.keys().any(|k| k != &target_output);
                 self.outputs.retain(|k, _| k == &target_output);
                 let change = self.reconcile_output(&target_output, Some(placement));
-                if had_other && matches!(change, OverlayChange::Activated | OverlayChange::Updated)
+                if had_other
+                    && matches!(change, AuxPlaneChange::Activated | AuxPlaneChange::Updated)
                 {
-                    OverlayChange::Replaced
+                    AuxPlaneChange::Replaced
                 } else {
                     change
                 }
@@ -205,22 +212,22 @@ impl PerOutputPlaneState {
     ///
     /// Outputs present in `self` but absent from `wanted` are deactivated;
     /// outputs present in both reconcile independently. Returns the per-output
-    /// [`OverlayChange`] verdicts (omitting `OverlayChange::None`).
+    /// [`AuxPlaneChange`] verdicts (omitting `AuxPlaneChange::None`).
     pub fn reconcile_outputs(
         &mut self,
-        wanted: BTreeMap<String, OverlayPlacement>,
-    ) -> BTreeMap<String, OverlayChange> {
+        wanted: BTreeMap<String, AuxPlanePlacement>,
+    ) -> BTreeMap<String, AuxPlaneChange> {
         let mut changes = BTreeMap::new();
         let existing_keys: Vec<String> = self.outputs.keys().cloned().collect();
         for key in existing_keys {
             if !wanted.contains_key(&key) {
                 self.outputs.remove(&key);
-                changes.insert(key, OverlayChange::Deactivated);
+                changes.insert(key, AuxPlaneChange::Deactivated);
             }
         }
         for (output, placement) in wanted {
             let change = self.reconcile_output(&output, Some(placement));
-            if change != OverlayChange::None {
+            if change != AuxPlaneChange::None {
                 changes.insert(output, change);
             }
         }
@@ -232,12 +239,12 @@ impl PerOutputPlaneState {
         self.outputs.values().map(|p| p.surface_id).collect()
     }
 
-    pub fn active_for(&self, output: &str) -> Option<&OverlayPlacement> {
+    pub fn active_for(&self, output: &str) -> Option<&AuxPlanePlacement> {
         self.outputs.get(output)
     }
 
     /// Return the first active bypass placement (useful on single-output fast paths).
-    pub fn primary_active(&self) -> Option<&OverlayPlacement> {
+    pub fn primary_active(&self) -> Option<&AuxPlanePlacement> {
         self.outputs.values().next()
     }
 
@@ -261,7 +268,7 @@ impl PerOutputPlaneState {
         self.outputs.len()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &OverlayPlacement)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &AuxPlanePlacement)> {
         self.outputs.iter().map(|(k, v)| (k.as_str(), v))
     }
 }
@@ -270,7 +277,7 @@ impl PerOutputPlaneState {
 mod tests {
     use super::*;
     use crate::presentation::{
-        OverlayPlaneFacts, OverlaySceneFacts, OverlaySurfaceFacts, ScanoutSceneFacts,
+        AuxPlaneFacts, OverlaySceneFacts, OverlaySurfaceFacts, ScanoutSceneFacts,
         UnderlayCandidateFacts, UnderlayPlaneFacts, UnderlaySceneFacts, plan_overlay, plan_scanout,
         plan_underlay,
     };
@@ -338,7 +345,7 @@ mod tests {
                 scene_feedback: false,
             }),
             Some(&surface),
-            OverlayPlaneFacts {
+            AuxPlaneFacts {
                 available: true,
                 format_supported: true,
                 modifier_supported: true,
@@ -379,7 +386,7 @@ mod tests {
             Some((&underlay_plan, target)),
             true,
         );
-        assert!(matches!(resolved, OutputPlaneAssignment::Overlay(_)));
+        assert!(matches!(resolved, OutputPlaneAssignment::AbovePrimary(_)));
 
         // When Overlay is unavailable, Auto falls through cleanly to Underlay.
         let resolved_underlay = OutputPlaneAssignment::resolve(
@@ -392,7 +399,7 @@ mod tests {
         );
         assert!(matches!(
             resolved_underlay,
-            OutputPlaneAssignment::Underlay(_)
+            OutputPlaneAssignment::BelowPrimary(_)
         ));
 
         // CompositeOnly policy disables all bypass tiers.
@@ -410,52 +417,52 @@ mod tests {
     #[test]
     fn test_inv_arch_174_per_output_plane_state_tracks_independent_outputs() {
         let mut state = PerOutputPlaneState::default();
-        let dp1 = OverlayPlacement {
+        let dp1 = AuxPlanePlacement {
             window: WindowId(1),
             surface_id: 10,
             output: "DP-1".into(),
             target: Rect::new(0, 0, 800, 600),
             zpos: Some(2),
-            underlay: false,
+            role: crate::presentation::AuxPlaneRole::AbovePrimary,
             primary_zpos: None,
         };
-        let dp2 = OverlayPlacement {
+        let dp2 = AuxPlanePlacement {
             window: WindowId(2),
             surface_id: 20,
             output: "DP-2".into(),
             target: Rect::new(0, 0, 1280, 720),
             zpos: Some(0),
-            underlay: true,
+            role: crate::presentation::AuxPlaneRole::BelowPrimary,
             primary_zpos: Some(1),
         };
 
         assert_eq!(
             state.reconcile_output("DP-1", Some(dp1.clone())),
-            OverlayChange::Activated
+            AuxPlaneChange::Activated
         );
         assert_eq!(
             state.reconcile_output("DP-2", Some(dp2)),
-            OverlayChange::Activated
+            AuxPlaneChange::Activated
         );
         assert_eq!(state.len(), 2);
         assert_eq!(state.active_for("DP-1").unwrap().window, WindowId(1));
         assert_eq!(state.active_for("DP-2").unwrap().window, WindowId(2));
 
         // In-place buffer update on DP-1 does not disturb DP-2.
-        let dp1_next = OverlayPlacement {
+        let dp1_next = AuxPlanePlacement {
             surface_id: 11,
             ..dp1
         };
         assert_eq!(
             state.reconcile_output("DP-1", Some(dp1_next)),
-            OverlayChange::Updated
+            AuxPlaneChange::Updated
         );
         assert_eq!(state.active_for("DP-2").unwrap().surface_id, 20);
 
         // Deactivating DP-1 leaves DP-2 intact.
         assert_eq!(
             state.reconcile_output("DP-1", None),
-            OverlayChange::Deactivated
+            AuxPlaneChange::Deactivated
         );
         assert!(state.active_for("DP-1").is_none());
         assert!(state.active_for("DP-2").is_some());

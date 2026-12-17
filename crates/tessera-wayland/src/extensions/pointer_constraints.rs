@@ -307,6 +307,23 @@ pub(crate) unsafe fn pointer_constraint_focus_changed(
     }
 }
 
+/// A lock or confine can redirect a validated point after the first motion.
+/// Check both the existing focus and any constraint the hit would activate.
+pub(crate) fn desktop_pointer_constrained(state: &State, hit: *mut ffi::wl_resource) -> bool {
+    state.pointer_constraints.iter().copied().any(|resource| {
+        if resource.is_null() {
+            return false;
+        }
+        // SAFETY: only live constraint resources are registered on this display thread.
+        unsafe {
+            let rec = ffi::wl_resource_get_user_data(resource) as *mut PointerConstraintRec;
+            !rec.is_null()
+                && ((*rec).governs(state.pointer_focus)
+                    || ((*rec).surface == hit && !(*rec).consumed))
+        }
+    })
+}
+
 pub(crate) unsafe fn constrain_pointer_motion(state: *mut State, x: f32, y: f32) -> (f32, f32) {
     unsafe {
         if state.is_null() || (*state).pointer_focus.is_null() {

@@ -2,8 +2,7 @@
 # development.
 #
 # Enable this file only in a linked Tessera worktree:
-#   cp .cargo/optics-local.toml .cargo/config.toml
-#   git config core.hooksPath .githooks
+#   python3 -B scripts/dev.py setup
 #
 # The generated .cargo/config.toml is ignored by Git. Cargo resolves a local
 # lockfile in that worktree; the read-only repository hook refuses staged local

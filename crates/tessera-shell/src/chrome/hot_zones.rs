@@ -22,7 +22,7 @@ use tessera_desktop::window::{SpaceUse, Window};
 use tessera_desktop::workspace::WorkspaceSnapshot;
 use tessera_i18n::{Localizer, Message};
 
-use crate::component::{Chrome, ChromeEvents, ChromeUpdate};
+use crate::component::{Chrome, ChromeCommand, ChromeEvents, ChromeUpdate};
 use crate::widgets::geom::contains;
 use crate::widgets::motion::approach;
 
@@ -478,6 +478,53 @@ impl HotZones {
 }
 
 impl Chrome for HotZones {
+    fn command(&mut self, command: &ChromeCommand<'_>, out: &mut ChromeEvents) {
+        let ChromeCommand::HotZonePointer {
+            display,
+            cursor,
+            down,
+        } = *command
+        else {
+            return;
+        };
+        if self.display != display {
+            self.retire_layout();
+            self.display = display;
+        }
+        let previous = std::mem::replace(&mut self.prev_down, down);
+        for (idx, &binding) in self.policy.bindings.iter().enumerate() {
+            if binding.trigger != HotZoneTrigger::Click {
+                continue;
+            }
+            let inside = !self.is_suppressed(binding)
+                && cursor.is_some_and(|(x, y)| {
+                    Zone::resolve(binding, display)
+                        .is_some_and(|zone| contains(zone.trigger(), x, y))
+                });
+            let armed = &mut self.slots[idx].armed_button;
+            if !inside || down == [true, true] {
+                *armed = None;
+                continue;
+            }
+            for (button, target) in [Some(binding.target), binding.secondary]
+                .into_iter()
+                .enumerate()
+            {
+                if previous[button] == down[button] {
+                    continue;
+                }
+                let Some(target) = target else { continue };
+                if target == HotZoneTarget::Dock && self.dock_expanded {
+                    *armed = None;
+                } else if down[button] {
+                    *armed = Some(button);
+                } else if armed.take() == Some(button) {
+                    out.hot_zone_summons.push_back((binding.slot, target));
+                }
+            }
+        }
+    }
+
     fn persistent_decoration(&self) -> bool {
         true
     }
@@ -554,7 +601,7 @@ impl Chrome for HotZones {
         out: &mut ChromeEvents,
     ) {
         if let Some(summon) = self.pending_summon.take() {
-            out.hot_zone_summon = Some(summon);
+            out.hot_zone_summons.push_back(summon);
         }
 
         let display = input.display_size();
@@ -562,14 +609,6 @@ impl Chrome for HotZones {
             return;
         }
         let cursor = input.cursor();
-        let buttons = [optics_ui::MouseButton::Left, optics_ui::MouseButton::Right];
-        let down = buttons.map(|b| input.mouse_down(b));
-        let pressed =
-            [0, 1].map(|i| input.mouse_pressed(buttons[i]) || down[i] && !self.prev_down[i]);
-        let released =
-            [0, 1].map(|i| input.mouse_released(buttons[i]) || !down[i] && self.prev_down[i]);
-        self.prev_down = down;
-
         let dwell_threshold = self.dwell_threshold();
         for (idx, &binding) in self.policy.bindings.iter().enumerate() {
             let Some(zone) = Zone::resolve(binding, display) else {
@@ -581,32 +620,7 @@ impl Chrome for HotZones {
             }
 
             let in_trigger = contains(zone.trigger(), cursor.0, cursor.1);
-            let runtime = &mut self.slots[idx];
-
-            if binding.trigger == HotZoneTrigger::Click {
-                if !in_trigger || (down[0] || pressed[0]) && (down[1] || pressed[1]) {
-                    runtime.armed_button = None;
-                } else {
-                    let targets = [Some(binding.target), binding.secondary];
-                    for (button, target) in targets.into_iter().enumerate() {
-                        let Some(target) = target else { continue };
-                        if target == HotZoneTarget::Dock && self.dock_expanded {
-                            if runtime.armed_button == Some(button) {
-                                runtime.armed_button = None;
-                            }
-                            continue;
-                        }
-                        if pressed[button] {
-                            runtime.armed_button = Some(button);
-                        }
-                        if released[button] && runtime.armed_button == Some(button) {
-                            runtime.armed_button = None;
-                            out.hot_zone_summon = Some((binding.slot, target));
-                        }
-                    }
-                }
-            }
-
+            let runtime = &self.slots[idx];
             let reveal = runtime.reveal;
             if reveal <= 0.002 {
                 continue;
@@ -1046,21 +1060,39 @@ mod tests {
 
     #[test]
     fn shared_corner_waits_for_a_click_and_dispatches_both_buttons() {
-        let mut zones = HotZones::default();
+        // Default policy no longer binds TopRight to Control Center.
+        let default_zones = HotZones::default();
+        let ws = WorkspaceSnapshot {
+            outputs: Vec::new(),
+        };
+        assert!(!default_zones.captures_pointer(1918.0, 2.0, (1920.0, 1080.0), &[], &ws));
+
+        // An explicit shared corner binding still waits for click and dispatches both buttons.
+        let mut policy = HotZonePolicy::default();
+        policy.bindings.push(HotZoneBinding {
+            secondary: Some(HotZoneTarget::Notifications),
+            ..HotZoneBinding::new(HotZoneSlot::TopRight, HotZoneTarget::ControlCenter)
+        });
+        let mut zones = HotZones::new(policy.clone());
         zones.advance_slots((1918.0, 2.0), (1920.0, 1080.0), 0.5);
         assert!(zones.pending_summon.is_none());
         assert!(zones.runtime(HotZoneSlot::TopRight).hover_latched);
         let mut shell = crate::Shell::headless().unwrap();
+        shell.set_hot_zones(policy);
         shell.add(Box::new(zones));
         for (button, target) in [
             (optics_ui::MouseButton::Left, HotZoneTarget::ControlCenter),
             (optics_ui::MouseButton::Right, HotZoneTarget::Notifications),
         ] {
             for pressed in [true, false] {
-                let mut input = Input::new((1920.0, 1080.0), 0.016);
-                input.set_cursor(1918.0, 2.0);
-                input.set_mouse_down(button, pressed);
-                shell.frame_headless(&input);
+                shell.route_hot_zone_pointer(
+                    (1920., 1080.),
+                    Some((1918.0, 2.0)),
+                    [
+                        button == optics_ui::MouseButton::Left && pressed,
+                        button == optics_ui::MouseButton::Right && pressed,
+                    ],
+                );
                 assert_eq!(
                     shell.take_hot_zone_summon(),
                     (!pressed).then_some((HotZoneSlot::TopRight, target))
@@ -1074,20 +1106,44 @@ mod tests {
         let mut shell = crate::Shell::headless().expect("headless shell");
         shell.add(Box::new(HotZones::default()));
 
-        let mut press = Input::new((1920.0, 1080.0), 0.016);
-        press.set_cursor(1918.0, 1078.0);
-        press.set_mouse_down(optics_ui::MouseButton::Left, true);
-        shell.frame_headless(&press);
+        let display = (1920., 1080.);
+        let corner = Some((1918., 1078.));
+        shell.route_hot_zone_pointer(display, corner, [true, false]);
         assert_eq!(shell.take_hot_zone_summon(), None);
-
-        let mut release = Input::new((1920.0, 1080.0), 0.016);
-        release.set_cursor(1918.0, 1078.0);
-        release.set_mouse_down(optics_ui::MouseButton::Left, false);
-        shell.frame_headless(&release);
+        shell.route_hot_zone_pointer(display, corner, [false, false]);
+        let mut moved = Input::new(display, 0.016);
+        moved.set_cursor(100., 100.);
+        shell.frame_headless(&moved);
         assert_eq!(
             shell.take_hot_zone_summon(),
             Some((HotZoneSlot::BottomRight, HotZoneTarget::ShowDesktop))
         );
+    }
+
+    #[test]
+    fn hot_zone_preserves_multiple_clicks_and_cancels_interrupted_presses() {
+        let mut shell = crate::Shell::headless().unwrap();
+        shell.add(Box::new(HotZones::default()));
+        let display = (1920., 1080.);
+        let corner = Some((1918., 1078.));
+        for _ in 0..2 {
+            shell.route_hot_zone_pointer(display, corner, [true, false]);
+            shell.route_hot_zone_pointer(display, corner, [false, false]);
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                shell.take_hot_zone_summon(),
+                Some((HotZoneSlot::BottomRight, HotZoneTarget::ShowDesktop))
+            );
+        }
+        shell.route_hot_zone_pointer(display, corner, [true, false]);
+        shell.set_screenshot_freeze(true);
+        shell.route_hot_zone_pointer(display, corner, [false, false]);
+        shell.set_screenshot_freeze(false);
+        shell.route_hot_zone_pointer(display, corner, [true, false]);
+        shell.route_hot_zone_pointer(display, None, [true, false]);
+        shell.route_hot_zone_pointer(display, corner, [false, false]);
+        assert_eq!(shell.take_hot_zone_summon(), None);
     }
 
     #[test]
@@ -1099,10 +1155,14 @@ mod tests {
             (optics_ui::MouseButton::Right, HotZoneTarget::Notifications),
         ] {
             for down in [true, false] {
-                let mut input = Input::new((1920., 1080.), 0.016);
-                input.set_cursor(1680., 1.);
-                input.set_mouse_down(button, down);
-                shell.frame_headless(&input);
+                shell.route_hot_zone_pointer(
+                    (1920., 1080.),
+                    Some((1200., 1.)),
+                    [
+                        button == optics_ui::MouseButton::Left && down,
+                        button == optics_ui::MouseButton::Right && down,
+                    ],
+                );
                 assert_eq!(
                     shell.take_hot_zone_summon(),
                     (!down).then_some((HotZoneSlot::Top, target))
@@ -1117,7 +1177,7 @@ mod tests {
             outputs: Vec::new(),
         };
         let mut zones = HotZones::default();
-        for (display, x) in [((1920., 1080.), 1200.), ((760., 900.), 665.)] {
+        for (display, x) in [((1920., 1080.), 1680.), ((1000., 900.), 667.)] {
             zones.advance_slots((x, 1.), display, 0.5);
             assert!(!zones.captures_pointer(x, 1., display, &[], &workspaces));
             assert!(
@@ -1135,7 +1195,7 @@ mod tests {
     fn layout_changes_disarm_and_retire_the_old_tab_and_hint() {
         let mut zones = HotZones::default();
         let display = (1920., 1080.);
-        zones.advance_slots((1680., 1.), display, 0.5);
+        zones.advance_slots((1200., 1.), display, 0.5);
         let old = zones.damage_regions(&[], display).unwrap();
         assert_eq!(old.len(), 2);
         let mut policy = zones.policy().clone();
@@ -1143,7 +1203,7 @@ mod tests {
         zones.set_policy(policy);
         assert_eq!(zones.damage_regions(&[], display), Some(old));
         for _ in 0..RETIRE_DRAIN_FRAMES {
-            zones.advance_slots((1680., 1.), display, 0.05);
+            zones.advance_slots((1200., 1.), display, 0.05);
         }
         assert_eq!(zones.damage_regions(&[], display), Some(vec![]));
         assert!(!zones.requires_composition());
@@ -1151,37 +1211,26 @@ mod tests {
 
     #[test]
     fn resize_rebind_and_drag_out_cancel_a_press_even_if_the_pointer_returns() {
-        use optics_ui::MouseButton;
         let mut zones = HotZones::default();
-        let mut ui = optics_ui::Ui::headless().unwrap();
         let display = (1920., 1080.);
-        let workspaces = WorkspaceSnapshot {
-            outputs: Vec::new(),
-        };
         let mut events = ChromeEvents::default();
         let mut frame = |zones: &mut HotZones, size: (f32, f32), x: f32, down: bool| {
-            let mut input = Input::new(size, 0.016);
-            input.set_cursor(x, 1.);
-            input.set_mouse_down(MouseButton::Right, down);
-            zones.prepare_frame(&input, &[], &workspaces);
-            ui.frame(&input, |f| {
-                zones.render(
-                    f,
-                    &input,
-                    &[],
-                    &workspaces,
-                    &Localizer::default(),
-                    &mut events,
-                )
-            });
-            assert!(events.hot_zone_summon.is_none());
+            zones.command(
+                &ChromeCommand::HotZonePointer {
+                    display: size,
+                    cursor: Some((x, 1.)),
+                    down: [false, down],
+                },
+                &mut events,
+            );
+            assert!(events.hot_zone_summons.is_empty());
         };
-        frame(&mut zones, display, 1680., true);
-        frame(&mut zones, display, 1250., true);
-        frame(&mut zones, display, 1680., false);
-        frame(&mut zones, display, 1680., true);
-        frame(&mut zones, (1600., 1080.), 1333., false);
-        frame(&mut zones, display, 1680., true);
+        frame(&mut zones, display, 1200., true);
+        frame(&mut zones, display, 1500., true);
+        frame(&mut zones, display, 1200., false);
+        frame(&mut zones, display, 1200., true);
+        frame(&mut zones, (1600., 1080.), 1067., false);
+        frame(&mut zones, display, 1200., true);
         let mut changed = zones.policy().clone();
         changed
             .bindings
@@ -1190,16 +1239,16 @@ mod tests {
             .unwrap()
             .secondary = Some(HotZoneTarget::Pivot);
         zones.set_policy(changed);
-        frame(&mut zones, display, 1680., false);
+        frame(&mut zones, display, 1200., false);
     }
 
     #[test]
     fn shared_hover_hint_survives_a_zero_time_first_frame_without_opening_anything() {
         let mut zones = HotZones::default();
         zones.update(ChromeUpdate::ReducedMotion(true));
-        zones.advance_slots((1680., 1.), (1920., 1080.), 0.);
+        zones.advance_slots((1200., 1.), (1920., 1080.), 0.);
         assert!(zones.anim_pending());
-        zones.advance_slots((1680., 1.), (1920., 1080.), HINT_DELAY_SECS);
+        zones.advance_slots((1200., 1.), (1920., 1080.), HINT_DELAY_SECS);
         assert!(!zones.anim_pending());
         assert_eq!(zones.pending_summon, None);
     }

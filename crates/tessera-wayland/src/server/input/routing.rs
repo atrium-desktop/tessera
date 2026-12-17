@@ -1,7 +1,112 @@
 use crate::server::Derived;
 use crate::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputSurfaceScope {
+    HumanWorkspace,
+    PhysicalDesktop,
+    InteractionDomain,
+}
+
 impl Server {
+    /// Validate the full batch against physical seat focus, stacking and
+    /// output bounds before dispatch. Shell chrome is checked by the runtime.
+    pub fn prepare_desktop_input(
+        &self,
+        window: tessera_primitives::WindowId,
+        actions: &[tessera_primitives::input::SyntheticInputAction],
+    ) -> Option<Vec<tessera_primitives::input::InputEvent>> {
+        use tessera_primitives::input::InputEvent;
+        if !self.desktop_input_ready() || self.workspace_slide_pending() {
+            return None;
+        }
+        let events = self.prepare_synthetic_input_for_seat(
+            HUMAN_SEAT,
+            window,
+            actions,
+            InputSurfaceScope::PhysicalDesktop,
+        )?;
+        let focused = self.focused_toplevel_id() == Some(window);
+        let allowed = events.iter().all(|e| match *e {
+            InputEvent::Key { .. } => focused,
+            InputEvent::PointerMotion { x, y, .. } => {
+                self.output_infos().iter().any(|o| {
+                    !o.kind.is_virtual()
+                        && o.geometry
+                            .logical_rect()
+                            .contains(tessera_primitives::Point {
+                                x: x as i32,
+                                y: y as i32,
+                            })
+                }) && self.desktop_point_targets(window, x, y)
+            }
+            _ => true,
+        });
+        allowed.then_some(events)
+    }
+
+    /// Reject global-coordinate input covered by a different surface tree or a grab.
+    fn desktop_point_targets(&self, window: tessera_primitives::WindowId, x: f32, y: f32) -> bool {
+        let hit = self.hit_test_focus(x, y);
+        if hit.is_null()
+            || self
+                .resize_target_at(x, y, tessera_desktop::window::RESIZE_OUTER_MARGIN)
+                .is_some()
+            || extensions::desktop_pointer_constrained(&self.state, hit)
+        {
+            return false;
+        }
+        // SAFETY: hit_test_focus only returns a live surface on this dispatch thread.
+        unsafe {
+            let surface = ffi::wl_resource_get_user_data(hit) as *mut SurfaceRec;
+            let target = self.find_surface_by_window_id(window);
+            !target.is_null()
+                && !surface.is_null()
+                && surface_root_toplevel(surface) == target
+                && topmost_grabbed_popup(&self.state, HUMAN_SEAT)
+                    .is_none_or(|popup| surface_root_toplevel(popup) == target)
+        }
+    }
+
+    fn desktop_input_ready(&self) -> bool {
+        !self.state.session_lock_phase.is_active()
+            && self.state.active_seat == HUMAN_SEAT
+            && !extensions::shell_panel_holds_keyboard(&self.state)
+            && !self.show_desktop_in_effect()
+            && !self.state.compositor_pointer_grab
+            && self.state.client_pressed_buttons.is_empty()
+            && self.state.suppressed_shortcut_keys.is_empty()
+            && !self.state.implicit_grab_active
+            && self.state.drag.is_none()
+            && self.state.interactive.is_none()
+            && self.state.client_pressed_keys.is_empty()
+            && self.depressed_modifiers().0 == 0
+    }
+
+    /// Surface generations distinguish replacement, repaint and popup changes
+    /// without retaining pointers beyond the dispatch pass.
+    pub fn desktop_surface_revisions(
+        &self,
+    ) -> std::collections::BTreeMap<tessera_primitives::WindowId, Vec<(u64, u64)>> {
+        let mut revisions = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for surface in self.state.live_surfaces() {
+            // SAFETY: the display thread owns the live list and parent tree.
+            unsafe {
+                if !(*surface).mapped {
+                    continue;
+                }
+                let root = surface_root_toplevel(surface);
+                if !root.is_null() && !(*root).xdg_toplevel.is_null() {
+                    revisions
+                        .entry((*root).window.id)
+                        .or_default()
+                        .push(((*surface).generation, (*surface).state_generation));
+                }
+            }
+        }
+        revisions
+    }
+
     /// Forward a drained batch of input events from the backend to the focused
     /// client. Pointer motion drives hit-testing and enter/leave transitions;
     /// pointer buttons go to the current focus and also drive click-to-focus
@@ -72,7 +177,10 @@ impl Server {
         let _guard = ActiveSeatGuard::enter(self.state.as_mut(), seat)
             .ok_or(InteractionDomainRuntimeError::SeatUnavailable(seat))?;
         self.state.synthetic_target = Some(window);
-        self.change_keyboard_focus(unsafe { (*rec).resource });
+        // On the human seat only a click should transfer keyboard focus.
+        if seat != HUMAN_SEAT {
+            self.change_keyboard_focus(unsafe { (*rec).resource });
+        }
         self.forward_input_active(events, None);
         self.state.synthetic_target = None;
         Ok(())
@@ -153,6 +261,18 @@ impl Server {
         unsafe { extensions::idle_user_activity(self.state.as_mut()) };
     }
 
+    /// Record synthetic user activity requested over IPC (for example D-Bus
+    /// `org.freedesktop.ScreenSaver.SimulateUserActivity`). Ignored while the
+    /// session is locked so background callers cannot wake powered-off outputs
+    /// or arm late inhibitors behind the lock screen.
+    pub fn simulate_user_activity(&mut self) {
+        if self.state.session_lock_phase.is_active() {
+            log::debug!("idle: ignoring simulated user activity while session is locked");
+            return;
+        }
+        unsafe { extensions::idle_user_activity(self.state.as_mut()) };
+    }
+
     /// Take a pending console VT switch request (Ctrl+Alt+Fn), if any.
     /// The main loop forwards it to the backend (libseat on DRM; a no-op
     /// nested).
@@ -203,7 +323,12 @@ impl Server {
         window_id: tessera_desktop::window::WindowId,
         actions: &[tessera_primitives::input::SyntheticInputAction],
     ) -> Option<Vec<tessera_primitives::input::InputEvent>> {
-        self.prepare_synthetic_input_for_seat(HUMAN_SEAT, window_id, actions, true)
+        self.prepare_synthetic_input_for_seat(
+            HUMAN_SEAT,
+            window_id,
+            actions,
+            InputSurfaceScope::HumanWorkspace,
+        )
     }
 
     /// Validate an agent's target-local batch without consulting the physical
@@ -215,7 +340,12 @@ impl Server {
         window_id: tessera_desktop::window::WindowId,
         actions: &[tessera_primitives::input::SyntheticInputAction],
     ) -> Option<Vec<tessera_primitives::input::InputEvent>> {
-        self.prepare_synthetic_input_for_seat(seat, window_id, actions, false)
+        self.prepare_synthetic_input_for_seat(
+            seat,
+            window_id,
+            actions,
+            InputSurfaceScope::InteractionDomain,
+        )
     }
 
     /// Validate and translate output-local remote input actions (`0..logical_w`
@@ -348,12 +478,12 @@ impl Server {
         Some(events)
     }
 
-    pub(crate) fn prepare_synthetic_input_for_seat(
+    fn prepare_synthetic_input_for_seat(
         &self,
         seat: SeatId,
         window_id: tessera_desktop::window::WindowId,
         actions: &[tessera_primitives::input::SyntheticInputAction],
-        require_physical_visibility: bool,
+        scope: InputSurfaceScope,
     ) -> Option<Vec<tessera_primitives::input::InputEvent>> {
         use tessera_primitives::input::ButtonState;
         use tessera_primitives::input::InputEvent;
@@ -382,7 +512,8 @@ impl Server {
             (*rec).xdg_toplevel.is_null()
                 || !(*rec).mapped
                 || (*rec).window.minimized
-                || (require_physical_visibility && !self.visible().contains(&window_id))
+                || (scope != InputSurfaceScope::InteractionDomain
+                    && !self.visible().contains(&window_id))
                 || (runtime.implicit_grab_active
                     && !runtime.implicit_grab_surface.is_null()
                     && runtime.implicit_grab_surface != (*rec).resource)
@@ -400,6 +531,17 @@ impl Server {
         if size.w <= 0 || size.h <= 0 {
             return None;
         }
+        // A keyboard-only batch has no pointer hit to establish physical
+        // visibility. Workspace membership alone includes virtual extensions.
+        if scope == InputSurfaceScope::PhysicalDesktop {
+            let bounds = tessera_primitives::Rect { origin, size };
+            if !self.output_infos().iter().any(|output| {
+                output.kind.is_physical()
+                    && output.geometry.logical_rect().intersect(bounds).is_some()
+            }) {
+                return None;
+            }
+        }
         let to_global = |local: tessera_primitives::Point| -> Option<(f32, f32)> {
             let in_root = local.x >= 0 && local.y >= 0 && local.x < size.w && local.y < size.h;
             let x = origin.x.checked_add(local.x)? as f32;
@@ -411,7 +553,8 @@ impl Server {
             // xdg_popup roots are separate from the wl_subsurface tree. A
             // validated image point may lie beyond the toplevel's geometry.
             // Physical and window-local input retain their original bounds.
-            if hit.is_null() && !require_physical_visibility && seat != HUMAN_SEAT {
+            if hit.is_null() && scope == InputSurfaceScope::InteractionDomain && seat != HUMAN_SEAT
+            {
                 for ptr in self.state.live_surfaces() {
                     let popup = unsafe { &*ptr };
                     if popup.mapped
@@ -535,7 +678,15 @@ impl Server {
     /// Cheaper than a full window snapshot: no `Window` clones, single pass
     /// over live surfaces in Z-order.
     pub fn space_use(&self) -> tessera_desktop::window::SpaceUse {
-        let visible = self.visible();
+        let mut visible = self.visible();
+        // A displaced fullscreen client no longer covers the wallpaper.
+        if let Some(sd) = &self.state.show_desktop
+            && sd.active
+        {
+            for window in &sd.windows {
+                visible.remove(&window.id);
+            }
+        }
         // The presented output geometry — the same rect the occlusion walk,
         // hit testing, and tiling use. `output_infos` also carries connectors
         // whose configured positions the compositor does not lay out (ADR-0185),
@@ -903,8 +1054,8 @@ impl Server {
     /// corner):
     ///
     /// - When inactive (or animating closed), glide all currently visible,
-    ///   seat-controlled toplevels semi-transparently toward the four screen
-    ///   corners to clear the desktop without minimizing them.
+    ///   seat-controlled toplevels past the four screen corners
+    ///   without minimizing them.
     /// - When active, smoothly glide them back from the corners to their exact
     ///   positions and restore keyboard focus.
     /// - Re-triggering mid-flight reverses smoothly from the current progress.
@@ -1245,23 +1396,27 @@ impl Server {
         self.change_keyboard_focus(unsafe { (*rec).resource });
         unsafe {
             (*rec).window.layout_role = tessera_desktop::layout::LayoutRole::Floating;
-            (*rec).layout_target = None;
             (*rec).window.state.maximized = false;
             (*rec).window.state.fullscreen = false;
             (*rec).window.state.resizing = true;
             reconfigure_with_state(rec);
         }
+        let start_size = unsafe {
+            if (*rec).window.size.w > 0 && (*rec).window.size.h > 0 {
+                (*rec).window.size
+            } else {
+                (*rec)
+                    .window_geometry
+                    .map(|geometry| geometry.size)
+                    .unwrap_or_else(|| surface_logical_size(&*rec))
+            }
+        };
         self.state.interactive = Some(tessera_desktop::window::Interactive::Resize {
             window_id: surface_id,
             edges,
             origin: (self.state.pointer_x, self.state.pointer_y),
             start_position: unsafe { (*rec).position },
-            start_size: unsafe {
-                (*rec)
-                    .window_geometry
-                    .map(|geometry| geometry.size)
-                    .unwrap_or_else(|| surface_logical_size(&*rec))
-            },
+            start_size,
         });
         self.state.compositor_pointer_grab = false;
     }
@@ -1279,7 +1434,9 @@ impl Server {
             return false;
         }
         let rec = self.find_surface_by_window_id(window_id);
-        if rec.is_null() || unsafe { (*rec).xdg_toplevel.is_null() || !(*rec).mapped } {
+        if rec.is_null()
+            || unsafe { (*rec).xdg_toplevel.is_null() || !(*rec).mapped || (*rec).window.minimized }
+        {
             return false;
         }
         if self.state.interactive.is_some()
@@ -1291,11 +1448,11 @@ impl Server {
         let hints = unsafe { (*rec).window.size_hints };
         let size = clamp_size_to_hints(rect.size, hints);
         unsafe {
+            let was_layout_state = (*rec).window.state.maximized || (*rec).window.state.fullscreen;
             let unchanged = (*rec).position == rect.origin
                 && (*rec).window.size == size
                 && (*rec).window.layout_role == tessera_desktop::layout::LayoutRole::Floating
-                && !(*rec).window.state.maximized
-                && !(*rec).window.state.fullscreen;
+                && !was_layout_state;
             if unchanged {
                 return false;
             }
@@ -1313,8 +1470,27 @@ impl Server {
             // a later maximize would skip its capture and the following
             // restore would resurrect the stale pre-IPC floating size.
             leave_state_floating_geometry(rec);
+            if was_layout_state && old.size != size && old.size.w > 0 && old.size.h > 0 {
+                // Leaving maximized/fullscreen directly to an explicit floating
+                // size: guard against in-flight maximized/fullscreen commits.
+                (*rec).restore_pending_size = Some(size);
+                (*rec).restore_stale_size = Some(old.size);
+            }
             self.note_transition(rec, old);
             reconfigure_with_size(rec, size.w, size.h);
+            if (*rec).window.parent.is_none()
+                && let Some(app_id) = (*rec).window.app_id.as_deref()
+                && !app_id.is_empty()
+                && let Some(persisted) = persistable_floating_rect(&*rec)
+            {
+                let ws_idx = self.state.workspace_number_for_window((*rec).window.id);
+                self.state.persist_app_geometry(
+                    app_id,
+                    persisted,
+                    ws_idx,
+                    Some((*rec).window.layout_role),
+                );
+            }
             ffi::wl_display_flush_clients(self.state.display);
         }
         true
@@ -1447,28 +1623,20 @@ impl Server {
         unsafe { ffi::wl_display_flush_clients(self.state.display) };
     }
 
-    /// Reverse a minimize in place: restore the saved floating rect, clear
-    /// the flag, and fly back out of the same dock icon (or stub point) the
-    /// minimize flight landed on.
+    /// Reverse a minimize in place: restore the pre-minimize rect without
+    /// touching `saved_floating_rect`, clear the flag, and fly back out of the
+    /// same dock icon (or stub point) the minimize flight landed on.
     unsafe fn unminimize_toplevel(&mut self, rec: *mut SurfaceRec) {
         unsafe {
             if !(*rec).window.minimized {
                 return;
             }
-            let saved = (*rec)
-                .saved_floating_rect
-                .unwrap_or(tessera_primitives::Rect {
-                    origin: tessera_primitives::Point { x: 100, y: 100 },
-                    size: tessera_primitives::Size { w: 800, h: 600 },
-                });
+            let restored = restore_minimized_geometry(rec);
             let window_id = (*rec).window.id;
             // The flight leaves from the same dock icon (or stub point)
             // the minimize flight landed on.
-            let from = minimize_flight_target(&self.state, window_id, saved);
+            let from = minimize_flight_target(&self.state, window_id, restored);
             let styled = self.state.minimize_targets.contains_key(&window_id);
-            reposition_toplevel_with_popups(rec, saved.origin);
-            (*rec).window.size = saved.size;
-            (*rec).window.minimized = false;
             if styled && !self.state.reduced_motion {
                 // Carry the minimize effect so a genie flight warps back
                 // out of the icon; the scene derives the reversed

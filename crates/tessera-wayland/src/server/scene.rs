@@ -152,6 +152,8 @@ pub struct DesktopFrameSets<'a> {
     pub shm: Vec<SurfacePixels<'a>>,
     /// Mapped physical-desktop dma-buf surfaces (unordered backing store).
     pub dmabuf: Vec<SurfaceDmabuf>,
+    /// Length of the toplevel/popup prefix, before subsurfaces are appended.
+    pub toplevel_dmabuf_count: usize,
 }
 
 impl Server {
@@ -178,22 +180,26 @@ impl Server {
             .unwrap_or((0, 0))
     }
 
-    /// Presentation-only opacity multiplier for a root toplevel (and its
-    /// subsurfaces/popups), combining drag translucency, in-flight window
-    /// transitions (open/close fade), and macOS-style Show Desktop translucency.
     /// Logical output clip rect for a root toplevel when displaced beyond its
     /// owning output (Show Desktop corner flight), preventing cross-monitor bleed.
     pub(crate) fn root_output_clip(&self, root: &SurfaceRec) -> Option<tessera_primitives::Rect> {
-        let now = self.now_ms();
         let displaced = self
             .state
             .show_desktop
-            .as_ref()
-            .is_some_and(|sd| sd.contains(root.window.id, now));
+            .as_ref()?
+            .contains(root.window.id, self.now_ms());
         displaced.then(|| self.state.output_rect_for_window(root.window.id))
     }
 
+    /// Opacity shared by a root and its popups and subsurfaces, combining
+    /// drag, window transitions and the Show Desktop fade.
     pub(crate) fn root_render_opacity(&self, root: &SurfaceRec) -> Option<f32> {
+        if self.state.drag.is_none()
+            && root.window.transition.is_none()
+            && self.state.show_desktop.is_none()
+        {
+            return None;
+        }
         let now = self.now_ms();
         let mut opacity: Option<f32> = None;
         let multiply = |acc: &mut Option<f32>, factor: f32| {
@@ -241,25 +247,40 @@ impl Server {
         // Occlusion is a physical-desktop optimization. While the session lock
         // or overview is active the renderer draws a different scene, and
         // excluding windows here would starve lock-screen compositing.
-        if self.state.session_lock_phase.is_active()
-            || self.workspace_slide_pending()
-            || self.show_desktop_in_effect()
-        {
+        if self.state.session_lock_phase.is_active() || self.workspace_slide_pending() {
             return std::collections::HashSet::new();
         }
-        let live = self.state.live_surfaces().collect::<Vec<_>>();
-        // Root order follows the scene's bottom-to-top surface order; reverse
-        // it below so coverage is known before each lower window is tested.
-        let stacked: Vec<*mut SurfaceRec> = live
-            .iter()
-            .copied()
-            .filter(|pointer| {
-                let surface = unsafe { &**pointer };
-                surface.mapped
-                    && !surface.xdg_toplevel.is_null()
-                    && visible.contains(&surface.window.id)
-            })
-            .collect();
+        // During flight no moving window can occlude another. Once hidden,
+        // cull entire trees (including popups extending beyond their parent)
+        // from desktop passes while keeping preview sources available.
+        if let Some(sd) = &self.state.show_desktop {
+            if sd.is_animating_at(self.now_ms()) {
+                return std::collections::HashSet::new();
+            }
+            if sd.active {
+                return sd.windows.iter().map(|window| window.id).collect();
+            }
+        }
+        // Resolve ownership once. A toplevel with no popup or subsurface
+        // needs no child list. Live roots retain bottom-to-top scene order.
+        let mut stacked = Vec::new();
+        let mut children = std::collections::HashMap::new();
+        for pointer in self.state.live_surfaces() {
+            let surface = unsafe { &*pointer };
+            if !surface.mapped {
+                continue;
+            }
+            if !surface.xdg_toplevel.is_null() {
+                if visible.contains(&surface.window.id) {
+                    stacked.push(pointer);
+                }
+            } else {
+                let root = unsafe { surface_root_toplevel(pointer) };
+                if !root.is_null() {
+                    children.entry(root).or_insert_with(Vec::new).push(pointer);
+                }
+            }
+        }
         if stacked.len() < 2 {
             return std::collections::HashSet::new();
         }
@@ -272,17 +293,12 @@ impl Server {
             }
             let output = self.state.output_rect_for_window(root.window.id);
 
-            let tree = live
-                .iter()
-                .copied()
-                .filter(|surface| unsafe {
-                    (**surface).mapped && surface_root_toplevel(*surface) == *pointer
-                })
-                .collect::<Vec<_>>();
-            let painted = tree
-                .iter()
-                .filter_map(|surface| {
-                    let surface = unsafe { &**surface };
+            let tree = std::iter::once(*pointer)
+                .chain(children.get(pointer).into_iter().flatten().copied());
+            let mut painted = tree
+                .clone()
+                .filter_map(|pointer| {
+                    let surface = unsafe { &*pointer };
                     intersect_rect(
                         tessera_primitives::Rect {
                             origin: surface_draw_origin(surface),
@@ -291,11 +307,9 @@ impl Server {
                         output,
                     )
                 })
-                .collect::<Vec<_>>();
-            if !painted.is_empty()
-                && painted
-                    .iter()
-                    .all(|rect| rect.fully_covered_by(&opaque_coverage))
+                .peekable();
+            if painted.peek().is_some()
+                && painted.all(|rect| rect.fully_covered_by(&opaque_coverage))
             {
                 occluded.insert(root.window.id);
                 continue;
@@ -575,7 +589,7 @@ impl Server {
                     height: s.height,
                     generation: s.generation,
                     format_opaque: s.shm_opaque,
-                    pixels: &s.pixels,
+                    pixels: s.pixels.view(),
                     geometry: tessera_primitives::SurfaceGeometry {
                         position: origin,
                         transform: s.buffer_transform,
@@ -791,6 +805,9 @@ impl Server {
             .output_infos
             .iter()
             .any(|output| output.kind.is_virtual());
+        if !has_virtual {
+            return visible;
+        }
         let physical_rects: Vec<tessera_primitives::Rect> = self
             .state
             .output_infos
@@ -798,7 +815,7 @@ impl Server {
             .filter(|output| output.kind.is_physical())
             .map(|output| output.geometry.logical_rect())
             .collect();
-        if !has_virtual || physical_rects.is_empty() {
+        if physical_rects.is_empty() {
             return visible;
         }
         visible.retain(|&window_id| {
@@ -986,9 +1003,11 @@ impl Server {
         shm.extend(self.subsurface_frames_below_with(&visible, &occluded));
         shm.extend(self.subsurface_frames_above_with(&visible, &occluded));
         let mut dmabuf = self.toplevel_dmabuf_frames_with(&visible, &occluded);
+        let toplevel_dmabuf_count = dmabuf.len();
         dmabuf.extend(self.subsurface_dmabuf_frames_below_with(&visible, &occluded));
         dmabuf.extend(self.subsurface_dmabuf_frames_above_with(&visible, &occluded));
         DesktopFrameSets {
+            toplevel_dmabuf_count,
             visible,
             occluded,
             shm,
@@ -1145,7 +1164,7 @@ impl Server {
                 height: surface.height,
                 generation: surface.generation,
                 format_opaque: surface.shm_opaque,
-                pixels: &surface.pixels,
+                pixels: surface.pixels.view(),
                 geometry: tessera_primitives::SurfaceGeometry {
                     position: surface_draw_origin(surface),
                     transform: surface.buffer_transform,
@@ -1325,7 +1344,7 @@ impl Server {
                     height: surface.height,
                     generation: surface.generation,
                     format_opaque: surface.shm_opaque,
-                    pixels: &surface.pixels,
+                    pixels: surface.pixels.view(),
                     geometry: self.interaction_domain_surface_geometry(
                         surface,
                         root,
@@ -1487,7 +1506,7 @@ impl Server {
                 height: surface.height,
                 generation: surface.generation,
                 format_opaque: surface.shm_opaque,
-                pixels: &surface.pixels,
+                pixels: surface.pixels.view(),
                 geometry: tessera_primitives::SurfaceGeometry {
                     position: surface.position,
                     transform: surface.buffer_transform,
@@ -1522,7 +1541,7 @@ impl Server {
                         height: surface.height,
                         generation: surface.generation,
                         format_opaque: surface.shm_opaque,
-                        pixels: &surface.pixels,
+                        pixels: surface.pixels.view(),
                         geometry: tessera_primitives::SurfaceGeometry {
                             position: surface.position,
                             transform: surface.buffer_transform,
@@ -1720,7 +1739,7 @@ impl Server {
                     height: surface.height,
                     generation: surface.generation,
                     format_opaque: surface.shm_opaque,
-                    pixels: &surface.pixels,
+                    pixels: surface.pixels.view(),
                     geometry: tessera_primitives::SurfaceGeometry {
                         position,
                         transform: surface.buffer_transform,
@@ -1851,7 +1870,7 @@ pub(crate) fn surface_pixels_at(
         height: surface.height,
         generation: surface.generation,
         format_opaque: surface.shm_opaque,
-        pixels: &surface.pixels,
+        pixels: surface.pixels.view(),
         geometry: tessera_primitives::SurfaceGeometry {
             position,
             transform: surface.buffer_transform,

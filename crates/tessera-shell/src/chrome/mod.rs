@@ -16,6 +16,7 @@
 //!   `components::{dock, pivot, control_center}` and `tray`.
 
 mod agent_feedback;
+mod annotation;
 mod app_picker;
 mod battery_alert;
 mod capability_prompt;
@@ -31,6 +32,10 @@ mod secret_prompt;
 mod window_switcher;
 
 pub use agent_feedback::AgentFeedback;
+pub use annotation::{
+    AnnotationAction, AnnotationMode, AnnotationStroke, AnnotationText, AnnotationTool,
+    ScreenAnnotation,
+};
 pub use app_picker::AppPicker;
 pub use battery_alert::BatteryAlert;
 pub use capability_prompt::CapabilityPrompt;

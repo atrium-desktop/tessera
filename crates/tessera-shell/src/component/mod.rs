@@ -31,7 +31,8 @@ pub use popup::{
     POPUP_GAP, POPUP_MARGIN, PopupSide, place_popup, place_popup_side, place_popup_side_with_gap,
 };
 pub use preview::{PreviewCard, WindowSwitcherPresentation};
-pub use text::{ellipsize, truncate};
+pub(crate) use text::fit_line;
+pub use text::{ellipsize, truncate, window_title};
 
 /// Localization vocabulary carried across the chrome contract.
 pub use tessera_i18n::{Localizer, Message};
@@ -159,6 +160,14 @@ impl IconSet {
         self.map.get(key).copied()
     }
 
+    /// Resolve desktop-file identifiers and their application aliases.
+    pub fn for_app(&self, id: &str) -> Option<*mut c_void> {
+        let key = id.trim().to_ascii_lowercase();
+        let key = key.strip_suffix(".desktop").unwrap_or(&key);
+        self.get(key)
+            .or_else(|| key.rsplit_once('.').and_then(|(_, short)| self.get(short)))
+    }
+
     /// The fallback default icon texture handle, if any.
     pub fn default_icon(&self) -> Option<*mut c_void> {
         self.default_icon
@@ -271,6 +280,8 @@ pub enum ConfirmPickStyle {
     /// Cancel plus one affirmative button (portal consent flows).
     #[default]
     YesNo,
+    /// Desktop handoff requires an explicit press and release on Allow.
+    Desktop,
     /// Deny / Allow once / This session / Always (agent runtime grants).
     Grant,
 }
@@ -617,7 +628,7 @@ pub struct ChromeEvents {
     pub interaction_domain_intents: Vec<InteractionDomainIntent>,
     /// Hot Zone trigger activation emitted by the adaptive Hot Zone
     /// chrome when the user activates a bound edge or corner (ADR-0254).
-    pub hot_zone_summon: Option<(
+    pub hot_zone_summons: std::collections::VecDeque<(
         tessera_desktop::hot_zone::HotZoneSlot,
         tessera_desktop::hot_zone::HotZoneTarget,
     )>,
@@ -643,6 +654,8 @@ pub enum ChromeCommand<'a> {
     ClosePivot,
     OpenBuiltIn(BuiltInApplication),
     ToggleOverview,
+    /// Signed normalized travel since gesture start. None releases the animation.
+    OverviewSwipe(Option<f32>),
     CloseOverview,
     ToggleControlCenter,
     OpenControlCenter,
@@ -675,8 +688,16 @@ pub enum ChromeCommand<'a> {
     OpenGlanceHud,
     /// Close the Glance card.
     CloseGlanceHud,
+    /// Ordered button and drag samples before the frame cursor is coalesced.
+    HotZonePointer {
+        display: (f32, f32),
+        cursor: Option<(f32, f32)>,
+        down: [bool; 2],
+    },
     /// Summon the Dock on the given edge slot via its Hot Zone (ADR-0254).
     SummonDock(tessera_desktop::hot_zone::HotZoneSlot),
+    /// Control the interactive screen annotation glass (ADR-0316).
+    Annotation(crate::AnnotationAction),
     /// Force every active high-priority modal overlay to its safe-negative
     /// exit (the compositor panic chord, `Ctrl+Alt+Escape`). Consent prompts
     /// answer denied/cancelled through their normal [`ChromeEvents`] answer
@@ -691,6 +712,7 @@ pub enum ChromeCommand<'a> {
 /// Components that retain an update clone only the variant they consume.
 #[derive(Clone, Copy)]
 pub enum ChromeUpdate<'a> {
+    DesktopControl(bool),
     SystemStatus(&'a SystemStatus),
     /// One notification was just posted (ADR-0297). Transient presenters
     /// react to it; the retention history is a separate snapshot.
@@ -760,6 +782,31 @@ pub enum ChromeUpdate<'a> {
     DockExpanded(bool),
 }
 
+/// Explicit stacking band (`z-order`) for compositor and shell [`Chrome`]
+/// components (ADR-0314).
+///
+/// [`crate::Shell::add`] inserts components stably by ascending `ChromeLayer`,
+/// so visual painting (bottom-to-top) and topmost input ownership
+/// (top-to-bottom) follow this contract rather than `Shell::add` call order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum ChromeLayer {
+    /// Per-window trusted guard over Agent-controlled read-only mirrors.
+    WindowGuard,
+    /// Non-interactive trusted feedback for Agent / workspace activity.
+    AmbientFeedback,
+    /// Persistent desktop chrome (Dock, Glance HUD, Hot Zones, toasts).
+    #[default]
+    Decoration,
+    /// Live full-output screen annotation glass above ordinary desktop chrome.
+    Annotation,
+    /// Interactive modal overlays, sheets, launchers, and consent prompts.
+    Modal,
+    /// Exclusive full-output presentations (Window Switcher, Screenshot Selector).
+    Exclusive,
+    /// Highest-trust always-on capture indicator (ADR-0313); never occluded.
+    Privacy,
+}
+
 /// One piece of compositor chrome.
 ///
 /// A component renders itself for one frame from the shared window and
@@ -768,6 +815,15 @@ pub enum ChromeUpdate<'a> {
 /// snapshots, and the sink; the component owns only its own appearance and
 /// state. Register implementations with [`crate::Shell::add`].
 pub trait Chrome {
+    /// Stacking band (`z-order`) this component belongs to (ADR-0314).
+    ///
+    /// [`crate::Shell::add`] stably orders components by ascending layer so
+    /// higher layers paint above lower layers and win topmost input queries.
+    /// Default is [`ChromeLayer::Decoration`].
+    fn layer(&self) -> ChromeLayer {
+        ChromeLayer::Decoration
+    }
+
     /// Draw the component for this frame. Called inside the core's
     /// `Ui::frame` envelope, so `frame` is a live builder. `workspaces` is
     /// the live workspace/output snapshot (ADR-0025); components that don't
@@ -953,21 +1009,14 @@ pub trait Chrome {
         false
     }
 
-    /// The component's overview reveal progress (0 = hidden, 1 = fully
-    /// open). The compositor samples it at the start of the frame — before
-    /// chrome render advances the animation — and feeds it to the thumbnail
-    /// pass so windows fly in from their real positions instead of popping
-    /// onto the grid; chrome geometry must therefore track the pre-advance
-    /// value. Default `0`.
+    /// Reveal value used by the prepared chrome scene.
     fn overview_progress(&self) -> f32 {
         0.0
     }
 
-    /// Per-window hover/selection emphasis (`0.0` calm .. `1.0` emphasized)
-    /// sampled at frame start so the compositor's thumbnail micro-lift and
-    /// drop shadow stay in lockstep with the chrome's focus ring.
-    fn overview_emphasis(&self) -> Vec<(tessera_desktop::window::WindowId, f32)> {
-        Vec::new()
+    /// Shared positions and shadow strengths for the prepared overview.
+    fn overview_layout(&self) -> Option<std::sync::Arc<crate::layout::overview::OverviewLayout>> {
+        None
     }
 
     /// Advance and cache the switcher's shared live-preview layout.
@@ -1003,6 +1052,25 @@ pub trait Chrome {
         bool,
     )> {
         None
+    }
+
+    /// Whether the screen annotation glass is active (`Editing` or `Pinned`,
+    /// ADR-0316). Default `false`.
+    fn annotation_active(&self) -> bool {
+        false
+    }
+
+    /// Monotonic revision bumped whenever visible annotation strokes change
+    /// (draw, undo, redo, clear, destroy), used to emit exact stroke damage
+    /// even when no `optics-ui` widgets changed (ADR-0316).
+    fn annotation_revision(&self) -> u64 {
+        0
+    }
+
+    /// Vector strokes currently visible on the screen annotation glass for
+    /// compositor-native `optics-gfx` path rendering (ADR-0316).
+    fn annotation_strokes(&self) -> Vec<crate::AnnotationStroke> {
+        Vec::new()
     }
 
     /// Whether the screenshot region selector is currently active. Default

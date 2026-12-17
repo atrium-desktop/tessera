@@ -7,6 +7,8 @@
 /// Deferred effect outputs: one materialization boundary for every consumer
 /// (Optics ADR-0147).
 pub mod effects;
+mod snapshot;
+pub use snapshot::snapshot_allocator;
 
 #[cfg(test)]
 use std::borrow::Cow;
@@ -150,9 +152,6 @@ struct OrderedSurfaceOptions<'a> {
     map: Option<&'a WindowMap<'a>>,
     windows: Option<&'a [tessera_desktop::window::Window]>,
     window_filter: Option<&'a HashSet<tessera_desktop::window::WindowId>>,
-    /// Zero-allocation fast path when drawing exactly one window from a
-    /// pre-collected surface snapshot (e.g. per-window Overview thumbnails).
-    single_window: Option<tessera_desktop::window::WindowId>,
     /// Windows whose client surface trees are painted by another output
     /// layer (today: a validated overlay candidate). Their surfaces and
     /// window feedback contribute no pixels to this pass, but their
@@ -235,6 +234,41 @@ fn ordered_surface_sources(
     sources
 }
 
+/// Per-pass surface trees for independently clipped window previews.
+/// The indices and their backing frames share a lifetime and cannot be mixed
+/// with a different workspace or a newer surface snapshot.
+pub struct PreviewSurfaces<'a> {
+    shm: &'a [SurfacePixels<'a>],
+    dmabuf: &'a [SurfaceDmabuf],
+    trees: HashMap<tessera_primitives::WindowId, Vec<OrderedSurfaceSource>>,
+}
+
+fn preview_trees(
+    sources: Vec<OrderedSurfaceSource>,
+    owner: impl Fn(OrderedSurfaceSource) -> Option<tessera_primitives::WindowId>,
+) -> HashMap<tessera_primitives::WindowId, Vec<OrderedSurfaceSource>> {
+    let mut trees = HashMap::new();
+    for source in sources {
+        if let Some(window) = owner(source) {
+            trees.entry(window).or_insert_with(Vec::new).push(source);
+        }
+    }
+    trees
+}
+
+impl<'a> PreviewSurfaces<'a> {
+    pub fn new(order: &[usize], shm: &'a [SurfacePixels<'a>], dmabuf: &'a [SurfaceDmabuf]) -> Self {
+        let shm_ids: Vec<_> = shm.iter().map(|s| s.id).collect();
+        let dmabuf_ids: Vec<_> = dmabuf.iter().map(|s| s.id).collect();
+        let sources = ordered_surface_sources(order, &shm_ids, &dmabuf_ids);
+        let trees = preview_trees(sources, |source| match source {
+            OrderedSurfaceSource::Shm(i) => shm[i].window,
+            OrderedSurfaceSource::Dmabuf(i) => dmabuf[i].window,
+        });
+        Self { shm, dmabuf, trees }
+    }
+}
+
 /// One ordered surface of the Primary pass with its window decorations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OrderedWindowSurface {
@@ -256,15 +290,13 @@ fn ordered_window_surfaces(
     sources: Vec<OrderedSurfaceSource>,
     owner: impl Fn(OrderedSurfaceSource) -> Option<tessera_desktop::window::WindowId>,
     filter: Option<&HashSet<tessera_desktop::window::WindowId>>,
-    single_window: Option<tessera_desktop::window::WindowId>,
     exclude: Option<&HashSet<tessera_desktop::window::WindowId>>,
 ) -> Vec<OrderedWindowSurface> {
     let mut surfaces = sources
         .into_iter()
         .filter_map(|source| {
             let window = owner(source);
-            let passes = single_window.is_none_or(|id| window == Some(id))
-                && surface_passes_window_filter(window, filter);
+            let passes = surface_passes_window_filter(window, filter);
             passes.then_some(OrderedWindowSurface {
                 source,
                 window,
@@ -832,37 +864,60 @@ impl Renderer {
         );
     }
 
-    /// Draw a single window's surface tree from pre-collected frame slices,
-    /// mapped with `map` and clipped/styled by `style`. Avoids per-window
-    /// snapshot allocations when rendering a multi-window overview grid.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_surfaces_ordered_mapped_window_with_style(
+    /// A cached single opaque SHM root can cover lower previews without
+    /// depending on a successful upload or import later in the pass.
+    pub fn opaque_preview_root(
+        &self,
+        batch: &PreviewSurfaces<'_>,
+        window: tessera_primitives::WindowId,
+        source: tessera_primitives::Rect,
+    ) -> bool {
+        let Some([OrderedSurfaceSource::Shm(i)]) = batch.trees.get(&window).map(Vec::as_slice)
+        else {
+            return false;
+        };
+        let f = &batch.shm[*i];
+        f.format_opaque
+            && f.geometry.position == source.origin
+            && f.geometry.surface_extent(f.width, f.height) == (source.size.w, source.size.h)
+            && self.cache.get(&f.id).is_some_and(|entry| {
+                entry.generation == f.generation
+                    && entry.color == f.color
+                    && entry.image.size() == (f.width as u32, f.height as u32)
+            })
+    }
+
+    /// Draw an indexed tree in the original mixed SHM and DMA-BUF order.
+    pub fn draw_preview_window(
         &mut self,
         device: &optics_gfx::Device,
         canvas: &optics_gfx::CanvasCommands<'_>,
-        order: &[usize],
-        shm: &[SurfacePixels<'_>],
-        dmabuf: &[SurfaceDmabuf],
-        window: tessera_desktop::window::WindowId,
-        map: &dyn Fn(
-            Option<tessera_desktop::window::WindowId>,
-            tessera_primitives::Rect,
-        ) -> tessera_primitives::Rect,
+        batch: &PreviewSurfaces<'_>,
+        window: tessera_primitives::WindowId,
+        map: &WindowMap<'_>,
         style: MappedSurfaceStyle,
     ) {
-        self.draw_surfaces_ordered_impl(
-            device,
-            canvas,
-            order,
-            shm,
-            dmabuf,
-            OrderedSurfaceOptions {
-                map: Some(map),
-                single_window: Some(window),
-                mapped_style: Some(style),
-                ..Default::default()
-            },
-        );
+        let Some(tree) = batch.trees.get(&window) else {
+            return;
+        };
+        for &source in tree {
+            match source {
+                OrderedSurfaceSource::Shm(i) => self.draw_toplevels_impl(
+                    device,
+                    canvas,
+                    std::slice::from_ref(&batch.shm[i]),
+                    Some(map),
+                    Some(style),
+                ),
+                OrderedSurfaceSource::Dmabuf(i) => self.draw_dmabuf_toplevels_impl(
+                    device,
+                    canvas,
+                    std::slice::from_ref(&batch.dmabuf[i]),
+                    Some(map),
+                    Some(style),
+                ),
+            }
+        }
     }
 
     fn draw_surfaces_ordered_impl(
@@ -897,7 +952,6 @@ impl Renderer {
                 OrderedSurfaceSource::Dmabuf(index) => dmabuf[index].window,
             },
             options.window_filter,
-            options.single_window,
             options.window_exclude,
         );
         for OrderedWindowSurface {
@@ -1170,18 +1224,21 @@ impl Renderer {
         }
     }
 
-    /// Prepare small updates to already sampled textures while KMS owns the
-    /// previous output. Its scanout buffer is independent of the sampled
-    /// image, and same-queue ordering protects earlier draws. Larger uploads
-    /// stay with normal rendering so a burst cannot monopolize input dispatch.
+    /// Submit small repairs to cached textures before frame recording. The
+    /// scanout buffer is independent of the sampled images, and same-queue
+    /// ordering protects earlier draws. The byte budget applies to one call,
+    /// including when a previous output is still pending.
     pub fn prepare_pending_shm(
         &mut self,
         device: &optics_gfx::Device,
         frames: &[SurfacePixels<'_>],
     ) {
-        let mut remaining = 256 * 1024usize;
+        let mut remaining = snapshot::EARLY_UPLOAD_BYTES;
         let mut batch = None;
         for f in frames {
+            if remaining == 0 {
+                break;
+            }
             let Some(cached) = self.cache.get(&f.id) else {
                 continue;
             };
@@ -1272,31 +1329,7 @@ impl Renderer {
                     .then(std::time::Instant::now);
             let img = &entry.image;
             let (bw, bh) = ((x1 - x0) as u32, (y1 - y0) as u32);
-            let updated = if x0 == 0 && y0 == 0 && bw == f.width as u32 && bh == f.height as u32 {
-                // Full-surface box: upload straight from the
-                // snapshot, no extraction copy.
-                img.update_region(0, 0, bw, bh, f.pixels)
-            } else {
-                // Tightly packed BGRA8: stride = width * 4.
-                // Leverage Optics' `update_region_strided` to upload directly
-                // from the strided SHM buffer to the GPU sub-region without
-                // intermediate row-by-row CPU staging copies (ADR-0210, INV-ARCH-100).
-                let bpp = 4usize;
-                let stride = f.width as usize * bpp;
-                let start = y0 as usize * stride + x0 as usize * bpp;
-                if start < f.pixels.len() {
-                    img.update_region_strided(
-                        x0 as u32,
-                        y0 as u32,
-                        bw,
-                        bh,
-                        stride,
-                        &f.pixels[start..],
-                    )
-                } else {
-                    img.update_region(0, 0, f.width as u32, f.height as u32, f.pixels)
-                }
-            };
+            let updated = snapshot::upload(img, f, (x0 as u32, y0 as u32, bw, bh));
             if let Some(start) = upload_start {
                 let mode = if x0 == 0 && y0 == 0 && x1 == f.width && y1 == f.height {
                     "full"
@@ -1376,7 +1409,7 @@ impl Renderer {
                             f.width as u32,
                             f.height as u32,
                             optics_gfx::Format::Bgra8Unorm,
-                            f.pixels,
+                            &f.pixels,
                             tag,
                         )
                     };
@@ -1488,10 +1521,10 @@ impl Renderer {
                             continue;
                         }
                     };
-                    let wait = {
-                        let cached = self.dmabuf_cache.get(&key).expect("reusable cache entry");
-                        canvas.wait_dmabuf_acquire(&cached.image, fence)
+                    let Some(cached) = self.dmabuf_cache.get(&key) else {
+                        continue;
                     };
+                    let wait = canvas.wait_dmabuf_acquire(&cached.image, fence);
                     if let Err(e) = wait {
                         if self.failed_imports.insert(f.id, ()).is_none() {
                             log::warn!(

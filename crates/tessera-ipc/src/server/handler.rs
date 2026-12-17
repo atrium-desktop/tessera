@@ -20,6 +20,22 @@ pub enum ActInInteractionDomainOutcome {
 /// each frame; connection threads read it. `Send + Sync + 'static` so it can
 /// live behind an `Arc` shared across threads.
 pub trait Handler: Send + Sync {
+    /// A paired connection can request a session, never supply its owner or deadline.
+    fn desktop_control(
+        &self,
+        _connection: u64,
+        _principal: &str,
+        _deadline: std::time::Instant,
+        _operation: tessera_protocol::DesktopAction,
+    ) -> Result<tessera_protocol::DesktopReport, String> {
+        Err("desktop control unavailable".into())
+    }
+
+    /// A new generation is required after every pause. Checked again immediately before sending pixels.
+    fn desktop_generation(&self, _connection: u64, _principal: &str) -> Option<u64> {
+        None
+    }
+
     /// ConnectionCapabilities this server grants by policy before per-client
     /// intersection. `query` is added back unconditionally (ADR-0027).
     fn policy_caps(&self) -> ConnectionCapabilities {

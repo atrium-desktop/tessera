@@ -22,7 +22,7 @@ negative_knowledge: true
 
 Tessera already shields its compositor frame loop against CPU contention (`SCHED_FIFO`/`SCHED_RR` + `mlockall(MCL_CURRENT)` + systemd user-manager limits) and bypasses 3D composition via KMS Hardware Cursor, Direct Scanout, Overlay, and Video Underlay planes. However, four concrete gaps still allow a saturated GPU, a CPU-heavy build, or a single stalled GPU client to degrade desktop responsiveness:
 
-1. **Silent GPU preemption loss (`VK_KHR_global_priority`)**: `optics-gfx` already requests `VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR` in `vkCreateDevice`, but silently falls back to `MEDIUM` when `VK_ERROR_NOT_PERMITTED_KHR` is returned. Linux DRM drivers (AMDGPU, i915/Xe, NVIDIA) gate high/realtime GPU queue priority on `CAP_SYS_NICE` — *not* on `RLIMIT_RTPRIO` or `RLIMIT_NICE`. Because neither `optics-gfx` nor `tessera` exposes the achieved queue priority or verifies `CAP_SYS_NICE` at startup, GPU preemption silently fails in production whenever a 3A game or heavy compute workload saturates the GPU and the compositor must composite (windowed games, shell sheets, workspace animations).
+1. **Unobserved Vulkan priority fallback**. The graphics driver can create a default-priority device when elevated priority is optional. The compositor needs to report the granted tier independently of CPU scheduling privileges.
 2. **Unbounded `SCHED_FIFO` without kernel `RLIMIT_RTTIME`**: The frame loop runs in `SCHED_FIFO` without a kernel realtime CPU burst cap. A bug causing an infinite loop on the frame thread would starve a core indefinitely.
 3. **Unprioritized GPU device in supervised desktop shell (`tessera-shell`)**: While `tessera-shell` (ADR-0297) already runs at elevated CPU priority (`SUPERVISED_UI_NICE = -5`), its Vulkan device did not opt into semantic high-priority queue negotiation or report its achieved queue priority.
 4. **Synchronous acquire-fence stalls and slow-client GPU coupling**:
@@ -33,7 +33,7 @@ Tessera already shields its compositor frame loop against CPU contention (`SCHED
 
 ## Decision Drivers
 
-- **Zero silent degradation**: If the kernel denies GPU preemption (`CAP_SYS_NICE`) or CPU realtime privileges, report it once at startup with the exact remediation.
+- **Observable degradation**. Report missing CPU privileges, effective capabilities and negotiated Vulkan priority separately. Keep deployment instructions with the installed unit.
 - **KISS & Occam's razor**: Use standard Linux kernel primitives (`VK_KHR_global_priority`, `CAP_SYS_NICE`, `RLIMIT_RTTIME`, `setpriority`, non-blocking `poll(POLLIN, 0)`) without adding D-Bus daemons (`rtkit`) or complex thread pools.
 - **No slow client can ever stall the frame thread or the compositor GPU queue**: Neither CPU sampling nor GPU composition may wait on an unsignaled client acquire fence when a previously signaled buffer exists.
 - **Clean break**: Remove the 2 ms synchronous `SAMPLE_ACQUIRE_AVAILABLE_WAIT_NS` frame-thread wait outright rather than keeping a fallback flag.
@@ -48,7 +48,7 @@ We close all four gaps as one coherent priority-and-isolation contract:
 - Add semantic feature bit `OPTICS_GFX_DEVICE_FEATURE_HIGH_PRIORITY_QUEUE` (`DeviceFeatures::HIGH_PRIORITY_QUEUE`) and read-only query `optics_gfx_device_queue_global_priority(device)` returning `Medium | High | Realtime`.
 - When `HIGH_PRIORITY_QUEUE` is requested (optional or required) and `VK_KHR_global_priority` / `VK_EXT_global_priority` is advertised, `optics-gfx` negotiates strictly in order: **`REALTIME` → `HIGH` → `MEDIUM`** (handling `VK_ERROR_NOT_PERMITTED_KHR` / `VK_ERROR_INITIALIZATION_FAILED`). `OPTICS_GFX_DEVICE_FEATURE_HIGH_PRIORITY_QUEUE` is set in `enabled_features` iff `HIGH` or `REALTIME` was actually granted.
 - Both `tessera-platform` (DRM host) and `tessera-shell-client` request `DeviceFeatures::HIGH_PRIORITY_QUEUE` as an optional feature and log the achieved GPU queue priority explicitly.
-- `tessera/src/runtime/sched/delegation.rs` inspects effective `CAP_SYS_NICE` from `/proc/self/status` (`CapEff` bit 23) alongside `RLIMIT_RTPRIO` / `RLIMIT_NICE` / `RLIMIT_MEMLOCK` and reports missing GPU preemption capability once at startup with the exact `setcap cap_sys_nice+ep` remediation.
+- The scheduler reports effective `CAP_SYS_NICE` separately from the queue negotiation result. Queue priority alone cannot establish when the GPU preempted work or explain a missed refresh. Check the installed service for deployment guidance.
 
 ### 2. Kernel `RLIMIT_RTTIME` Watchdog with `SIGXCPU` Graceful Demotion (`tessera`)
 - When the frame thread successfully enters `SCHED_FIFO` or `SCHED_RR`, install an async-signal-safe `SIGXCPU` handler before arming a bounded kernel `RLIMIT_RTTIME` ceiling (500 ms soft / 1000 ms hard, clamped to any stricter existing hard limit). If a runaway frame loop ever hits the soft limit, `SIGXCPU` demotes the thread cleanly back to `SCHED_OTHER` instead of letting the kernel's default `SIGXCPU` action kill the desktop session; the hard limit remains the final kernel backstop.
@@ -97,5 +97,5 @@ We close all four gaps as one coherent priority-and-isolation contract:
 - A stalled 5 FPS game or broken GPU client can no longer drag down the 120 Hz desktop compositor.
 
 ### Negative / Trade-offs
-- Operators who want hardware GPU preemption in addition to CPU realtime must grant `cap_sys_nice+ep` to `/usr/bin/tessera` (documented in `tessera.service` and startup diagnostics); without it, everything still starts cleanly on `MEDIUM` GPU priority.
+- An optional request can yield a medium-priority queue. Trace the actual negotiated tier for every comparison. Do not infer the cause of fallback from the tier alone.
 - Holding back an unsignaled client buffer until it signals adds up to one refresh interval of latency for that specific slow client, which is strictly preferable to stalling the entire desktop.

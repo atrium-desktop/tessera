@@ -54,6 +54,15 @@ pub enum Action {
     ToggleGlanceHud,
     /// Open the interactive screenshot region selector.
     Screenshot,
+    /// Create the screen annotation canvas or toggle between Editing and Pinned
+    /// passthrough modes (ADR-0316).
+    ToggleAnnotation,
+    /// Clear all strokes and text from the screen annotation canvas without
+    /// destroying it (ADR-0316).
+    ClearAnnotation,
+    /// Destroy the screen annotation canvas and release all annotations
+    /// (ADR-0316).
+    DestroyAnnotation,
     /// Secure the current session with the trusted lock client.
     Lock,
     /// Quit the compositor.
@@ -77,6 +86,9 @@ impl Action {
                 | Action::ToggleNotifications
                 | Action::ToggleGlanceHud
                 | Action::Screenshot
+                | Action::ToggleAnnotation
+                | Action::ClearAnnotation
+                | Action::DestroyAnnotation
                 | Action::Lock
                 | Action::Quit
         )
@@ -123,6 +135,21 @@ impl Keymap {
                 ),
                 kb(Mods::SUPER, b'l' as u32, Action::Lock),
                 kb(Mods::NONE, XKB_KEY_Print, Action::Screenshot), /* Print Screen */
+                kb(
+                    Mods::SUPER | Mods::SHIFT,
+                    b'a' as u32,
+                    Action::ToggleAnnotation,
+                ),
+                kb(
+                    Mods::SUPER | Mods::SHIFT,
+                    XKB_KEY_BackSpace,
+                    Action::ClearAnnotation,
+                ),
+                kb(
+                    Mods::SUPER | Mods::CTRL | Mods::SHIFT,
+                    b'a' as u32,
+                    Action::DestroyAnnotation,
+                ),
                 kb(Mods::SUPER | Mods::CTRL, b'q' as u32, Action::Quit),
                 kb(Mods::SUPER | Mods::SHIFT, XKB_KEY_Return, Action::Quit),
             ],
@@ -219,6 +246,11 @@ pub fn action_from_name(s: &str) -> Option<Action> {
         }
         "glance_hud" | "glance" | "hud" | "show_glance_hud" => Action::ToggleGlanceHud,
         "screenshot" | "snapshot" | "prtsc" => Action::Screenshot,
+        "annotation" | "annotate" | "toggle_annotation" => Action::ToggleAnnotation,
+        "clear_annotation" | "annotation_clear" => Action::ClearAnnotation,
+        "destroy_annotation" | "annotation_destroy" | "close_annotation" => {
+            Action::DestroyAnnotation
+        }
         "lock" | "lockscreen" | "lock_screen" => Action::Lock,
         "quit" | "exit" => Action::Quit,
         _ => return None,

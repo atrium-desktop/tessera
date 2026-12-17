@@ -9,7 +9,7 @@ use tessera_scene::{
     Bounds, Camera, Material, MaterialDesc, MaterialKind, ParsedScene, Scene, SceneLight,
 };
 
-use crate::Error;
+use super::Error;
 
 const DEPTH_FORMAT: optics_gfx::Format = optics_gfx::Format::D32Sfloat;
 const FOV_Y: f32 = 48.0 * PI / 180.0;

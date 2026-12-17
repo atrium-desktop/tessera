@@ -12,7 +12,7 @@ mod config;
 mod mcp;
 mod tools;
 
-pub use config::{BridgeConfig, ConfigError};
+pub use config::{BridgeConfig, BridgeMode, ConfigError};
 pub use mcp::{McpError, serve, serve_config};
 pub use tools::{
     PlatformError, SmokeInteractionDomainReport, SmokeNotificationReport, SmokeReport,

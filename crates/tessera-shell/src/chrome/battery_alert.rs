@@ -169,6 +169,10 @@ impl Default for BatteryAlert {
 }
 
 impl Chrome for BatteryAlert {
+    fn layer(&self) -> crate::ChromeLayer {
+        crate::ChromeLayer::Modal
+    }
+
     fn render(
         &mut self,
         frame: &mut Frame,

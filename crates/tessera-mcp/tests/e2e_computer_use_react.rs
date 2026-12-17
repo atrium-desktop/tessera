@@ -230,6 +230,7 @@ const SAVE_BUTTON_LOGICAL: Rect = Rect {
 
 #[derive(Debug, Default)]
 struct MockWindowGroundTruth {
+    workspace_apps: Vec<String>,
     save_button_clicks: Vec<Point>,
     other_clicks: Vec<Point>,
     committed_texts: Vec<String>,
@@ -295,7 +296,7 @@ impl MockCompositorState {
                     id: wid,
                     app_id: Some("org.tessera.MockEditor".into()),
                     title: Some(format!("Mock Editor #{}", wid.0)),
-                    bounds: Rect::new(0, 0, 800, 600),
+                    bounds: Rect::new(if wid.0 == 201 { 800 } else { 0 }, 0, 800, 600),
                     local_size: Size { w: 800, h: 600 },
                     visible: true,
                     focused: wid == EDITOR_WIN,
@@ -344,6 +345,16 @@ impl MockCompositorState {
                 z_order: 1,
             },
         ];
+        for i in 0..self.ground_truth.workspace_apps.len() {
+            surfaces.push(ObservedSurfaceRecord {
+                surface_id: 3000 + i as u64,
+                root_window: WindowId(200 + i as u64),
+                output_rect: Rect::new(800 * i as i32, 0, 800, 600),
+                logical_size: Size { w: 800, h: 600 },
+                z_order: 3 + i as u32,
+                ..surfaces[0].clone()
+            });
+        }
         if self.popup_visible {
             surfaces.push(ObservedSurfaceRecord {
                 surface_id: 2000,
@@ -401,12 +412,14 @@ impl MockCompositorState {
 
 struct MockCompositorHandler {
     state: Mutex<MockCompositorState>,
+    desktop: Mutex<tessera_authority::authority::DesktopLease>,
 }
 
 impl MockCompositorHandler {
     fn new() -> Self {
         Self {
             state: Mutex::new(MockCompositorState::new()),
+            desktop: Default::default(),
         }
     }
 
@@ -420,6 +433,77 @@ impl MockCompositorHandler {
 }
 
 impl Handler for MockCompositorHandler {
+    fn desktop_generation(&self, id: u64, principal: &str) -> Option<u64> {
+        let now = std::time::Instant::now();
+        let lease = self.desktop.lock().unwrap();
+        if lease.owner(now) != Some(&Self::actor_binding(id, Some(principal))) {
+            return None;
+        }
+        lease.generation(now)
+    }
+
+    fn desktop_control(
+        &self,
+        id: u64,
+        principal: &str,
+        deadline: std::time::Instant,
+        op: tessera_protocol::DesktopAction,
+    ) -> Result<tessera_protocol::DesktopReport, String> {
+        use tessera_protocol::{
+            DesktopAction as Op, DesktopObservation, DesktopReport, DesktopState as State,
+        };
+        let actor = Self::actor_binding(id, Some(principal));
+        let mut lease = self.desktop.lock().unwrap();
+        let now = std::time::Instant::now();
+        let mut observation = None;
+        let mut actions_dispatched = 0;
+        match op {
+            Op::Start => lease.start_confirmed(actor, deadline, now)?,
+            Op::Status => {}
+            _ if lease.owner(now) != Some(&actor) => return Err("unowned".into()),
+            Op::Pause => lease.pause(),
+            Op::End => lease.end(),
+            _ if lease.generation(now).is_none() => return Err("paused".into()),
+            Op::Observe => {
+                observation = Some(DesktopObservation {
+                    observation_token: tessera_protocol::ObservationToken::generate()?,
+                    ttl_ms: 15000,
+                    windows: self.windows(),
+                    workspaces: self.workspaces(),
+                    outputs: vec![],
+                })
+            }
+            Op::Act { actions, .. } => {
+                assert!(actions[0].pointer_position().unwrap().x < 0);
+                actions_dispatched = actions.len();
+            }
+        }
+        Ok(DesktopReport {
+            state: if lease.owner(now).is_none() {
+                State::Inactive
+            } else if lease.generation(now).is_none() {
+                State::Paused
+            } else {
+                State::Active
+            },
+            remaining_ms: lease.remaining(now).as_millis() as u64,
+            observation,
+            actions_dispatched,
+        })
+    }
+
+    fn capture_security_active(&self) -> bool {
+        true
+    }
+
+    fn capture_output(
+        &self,
+        _: Option<tessera_primitives::Rect>,
+    ) -> Result<tessera_ipc::CaptureOutputPayload, String> {
+        let (width, height, png) = self.state.lock().unwrap().render_mock_png();
+        Ok(tessera_ipc::CaptureOutputPayload { width, height, png })
+    }
+
     fn policy_caps(&self) -> ConnectionCapabilities {
         ConnectionCapabilities {
             query: true,
@@ -475,8 +559,27 @@ impl Handler for MockCompositorHandler {
         &self,
         _conn_id: u64,
         _subject: Option<&str>,
-        _cmd: tessera_protocol::Command,
+        cmd: tessera_protocol::Command,
     ) -> Result<(), String> {
+        if let tessera_protocol::Command::LaunchInInteractionDomain {
+            interaction_domain,
+            desktop_id,
+            background_workspace: true,
+        } = cmd
+        {
+            let mut st = self.state.lock().unwrap();
+            let client = st.model.register_client(None);
+            let window = WindowId(200 + st.ground_truth.workspace_apps.len() as u64);
+            let group = st
+                .model
+                .create_interaction_group(client, &[window], interaction_domain)
+                .map_err(|err| err.to_string())?;
+            st.ground_truth.workspace_apps.push(desktop_id);
+            st.change_log.record(
+                interaction_domain,
+                ActorChangeFact::ToplevelJoinedGroup { group, window },
+            );
+        }
         Ok(())
     }
 
@@ -485,8 +588,16 @@ impl Handler for MockCompositorHandler {
         let (principal, cred, ops) = st.paired_principal.as_ref()?;
         (cred == credential).then(|| AgentIdentity {
             principal: principal.clone(),
-            pregranted: ops.clone(),
-            gated: Vec::new(),
+            pregranted: ops
+                .iter()
+                .copied()
+                .filter(|op| *op != ActorCapability::ControlDesktop)
+                .collect(),
+            gated: ops
+                .iter()
+                .copied()
+                .filter(|op| *op == ActorCapability::ControlDesktop)
+                .collect(),
         })
     }
 
@@ -498,8 +609,16 @@ impl Handler for MockCompositorHandler {
         if p.as_str() == principal {
             Ok(Some(AgentIdentity {
                 principal: p.clone(),
-                pregranted: ops.clone(),
-                gated: Vec::new(),
+                pregranted: ops
+                    .iter()
+                    .copied()
+                    .filter(|op| *op != ActorCapability::ControlDesktop)
+                    .collect(),
+                gated: ops
+                    .iter()
+                    .copied()
+                    .filter(|op| *op == ActorCapability::ControlDesktop)
+                    .collect(),
             }))
         } else {
             Err("unknown principal".into())
@@ -520,8 +639,16 @@ impl Handler for MockCompositorHandler {
         Ok(tessera_authority::authority::PairedAgent {
             principal,
             credential,
-            pregranted: ops,
-            gated: Vec::new(),
+            pregranted: ops
+                .iter()
+                .copied()
+                .filter(|op| *op != ActorCapability::ControlDesktop)
+                .collect(),
+            gated: ops
+                .iter()
+                .copied()
+                .filter(|op| *op == ActorCapability::ControlDesktop)
+                .collect(),
         })
     }
 
@@ -816,9 +943,21 @@ struct McpAiClient {
 
 impl McpAiClient {
     fn spawn(socket: &Path, runtime_dir: &Path, data_dir: &Path, instance_id: &str) -> Self {
+        Self::spawn_mode(socket, runtime_dir, data_dir, instance_id, "desktop")
+    }
+
+    fn spawn_mode(
+        socket: &Path,
+        runtime_dir: &Path,
+        data_dir: &Path,
+        instance_id: &str,
+        mode: &str,
+    ) -> Self {
         let bin = env!("CARGO_BIN_EXE_tessera-mcp");
         let mut child = Command::new(bin)
             .arg("serve")
+            .env("TESSERA_MCP_MODE", mode)
+            .env("XDG_DATA_HOME", data_dir)
             .env("TESSERA_MCP_SOCKET", socket)
             .env("XDG_RUNTIME_DIR", runtime_dir)
             .env("TESSERA_MCP_DATA_DIR", data_dir)
@@ -1174,4 +1313,253 @@ fn e2e_ai_mcp_react_vision_occlusion_chinese_text_and_crash_recovery() {
     );
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn private_workspace_launch_events_and_targeted_input() {
+    let root = std::env::temp_dir().join(format!(
+        "tessera-ws-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let data = root.join("data");
+    let apps = data.join("applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    let socket = root.join("tessera.sock");
+    let handler = Arc::new(MockCompositorHandler::new());
+    let _server = Server::start(&socket, Arc::clone(&handler)).unwrap();
+    let mut ai = McpAiClient::spawn_mode(&socket, &root, &data, "private", "workspace");
+    let list = ai.request("tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    for forbidden in [
+        "launch_app",
+        "switch_workspace_to",
+        "focus_window",
+        "interaction_domain_transfer_window",
+        "desktop_snapshot",
+        "desktop_control",
+        "desktop_act",
+        "desktop_capture",
+        "desktop_observe",
+    ] {
+        assert!(!tools.iter().any(|t| t["name"] == forbidden));
+        let response = ai.call_tool(forbidden, json!({}));
+        assert!(response.get("error").is_some() || response["result"]["isError"] == true);
+    }
+    tool_json(&ai.call_tool("interaction_domain_ensure", json!({})));
+    for state in ["paused", "active"] {
+        let response =
+            tool_json(&ai.call_tool("interaction_domain_set_state", json!({"state": state})));
+        assert_eq!(response["state"], state);
+    }
+    // Use the actual paired credential independently of MCP tool filtering.
+    let (_, credential, ops) = handler
+        .state
+        .lock()
+        .unwrap()
+        .paired_principal
+        .clone()
+        .unwrap();
+    assert!(ops.contains(&ActorCapability::ObserveOwnInteractionDomains));
+    assert!(!ops.contains(&ActorCapability::ObserveInteractionDomains));
+    assert!(ops.contains(&ActorCapability::SetInteractionDomainState));
+    assert!(!ops.contains(&ActorCapability::TransactInteractionDomain));
+    let mut native = tessera_ipc::Client::connect_agent_with_timeout(
+        &socket,
+        ConnectionCapabilities {
+            query: true,
+            control: false,
+            input: false,
+            session: false,
+            interaction_domain: true,
+        },
+        None,
+        tessera_protocol::AgentHello {
+            label: None,
+            requested: vec![ActorCapability::TransactInteractionDomain],
+            credential: Some(credential),
+        },
+        std::time::Duration::from_secs(3),
+    )
+    .unwrap();
+    let before = native.interaction_domains().unwrap();
+    // The human editor group exists, but no ID or client metadata from it
+    // may appear in either form of workspace query.
+    assert_eq!(
+        native.observe().unwrap().interaction_domains.as_ref(),
+        Some(&before)
+    );
+    assert_eq!(before.interaction_domains.len(), 1);
+    assert!(before.interaction_groups.is_empty());
+    assert!(before.clients.is_empty());
+    assert_eq!(before.principals.len(), 1);
+    assert!(
+        before
+            .seats
+            .iter()
+            .all(|seat| seat.interaction_domain != HUMAN_INTERACTION_DOMAIN)
+    );
+    let domain = before
+        .interaction_domains
+        .iter()
+        .find(|d| d.id != HUMAN_INTERACTION_DOMAIN)
+        .unwrap()
+        .id;
+    let error = native
+        .interaction_domain_action(InteractionDomainAction::Transact {
+            expected_revision: Some(before.revision),
+            mutations: vec![
+                tessera_authority::interaction_domain::InteractionDomainMutation::SetState {
+                    interaction_domain: domain,
+                    state: tessera_authority::interaction_domain::InteractionDomainState::Paused,
+                },
+                tessera_authority::interaction_domain::InteractionDomainMutation::ConfigureOutput {
+                    interaction_domain: domain,
+                    output: tessera_authority::interaction_domain::VirtualOutput {
+                        width: 800,
+                        height: 600,
+                        scale_milli: 1000,
+                        refresh_mhz: 60000,
+                    },
+                },
+            ],
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("out of scope"), "{error}");
+    assert_eq!(
+        native.interaction_domains().unwrap().revision,
+        before.revision
+    );
+    drop(native);
+    for (idx, app) in ["TestWorkspaceEditor", "TestWorkspaceViewer"]
+        .iter()
+        .enumerate()
+    {
+        std::fs::write(
+            apps.join(format!("{app}.desktop")),
+            format!("[Desktop Entry]\nType=Application\nName={app}\nExec=/bin/true\n"),
+        )
+        .unwrap();
+        let catalog = tool_json(&ai.call_tool("apps_list", json!({"query": app})));
+        let before = tool_json(&ai.call_tool("interaction_domain_observe", json!({})));
+        let launched = tool_json(&ai.call_tool(
+            "interaction_domain_launch_app",
+            json!({"desktop_id": catalog["apps"][0]["desktop_id"]}),
+        ));
+        assert_eq!(launched["status"], "queued");
+        let event = tool_json(&ai.call_tool(
+            "interaction_domain_wait",
+            json!({
+                "after_cursor": before["view_cursor"], "timeout_ms": 500,
+                "predicate": {"type": "window_opened"}
+            }),
+        ));
+        assert_eq!(event["outcome"]["fact"]["window"], 200 + idx);
+    }
+    let observed = tool_json(&ai.call_tool("interaction_domain_observe", json!({})));
+    assert_eq!(observed["windows"].as_array().unwrap().len(), 2);
+    let result = tool_json(&ai.call_tool(
+        "interaction_domain_act",
+        json!({
+            "target_window_id": 201, "coordinate_space":"workspace_local",
+            "observation_token":observed["observation_token"],
+            "actions":[{"type":"click","button":"left","x":870,"y":60}]
+        }),
+    ));
+    assert_eq!(result["disposition"], "dispatched");
+    assert_eq!(
+        handler
+            .state
+            .lock()
+            .unwrap()
+            .ground_truth
+            .save_button_clicks,
+        [Point { x: 70, y: 60 }]
+    );
+    drop(ai);
+    let mut window = McpAiClient::spawn_mode(&socket, &root, &data, "private", "window:101");
+    let list = window.request("tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert!(
+        !tools
+            .iter()
+            .any(|t| t["name"] == "apps_list" || t["name"] == "interaction_domain_launch_app")
+    );
+    let rejected = window.call_tool(
+        "interaction_domain_preview_transfer",
+        json!({"window_id":102}),
+    );
+    assert!(rejected.get("error").is_some() || rejected["result"]["isError"] == true);
+    drop(window);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn desktop_lease_authorizes_pixels_only_between_start_and_pause() {
+    let root = std::env::temp_dir().join(format!(
+        "tessera-desktop-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let data = root.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let socket = root.join("tessera.sock");
+    let handler = Arc::new(MockCompositorHandler::new());
+    let _server = Server::start(&socket, handler).unwrap();
+    let mut ai = McpAiClient::spawn(&socket, &root, &data, "desktop-lease");
+    let list = ai.request("tools/list", json!({}));
+    for name in [
+        "desktop_control",
+        "desktop_capture",
+        "desktop_observe",
+        "desktop_act",
+    ] {
+        assert!(
+            list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == name),
+            "{name}"
+        );
+    }
+    let control = |ai: &mut McpAiClient, action: &str| {
+        tool_json(&ai.call_tool("desktop_control", json!({"action":action})))["state"].clone()
+    };
+    assert_eq!(control(&mut ai, "status"), "inactive");
+    assert_eq!(
+        ai.call_tool("desktop_capture", json!({}))["result"]["isError"],
+        true
+    );
+    assert_eq!(control(&mut ai, "start"), "active");
+    let capture = tool_json(&ai.call_tool("desktop_capture", json!({})));
+    assert_eq!(capture["image_attached"], true);
+    let desktop_path = std::path::Path::new(capture["image_path"].as_str().unwrap());
+    assert!(desktop_path.exists());
+    let view = tool_json(&ai.call_tool("desktop_observe", json!({})));
+    let args = json!({"target_window_id":1,"coordinate_space":"desktop_global","observation_token":view["observation"]["observation_token"],"actions":[{"type":"pointer_move","x":-1,"y":50}]});
+    assert_eq!(
+        tool_json(&ai.call_tool("desktop_act", args.clone()))["actions_dispatched"],
+        1
+    );
+    assert_eq!(control(&mut ai, "pause"), "paused");
+    assert!(!desktop_path.exists());
+    assert_eq!(
+        ai.call_tool("desktop_capture", json!({}))["result"]["isError"],
+        true
+    );
+    assert_eq!(ai.call_tool("desktop_act", args)["result"]["isError"], true);
+    assert_eq!(control(&mut ai, "resume"), "active");
+    tool_json(&ai.call_tool("desktop_capture", json!({})));
+    assert!(desktop_path.exists());
+    assert_eq!(control(&mut ai, "end"), "inactive");
+    assert!(!desktop_path.exists());
+    drop(ai);
+    std::fs::remove_dir_all(root).unwrap();
 }

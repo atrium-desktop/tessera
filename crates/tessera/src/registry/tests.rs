@@ -51,6 +51,57 @@ fn issue_sanitizes_splits_and_recognizes_the_credential() {
 }
 
 #[test]
+fn declining_or_removing_desktop_never_promotes_a_dependent_permission() {
+    use ActorCapability::*;
+    let mut registry = PrincipalRegistry::in_memory();
+    let requested = [
+        ControlDesktop,
+        Focus,
+        SwitchWorkspace,
+        Close,
+        CaptureWindow,
+        LaunchApp,
+        ObserveWindows,
+        LaunchInInteractionDomain,
+    ];
+    let declined = registry
+        .issue_reviewed(
+            None,
+            &requested,
+            vec![
+                Focus,
+                SwitchWorkspace,
+                Close,
+                CaptureWindow,
+                LaunchApp,
+                ObserveWindows,
+                LaunchInInteractionDomain,
+                Notify,
+            ],
+        )
+        .unwrap();
+    assert_eq!(declined.pregranted, vec![ObserveWindows]);
+    assert_eq!(declined.gated, vec![LaunchInInteractionDomain]);
+    let accepted = registry
+        .issue_reviewed(None, &requested, requested.to_vec())
+        .unwrap();
+    registry
+        .set_ceiling(
+            &accepted.principal,
+            vec![Focus, SwitchWorkspace, ObserveWindows],
+            vec![LaunchApp, Close, CaptureWindow, LaunchInInteractionDomain],
+        )
+        .unwrap();
+    let reduced = registry.lookup(&accepted.credential).unwrap();
+    assert_eq!(reduced.pregranted, declined.pregranted);
+    assert_eq!(reduced.gated, declined.gated);
+    let standalone = registry
+        .issue_reviewed(None, &[Focus], vec![Focus])
+        .unwrap();
+    assert_eq!(standalone.pregranted, vec![Focus]);
+}
+
+#[test]
 fn registry_survives_a_save_load_cycle() {
     let path = scratch();
     let mut registry = PrincipalRegistry::load(path.clone());

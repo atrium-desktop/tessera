@@ -9,6 +9,7 @@
 //! - The pointer sprite dynamically reflects the `wp_cursor_shape_device_v1`
 //!   cursor shape requested on the Agent's seat from the dedicated `tessera-ai`
 //!   XDG cursor theme, rendered with its distinct open-fork silhouette.
+//! - A compositor-owned badge follows the sprite without moving its hotspot.
 //! - Click operations display a lightweight geometric ripple pulse at the click
 //!   coordinate.
 //! - Keyboard operations display a transient Keycast HUD anchored to the
@@ -27,15 +28,16 @@ use std::time::{Duration, Instant};
 use optics_ui::{Align, Color, Frame, Input, LayoutOpts, Rect};
 #[cfg(feature = "agent-sprites")]
 use tessera_assets::cursors::{self, EmbeddedDir};
-use tessera_authority::interaction_domain::InteractionDomainId;
 use tessera_authority::interaction_domain::InteractionDomainSnapshot;
 use tessera_authority::interaction_domain::InteractionDomainState;
+use tessera_authority::interaction_domain::{HUMAN_INTERACTION_DOMAIN, InteractionDomainId};
 use tessera_design::Design;
 use tessera_design::materials::{chrome_place, surface_layout};
 use tessera_desktop::window::Window;
 use tessera_desktop::window::WindowId;
 use tessera_desktop::workspace::WorkspaceSnapshot;
 use tessera_primitives::Point;
+use tessera_primitives::input::ButtonState;
 
 use crate::component::SCREEN_CORNER_INSET;
 use crate::component::{
@@ -172,6 +174,7 @@ pub struct AgentFeedback {
     activity: BTreeMap<InteractionDomainId, VisualActivity>,
     design: Design,
     cursor_sets: Option<[AgentCursorSet; 2]>,
+    badges: HashMap<&'static str, optics_gfx::Image>,
 }
 
 #[derive(Debug, Clone)]
@@ -189,6 +192,7 @@ struct VisualActivity {
     cursor_shape: Option<u32>,
     click_pulse: Option<ClickPulse>,
     keycast: Vec<KeycastEntry>,
+    pressed: std::collections::BTreeSet<u32>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -197,23 +201,150 @@ struct ClickPulse {
     at: Instant,
 }
 
+#[cfg(feature = "agent-sprites")]
+const BADGES: [&str; 10] = [
+    "move",
+    "click",
+    "right-click",
+    "middle-click",
+    "drag",
+    "keyboard",
+    "scroll-up",
+    "scroll-down",
+    "scroll-left",
+    "scroll-right",
+];
+
+#[cfg(feature = "agent-sprites")]
+fn badge_document(name: &str) -> Option<tessera_assets::VectorDocument> {
+    let bytes = cursors::AI_ACTIONS.get_file(format!("{name}.svg"))?;
+    tessera_assets::VectorDocument::parse(bytes).ok()
+}
+
+fn scroll_direction(dx: f32, dy: f32) -> (&'static str, Message) {
+    if dy.abs() >= dx.abs() {
+        if dy < 0.0 {
+            ("scroll-up", Message::AgentScrollUp)
+        } else {
+            ("scroll-down", Message::AgentScrollDown)
+        }
+    } else if dx < 0.0 {
+        ("scroll-left", Message::AgentScrollLeft)
+    } else {
+        ("scroll-right", Message::AgentScrollRight)
+    }
+}
+
+impl VisualActivity {
+    fn new(activity: &AgentActivity, now: Instant) -> Self {
+        Self {
+            latest: activity.clone(),
+            latest_at: now,
+            pointer_window: Some(activity.window),
+            pointer_position: None,
+            cursor_shape: None,
+            click_pulse: None,
+            keycast: Vec::new(),
+            pressed: Default::default(),
+        }
+    }
+
+    fn apply(&mut self, activity: &AgentActivity, now: Instant) {
+        self.latest.clone_from(activity);
+        self.latest_at = now;
+        self.pointer_position = activity.position.or(self.pointer_position);
+        self.cursor_shape = activity.cursor_shape.or(self.cursor_shape);
+        if let AgentInputKind::PointerButton { button, state } = activity.kind {
+            match state {
+                ButtonState::Pressed => {
+                    self.pressed.insert(button);
+                }
+                ButtonState::Released => {
+                    self.pressed.remove(&button);
+                }
+            }
+        }
+        if matches!(
+            activity.kind,
+            AgentInputKind::Click { .. }
+                | AgentInputKind::PointerButton {
+                    state: ButtonState::Pressed,
+                    ..
+                }
+        ) {
+            self.click_pulse = self
+                .pointer_position
+                .map(|position| ClickPulse { position, at: now });
+        }
+        if let AgentInputKind::Keyboard {
+            key_name: Some(key),
+        }
+        | AgentInputKind::Key {
+            key_name: key,
+            state: ButtonState::Pressed,
+        } = &activity.kind
+        {
+            self.keycast.push(KeycastEntry {
+                label: key.clone(),
+                at: now,
+            });
+            if self.keycast.len() > MAX_KEYCAST_ITEMS {
+                self.keycast.remove(0);
+            }
+        }
+    }
+
+    fn badge(&self, now: Instant) -> &'static str {
+        let age = now.saturating_duration_since(self.latest_at);
+        match self.latest.kind {
+            AgentInputKind::Click { button }
+            | AgentInputKind::PointerButton {
+                button,
+                state: ButtonState::Pressed,
+            } if age < CLICK_PULSE_FOR => match button {
+                0x111 => "right-click",
+                0x112 => "middle-click",
+                _ => "click",
+            },
+            AgentInputKind::Scroll { dx, dy } if age < CLICK_PULSE_FOR => {
+                scroll_direction(dx, dy).0
+            }
+            AgentInputKind::Keyboard { .. } | AgentInputKind::Key { .. }
+                if age < KEYCAST_VISIBLE_FOR =>
+            {
+                "keyboard"
+            }
+            AgentInputKind::PointerMove if !self.pressed.is_empty() => "drag",
+            _ => "move",
+        }
+    }
+}
+
 impl AgentFeedback {
     /// Construct the feedback layer, uploading the pointer sprites through
     /// the composition root's gfx device.
     #[must_use]
     pub fn new(device: &optics_gfx::Device) -> Self {
-        #[cfg(feature = "agent-sprites")]
-        let sets = AgentCursorSet::upload(device, &cursors::AI_LIGHT)
-            .zip(AgentCursorSet::upload(device, &cursors::AI_DARK))
-            .map(|(light, dark)| [light, dark]);
         #[cfg(not(feature = "agent-sprites"))]
-        let sets = {
-            // Sprites are an asset, not a requirement: the layer draws its
-            // activity and keycast marks without them.
+        {
             let _ = device;
-            None
-        };
-        Self::with_cursor_sets(sets)
+            Self::with_cursor_sets(None)
+        }
+        #[cfg(feature = "agent-sprites")]
+        {
+            let sets = AgentCursorSet::upload(device, &cursors::AI_LIGHT)
+                .zip(AgentCursorSet::upload(device, &cursors::AI_DARK))
+                .map(|(light, dark)| [light, dark]);
+            let mut feedback = Self::with_cursor_sets(sets);
+            for name in BADGES {
+                if let Some(image) =
+                    badge_document(name).and_then(|doc| upload_document_sprite(device, &doc, 64))
+                {
+                    feedback.badges.insert(name, image);
+                }
+            }
+            feedback
+        }
     }
 
     fn with_cursor_sets(cursor_sets: Option<[AgentCursorSet; 2]>) -> Self {
@@ -223,6 +354,7 @@ impl AgentFeedback {
             activity: BTreeMap::new(),
             design: Design::dark(),
             cursor_sets,
+            badges: HashMap::new(),
         }
     }
 
@@ -238,6 +370,10 @@ impl AgentFeedback {
 }
 
 impl Chrome for AgentFeedback {
+    fn layer(&self) -> crate::ChromeLayer {
+        crate::ChromeLayer::AmbientFeedback
+    }
+
     fn render(
         &mut self,
         f: &mut Frame,
@@ -287,6 +423,23 @@ impl Chrome for AgentFeedback {
                 .keycast
                 .retain(|k| now.saturating_duration_since(k.at) < KEYCAST_VISIBLE_FOR);
 
+            if *interaction_domain == HUMAN_INTERACTION_DOMAIN {
+                if let Some(pos) = activity.pointer_position {
+                    render_agent_glyph(
+                        f,
+                        *interaction_domain,
+                        activity,
+                        pos,
+                        display,
+                        alpha,
+                        now,
+                        design,
+                        cursor_set,
+                        self.badges.get(activity.badge(now)),
+                    );
+                }
+                continue;
+            }
             let projected = activity
                 .pointer_window
                 .zip(activity.pointer_position)
@@ -316,6 +469,7 @@ impl Chrome for AgentFeedback {
                     i18n,
                     design,
                     cursor_set,
+                    self.badges.get(activity.badge(now)),
                 );
             } else {
                 background.push((
@@ -370,106 +524,27 @@ impl Chrome for AgentFeedback {
                     })
                 });
             }
+            ChromeUpdate::DesktopControl(false) => {
+                self.activity.remove(&HUMAN_INTERACTION_DOMAIN);
+            }
             ChromeUpdate::Appearance(design) => self.design = *design,
             ChromeUpdate::AgentActivity(activity) => {
                 let now = Instant::now();
-                match self.activity.get_mut(&activity.interaction_domain) {
-                    Some(state) => {
+                use std::collections::btree_map::Entry;
+                let state = match self.activity.entry(activity.interaction_domain) {
+                    Entry::Occupied(entry) => {
+                        let state = entry.into_mut();
                         if activity.sequence <= state.latest.sequence {
                             return;
                         }
-                        if let Some(position) = activity.position {
-                            state.pointer_window = Some(activity.window);
-                            state.pointer_position = Some(position);
-                            if matches!(activity.kind, AgentInputKind::Click { .. })
-                                || matches!(
-                                    activity.kind,
-                                    AgentInputKind::PointerButton {
-                                        state: tessera_primitives::input::ButtonState::Pressed,
-                                        ..
-                                    }
-                                )
-                            {
-                                state.click_pulse = Some(ClickPulse { position, at: now });
-                            }
-                        } else if state.pointer_window != Some(activity.window) {
-                            state.pointer_window = Some(activity.window);
+                        if state.latest.window != activity.window {
+                            *state = VisualActivity::new(activity, now);
                         }
-                        if let AgentInputKind::Keyboard {
-                            key_name: Some(ref key),
-                        } = activity.kind
-                        {
-                            state.keycast.push(KeycastEntry {
-                                label: key.clone(),
-                                at: now,
-                            });
-                            if state.keycast.len() > MAX_KEYCAST_ITEMS {
-                                state.keycast.remove(0);
-                            }
-                        } else if let AgentInputKind::Key {
-                            ref key_name,
-                            state: tessera_primitives::input::ButtonState::Pressed,
-                        } = activity.kind
-                        {
-                            state.keycast.push(KeycastEntry {
-                                label: key_name.clone(),
-                                at: now,
-                            });
-                            if state.keycast.len() > MAX_KEYCAST_ITEMS {
-                                state.keycast.remove(0);
-                            }
-                        }
-                        if activity.cursor_shape.is_some() {
-                            state.cursor_shape = activity.cursor_shape;
-                        }
-                        state.latest = activity.clone();
-                        state.latest_at = now;
+                        state
                     }
-                    None => {
-                        let keycast = match activity.kind {
-                            AgentInputKind::Keyboard {
-                                key_name: Some(ref key),
-                            } => vec![KeycastEntry {
-                                label: key.clone(),
-                                at: now,
-                            }],
-                            AgentInputKind::Key {
-                                ref key_name,
-                                state: tessera_primitives::input::ButtonState::Pressed,
-                            } => vec![KeycastEntry {
-                                label: key_name.clone(),
-                                at: now,
-                            }],
-                            _ => Vec::new(),
-                        };
-                        let is_click = matches!(activity.kind, AgentInputKind::Click { .. })
-                            || matches!(
-                                activity.kind,
-                                AgentInputKind::PointerButton {
-                                    state: tessera_primitives::input::ButtonState::Pressed,
-                                    ..
-                                }
-                            );
-                        self.activity.insert(
-                            activity.interaction_domain,
-                            VisualActivity {
-                                latest: activity.clone(),
-                                latest_at: now,
-                                pointer_window: Some(activity.window),
-                                pointer_position: activity.position,
-                                cursor_shape: activity.cursor_shape,
-                                click_pulse: activity.position.and_then(|position| {
-                                    if is_click {
-                                        Some(ClickPulse { position, at: now })
-                                    } else {
-                                        None
-                                    }
-                                }),
-                                keycast,
-                            },
-                        );
-                    }
-                }
+                    Entry::Vacant(entry) => entry.insert(VisualActivity::new(activity, now)),
+                };
+                state.apply(activity, now);
             }
             _ => {}
         }
@@ -508,6 +583,17 @@ impl Chrome for AgentFeedback {
             if expired || revoked {
                 continue;
             }
+            if *id == HUMAN_INTERACTION_DOMAIN {
+                if let Some(p) = activity.pointer_position {
+                    regions.push(Rect {
+                        x: p.x as f32 - 40.,
+                        y: p.y as f32 - 24.,
+                        w: 80.,
+                        h: 48.,
+                    });
+                }
+                continue;
+            }
             let projected_window = activity
                 .pointer_window
                 .zip(activity.pointer_position)
@@ -541,11 +627,12 @@ impl Chrome for AgentFeedback {
                             (LABEL_HEIGHT + 24.0) as i32,
                         ),
                     };
-                    let ripple = match position {
+                    // Cover the 24px cursor and 16px badge on either side of the hotspot.
+                    let pointer = match position {
                         Some(pos) => tessera_primitives::Rect::new(
-                            (pos.x - 24).max(0),
+                            (pos.x - 40).max(0),
                             (pos.y - 24).max(0),
-                            48,
+                            80,
                             48,
                         ),
                         None => tessera_primitives::Rect::new(0, 0, 0, 0),
@@ -556,7 +643,7 @@ impl Chrome for AgentFeedback {
                         240,
                         50,
                     );
-                    for rect in [mask, label, ripple, keycast_rect] {
+                    for rect in [mask, label, pointer, keycast_rect] {
                         if rect.is_empty() {
                             continue;
                         }
@@ -656,25 +743,21 @@ fn render_pointer_feedback(
     i18n: &Localizer,
     design: &Design,
     cursor_set: Option<&AgentCursorSet>,
+    badge: Option<&optics_gfx::Image>,
 ) {
     if let Some(pos) = position {
-        let shape = activity.cursor_shape.unwrap_or(1);
-        let cursor = cursor_set.map(|set| set.get(shape));
-        render_cursor(f, interaction_domain, cursor, pos, alpha);
-
-        if let Some(pulse) = activity.click_pulse
-            && now.saturating_duration_since(pulse.at) < CLICK_PULSE_FOR
-        {
-            render_click_ripple(
-                f,
-                interaction_domain,
-                pulse.position,
-                pulse.at,
-                now,
-                alpha,
-                design,
-            );
-        }
+        render_agent_glyph(
+            f,
+            interaction_domain,
+            activity,
+            pos,
+            display,
+            alpha,
+            now,
+            design,
+            cursor_set,
+            badge,
+        );
     }
 
     let OperationRegion::Window { rect, radius } = region;
@@ -847,6 +930,76 @@ fn render_keycast_hud(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_agent_glyph(
+    f: &mut Frame,
+    interaction_domain: InteractionDomainId,
+    activity: &VisualActivity,
+    pos: Point,
+    display: (f32, f32),
+    alpha: u8,
+    now: Instant,
+    design: &Design,
+    cursor_set: Option<&AgentCursorSet>,
+    badge: Option<&optics_gfx::Image>,
+) {
+    let shape = activity.cursor_shape.unwrap_or(1);
+    let cursor = cursor_set.map(|set| set.get(shape));
+    render_cursor(f, interaction_domain, cursor, pos, alpha);
+    if let (Some(cursor), Some(image)) = (cursor, badge) {
+        let rect = badge_rect(pos, cursor.hotspot, display);
+        render_sprite(
+            f,
+            &format!("tessera-agent-action-{}", interaction_domain.0),
+            image,
+            rect,
+            alpha,
+        );
+    }
+
+    if let Some(pulse) = activity.click_pulse
+        && now.saturating_duration_since(pulse.at) < CLICK_PULSE_FOR
+    {
+        render_click_ripple(
+            f,
+            interaction_domain,
+            pulse.position,
+            pulse.at,
+            now,
+            alpha,
+            design,
+        );
+    }
+}
+
+fn badge_rect(pos: Point, hotspot: (f32, f32), display: (f32, f32)) -> Rect {
+    let size = 16.0;
+    let left = pos.x as f32 - CURSOR_SIZE * hotspot.0;
+    let right = left + CURSOR_SIZE - 2.0;
+    let x = if right + size <= display.0 {
+        right
+    } else {
+        left - size + 2.0
+    };
+    Rect {
+        x: x.max(0.0),
+        y: (pos.y as f32 - CURSOR_SIZE * hotspot.1).clamp(0.0, (display.1 - size).max(0.0)),
+        w: size,
+        h: size,
+    }
+}
+
+fn render_sprite(f: &mut Frame, id: &str, image: &optics_gfx::Image, rect: Rect, alpha: u8) {
+    f.place(id, &chrome_place(rect, LayoutOpts::default()), |f| unsafe {
+        f.image_tinted(
+            image.as_raw(),
+            rect.w,
+            rect.h,
+            Color::rgba(255, 255, 255, alpha),
+        );
+    });
+}
+
 fn render_cursor(
     f: &mut Frame,
     interaction_domain: InteractionDomainId,
@@ -863,18 +1016,7 @@ fn render_cursor(
                 w: CURSOR_SIZE,
                 h: CURSOR_SIZE,
             };
-            f.place(
-                &id,
-                &chrome_place(rect, LayoutOpts::default()),
-                |f| unsafe {
-                    f.image_tinted(
-                        cursor.image.as_raw(),
-                        rect.w,
-                        rect.h,
-                        Color::rgba(255, 255, 255, alpha),
-                    );
-                },
-            );
+            render_sprite(f, &id, &cursor.image, rect, alpha);
         }
         None => {
             render_shape(
@@ -1034,16 +1176,7 @@ fn operation_label(kind: &AgentInputKind, i18n: &Localizer) -> String {
         AgentInputKind::Click { button: 0x111 } => i18n.text(Message::AgentRightClick).to_owned(),
         AgentInputKind::Click { button: 0x112 } => i18n.text(Message::AgentMiddleClick).to_owned(),
         AgentInputKind::Click { .. } => i18n.text(Message::AgentClick).to_owned(),
-        AgentInputKind::Scroll { dx, dy } if dy.abs() >= dx.abs() && *dy < 0.0 => {
-            i18n.text(Message::AgentScrollUp).to_owned()
-        }
-        AgentInputKind::Scroll { dx, dy } if dy.abs() >= dx.abs() => {
-            i18n.text(Message::AgentScrollDown).to_owned()
-        }
-        AgentInputKind::Scroll { dx, .. } if *dx < 0.0 => {
-            i18n.text(Message::AgentScrollLeft).to_owned()
-        }
-        AgentInputKind::Scroll { .. } => i18n.text(Message::AgentScrollRight).to_owned(),
+        AgentInputKind::Scroll { dx, dy } => i18n.text(scroll_direction(*dx, *dy).1).to_owned(),
         AgentInputKind::Keyboard {
             key_name: Some(key),
         } => format!("{}: {key}", i18n.text(Message::AgentKeyboard)),
@@ -1246,6 +1379,72 @@ mod tests {
             kind,
             cursor_shape,
         }
+    }
+
+    #[cfg(feature = "agent-sprites")]
+    #[test]
+    fn action_badges_have_distinct_visible_rasters() {
+        let mut rasters = std::collections::HashSet::new();
+        for name in BADGES {
+            let pixels = badge_document(name)
+                .unwrap()
+                .rasterize(16)
+                .unwrap()
+                .into_bgra();
+            assert!(pixels.chunks_exact(4).any(|px| px[3] > 0));
+            assert!(rasters.insert(pixels), "{name}");
+        }
+    }
+
+    #[test]
+    fn directional_and_button_badges_expire_without_changing_shape() {
+        let now = Instant::now();
+        for (kind, badge) in [
+            (AgentInputKind::Click { button: 0x110 }, "click"),
+            (AgentInputKind::Click { button: 0x111 }, "right-click"),
+            (AgentInputKind::Click { button: 0x112 }, "middle-click"),
+            (AgentInputKind::Scroll { dx: 1., dy: -2. }, "scroll-up"),
+            (AgentInputKind::Scroll { dx: 1., dy: 1. }, "scroll-down"),
+            (AgentInputKind::Scroll { dx: -2., dy: 1. }, "scroll-left"),
+            (AgentInputKind::Scroll { dx: 2., dy: 1. }, "scroll-right"),
+        ] {
+            let event = activity(1, kind, Some(Point { x: 10, y: 20 }), Some(9));
+            let mut visual = VisualActivity::new(&event, now);
+            visual.apply(&event, now);
+            assert_eq!(visual.badge(now), badge);
+            assert_eq!(visual.badge(now + CLICK_PULSE_FOR), "move");
+            assert_eq!(visual.cursor_shape, Some(9));
+        }
+    }
+
+    #[test]
+    fn drag_and_pointer_state_are_window_scoped() {
+        let mut feedback = AgentFeedback::without_sprites();
+        let pos = Some(Point { x: 10, y: 20 });
+        let button = |state| AgentInputKind::PointerButton {
+            button: 0x110,
+            state,
+        };
+        let id = InteractionDomainId(7);
+        feedback.update_agent_activity(&activity(1, button(ButtonState::Pressed), pos, Some(4)));
+        feedback.update_agent_activity(&activity(2, AgentInputKind::PointerMove, pos, None));
+        assert_eq!(feedback.activity[&id].badge(Instant::now()), "drag");
+        feedback.update_agent_activity(&activity(3, button(ButtonState::Released), None, None));
+        feedback.update_agent_activity(&activity(4, AgentInputKind::PointerMove, pos, None));
+        assert_eq!(feedback.activity[&id].badge(Instant::now()), "move");
+        let mut key = activity(5, AgentInputKind::Keyboard { key_name: None }, None, None);
+        key.window = WindowId(99);
+        feedback.update_agent_activity(&key);
+        let visual = &feedback.activity[&id];
+        assert_eq!(visual.badge(visual.latest_at), "keyboard");
+        assert!(visual.pointer_position.is_none() && visual.click_pulse.is_none());
+        assert!(visual.cursor_shape.is_none());
+    }
+
+    #[test]
+    fn badge_flips_at_right_edge() {
+        let rect = badge_rect(Point { x: 99, y: 99 }, (0.25, 0.1), (100., 100.));
+        assert!(rect.x + rect.w < 99. && rect.y + rect.h <= 100.);
     }
 
     #[test]

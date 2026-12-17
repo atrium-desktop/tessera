@@ -39,6 +39,7 @@ untouched.
 | `[wallpaper]` | table | built-in image | Image, video, 3D, or multi-plane parallax wallpaper. See [Wallpaper](#wallpaper). |
 | `[lock_screen]` | table | cinematic layout, built-in lock artwork | Lock-screen composition and independently selected background. See [Lock Screen](#lock-screen). |
 | `[idle]` | table | dim 5 min, lock 10 min, display off 11 min, suspend 30 min | Ordered inactivity, session-lock, display-power, and suspend policy. See [Idle and Locking](#idle-and-locking). |
+| `[sounds]` | table | 50% gain | [System sounds](#system-sounds) |
 | `[battery]` | table | warn at 20% and 5% | Low-battery warning thresholds. See [Battery](#battery). |
 | `[cast]` | table | validated 720p30 formats, desktop source, source opening, audio off, 30 fps, ports 7236/19000 | Out-of-process Miracast service: formats, source, pacing, ports, audio, and timeouts. See [Cast](#cast). |
 | `[network]` | table | `backend = "auto"` | Station-network service backend: prefer NetworkManager, with iwd as the fallback when NetworkManager is not running. See [Network](#network). |
@@ -394,6 +395,44 @@ See [How to Configure Locking and Idle](../how-to/lock-and-idle.md) for the
 panel workflow and
 [ADR-0078](../adr/0078-out-of-process-idle-and-session-lock.md) for the
 security boundary.
+
+## System sounds
+
+These are the defaults. Changes take effect on configuration reload.
+
+```toml
+[sounds]
+theme = "classic"
+enabled = true
+volume = 50
+adjustments = true
+battery = true
+notifications = false
+screenshots = false
+workspaces = false
+```
+
+Open **Settings → Sound** or run `tessera-settings sound` to edit these
+values. Changing the theme or effect volume plays a sample when permitted.
+With `workspaces = true`, visible workspace slides play a cue near the end
+of their travel. Reduced motion suppresses the slide and its cue.
+
+Choose `"classic"` for a bright, quick attack or `"soft"` for lower pitches,
+a gentler onset and a quieter peak. Changing the theme cancels pending
+sounds. With `screenshots = true`, a screenshot initiated through the UI
+or a keyboard shortcut plays a cue once the file is saved. IPC captures
+and clipboard-only transfers stay silent.
+
+`volume` scales the authored sound from 0 to 100 percent independently
+of the system output level. Set `enabled = false` or `volume = 0` for
+silence. Adjustments include Control Center and ordinary CLI volume
+changes and unmuting. Authenticated agent volume commands stay silent.
+Battery cues follow the thresholds below. Enabling notifications plays
+a short cue for new posts, including IPC posts. Bursts are rate-limited.
+
+Do Not Disturb silences all categories. Sounds are suppressed while locked,
+inactive, in a protected prompt, in preview, or when the output level is
+unknown, zero or muted. Missed sounds are discarded.
 
 ## Battery
 
@@ -910,15 +949,15 @@ Each `[[hot_zones.binding]]` entry has these fields:
 Without explicit bindings, the defaults follow `[dock] position`. The Dock
 takes its own edge, and the Glance HUD takes `top`, or `bottom` when the dock
 is on top. Overview takes `top-left` and Show Desktop takes `bottom-right`.
-The `end` position on the top edge and the `top-right` corner share a
-mapping. Left-click opens Control Center and right-click opens Notifications.
-Resting the pointer on either trigger for 450 ms reveals a hint. On screens
-narrower than 800 logical pixels the corner remains available.
+The `after` position on the top edge (right-of-center, 2/3 along 1200–1799 px
+edges) hosts the shared mapping. Left-click opens Control Center and right-click
+opens Notifications. Resting the pointer on the trigger for 450 ms reveals a hint.
 
 Each sheet follows its first primary binding, then its first secondary
-binding, with the upper right as the fallback. This placement applies to
-keyboard shortcuts too. Banners always follow Notifications. To separate
-the sheets, give each a primary binding on the desired edge.
+binding, with the top `after` slot as the fallback. Edge slots center the sheet
+on their trigger tab and clamp it within reserved bounds; corner slots hug the
+corner. This placement applies to keyboard shortcuts too. Banners always follow
+Notifications. To separate the sheets, give each a primary binding on the desired edge.
 
 Validation rejects duplicate positions on the same edge, duplicate corners,
 multiple Dock bindings and unsupported targets. A Dock binding on another
@@ -1282,7 +1321,7 @@ swipe's dominant direction selects the direction inside the action.
 | `workspace_switch` | `workspaces`, `workspace` | Horizontal: swipe left switches to the next workspace, right to the previous one |
 | `window_cycle` | `cycle_windows`, `windows`, `switcher` | Vertical: swipe up focuses the next toplevel on the current workspace, down the previous one; the live switcher stays open until the gesture ends |
 | `control_center` | `controlcenter` | Vertical: swipe down opens the Control Center, up closes it; fires once per gesture |
-| `overview` | `window_overview`, `picker` | Vertical: swipe up opens the window/workspace overview, down closes it; fires once per gesture |
+| `overview` | `window_overview`, `picker` | Vertical swipes move the overview with your fingers. Swipe up to open or down to close. Reversing before halfway or cancelling restores the initial state. |
 | `none` | `unbind`, `disabled` | Consume the swipe without acting; shadows the built-in default on this axis |
 
 ### Default Gesture Bindings

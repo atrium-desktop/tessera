@@ -1,6 +1,6 @@
 # IPC Reference
 
-The tessera IPC is protocol version 40, carried as length-framed JSON over the
+The tessera IPC is protocol version 44, carried as length-framed JSON over the
 owner-only Unix socket at `$XDG_RUNTIME_DIR/tessera.sock`, or at
 `$TESSERA_IPC_SOCKET` when that is set (see [Socket Path](#socket-path)). Every connection starts
 with `Hello`; commands are accepted only after capability and scope checks.
@@ -90,7 +90,7 @@ survive; its execution session cannot.
 | `GetOutputs` | `Outputs` | `query`; Actor: `ObserveOutputs` |
 | `EnumerateOutputs` | `Outputs` (lean: connector, primary, physical rect, role, and per-output `vrr`/`scanout_device` status) | `query`; Actor: `ObserveOutputs` (protocol 29; role since 34; `vrr` and `scanout_device` since 36) |
 | `GetJournal { since }` | `Journal` | `query`; Actor: `ObserveJournal` |
-| `GetInteractionDomains` | `InteractionDomains` | `query`; Actor: `ObserveInteractionDomains` |
+| `GetInteractionDomains` | `InteractionDomains` | `query`; Actor: `ObserveOwnInteractionDomains` or `ObserveInteractionDomains` |
 | `GetSettings` | `Settings` with a revisioned snapshot | `query`; Actor: `ObserveSettings` |
 | `GetSystemStatus` | `SystemStatus` with a live snapshot | `query`; Actor: `ObserveSystem` |
 | `GetFrameStats` | `FrameStats` with `compositor_pid`, rolling 256-frame timing percentiles, KMS bypass path counts, physical pixel totals for acquired targets (`damage_px_window`, `repaint_px_window`, `target_px_window`, default zero), stage averages/maximums, and recent watchdog stalls (ADR-0292) | `query`; Actor: `ObserveSystem` |
@@ -418,6 +418,7 @@ Nonzero stage times must be strictly increasing in the order shown.
 | `SetDisplayTopology` | `auto`, `extend`, or `mirror` | Persist `[display] topology` and re-resolve connectors without an explicit role. |
 | `SetDesktopPreferences` | complete `DesktopPreferences` | Validate, atomically persist the `[appearance]` and preference-related `[ui]` fields, apply chrome and cursor policy, and refresh application icons. |
 | `SetIdle` | complete `IdleSettings` | Validate and atomically persist `[idle]`, then replace the supervised idle policy client. |
+| `SetSounds` | `settings` containing the complete [sound preferences](config.md#system-sounds) | Requires protocol 44 and `WriteSettingsSounds`. Applies the session feedback policy independently of device volume. |
 | `SetHotZones` | `bindings` as an ordered array of `HotZoneBinding` or null | Requires protocol 39 and `WriteSettingsHotZones`. Validate and persist only the [binding list](config.md#hot-zones), then refresh active slots and sheet placement. |
 | `SetDock` | complete `DockSettings` | Validate, atomically persist the `[dock]` presentation fields, and apply the minimize flight style to the compositor. |
 
@@ -467,8 +468,18 @@ mutation journal.
 | Action | Actor capability | Result |
 |--------|-----------------|--------|
 | `Create { label, capabilities, output }` | `CreateInteractionDomain` | `Created { bundle }` |
-| `Transact { expected_revision, mutations }` | `TransactInteractionDomain` | `TransactionCommitted { receipt }` |
+| `Transact { expected_revision, mutations }` | `TransactInteractionDomain` or state-only grant below | `TransactionCommitted { receipt }` |
 | `Revoke { interaction_domain, fallback, expected_revision }` | `RevokeInteractionDomain` | `Revoked { receipt }` |
+
+Protocol 43 adds `ObserveOwnInteractionDomains` for paired agents.
+`GetInteractionDomains` and `Observe` limit the inventory to the authenticated
+subject's domains and their associated records. This grant excludes human
+window groups and global domain events. The revision remains compositor-wide.
+
+Protocol 43 adds `SetInteractionDomainState`. This grant authorizes a nonempty
+transaction consisting entirely of `SetState` mutations. All domain allowlists
+and principal ownership checks still apply. A mixed transaction requires
+`TransactInteractionDomain` even when its first mutation only pauses a domain.
 
 A transaction contains 1–64 mutations and commits all or none:
 
@@ -586,9 +597,31 @@ Validation limits:
 Input commands bypass compositor global key bindings. A live-state rejection
 after queuing appears as `Effect::Refused` in the mutation journal.
 
+### Temporary desktop handoff
+
+Version 42 adds `DesktopControl`. A live paired connection requires
+`control`, `input`, unrestricted window, output, workspace and domain axes, and
+`ControlDesktop` in `ask_ops`. Start always prompts, including after pause.
+Status, Pause, End, Observe and Act return a `DesktopReport`. Act consumes a
+short-lived observation and accepts signed global logical points. CaptureOutput
+can deliver a focused-output image under the same active generation.
+The writer checks the live session and original activation again before
+delivering desktop observations and captures. A new approval cannot authorize
+an older queued result. Windows expose `parent_id` when allowed. The local
+parent pointer never crosses IPC. Individual and batched commands require
+the same capability class and operation grant.
+See [the handoff contract](tessera-mcp.md#temporary-desktop-control) and
+[ADR-0317](../adr/0317-computer-use-scopes-and-desktop-handoff.md).
+
 ### Observation-bound Interaction Domain Actions
 
-Native protocol 40 is required for these operations and paired transfers
+Version 41 adds `workspace_local` coordinates, the `window_opened` wait
+predicate and `LaunchInInteractionDomain.background_workspace`. The latter
+defaults to false. When enabled, the first sandbox toplevel creates a
+background workspace for the domain's read-only mirrors. Later sandbox
+clients share it. The physical workspace ID grants no input authority.
+
+Native protocol 40 is the minimum for the original operations and paired transfers
 ([ADR-0309](../adr/0309-reviewed-handoff-and-computer-use-recovery.md)).
 In an agent `InteractionDomainAction::Transact`, every `TransferWindow`
 requires the reviewed `expected_revision` on the transaction and
@@ -627,7 +660,7 @@ actions. On the compositor main loop it atomically checks:
 - the Actor's live capability ceiling, runtime grant, and resource allowlists;
 - unchanged Interaction Domain authority and target window state;
 - an active Interaction Domain seat and current interaction authority; and
-- the window-local bounds or the directed capture's mapping and receiving
+- window-local bounds, directed workspace hit testing, or the directed capture's mapping and receiving
   surface. Capture coordinates index the original raster. The compositor
   inverts the transform and scale at the physical pixel centre, including
   the rounded readback offset.
@@ -995,7 +1028,7 @@ and `Hello.agent` in the reply carries the issued `principal` and a new
 `credential` to persist. The connection's effective scope is synthesized
 from the ceiling: ordinary approved operations are pregranted, and the
 platform dangerous set (`Close`, `InjectInteractionDomainInput`, `CreateInteractionDomain`,
-`TransactInteractionDomain`, `RevokeInteractionDomain`, `CaptureInteractionDomain`, `ObserveInteractionDomain`,
+`SetInteractionDomainState`, `TransactInteractionDomain`, `RevokeInteractionDomain`, `CaptureInteractionDomain`, `ObserveInteractionDomain`,
 `LaunchInInteractionDomain`, `LaunchApp`) lands in
 `ask_ops`, where every use routes through an interactive runtime grant
 (Deny / Allow once / Allow session / Always allow) before dispatch.

@@ -11,9 +11,9 @@ set -eu
 # - In canonical mode (no Optics `[patch]`), validates `Cargo.lock` with
 #   `cargo metadata --locked` whenever a manifest or lockfile is staged.
 
-changed=$(git diff --cached --name-only --diff-filter=ACMR)
+changed=$(git diff --cached --name-only --no-renames)
 
-if printf '%s\n' "$changed" | grep -Eq '^\.cargo/config(\.toml)?$'; then
+if [ -n "$(git ls-files -- .cargo/config .cargo/config.toml)" ]; then
     printf '%s\n' \
         "Refusing to commit local Cargo configuration." \
         "It is a machine-local Optics override; keep it untracked." >&2
@@ -45,6 +45,10 @@ if [ "$mode" = local ]; then
 fi
 
 if printf '%s\n' "$changed" | grep -Eq '(^|/)(Cargo\.toml|Cargo\.lock)$'; then
+    if ! git diff --quiet -- Cargo.toml Cargo.lock ':(glob)**/Cargo.toml' ':(glob)**/Cargo.lock'; then
+        echo "Stage or set aside outstanding dependency edits before graph verification." >&2
+        exit 1
+    fi
     printf '%s\n' "Canonical Optics mode: validating Cargo.lock."
-    cargo metadata --locked --format-version 1 >/dev/null
+    python3 -B scripts/dev.py verify-graph
 fi

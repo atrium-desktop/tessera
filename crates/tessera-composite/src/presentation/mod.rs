@@ -21,9 +21,10 @@ pub use damage::{
 };
 pub use geometry::{clamp_logical_region, crop_rgba, logical_rect_to_physical};
 pub use overlay::{
-    OverlayChange, OverlayPlacement, OverlayPlan, OverlayPlaneFacts, OverlayProofKey,
-    OverlayRejectReason, OverlayRejection, OverlayRejectionMemo, OverlaySceneFacts, OverlayState,
-    OverlaySurfaceFacts, OverlayTelemetry, intersects_any, overlay_transition_damage, plan_overlay,
+    AuxPlaneChange, AuxPlaneFacts, AuxPlanePlacement, AuxPlaneRole, AuxPlaneState, OverlayPlan,
+    OverlayProofKey, OverlayRejectReason, OverlayRejection, OverlayRejectionMemo,
+    OverlaySceneFacts, OverlaySurfaceFacts, OverlayTelemetry, aux_plane_transition_damage,
+    intersects_any, plan_overlay,
 };
 pub use plan::{OutputPlaneAssignment, OutputSceneBlockers, PerOutputPlaneState};
 pub use scanout::{

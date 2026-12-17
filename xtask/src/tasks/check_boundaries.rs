@@ -16,21 +16,58 @@ type Policy = BTreeMap<String, BTreeMap<String, BTreeSet<String>>>;
 const APPLICATION: &str = "tessera";
 const APPLICATION_CONSUMER: &str = "tessera-tests";
 
-fn check_package(package: &Package, policy: &Policy) -> Result<()> {
-    let name = package.name.as_str();
-    let rules = policy
-        .get(name)
-        .with_context(|| format!("unclassified package: {name}"))?;
-    for dependency in &package.dependencies {
-        let kind = dependency.kind();
-        let target = dependency.name.as_str();
-        let application_edge = target == APPLICATION && name != APPLICATION_CONSUMER;
-        let allowed = rules.get(kind).is_some_and(|set| set.contains(target));
-        if application_edge || !allowed {
-            bail!("forbidden {kind} dependency: {name} -> {target}");
+fn violations(packages: &[Package], policy: &Policy) -> BTreeSet<String> {
+    let mut errors = BTreeSet::new();
+    let mut unused = policy.clone();
+    for package in packages {
+        let name = package.name.as_str();
+        let Some(rules) = policy.get(name) else {
+            errors.insert(format!("unclassified package: {name}"));
+            continue;
+        };
+        let mut stale = unused.remove(name).unwrap();
+        for dependency in &package.dependencies {
+            let kind = dependency.kind();
+            let target = dependency.name.as_str();
+            // Several platform-specific declarations can share a single rule.
+            if let Some(edges) = stale.get_mut(kind) {
+                edges.remove(target);
+            }
+            if (target == APPLICATION && name != APPLICATION_CONSUMER)
+                || !rules.get(kind).is_some_and(|set| set.contains(target))
+            {
+                errors.insert(format!("forbidden {kind} dependency: {name} -> {target}"));
+            }
+            if kind == "normal" {
+                match (name, target) {
+                    ("tessera-avatar", "libc") => (),
+                    ("tessera-avatar" | "tessera-wallpaper", _) if !dependency.optional => {
+                        errors.insert(format!(
+                            "heavyweight dependency in minimal {name}: {target}"
+                        ));
+                    }
+                    ("tessera-settings", "tessera-wallpaper")
+                        if dependency.uses_default_features || !dependency.features.is_empty() =>
+                    {
+                        errors.insert("Settings requires only the bundled wallpaper asset".into());
+                    }
+                    _ => (),
+                }
+            }
+        }
+        for (kind, targets) in stale {
+            if !matches!(kind.as_str(), "normal" | "build" | "dev") {
+                errors.insert(format!("unknown dependency kind: {name}.{kind}"));
+            }
+            for target in targets {
+                errors.insert(format!("unused {kind} permission: {name} -> {target}"));
+            }
         }
     }
-    Ok(())
+    for name in unused.keys() {
+        errors.insert(format!("non-member in dependency policy: {name}"));
+    }
+    errors
 }
 
 pub fn run() -> Result<()> {
@@ -40,19 +77,13 @@ pub fn run() -> Result<()> {
             .with_context(|| format!("reading {}", policy_path.display()))?,
     )?;
     let packages = workspace::packages()?;
-    for package in &packages {
-        check_package(package, &policy)?;
-    }
-
-    let members: BTreeSet<&str> = packages.iter().map(|p| p.name.as_str()).collect();
-    let declared: BTreeSet<&str> = policy.keys().map(String::as_str).collect();
-    let stale: Vec<_> = declared.difference(&members).collect();
-    if !stale.is_empty() {
-        bail!("dependency policy lists packages that are not workspace members: {stale:?}");
+    let errors = violations(&packages, &policy);
+    if !errors.is_empty() {
+        bail!("{}", errors.into_iter().collect::<Vec<_>>().join("\n"));
     }
     println!(
         "Crate dependency boundaries: OK ({} packages, normal/build/dev/target edges)",
-        members.len()
+        packages.len()
     );
     Ok(())
 }
@@ -72,45 +103,77 @@ mod tests {
                 .map(|(dep, kind)| Dependency {
                     name: (*dep).to_owned(),
                     kind: kind.map(str::to_owned),
+                    optional: false,
+                    uses_default_features: true,
+                    features: Vec::new(),
                 })
                 .collect(),
         }
     }
 
-    fn policy() -> Policy {
-        toml::from_str(
-            "[shell]\nnormal = ['types']\nbuild = []\ndev = ['test-support']\n\
-             [tessera-tests]\nnormal = ['tessera']\nbuild = []\ndev = []",
-        )
-        .unwrap()
+    #[test]
+    fn exact_permissions_allow_repeated_targets_and_reject_all_drift() {
+        let mut policy: Policy =
+            toml::from_str("[shell]\nnormal = ['types']\nbuild = []\ndev = ['test-support']")
+                .unwrap();
+        let valid = package(
+            "shell",
+            &[
+                ("types", None),
+                ("types", None),
+                ("test-support", Some("dev")),
+            ],
+        );
+        assert!(violations(&[valid], &policy).is_empty());
+        policy.insert("removed".into(), BTreeMap::new());
+        policy
+            .get_mut("shell")
+            .unwrap()
+            .insert("typo".into(), BTreeSet::new());
+        let drift = package("shell", &[("types", Some("build")), ("test-support", None)]);
+        assert_eq!(
+            violations(&[drift, package("unknown", &[])], &policy),
+            [
+                "forbidden build dependency: shell -> types",
+                "forbidden normal dependency: shell -> test-support",
+                "unused normal permission: shell -> types",
+                "unused dev permission: shell -> test-support",
+                "unknown dependency kind: shell.typo",
+                "non-member in dependency policy: removed",
+                "unclassified package: unknown",
+            ]
+            .map(String::from)
+            .into()
+        );
     }
 
     #[test]
-    fn edges_are_checked_per_kind() {
-        let policy = policy();
-        assert!(check_package(&package("shell", &[("types", None)]), &policy).is_ok());
-        assert!(check_package(&package("shell", &[("types", Some("build"))]), &policy).is_err());
-        assert!(
-            check_package(&package("shell", &[("test-support", Some("dev"))]), &policy).is_ok()
-        );
-        assert!(check_package(&package("shell", &[("test-support", None)]), &policy).is_err());
+    fn minimal_consumers_cannot_silently_acquire_rendering() {
+        let policy = toml::from_str(
+            "[tessera-settings]\nnormal = ['tessera-wallpaper']\n[tessera-avatar]\nnormal = ['log']"
+        ).unwrap();
+        let mut packages = [
+            package("tessera-settings", &[("tessera-wallpaper", None)]),
+            package("tessera-avatar", &[("log", None)]),
+        ];
+        assert_eq!(violations(&packages, &policy).len(), 2);
+        packages[0].dependencies[0].uses_default_features = false;
+        packages[1].dependencies[0].optional = true;
+        assert!(violations(&packages, &policy).is_empty());
+        packages[0].dependencies[0].features.push("renderer".into());
+        assert_eq!(violations(&packages, &policy).len(), 1);
     }
 
     #[test]
     fn only_the_external_suite_may_depend_on_the_application() {
-        let mut policy = policy();
-        policy
-            .get_mut("shell")
-            .unwrap()
-            .get_mut("normal")
-            .unwrap()
-            .insert(APPLICATION.to_owned());
-        assert!(check_package(&package("shell", &[(APPLICATION, None)]), &policy).is_err());
-        assert!(check_package(&package("tessera-tests", &[(APPLICATION, None)]), &policy).is_ok());
-    }
-
-    #[test]
-    fn unknown_packages_fail_closed() {
-        assert!(check_package(&package("unknown", &[]), &policy()).is_err());
+        let policy =
+            toml::from_str("[shell]\nnormal = ['tessera']\n[tessera-tests]\nnormal = ['tessera']")
+                .unwrap();
+        let packages =
+            ["shell", APPLICATION_CONSUMER].map(|name| package(name, &[(APPLICATION, None)]));
+        assert_eq!(
+            violations(&packages, &policy),
+            ["forbidden normal dependency: shell -> tessera".into()].into()
+        );
     }
 }

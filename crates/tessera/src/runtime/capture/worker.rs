@@ -230,6 +230,7 @@ pub(in crate::runtime) enum CaptureCompletion {
     /// journal effect is decided here, preserving the existing contract that
     /// `Applied` means the destination file was durably committed.
     ScreenshotSaved {
+        completed_at: std::time::Instant,
         path: String,
         mutation: tessera_protocol::JournalMutation,
         ts_mono_ms: u64,
@@ -373,6 +374,7 @@ impl CaptureWorker {
                                 &completion_tx,
                                 worker_wake.as_ref(),
                                 CaptureCompletion::ScreenshotSaved {
+                                    completed_at: std::time::Instant::now(),
                                     path,
                                     mutation,
                                     ts_mono_ms,

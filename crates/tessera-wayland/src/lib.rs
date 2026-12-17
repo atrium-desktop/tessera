@@ -668,7 +668,7 @@ pub struct SurfaceRec {
     pub position: tessera_primitives::Point,
     /// Last committed contents, tightly packed BGRA8, copied out of the client
     /// shm buffer at commit so the buffer can be released immediately.
-    pixels: Vec<u8>,
+    pixels: snapshot::Snapshot,
     /// Bumped on every commit that updates content (shm or dma-buf).
     generation: u64,
     /// Bumped on every commit that changes input_region, window_geometry,
@@ -802,8 +802,13 @@ pub struct SurfaceRec {
     /// The apply path reconfigures only when the target moves.
     pub layout_target: Option<tessera_primitives::Rect>,
     /// Saved floating position and size prior to maximizing or full-screening,
-    /// restored when unmaximized/unfullscreened.
+    /// restored when unmaximized/unfullscreened. Always `None` while floating
+    /// and never stores a zero-sized rectangle.
     pub saved_floating_rect: Option<tessera_primitives::Rect>,
+    /// Saved pre-minimize position and size while `window.minimized` is true.
+    /// Kept strictly separate from `saved_floating_rect` so minimize/unminimize
+    /// never clobbers or leaks maximize/fullscreen floating geometry.
+    pub saved_minimize_rect: Option<tessera_primitives::Rect>,
     /// Size the compositor handed out with the most recent maximize/fullscreen
     /// restore configure. While set, a client commit that still carries a
     /// different size is a pre-resize stale buffer (clients acknowledge the
@@ -814,6 +819,13 @@ pub struct SurfaceRec {
     /// the client commits the restored size, when the window re-enters a
     /// state, or when an explicit size configure supersedes the restore.
     pub restore_pending_size: Option<tessera_primitives::Size>,
+    /// The maximized/fullscreen size we are restoring *from* while
+    /// `restore_pending_size` is armed. A commit that still carries this stale
+    /// layout size is ignored as a pre-resize buffer, whereas a commit that has
+    /// already resized away from it (including cell-snapped terminals or
+    /// min-size-clamped clients that do not match `restore_pending_size`
+    /// pixel-for-pixel) is accepted and retires the restore guard.
+    pub restore_stale_size: Option<tessera_primitives::Size>,
     /// A size `xdg_toplevel.configure` an interactive resize still owes the
     /// client, coalesced to at most one per `State::dispatch` pass.
     ///
@@ -963,7 +975,7 @@ impl SurfaceRec {
             width: 0,
             height: 0,
             position: tessera_primitives::Point::default(),
-            pixels: Vec::new(),
+            pixels: snapshot::Snapshot::default(),
             generation: 0,
             state_generation: 0,
             content_is_dmabuf: false,
@@ -1068,7 +1080,9 @@ impl SurfaceRec {
             // only when the target moves, so steady state sends no configures.
             layout_target: None,
             saved_floating_rect: None,
+            saved_minimize_rect: None,
             restore_pending_size: None,
+            restore_stale_size: None,
             pending_configure_size: None,
             placement_nudge: None,
         }
@@ -1849,8 +1863,7 @@ pub(crate) struct ShowDesktopWindow {
 
 /// Presentation-only state for macOS-style Show Desktop (Reveal Desktop):
 /// windows remain un-minimized in the model and glide outward toward the four
-/// screen corners on an analytic critically-damped spring while fading to
-/// semi-transparent.
+/// screen corners on an analytic critically-damped spring while fading out.
 #[derive(Debug, Clone)]
 pub(crate) struct ShowDesktopState {
     pub(crate) windows: Vec<ShowDesktopWindow>,
@@ -1939,8 +1952,7 @@ impl ShowDesktopState {
         if p <= 0.0 {
             return None;
         }
-        let target = tessera_desktop::transition::SHOW_DESKTOP_OPACITY;
-        Some((1.0 - (1.0 - target) * p).clamp(0.0, 1.0))
+        Some(1.0 - p)
     }
 
     /// Whether `id` is currently participating in Show Desktop displacement.
@@ -1950,6 +1962,7 @@ impl ShowDesktopState {
 }
 
 pub(crate) struct State {
+    snapshot_allocator: Option<tessera_primitives::SnapshotAllocator>,
     pub(crate) display: *mut ffi::wl_display,
     authority: InteractionDomainModel,
     seats: std::collections::BTreeMap<SeatId, Box<SeatRuntime>>,
@@ -2077,6 +2090,13 @@ pub(crate) struct State {
     /// no visibility rules. The compositor clears each contribution when its
     /// IPC connection dies.
     pub(crate) ipc_idle_inhibit: bool,
+    /// Whether the current IPC idle inhibitor is honored. Mirrors per-surface
+    /// `IdleInhibitorRec::honored`: an inhibitor acquired after the session is
+    /// already idle takes effect only after new user activity.
+    pub(crate) ipc_idle_inhibit_honored: bool,
+    /// Whether idle notifications were effectively inhibited on the previous
+    /// evaluation. Used to reset inhibitable timers when inhibition ends.
+    pub(crate) idle_inhibited: bool,
     /// Physical tablet tools seen so far, with their announced info. A tool
     /// is announced to every seat the first time it enters proximity.
     pub(crate) known_tools: Vec<(u64, tessera_primitives::input::TabletToolInfo)>,
@@ -2104,6 +2124,12 @@ pub(crate) struct State {
     /// the map cannot grow without bound.
     activation_tokens: std::collections::HashMap<String, (SeatId, u64)>,
     pending_activation: Option<(SeatId, *mut ffi::wl_resource)>,
+    /// Agent domains that requested background mirrors. Allocate a workspace
+    /// lazily at first map so failed launches never leave empty workspaces.
+    domain_workspaces: std::collections::BTreeMap<
+        InteractionDomainId,
+        Option<tessera_desktop::workspace::WorkspaceId>,
+    >,
     /// First-map workspace placements registered by `Command::LaunchApp`.
     /// Each entry places exactly one root toplevel: the first map whose
     /// client pid or app_id matches consumes it (FIFO), so a user's later
@@ -2229,8 +2255,7 @@ pub(crate) struct State {
     /// current workspace at first map; rendering and input see only the
     /// visible set (`visible_toplevels`).
     workspaces: tessera_desktop::workspace::WorkspaceModel,
-    /// Snapshot captured when Show Desktop minimizes visible windows, allowing
-    /// a second activation to restore the exact prior layout when unchanged.
+    /// Presentation-only reveal and focus snapshot for Show Desktop.
     pub(crate) show_desktop: Option<ShowDesktopState>,
     /// Focused output for new surfaces and workspace commands.
     output: tessera_desktop::workspace::OutputId,
@@ -2280,6 +2305,7 @@ pub(crate) struct State {
     next_window_id: u64,
 }
 
+mod snapshot;
 mod state;
 mod window_state;
 

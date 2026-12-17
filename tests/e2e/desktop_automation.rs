@@ -411,6 +411,187 @@ impl Drop for InteractiveWaylandApp {
 }
 
 #[test]
+fn nested_show_desktop_hot_corner_clears_and_restores_windows() {
+    // InjectOutputInput intentionally refuses compositor chrome. Deliver real
+    // wl_pointer events to the nested compositor and inspect its presented
+    // window from the parent, independently of the child's capture path.
+    let mut host = DesktopDriver::spawn(DriverConfig {
+        backend: AutomationBackend::Headless,
+        output_spec: "1600x1000@60".into(),
+        ..DriverConfig::default()
+    })
+    .unwrap();
+    let mut desktop = host.spawn_nested().expect("launch nested desktop");
+    let timeout = Duration::from_secs(6);
+    let outer = host
+        .wait_for_window(timeout, |w| w.app_id.as_deref() == Some("tessera"))
+        .unwrap();
+    let (x, y) = (outer.position.x, outer.position.y);
+    let (w, h) = (outer.size.w, outer.size.h);
+    let corner = Point {
+        x: x + w - 8,
+        y: y + h - 8,
+    };
+    let away = Point {
+        x: x + w / 2,
+        y: y + h - 160,
+    };
+    host.move_pointer(away.x, away.y).unwrap();
+    let secondary = "VIRTUAL-show-desktop";
+    desktop
+        .create_virtual_output(VirtualOutputSpec {
+            connector: Some(secondary.into()),
+            mode: OutputMode {
+                width: 800,
+                height: 600,
+                refresh_mhz: 60_000,
+            },
+            scale: Scale::IDENTITY,
+            logical_origin: Some(Point { x: w, y: 0 }),
+            persistent: false,
+        })
+        .unwrap();
+    // Wait out the host's opening animation before taking the reference.
+    let region = (x + 8, y + 8, x + w - 8, y + 360);
+    let mut previous = host.capture_output_image().unwrap();
+    let mut unchanged_since = std::time::Instant::now();
+    let baseline = host
+        .wait_for(timeout, "stable empty desktop", |d| {
+            let img = d.capture_output_image()?;
+            // Under load, consecutive captures may observe the same opening
+            // animation frame. Check every reference pixel over several refreshes.
+            if count_diff_pixels(d, &previous, &img, region, 1) != 0 {
+                unchanged_since = std::time::Instant::now();
+            }
+            previous = img;
+            Ok((unchanged_since.elapsed() >= Duration::from_millis(100)).then(|| previous.clone()))
+        })
+        .unwrap();
+    // Virtual output creation can precede the first wallpaper frame.
+    // Take both references after the desktop has settled.
+    let secondary_empty = desktop.capture_connector_frame(secondary).unwrap();
+    let mut apps = Vec::new();
+    let mut windows = Vec::new();
+    for left in [100, w - 420, w + 100] {
+        apps.push(InteractiveWaylandApp::spawn(
+            desktop.runtime_dir(),
+            desktop.wayland_display(),
+        ));
+        let win = desktop
+            .wait_for_window(timeout, |w| {
+                w.app_id.as_deref() == Some("org.tessera.AutomationApp")
+                    && !windows.iter().any(|&(id, _)| id == w.id)
+            })
+            .unwrap();
+        let rect = Rect::new(left, 80, 320, 240);
+        desktop.move_resize(win.id, rect).unwrap();
+        desktop
+            .wait_for_window(timeout, |w| {
+                w.id == win.id && w.position == rect.origin && w.size == rect.size
+            })
+            .unwrap();
+        windows.push((win.id, rect));
+    }
+    let focused = windows[0].0;
+    desktop.focus(focused).unwrap();
+    desktop
+        .wait_for_window(timeout, |w| w.id == focused && w.state.activated)
+        .unwrap();
+    let blue = |d: &mut DesktopDriver| {
+        let img = d.capture_output_image()?;
+        Ok([260, w - 260]
+            .into_iter()
+            .all(|cx| {
+                rgb_near(
+                    d.sample_logical_pixel(&img, x + cx, y + 200),
+                    [30, 120, 220],
+                    3,
+                )
+            })
+            .then_some(()))
+    };
+    let secondary_blue = |d: &mut DesktopDriver| {
+        let img = d.capture_connector_frame(secondary)?;
+        Ok(rgb_near(img.get_pixel(260, 200), [30, 120, 220], 3).then_some(()))
+    };
+    host.wait_for(timeout, "both nested windows blue", blue)
+        .unwrap();
+    desktop
+        .wait_for(timeout, "extended output window blue", secondary_blue)
+        .unwrap();
+    let toggle = |d: &mut DesktopDriver| {
+        use tessera_primitives::input::SyntheticInputAction;
+        // The pointer leaves the trigger in the very same input batch.
+        d.inject_output_input(vec![
+            SyntheticInputAction::Click {
+                position: corner,
+                button: 0x110,
+            },
+            SyntheticInputAction::PointerMove { position: away },
+        ])
+        .unwrap();
+    };
+    // Reverse twice without waiting for either animation to finish. Focus
+    // changes acknowledge the clicks independently of frame timing.
+    for active in [false, true, false] {
+        toggle(&mut host);
+        desktop
+            .wait_for_window(timeout, |w| w.id == focused && w.state.activated == active)
+            .expect("each hot corner release must change focus");
+    }
+    host.wait_for(timeout, "desktop and corner match empty output", |d| {
+        let img = d.capture_output_image()?;
+        // Cover the whole flight path, especially the old translucent
+        // corner remnant. A centre-only probe would pass mid-animation.
+        let clear = count_diff_pixels(d, &baseline, &img, region, 1) == 0;
+        Ok(clear.then_some(()))
+    })
+    .unwrap();
+    desktop
+        .wait_for(timeout, "empty extended output", |d| {
+            let img = d.capture_connector_frame(secondary)?;
+            Ok((img.as_raw() == secondary_empty.as_raw()).then_some(()))
+        })
+        .unwrap();
+    let hidden = desktop.windows().unwrap();
+    for &(id, rect) in &windows {
+        let window = hidden
+            .iter()
+            .find(|w| w.id == id)
+            .expect("window still mapped");
+        assert!(!window.minimized && !window.state.activated);
+        assert_eq!(window.position, rect.origin);
+        assert_eq!(window.size, rect.size);
+    }
+    // Click where the focused client was, then verify delivery via its
+    // own Wayland counters after the next keyboard event.
+    host.click_output(x + 260, y + 200).unwrap();
+    toggle(&mut host);
+    host.wait_for(timeout, "nested windows restored", blue)
+        .unwrap();
+    desktop
+        .wait_for(timeout, "extended output restored", secondary_blue)
+        .unwrap();
+    for (id, rect) in windows {
+        desktop
+            .wait_for_window(timeout, |w| {
+                w.id == id
+                    && w.state.activated == (id == focused)
+                    && w.position == rect.origin
+                    && w.size == rect.size
+            })
+            .expect("restored window focus and geometry");
+    }
+    host.press_key(30).expect("send KEY_A through the parent");
+    desktop
+        .wait_for_window(timeout, |w| {
+            w.id == focused && w.title.as_deref() == Some("Automation App [clicks=0, keys=1]")
+        })
+        .expect("hidden client must receive only the post-restore key");
+    drop(apps);
+}
+
+#[test]
 fn full_desktop_automation_lifecycle_and_real_interaction() {
     let config = DriverConfig {
         output_spec: "800x600@60".to_owned(),
@@ -1034,3 +1215,308 @@ fn headless_multi_output_virtual_topology_resize_and_input_routing() {
     app.stop();
     driver.quit().expect("clean shutdown");
 }
+
+fn open_overview_at(positions: &[(i32, i32)]) -> (DesktopDriver, Vec<InteractiveWaylandApp>) {
+    overview_session(positions, "1200x800@60")
+}
+
+fn overview_session(
+    positions: &[(i32, i32)],
+    output: &str,
+) -> (DesktopDriver, Vec<InteractiveWaylandApp>) {
+    let desktop = DesktopDriver::spawn(DriverConfig {
+        output_spec: output.to_owned(),
+        ..DriverConfig::default()
+    })
+    .unwrap();
+    populate_overview(desktop, positions)
+}
+
+fn populate_overview(
+    mut desktop: DesktopDriver,
+    positions: &[(i32, i32)],
+) -> (DesktopDriver, Vec<InteractiveWaylandApp>) {
+    let timeout = Duration::from_secs(6);
+    let clients: Vec<_> = (0..positions.len())
+        .map(|_| InteractiveWaylandApp::spawn(desktop.runtime_dir(), desktop.wayland_display()))
+        .collect();
+    place_overview_clients(
+        &mut desktop,
+        positions,
+        "org.tessera.AutomationApp",
+        timeout,
+    );
+    desktop.move_pointer(10, 10).unwrap();
+    desktop.toggle_overview().unwrap();
+    (desktop, clients)
+}
+
+#[test]
+fn overview_preserves_staggered_client_centers() {
+    check_staggered_centers("1200x800@60");
+}
+
+#[test]
+fn fractional_overview_preserves_staggered_client_centers() {
+    check_staggered_centers("1800x1200@60@1.5");
+}
+
+fn check_staggered_centers(output: &str) {
+    let (mut desktop, _clients) = overview_session(&[(10, 380), (440, 30), (860, 280)], output);
+    desktop
+        .wait_for(Duration::from_secs(6), "three staggered previews", |d| {
+            let image = d.capture_output_image()?;
+            let blue = |x, y| rgb_near(d.sample_logical_pixel(&image, x, y), [30, 120, 220], 3);
+            Ok((blue(220, 550)
+                // Sample just inside and outside the final projected edges.
+                && blue(600, 401)
+                && !blue(600, 160)
+                && blue(376, 516)
+                && !blue(215, 638)
+                && blue(974, 440)
+                && !blue(220, 280)
+                && !blue(600, 550)
+                && !blue(974, 280))
+            .then_some(()))
+        })
+        .unwrap();
+}
+
+#[test]
+fn overview_keeps_the_survivor_then_reacts_to_placement_only_changes() {
+    let (mut desktop, _clients) = open_overview_at(&[(440, 280); 2]);
+    let timeout = Duration::from_secs(6);
+    let mut ids: Vec<_> = desktop
+        .windows()
+        .unwrap()
+        .into_iter()
+        .map(|w| w.id)
+        .collect();
+    ids.sort_by_key(|id| id.0);
+    let sample = |d: &mut DesktopDriver| -> std::io::Result<[bool; 3]> {
+        let image = d.capture_output_image()?;
+        Ok([300, 600, 900]
+            .map(|x| rgb_near(d.sample_logical_pixel(&image, x, 445), [30, 120, 220], 3)))
+    };
+    desktop
+        .wait_for(timeout, "two separated previews", |d| {
+            Ok((sample(d)? == [true, false, true]).then_some(()))
+        })
+        .unwrap();
+    desktop.close(ids[1]).unwrap();
+    desktop.wait_for_window_gone(ids[1], timeout).unwrap();
+    desktop
+        .wait_for(timeout, "left preview retains its slot", |d| {
+            Ok((sample(d)? == [true, false, false]).then_some(()))
+        })
+        .unwrap();
+    // A move changes placement but neither identity nor membership. It must
+    // invalidate the retained overview and reclaim the vacant slot.
+    desktop
+        .move_resize(ids[0], Rect::new(760, 280, 320, 240))
+        .unwrap();
+    desktop
+        .wait_for(timeout, "one centered preview", |d| {
+            Ok((sample(d)? == [false, true, false]).then_some(()))
+        })
+        .unwrap();
+}
+
+#[test]
+fn nested_overview_caption_click_focuses_the_rendered_client() {
+    // InjectOutputInput targets clients. Use the parent to deliver a complete
+    // wl_pointer click to the child's chrome between frames.
+    let mut host = DesktopDriver::spawn(DriverConfig {
+        backend: AutomationBackend::Headless,
+        output_spec: "1600x1000@60".into(),
+        ..DriverConfig::default()
+    })
+    .unwrap();
+    let mut desktop = host.spawn_nested().unwrap();
+    let timeout = Duration::from_secs(6);
+    let outer = host
+        .wait_for_window(timeout, |w| w.app_id.as_deref() == Some("tessera"))
+        .unwrap();
+    let (cx, cy) = (outer.size.w / 2, outer.size.h / 2);
+    let mut clients = Vec::new();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        clients.push(InteractiveWaylandApp::spawn(
+            desktop.runtime_dir(),
+            desktop.wayland_display(),
+        ));
+        let win = desktop
+            .wait_for_window(timeout, |w| {
+                w.app_id.as_deref() == Some("org.tessera.AutomationApp") && !ids.contains(&w.id)
+            })
+            .unwrap();
+        desktop
+            .move_resize(win.id, Rect::new(cx - 160, cy - 120, 320, 240))
+            .unwrap();
+        ids.push(win.id);
+    }
+    desktop.focus(ids[1]).unwrap();
+    desktop
+        .wait_for_window(timeout, |w| w.id == ids[1] && w.state.activated)
+        .unwrap();
+    desktop.toggle_overview().unwrap();
+    // Coincident clients separate symmetrically around the center.
+    let x = outer.position.x + cx - 178;
+    let bottom = outer.position.y + cy + 165;
+    host.wait_for(timeout, "presented left preview and caption gap", |d| {
+        let image = d.capture_output_image()?;
+        let blue = |y| rgb_near(d.sample_logical_pixel(&image, x, y), [30, 120, 220], 3);
+        Ok((blue(bottom - 2) && !blue(bottom + 2)).then_some(()))
+    })
+    .unwrap();
+    host.click_output(x, bottom + 20).unwrap();
+    desktop
+        .wait_for_window(timeout, |w| w.id == ids[0] && w.state.activated)
+        .expect("caption click should activate the left client");
+}
+
+#[test]
+fn overview_exposes_six_occluded_clients_in_two_rows() {
+    let (mut desktop, _clients) = open_overview_at(&[(440, 280); 6]);
+    let timeout = Duration::from_secs(6);
+    desktop
+        .wait_for(timeout, "two rows of three unobscured blue previews", |d| {
+            let image = d.capture_output_image()?;
+            let blue = |x, y| rgb_near(d.sample_logical_pixel(&image, x, y), [30, 120, 220], 3);
+            let aligned = [292, 598].iter().all(|&y| {
+                [244, 600, 956].iter().all(|&x| blue(x, y)) && !blue(422, y) && !blue(778, y)
+            });
+            // The same six coincident windows occupy one footprint in the
+            // workspace tile (471,7,120,80), while all six are selectable below.
+            let rail = blue(531, 47)
+                && !blue(493, 47)
+                && !blue(569, 47)
+                && !blue(531, 28)
+                && !blue(531, 62);
+            Ok((aligned && rail).then_some(()))
+        })
+        .unwrap();
+}
+
+#[test]
+fn overview_rail_tracks_raised_windows_and_minimization() {
+    check_rail_stack("1200x800@60");
+}
+
+#[test]
+fn fractional_overview_rail_tracks_raised_windows_and_minimization() {
+    check_rail_stack("1800x1200@60@1.5");
+}
+
+fn check_rail_stack(output: &str) {
+    let mut desktop = DesktopDriver::spawn(DriverConfig {
+        output_spec: output.to_owned(),
+        ..DriverConfig::default()
+    })
+    .unwrap();
+    let timeout = Duration::from_secs(6);
+    let mut apps = Vec::new();
+    let mut ids = Vec::new();
+    for x in [300, 460] {
+        apps.push(InteractiveWaylandApp::spawn(
+            desktop.runtime_dir(),
+            desktop.wayland_display(),
+        ));
+        let win = desktop
+            .wait_for_window(timeout, |w| {
+                w.app_id.as_deref() == Some("org.tessera.AutomationApp") && !ids.contains(&w.id)
+            })
+            .unwrap();
+        let rect = Rect::new(x, 280, 320, 240);
+        desktop.move_resize(win.id, rect).unwrap();
+        desktop
+            .wait_for_window(timeout, |w| {
+                w.id == win.id && w.position == rect.origin && w.size == rect.size
+            })
+            .unwrap();
+        ids.push(win.id);
+    }
+    // Raise the older client and turn it green without changing membership.
+    desktop.click_output(350, 400).unwrap();
+    desktop
+        .wait_for_window(timeout, |w| {
+            w.id == ids[0]
+                && w.state.activated
+                && w.title.as_deref().is_some_and(|t| t.contains("clicks=1"))
+        })
+        .unwrap();
+    desktop.move_pointer(10, 10).unwrap();
+    desktop.toggle_overview().unwrap();
+    let green = [40, 210, 80];
+    let blue = [30, 120, 220];
+    desktop
+        .wait_for(timeout, "raised client covers the overlap", |d| {
+            let img = d.capture_output_image()?;
+            let at = |x| d.sample_logical_pixel(&img, x, 47);
+            Ok((rgb_near(at(509), green, 3)
+                && rgb_near(at(525), green, 3)
+                && rgb_near(at(541), blue, 3)
+                && !rgb_near(at(560), blue, 3))
+            .then_some(()))
+        })
+        .unwrap();
+    desktop.minimize(ids[0]).unwrap();
+    desktop
+        .wait_for(timeout, "minimized client leaves the rail", |d| {
+            let img = d.capture_output_image()?;
+            let at = |x| d.sample_logical_pixel(&img, x, 47);
+            Ok((!rgb_near(at(509), green, 3)
+                && rgb_near(at(525), blue, 3)
+                && rgb_near(at(541), blue, 3))
+            .then_some(()))
+        })
+        .unwrap();
+    // Moving the blue window creates a trailing empty workspace. The
+    // inactive second workspace must retain its own live, positioned tree.
+    let other = desktop.workspaces().unwrap().outputs[0].workspaces[1].id;
+    desktop.move_to_workspace(ids[1], other).unwrap();
+    desktop
+        .wait_for(timeout, "inactive workspace owns the blue window", |d| {
+            let img = d.capture_output_image()?;
+            let at = |x| d.sample_logical_pixel(&img, x, 47);
+            Ok((rgb_near(at(592), blue, 3)
+                && rgb_near(at(612), blue, 3)
+                && !rgb_near(at(474), blue, 3)
+                && !rgb_near(at(750), blue, 3))
+            .then_some(()))
+        })
+        .unwrap();
+}
+
+/// Use a release-fast compositor. Keep hardware-dependent timing out of CI.
+fn place_overview_clients(
+    desktop: &mut DesktopDriver,
+    positions: &[(i32, i32)],
+    app_id: &str,
+    timeout: Duration,
+) {
+    let ids = desktop
+        .wait_for(timeout, "mapped overview clients", |d| {
+            let ids: Vec<_> = d
+                .windows()?
+                .into_iter()
+                .filter(|w| w.app_id.as_deref() == Some(app_id))
+                .map(|w| w.id)
+                .collect();
+            Ok((ids.len() == positions.len()).then_some(ids))
+        })
+        .unwrap();
+    for (id, &(x, y)) in ids.into_iter().zip(positions) {
+        // A command acknowledgement only queues the move. Wait for the
+        // published placement before issuing another or starting the profile.
+        let rect = Rect::new(x, y, 320, 240);
+        desktop.move_resize(id, rect).unwrap();
+        desktop
+            .wait_for_window(timeout, |w| {
+                w.id == id && w.position == rect.origin && w.size == rect.size
+            })
+            .unwrap();
+    }
+}
+
+mod overview_profile;

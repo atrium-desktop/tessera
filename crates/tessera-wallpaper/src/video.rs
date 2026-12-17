@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{Error, Source, VideoOptions};
+use super::{Error, Source, VideoOptions};
 
 /// Target frames-per-second fed to `ffmpeg`'s `-vf fps=`. Lowering this
 /// saves CPU and memory bandwidth at the cost of smoothness; 24 fps
@@ -427,7 +427,7 @@ mod tests {
         }
         let prepared = crate::PreparedWallpaper::from_path(&sample, 320, 180)
             .expect("automatic source selection should load the sample through ffmpeg");
-        let crate::SourceKind::Video(mut source) = prepared.source else {
+        let super::super::SourceKind::Video(mut source) = prepared.source else {
             panic!("MP4 wallpaper should use the video source");
         };
         assert_eq!(source.dimensions(), (320, 180));

@@ -33,7 +33,7 @@ signal.
 names as JSON, and does not create an Interaction Domain. `print-config` prints an MCP client
 `[mcp.tessera]` entry using the current executable path.
 
-`smoke` performs a live start-notification mutation and reads the notification
+`smoke` requires `TESSERA_MCP_MODE=desktop` for the notification tools. It performs a live start-notification mutation and reads the notification
 back from compositor state. With no existing managed Interaction Domain, it creates a
 temporary Interaction Domain, verifies `active → paused → active`, exposes it in the status
 bar for the observation interval, then revokes it and verifies cleanup. A
@@ -68,6 +68,7 @@ toast or a queued response alone is not proof that an operation was applied.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `TESSERA_MCP_MODE` | `workspace` | Connector profile. Use `workspace` for private multi-app work or `window:42` for the reviewed group containing window 42. |
 | `TESSERA_MCP_SOCKET` | `$TESSERA_IPC_SOCKET`, then `$XDG_RUNTIME_DIR/tessera.sock` | Tessera IPC socket. When unset, the session-wide `TESSERA_IPC_SOCKET` applies and must be an absolute path; see [Socket Path](ipc.md#socket-path). |
 | `TESSERA_MCP_LABEL` | the Interaction Domain label | Cosmetic display label presented at pairing; set it per agent product so principals stay distinguishable. 1–128 bytes. |
 | `TESSERA_MCP_INSTANCE_ID` | required | Stable connector-installation namespace for the credential, lock, and recovery state. `print-config` emits a random value; keep it stable and unique per MCP entry. 1–128 bytes. |
@@ -84,6 +85,80 @@ owner-only data directory. Identity loading uses `O_NOFOLLOW`, validates the
 owner, mode, regular-file type, link count, size, principal, and bounded
 credential before accepting it. Serialized/read credential buffers and
 in-memory credential copies are zeroized after use; debug output is redacted.
+
+## Choose a work scope
+
+Set the mode in the MCP server environment before pairing. Each mode has
+its own pairing and recovery namespace. The default is `workspace`. Before upgrading,
+finish or release old managed domains. Pair once in the new namespace.
+Window and workspace modes omit desktop controls,
+including global focus, workspace switching and ordinary desktop launches.
+
+### Private multi-app workspace
+
+Set `TESSERA_MCP_MODE=workspace` with native protocol 43 or newer.
+Before upgrading from 41 or 42, release the old managed domain and revoke
+the old workspace pairing. The new namespace requires fresh pairing and
+requests only `SetInteractionDomainState` for pause and resume. The previous
+credential remains valid until revoked.
+The connector owns one Interaction Domain with a virtual output and a
+separate seat. The first mapped sandbox window creates a background workspace
+for read-only mirrors. Later apps share that workspace. You can switch to it
+to watch. Moving a human app there grants the Agent no access to it.
+The Agent sees its own virtual layout, which can differ from mirror geometry.
+
+1. Call `interaction_domain_ensure`, then `apps_list` for trusted desktop IDs.
+2. Call `interaction_domain_observe` and save its `view_cursor`.
+3. Pass one `desktop_id` to `interaction_domain_launch_app`. A queued
+   response only acknowledges the request.
+4. Call `interaction_domain_wait` with the saved cursor, a bounded
+   `timeout_ms` and `predicate` set to `{"type":"window_opened"}`.
+   The matched fact identifies a new toplevel and its group. It can also
+   be a dialog. Observe again to verify the application and mapped window.
+5. Repeat for more apps. Use `interaction_domain_capture` for the whole
+   directed workspace or a crop. Obtain a fresh observation for each batch.
+
+### Single application window
+
+Set `TESSERA_MCP_MODE=window:42`, replacing 42 with the selected window ID.
+The connector exposes no app catalog or launcher. Preview and transfer
+accept only that anchor. Review the entire client group before handoff.
+The app's related windows and dialogs share control under the existing
+group model. The transfer preserves their desktop placement. Use
+`window_local` or `capture_pixel` for input. Reset the domain when done.
+
+### Temporary desktop control
+
+Choose `TESSERA_MCP_MODE=desktop` for work that changes the visible desktop.
+Protocol 42 and the gated `ControlDesktop` capability enable handoff.
+Pairing grants the ability to ask. A local user must click **Allow** on
+each start and resume. The **AI • Esc** indicator stays visible during control.
+
+1. Call `desktop_control` with `{"action":"start"}`. Check for `active`.
+2. Use `desktop_observe` to read `observation.windows`, `workspaces`,
+   `outputs` and `observation_token`. Use `desktop_capture` for the focused
+   output image. Its pixel coordinates can differ from logical coordinates.
+3. Use `switch_workspace_to` or `focus_window` when needed. Wait for the
+   transition to settle and observe again. Use `desktop_act` with
+   `coordinate_space` set to `desktop_global`, a `target_window_id`, the
+   token and up to 64 actions. Negative coordinates are valid. Release
+   buttons and keys in the same batch. Focus before typing. Use a private
+   domain for `commit_text`.
+4. Call `desktop_control` with `{"action":"end"}` when finished. Other actions
+   are `status`, `pause` and `resume`. Human input or a protected dialog pauses
+   control. Stop and wait for the user's request before resuming. Esc ends it.
+   Approval expires within five minutes or at the transport deadline.
+
+For a takeover principal, desktop management commands also need active
+control. When a desktop operation needs an additional grant, the dialog
+pauses control. **Allow once** approves the operation and resumes the same
+handoff until its original deadline. Dismissal leaves control paused.
+Declining or removing the handoff capability also removes dependent window
+and workspace controls, desktop launch and window capture from that ceiling.
+Per-window capture needs both
+its own grant and live control for takeover principals. Metadata queries,
+notifications and private domains retain their own permissions. Edit the
+ceiling to withdraw those permissions. A disconnected connector loses the active handoff.
 
 ## Capability Borrowing and Pairing
 
@@ -109,7 +184,7 @@ user may rename principals, and a different installation reusing a known
 label triggers a warning in the prompt.
 
 A platform-owned **dangerous set** — `Close`, `InjectInteractionDomainInput`,
-`CreateInteractionDomain`, `TransactInteractionDomain`, `RevokeInteractionDomain`, `CaptureInteractionDomain`,
+`CreateInteractionDomain`, `SetInteractionDomainState`, `TransactInteractionDomain`, `RevokeInteractionDomain`, `CaptureInteractionDomain`,
 `CaptureWindow`,
 `ObserveInteractionDomain`, `LaunchInInteractionDomain`, `LaunchApp` — always requires an interactive **runtime
 grant** on first use, however the ceiling was approved:
@@ -149,7 +224,7 @@ configuration entry is:
 command = ["/absolute/path/to/tessera-mcp"]
 enabled = true
 read_only = false
-environment = { TESSERA_MCP_INSTANCE_ID = "stable-random-connector-id" }
+environment = { TESSERA_MCP_MODE = "workspace", TESSERA_MCP_INSTANCE_ID = "stable-random-connector-id" }
 ```
 
 With the server key `tessera`, an MCP client that namespaces tools exposes
@@ -190,12 +265,17 @@ for commands and evidence requirements.
 
 Operations marked ▲ can prompt for a runtime grant (once / session /
 always). All `interaction_domain_*` tools require `query` and a pregranted
-`ObserveInteractionDomains` to locate the connector's managed domain.
+`ObserveOwnInteractionDomains` (workspace) or `ObserveInteractionDomains`
+(window and desktop) to locate the connector's managed domain.
 The table lists each tool's operation. Native protocol 40 gates preview,
 transfer, observe, capture, act, lookup and wait.
 
 | Connector-local name | Required capability / operation | Contract |
 |----------------------|---------------------------------|----------|
+| `desktop_control` | `control` and `input` / gated `ControlDesktop` | Request, pause, resume, end or inspect a temporary handoff. |
+| `desktop_observe` | Active handoff | Return a single-use observation valid for up to 15 seconds. |
+| `desktop_capture` | Active handoff | Return the focused output PNG. |
+| `desktop_act` | Active handoff | Dispatch one observation-bound batch to one visible window. |
 | `desktop_snapshot` | `query` / `ObserveWindows`, `ObserveWorkspaces`, `ObserveOutputs`, `ObserveInteractionDomains` | Actor-scoped windows, workspaces, outputs, Interaction Domains, the journal cursor, and the granted ceiling, read in a single round trip (protocol 28). |
 | `desktop_journal` | `query` / `ObserveJournal` | Up to 200 principal- and resource-filtered mutations and a pagination cursor. |
 | `apps_list` | `query` | Filtered XDG applications with trusted `desktop_id` values. |
@@ -209,17 +289,17 @@ transfer, observe, capture, act, lookup and wait.
 | `set_window_geometry` | `control` / `SetWindowGeometry` | Queue a floating logical rectangle. |
 | `toggle_overview` | `control` / `ToggleOverview` | Queue the overview. |
 | `post_notification` | `control` / `Notify` | Queue an agent notification. |
-| `interaction_domain_status` | `query` / `ObserveInteractionDomains` | Inspect the bridge-managed Interaction Domain without creating it. |
+| `interaction_domain_status` | `query` / `ObserveOwnInteractionDomains` or `ObserveInteractionDomains` | Inspect the bridge-managed Interaction Domain without creating it. |
 | `interaction_domain_ensure` ▲ | `interaction_domain` / `CreateInteractionDomain` | Create or recover the private Agent Interaction Domain. |
 | `interaction_domain_launch_app` ▲ | `interaction_domain` / `LaunchInInteractionDomain` | Launch a catalogued application in its sandbox. |
 | `interaction_domain_preview_transfer` | `query` / `ObserveInteractionDomains` | Show the scoped group and proposed transfer after ensure (protocol 40). |
 | `interaction_domain_transfer_window` ▲ | Preview permissions plus `interaction_domain` / `TransactInteractionDomain` | Commit the reviewed group and revision to the agent or human Interaction Domain (protocol 40). |
-| `interaction_domain_set_state` ▲ | `interaction_domain` / `TransactInteractionDomain` | Pause or resume with an optimistic receipt. |
+| `interaction_domain_set_state` ▲ | `interaction_domain` / `SetInteractionDomainState` or `TransactInteractionDomain` | Pause or resume with an optimistic receipt. |
 | `interaction_domain_observe` ▲ | `query` / `ObserveInteractionDomain` | Return scoped window state, geometry, pre-reserved `action_id`, `compositor_lifetime`, `view_cursor`, and a short-lived observation token (protocol 40). |
 | `interaction_domain_capture` ▲ | `interaction_domain` / `CaptureInteractionDomain` | Return directed PNG image content, a compatibility path, placements, revision, pre-reserved `action_id`, `compositor_lifetime`, `view_cursor`, and the correlated observation (protocol 40). |
-| `interaction_domain_act` ▲ | `input` / `InjectInteractionDomainInput` | Revalidate the observation and scene mapping and dispatch bounded input (`window_local`, `capture_pixel`, or `commit_text`) through the Interaction Domain seat (protocol 40). |
+| `interaction_domain_act` ▲ | `input` / `InjectInteractionDomainInput` | Revalidate the observation and scene mapping and dispatch bounded input (`window_local`, `capture_pixel`, `workspace_local` from v41, or `commit_text`) through the Interaction Domain seat (protocol 40). |
 | `interaction_domain_lookup` ▲ | `query` / `ObserveInteractionDomain` | Look up the retained disposition (`pending`, `refused`, `dispatched`, `uncertain`, or `unknown`) by reserved `action_id` and original `compositor_lifetime` (protocol 40). |
-| `interaction_domain_wait` ▲ | `query` / `ObserveInteractionDomain` | Wait after an opaque `view_cursor` for a scoped compositor change (`toplevel_joined_group`, `window_closed`, or `window_region_updated`) with a bounded deadline (protocol 40). |
+| `interaction_domain_wait` ▲ | `query` / `ObserveInteractionDomain` | Wait after an opaque `view_cursor` for a scoped compositor change (`window_opened` from v41, `toplevel_joined_group`, `window_closed`, or `window_region_updated`) with a bounded deadline (protocol 40). |
 | `interaction_domain_reset` ▲ | `interaction_domain` / `RevokeInteractionDomain` | Revoke and atomically return controlled groups to the human Interaction Domain. |
 | `window_capture` ▲ | `control` / `CaptureWindow` | Return one window's real PNG content, a compatibility path, and its geometry, whether the window is visible, occluded, minimized, or on another workspace. |
 
@@ -245,7 +325,15 @@ substitute a newer revision without reviewing the group again.
 ### Observe, act and reconcile
 
 `interaction_domain_act` requires `target_window_id`, `observation_token`,
-`coordinate_space` (`window_local` or `capture_pixel`), and 1–64 `actions`.
+`coordinate_space`, and 1–64 `actions`. Choose one space for the batch.
+
+- `window_local` uses logical units relative to the target window.
+- `workspace_local` uses logical units relative to the private virtual
+  output's top left. Use `windows[].bounds` from observe or capture. Each
+  positioned action must hit the named window in both the observed and
+  current scenes. Gaps and cross-window batches are refused.
+- `capture_pixel` uses pixels from the top left of the returned image.
+
 Obtain the single-use token and pre-reserved `action_id` from
 `interaction_domain_observe` or `interaction_domain_capture` on the same
 authenticated IPC connection. `capture_pixel` requires a directed capture
@@ -316,3 +404,11 @@ so the two kinds never overwrite each other). Its JSON metadata carries
 `rect`, `image_bytes`, `image_attached`, and `image_path`. Unlike
 `interaction_domain_capture` it returns no observation token: pixels from the
 human desktop never carry input authority.
+
+
+`desktop_capture` keeps a separate owner-only `{key}.desktop-capture.png`.
+The bridge removes this file when it receives a paused or inactive control
+report, on graceful shutdown, or when it next acquires the recovery lock.
+A hardware interruption blocks new delivery immediately. The bridge can
+learn of that interruption later, so a previously delivered file may remain
+until the next status check or cleanup. Clients must protect their own copies.

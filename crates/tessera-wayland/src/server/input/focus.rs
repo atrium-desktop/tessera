@@ -211,14 +211,23 @@ impl Server {
                 return;
             }
             s.window.state.activated = activated;
-            // Focusing a minimized toplevel restores it: clear the flag so
-            // the renderer and hit-test pick it up again.
+            // Focusing a minimized toplevel restores it: restore its
+            // pre-minimize geometry and clear the flag so the renderer and
+            // hit-test pick it up again.
             if activated {
-                s.window.minimized = false;
                 let s_ptr = s as *mut SurfaceRec;
+                if s.window.minimized {
+                    unsafe {
+                        let _ = restore_minimized_geometry(s_ptr);
+                    }
+                }
                 for p in self.state.live_surfaces() {
                     if p != s_ptr && unsafe { is_transient_descendant_of(p, s_ptr, &self.state) } {
-                        unsafe { (*p).window.minimized = false };
+                        unsafe {
+                            if (*p).window.minimized {
+                                let _ = restore_minimized_geometry(p);
+                            }
+                        }
                     }
                 }
             }

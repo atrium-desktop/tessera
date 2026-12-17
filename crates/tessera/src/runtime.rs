@@ -15,7 +15,9 @@ mod config;
 mod config_worker;
 mod confirm_pick;
 mod damage;
+mod desktop_control;
 mod event_loop;
+mod feedback;
 mod frame_mailbox;
 mod gpu_timing;
 mod icon_upload;
@@ -42,6 +44,7 @@ mod stream;
 mod system;
 mod wallpaper_loader;
 mod window_capture;
+mod workspace_glow;
 
 pub(crate) use session::trusted_sibling_program;
 
@@ -55,6 +58,7 @@ use config::*;
 use config_worker::*;
 use confirm_pick::*;
 use damage::*;
+use desktop_control::*;
 use frame_mailbox::*;
 use icon_upload::*;
 use idle::*;
@@ -169,9 +173,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // still held, covering both systemd-delegated sessions and bare TTY runs),
     // then permanently destroy all process capabilities BEFORE spawning any
     // worker thread, publishing sockets, or forking any child process
-    // (ADR-0305). The `RLIMIT_RTTIME` watchdog is armed later at `run_loop`
-    // entry (lowering an rlimit requires zero capabilities) so one-time startup
-    // work like icon decoding cannot trip the frame watchdog.
+    // (ADR-0305). Promotion protects against inherited realtime limits.
+    // The frame loop tightens the limits after startup.
     sched::arm_frame_thread_policy(&sched_plan);
     tessera_env::capabilities::drop_all_and_log("compositor")?;
     let crate::engine::EngineSession {
@@ -263,6 +266,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // which never reads the environment itself. A failure is fatal —
     // interaction-domain portals cannot work without a runtime directory.
     server.set_runtime_dir(tessera_env::runtime_dir()?);
+    server.set_snapshot_allocator(tessera_composite::snapshot_allocator(
+        std::sync::Arc::clone(device),
+    ));
     // Only per-output DRM targets compose transformed outputs (ADR-0273);
     // elsewhere `[[output]] transform` is diagnosed but not applied.
     server.set_output_transforms_supported(host.name() == "drm");
@@ -306,25 +312,27 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|s| *s > 0.0)
         .unwrap_or_else(|| host.scale());
 
-    // Enumerate launchable `.desktop` entries at startup; the catalog is
-    // rescanned periodically below so package installs/removals appear without
-    // restarting the compositor.
+    // A login session may already enforce RLIMIT_RTTIME before run_loop.
+    // Keep unbounded XDG traversal and icon decoding off the realtime thread
+    // even on the first scan. Builtins cover the first frame until the paced
+    // texture upload publishes the catalog and its cache together.
     let icon_theme = desktop_preferences.icon_theme.clone();
     let icon_scale = effective_icon_scale(Some(effective_scale), host.scale());
-    let launcher_apps = application_catalog(&icon_theme, icon_scale);
-    log::info!(
-        "launcher: {} launchable applications discovered (icon theme: {})",
-        launcher_apps.len(),
-        icon_theme
+    let launcher_apps = Vec::new();
+    let icon_cache = build_builtin_icon_cache(device, icon_scale);
+    let icon_snapshot = IconSnapshot::new();
+    let catalog_wake = capture_worker.wake_handle();
+    let app_scanner = Scanner::spawn(sched::mark_background, move || {
+        capture::signal_completion(&catalog_wake);
+    })?;
+    let mut next_app_scan = std::time::Instant::now();
+    queue_app_scan_parts(
+        server,
+        host,
+        config.as_ref(),
+        &app_scanner,
+        &mut next_app_scan,
     );
-    // Decode each app entry's icon into a gfx texture once, keyed by every
-    // app_id the entry might run as (StartupWMClass, desktop-id stem, icon name)
-    // so the dock can look a running toplevel up by its `app_id`. Both raster
-    // and SVG icons decode in process through `tessera-assets`. The cache owns
-    // the GPU textures and must outlive the shell, so it is declared before it.
-    let decoded_icons = decode_icons(&launcher_apps, &icon_theme, icon_scale);
-    let icon_cache = build_icon_cache(device, &decoded_icons);
-    let icon_snapshot = snapshot_icons(&launcher_apps);
 
     // Compositor chrome, bound to the same device. The core host ships with
     // no chrome of its own; compose it from the components the binary wants.
@@ -468,11 +476,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let hot_zone_policy = shell_client::hot_zone_policy(config.as_ref(), None);
     shell.set_hot_zones(hot_zone_policy.clone());
     shell.add(Box::new(tessera_shell::HotZones::new(hot_zone_policy)));
-    // Register the held-Super switcher last so its selection chrome stacks
-    // above the Dock while the renderer supplies live window previews below.
+    // Interactive screen annotation glass (`ChromeLayer::Annotation`, ADR-0316):
+    // lives above desktop chrome and supports live drawing + click-through pinning.
+    shell.add(Box::new(tessera_shell::ScreenAnnotation::new()));
+    // The held-Super switcher occupies `ChromeLayer::Exclusive` so its
+    // selection chrome stacks above the Dock while the renderer supplies live
+    // window previews below (ADR-0314).
     shell.add(Box::new(tessera_shell::WindowSwitcher::new()));
-    // The privacy indicator is registered last so it stacks above every other
-    // compositor chrome, the switcher and modal prompts included (ADR-0313).
+    // The privacy indicator occupies `ChromeLayer::Privacy` so it stacks above
+    // every other compositor chrome, the switcher and modal prompts included
+    // (ADR-0313, ADR-0314).
     shell.add(Box::new(tessera_shell::PrivacyIndicator::new()));
     // Every transient component is idle at startup. One that already claims
     // visible pixels would veto direct scanout until it changes state, which
@@ -681,6 +694,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         frame_mailbox::<WindowCaptureRequest>(capture_worker.wake_handle());
     let (interaction_domain_observe_tx, interaction_domain_observe_rx) =
         frame_mailbox::<InteractionDomainObserveRequest>(capture_worker.wake_handle());
+    let (desktop_tx, desktop_rx) = frame_mailbox::<DesktopRequest>(capture_worker.wake_handle());
     let (actor_action_tx, actor_action_rx) =
         frame_mailbox::<InteractionDomainActorActionRequest>(capture_worker.wake_handle());
     let (observation_discard_tx, observation_discard_rx) =
@@ -743,6 +757,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             interaction_domain_capture: interaction_domain_capture_tx,
             window_capture: window_capture_tx,
             interaction_domain_observe: interaction_domain_observe_tx,
+            desktop_requests: desktop_tx,
             actor_actions: actor_action_tx,
             observation_discards: observation_discard_tx,
             actor_disconnects: actor_disconnect_tx,
@@ -776,6 +791,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_default(),
     );
     let settings_snapshot = tessera_protocol::SettingsSnapshot {
+        sounds: config.as_ref().map(|c| c.sounds).unwrap_or_default(),
         hot_zones: settings::hot_zone_settings(config.as_ref(), &shell),
         revision: settings_revision,
         input: system_status.input.clone(),
@@ -880,15 +896,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let last_ws_sig: Option<u64> = None;
     let last_interaction_domain_revision: Option<u64> = None;
     let last_outputs_revision: Option<u64> = None;
-    // (outputs_revision, interval); u64::MAX can never be a live revision
-    // on the first call (state starts at 0), forcing a first-frame compute.
-    let cached_presentation_interval: (u64, std::time::Duration) =
-        (u64::MAX, std::time::Duration::from_secs(1));
-    let cached_presentation_groups: (
-        u64,
-        (u64, u64),
-        Vec<tessera_desktop::output::PresentationGroup>,
-    ) = (u64::MAX, (u64::MAX, u64::MAX), Vec::new());
     let vblank_wait_groups: Vec<Vec<String>> = Vec::new();
     let previous_agent_suspended = false;
     let automatically_paused_interaction_domains = std::collections::BTreeSet::new();
@@ -909,17 +916,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let synthetic_pointer_active = false;
     let last_cursor_shape = 0u32;
     let last_cursor_hidden = false;
-    // Runtime application rescan: package managers and user-created desktop
-    // entries become visible in launcher/dock during a long-running session.
-    // The scan decodes icon files — far too slow for the frame loop — so a
-    // worker thread does the reading and decoding, and the main loop only
-    // applies results (GPU texture upload + catalog swap) when they arrive.
-    const APP_RESCAN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
-    let next_app_scan = std::time::Instant::now() + APP_RESCAN_INTERVAL;
-    // Background icon/catalog scan and decode: de-prioritized and pinned off
-    // the frame CPU so a large app catalog never steals the render core. The
-    // loop polls results every iteration, so no wake is needed.
-    let app_scanner = tessera_shell::catalog::Scanner::spawn(sched::mark_background, || {})?;
     let previous_render_at = std::time::Instant::now();
     let agent_activity_sequence = 0;
 
@@ -939,6 +935,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let output_transforms_supported = host.name() == "drm";
     CompositorRuntime {
+        feedback: feedback::Feedback::new(is_preview),
         notif_queue,
         config_path,
         config,
@@ -1000,6 +997,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         retained_output_completions: RetainedOutputCompletions::default(),
         nested_completion: Some(Vec::new()),
         secure_presentation: SecurePresentation::default(),
+        workspace_glow: workspace_glow::WorkspaceGlowState::new(start),
+        last_annotation_revision: 0,
+        last_annotation_bounds: Vec::new(),
         bypass: BypassState {
             primary_plane_state: PrimaryPlaneState::default(),
             direct_outputs: std::collections::BTreeSet::new(),
@@ -1056,6 +1056,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             interaction_domain_capture_rx,
             window_capture_rx,
             interaction_domain_observe_rx,
+            desktop_rx,
             actor_action_rx,
             observation_discard_rx,
             actor_disconnect_rx,
@@ -1067,6 +1068,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             confirm_pick_rx: confirm_pick_control_rx,
             capability_pick_rx: capability_pick_control_rx,
         },
+        desktop: DesktopRuntime::default(),
         prompts: PromptState::default(),
         ipc_idle_inhibits: IdleInhibits::default(),
         journal,
@@ -1078,8 +1080,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         published_space_use,
         last_ws_sig,
         last_outputs_revision,
-        cached_presentation_interval,
-        cached_presentation_groups,
+        presentation_plan: Default::default(),
         vblank_wait_groups,
         damage: DamageTracking::default(),
         presentation: PresentationScheduler::new(),

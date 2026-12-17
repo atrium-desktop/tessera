@@ -9,8 +9,15 @@ const PORTRAIT_SIZE: u32 = super::vrm::ATLAS_SIZE;
 pub fn build(device: &Device, path: &Path) -> Result<Image, Error> {
     let decoded = tessera_image::decode_file(path)
         .map_err(|error| Error::Decode(path.to_path_buf(), error))?;
+    from_image(device, &decoded)
+}
+
+pub(super) fn from_image(
+    device: &Device,
+    decoded: &tessera_image::RgbaImage,
+) -> Result<Image, Error> {
     let fitted = tessera_image::resize_to_fill(
-        &decoded,
+        decoded,
         PORTRAIT_SIZE,
         PORTRAIT_SIZE,
         tessera_image::Filter::Lanczos3,

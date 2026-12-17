@@ -485,6 +485,7 @@ impl App {
                 );
                 self.shell.set_reduced_motion(preferences.reduced_motion);
                 let icon_theme = preferences.icon_theme.clone();
+                self.shell.set_hot_zones(snapshot.hot_zones.resolve());
                 self.shell.set_settings(*snapshot);
                 self.want_scan(Some(icon_theme));
             }

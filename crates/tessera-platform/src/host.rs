@@ -207,22 +207,26 @@ impl RenderTargetCommit {
     }
 }
 
-/// Format/modifier pair accepted by an overlay plane.
+/// Format/modifier pair accepted by a KMS auxiliary plane
+/// (`DRM_PLANE_TYPE_OVERLAY`, ADR-0314).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OverlayFormatInfo {
+pub struct AuxPlaneFormatInfo {
     pub fourcc: u32,
     pub modifiers: Vec<u64>,
 }
 
-/// Compositor-visible capabilities of one KMS overlay plane.
+/// Compositor-visible capabilities of one KMS auxiliary plane
+/// (`DRM_PLANE_TYPE_OVERLAY`, ADR-0314).
 ///
-/// Borrow the current inventory for the duration of the plan. DRM owns the
-/// handles, the modifier lists and the complete-set `TEST_ONLY` proof.
+/// An auxiliary plane is position-neutral hardware: the compositor may place
+/// it above Primary (Overlay) or below Primary (Underlay) when `zpos` ranges
+/// permit. Borrow the current inventory for the duration of the plan. DRM owns
+/// the handles, the modifier lists and the complete-set `TEST_ONLY` proof.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OverlayPlaneInfo<'a> {
+pub struct AuxPlaneInfo<'a> {
     /// Connector name of the output whose CRTC this plane can drive.
     pub output: &'a str,
-    pub formats: &'a [OverlayFormatInfo],
+    pub formats: &'a [AuxPlaneFormatInfo],
     pub zpos: Option<(u64, u64)>,
     pub alpha: bool,
     pub in_fence_fd: bool,
@@ -234,10 +238,10 @@ pub struct OverlayPlaneInfo<'a> {
     pub primary_zpos_for_underlay: Option<u32>,
     /// Alpha formats (`ARGB8888`/`ABGR2101010` class) and modifiers supported
     /// by this output's Primary plane for hole-punched underlay commits.
-    pub primary_alpha_formats: &'a [OverlayFormatInfo],
+    pub primary_alpha_formats: &'a [AuxPlaneFormatInfo],
 }
 
-impl OverlayPlaneInfo<'_> {
+impl AuxPlaneInfo<'_> {
     /// A single plane must satisfy all constraints simultaneously.
     pub fn accepts_buffer(&self, fourcc: u32, modifier: u64, needs_fence: bool) -> bool {
         (!needs_fence || self.in_fence_fd) && self.supports(fourcc, modifier)
@@ -409,11 +413,11 @@ impl Host {
                     .contains(optics_gfx::DeviceFeatures::HIGH_PRIORITY_QUEUE)
                 {
                     log::info!(
-                        "drm: Vulkan graphics queue global priority = {queue_priority} (GPU preemption active)"
+                        "drm: Vulkan graphics queue global priority = {queue_priority} (elevated priority granted)"
                     );
                 } else {
                     log::warn!(
-                        "drm: Vulkan graphics queue global priority = {queue_priority} (GPU preemption unavailable; grant CAP_SYS_NICE to /usr/bin/tessera for HIGH/REALTIME GPU queues)"
+                        "drm: Vulkan graphics queue global priority = {queue_priority} (optional elevated priority unavailable)"
                     );
                 }
                 log::info!(
@@ -854,13 +858,14 @@ impl Host {
         }
     }
 
-    /// Borrow DRM capabilities without cloning per-plane modifier tables.
-    pub fn overlay_planes(&self) -> impl Iterator<Item = OverlayPlaneInfo<'_>> {
+    /// Borrow DRM auxiliary-plane capabilities without cloning per-plane
+    /// modifier tables (ADR-0314).
+    pub fn aux_planes(&self) -> impl Iterator<Item = AuxPlaneInfo<'_>> {
         let drm = match self {
             Self::Nested(_) | Self::Headless(_) => None,
             Self::Drm(host) => Some(host),
         };
-        drm.into_iter().flat_map(|host| host.overlay_planes())
+        drm.into_iter().flat_map(|host| host.aux_planes())
     }
 
     /// Tell the backend which transform the compositor applies to each output
@@ -1252,10 +1257,10 @@ mod tests {
     }
 
     #[test]
-    fn overlay_plane_support_matches_format_and_modifier_pair() {
-        let plane = OverlayPlaneInfo {
+    fn aux_plane_support_matches_format_and_modifier_pair() {
+        let plane = AuxPlaneInfo {
             output: "DP-1",
-            formats: &[OverlayFormatInfo {
+            formats: &[AuxPlaneFormatInfo {
                 fourcc: 0x34325258,
                 modifiers: vec![0, 7],
             }],
@@ -1272,7 +1277,7 @@ mod tests {
         assert!(!plane.supports(0x34325258, 9));
         assert!(!plane.supports(0x34325241, 0));
         assert!(plane.accepts_buffer(0x34325258, 7, true));
-        let no_fence = OverlayPlaneInfo {
+        let no_fence = AuxPlaneInfo {
             in_fence_fd: false,
             ..plane
         };

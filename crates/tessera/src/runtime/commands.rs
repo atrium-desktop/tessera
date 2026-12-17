@@ -20,12 +20,15 @@ pub(super) enum OffloadedSceneLayer {
 
 impl OffloadedSceneLayer {
     pub(super) fn from_placement(
-        placement: &tessera_composite::presentation::OverlayPlacement,
+        placement: &tessera_composite::presentation::AuxPlanePlacement,
     ) -> Self {
-        if placement.underlay {
-            Self::UnderlayHole(placement.surface_id)
-        } else {
-            Self::OverlayWindow(placement.window)
+        match placement.role {
+            tessera_composite::presentation::AuxPlaneRole::BelowPrimary => {
+                Self::UnderlayHole(placement.surface_id)
+            }
+            tessera_composite::presentation::AuxPlaneRole::AbovePrimary => {
+                Self::OverlayWindow(placement.window)
+            }
         }
     }
 }
@@ -36,12 +39,13 @@ pub(super) fn draw_direct_desktop_scene(
     device: &optics_gfx::Device,
     renderer: &mut tessera_composite::Renderer,
     server: &tessera_wayland::Server,
+    wallpaper: Option<&wallpaper::Wallpaper>,
     windows: &[tessera_desktop::window::Window],
     all_windows: &[tessera_desktop::window::Window],
     geometry: RenderGeometry,
     overview: bool,
     overview_progress: f32,
-    overview_emphasis: Option<&std::collections::HashMap<tessera_desktop::window::WindowId, f32>>,
+    overview_layout: Option<&tessera_shell::layout::overview::OverviewLayout>,
     window_switcher: Option<&tessera_shell::component::WindowSwitcherPresentation>,
     scheme: tessera_desktop::settings::ColorScheme,
     shadow_style: tessera_desktop::window::WindowShadowStyle,
@@ -58,13 +62,14 @@ pub(super) fn draw_direct_desktop_scene(
             device,
             renderer,
             server,
+            wallpaper,
             windows,
             all_windows,
             logical_size,
             scale,
             scheme,
             overview_progress,
-            overview_emphasis,
+            overview_layout,
         );
     } else {
         draw_client_scene(

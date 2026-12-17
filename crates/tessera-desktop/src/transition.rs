@@ -36,15 +36,6 @@ pub const SHOW_DESKTOP_SPRING_STIFFNESS: f32 = 260.0;
 pub const SHOW_DESKTOP_VALUE_EPS: f32 = 0.001;
 pub const SHOW_DESKTOP_VELOCITY_EPS: f32 = 0.01;
 
-/// Target opacity for windows pushed toward the four corners during Show Desktop.
-pub const SHOW_DESKTOP_OPACITY: f32 = 0.48;
-
-/// Minimum and maximum visible edge peek (logical pixels) kept inside the
-/// screen corner when a window is pushed aside by Show Desktop.
-pub const SHOW_DESKTOP_MIN_PEEK_PX: i32 = 56;
-pub const SHOW_DESKTOP_MAX_PEEK_PX: i32 = 108;
-pub const SHOW_DESKTOP_PEEK_FRACTION: f32 = 0.22;
-
 /// Fraction of the close flight over which the geometry shrink happens.
 ///
 /// The close animation is not one motion but two: a *scale* that should read as
@@ -448,7 +439,7 @@ pub fn show_desktop_quadrant(
 }
 
 /// Compute the target top-left origin for `window_rect` pushed into `quadrant`
-/// of `output_rect`, keeping a proportional edge peek inside the corner.
+/// of `output_rect`, just beyond both edges of the output.
 #[must_use]
 pub fn show_desktop_corner_target_for_quadrant(
     window_rect: Rect,
@@ -462,22 +453,15 @@ pub fn show_desktop_corner_target_for_quadrant(
         CornerQuadrant::BottomRight => (true, true),
     };
 
-    let peek_x = ((window_rect.size.w as f32 * SHOW_DESKTOP_PEEK_FRACTION).round() as i32)
-        .clamp(SHOW_DESKTOP_MIN_PEEK_PX, SHOW_DESKTOP_MAX_PEEK_PX)
-        .min(window_rect.size.w.max(1));
-    let peek_y = ((window_rect.size.h as f32 * SHOW_DESKTOP_PEEK_FRACTION).round() as i32)
-        .clamp(SHOW_DESKTOP_MIN_PEEK_PX, SHOW_DESKTOP_MAX_PEEK_PX)
-        .min(window_rect.size.h.max(1));
-
     let target_x = if go_right {
-        output_rect.origin.x + output_rect.size.w - peek_x
+        output_rect.origin.x + output_rect.size.w
     } else {
-        output_rect.origin.x - window_rect.size.w + peek_x
+        output_rect.origin.x - window_rect.size.w
     };
     let target_y = if go_bottom {
-        output_rect.origin.y + output_rect.size.h - peek_y
+        output_rect.origin.y + output_rect.size.h
     } else {
-        output_rect.origin.y - window_rect.size.h + peek_y
+        output_rect.origin.y - window_rect.size.h
     };
 
     Point {
@@ -809,29 +793,29 @@ mod tests {
     fn show_desktop_corner_target_pushes_each_quadrant_to_its_nearest_corner() {
         let output = Rect::new(0, 0, 1920, 1080);
 
-        // Top-left window -> pushes toward top-left, bottom-right peeks in.
+        // Each window clears both edges of its assigned corner.
         let tl = Rect::new(100, 80, 600, 400);
         let tl_target = show_desktop_corner_target(tl, output, 0);
-        assert!(tl_target.x < 0 && tl_target.x + tl.size.w > 0);
-        assert!(tl_target.y < 0 && tl_target.y + tl.size.h > 0);
+        assert_eq!(tl_target.x + tl.size.w, 0);
+        assert_eq!(tl_target.y + tl.size.h, 0);
 
         // Top-right window -> pushes toward top-right.
         let tr = Rect::new(1200, 80, 600, 400);
         let tr_target = show_desktop_corner_target(tr, output, 1);
-        assert!(tr_target.x < output.size.w && tr_target.x + tr.size.w > output.size.w);
-        assert!(tr_target.y < 0 && tr_target.y + tr.size.h > 0);
+        assert_eq!(tr_target.x, output.size.w);
+        assert_eq!(tr_target.y + tr.size.h, 0);
 
         // Bottom-left window -> pushes toward bottom-left.
         let bl = Rect::new(100, 600, 600, 400);
         let bl_target = show_desktop_corner_target(bl, output, 2);
-        assert!(bl_target.x < 0 && bl_target.x + bl.size.w > 0);
-        assert!(bl_target.y < output.size.h && bl_target.y + bl.size.h > output.size.h);
+        assert_eq!(bl_target.x + bl.size.w, 0);
+        assert_eq!(bl_target.y, output.size.h);
 
         // Bottom-right window -> pushes toward bottom-right.
         let br = Rect::new(1200, 600, 600, 400);
         let br_target = show_desktop_corner_target(br, output, 3);
-        assert!(br_target.x < output.size.w && br_target.x + br.size.w > output.size.w);
-        assert!(br_target.y < output.size.h && br_target.y + br.size.h > output.size.h);
+        assert_eq!(br_target.x, output.size.w);
+        assert_eq!(br_target.y, output.size.h);
 
         // Maximized / centered windows fan out across all 4 corners via tie-breaker.
         let max_win = Rect::new(0, 0, 1920, 1080);

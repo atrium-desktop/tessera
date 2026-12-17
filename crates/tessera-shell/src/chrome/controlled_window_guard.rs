@@ -116,6 +116,10 @@ impl Default for ControlledWindowGuard {
 }
 
 impl Chrome for ControlledWindowGuard {
+    fn layer(&self) -> crate::ChromeLayer {
+        crate::ChromeLayer::WindowGuard
+    }
+
     fn render(
         &mut self,
         frame: &mut Frame,

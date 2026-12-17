@@ -283,7 +283,7 @@ pub(super) fn add_cursor_plane_to_commit(
 /// `AtomicModeReq`. Keeping this value separately testable catches property
 /// mistakes without a DRM card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct OverlayPlaneRequest {
+pub(super) struct AuxPlaneRequest {
     pub(super) framebuffer: control::framebuffer::Handle,
     pub(super) crtc: crtc::Handle,
     /// `SRC_X/Y/W/H` in 16.16 fixed point: the raw buffer rectangle sampled.
@@ -297,7 +297,7 @@ pub(super) struct OverlayPlaneRequest {
 }
 
 pub(super) fn overlay_plane_request_supported(
-    plane: &OverlayPlaneCapabilities,
+    plane: &AuxPlaneCapabilities,
     source: tessera_primitives::ScanoutSource,
     target: tessera_primitives::Rect,
     zpos: Option<u32>,
@@ -313,20 +313,20 @@ pub(super) fn overlay_plane_request_supported(
 }
 
 pub(super) fn overlay_plane_request(
-    plane: &OverlayPlaneCapabilities,
+    plane: &AuxPlaneCapabilities,
     framebuffer: control::framebuffer::Handle,
     crtc: crtc::Handle,
     source: tessera_primitives::ScanoutSource,
     target: tessera_primitives::Rect,
     zpos: Option<u32>,
     acquire_fence: Option<&OwnedFd>,
-) -> OverlayPlaneRequest {
+) -> AuxPlaneRequest {
     let props = &plane.props;
     debug_assert!(
         overlay_plane_request_supported(plane, source, target, zpos, acquire_fence),
         "overlay plane request must be validated before commit construction"
     );
-    OverlayPlaneRequest {
+    AuxPlaneRequest {
         framebuffer,
         crtc,
         src: (source.x, source.y, source.w, source.h),
@@ -352,7 +352,7 @@ pub(super) fn overlay_plane_request(
 pub(super) fn add_overlay_plane_to_commit(
     request: &mut atomic::AtomicModeReq,
     output: &Output,
-    plane: &OverlayPlaneCapabilities,
+    plane: &AuxPlaneCapabilities,
     framebuffer: control::framebuffer::Handle,
     acquire_fence: Option<&OwnedFd>,
     source: tessera_primitives::ScanoutSource,

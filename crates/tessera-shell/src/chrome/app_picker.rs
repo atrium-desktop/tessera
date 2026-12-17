@@ -289,6 +289,10 @@ impl Default for AppPicker {
 }
 
 impl Chrome for AppPicker {
+    fn layer(&self) -> crate::ChromeLayer {
+        crate::ChromeLayer::Modal
+    }
+
     fn prepare_frame(
         &mut self,
         _input: &Input,

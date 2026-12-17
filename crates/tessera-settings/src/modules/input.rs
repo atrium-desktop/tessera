@@ -10,8 +10,8 @@ use tessera_primitives::input::TouchpadStatus;
 
 use crate::kit::{Callout, ControlState, Group, SliderSpec, Tone, metrics, weight};
 use crate::module::{
-    ApplyPolicy, Kit, ModuleAvailability, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata,
-    PageTint, SettingsModule,
+    ApplyPolicy, Kit, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata, PageTint,
+    SettingsModule,
 };
 
 pub(crate) const INPUT_MODULE_ID: ModuleId = ModuleId::new("input");
@@ -59,7 +59,6 @@ impl SettingsModule for InputModule {
                 "tap", "gesture",
             ],
             apply_policy: ApplyPolicy::Instant,
-            availability: ModuleAvailability::Available,
         }
     }
 

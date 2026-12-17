@@ -24,6 +24,8 @@ mod real_wayland_mcp;
 #[cfg(feature = "window-pacing")]
 mod reference_window_pace;
 #[cfg(feature = "native")]
+mod settings_gestures;
+#[cfg(feature = "native")]
 mod shell_client;
 #[cfg(feature = "native")]
 mod tray_smoke;

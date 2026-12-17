@@ -146,7 +146,7 @@ mod tests {
             width: rect.size.w,
             height: rect.size.h,
             generation: 1,
-            pixels: &[],
+            pixels: tessera_primitives::SurfaceBytes::Cpu(&[]),
             format_opaque: true,
             geometry: SurfaceGeometry {
                 position: rect.origin,

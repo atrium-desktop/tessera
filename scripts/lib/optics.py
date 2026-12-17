@@ -34,8 +34,12 @@ def read_toml(path):
 
 
 def cargo_config():
-    # Cargo prefers the extensionless config when both files exist.
     config = ROOT / ".cargo/config"
+    for path in (config, config.with_suffix(".toml")):
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError("Expected a regular Cargo configuration file")
+    if config.exists() and config.with_suffix(".toml").exists():
+        raise ValueError("both Cargo config files exist; keep only one")
     if not config.exists():
         config = config.with_suffix(".toml")
     return config
@@ -51,11 +55,18 @@ def local_checkout():
     config = cargo_config()
     config_data = read_toml(config) if config.exists() else {}
     patches = config_data.get("patch", {})
+    if OPTICS in patches and OPTICS + ".git" in patches:
+        raise ValueError("duplicate Optics patch sources")
     patch = patches.get(OPTICS, patches.get(OPTICS + ".git"))
+    if (ROOT / ".git").exists():
+        branch = run("git", "branch", "--show-current", capture=True)
+        if (branch == "local") != (patch is not None):
+            raise ValueError("Only the local branch uses the Optics patch. Check the worktree configuration.")
     if patch is None:
-        for key in ("OPTICS_SOURCE_DIR", "OPTICS_BUILD_DIR", "OPTICS_SHADER_DIR", "OPTICS_SC"):
-            if key in config_data.get("env", {}):
-                raise ValueError(f"remove {key} from {config} to build the locked release")
+        for key in config_data.get("env", {}):
+            if not key.startswith("OPTICS_") or key in ("OPTICS_SLANGC", "OPTICS_SPIRV_VAL"):
+                continue
+            raise ValueError(f"remove {key} from {config} to build the locked release")
         return None
     binding = patch.get("optics-build") if isinstance(patch, dict) else None
     path = binding.get("path") if isinstance(binding, dict) else None
@@ -68,15 +79,23 @@ def local_checkout():
         path = entry.get("path") if isinstance(entry, dict) else None
         if not isinstance(path, str) or (ROOT / path).resolve() != local / "crates" / name:
             raise ValueError(f"incomplete Optics patch in {config}, expected {local / 'crates' / name}")
+    env = config_data.get("env", {})
+    for key, expected in (("OPTICS_SOURCE_DIR", local), ("OPTICS_BUILD_DIR", local / "build")):
+        if key in env:
+            value = env[key]
+            if not isinstance(value, dict) or value.get("relative") is not True or (
+                ROOT / value.get("value", "")
+            ).resolve() != expected:
+                raise ValueError(f"{key} does not match the patched Optics checkout")
     return local
 
 
-def resolve_optics(local):
+def resolve_optics(local, *, refresh=False):
     # Check what Cargo actually resolved, including inherited config and unused patches.
-    flags = [] if local else ["--locked"]
+    flags = [] if local and refresh else ["--locked"]
     graph = json.loads(run("cargo", "metadata", "--format-version=1", *flags, capture=True))
     pins = bindings()
-    packages = [p for p in graph["packages"] if p["name"] in pins]
+    packages = [p for p in graph["packages"] if p["name"].startswith("optics-")]
     if not pins or sorted(p["name"] for p in packages) != sorted(pins):
         raise ValueError("missing or duplicate Optics bindings in the Cargo dependency graph")
     if local:

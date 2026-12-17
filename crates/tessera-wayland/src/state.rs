@@ -124,7 +124,7 @@ impl State {
                     (*rec).dmabuf.as_ref().and_then(|db| db.duplicate()),
                 )
             } else {
-                ((*rec).pixels.clone(), None)
+                ((*rec).pixels.to_vec(), None)
             };
             if pixels.is_empty() && dmabuf.is_none() {
                 // Nothing presentable to retain (a window that mapped without
@@ -303,6 +303,7 @@ impl State {
             }
         }
         State {
+            snapshot_allocator: None,
             display,
             authority,
             seats: std::collections::BTreeMap::from([(HUMAN_SEAT, human_seat)]),
@@ -339,6 +340,8 @@ impl State {
             idle_notifications: Vec::new(),
             idle_inhibitors: Vec::new(),
             ipc_idle_inhibit: false,
+            ipc_idle_inhibit_honored: false,
+            idle_inhibited: false,
             known_tools: Vec::new(),
             syncobj_device: None,
             retired_buffer_releases: Vec::new(),
@@ -349,6 +352,7 @@ impl State {
             xdg_foreign_imports: Vec::new(),
             activation_tokens: std::collections::HashMap::new(),
             pending_activation: None,
+            domain_workspaces: Default::default(),
             pending_launch_placements: Vec::new(),
             pending_keyboard_focus: std::collections::BTreeMap::new(),
             pending_pointer_rehit: std::collections::BTreeSet::new(),
@@ -548,6 +552,33 @@ impl State {
     ) -> bool {
         self.authority
             .interaction_domain_observes_window(self.client_view_interaction_domain(client), window)
+    }
+
+    /// Only portal-launched clients participate. Transferring an existing
+    /// human window must never relocate it or consume a desktop launch rule.
+    pub(super) fn place_domain_mirror(&mut self, window: tessera_primitives::WindowId) -> bool {
+        let Some(group) = self.authority.interaction_group_for_window(window) else {
+            return false;
+        };
+        let domain = group.control_interaction_domain;
+        if self.client_initial_interaction_domains.get(&group.client) != Some(&domain) {
+            return false;
+        }
+        let Some(slot) = self.domain_workspaces.get_mut(&domain) else {
+            return false;
+        };
+        if let Some(target) = slot.filter(|id| self.workspaces.workspace(*id).is_some()) {
+            self.workspaces.place_toplevel(target, window);
+        } else {
+            let label = self
+                .authority
+                .interaction_domain(domain)
+                .map(|d| d.label.clone());
+            *slot = self
+                .workspaces
+                .place_toplevel_on_fresh_workspace(self.output, window, label);
+        }
+        true
     }
 
     pub(super) fn register_window(

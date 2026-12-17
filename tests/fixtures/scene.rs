@@ -1,5 +1,7 @@
 //! A controlled SHM producer for both socket-pair tests and live benchmarks.
-//! Uppercase commands advance exactly one frame. Lowercase runs at 60 Hz.
+//! F maps or replaces a whole frame. Only full frames can stream (f).
+//! P is a single centered damage probe for the private overlap test.
+//! ? reads the counter without committing or resetting the stream deadline.
 //! Acknowledgements return the cumulative commit count, never a time estimate.
 use super::*;
 use std::io::{ErrorKind, Read};
@@ -13,8 +15,8 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
     let socket = args.next().ok_or("missing control socket")?;
     if args.next().is_some()
         || !matches!(role.as_str(), "Pattern" | "Cover")
-        || width < 64
-        || height < 16
+        || width < 32
+        || height < 32
         || i64::from(width) * i64::from(height) > 16_777_216
     {
         return Err("expected Pattern or Cover and a valid size up to 16 megapixels".into());
@@ -61,8 +63,6 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
     let mut mode = b'i';
     let mut serial = 0_u64;
     let mut pixels = vec![0; bytes as usize];
-    let mut base = [None; BUFFERS];
-    let mut color = 0;
     while !state.closed {
         // An idle scene still responds to pings and releases. No surface
         // commit or frame callback is issued until the next command.
@@ -84,8 +84,14 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
         if received {
             match cmd[0] {
                 b'q' => break,
-                b'F' | b'C' | b'f' | b'c' | b'i' => mode = cmd[0],
-                _ => return Err("unknown scene command".into()),
+                b'?' => {
+                    queue.roundtrip(&mut state)?;
+                    control.write_all(&serial.to_be_bytes())?;
+                    continue;
+                }
+                b'F' | b'f' | b'i' => mode = cmd[0],
+                b'P' if serial > 0 => mode = b'P',
+                _ => return Err("expected F/f, ?, i, q or P after mapping".into()),
             }
             deadline = Instant::now();
         }
@@ -102,30 +108,26 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
                 .position(|busy| !*busy)
                 .ok_or("no released buffer")?;
             serial += 1;
-            let full = mode.eq_ignore_ascii_case(&b'f') || serial == 1;
+            let patch = mode == b'P';
             let value = 32 + (serial % 192) as u8;
-            if full {
-                color = value;
-            }
             let offset = slot as u64 * bytes as u64;
-            // Bring an older slot up to date before reusing it for a small
-            // commit. Only the top-left marker changes relative to the last frame.
-            if base[slot] != Some(color) {
-                pixels.fill(color);
-                file.write_all_at(&pixels, offset)?;
-                base[slot] = Some(color);
-            }
-            if !full {
-                for y in 0..16 {
-                    file.write_all_at(&[value; 64 * 4], offset + y * width as u64 * 4)?;
+            // The image is authoritative across buffer rotation. A probe
+            // changes only the reported pixels relative to the last commit.
+            let (x, y, w, h) = if patch {
+                let x = (width - 32) / 2;
+                let y = (height - 32) / 2;
+                for row in y..y + 32 {
+                    let start = ((row * width + x) * 4) as usize;
+                    pixels[start..start + 32 * 4].fill(value);
                 }
-            }
-            surface.attach(Some(&buffers[slot]), 0, 0);
-            if full {
-                surface.damage(0, 0, width, height);
+                (x, y, 32, 32)
             } else {
-                surface.damage(0, 0, 64, 16);
-            }
+                pixels.fill(value);
+                (0, 0, width, height)
+            };
+            file.write_all_at(&pixels, offset)?;
+            surface.attach(Some(&buffers[slot]), 0, 0);
+            surface.damage(x, y, w, h);
             state.busy[slot] = true;
             surface.commit();
             if mode.is_ascii_uppercase() {

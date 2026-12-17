@@ -785,6 +785,10 @@ fn render_scrim_corner_band(frame: &mut Frame, width: f32, band: CornerBand, col
 }
 
 impl Chrome for ScreenshotSelector {
+    fn layer(&self) -> crate::ChromeLayer {
+        crate::ChromeLayer::Exclusive
+    }
+
     fn render(
         &mut self,
         frame: &mut Frame,

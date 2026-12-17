@@ -32,6 +32,17 @@ struct KeybindingInvocation {
     super_held: bool,
 }
 
+const OVERVIEW_TRAVEL: f32 = 240.0;
+
+fn overview_swipe_destination(open: bool, dy: f32, cancelled: bool) -> bool {
+    let travel = if open { dy } else { -dy };
+    if cancelled || travel < OVERVIEW_TRAVEL * 0.5 {
+        open
+    } else {
+        !open
+    }
+}
+
 fn keybinding_invocation(
     action: tessera_desktop::keybind::Action,
     cursor: (f32, f32),
@@ -294,11 +305,23 @@ impl CompositorRuntime<'_> {
             // Never run gestures on a locked session; drop the state of any
             // swipe the lock interrupted so the next one starts clean.
             // `process_input` already finishes any active switcher.
-            self.swipe = None;
+            if self
+                .swipe
+                .take()
+                .is_some_and(|s| s.overview_origin.is_some())
+            {
+                self.shell.overview_swipe(None);
+                if self.shell.overview_active() {
+                    self.shell.toggle_overview();
+                }
+            }
             return false;
         }
         match *event {
             G::SwipeBegin { fingers, .. } => {
+                if let Some(previous) = self.swipe.take() {
+                    self.finish_overview_swipe(&previous, true);
+                }
                 let Ok(fingers) = u8::try_from(fingers) else {
                     return false;
                 };
@@ -419,24 +442,28 @@ impl CompositorRuntime<'_> {
                         }
                     }
                     GestureAction::Overview => {
-                        // Up opens the overview, down closes it; fires at
-                        // most once per gesture so a long swipe cannot
-                        // oscillate the picker (ADR-0116).
-                        if !swipe.overview_fired {
+                        if swipe.overview_origin.is_none() {
                             let open = self.shell.overview_active();
-                            if (!open && swipe.dy < -STEP_PX) || (open && swipe.dy > STEP_PX) {
+                            if (open && swipe.dy <= 0.0) || (!open && swipe.dy >= 0.0) {
+                                return true;
+                            }
+                            swipe.overview_origin = Some(open);
+                            if !open {
                                 shell_client::toggle_overview(&mut self.shell, self.server);
-                                swipe.overview_fired = true;
                             }
                         }
+                        // The shell owns the in-flight reveal. Send signed
+                        // travel, independent of the intended modal endpoint.
+                        self.shell.overview_swipe(Some(-swipe.dy / OVERVIEW_TRAVEL));
                     }
                 }
                 true
             }
-            G::SwipeEnd { .. } => {
+            G::SwipeEnd { cancelled, .. } => {
                 let Some(swipe) = self.swipe.take() else {
                     return false;
                 };
+                self.finish_overview_swipe(&swipe, cancelled);
                 if swipe.switcher {
                     self.shell.finish_window_switcher();
                     self.server.finish_window_switcher();
@@ -444,6 +471,17 @@ impl CompositorRuntime<'_> {
                 true
             }
             _ => self.swipe.is_some(),
+        }
+    }
+
+    fn finish_overview_swipe(&mut self, swipe: &SwipeState, cancelled: bool) {
+        if let Some(origin) = swipe.overview_origin {
+            self.shell.overview_swipe(None);
+            if self.shell.overview_active()
+                && !overview_swipe_destination(origin, swipe.dy, cancelled)
+            {
+                self.shell.toggle_overview();
+            }
         }
     }
 
@@ -644,6 +682,21 @@ impl CompositorRuntime<'_> {
                     self.capture.screenshot_freeze.request_open(Some(cursor));
                 }
             }
+            Action::ToggleAnnotation => {
+                if session_locked || !self.host.is_active() {
+                    return;
+                }
+                self.shell.toggle_annotation();
+            }
+            Action::ClearAnnotation => {
+                if session_locked || !self.host.is_active() {
+                    return;
+                }
+                self.shell.clear_annotation();
+            }
+            Action::DestroyAnnotation => {
+                self.shell.destroy_annotation();
+            }
         }
     }
 
@@ -705,6 +758,9 @@ impl CompositorRuntime<'_> {
         work: IterationWork,
     ) -> Result<FrameState, Box<dyn std::error::Error>> {
         let IterationWork {
+            mut events,
+            text,
+            gestures,
             pending_synthetic_input,
         } = work;
         // Process client protocol traffic.
@@ -776,12 +832,12 @@ impl CompositorRuntime<'_> {
         }
         let mut had_input = false;
         let mut non_cursor_input = false;
-        for event in self.host.take_text_input() {
+        for event in text {
             had_input = true;
             non_cursor_input = true;
             self.server.text_input_event(&event);
         }
-        for event in self.host.take_pointer_gestures() {
+        for event in gestures {
             had_input = true;
             non_cursor_input = true;
             // Swipes claimed by the gesture map (built-in defaults plus
@@ -812,7 +868,7 @@ impl CompositorRuntime<'_> {
         let mut shell_scroll = (0.0_f32, 0.0_f32);
         let mut shell_scroll_pixels = (0.0_f32, 0.0_f32);
         let pointer_before = self.input_acc.cursor;
-        let mut events = self.host.take_input();
+        let mut route_down = [self.input_acc.mouse_down[0], self.input_acc.mouse_down[1]];
         let pointer_motion_only = !events.is_empty()
             && events.iter().all(|event| {
                 matches!(
@@ -1182,6 +1238,13 @@ impl CompositorRuntime<'_> {
                         route_cursor = (x, y);
                         let captured =
                             !session_locked && self.shell.captures_pointer_at(x, y, display);
+                        if route_down.contains(&true) {
+                            self.shell.route_hot_zone_pointer(
+                                display,
+                                captured.then_some(route_cursor),
+                                route_down,
+                            );
+                        }
                         if captured {
                             if !self.chrome_pointer_captured {
                                 forwarded.push(PointerLeave);
@@ -1198,13 +1261,21 @@ impl CompositorRuntime<'_> {
                         }
                         self.chrome_pointer_captured = captured;
                     }
-                    PointerButton { state, .. } => {
+                    PointerButton { button, state } => {
                         let captured = !session_locked
                             && self.shell.captures_pointer_at(
                                 route_cursor.0,
                                 route_cursor.1,
                                 display,
                             );
+                        if matches!(button, 0x110 | 0x111) {
+                            route_down[(button - 0x110) as usize] = state.is_pressed();
+                            self.shell.route_hot_zone_pointer(
+                                display,
+                                captured.then_some(route_cursor),
+                                route_down,
+                            );
+                        }
                         if self.synthetic_pointer_active {
                             if !captured {
                                 forwarded.push(
@@ -1284,6 +1355,7 @@ impl CompositorRuntime<'_> {
                     PointerLeave => {
                         self.synthetic_pointer_active = false;
                         route_cursor = (-1.0, -1.0);
+                        self.shell.route_hot_zone_pointer(display, None, route_down);
                         self.chrome_pointer_captured = false;
                         forwarded.push(PointerLeave);
                     }
@@ -1325,6 +1397,11 @@ impl CompositorRuntime<'_> {
             }
         }
 
+        if self.drain_desktop_requests(had_input) {
+            had_input = true;
+            non_cursor_input = true;
+            self.damage.mark_chrome_dirty();
+        }
         // Apply scoped synthetic actions only after physical input has updated
         // xkb modifier state. The target-local batch was authorized on the IPC
         // thread; this main-loop pass validates live geometry, z-order, and

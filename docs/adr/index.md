@@ -320,3 +320,13 @@ fit together, see [Architecture](../explanation/architecture.md).
 | [0311](0311-functional-data-tree-crate-owned-assets-and-declarative-destdir-install.md) | Functional `data/` Tree, Crate-Owned Embedded Assets, and Declarative `DESTDIR` Staging (supersedes [0241](0241-system-mirrors-the-install-prefix.md), amends [0069](0069-documentation-owned-installation-and-throwaway-development-staging.md)) | Accepted |
 | [0312](0312-glance-hud-moments-and-a-clicked-card.md) | The Glance HUD Shows Moments and a Clicked Card at Its Mount (amends [0255](0255-pure-dock-and-transient-glance-hud.md), [0214](0214-tiered-system-readings-and-a-barrier-only-at-the-end.md), [0213](0213-flat-chrome-and-removal-of-the-status-hud.md)) | Accepted |
 | [0313](0313-privacy-indicator-outranks-every-presentation.md) | The Privacy Indicator Outranks Every Presentation (amends [0128](0128-peer-identity-bound-built-in-scopes-and-capture-indicator.md), [0216](0216-audio-subsystem-owns-both-directions-and-capture-is-a-privacy-reading.md), [0312](0312-glance-hud-moments-and-a-clicked-card.md)) | Accepted |
+| [0314](0314-aux-plane-roles-and-explicit-chrome-layering.md) | Auxiliary Plane Roles (`AbovePrimary` / `BelowPrimary`) and Explicit Shell `ChromeLayer` Z-Order (amends [0021](0021-chrome-component-trait.md), [0236](0236-overlay-placement-is-a-pure-state-machine.md), [0291](0291-unified-per-output-plane-assignment-and-default-bypass.md)) | Accepted |
+| [0315](0315-minimalist-cool-white-workspace-edge-glow.md) | Minimalist Cool-White Workspace Perimeter Glow on Primary Composition | Accepted |
+| [0316](0316-live-screen-annotation-glass.md) | Live Screen Annotation Glass (`Destroyed` / `Editing` / `Pinned`) on Primary Composition | Accepted |
+| [0317](0317-computer-use-scopes-and-desktop-handoff.md) | Computer-use scopes and temporary desktop handoff | Accepted |
+| [0318](0318-semantic-session-feedback-and-native-playback.md) | Semantic session feedback and native playback | Accepted |
+| [0319](0319-overview-justified-rows-and-direct-manipulation.md) | Overview justified rows and direct manipulation | Accepted |
+| [0320](0320-workspace-sound-timing-and-settings.md) | Workspace sound timing and persistent sound preferences | Accepted |
+| [0321](0321-screen-relative-overview-placement.md) | Screen-relative overview placement | Accepted |
+| [0322](0322-overview-layout-lifetime.md) | Overview layout lifetime and dense placement | Accepted |
+| [0323](0323-shm-snapshot-storage.md) | Retain mutable SHM snapshots in renderer-provided storage | Accepted |

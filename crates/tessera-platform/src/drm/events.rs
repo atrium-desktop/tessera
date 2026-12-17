@@ -112,7 +112,7 @@ impl DrmBackend {
         }
         let deadline = timeout.and_then(|value| std::time::Instant::now().checked_add(value));
         loop {
-            if !self.poll_round(poll_ms_remaining(deadline)) {
+            if !self.poll_round(deadline) {
                 return false;
             }
             if !require_flip || self.pending_flips.is_empty() || deadline_passed(deadline) {
@@ -124,7 +124,7 @@ impl DrmBackend {
     /// One poll + dispatch round over the seat, card, input, hotplug, and
     /// Wayland server fds. Returns `false` when the backend has failed and
     /// the loop must exit.
-    pub(super) fn poll_round(&mut self, timeout_ms: i32) -> bool {
+    pub(super) fn poll_round(&mut self, deadline: Option<std::time::Instant>) -> bool {
         let seat_fd = match self.seat.borrow_mut().get_fd() {
             Ok(fd) => fd.as_raw_fd(),
             Err(error) => {
@@ -189,15 +189,7 @@ impl DrmBackend {
                 secondary_stage_polls.push((offset, poll_idx));
             }
         }
-        let ready = unsafe {
-            libc::poll(
-                self.poll_fds.as_mut_ptr(),
-                self.poll_fds.len() as _,
-                timeout_ms,
-            )
-        };
-        if ready < 0 {
-            let error = std::io::Error::last_os_error();
+        if let Err(error) = crate::poll::poll_until(&mut self.poll_fds, deadline) {
             if error.kind() == std::io::ErrorKind::Interrupted {
                 return true;
             }

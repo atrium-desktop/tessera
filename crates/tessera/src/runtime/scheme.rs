@@ -24,35 +24,6 @@ pub(super) fn overview_scrim(scheme: ColorScheme) -> (u8, u8, u8) {
     (r, g, b)
 }
 
-/// Top Spaces rail shelf fill and bottom hairline divider, sourced from
-/// `Design::for_scheme(scheme)` (`SurfaceRole::FloatingPanel`) and faded by
-/// `progress`.
-pub(super) fn overview_rail_shelf(scheme: ColorScheme, progress: f32) -> (u32, u32) {
-    let t = progress.clamp(0.0, 1.0);
-    let design = tessera_design::Design::for_scheme(scheme);
-    let style = design
-        .surfaces
-        .for_role(tessera_design::SurfaceRole::FloatingPanel);
-    let shelf = style
-        .body
-        .with_alpha((f32::from(style.body.a()) * 0.78 * t).round() as u8)
-        .raw();
-    let divider = style
-        .border
-        .with_alpha((f32::from(style.border.a()) * t).round() as u8)
-        .raw();
-    (shelf, divider)
-}
-
-/// Overview outer drop-shadow ink, sourced from `Design::colors.shadow_ink`.
-pub(super) fn overview_shadow_color(scheme: ColorScheme, alpha: u8) -> u32 {
-    tessera_design::Design::for_scheme(scheme)
-        .colors
-        .shadow_ink
-        .with_alpha(alpha)
-        .raw()
-}
-
 /// Base RGB of the window-switcher scrim; the caller scales its alpha by the
 /// switcher's visibility.
 pub(super) fn window_switcher_scrim(scheme: ColorScheme) -> (u8, u8, u8) {

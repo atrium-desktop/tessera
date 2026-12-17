@@ -1533,13 +1533,18 @@ impl DrmBackend {
             return Err(self.commit_error(error));
         }
 
+        let commit_returned = crate::drm::FlipTiming::trace_return();
         self.cursor_plane_active = self.cursor_state.is_some();
         if self.cursor_plane_active {
             self.hardware_cursor_failures = 0;
         }
         let slot = &mut self.slots[output_index];
-        slot.flip_timing
-            .submitted(commit_started, None, overlay_scanout.acquire_fence.take());
+        slot.flip_timing.submitted(
+            commit_started,
+            commit_returned,
+            None,
+            overlay_scanout.acquire_fence.take(),
+        );
         if let Some(unretired) = slot.retiring_overlay.take() {
             log::warn!(
                 "drm: leaking retired overlay scanout on {} (plane {:?}) after a lost page-flip event",

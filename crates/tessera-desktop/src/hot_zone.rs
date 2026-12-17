@@ -196,9 +196,7 @@ pub enum HotZoneTarget {
     Notifications,
     /// Pivot application launcher / intent surface.
     Pivot,
-    /// Toggle macOS-style Show Desktop (glide visible windows semi-transparently
-    /// toward the four screen corners to reveal the desktop, or smoothly restore
-    /// them).
+    /// Slide windows off screen to reveal the desktop, or restore them.
     ShowDesktop,
 }
 
@@ -342,13 +340,16 @@ impl EdgePosition {
 pub struct SheetAnchor {
     pub edge: DockPosition,
     pub position: EdgePosition,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub corner: bool,
 }
 
 impl Default for SheetAnchor {
     fn default() -> Self {
         Self {
             edge: DockPosition::Top,
-            position: EdgePosition::End,
+            position: EdgePosition::After,
+            corner: false,
         }
     }
 }
@@ -388,17 +389,21 @@ impl HotZoneBinding {
 
     fn anchor(self) -> SheetAnchor {
         use HotZoneSlot::*;
-        let (edge, position) = match self.slot {
-            TopLeft => (DockPosition::Top, EdgePosition::Start),
-            TopRight => (DockPosition::Top, EdgePosition::End),
-            BottomLeft => (DockPosition::Bottom, EdgePosition::Start),
-            BottomRight => (DockPosition::Bottom, EdgePosition::End),
-            Top => (DockPosition::Top, self.position),
-            Bottom => (DockPosition::Bottom, self.position),
-            Left => (DockPosition::Left, self.position),
-            Right => (DockPosition::Right, self.position),
+        let (edge, position, corner) = match self.slot {
+            TopLeft => (DockPosition::Top, EdgePosition::Start, true),
+            TopRight => (DockPosition::Top, EdgePosition::End, true),
+            BottomLeft => (DockPosition::Bottom, EdgePosition::Start, true),
+            BottomRight => (DockPosition::Bottom, EdgePosition::End, true),
+            Top => (DockPosition::Top, self.position, false),
+            Bottom => (DockPosition::Bottom, self.position, false),
+            Left => (DockPosition::Left, self.position, false),
+            Right => (DockPosition::Right, self.position, false),
         };
-        SheetAnchor { edge, position }
+        SheetAnchor {
+            edge,
+            position,
+            corner,
+        }
     }
 }
 
@@ -415,10 +420,7 @@ impl HotZoneSettings {
     /// Both presenters derive placement from the same ordered bindings.
     #[must_use]
     pub fn sheet_anchors(&self) -> SheetAnchors {
-        self.bindings
-            .as_deref()
-            .map(HotZonePolicy::anchors_for)
-            .unwrap_or_default()
+        self.resolve().sheet_anchors()
     }
 
     #[must_use]
@@ -468,8 +470,8 @@ impl Default for HotZonePolicy {
 }
 
 impl HotZonePolicy {
-    /// The top-right corner is also available on small screens where the
-    /// end tab does not fit. It is a shortcut to the same pair of sheets.
+    /// The top edge right-of-center (`After`, 2/3 along 1200–1799 px edges)
+    /// hosts the shared Control Center / Notifications click target.
     #[must_use]
     pub fn with_dock_position(dock_position: DockPosition) -> Self {
         use HotZoneSlot::*;
@@ -477,7 +479,7 @@ impl HotZonePolicy {
         let dock = HotZoneSlot::from_dock_position(dock_position);
         let glance = if dock == Top { Bottom } else { Top };
         let shared = HotZoneBinding {
-            position: EdgePosition::End,
+            position: EdgePosition::After,
             secondary: Some(Notifications),
             ..HotZoneBinding::new(Top, ControlCenter)
         };
@@ -489,11 +491,6 @@ impl HotZonePolicy {
                 HotZoneBinding::new(glance, GlanceHud),
                 HotZoneBinding::new(TopLeft, Overview),
                 shared,
-                HotZoneBinding {
-                    slot: TopRight,
-                    position: EdgePosition::Center,
-                    ..shared
-                },
                 HotZoneBinding::new(BottomRight, ShowDesktop),
             ],
         }
@@ -696,21 +693,25 @@ mod tests {
     }
 
     #[test]
-    fn defaults_share_the_outer_top_slot_and_the_corner_shortcut() {
+    fn defaults_bind_control_center_to_top_after_without_top_right_corner() {
         use HotZoneTarget::*;
         let policy = HotZonePolicy::default();
         let mut shared = policy.bindings.iter().filter(|b| b.target == ControlCenter);
-        for (slot, position) in [
-            (HotZoneSlot::Top, EdgePosition::End),
-            (HotZoneSlot::TopRight, EdgePosition::Center),
-        ] {
-            let b = shared.next().unwrap();
-            assert_eq!(
-                (b.slot, b.position, b.secondary, b.trigger),
-                (slot, position, Some(Notifications), HotZoneTrigger::Click)
-            );
-        }
+        let b = shared.next().unwrap();
+        assert_eq!(
+            (b.slot, b.position, b.secondary, b.trigger),
+            (
+                HotZoneSlot::Top,
+                EdgePosition::After,
+                Some(Notifications),
+                HotZoneTrigger::Click,
+            )
+        );
         assert!(shared.next().is_none());
+        assert_eq!(
+            policy.binding_for(HotZoneSlot::TopRight, EdgePosition::Center),
+            None
+        );
         assert_eq!(policy.sheet_anchors(), SheetAnchors::default());
     }
 
@@ -734,14 +735,16 @@ mod tests {
             anchors.controls,
             SheetAnchor {
                 edge: DockPosition::Left,
-                position: EdgePosition::After
+                position: EdgePosition::After,
+                corner: false,
             }
         );
         assert_eq!(
             anchors.notifications,
             SheetAnchor {
                 edge: DockPosition::Bottom,
-                position: EdgePosition::Start
+                position: EdgePosition::Start,
+                corner: true,
             }
         );
     }

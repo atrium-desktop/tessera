@@ -344,6 +344,7 @@ fn apply_action(state: &mut State, action: SettingsAction) -> Result<(), String>
             state.snapshot.preferences = preferences;
             state.snapshot.material = Some(resolved);
         }
+        SettingsAction::SetSounds { settings } => state.snapshot.sounds = settings,
         SettingsAction::SetIdle { settings } => {
             state.snapshot.idle = settings;
         }
@@ -523,6 +524,7 @@ fn snapshot_desktop() -> SettingsSnapshot {
         material: Some(resolve_material(preferences.material, [])),
         preferences,
         idle: IdleSettings::default(),
+        sounds: Default::default(),
         dock: DockSettings::default(),
         wallpaper: WallpaperSettings::default(),
     }
@@ -631,6 +633,7 @@ fn snapshot_laptop() -> SettingsSnapshot {
         material: Some(material),
         preferences,
         idle: IdleSettings::default(),
+        sounds: Default::default(),
         dock: DockSettings::default(),
         wallpaper: WallpaperSettings::default(),
     }
@@ -667,6 +670,7 @@ fn snapshot_minimal() -> SettingsSnapshot {
         material: Some(resolve_material(preferences.material, [])),
         preferences,
         idle: IdleSettings::default(),
+        sounds: Default::default(),
         dock: DockSettings::default(),
         wallpaper: WallpaperSettings::default(),
     }

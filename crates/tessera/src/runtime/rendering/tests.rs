@@ -397,3 +397,227 @@ fn analytic_soft_window_shadow_darkens_outer_skirt_and_preserves_caster_interior
         "analytic shadow must darken the outer skirt below the window: {skirt:?}"
     );
 }
+
+#[test]
+fn clipped_preview_shadow_matches_full_draw_under_opaque_foreground() {
+    use tessera_primitives::Rect;
+    let Ok(device) = optics_gfx::Device::new(true, &[], &[], 0) else {
+        return;
+    };
+    let surface = optics_gfx::Surface::offscreen(&device, 320, 240).unwrap();
+    let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
+    let cell = Rect::new(80, 52, 120, 80);
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let mut render = |clip: bool| {
+            let mut frame = surface.begin_frame().unwrap();
+            let session = begin_opaque_frame(
+                &mut canvas,
+                &mut frame,
+                optics_gfx::rgba(255, 255, 255, 255),
+            )
+            .unwrap();
+            let mut stack = PreviewOcclusion::default();
+            if clip {
+                stack.cover(Rect::new(140, -40, 180, 320), 15.0);
+            }
+            let shadow = PreviewShadow::plan(&mut stack, cell, 0.75, scale, 1.0).unwrap();
+            assert_eq!(shadow.clip.is_some(), clip);
+            shadow.draw(
+                &session,
+                cell,
+                12.0,
+                optics_gfx::rgba(0, 0, 0, shadow.alpha),
+            );
+            session.fill_rrect(
+                140.0,
+                -40.0,
+                180.0,
+                320.0,
+                15.0,
+                0.0,
+                optics_gfx::rgba(70, 120, 150, 255),
+            );
+            session.end().unwrap();
+            frame.submit().unwrap().present().unwrap();
+            let mut pixels = vec![0u8; 320 * 240 * 4];
+            surface.read_pixels(&mut pixels).unwrap();
+            pixels
+        };
+        let full = render(false);
+        let clipped = render(true);
+        assert!(full[(135 * 320 + 100) * 4] < 240);
+        assert!(
+            full.iter().zip(&clipped).all(|(a, b)| a.abs_diff(*b) <= 1),
+            "scale {scale}"
+        );
+    }
+}
+
+#[test]
+fn preview_shadow_keeps_exposed_halo_when_caster_is_hidden() {
+    use tessera_primitives::Rect;
+    let mut stack = PreviewOcclusion::default();
+    let cell = Rect::new(0, 0, 120, 80);
+    assert!(PreviewShadow::plan(&mut stack, cell, 0.0, 1.25, 0.0).is_none());
+    let plan = PreviewShadow::plan(&mut stack, cell, 0.0, 1.25, 1.0).unwrap();
+    assert!(plan.clip.is_none());
+    stack.cover(Rect::new(-100, -100, 320, 182), 0.0);
+    assert_eq!(stack.visible(cell), None);
+    let halo = PreviewShadow::plan(&mut stack, cell, 0.0, 1.25, 1.0).unwrap();
+    let clip = halo.clip.unwrap();
+    assert_eq!(clip.origin.y, 81);
+    assert!(clip.origin.y + clip.size.h >= 123);
+    stack.cover(Rect::new(-100, 79, 320, 120), 0.0);
+    assert!(PreviewShadow::plan(&mut stack, cell, 0.0, 1.25, 1.0).is_none());
+}
+
+#[test]
+fn preview_scissor_keeps_rounding_and_disjoint_visible_edges() {
+    use tessera_primitives::Rect;
+    let mut stack = PreviewOcclusion::default();
+    let cell = Rect::new(0, 0, 100, 60);
+    stack.cover(cell, 2.25);
+    assert_eq!(stack.visible(cell), Some(cell));
+    assert_eq!(stack.visible(Rect::new(4, 4, 92, 52)), None);
+    assert_eq!(
+        stack.visible(Rect::new(0, 4, 80, 42)),
+        Some(Rect::new(0, 4, 2, 42))
+    );
+    stack.cover(Rect::new(40, -10, 80, 90), 0.0);
+    assert_eq!(stack.visible(cell), Some(Rect::new(0, 0, 41, 60)));
+}
+
+#[test]
+fn preview_cover_stays_inside_antialiased_round_corners() {
+    use tessera_primitives::Rect;
+    for radius in [0.0_f32, 0.25, 2.25, 12.0, 24.5, 50.0] {
+        let mut stack = PreviewOcclusion::default();
+        stack.cover(Rect::new(-50, -50, 100, 100), radius);
+        let cover = stack.covers[0];
+        let inset = (cover.origin.x + 50) as f32;
+        let q = radius - inset;
+        let distance = q.max(0.0) * std::f32::consts::SQRT_2 + q.min(0.0) - radius;
+        assert!(distance <= -0.5);
+        assert_eq!(cover.size.w, 100 - 2 * inset as i32);
+        assert_eq!(cover.size.h, cover.size.w);
+    }
+}
+
+#[test]
+fn preview_scissor_never_discards_gaps_under_fragment_pressure() {
+    use tessera_primitives::{Point, Rect};
+    let mut stack = PreviewOcclusion::default();
+    for i in 0..100 {
+        stack.cover(Rect::new(2 * i, -1, 3, 12), 0.0);
+    }
+    let visible = stack.visible(Rect::new(0, 0, 200, 10)).unwrap();
+    for i in 0..100 {
+        assert!(visible.contains(Point { x: 2 * i, y: 5 }));
+    }
+}
+
+#[test]
+fn preview_pixel_projection_preserves_shared_and_offscreen_edges() {
+    use tessera_primitives::Rect;
+    for scale in [0.75, 1.0, 1.25, 1.5, 1.75, 2.0] {
+        let a = preview_pixels(Rect::new(-3, 7, 14, 11), scale);
+        let b = preview_pixels(Rect::new(11, 7, 5, 11), scale);
+        assert!(a.origin.x < 0);
+        assert_eq!(a.origin.x + a.size.w, b.origin.x);
+        assert_eq!(a.union(b), preview_pixels(Rect::new(-3, 7, 19, 11), scale));
+    }
+}
+
+#[test]
+fn split_preview_preserves_rounded_image_under_a_smaller_opaque_window() {
+    use tessera_primitives::Rect;
+    let Ok(device) = optics_gfx::Device::new(true, &[], &[], 0) else {
+        return;
+    };
+    let surface = optics_gfx::Surface::offscreen(&device, 320, 240).unwrap();
+    let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
+    let bytes: Vec<_> = (0..128 * 96)
+        .flat_map(|i| [(i % 128) as u8, (i / 128) as u8, 200, 255])
+        .collect();
+    let image =
+        optics_gfx::Image::from_bytes(&device, 128, 96, optics_gfx::Format::Bgra8Unorm, &bytes)
+            .unwrap();
+    let cell = Rect::new(20, 20, 280, 200);
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let radius = scale * 9.0;
+        let mut render = |split: bool| {
+            let mut frame = surface.begin_frame().unwrap();
+            let session = begin_opaque_frame(
+                &mut canvas,
+                &mut frame,
+                optics_gfx::rgba(255, 255, 255, 255),
+            )
+            .unwrap();
+            let mut stack = PreviewOcclusion::default();
+            if split {
+                stack.cover(Rect::new(30, 30, 260, 180), radius);
+            }
+            let clips = stack.preview_clips(cell);
+            assert_eq!(clips.iter().flatten().count(), if split { 4 } else { 1 });
+            for clip in clips.into_iter().flatten() {
+                session.save();
+                session.clip_rect(
+                    clip.origin.x as f32,
+                    clip.origin.y as f32,
+                    clip.size.w as f32,
+                    clip.size.h as f32,
+                );
+                let dst = (20.0, 20.0, 280.0, 200.0);
+                session.draw_image_with(
+                    &image,
+                    dst,
+                    &optics_gfx::ImageDrawOpts {
+                        clip: Some(dst),
+                        clip_radii: optics_gfx::CornerRadii::uniform(radius),
+                        ..Default::default()
+                    },
+                );
+                session.restore();
+            }
+            session.fill_rrect(
+                30.0,
+                30.0,
+                260.0,
+                180.0,
+                radius,
+                0.0,
+                optics_gfx::rgba(70, 120, 150, 255),
+            );
+            session.end().unwrap();
+            frame.submit().unwrap().present().unwrap();
+            let mut pixels = vec![0; 320 * 240 * 4];
+            surface.read_pixels(&mut pixels).unwrap();
+            pixels
+        };
+        assert!(
+            render(false)
+                .iter()
+                .zip(render(true))
+                .all(|(a, b)| a.abs_diff(b) <= 1)
+        );
+    }
+}
+
+#[test]
+fn preview_split_is_bounded_and_falls_back_conservatively() {
+    use tessera_primitives::Rect;
+    let cell = Rect::new(0, 0, 320, 240);
+    let mut stack = PreviewOcclusion::default();
+    let single = [Some(cell), None, None, None];
+    assert_eq!(stack.preview_clips(cell), single);
+    stack.cover(Rect::new(80, 80, 20, 20), 0.0);
+    assert_eq!(stack.preview_clips(cell), single);
+
+    let mut stack = PreviewOcclusion::default();
+    for i in 0..5 {
+        stack.cover(Rect::new(1 + 64 * i, -1, 62, 242), 0.0);
+    }
+    assert_eq!(stack.preview_clips(cell), single);
+    stack.cover(Rect::new(-1, -1, 322, 242), 0.0);
+    assert_eq!(stack.preview_clips(cell), [None; 4]);
+}

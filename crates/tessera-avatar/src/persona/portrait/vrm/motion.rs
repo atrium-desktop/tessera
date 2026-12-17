@@ -238,6 +238,27 @@ impl MotionLibrary {
             .map(|playback| self.clips[playback.clip].source.name.as_str())
     }
 
+    pub(crate) fn bind_idle(&mut self, binding: &crate::persona::portrait::Binding) {
+        use crate::persona::portrait::Binding;
+        let mut pool = Vec::new();
+        if let Binding::Clip(name) = binding
+            && let Some(&i) = self.by_name.get(name)
+            && self.clips[i].source.kind == MotionKind::Idle
+        {
+            pool.push(i);
+        }
+        if pool.is_empty() && *binding != Binding::Off {
+            pool.extend(
+                self.clips
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| (c.source.kind == MotionKind::Idle).then_some(i)),
+            );
+        }
+        self.idle = ShuffleBag::new(pool);
+        self.select_next_idle();
+    }
+
     pub(crate) fn play(&mut self, name: &str) -> bool {
         let Some(&clip) = self.by_name.get(name) else {
             return false;

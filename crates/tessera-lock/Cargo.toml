@@ -26,7 +26,7 @@ test = true
 tessera-config.workspace = true
 tessera-design.workspace = true
 tessera-avatar = { workspace = true, features = ["persona"] }
-tessera-wallpaper.workspace = true
+tessera-wallpaper = { workspace = true, features = ["renderer"] }
 ash.workspace = true
 tessera-env.workspace = true
 optics-gfx.workspace = true

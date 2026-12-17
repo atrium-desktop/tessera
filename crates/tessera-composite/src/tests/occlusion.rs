@@ -44,7 +44,7 @@ fn repaired_images_equal_full_render_through_move_and_fade() {
         let back = [i as u8 * 12, 0, 24, 255].repeat(80 * 60);
         let mut video = shm_frame(80, 60, SurfaceGeometry::default(), &[], true);
         video.generation = i;
-        video.pixels = &back;
+        video.pixels = tessera_primitives::SurfaceBytes::Cpu(&back);
         let mut window = shm_frame(
             49,
             37,
@@ -60,7 +60,7 @@ fn repaired_images_equal_full_render_through_move_and_fade() {
             true,
         );
         window.id = 2;
-        window.pixels = &front;
+        window.pixels = tessera_primitives::SurfaceBytes::Cpu(&front);
         window.format_opaque = true;
         let frames = [video, window];
         let damage = delta(&mut tracker, &frames, scale, size);
@@ -110,10 +110,10 @@ fn raw_texture_transforms_match_upright_pixels_including_crop_and_clip() {
             };
             let mut raw = shm_frame(12, 10, geometry, &[], true);
             raw.geometry.transform = t;
-            raw.pixels = &pixels;
+            raw.pixels = tessera_primitives::SurfaceBytes::Cpu(&pixels);
             raw.generation = 1 + i as u64;
             let mut expected = shm_frame(w, h, geometry, &[], true);
-            expected.pixels = &upright;
+            expected.pixels = tessera_primitives::SurfaceBytes::Cpu(&upright);
             expected.generation = raw.generation;
             draw_two(&mut transformed, &device, &[raw], &FrameDamage::Full);
             draw_two(&mut reference, &device, &[expected], &FrameDamage::Full);
@@ -168,10 +168,10 @@ fn fragmented_cover_matches_full_blending_on_every_reused_image() {
         let back = [20 * i, 32, 64, 255].repeat(96 * 64);
         let mut video = shm_frame(96, 64, SurfaceGeometry::default(), &[], true);
         video.generation = u64::from(i);
-        video.pixels = &back;
+        video.pixels = tessera_primitives::SurfaceBytes::Cpu(&back);
         let mut cover = shm_frame(96, 64, SurfaceGeometry::default(), &[], true);
         cover.id = 2;
-        cover.pixels = &pixels;
+        cover.pixels = tessera_primitives::SurfaceBytes::Cpu(&pixels);
         cover.opaque_region = Some(&islands);
         let mut frames = [video, cover];
         let damage = delta(&mut tracker, &frames, 1.0, size);
@@ -204,7 +204,7 @@ fn hidden_only_commit_is_visible_after_exposure_without_a_new_client_commit() {
     changed[offset + 2] = 255;
     let front = [80u8, 0, 0, 255].repeat(50 * 60);
     let mut video = shm_frame(100, 80, SurfaceGeometry::default(), &[], true);
-    video.pixels = &back;
+    video.pixels = tessera_primitives::SurfaceBytes::Cpu(&back);
     let mut window = shm_frame(
         50,
         60,
@@ -216,14 +216,14 @@ fn hidden_only_commit_is_visible_after_exposure_without_a_new_client_commit() {
         true,
     );
     window.id = 2;
-    window.pixels = &front;
+    window.pixels = tessera_primitives::SurfaceBytes::Cpu(&front);
     window.format_opaque = true;
     let mut frames = [video, window];
     let damage = delta(&mut tracker, &frames, 1.0, size);
     draw_two(&mut target, &device, &frames, &damage);
     let patch = [Rect::new(40, 31, 1, 1)];
     frames[0].generation += 1;
-    frames[0].pixels = &changed;
+    frames[0].pixels = tessera_primitives::SurfaceBytes::Cpu(&changed);
     frames[0].damage = &patch;
     frames[0].damage_full = false;
     assert_eq!(delta(&mut tracker, &frames, 1.0, size), FrameDamage::None);
@@ -232,4 +232,36 @@ fn hidden_only_commit_is_visible_after_exposure_without_a_new_client_commit() {
     draw_two(&mut target, &device, &frames, &damage);
     let actual = target.pixels();
     assert_eq!(&actual[offset..offset + 4], &[255, 0, 0, 255]);
+}
+
+#[test]
+fn preview_cover_requires_the_current_cached_opaque_root() {
+    use tessera_primitives::{Rect, WindowId};
+    let device = optics_gfx::Device::new(true, &[], &[], 2).unwrap();
+    let mut target = OffscreenTarget::new(&device, (32, 20), 1.0, true);
+    let id = WindowId(3);
+    let source = Rect::new(0, 0, 32, 20);
+    let pixels = [255; 32 * 20 * 4];
+    let mut client = shm_frame(32, 20, SurfaceGeometry::default(), &[], true);
+    client.window = Some(id);
+    client.pixels = tessera_primitives::SurfaceBytes::Cpu(&pixels);
+    client.format_opaque = true;
+    let covers = |renderer: &Renderer, frame: &SurfacePixels<'_>, rect| {
+        let batch = PreviewSurfaces::new(&[1], std::slice::from_ref(frame), &[]);
+        renderer.opaque_preview_root(&batch, id, rect)
+    };
+    assert!(!covers(&target.renderer, &client, source));
+    target.draw_ordered(
+        &device,
+        &[1],
+        std::slice::from_ref(&client),
+        &FrameDamage::Full,
+    );
+    assert!(covers(&target.renderer, &client, source));
+    assert!(!covers(&target.renderer, &client, Rect::new(1, 0, 32, 20)));
+    client.format_opaque = false;
+    assert!(!covers(&target.renderer, &client, source));
+    client.format_opaque = true;
+    client.generation += 1;
+    assert!(!covers(&target.renderer, &client, source));
 }

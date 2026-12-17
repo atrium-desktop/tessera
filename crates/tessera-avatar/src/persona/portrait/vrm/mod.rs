@@ -22,7 +22,7 @@ pub(super) const ATLAS_SIZE: u32 = 256;
 
 /// A prepared VRM avatar with persistent animation and offscreen GPU state.
 pub(super) struct Avatar {
-    model: Box<model::Model>,
+    pub(super) model: Box<model::Model>,
 }
 
 impl Avatar {

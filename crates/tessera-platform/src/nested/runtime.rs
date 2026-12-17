@@ -340,6 +340,7 @@ impl NestedHost {
                     data,
                 );
                 self.state.frame_callback = cb;
+                trace_callback("arm");
                 // Bound the wait to ~2 host refresh periods (clamped to
                 // 16ms..=34ms) so an occluded or unfocused nested window whose
                 // outer compositor withholds `wl_callback.done` never stalls
@@ -360,6 +361,11 @@ impl NestedHost {
     /// present, timeout expiration, or teardown).
     pub fn cancel_frame_callback(&mut self) {
         if !self.state.frame_callback.is_null() {
+            trace_callback(if self.presentation_pending() {
+                "cancel"
+            } else {
+                "timeout"
+            });
             unsafe {
                 ffi::wl_proxy_destroy(self.state.frame_callback);
             }
@@ -629,51 +635,39 @@ impl NestedHost {
                 // retry and our small request stream fits the Wayland socket.
                 let _ = ffi::wl_display_flush(self.display);
                 let mut fds = [
-                    super::listeners::libc::pollfd {
+                    libc::pollfd {
                         fd: ffi::wl_display_get_fd(self.display),
-                        events: super::listeners::libc::POLLIN,
+                        events: libc::POLLIN,
                         revents: 0,
                     },
-                    super::listeners::libc::pollfd {
+                    libc::pollfd {
                         fd: self.wakeup_fd.unwrap_or(-1),
-                        events: super::listeners::libc::POLLIN,
+                        events: libc::POLLIN,
                         revents: 0,
                     },
                 ];
-                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                // Ceiling-round sub-millisecond remainders so a <1ms pacing tail
-                // sleeps until the deadline instead of truncating to 0ms and
-                // busy-spinning in `poll`.
-                let timeout_ms = if remaining.is_zero() {
-                    0
-                } else {
-                    remaining
-                        .as_nanos()
-                        .div_ceil(1_000_000)
-                        .min(i32::MAX as u128) as i32
-                };
-                let ready = super::listeners::libc::poll(fds.as_mut_ptr(), fds.len(), timeout_ms);
-                if ready < 0 {
-                    ffi::wl_display_cancel_read(self.display);
-                    let error = std::io::Error::last_os_error();
-                    if error.kind() == std::io::ErrorKind::Interrupted {
-                        if std::time::Instant::now() < deadline {
-                            continue;
+                let ready = match crate::poll::poll_until(&mut fds, Some(deadline)) {
+                    Ok(ready) => ready,
+                    Err(error) => {
+                        ffi::wl_display_cancel_read(self.display);
+                        if error.kind() == std::io::ErrorKind::Interrupted {
+                            if std::time::Instant::now() < deadline {
+                                continue;
+                            }
+                        } else {
+                            self.state.should_close = true;
                         }
-                    } else {
-                        self.state.should_close = true;
+                        if self
+                            .state
+                            .frame_callback_deadline
+                            .is_some_and(|d| std::time::Instant::now() >= d)
+                        {
+                            self.cancel_frame_callback();
+                        }
+                        return !self.state.should_close;
                     }
-                    if self
-                        .state
-                        .frame_callback_deadline
-                        .is_some_and(|d| std::time::Instant::now() >= d)
-                    {
-                        self.cancel_frame_callback();
-                    }
-                    return !self.state.should_close;
-                }
-                let host_readable =
-                    ready > 0 && fds[0].revents & super::listeners::libc::POLLIN != 0;
+                };
+                let host_readable = ready > 0 && fds[0].revents & libc::POLLIN != 0;
                 let wakeup_ready = ready > 0 && fds[1].revents != 0;
                 if host_readable {
                     if ffi::wl_display_read_events(self.display) < 0 {

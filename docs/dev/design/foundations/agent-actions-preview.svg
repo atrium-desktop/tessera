@@ -1,0 +1,204 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="320" viewBox="0 0 900 320">
+<rect y="0" width="900" height="160" fill="#f1f3fa"/>
+<svg x="13" y="44" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="64" data-hotspot-y="28">
+<path d="M64 28L202 174L140 158L110 222Z" fill="#202630" stroke="#F5F7FA" stroke-width="10" stroke-linejoin="round"/><path d="M83 68L137 154L113 197Z" fill="#F5F7FA"/>
+</svg>
+<svg x="57" y="44" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path fill="white" stroke="none" d="M12 3Q13 11 21 12Q13 13 12 21Q11 13 3 12Q11 11 12 3Z"/>
+  </g>
+</svg>
+<text x="45" y="121" fill="#242733" font-family="sans-serif" font-size="12" text-anchor="middle">move</text>
+<svg x="103" y="44" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="118" data-hotspot-y="46">
+<path d="M104 122V57Q104 43 118 43Q132 43 132 57V104Q148 91 160 107Q179 100 187 119Q206 118 206 139V161Q206 188 181 211H116L69 150Q60 136 71 127Q82 119 95 135L104 146Z" fill="#202630" stroke="#F5F7FA" stroke-width="10" stroke-linejoin="round"/><path d="M118 70V100" stroke="#F5F7FA" stroke-width="8" stroke-linecap="round"/>
+</svg>
+<svg x="147" y="44" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <circle cx="12" cy="12" r="4" fill="white" stroke="none"/>
+  </g>
+</svg>
+<text x="135" y="121" fill="#242733" font-family="sans-serif" font-size="12" text-anchor="middle">click</text>
+<svg x="193" y="44" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="64" data-hotspot-y="28">
+<path d="M64 28L202 174L140 158L110 222Z" fill="#202630" stroke="#F5F7FA" stroke-width="10" stroke-linejoin="round"/><path d="M83 68L137 154L113 197Z" fill="#F5F7FA"/>
+</svg>
+<svg x="237" y="44" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M8 17V7H13A3 3 0 0 1 13 13H8M12 13L16 17"/>
+  </g>
+</svg>
+<text x="225" y="121" fill="#242733" font-family="sans-serif" font-size="12" text-anchor="middle">right-click</text>
+<svg x="283" y="44" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="64" data-hotspot-y="28">
+<path d="M64 28L202 174L140 158L110 222Z" fill="#202630" stroke="#F5F7FA" stroke-width="10" stroke-linejoin="round"/><path d="M83 68L137 154L113 197Z" fill="#F5F7FA"/>
+</svg>
+<svg x="327" y="44" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M6 17V7L12 14L18 7V17"/>
+  </g>
+</svg>
+<text x="315" y="121" fill="#242733" font-family="sans-serif" font-size="12" text-anchor="middle">middle-click</text>
+<svg x="373" y="44" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="128" data-hotspot-y="128">
+<path d="M77 133V107Q77 91 93 91Q105 91 110 102Q113 82 129 84Q143 84 145 99Q153 85 166 91Q177 95 178 108Q194 99 202 114V164Q202 190 177 208H109Q87 190 77 170L61 146Q55 133 66 126Q72 123 77 133Z" fill="#202630" stroke="#F5F7FA" stroke-width="10" stroke-linejoin="round"/><path d="M129 110V135" stroke="#F5F7FA" stroke-width="8" stroke-linecap="round"/>
+</svg>
+<svg x="417" y="44" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M5 12H19M8 9L5 12L8 15M16 9L19 12L16 15M12 5V19"/>
+  </g>
+</svg>
+<text x="405" y="121" fill="#242733" font-family="sans-serif" font-size="12" text-anchor="middle">drag</text>
+<svg x="463" y="44" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="128" data-hotspot-y="128">
+<path d="M88 40L168 40L168 54L140 54L140 202L168 202L168 216L88 216L88 202L116 202L116 54L88 54Z" fill="#202630" stroke="#F5F7FA" stroke-width="10" stroke-linejoin="round" stroke-linecap="round"/><path d="M110 128H146" stroke="#F5F7FA" stroke-width="8" stroke-linecap="round"/>
+</svg>
+<svg x="507" y="44" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M6 9H6.1M10 9H10.1M14 9H14.1M18 9H18.1M8 15H16"/>
+  </g>
+</svg>
+<text x="495" y="121" fill="#242733" font-family="sans-serif" font-size="12" text-anchor="middle">keyboard</text>
+<svg x="553" y="44" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="64" data-hotspot-y="28">
+<path d="M64 28L202 174L140 158L110 222Z" fill="#202630" stroke="#F5F7FA" stroke-width="10" stroke-linejoin="round"/><path d="M83 68L137 154L113 197Z" fill="#F5F7FA"/>
+</svg>
+<svg x="597" y="44" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path transform="rotate(0 12 12)" d="M7 12L12 7L17 12M7 17L12 12L17 17"/>
+  </g>
+</svg>
+<text x="585" y="121" fill="#242733" font-family="sans-serif" font-size="12" text-anchor="middle">scroll-up</text>
+<svg x="643" y="44" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="64" data-hotspot-y="28">
+<path d="M64 28L202 174L140 158L110 222Z" fill="#202630" stroke="#F5F7FA" stroke-width="10" stroke-linejoin="round"/><path d="M83 68L137 154L113 197Z" fill="#F5F7FA"/>
+</svg>
+<svg x="687" y="44" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path transform="rotate(90 12 12)" d="M7 12L12 7L17 12M7 17L12 12L17 17"/>
+  </g>
+</svg>
+<text x="675" y="121" fill="#242733" font-family="sans-serif" font-size="12" text-anchor="middle">scroll-right</text>
+<svg x="733" y="44" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="64" data-hotspot-y="28">
+<path d="M64 28L202 174L140 158L110 222Z" fill="#202630" stroke="#F5F7FA" stroke-width="10" stroke-linejoin="round"/><path d="M83 68L137 154L113 197Z" fill="#F5F7FA"/>
+</svg>
+<svg x="777" y="44" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path transform="rotate(180 12 12)" d="M7 12L12 7L17 12M7 17L12 12L17 17"/>
+  </g>
+</svg>
+<text x="765" y="121" fill="#242733" font-family="sans-serif" font-size="12" text-anchor="middle">scroll-down</text>
+<svg x="823" y="44" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="64" data-hotspot-y="28">
+<path d="M64 28L202 174L140 158L110 222Z" fill="#202630" stroke="#F5F7FA" stroke-width="10" stroke-linejoin="round"/><path d="M83 68L137 154L113 197Z" fill="#F5F7FA"/>
+</svg>
+<svg x="867" y="44" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path transform="rotate(270 12 12)" d="M7 12L12 7L17 12M7 17L12 12L17 17"/>
+  </g>
+</svg>
+<text x="855" y="121" fill="#242733" font-family="sans-serif" font-size="12" text-anchor="middle">scroll-left</text>
+<rect y="160" width="900" height="160" fill="#202230"/>
+<svg x="13" y="204" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="64" data-hotspot-y="28">
+<path d="M64 28L202 174L140 158L110 222Z" fill="#F5F7FA" stroke="#202630" stroke-width="10" stroke-linejoin="round"/><path d="M83 68L137 154L113 197Z" fill="#202630"/>
+</svg>
+<svg x="57" y="204" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path fill="white" stroke="none" d="M12 3Q13 11 21 12Q13 13 12 21Q11 13 3 12Q11 11 12 3Z"/>
+  </g>
+</svg>
+<text x="45" y="281" fill="#f1f3fa" font-family="sans-serif" font-size="12" text-anchor="middle">move</text>
+<svg x="103" y="204" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="118" data-hotspot-y="46">
+<path d="M104 122V57Q104 43 118 43Q132 43 132 57V104Q148 91 160 107Q179 100 187 119Q206 118 206 139V161Q206 188 181 211H116L69 150Q60 136 71 127Q82 119 95 135L104 146Z" fill="#F5F7FA" stroke="#202630" stroke-width="10" stroke-linejoin="round"/><path d="M118 70V100" stroke="#202630" stroke-width="8" stroke-linecap="round"/>
+</svg>
+<svg x="147" y="204" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <circle cx="12" cy="12" r="4" fill="white" stroke="none"/>
+  </g>
+</svg>
+<text x="135" y="281" fill="#f1f3fa" font-family="sans-serif" font-size="12" text-anchor="middle">click</text>
+<svg x="193" y="204" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="64" data-hotspot-y="28">
+<path d="M64 28L202 174L140 158L110 222Z" fill="#F5F7FA" stroke="#202630" stroke-width="10" stroke-linejoin="round"/><path d="M83 68L137 154L113 197Z" fill="#202630"/>
+</svg>
+<svg x="237" y="204" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M8 17V7H13A3 3 0 0 1 13 13H8M12 13L16 17"/>
+  </g>
+</svg>
+<text x="225" y="281" fill="#f1f3fa" font-family="sans-serif" font-size="12" text-anchor="middle">right-click</text>
+<svg x="283" y="204" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="64" data-hotspot-y="28">
+<path d="M64 28L202 174L140 158L110 222Z" fill="#F5F7FA" stroke="#202630" stroke-width="10" stroke-linejoin="round"/><path d="M83 68L137 154L113 197Z" fill="#202630"/>
+</svg>
+<svg x="327" y="204" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M6 17V7L12 14L18 7V17"/>
+  </g>
+</svg>
+<text x="315" y="281" fill="#f1f3fa" font-family="sans-serif" font-size="12" text-anchor="middle">middle-click</text>
+<svg x="373" y="204" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="128" data-hotspot-y="128">
+<path d="M77 133V107Q77 91 93 91Q105 91 110 102Q113 82 129 84Q143 84 145 99Q153 85 166 91Q177 95 178 108Q194 99 202 114V164Q202 190 177 208H109Q87 190 77 170L61 146Q55 133 66 126Q72 123 77 133Z" fill="#F5F7FA" stroke="#202630" stroke-width="10" stroke-linejoin="round"/><path d="M129 110V135" stroke="#202630" stroke-width="8" stroke-linecap="round"/>
+</svg>
+<svg x="417" y="204" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M5 12H19M8 9L5 12L8 15M16 9L19 12L16 15M12 5V19"/>
+  </g>
+</svg>
+<text x="405" y="281" fill="#f1f3fa" font-family="sans-serif" font-size="12" text-anchor="middle">drag</text>
+<svg x="463" y="204" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="128" data-hotspot-y="128">
+<path d="M88 40L168 40L168 54L140 54L140 202L168 202L168 216L88 216L88 202L116 202L116 54L88 54Z" fill="#F5F7FA" stroke="#202630" stroke-width="10" stroke-linejoin="round" stroke-linecap="round"/><path d="M110 128H146" stroke="#202630" stroke-width="8" stroke-linecap="round"/>
+</svg>
+<svg x="507" y="204" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M6 9H6.1M10 9H10.1M14 9H14.1M18 9H18.1M8 15H16"/>
+  </g>
+</svg>
+<text x="495" y="281" fill="#f1f3fa" font-family="sans-serif" font-size="12" text-anchor="middle">keyboard</text>
+<svg x="553" y="204" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="64" data-hotspot-y="28">
+<path d="M64 28L202 174L140 158L110 222Z" fill="#F5F7FA" stroke="#202630" stroke-width="10" stroke-linejoin="round"/><path d="M83 68L137 154L113 197Z" fill="#202630"/>
+</svg>
+<svg x="597" y="204" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path transform="rotate(0 12 12)" d="M7 12L12 7L17 12M7 17L12 12L17 17"/>
+  </g>
+</svg>
+<text x="585" y="281" fill="#f1f3fa" font-family="sans-serif" font-size="12" text-anchor="middle">scroll-up</text>
+<svg x="643" y="204" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="64" data-hotspot-y="28">
+<path d="M64 28L202 174L140 158L110 222Z" fill="#F5F7FA" stroke="#202630" stroke-width="10" stroke-linejoin="round"/><path d="M83 68L137 154L113 197Z" fill="#202630"/>
+</svg>
+<svg x="687" y="204" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path transform="rotate(90 12 12)" d="M7 12L12 7L17 12M7 17L12 12L17 17"/>
+  </g>
+</svg>
+<text x="675" y="281" fill="#f1f3fa" font-family="sans-serif" font-size="12" text-anchor="middle">scroll-right</text>
+<svg x="733" y="204" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="64" data-hotspot-y="28">
+<path d="M64 28L202 174L140 158L110 222Z" fill="#F5F7FA" stroke="#202630" stroke-width="10" stroke-linejoin="round"/><path d="M83 68L137 154L113 197Z" fill="#202630"/>
+</svg>
+<svg x="777" y="204" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path transform="rotate(180 12 12)" d="M7 12L12 7L17 12M7 17L12 12L17 17"/>
+  </g>
+</svg>
+<text x="765" y="281" fill="#f1f3fa" font-family="sans-serif" font-size="12" text-anchor="middle">scroll-down</text>
+<svg x="823" y="204" width="48" height="48" viewBox="0 0 256 256" data-hotspot-x="64" data-hotspot-y="28">
+<path d="M64 28L202 174L140 158L110 222Z" fill="#F5F7FA" stroke="#202630" stroke-width="10" stroke-linejoin="round"/><path d="M83 68L137 154L113 197Z" fill="#202630"/>
+</svg>
+<svg x="867" y="204" width="32" height="32" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5542CC" stroke="white" stroke-width="2"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path transform="rotate(270 12 12)" d="M7 12L12 7L17 12M7 17L12 12L17 17"/>
+  </g>
+</svg>
+<text x="855" y="281" fill="#f1f3fa" font-family="sans-serif" font-size="12" text-anchor="middle">scroll-left</text>
+</svg>

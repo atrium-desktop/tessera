@@ -20,8 +20,6 @@ use crate::style::{FramePresentation, painter_for};
 
 const INSTANCE_EXTENSIONS: [&CStr; 2] = [c"VK_KHR_surface", c"VK_KHR_wayland_surface"];
 const DEVICE_EXTENSIONS: [&CStr; 1] = [c"VK_KHR_swapchain"];
-const AVATAR_CAMERA: tessera_avatar::persona::VrmCamera =
-    tessera_avatar::persona::VrmCamera::new(28.0, 0.25, 0.48, 0.0);
 
 #[derive(Debug)]
 pub enum RenderError {
@@ -141,13 +139,6 @@ impl AvatarResource {
             Self::Fallback => Ok(false),
         }
     }
-
-    fn current_motion(&self) -> Option<&str> {
-        match self {
-            Self::Loaded(avatar) => avatar.current_motion(),
-            Self::Fallback => None,
-        }
-    }
 }
 
 pub(crate) enum LockBackground {
@@ -200,13 +191,11 @@ impl Graphics {
             let (avatar, status) = match tessera_avatar::persona::Portrait::load_transactional(
                 &device,
                 &portrait_config,
-                AVATAR_CAMERA,
+                tessera_avatar::persona::VrmCamera::default(),
             ) {
                 Ok(Some(mut loaded)) => {
-                    if loaded.play_motion("greeting") {
-                        log::debug!("lock: playing avatar action \"greeting\"");
-                    } else if let Some(name) = loaded.play_random_action() {
-                        log::debug!("lock: playing avatar action {name:?}");
+                    if !resolved.reduced_motion {
+                        loaded.trigger(tessera_avatar::persona::portrait::Trigger::Lock);
                     }
                     let kind = loaded.kind();
                     (AvatarResource::Loaded(loaded), AvatarStatus::from(kind))
@@ -332,6 +321,9 @@ impl Graphics {
     }
 
     pub fn advance_avatar(&mut self, delta_seconds: f32) -> Result<bool, RenderError> {
+        if self.visual.reduced_motion {
+            return Ok(false);
+        }
         self.avatar
             .advance(delta_seconds)
             .map_err(RenderError::from_avatar)
@@ -339,7 +331,7 @@ impl Graphics {
 
     #[must_use]
     pub fn avatar_is_animated(&self) -> bool {
-        self.avatar.is_animated()
+        !self.visual.reduced_motion && self.avatar.is_animated()
     }
 
     #[must_use]
@@ -364,20 +356,14 @@ impl Graphics {
         {
             log::warn!("lock: could not refresh avatar watches: {error}");
         }
-        let previous_motion = self.avatar.current_motion().map(str::to_owned);
         match tessera_avatar::persona::Portrait::load_transactional(
             &self.device,
             &self.portrait_config,
-            AVATAR_CAMERA,
+            tessera_avatar::persona::VrmCamera::default(),
         ) {
             Ok(Some(mut loaded)) => {
-                let restored = previous_motion
-                    .as_deref()
-                    .is_some_and(|name| loaded.play_motion(name));
-                if !restored && loaded.play_motion("greeting") {
-                    log::debug!("lock: playing avatar action \"greeting\" after reload");
-                } else if !restored && let Some(name) = loaded.play_random_action() {
-                    log::debug!("lock: playing avatar action {name:?} after reload");
+                if !self.visual.reduced_motion {
+                    loaded.trigger(tessera_avatar::persona::portrait::Trigger::Lock);
                 }
                 self.avatar_status = AvatarStatus::from(loaded.kind());
                 self.avatar = AvatarResource::Loaded(loaded);

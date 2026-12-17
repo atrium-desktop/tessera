@@ -272,6 +272,8 @@ pub struct Window {
     pub id: WindowId,
     pub title: Option<String>,
     pub app_id: Option<String>,
+    /// Process-local SurfaceRec link. Only the durable parent_id crosses IPC.
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub parent: Option<usize>,
     /// Durable identifier of the parent window when this toplevel is a transient dialog.
     #[cfg_attr(feature = "serde", serde(default))]

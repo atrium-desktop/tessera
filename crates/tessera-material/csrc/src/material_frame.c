@@ -20,6 +20,7 @@
 #include "liquid_glass_16f.comp.shader.h"
 #include "storage_clear.comp.shader.h"
 #include "storage_clear_16f.comp.shader.h"
+#include "workspace_glow.comp.shader.h"
 
 #include <stdalign.h>
 #include <stddef.h>
@@ -52,6 +53,10 @@ material_module_desc(tessera_material__shader shader, bool is16f) {
     }
     case TESSERA_MATERIAL__SHADER_BACKDROP_STATS: {
         static const optics_gfx_shader_module_desc desc = BACKDROP_STATS_COMP_MODULE_DESC;
+        return &desc;
+    }
+    case TESSERA_MATERIAL__SHADER_WORKSPACE_GLOW: {
+        static const optics_gfx_shader_module_desc desc = WORKSPACE_GLOW_COMP_MODULE_DESC;
         return &desc;
     }
     case TESSERA_MATERIAL__SHADER_COUNT:
@@ -130,7 +135,7 @@ void tessera_material__clear_regions(const tessera_material__clear_opts *opts) {
 }
 
 optics_gfx_format tessera_material__output_format(const optics_gfx_image *input) {
-    return optics_gfx_image_format(input) == OPTICS_GFX_FORMAT_RGBA16_SFLOAT
+    return input && optics_gfx_image_format(input) == OPTICS_GFX_FORMAT_RGBA16_SFLOAT
                ? OPTICS_GFX_FORMAT_RGBA16_SFLOAT
                : OPTICS_GFX_FORMAT_RGBA8_UNORM;
 }
@@ -139,7 +144,7 @@ optics_gfx_result tessera_material__slab_ensure(optics_gfx_device *device,
                                                tessera_material__slab *slab,
                                                const tessera_material__slab_opts *opts,
                                                bool *out_recreated) {
-    if (!device || !slab || !opts || !opts->input || !out_recreated)
+    if (!device || !slab || !opts || !out_recreated)
         return OPTICS_GFX_ERROR_INVALID_ARGUMENT;
     *out_recreated = false;
     uint32_t width = 0u;

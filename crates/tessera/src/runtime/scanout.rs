@@ -1,6 +1,6 @@
 use super::*;
+use tessera_composite::presentation::AuxPlaneFacts;
 use tessera_composite::presentation::OverlayPlan;
-use tessera_composite::presentation::OverlayPlaneFacts;
 use tessera_composite::presentation::OverlaySceneFacts;
 use tessera_composite::presentation::logical_rect_to_physical;
 use tessera_composite::presentation::{OverlaySurfaceFacts, UnderlayPlaneFacts};
@@ -14,7 +14,26 @@ pub(super) use tessera_composite::presentation::{
     PrimaryPlanePlan, PrimaryPlaneState, ScanoutRejectReason, ScanoutTelemetry,
 };
 
-/// The two output-layer plans evaluated for one frame.
+/// The damage pass already resolved visibility and occlusion. Keep only
+/// window ownership for SHM and move the DMA-BUF descriptors into planning.
+/// These facts expire at the next protocol dispatch.
+pub(super) struct PlaneSurfaces {
+    shm_windows: Vec<Option<tessera_primitives::WindowId>>,
+    dmabuf: Vec<tessera_primitives::SurfaceDmabuf>,
+    toplevel_dmabuf_count: usize,
+}
+
+impl From<tessera_wayland::DesktopFrameSets<'_>> for PlaneSurfaces {
+    fn from(sets: tessera_wayland::DesktopFrameSets<'_>) -> Self {
+        Self {
+            shm_windows: sets.shm.iter().map(|frame| frame.window).collect(),
+            dmabuf: sets.dmabuf,
+            toplevel_dmabuf_count: sets.toplevel_dmabuf_count,
+        }
+    }
+}
+
+/// The output-layer plans evaluated for one frame.
 ///
 /// `primary` owns the presentation decision. `overlay` is `Some` only when
 /// Primary is composited and either overlay presentation is enabled or audit
@@ -60,7 +79,7 @@ impl CompositorRuntime<'_> {
     /// compositor output; xdg fullscreen state is intentionally irrelevant.
     pub(super) fn plan_output_layers(
         &mut self,
-        windows: &[tessera_desktop::window::Window],
+        sets: PlaneSurfaces,
         physical_size: (u32, u32),
         logical_size: (u32, u32),
         scale: f32,
@@ -87,21 +106,11 @@ impl CompositorRuntime<'_> {
         let shell = self
             .shell
             .composition_requirements(self.input_acc.display_size);
-        // One shared visibility/occlusion snapshot for every count here: the
-        // scanout planner previously rebuilt both full frame lists (each an
-        // O(windows × surfaces) occlusion walk plus per-surface Vec clones of
-        // damage/opaque regions) only to read `.len()` from them — and it ran
-        // before the cheap SHM rejection, so a pure-SHM desktop paid the full
-        // dma-buf collection every frame for a candidate that always fails.
-        let sets = self.server.desktop_frame_sets();
-        let visible = &sets.visible;
-        let occluded = &sets.occluded;
-        let shm_surface_count = sets.shm.len();
+        let windows = &self.windows.windows;
+        let shm_surface_count = sets.shm_windows.len();
         let dmabuf_surface_count = sets.dmabuf.len();
-        let mut toplevel_dmabufs = self.server.toplevel_dmabuf_frames_with(visible, occluded);
-        let candidate_matches_scene = dmabuf_surface_count == 1
-            && toplevel_dmabufs.len() == 1
-            && sets.dmabuf[0].id == toplevel_dmabufs[0].id;
+        let toplevel_dmabufs = &sets.dmabuf[..sets.toplevel_dmabuf_count];
+        let candidate_matches_scene = dmabuf_surface_count == 1 && toplevel_dmabufs.len() == 1;
         let mirror_present = self
             .server
             .output_infos()
@@ -118,9 +127,11 @@ impl CompositorRuntime<'_> {
             screenshot_freeze: self.capture.screenshot_freeze.armed,
             transition_pending: self.server.transitions_pending()
                 || self.server.show_desktop_in_effect(),
-            overview_active: self.shell.overview_active(),
+            overview_active: self.shell.overview_reveal().is_some(),
             window_switcher_active: self.shell.window_switcher_active(),
             mirror_present,
+            workspace_glow_active: self.workspace_glow.is_visible(),
+            annotation_active: self.shell.annotation_active(),
         };
         let facts = tessera_composite::presentation::ScanoutSceneFacts {
             session_locked: blockers.session_locked,
@@ -130,6 +141,8 @@ impl CompositorRuntime<'_> {
             transition_pending: blockers.transition_pending,
             overview_active: blockers.overview_active,
             window_switcher_active: blockers.window_switcher_active,
+            workspace_glow_active: blockers.workspace_glow_active,
+            annotation_active: blockers.annotation_active,
             shell_visible_pixels: shell.visible_pixels,
             shell_blocker: shell.blocker,
             client_overlay_count: self
@@ -152,9 +165,7 @@ impl CompositorRuntime<'_> {
             output_transform: tessera_primitives::Transform::Normal,
             output_pipeline: tessera_desktop::output::ColorPipeline::Sdr,
         };
-        let mut candidate = (candidate_matches_scene && dmabuf_surface_count == 1)
-            .then(|| toplevel_dmabufs.pop())
-            .flatten();
+        let mut candidate = candidate_matches_scene.then(|| toplevel_dmabufs[0].clone());
         let outputs = self.server.output_infos();
         // Scanout eligibility is per output, not against the union canvas
         // (ADR-0185 §4). A candidate belongs to the output whose logical rect
@@ -243,7 +254,7 @@ impl CompositorRuntime<'_> {
             && !facts.shell_visible_pixels
             && facts.client_overlay_count == 0
             && !facts.software_cursor_visible
-            && sets.shm.is_empty()
+            && sets.shm_windows.is_empty()
             && sets.dmabuf.len() == outputs.len()
             && toplevel_dmabufs.len() == outputs.len()
         {
@@ -356,7 +367,7 @@ impl CompositorRuntime<'_> {
         &self,
         underlay_activity: &mut tessera_composite::presentation::UnderlayActivityTracker,
         blockers: tessera_composite::presentation::OutputSceneBlockers,
-        sets: &tessera_wayland::DesktopFrameSets<'_>,
+        sets: &PlaneSurfaces,
         windows: &[tessera_desktop::window::Window],
         physical_size: (u32, u32),
         scale: f32,
@@ -367,7 +378,7 @@ impl CompositorRuntime<'_> {
         if sets.dmabuf.is_empty()
             || !self
                 .host
-                .overlay_planes()
+                .aux_planes()
                 .any(|plane| plane.supports_underlay() && !excluded_outputs.contains(plane.output))
         {
             underlay_activity.clear();
@@ -460,7 +471,7 @@ impl CompositorRuntime<'_> {
                 };
                 let mut plane = underlay_plane_facts(
                     self.host
-                        .overlay_planes()
+                        .aux_planes()
                         .filter(|p| p.output == output_info.connector),
                     (alpha_fourcc, target_modifier),
                     (frame.drm_format, frame.modifier),
@@ -484,6 +495,8 @@ impl CompositorRuntime<'_> {
                         overview_active: blockers.overview_active,
                         window_switcher_active: blockers.window_switcher_active,
                         mirror_present: blockers.mirror_present,
+                        workspace_glow_active: blockers.workspace_glow_active,
+                        annotation_active: blockers.annotation_active,
                         output_transformed,
                         backdrop_overlaps_candidate,
                         output: output_rect,
@@ -524,7 +537,7 @@ impl CompositorRuntime<'_> {
     fn plan_overlay_layers(
         &self,
         blockers: tessera_composite::presentation::OutputSceneBlockers,
-        sets: &tessera_wayland::DesktopFrameSets<'_>,
+        sets: &PlaneSurfaces,
         windows: &[tessera_desktop::window::Window],
         physical_size: (u32, u32),
         logical_size: (u32, u32),
@@ -592,7 +605,7 @@ impl CompositorRuntime<'_> {
     fn plan_overlay_for_window(
         &self,
         blockers: tessera_composite::presentation::OutputSceneBlockers,
-        sets: &tessera_wayland::DesktopFrameSets<'_>,
+        sets: &PlaneSurfaces,
         window: &tessera_desktop::window::Window,
         output_info: &tessera_desktop::output::OutputInfo,
         physical_size: (u32, u32),
@@ -617,9 +630,9 @@ impl CompositorRuntime<'_> {
             }
         }
         let shm_count = sets
-            .shm
+            .shm_windows
             .iter()
-            .filter(|frame| frame.window == Some(window.id))
+            .filter(|&&id| id == Some(window.id))
             .count();
         let candidate_is_topmost = true;
         let candidate = (dmabuf_count == 1).then_some(dmabuf).flatten();
@@ -641,9 +654,9 @@ impl CompositorRuntime<'_> {
         let opaque = candidate.is_some_and(|frame| {
             tessera_desktop::presentation::SurfacePresentation::from_dmabuf(frame).is_opaque()
         });
-        let mut plane_facts = candidate.map_or_else(OverlayPlaneFacts::default, |frame| {
+        let mut plane_facts = candidate.map_or_else(AuxPlaneFacts::default, |frame| {
             overlay_plane_facts(
-                self.host.overlay_planes(),
+                self.host.aux_planes(),
                 &output_info.connector,
                 frame.drm_format,
                 frame.modifier,
@@ -693,6 +706,8 @@ impl CompositorRuntime<'_> {
                 transition_pending: blockers.transition_pending,
                 overview_active: blockers.overview_active,
                 window_switcher_active: blockers.window_switcher_active,
+                workspace_glow_active: blockers.workspace_glow_active,
+                annotation_active: blockers.annotation_active,
                 candidate_is_topmost,
                 dma_buf_surfaces_for_window: dmabuf_count,
                 shm_surfaces_for_window: shm_count,
@@ -828,7 +843,7 @@ impl CompositorRuntime<'_> {
     /// about it changes (ADR-0270, ADR-0291).
     pub(super) fn remember_overlay_rejection_for(
         &mut self,
-        active: &tessera_composite::presentation::OverlayPlacement,
+        active: &tessera_composite::presentation::AuxPlanePlacement,
         surface: &tessera_primitives::SurfaceDmabuf,
     ) {
         let key = tessera_composite::presentation::OverlayProofKey::new(
@@ -845,7 +860,7 @@ impl CompositorRuntime<'_> {
 /// Keep the most complete proof from a single plane. In a tie prefer the
 /// first plane, matching DRM's allocation order.
 fn underlay_plane_facts<'a>(
-    planes: impl Iterator<Item = tessera_platform::host::OverlayPlaneInfo<'a>>,
+    planes: impl Iterator<Item = tessera_platform::host::AuxPlaneInfo<'a>>,
     primary: (u32, u64),
     buffer: (u32, u64),
     needs_fence: bool,
@@ -876,13 +891,13 @@ fn underlay_plane_facts<'a>(
 /// Keep evidence for rejection diagnostics, but require all constraints to
 /// hold on one physical plane before accepting a format/modifier pair.
 fn overlay_plane_facts<'a>(
-    planes: impl Iterator<Item = tessera_platform::host::OverlayPlaneInfo<'a>>,
+    planes: impl Iterator<Item = tessera_platform::host::AuxPlaneInfo<'a>>,
     output: &str,
     fourcc: u32,
     modifier: u64,
     needs_fence: bool,
-) -> OverlayPlaneFacts {
-    let mut facts = OverlayPlaneFacts::default();
+) -> AuxPlaneFacts {
+    let mut facts = AuxPlaneFacts::default();
     for plane in planes.filter(|p| p.output == output && (!needs_fence || p.in_fence_fd)) {
         facts.available = true;
         facts.format_supported |= plane.formats.iter().any(|format| format.fourcc == fourcc);
@@ -897,15 +912,15 @@ fn overlay_plane_facts<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tessera_platform::host::{OverlayFormatInfo, OverlayPlaneInfo};
+    use tessera_platform::host::{AuxPlaneFormatInfo, AuxPlaneInfo};
 
     #[test]
     fn overlay_checks_every_plane_without_combining_capabilities() {
-        let formats = [OverlayFormatInfo {
+        let formats = [AuxPlaneFormatInfo {
             fourcc: 1,
             modifiers: vec![9],
         }];
-        let eligible = OverlayPlaneInfo {
+        let eligible = AuxPlaneInfo {
             output: "DP-1",
             formats: &formats,
             zpos: None,
@@ -917,15 +932,15 @@ mod tests {
             primary_alpha_formats: &[],
         };
         let partial = [
-            OverlayPlaneInfo {
+            AuxPlaneInfo {
                 formats: &[],
                 ..eligible
             },
-            OverlayPlaneInfo {
+            AuxPlaneInfo {
                 output: "DP-2",
                 ..eligible
             },
-            OverlayPlaneInfo {
+            AuxPlaneInfo {
                 in_fence_fd: false,
                 ..eligible
             },
@@ -936,18 +951,18 @@ mod tests {
         assert!(
             overlay_plane_facts(partial.iter().cloned(), "DP-1", 1, 9, false).modifier_supported
         );
-        let below = OverlayPlaneInfo {
+        let below = AuxPlaneInfo {
             underlay_zpos: Some(0),
             primary_zpos_for_underlay: Some(1),
             primary_alpha_formats: &formats,
             ..eligible
         };
         let unsupported = [
-            OverlayPlaneInfo {
+            AuxPlaneInfo {
                 primary_alpha_formats: &[],
                 ..below
             },
-            OverlayPlaneInfo {
+            AuxPlaneInfo {
                 in_fence_fd: false,
                 ..below
             },

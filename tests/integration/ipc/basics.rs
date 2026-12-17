@@ -401,3 +401,148 @@ fn hot_zone_mutation_requires_protocol_39() {
     );
     assert!(handler.settings_actions.lock().unwrap().is_empty());
 }
+
+#[test]
+fn sound_preferences_are_scoped_validated_and_revisioned() {
+    use tessera_desktop::settings::{SoundConfig, SoundTheme};
+    let path = scratch();
+    let handler = Arc::new(TestHandler::permissive(sample_windows()));
+    let _server = Server::start(&path, Arc::clone(&handler)).unwrap();
+    let caps = ConnectionCapabilities {
+        session: true,
+        ..ConnectionCapabilities::QUERY
+    };
+    let settings = SoundConfig {
+        volume: 23,
+        theme: SoundTheme::Soft,
+        workspaces: true,
+        ..Default::default()
+    };
+    let action = SettingsAction::SetSounds { settings };
+    assert_eq!(
+        tessera_protocol::settings_action_capability(&action),
+        ActorCapability::WriteSettingsSounds
+    );
+    handler.scopes.lock().unwrap().insert(
+        "dock-only".into(),
+        Scope {
+            ops: Some(vec![ActorCapability::WriteSettingsDock]),
+            ..Default::default()
+        },
+    );
+    let mut limited = Client::connect_scoped(&path, caps, "dock-only").unwrap();
+    assert!(limited.apply_settings(Some(7), action.clone()).is_err());
+    let mut client = connect_owner(&path, caps);
+    assert!(
+        client
+            .apply_settings(
+                Some(7),
+                SettingsAction::SetSounds {
+                    settings: SoundConfig {
+                        volume: 101,
+                        ..settings
+                    }
+                }
+            )
+            .is_err()
+    );
+    assert_eq!(
+        client
+            .apply_settings(Some(7), action.clone())
+            .unwrap()
+            .revision,
+        8
+    );
+    assert_eq!(client.settings().unwrap().sounds, settings);
+    assert!(client.apply_settings(Some(7), action).is_err());
+}
+
+#[test]
+fn sound_mutation_requires_protocol_44() {
+    use tessera_ipc::codec::{read_msg, write_msg};
+    use tessera_protocol::{Request, Response};
+    let path = scratch();
+    let handler = Arc::new(TestHandler::permissive(sample_windows()));
+    let server = Server::start(&path, Arc::clone(&handler)).unwrap();
+    let mut stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    write_msg(
+        &mut stream,
+        &Request::Hello {
+            version: 43,
+            caps: ConnectionCapabilities {
+                session: true,
+                ..ConnectionCapabilities::QUERY
+            },
+            scope: Some(tessera_protocol::LOCAL_OWNER_ADMIN_SCOPE.into()),
+            lease: None,
+            agent: None,
+            delegated_subject: None,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        read_msg(&mut stream).unwrap(),
+        Response::Hello { scope,.. } if !scope.pregrants(ActorCapability::WriteSettingsSounds)
+    ));
+    write_msg(
+        &mut stream,
+        &Request::Settings {
+            expected_revision: Some(7),
+            action: SettingsAction::SetSounds {
+                settings: Default::default(),
+            },
+        },
+    )
+    .unwrap();
+    let response: Response = read_msg(&mut stream).unwrap();
+    assert!(
+        matches!(&response, Response::Error { message } if message.contains("protocol version 44")),
+        "{response:?}"
+    );
+    assert!(handler.settings_actions.lock().unwrap().is_empty());
+    write_msg(&mut stream, &Request::GetSettings).unwrap();
+    assert!(matches!(
+        read_msg(&mut stream).unwrap(),
+        Response::Settings { .. }
+    ));
+    write_msg(&mut stream, &Request::SubscribeJournal { topics: None }).unwrap();
+    assert!(matches!(
+        read_msg(&mut stream).unwrap(),
+        Response::Subscribed
+    ));
+    for (seq, action) in [
+        (
+            1,
+            SettingsAction::SetSounds {
+                settings: Default::default(),
+            },
+        ),
+        (
+            2,
+            SettingsAction::SetDock {
+                settings: Default::default(),
+            },
+        ),
+    ] {
+        server.broadcast_journal(Arc::new(tessera_protocol::JournalEntry {
+            seq,
+            ts_mono_ms: seq,
+            ts_wall_ms: seq,
+            topic: tessera_protocol::EventTopic::Settings,
+            correlation_id: None,
+            origin: tessera_protocol::Origin::Chrome,
+            mutation: tessera_protocol::JournalMutation::Settings {
+                action,
+                before_revision: seq,
+                after_revision: seq + 1,
+            },
+            effect: tessera_protocol::Effect::Applied,
+        }));
+    }
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    assert!(
+        matches!(read_msg(&mut stream).unwrap(),tessera_protocol::Event::Journal {entry} if entry.seq==2)
+    );
+}

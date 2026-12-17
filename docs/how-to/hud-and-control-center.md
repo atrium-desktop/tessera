@@ -94,7 +94,7 @@ With the default `warn_at = [20, 5]` you get a moment at 20% and a barrier at
 
 ## Read Notification Popups
 
-New messages appear at the top right by default, newest first. Move
+New messages appear under the top edge's right-of-center (`after`) slot by default, newest first. Move
 Notifications to another edge in [Settings → Hot Zones](../reference/settings.md#hot-zones)
 and popups follow it. A bottom-edge stack grows upward. Each popup stays for
 three seconds and lets clicks pass through. Popups and notification history
@@ -105,9 +105,9 @@ while history is open or Do Not Disturb is enabled go straight to history.
 ## Switch between Control Center and Notifications
 
 Press `Super+S` for Control Center or `Super+N` for Notifications. You can
-also use the last slot on the top edge or the top-right corner. Left-click
+also use the top edge's right-of-center (`after`) slot. Left-click
 for Control Center and right-click for Notifications. Rest the pointer
-there to see a reminder. The corner works on narrow screens too.
+there to see a reminder.
 
 Only one sheet opens at a time. Use `Super+N` to switch from Control
 Center to Notifications. The sliders button in Notifications takes you

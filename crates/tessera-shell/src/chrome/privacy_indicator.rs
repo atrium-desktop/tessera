@@ -77,9 +77,19 @@ impl Captures {
 
 /// The capsule's box: beside the HUD's largest form, toward the output's
 /// interior, or on the other side when there is no room.
-fn placement(mount: Option<HotZoneBinding>, captures: Captures, display: (f32, f32)) -> Rect {
+const CONTROL_WIDTH: f32 = 102.;
+fn placement(
+    mount: Option<HotZoneBinding>,
+    captures: Captures,
+    display: (f32, f32),
+    control: bool,
+) -> Rect {
     let n = captures.count() as f32;
-    let w = PAD * 2.0 + n * DOT + (n - 1.0).max(0.0) * DOT_GAP;
+    let w = (PAD * 2.0
+        + n * DOT
+        + (n - 1.0).max(0.0) * DOT_GAP
+        + if control { CONTROL_WIDTH } else { 0. })
+    .min(display.0);
     let (dw, dh) = display;
     let hud = largest_rect(mount, display);
     let fits_x = |x: f32| x >= EDGE_INSET && x + w <= dw - EDGE_INSET;
@@ -121,6 +131,7 @@ fn placement(mount: Option<HotZoneBinding>, captures: Captures, display: (f32, f
 
 /// The compositor-drawn privacy indicator.
 pub struct PrivacyIndicator {
+    desktop_control: bool,
     captures: Captures,
     mount: Option<HotZoneBinding>,
     design: Design,
@@ -142,6 +153,7 @@ impl PrivacyIndicator {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            desktop_control: false,
             captures: Captures::default(),
             mount: None,
             design: Design::dark(),
@@ -153,8 +165,17 @@ impl PrivacyIndicator {
     }
 
     fn rect(&self) -> Option<Rect> {
-        (self.captures.count() > 0 && self.display.0 > 0.0 && self.display.1 > 0.0)
-            .then(|| placement(self.mount, self.captures, self.display))
+        ((self.desktop_control || self.captures.count() > 0)
+            && self.display.0 > 0.0
+            && self.display.1 > 0.0)
+            .then(|| {
+                placement(
+                    self.mount,
+                    self.captures,
+                    self.display,
+                    self.desktop_control,
+                )
+            })
     }
 
     fn halo(&self, rect: Rect) -> Rect {
@@ -163,6 +184,10 @@ impl PrivacyIndicator {
 }
 
 impl Chrome for PrivacyIndicator {
+    fn layer(&self) -> crate::ChromeLayer {
+        crate::ChromeLayer::Privacy
+    }
+
     fn persistent_decoration(&self) -> bool {
         true
     }
@@ -173,6 +198,7 @@ impl Chrome for PrivacyIndicator {
 
     fn update(&mut self, update: ChromeUpdate<'_>) {
         match update {
+            ChromeUpdate::DesktopControl(active) => self.desktop_control = active,
             ChromeUpdate::SystemStatus(status) => self.captures = Captures::of(status),
             ChromeUpdate::Appearance(design) => self.design = *design,
             ChromeUpdate::HotZones(policy) => {
@@ -229,9 +255,27 @@ impl Chrome for PrivacyIndicator {
             rect,
             1.0,
             body,
-            |_| {},
+            |f| {
+                if self.desktop_control {
+                    f.centered(104., HEIGHT, |f| {
+                        f.label_with(
+                            "AI  •  Esc",
+                            &optics_ui::LabelOpts {
+                                size: design.typography.footnote,
+                                ..Default::default()
+                            },
+                        )
+                    });
+                }
+            },
         );
-        let mut x = rect.x + PAD;
+        let mut x = rect.x
+            + PAD
+            + if self.desktop_control {
+                CONTROL_WIDTH
+            } else {
+                0.
+            };
         for (i, tone) in self.captures.tones().enumerate() {
             let dot = Rect {
                 x,
@@ -256,7 +300,10 @@ impl Chrome for PrivacyIndicator {
 
     fn requires_composition(&self) -> bool {
         // A live capture claims the output before the first frame places it.
-        self.captures.count() > 0 || self.painted.is_some() || self.retire_frames > 0
+        self.desktop_control
+            || self.captures.count() > 0
+            || self.painted.is_some()
+            || self.retire_frames > 0
     }
 
     fn damage_regions(&self, _windows: &[Window], display: (f32, f32)) -> Option<Vec<Rect>> {
@@ -308,6 +355,16 @@ mod tests {
         indicator.update(ChromeUpdate::SystemStatus(status));
         indicator.display = DISPLAY;
         indicator
+    }
+
+    #[test]
+    fn desktop_control_keeps_the_indicator_visible_without_capture() {
+        let mut chip = indicator(&SystemStatus::default());
+        chip.update(ChromeUpdate::DesktopControl(true));
+        assert!(chip.requires_composition());
+        assert!(chip.rect().unwrap().w >= CONTROL_WIDTH);
+        chip.update(ChromeUpdate::DesktopControl(false));
+        assert!(chip.rect().is_none());
     }
 
     #[test]
@@ -388,7 +445,7 @@ mod tests {
                 position,
                 ..HotZoneBinding::new(slot, HotZoneTarget::GlanceHud)
             });
-            let rect = placement(mount, captures, DISPLAY);
+            let rect = placement(mount, captures, DISPLAY, false);
             let hud = largest_rect(mount, DISPLAY);
             let overlaps = rect.x < hud.x + hud.w
                 && rect.x + rect.w > hud.x
@@ -399,7 +456,7 @@ mod tests {
             assert!(rect.y >= 0.0 && rect.y + rect.h <= DISPLAY.1, "{slot:?}");
         }
         // Unmounted, it sits beside where the HUD opens: top centre.
-        let rect = placement(None, captures, DISPLAY);
+        let rect = placement(None, captures, DISPLAY, false);
         assert_eq!(rect.y, EDGE_INSET);
         assert!(rect.x > DISPLAY.0 * 0.5);
     }

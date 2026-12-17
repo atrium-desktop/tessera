@@ -28,11 +28,13 @@ const MAX_GRANTS: usize = 16_384;
 /// axis can name, and first use always routes through the interactive
 /// runtime grant, so an agent may request it.
 pub const AGENT_REQUESTABLE: &[ActorCapability] = &[
+    ActorCapability::ControlDesktop,
     ActorCapability::ObserveWindows,
     ActorCapability::ObserveWorkspaces,
     ActorCapability::ObserveOutputs,
     ActorCapability::ObserveNotifications,
     ActorCapability::ObserveJournal,
+    ActorCapability::ObserveOwnInteractionDomains,
     ActorCapability::ObserveInteractionDomains,
     ActorCapability::ObserveSettings,
     ActorCapability::ObserveSystem,
@@ -57,6 +59,7 @@ pub const AGENT_REQUESTABLE: &[ActorCapability] = &[
     ActorCapability::RequestPayment,
     ActorCapability::InjectInteractionDomainInput,
     ActorCapability::CreateInteractionDomain,
+    ActorCapability::SetInteractionDomainState,
     ActorCapability::TransactInteractionDomain,
     ActorCapability::RevokeInteractionDomain,
     ActorCapability::CaptureInteractionDomain,
@@ -72,7 +75,8 @@ pub const AGENT_REQUESTABLE: &[ActorCapability] = &[
 pub fn is_runtime_gated(op: ActorCapability) -> bool {
     matches!(
         op,
-        ActorCapability::Close
+        ActorCapability::ControlDesktop
+            | ActorCapability::Close
             | ActorCapability::ReadFile
             | ActorCapability::WriteFile
             | ActorCapability::AccessNetworkOrigin
@@ -80,6 +84,7 @@ pub fn is_runtime_gated(op: ActorCapability) -> bool {
             | ActorCapability::RequestPayment
             | ActorCapability::InjectInteractionDomainInput
             | ActorCapability::CreateInteractionDomain
+            | ActorCapability::SetInteractionDomainState
             | ActorCapability::TransactInteractionDomain
             | ActorCapability::RevokeInteractionDomain
             | ActorCapability::CaptureInteractionDomain
@@ -87,6 +92,29 @@ pub fn is_runtime_gated(op: ActorCapability) -> bool {
             | ActorCapability::ObserveInteractionDomain
             | ActorCapability::LaunchInInteractionDomain
             | ActorCapability::LaunchApp
+    )
+}
+
+// This dependency applies only to principals requesting desktop handoff.
+// Independent management agents and built-in components retain their policy.
+pub(crate) fn independent_of_desktop(op: &ActorCapability) -> bool {
+    use ActorCapability::*;
+    !matches!(
+        op,
+        Focus
+            | Minimize
+            | Close
+            | Move
+            | SetWindowGeometry
+            | SetWindowMaximized
+            | SetWindowFullscreen
+            | SetWindowAlwaysOnTop
+            | Cycle
+            | SwitchWorkspace
+            | MoveToWorkspace
+            | ToggleOverview
+            | LaunchApp
+            | CaptureWindow
     )
 }
 
@@ -238,6 +266,23 @@ impl PrincipalRegistry {
         self.denied.insert(deny_key(label));
     }
 
+    /// Intersect the reviewed checklist with the original request. Declining
+    /// handoff cannot turn a lease-dependent operation into a permanent one.
+    pub fn issue_reviewed(
+        &mut self,
+        label: Option<&str>,
+        requested: &[ActorCapability],
+        mut approved: Vec<ActorCapability>,
+    ) -> Result<PairedAgent, String> {
+        approved.retain(|op| requested.contains(op));
+        if requested.contains(&ActorCapability::ControlDesktop)
+            && !approved.contains(&ActorCapability::ControlDesktop)
+        {
+            approved.retain(independent_of_desktop);
+        }
+        self.issue(label, &approved)
+    }
+
     /// Issue a new principal for an approved pairing: the requested set is
     /// filtered down to the agent-requestable operations and split into
     /// pregranted and runtime-gated families. The credential is returned
@@ -334,6 +379,15 @@ impl PrincipalRegistry {
         else {
             return Err(format!("unknown agent principal {principal}"));
         };
+        let (mut pregranted, mut gated) = (pregranted, gated);
+        if self.principals[index]
+            .gated
+            .contains(&ActorCapability::ControlDesktop)
+            && !gated.contains(&ActorCapability::ControlDesktop)
+        {
+            pregranted.retain(independent_of_desktop);
+            gated.retain(independent_of_desktop);
+        }
         let previous = (
             self.principals[index].pregranted.clone(),
             self.principals[index].gated.clone(),
@@ -633,6 +687,11 @@ pub struct CapabilityGroupData {
 /// exactly one family (enforced by a test).
 const CAPABILITY_FAMILIES: &[(&str, &str, &[ActorCapability])] = &[
     (
+        "desktop-control",
+        "Request temporary desktop viewing and control",
+        &[ActorCapability::ControlDesktop],
+    ),
+    (
         "observe",
         "Observe the desktop",
         &[
@@ -673,9 +732,11 @@ const CAPABILITY_FAMILIES: &[(&str, &str, &[ActorCapability])] = &[
         "domains",
         "Act in Interaction Domains",
         &[
+            ActorCapability::ObserveOwnInteractionDomains,
             ActorCapability::ObserveInteractionDomains,
             ActorCapability::ObserveInteractionDomain,
             ActorCapability::CreateInteractionDomain,
+            ActorCapability::SetInteractionDomainState,
             ActorCapability::TransactInteractionDomain,
             ActorCapability::RevokeInteractionDomain,
             ActorCapability::InjectInteractionDomainInput,
@@ -753,11 +814,13 @@ pub fn capability_families(requested: &[ActorCapability]) -> Vec<CapabilityFamil
 /// parses back.
 fn op_key(op: ActorCapability) -> &'static str {
     match op {
+        ActorCapability::ControlDesktop => "ControlDesktop",
         ActorCapability::ObserveWindows => "ObserveWindows",
         ActorCapability::ObserveWorkspaces => "ObserveWorkspaces",
         ActorCapability::ObserveOutputs => "ObserveOutputs",
         ActorCapability::ObserveNotifications => "ObserveNotifications",
         ActorCapability::ObserveJournal => "ObserveJournal",
+        ActorCapability::ObserveOwnInteractionDomains => "ObserveOwnInteractionDomains",
         ActorCapability::ObserveInteractionDomains => "ObserveInteractionDomains",
         ActorCapability::ObserveSettings => "ObserveSettings",
         ActorCapability::ObserveSystem => "ObserveSystem",
@@ -782,6 +845,7 @@ fn op_key(op: ActorCapability) -> &'static str {
         ActorCapability::RequestPayment => "RequestPayment",
         ActorCapability::InjectInteractionDomainInput => "InjectInteractionDomainInput",
         ActorCapability::CreateInteractionDomain => "CreateInteractionDomain",
+        ActorCapability::SetInteractionDomainState => "SetInteractionDomainState",
         ActorCapability::TransactInteractionDomain => "TransactInteractionDomain",
         ActorCapability::RevokeInteractionDomain => "RevokeInteractionDomain",
         ActorCapability::CaptureInteractionDomain => "CaptureInteractionDomain",

@@ -7,8 +7,8 @@ use tessera_i18n::{Localizer, Message};
 
 use crate::kit::{self, ControlState, Group, Name, SliderSpec};
 use crate::module::{
-    ApplyPolicy, DraftState, Kit, ModuleAvailability, ModuleCategory, ModuleEvents, ModuleId,
-    ModuleMetadata, PageTint, SettingsModule,
+    ApplyPolicy, DraftState, Kit, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata, PageTint,
+    SettingsModule,
 };
 
 /// Width of a stage's timeout menu at 1× text scale.
@@ -168,7 +168,6 @@ impl SettingsModule for PowerModule {
                 "power", "idle", "lock", "screen", "display", "sleep", "suspend",
             ],
             apply_policy: ApplyPolicy::Explicit,
-            availability: ModuleAvailability::Available,
         }
     }
 

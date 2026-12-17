@@ -164,10 +164,10 @@ impl HeadlessHost {
         optics_gfx::Surface::offscreen(device, self.spec.width, self.spec.height)
     }
 
-    fn poll_wakeup(&self, timeout_ms: i32) -> bool {
+    fn poll_wakeup(&self, timeout: Option<Duration>) -> bool {
         let Some(fd) = self.wakeup_fd else {
-            if timeout_ms > 0 {
-                std::thread::sleep(Duration::from_millis((timeout_ms as u64).min(16)));
+            if let Some(duration) = timeout {
+                std::thread::sleep(duration.min(Duration::from_millis(16)));
             }
             return true;
         };
@@ -176,13 +176,11 @@ impl HeadlessHost {
             events: libc::POLLIN,
             revents: 0,
         };
-        // SAFETY: `pfd` points to a valid single `pollfd` struct for the duration of the syscall.
-        let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-        if rc < 0 {
-            let err = std::io::Error::last_os_error();
-            if err.kind() != std::io::ErrorKind::Interrupted {
-                log::warn!("headless: poll failed: {err}");
-            }
+        let deadline = timeout.and_then(|t| std::time::Instant::now().checked_add(t));
+        if let Err(err) = crate::poll::poll_until(std::slice::from_mut(&mut pfd), deadline)
+            && err.kind() != std::io::ErrorKind::Interrupted
+        {
+            log::warn!("headless: poll failed: {err}");
         }
         true
     }
@@ -238,7 +236,7 @@ impl Backend for HeadlessHost {
     }
 
     fn dispatch(&mut self) -> bool {
-        self.poll_wakeup(-1)
+        self.poll_wakeup(None)
     }
 
     fn dispatch_nonblocking(&mut self) -> bool {
@@ -246,8 +244,7 @@ impl Backend for HeadlessHost {
     }
 
     fn dispatch_timeout(&mut self, timeout: Duration) -> bool {
-        let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
-        self.poll_wakeup(ms)
+        self.poll_wakeup(Some(timeout))
     }
 
     fn set_wakeup_fd(&mut self, fd: RawFd) {

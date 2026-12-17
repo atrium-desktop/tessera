@@ -50,9 +50,33 @@ impl Texture<'_> {
             );
             if let Some(style) = style {
                 let (brightness, alpha) = mapped_surface_modulation(style);
-                opts.clip = Some(rect_f(style.rounded_clip));
-                opts.clip_radii = optics_gfx::CornerRadii::uniform(style.corner_radius);
+                let clip = style.rounded_clip;
+                let Some(visible) = dst.intersect(clip) else {
+                    return;
+                };
                 opts.tint = optics_gfx::rgba(brightness, brightness, brightness, alpha);
+                // An Optics image clip is also the path filled by the image.
+                // Interior surfaces need only their quad. At a rounded edge,
+                // scissor the path to this surface to prevent edge extension.
+                let inset = style.corner_radius.ceil() as i32;
+                let inside = |p: i32, size: i32, start: i32, length: i32| {
+                    p >= start + inset && p + size <= start + length - inset
+                };
+                if visible != dst
+                    || !(inside(dst.origin.x, dst.size.w, clip.origin.x, clip.size.w)
+                        || inside(dst.origin.y, dst.size.h, clip.origin.y, clip.size.h))
+                {
+                    opts.clip = Some(rect_f(clip));
+                    opts.clip_radii = optics_gfx::CornerRadii::uniform(style.corner_radius);
+                    if visible != clip {
+                        let (x, y, w, h) = rect_f(visible);
+                        canvas.save();
+                        canvas.clip_rect(x, y, w, h);
+                        self.blit(canvas, rect_f(dst), opts);
+                        canvas.restore();
+                        return;
+                    }
+                }
             } else {
                 opts.opaque_only = self.format_opaque;
             }

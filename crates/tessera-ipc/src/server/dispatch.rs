@@ -16,6 +16,21 @@ fn is_builtin_scope_name(name: &str) -> bool {
     )
 }
 
+/// Apply the same connection-class check to individual and batched commands.
+/// The operation and resource decision below still checks actual ownership.
+fn permits_command_class(
+    granted: ConnectionCapabilities,
+    scope: Option<&Scope>,
+    cmd: &Command,
+) -> bool {
+    let need = cmd.required_cap();
+    granted.intersect(need) == need
+        || (matches!(cmd, Command::Focus { .. })
+            && scope.is_some_and(|s| {
+                !s.pregrants(ActorCapability::Focus) && s.pregrants(ActorCapability::FocusOwnWindow)
+            }))
+}
+
 /// The query-gated, scope-filtered output list shared by `GetOutputs`,
 /// `EnumerateOutputs`, and the `Observe` outputs class (ADR-0126). `None`
 /// means the connection may not observe outputs.
@@ -303,7 +318,7 @@ pub(super) fn drive_read_loop<H: Handler>(
         .send(Outbound::Response(Response::Hello {
             version: negotiated_version,
             caps: granted,
-            scope: granted_scope.clone(),
+            scope: wire_scope(granted_scope.clone(), negotiated_version),
             lease: active_lease.as_ref().map(|(grant, _)| *grant),
             session: Some(session.clone()),
             agent: agent_reply,
@@ -588,6 +603,9 @@ pub(super) fn drive_read_loop<H: Handler>(
                 {
                     let mut snapshot =
                         filter_journal(handler.journal_since(since), &scope, principal.as_deref());
+                    snapshot
+                        .entries
+                        .retain(|entry| journal_decodable(entry, negotiated_version));
                     if let Some(topics) = topics {
                         snapshot
                             .entries
@@ -603,7 +621,7 @@ pub(super) fn drive_read_loop<H: Handler>(
             Request::GetInteractionDomains => {
                 if granted.query
                     && let Some(scope) = live_scope.resolve(handler)
-                    && scope.permits_observation(ActorCapability::ObserveInteractionDomains)
+                    && may_list_domains(&scope, principal.as_deref())
                 {
                     Response::InteractionDomains {
                         snapshot: filter_interaction_domains(
@@ -620,9 +638,16 @@ pub(super) fn drive_read_loop<H: Handler>(
             }
             Request::GetAgentPrincipals => {
                 if can_read_policy {
-                    Response::AgentPrincipals {
-                        principals: handler.agent_principals(),
+                    let mut principals = handler.agent_principals();
+                    if negotiated_version < tessera_protocol::SOUND_SETTINGS_VERSION {
+                        for info in &mut principals {
+                            info.pregranted
+                                .retain(|op| *op != ActorCapability::WriteSettingsSounds);
+                            info.gated
+                                .retain(|op| *op != ActorCapability::WriteSettingsSounds);
+                        }
                     }
+                    Response::AgentPrincipals { principals }
                 } else {
                     Response::Error {
                         message: "GetAgentPrincipals requires the ReadPolicy capability".into(),
@@ -646,8 +671,8 @@ pub(super) fn drive_read_loop<H: Handler>(
                         .flatten();
                     let notifications = observe(ActorCapability::ObserveNotifications)
                         .then(|| handler.notifications());
-                    let interaction_domains = observe(ActorCapability::ObserveInteractionDomains)
-                        .then(|| {
+                    let interaction_domains =
+                        may_list_domains(scope, principal.as_deref()).then(|| {
                             filter_interaction_domains(
                                 handler.interaction_domains(),
                                 scope,
@@ -683,7 +708,10 @@ pub(super) fn drive_read_loop<H: Handler>(
                 // are visible without reconnecting (ADR-0125).
                 Response::ConnectionState {
                     caps: granted,
-                    scope: live_scope.resolve(handler).unwrap_or_default(),
+                    scope: wire_scope(
+                        live_scope.resolve(handler).unwrap_or_default(),
+                        negotiated_version,
+                    ),
                     lease: active_lease.as_ref().map(|(grant, _)| *grant),
                     session: Some(session.clone()),
                 }
@@ -697,9 +725,11 @@ pub(super) fn drive_read_loop<H: Handler>(
                         message: "invalid Actor principal".into(),
                     }
                 } else if can_read_policy {
-                    Response::AgentGrants {
-                        grants: handler.agent_grants(filter.as_deref()),
+                    let mut grants = handler.agent_grants(filter.as_deref());
+                    if negotiated_version < tessera_protocol::SOUND_SETTINGS_VERSION {
+                        grants.retain(|grant| grant.op != ActorCapability::WriteSettingsSounds);
                     }
+                    Response::AgentGrants { grants }
                 } else {
                     Response::Error {
                         message: "GetAgentGrants requires the ReadPolicy capability".into(),
@@ -901,6 +931,12 @@ pub(super) fn drive_read_loop<H: Handler>(
                 }
             }
             Request::Settings {
+                action: tessera_protocol::SettingsAction::SetSounds { .. },
+                ..
+            } if negotiated_version < tessera_protocol::SOUND_SETTINGS_VERSION => Response::Error {
+                message: "Sound settings require protocol version 44".into(),
+            },
+            Request::Settings {
                 action: tessera_protocol::SettingsAction::SetHotZones { .. },
                 ..
             } if negotiated_version < 39 => Response::Error {
@@ -1031,28 +1067,23 @@ pub(super) fn drive_read_loop<H: Handler>(
                     }
                 }
             }
+            Request::Do {
+                cmd:
+                    Command::LaunchInInteractionDomain {
+                        background_workspace: true,
+                        ..
+                    },
+            } if negotiated_version < tessera_protocol::WORKSPACE_INPUT_MIN_PROTOCOL_VERSION => {
+                Response::Error {
+                    message: "background workspace requires protocol v41".into(),
+                }
+            }
             Request::Do { cmd } => {
                 // Two independent layers: the connection must hold the
                 // command's capability class (ADR-0027), and its scope must
                 // permit the specific operation and resources.
-                let need = cmd.required_cap();
                 let current_scope = live_scope.resolve(handler);
-                // A scope holding only `FocusOwnWindow` raises windows its
-                // peer owns without the `control` class: the Settings
-                // application holds only `session`, and a second invocation
-                // must bring its running window forward. Its Focus commands
-                // are therefore decided by the scope alone (own window
-                // permitted, any other refused as out of scope).
-                let focus_by_ownership = matches!(&cmd, Command::Focus { .. })
-                    && current_scope.as_ref().is_some_and(|scope| {
-                        !scope.pregrants(ActorCapability::Focus)
-                            && scope.pregrants(ActorCapability::FocusOwnWindow)
-                    });
-                let allowed = focus_by_ownership
-                    || (need.control && granted.control)
-                    || (need.input && granted.input)
-                    || (need.session && granted.session)
-                    || (need.interaction_domain && granted.interaction_domain);
+                let allowed = permits_command_class(granted, current_scope.as_ref(), &cmd);
                 let mut rejection = if !allowed {
                     Some("command requires a capability not granted".to_owned())
                 } else if !lease_alive {
@@ -1159,6 +1190,22 @@ pub(super) fn drive_read_loop<H: Handler>(
                         None => rejection = Some("out of scope: named scope was revoked".into()),
                         Some(scope) => {
                             for cmd in &commands {
+                                if !permits_command_class(granted, Some(scope), cmd) {
+                                    let message =
+                                        "command requires a capability not granted".to_owned();
+                                    handler.audit_refusal(
+                                        conn_id,
+                                        principal.as_deref(),
+                                        JournalMutation::Command {
+                                            cmd: tessera_protocol::journal::AuditedCommand::from(
+                                                cmd,
+                                            ),
+                                        },
+                                        message.clone(),
+                                    );
+                                    rejection = Some(message);
+                                    break;
+                                }
                                 let decision = match cmd {
                                     Command::Focus { id, .. }
                                         if !scope.pregrants(ActorCapability::Focus)
@@ -1380,17 +1427,85 @@ pub(super) fn drive_read_loop<H: Handler>(
                     Response::LeaseRenewed { lease: *grant }
                 }
             }
+            Request::DesktopControl { operation } => {
+                use tessera_protocol::{CapabilityUseAction as Audit, DesktopAction as Op};
+                let action = match &operation {
+                    Op::Start => Audit::Start,
+                    Op::End => Audit::Stop,
+                    Op::Pause => Audit::Disable,
+                    Op::Status | Op::Observe => Audit::Observe,
+                    Op::Act { .. } => Audit::Apply,
+                };
+                let response = match (principal.as_deref(), active_lease.as_ref()) {
+                    (Some(subject), Some((_, deadline)))
+                        if lease_alive
+                            && granted.control
+                            && granted.input
+                            && negotiated_version >= tessera_protocol::DESKTOP_CONTROL_VERSION
+                            && policy_scope
+                                .as_ref()
+                                .is_some_and(|s| live_scope.desktop_permitted(s)) =>
+                    {
+                        // Bind observations before calling the frame thread so that
+                        // a later pause and resume can never validate an older view.
+                        let generation = if matches!(operation, Op::Observe) {
+                            handler.desktop_generation(conn_id, subject)
+                        } else {
+                            None
+                        };
+                        match handler.desktop_control(conn_id, subject, *deadline, operation) {
+                            Ok(report) if report.observation.is_some() => {
+                                if let Some(generation) = generation {
+                                    if tx
+                                        .send(Outbound::DesktopObservation {
+                                            report,
+                                            scope: live_scope.clone(),
+                                            generation,
+                                            deadline: *deadline,
+                                        })
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                Response::Error {
+                                    message: "desktop observation requires active control".into(),
+                                }
+                            }
+                            Ok(report) => Response::DesktopControl { report },
+                            Err(message) => Response::Error { message },
+                        }
+                    }
+                    _ => Response::Error {
+                        message: "desktop control requires a live paired v42 desktop grant".into(),
+                    },
+                };
+                audit_capability_response(
+                    handler,
+                    &live_scope,
+                    ActorCapability::ControlDesktop,
+                    action,
+                    &response,
+                );
+                response
+            }
             Request::CaptureOutput { region } => {
-                // Pixel capture reads the screen back to the client, so it is
-                // fail-closed like InjectInput: `control` plus an explicit
-                // CaptureOutput op in the granted scope — never inherited
-                // through None-means-all (ADR-0034).
-                let current_scope = live_scope.resolve(handler);
-                let op_allowed = current_scope.as_ref().is_some_and(|scope| {
-                    scope.ops.as_ref().is_some_and(|ops| {
-                        ops.contains(&tessera_protocol::schema::ActorCapability::CaptureOutput)
-                    })
-                });
+                // Component capture and temporary desktop control use distinct grants.
+                let desktop_generation = if negotiated_version
+                    >= tessera_protocol::DESKTOP_CONTROL_VERSION
+                    && granted.input
+                    && policy_scope
+                        .as_ref()
+                        .is_some_and(|s| live_scope.desktop_permitted(s))
+                {
+                    principal
+                        .as_deref()
+                        .and_then(|subject| handler.desktop_generation(conn_id, subject))
+                } else {
+                    None
+                };
+                let op_allowed = live_scope.output_authorized(handler, desktop_generation);
                 let response = if !granted.control {
                     Response::Error {
                         message: "CaptureOutput requires the control capability".into(),
@@ -1407,11 +1522,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                     match handler.capture_output(region) {
                         Ok(payload) => {
                             let scope_still_allows =
-                                live_scope.resolve(handler).is_some_and(|scope| {
-                                    scope.ops.as_ref().is_some_and(|ops| {
-                                        ops.contains(&tessera_protocol::schema::ActorCapability::CaptureOutput)
-                                    })
-                                });
+                                live_scope.output_authorized(handler, desktop_generation);
                             let lease_deadline = active_lease
                                 .as_ref()
                                 .map(|(_, deadline)| *deadline)
@@ -1427,6 +1538,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                             } else {
                                 if tx
                                     .send(Outbound::CaptureOutput {
+                                        desktop_generation,
                                         payload,
                                         lease_deadline,
                                         scope: live_scope.clone(),
@@ -1547,6 +1659,17 @@ pub(super) fn drive_read_loop<H: Handler>(
                 // `control` plus an explicit CaptureWindow scope decision for
                 // this exact window — never inherited through None-means-all.
                 let current_scope = live_scope.resolve(handler);
+                // A takeover principal must not read the physical desktop one
+                // window at a time after the user has paused screen access.
+                let takeover = current_scope
+                    .as_ref()
+                    .is_some_and(|scope| scope.asks(ActorCapability::ControlDesktop));
+                let current_generation = || {
+                    principal
+                        .as_deref()
+                        .and_then(|p| handler.desktop_generation(conn_id, p))
+                };
+                let mut desktop_generation = None;
                 let decision = current_scope
                     .as_ref()
                     .map_or(AuthorizationDecision::Deny, |scope| {
@@ -1561,7 +1684,19 @@ pub(super) fn drive_read_loop<H: Handler>(
                     Response::Error {
                         message: "privileged capability lease expired".into(),
                     }
-                } else if !authorize(decision) {
+                } else if takeover && current_generation().is_none() {
+                    Response::Error {
+                        message: "desktop capture requires active control".into(),
+                    }
+                } else if !authorize(decision)
+                    || (takeover && {
+                        // A first-use prompt can explicitly resume control.
+                        // Bind the generation after consent and before reading pixels.
+                        desktop_generation = current_generation();
+                        desktop_generation.is_none()
+                            || !live_scope.output_authorized(handler, desktop_generation)
+                    })
+                {
                     Response::Error {
                         message: "out of scope".into(),
                     }
@@ -1578,6 +1713,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                                 }
                             } else if tx
                                 .send(Outbound::CaptureWindow {
+                                    desktop_generation,
                                     payload,
                                     lease_deadline,
                                     scope: live_scope.clone(),
@@ -1685,6 +1821,21 @@ pub(super) fn drive_read_loop<H: Handler>(
                     &response,
                 );
                 response
+            }
+            Request::ActInInteractionDomain {
+                intent:
+                    ActorActionIntent {
+                        coordinate_space: tessera_protocol::ActorCoordinateSpace::WorkspaceLocal,
+                        ..
+                    },
+            }
+            | Request::WaitForInteractionDomainChange {
+                predicate: tessera_protocol::ActorWaitPredicate::WindowOpened,
+                ..
+            } if negotiated_version < tessera_protocol::WORKSPACE_INPUT_MIN_PROTOCOL_VERSION => {
+                Response::Error {
+                    message: "workspace input and window_opened require protocol v41".into(),
+                }
             }
             Request::ActInInteractionDomain { .. }
                 if negotiated_version < tessera_protocol::COMPUTER_USE_MIN_PROTOCOL_VERSION =>

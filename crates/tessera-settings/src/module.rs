@@ -64,6 +64,8 @@ impl ModuleCategory {
 pub enum ApplyPolicy {
     Instant,
     Explicit,
+    /// Local data and actions independent of compositor IPC.
+    Local,
 }
 
 /// The state of an explicit-apply module's local draft, which drives the
@@ -77,13 +79,6 @@ pub enum DraftState {
     /// Edited, but the draft cannot be applied as it stands; the message
     /// says what to fix.
     Invalid(Message),
-}
-
-/// Whether the module's authoritative backend is usable in this build.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModuleAvailability {
-    Available,
-    BackendUnavailable,
 }
 
 /// Immutable discovery metadata owned by one module.
@@ -100,7 +95,6 @@ pub struct ModuleMetadata {
     /// Lower-case search terms beyond the localized title.
     pub keywords: &'static [&'static str],
     pub apply_policy: ApplyPolicy,
-    pub availability: ModuleAvailability,
 }
 
 impl ModuleMetadata {

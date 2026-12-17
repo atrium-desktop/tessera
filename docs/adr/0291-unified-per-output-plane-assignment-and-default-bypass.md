@@ -15,6 +15,7 @@ negative_knowledge: true
 - Deciders: Tessera Maintainers
 - Supersedes policy gates in: [ADR-0235](0235-overlay-offload-is-a-topmost-opaque-single-surface-candidate.md), [ADR-0268](0268-per-output-overlay-offload-and-overlay-only-commits.md), [ADR-0286](0286-video-underlay-is-its-own-policy.md)
 - Amends: [ADR-0277](0277-subsurface-video-underlay-with-primary-hole-punching.md), [ADR-0289](0289-frame-loop-lock-freedom-quiescent-chrome-and-underlay-fallthrough.md)
+- Amended by: [ADR-0314](0314-aux-plane-roles-and-explicit-chrome-layering.md) — `OutputPlaneAssignment` separates `AbovePrimary` and `BelowPrimary` roles over hardware auxiliary planes (`AuxPlane*`)
 - Related: [ADR-0101](0101-dual-presentation-paths-and-conservative-kms-plane-allocation.md), [ADR-0270](0270-scaled-and-cropped-overlay-candidates-and-kernel-rejection-memo.md), [ADR-0290](0290-multi-plane-and-yuv-dmabuf-pipeline.md)
 
 ---

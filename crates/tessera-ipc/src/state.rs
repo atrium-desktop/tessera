@@ -166,13 +166,17 @@ impl StateStore {
             }
             return Err(error.into());
         }
-        Ok(Self {
+        let store = Self {
             _lock: lock,
             state_path,
             temp_path,
             capture_path,
             capture_temp_path,
-        })
+        };
+        // An earlier bridge may have died before releasing the handoff.
+        // Clean its image only after acquiring the exclusive recovery lock.
+        store.clear_desktop_capture()?;
+        Ok(store)
     }
 
     pub(crate) fn read(&self) -> Result<Option<RecoveryRecord>, SessionError> {
@@ -231,11 +235,20 @@ impl StateStore {
     pub(crate) fn clear(&self) -> Result<(), SessionError> {
         remove_if_exists(&self.state_path)?;
         remove_if_exists(&self.capture_path)?;
-        let (window_capture, _) = self.named_capture_paths("window");
-        remove_if_exists(&window_capture)?;
+        let (window, temp) = self.named_capture_paths("window");
+        remove_if_exists(&window)?;
+        remove_if_exists(&temp)?;
+        self.clear_desktop_capture()?;
         if let Some(parent) = self.state_path.parent() {
             File::open(parent)?.sync_all()?;
         }
+        Ok(())
+    }
+
+    pub(crate) fn clear_desktop_capture(&self) -> Result<(), SessionError> {
+        let (path, temp) = self.named_capture_paths("desktop");
+        remove_if_exists(&path)?;
+        remove_if_exists(&temp)?;
         Ok(())
     }
 
@@ -329,7 +342,22 @@ mod tests {
             fs::metadata(&path).expect("metadata").permissions().mode() & 0o777,
             0o600
         );
+        let window = store.write_capture_named("window", b"window").unwrap();
+        let desktop = store.write_capture_named("desktop", b"desktop").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"png");
+        assert_eq!(fs::read(&window).unwrap(), b"window");
+        assert_eq!(fs::read(&desktop).unwrap(), b"desktop");
+        assert!(StateStore::acquire(&dir, "capture-test").is_err());
+        assert!(desktop.exists());
+        drop(store);
+        let store = StateStore::acquire(&dir, "capture-test").unwrap();
+        assert!(!desktop.exists());
+        assert!(path.exists() && window.exists());
+        store
+            .write_capture_named("desktop", b"new desktop")
+            .unwrap();
         store.clear().expect("clear");
+        assert!(!window.exists() && !desktop.exists());
         assert!(!path.exists());
         drop(store);
         fs::remove_dir_all(dir).expect("remove temp state");

@@ -394,7 +394,21 @@ impl CompositorRuntime<'_> {
             self.active_frame_profile.stages.shell_us.saturating_add(
                 tessera_composite::presentation::duration_to_us(shell_prep_start.elapsed()),
             );
-        let assessed_damage = self.assess_frame_damage(
+        // Submit small texture repairs before damage assessment and target
+        // acquisition. A desktop-occluded window can still be a live preview.
+        // Other workspaces and large or new textures stay on the draw path.
+        if !session_locked
+            && !self.capture.screenshot_freeze.active()
+            && self.shell.overview_reveal().is_some()
+        {
+            let start = std::time::Instant::now();
+            self.renderer
+                .prepare_pending_shm(self.device, &self.server.client_preview_surface_frames());
+            let elapsed = tessera_composite::presentation::duration_to_us(start.elapsed());
+            let stages = &mut self.active_frame_profile.stages;
+            stages.render_us = stages.render_us.saturating_add(elapsed);
+        }
+        let (assessed_damage, plane_surfaces) = self.assess_frame_damage(
             DamageAssessment {
                 had_input,
                 input_pointer_only,
@@ -411,6 +425,68 @@ impl CompositorRuntime<'_> {
         );
         let mut damage = assessed_damage.output;
         let mut primary_damage = assessed_damage.primary_output;
+        let agent_glow_active = !session_locked
+            && !self.capture.screenshot_freeze.active()
+            && self
+                .server
+                .interaction_domain_snapshot()
+                .interaction_domains
+                .iter()
+                .any(|d| {
+                    d.state == tessera_authority::interaction_domain::InteractionDomainState::Active
+                });
+        let glow_now = std::time::Instant::now();
+        let reduced_motion = self.config.as_ref().is_some_and(|c| c.ui.reduced_motion);
+        if self.workspace_glow.advance(
+            glow_now,
+            agent_glow_active,
+            self.interaction_domains.interaction_domain_damage_sequence,
+            reduced_motion,
+        ) {
+            let mut glow_rects = Vec::new();
+            for output in self.server.output_infos() {
+                if let Some(source) = self.host.output_source_rect(&output.connector) {
+                    let out_band = workspace_glow::WorkspaceGlowState::band_px(
+                        output.geometry.scale.0.max(scale),
+                    );
+                    glow_rects.extend(workspace_glow::WorkspaceGlowState::damage_rects_for_rect(
+                        source, out_band,
+                    ));
+                }
+            }
+            if glow_rects.is_empty() {
+                let band = workspace_glow::WorkspaceGlowState::band_px(scale);
+                glow_rects = workspace_glow::WorkspaceGlowState::damage_rects(
+                    physical_size.0,
+                    physical_size.1,
+                    band,
+                );
+            }
+            let glow_damage = FrameDamage::from_rects(glow_rects);
+            damage = union_frame_damage(damage, glow_damage.clone());
+            primary_damage = union_frame_damage(primary_damage, glow_damage);
+        }
+        let annotation_revision = self.shell.annotation_revision();
+        if annotation_revision != self.last_annotation_revision {
+            let current_bounds: Vec<tessera_primitives::Rect> = self
+                .shell
+                .annotation_strokes()
+                .iter()
+                .filter_map(|s| s.logical_bounds())
+                .filter_map(|r| {
+                    tessera_composite::presentation::logical_to_physical(r, scale, physical_size)
+                })
+                .collect();
+            let mut stroke_damage_rects =
+                std::mem::replace(&mut self.last_annotation_bounds, current_bounds.clone());
+            stroke_damage_rects.extend(current_bounds);
+            self.last_annotation_revision = annotation_revision;
+            if !stroke_damage_rects.is_empty() {
+                let stroke_damage = FrameDamage::from_rects(stroke_damage_rects);
+                damage = union_frame_damage(damage, stroke_damage.clone());
+                primary_damage = union_frame_damage(primary_damage, stroke_damage);
+            }
+        }
         let overlay_buffer_changed = assessed_damage.overlay_buffer_changed;
         let changed_overlay_surfaces = assessed_damage.changed_overlay_surfaces;
         let mut sampled_surface_ids = assessed_damage.sampled_surface_ids;
@@ -576,9 +652,8 @@ impl CompositorRuntime<'_> {
         // composite, or the fallback frame could skip rendering and show a
         // frozen image.
         let was_scanout = self.bypass.primary_plane_state.is_direct();
-        let observed_windows = std::mem::take(&mut self.windows);
         let output_layer_plans = self.plan_output_layers(
-            &observed_windows.windows,
+            plane_surfaces,
             physical_size,
             logical_size,
             scale,
@@ -586,7 +661,6 @@ impl CompositorRuntime<'_> {
             client_cursor_on_hw_plane,
             frame_capture.is_some() || self.capture.streams.any_output_live(),
         );
-        self.windows = observed_windows;
         for overlay in &output_layer_plans.overlays {
             self.bypass
                 .overlay_telemetry
@@ -643,7 +717,7 @@ impl CompositorRuntime<'_> {
             && overlay_changes.values().all(|change| {
                 matches!(
                     change,
-                    tessera_composite::presentation::OverlayChange::Updated
+                    tessera_composite::presentation::AuxPlaneChange::Updated
                 )
             });
         if any_overlay_primary_repaint {
@@ -661,10 +735,10 @@ impl CompositorRuntime<'_> {
                         log::info!(
                             "{}: {} active for window {:?} on {} at {:?}",
                             self.host.name(),
-                            if overlay.underlay {
-                                "video underlay"
+                            if overlay.is_below_primary() {
+                                "aux-plane below primary (underlay)"
                             } else {
-                                "overlay offload"
+                                "aux-plane above primary (overlay)"
                             },
                             overlay.window,
                             overlay.output,
@@ -960,7 +1034,7 @@ impl CompositorRuntime<'_> {
                     output: &active.output,
                     target: active.target,
                     zpos: active.zpos,
-                    underlay: active.underlay,
+                    underlay: active.is_below_primary(),
                     primary_zpos: active.primary_zpos,
                 }) {
                 Ok(completion_fence) => {
@@ -1122,6 +1196,8 @@ impl CompositorRuntime<'_> {
         let mut single_surface_shell_us: u32 = 0;
         match acquire_result {
             Ok(mut frame) => {
+                use gpu_timing::CpuStage;
+                let mut cpu = gpu_timing::CpuRecording::start();
                 let frame_slot = frame.index() as usize;
                 // Damage belongs to the swapchain image the presentation
                 // engine handed us, not to the GPU frame slot. gfx owns that
@@ -1130,17 +1206,16 @@ impl CompositorRuntime<'_> {
                 // per-image history.
                 let image_index = frame.image_index() as usize;
                 let repaint = FrameDamage::for_canvas_repaint(frame.repaint_scope()?);
-                let gpu = self
-                    .gpu_timing
-                    .begin(
-                        &frame,
-                        "union",
-                        &damage,
-                        &repaint,
-                        self.damage.client_damage.assessment_sequence(),
-                        &mut self.active_frame_profile.pixels,
-                    )
-                    .is_some();
+                let gpu_sample = self.gpu_timing.begin(
+                    &frame,
+                    "union",
+                    &damage,
+                    &repaint,
+                    self.damage.client_damage.assessment_sequence(),
+                    &mut self.active_frame_profile.pixels,
+                );
+                let gpu = gpu_sample.is_some();
+                cpu.end_stage(CpuStage::Queries);
                 gpu_timing::begin(gpu, &frame, c"recorded");
                 // Exact physical render area of the currently open output
                 // pass. Full-output and offscreen-target passes leave it as
@@ -1159,9 +1234,7 @@ impl CompositorRuntime<'_> {
                 // wallpaper (both 2D background and 3D model) cannot reach any
                 // output pixel and is elided.
                 let wallpaper_occluded = {
-                    let overview_progress = self.shell.overview_progress();
-                    let overview_live = self.shell.overview_active() || overview_progress > 0.001;
-                    !overview_live
+                    self.shell.overview_reveal().is_none()
                         && !session_locked
                         && !self.capture.screenshot_freeze.active()
                         && !self.server.workspace_slide_pending()
@@ -1179,9 +1252,14 @@ impl CompositorRuntime<'_> {
                 // either direction: keying the swap on `open` alone would
                 // pop the desktop back the instant the close fade starts,
                 // stranding the chrome's cell frames mid-flight.
-                let overview_progress = self.shell.overview_progress();
-                let overview_active = self.shell.overview_active() || overview_progress > 0.001;
-                let overview_emphasis = overview_active.then(|| self.shell.overview_emphasis());
+                let reveal = self.shell.overview_reveal();
+                let overview_active = reveal.is_some();
+                let overview_progress = reveal.unwrap_or_default();
+                let overview_layout = if overview_active {
+                    self.shell.overview_layout()
+                } else {
+                    None
+                };
                 // A screenshot freeze session replaces the whole frame with
                 // the trigger-frame snapshot: the capture frame renders the
                 // desktop scene *and* the chrome into an offscreen target
@@ -1262,18 +1340,19 @@ impl CompositorRuntime<'_> {
                                         logical_size,
                                         self.clear,
                                         true,
-                                        |canvas| {
+                                        |canvas, wallpaper| {
                                             draw_direct_desktop_scene(
                                                 canvas,
                                                 self.device,
                                                 self.renderer,
                                                 self.server,
+                                                wallpaper,
                                                 &self.windows.windows,
                                                 &self.all_windows.windows,
                                                 render_geometry,
                                                 overview_active,
                                                 overview_progress,
-                                                overview_emphasis.as_ref(),
+                                                overview_layout.as_deref(),
                                                 window_switcher.as_ref(),
                                                 color_scheme,
                                                 shadow_style,
@@ -1337,12 +1416,13 @@ impl CompositorRuntime<'_> {
                                 self.device,
                                 self.renderer,
                                 self.server,
+                                self.wallpaper.as_ref(),
                                 &self.windows.windows,
                                 &self.all_windows.windows,
                                 render_geometry,
                                 overview_active,
                                 overview_progress,
-                                overview_emphasis.as_ref(),
+                                overview_layout.as_deref(),
                                 window_switcher.as_ref(),
                                 color_scheme,
                                 shadow_style,
@@ -1361,6 +1441,8 @@ impl CompositorRuntime<'_> {
                                     scale,
                                 );
                             }
+                            let freeze_annotation_strokes = self.shell.annotation_strokes();
+                            draw_annotation_strokes(&s2, &freeze_annotation_strokes, scale);
 
                             let (include_live_cursor, cursor_position) =
                                 if !human_screenshot_session {
@@ -1541,18 +1623,19 @@ impl CompositorRuntime<'_> {
                                     logical_size,
                                     self.clear,
                                     !wallpaper_occluded,
-                                    |canvas| {
+                                    |canvas, wallpaper| {
                                         draw_direct_desktop_scene(
                                             canvas,
                                             self.device,
                                             self.renderer,
                                             self.server,
+                                            wallpaper,
                                             &self.windows.windows,
                                             &self.all_windows.windows,
                                             render_geometry,
                                             overview_active,
                                             overview_progress,
-                                            overview_emphasis.as_ref(),
+                                            overview_layout.as_deref(),
                                             window_switcher.as_ref(),
                                             color_scheme,
                                             shadow_style,
@@ -1584,7 +1667,24 @@ impl CompositorRuntime<'_> {
                         None => None,
                     };
 
+                    let workspace_glow_output =
+                        if !session_locked && !self.capture.screenshot_freeze.active() {
+                            self.workspace_glow.prepare(
+                                "__union__",
+                                self.device,
+                                &frame,
+                                physical_size.0,
+                                physical_size.1,
+                                scale,
+                                glow_now,
+                                reduced_motion,
+                            )
+                        } else {
+                            None
+                        };
+
                     gpu_timing::begin(gpu, &frame, c"desktop");
+                    cpu.end_stage(CpuStage::Scene);
                     let active = begin_desktop_output(
                         self.canvas,
                         self.device,
@@ -1597,6 +1697,7 @@ impl CompositorRuntime<'_> {
                         model_active && !self.capture.screenshot_freeze.active(),
                         wallpaper_occluded,
                     )?;
+                    cpu.end_stage(CpuStage::Begin);
                     if self.capture.screenshot_freeze.active() {
                         if let Some(image) = self.capture.screenshot_freeze.image() {
                             active.draw_image(
@@ -1616,12 +1717,13 @@ impl CompositorRuntime<'_> {
                             self.device,
                             self.renderer,
                             self.server,
+                            self.wallpaper.as_ref(),
                             &self.windows.windows,
                             &self.all_windows.windows,
                             render_geometry,
                             overview_active,
                             overview_progress,
-                            overview_emphasis.as_ref(),
+                            overview_layout.as_deref(),
                             window_switcher.as_ref(),
                             color_scheme,
                             shadow_style,
@@ -1633,12 +1735,22 @@ impl CompositorRuntime<'_> {
                         )?;
                     }
 
+                    cpu.end_stage(CpuStage::DrawDesktop);
                     if let Some(slab) = backdrop_slab.as_ref() {
                         slab.draw(&active);
                     }
 
                     if !overview_active {
                         draw_shell_panel(&active, self.device, self.renderer, self.server, scale);
+                    }
+
+                    if !session_locked && !self.capture.screenshot_freeze.active() {
+                        let annotation_strokes = self.shell.annotation_strokes();
+                        draw_annotation_strokes(&active, &annotation_strokes, scale);
+                    }
+
+                    if let Some(glow) = workspace_glow_output.as_ref() {
+                        glow.draw(&active);
                     }
 
                     if draw_chrome {
@@ -1658,6 +1770,7 @@ impl CompositorRuntime<'_> {
                         );
                     }
 
+                    cpu.end_stage(CpuStage::DrawChrome);
                     // Draw window-switcher and Dock live-preview thumbnails AFTER
                     // `self.shell.submit` so their client-surface miniatures sit on
                     // top of the opaque FloatingPanel background (`#111622`, alpha=242)
@@ -1900,12 +2013,11 @@ impl CompositorRuntime<'_> {
                     input_acc: &mut self.input_acc,
                     pending_app_pick: &mut self.prompts.pending_app_pick,
                     pending_secret_prompt: &mut self.prompts.pending_secret_prompt,
+                    desktop: &mut self.desktop,
                     pending_confirm_pick: &mut self.prompts.pending_confirm_pick,
-                    pending_system_action: &mut self.prompts.pending_system_action,
                     pending_capability_pick: &mut self.prompts.pending_capability_pick,
                     system_confirm_requests: &mut self.prompts.system_confirm_requests,
                     system_status: &mut self.probes.system_status,
-                    ipc_idle_inhibits: &mut self.ipc_idle_inhibits,
                     idle_process: &mut self.idle_process,
                     network: &self.probes.network,
                     bluetooth: &self.probes.bluetooth,
@@ -1960,7 +2072,9 @@ impl CompositorRuntime<'_> {
                         );
                     }
                 }
+                cpu.end_stage(CpuStage::DrawOverlays);
                 overlay_session.end()?;
+                cpu.end_stage(CpuStage::End);
                 gpu_timing::end(gpu, &frame);
                 let mut capture_for_present = frame_capture.take().and_then(|capture| {
                     let FrameCapture {
@@ -2061,6 +2175,7 @@ impl CompositorRuntime<'_> {
                     .stages
                     .render_us
                     .saturating_add(render_elapsed_us.saturating_sub(single_surface_shell_us));
+                cpu.end_stage(CpuStage::Markers);
                 let submit_start = std::time::Instant::now();
                 gpu_timing::end(gpu, &frame);
                 let submitted = match self.host.submit_frame(frame) {
@@ -2070,12 +2185,15 @@ impl CompositorRuntime<'_> {
                                 tessera_platform::sync::CompletionFence::into_read_completions,
                             );
                         }
-                        self.active_frame_profile.stages.submit_us =
-                            self.active_frame_profile.stages.submit_us.saturating_add(
-                                tessera_composite::presentation::duration_to_us(
-                                    submit_start.elapsed(),
-                                ),
-                            );
+                        let elapsed =
+                            tessera_composite::presentation::duration_to_us(submit_start.elapsed());
+                        self.active_frame_profile.stages.submit_us = self
+                            .active_frame_profile
+                            .stages
+                            .submit_us
+                            .saturating_add(elapsed);
+                        self.gpu_timing.submitted(gpu_sample, elapsed);
+                        cpu.report(gpu_sample, self.damage.client_damage.assessment_sequence());
                         submitted
                     }
                     Err(error) => {
@@ -2155,7 +2273,7 @@ impl CompositorRuntime<'_> {
                     overlay_frame.as_ref(),
                     present_targets.as_deref(),
                 ) {
-                    let is_underlay = active.underlay;
+                    let is_underlay = active.is_below_primary();
                     let res = self.host.present_with_overlay(
                         self.surface,
                         submitted,
@@ -2165,7 +2283,7 @@ impl CompositorRuntime<'_> {
                             output: &active.output,
                             target: active.target,
                             zpos: active.zpos,
-                            underlay: active.underlay,
+                            underlay: active.is_below_primary(),
                             primary_zpos: active.primary_zpos,
                         },
                     );

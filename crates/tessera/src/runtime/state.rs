@@ -15,9 +15,8 @@ pub(super) struct SwipeState {
     /// Whether the Control Center binding already fired (`ControlCenter`);
     /// latches until SwipeEnd so a long swipe cannot oscillate the sheet.
     pub(super) control_center_fired: bool,
-    /// Whether the overview binding already fired (`Overview`); latches
-    /// until SwipeEnd so a long swipe cannot oscillate the picker.
-    pub(super) overview_fired: bool,
+    /// Original modal state, retained across reversals and cancellation.
+    pub(super) overview_origin: Option<bool>,
 }
 
 /// Baselines and carry-over owned by the output-damage pipeline.
@@ -259,6 +258,7 @@ pub(super) struct IpcIngress {
     pub(super) interaction_domain_capture_rx: FrameInbox<InteractionDomainCaptureRequest>,
     pub(super) window_capture_rx: FrameInbox<WindowCaptureRequest>,
     pub(super) interaction_domain_observe_rx: FrameInbox<InteractionDomainObserveRequest>,
+    pub(super) desktop_rx: FrameInbox<DesktopRequest>,
     pub(super) actor_action_rx: FrameInbox<InteractionDomainActorActionRequest>,
     pub(super) observation_discard_rx: FrameInbox<ObservationDiscardRequest>,
     pub(super) actor_disconnect_rx: std::sync::mpsc::Receiver<u64>,
@@ -280,7 +280,6 @@ pub(super) struct PromptState {
     pub(super) pending_secret_prompt: Option<PendingSecretPrompt>,
     pub(super) pending_confirm_pick: Option<PendingConfirmPick>,
     pub(super) system_confirm_requests: Vec<tessera_desktop::system::SystemAction>,
-    pub(super) pending_system_action: Option<tessera_desktop::system::SystemAction>,
     pub(super) pending_capability_pick: Option<PendingCapabilityPick>,
 }
 
@@ -366,6 +365,7 @@ pub(super) struct AppCatalogState {
 /// the state they need. Keeping ownership here makes those phases independently
 /// testable and prevents the composition root from accumulating more locals.
 pub(super) struct CompositorRuntime<'engine> {
+    pub(super) feedback: super::feedback::Feedback,
     pub(super) notif_queue:
         std::sync::Arc<std::sync::Mutex<tessera_desktop::notify::NotificationQueue>>,
     pub(super) config_path: Option<std::path::PathBuf>,
@@ -422,6 +422,14 @@ pub(super) struct CompositorRuntime<'engine> {
     /// Windowed GPU completion can be unavailable on unsupported devices.
     pub(super) nested_completion: Option<Vec<ReadCompletion>>,
     pub(super) secure_presentation: SecurePresentation,
+    /// Minimalist cool-white perimeter glow for active Workspace Agent
+    /// Interaction Domains (ADR-0315).
+    pub(super) workspace_glow: super::workspace_glow::WorkspaceGlowState,
+    /// Last presented screen-annotation stroke revision and physical bounds,
+    /// so stroke clear/undo/destroy always damages the exact erased region
+    /// even when no `optics-ui` widgets changed (ADR-0316).
+    pub(super) last_annotation_revision: u64,
+    pub(super) last_annotation_bounds: Vec<tessera_primitives::Rect>,
     /// Hardware presentation bypass state (direct scanout, overlay, underlay, VRR).
     pub(super) bypass: BypassState,
     /// Physical outputs with a mode-sized compositor target. A mirror not in
@@ -472,6 +480,7 @@ pub(super) struct CompositorRuntime<'engine> {
     /// Bounded IPC and actor control inboxes drained per event-loop iteration.
     pub(super) ingress: IpcIngress,
     /// Interactive modal pickers, consent prompts, and pending destructive actions.
+    pub(super) desktop: DesktopRuntime,
     pub(super) prompts: PromptState,
     /// IPC connections currently holding a surfaceless idle inhibitor.
     pub(super) ipc_idle_inhibits: IdleInhibits,
@@ -499,20 +508,7 @@ pub(super) struct CompositorRuntime<'engine> {
     pub(super) published_space_use: Option<tessera_desktop::window::SpaceUse>,
     pub(super) last_ws_sig: Option<u64>,
     pub(super) last_outputs_revision: Option<u64>,
-    /// Cached `atomic_domain_interval` keyed by `outputs_revision`.
-    /// `presentation_interval` sits on the per-frame pacing path (render
-    /// follow-up and estimated-vblank wake) and used to clone the full
-    /// `Vec<OutputInfo>` twice per frame through `Server::output_infos`;
-    /// outputs only change on hotplug/mode switches, so the interval is
-    /// recomputed only when the revision moves.
-    pub(super) cached_presentation_interval: (u64, std::time::Duration),
-    /// Cached presentation-group plan keyed by output revision and the frame's
-    /// own window placement/membership identity.
-    pub(super) cached_presentation_groups: (
-        u64,
-        (u64, u64),
-        Vec<tessera_desktop::output::PresentationGroup>,
-    ),
+    pub(super) presentation_plan: PresentationPlan,
     /// Presentation groups whose in-flight page flips are currently gating the
     /// next redraw when multiple disjoint groups exist. Empty means wait on all
     /// groups (every group busy). For single-group sessions (1 output, mirror,
@@ -540,4 +536,13 @@ impl Drop for PreviewSandbox {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Immutable groups can be held through a mutable render pass without
+/// copying connector names. The period is derived from the same snapshot.
+#[derive(Default)]
+pub(super) struct PresentationPlan {
+    pub(super) generation: Option<(u64, u64, u64)>,
+    pub(super) groups: std::rc::Rc<[tessera_desktop::output::PresentationGroup]>,
+    pub(super) interval: std::time::Duration,
 }

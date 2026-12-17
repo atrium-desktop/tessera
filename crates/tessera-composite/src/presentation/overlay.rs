@@ -32,6 +32,8 @@ pub enum OverlayRejectReason {
     SurfaceTransition,
     Overview,
     WindowSwitcher,
+    WorkspaceGlow,
+    Annotation,
     NoCandidate,
     CandidateMismatch,
     NotTopmost,
@@ -59,6 +61,8 @@ impl OverlayRejectReason {
             Self::SurfaceTransition => "surface-transition",
             Self::Overview => "overview",
             Self::WindowSwitcher => "window-switcher",
+            Self::WorkspaceGlow => "workspace-glow",
+            Self::Annotation => "annotation",
             Self::NoCandidate => "no-candidate",
             Self::CandidateMismatch => "candidate-mismatch",
             Self::NotTopmost => "not-topmost",
@@ -98,6 +102,8 @@ pub struct OverlaySceneFacts {
     pub transition_pending: bool,
     pub overview_active: bool,
     pub window_switcher_active: bool,
+    pub workspace_glow_active: bool,
+    pub annotation_active: bool,
     pub candidate_is_topmost: bool,
     pub dma_buf_surfaces_for_window: usize,
     pub shm_surfaces_for_window: usize,
@@ -133,7 +139,7 @@ pub struct OverlaySurfaceFacts {
 
 /// Facts about the overlay plane the backend could use.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct OverlayPlaneFacts {
+pub struct AuxPlaneFacts {
     pub available: bool,
     pub format_supported: bool,
     pub modifier_supported: bool,
@@ -162,7 +168,7 @@ impl OverlayPlan {
     fn candidate(
         candidate: &SurfaceDmabuf,
         surface: OverlaySurfaceFacts,
-        plane: OverlayPlaneFacts,
+        plane: AuxPlaneFacts,
     ) -> Self {
         Self {
             candidate_surface: Some(candidate.id),
@@ -215,24 +221,62 @@ pub struct OverlayRejection {
     pub plausible_candidate: bool,
 }
 
-/// The placement of one active overlay output layer. `surface_id` changes on
-/// every client commit; the placement identity is everything else.
+/// Where the compositor positions a KMS auxiliary plane
+/// (`DRM_PLANE_TYPE_OVERLAY`) relative to the Primary plane (ADR-0314).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AuxPlaneRole {
+    /// Placed above an opaque Primary plane (`zpos > primary_zpos`, Overlay,
+    /// ADR-0235).
+    AbovePrimary,
+    /// Placed below an alpha hole-punched Primary plane (`zpos < primary_zpos`,
+    /// Underlay, ADR-0277).
+    BelowPrimary,
+}
+
+impl AuxPlaneRole {
+    /// Whether the auxiliary plane sits above Primary (Overlay).
+    #[inline]
+    pub const fn is_above_primary(self) -> bool {
+        matches!(self, Self::AbovePrimary)
+    }
+
+    /// Whether the auxiliary plane sits below Primary (Underlay).
+    #[inline]
+    pub const fn is_below_primary(self) -> bool {
+        matches!(self, Self::BelowPrimary)
+    }
+}
+
+/// The placement of one active auxiliary-plane output layer (ADR-0314).
+/// `surface_id` changes on every client commit; the placement identity is
+/// everything else.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OverlayPlacement {
+pub struct AuxPlanePlacement {
     pub window: WindowId,
     pub surface_id: usize,
     pub output: String,
     pub target: Rect,
     pub zpos: Option<u32>,
-    /// True when the plane sits *below* an alpha-enabled hole-punched Primary
-    /// (ADR-0277) rather than above an opaque Primary (ADR-0235).
-    pub underlay: bool,
-    /// Optional mutable Primary `zpos` override paired with `underlay == true`.
+    /// Whether the auxiliary plane sits above an opaque Primary
+    /// ([`AuxPlaneRole::AbovePrimary`]) or below an alpha hole-punched Primary
+    /// ([`AuxPlaneRole::BelowPrimary`]).
+    pub role: AuxPlaneRole,
+    /// Optional mutable Primary `zpos` override paired with
+    /// [`AuxPlaneRole::BelowPrimary`].
     pub primary_zpos: Option<u32>,
 }
 
-impl OverlayPlacement {
-    pub fn from_plan(plan: &OverlayPlan, output: String, target: Rect) -> Option<OverlayPlacement> {
+impl AuxPlanePlacement {
+    #[inline]
+    pub const fn is_below_primary(&self) -> bool {
+        self.role.is_below_primary()
+    }
+
+    pub fn from_plan(
+        plan: &OverlayPlan,
+        output: String,
+        target: Rect,
+    ) -> Option<AuxPlanePlacement> {
         if plan.rejection().is_some() {
             return None;
         }
@@ -242,7 +286,7 @@ impl OverlayPlacement {
             output,
             target,
             zpos: plan.zpos(),
-            underlay: false,
+            role: AuxPlaneRole::AbovePrimary,
             primary_zpos: None,
         })
     }
@@ -252,15 +296,15 @@ impl OverlayPlacement {
             && self.output == other.output
             && self.target == other.target
             && self.zpos == other.zpos
-            && self.underlay == other.underlay
+            && self.role == other.role
             && self.primary_zpos == other.primary_zpos
-            && (!self.underlay || self.surface_id == other.surface_id)
+            && (!self.is_below_primary() || self.surface_id == other.surface_id)
     }
 }
 
 /// Pure transition result for the runtime overlay state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OverlayChange {
+pub enum AuxPlaneChange {
     /// No active overlay and no candidate, or the candidate did not change.
     None,
     /// An overlay became active.
@@ -273,7 +317,7 @@ pub enum OverlayChange {
     Deactivated,
 }
 
-impl OverlayChange {
+impl AuxPlaneChange {
     /// Whether this transition requires Primary damage. Buffer-only updates do
     /// not: their pixels belong to the overlay plane.
     pub fn requires_primary_repaint(self) -> bool {
@@ -284,35 +328,35 @@ impl OverlayChange {
 /// Runtime overlay state. All placement comparison and transition policy lives
 /// here, not in the render/present orchestration.
 #[derive(Debug, Default)]
-pub struct OverlayState {
-    active: Option<OverlayPlacement>,
+pub struct AuxPlaneState {
+    active: Option<AuxPlanePlacement>,
 }
 
-impl OverlayState {
-    pub fn active(&self) -> Option<&OverlayPlacement> {
+impl AuxPlaneState {
+    pub fn active(&self) -> Option<&AuxPlanePlacement> {
         self.active.as_ref()
     }
 
-    pub fn reconcile(&mut self, wanted: Option<OverlayPlacement>) -> OverlayChange {
+    pub fn reconcile(&mut self, wanted: Option<AuxPlanePlacement>) -> AuxPlaneChange {
         match (self.active.take(), wanted) {
-            (None, None) => OverlayChange::None,
+            (None, None) => AuxPlaneChange::None,
             (None, Some(wanted)) => {
                 self.active = Some(wanted);
-                OverlayChange::Activated
+                AuxPlaneChange::Activated
             }
-            (Some(_), None) => OverlayChange::Deactivated,
+            (Some(_), None) => AuxPlaneChange::Deactivated,
             (Some(mut active), Some(wanted)) => {
                 let change = if active.same_placement(&wanted) {
-                    OverlayChange::Updated
+                    AuxPlaneChange::Updated
                 } else {
-                    OverlayChange::Replaced
+                    AuxPlaneChange::Replaced
                 };
                 active.surface_id = wanted.surface_id;
                 active.window = wanted.window;
                 active.output = wanted.output;
                 active.target = wanted.target;
                 active.zpos = wanted.zpos;
-                active.underlay = wanted.underlay;
+                active.role = wanted.role;
                 active.primary_zpos = wanted.primary_zpos;
                 self.active = Some(active);
                 change
@@ -322,11 +366,11 @@ impl OverlayState {
 
     /// Drop the active overlay without a candidate. Used when the candidate
     /// disappears between planning and presentation.
-    pub fn deactivate(&mut self) -> OverlayChange {
+    pub fn deactivate(&mut self) -> AuxPlaneChange {
         if self.active.take().is_some() {
-            OverlayChange::Deactivated
+            AuxPlaneChange::Deactivated
         } else {
-            OverlayChange::None
+            AuxPlaneChange::None
         }
     }
 }
@@ -360,7 +404,7 @@ pub fn plan_overlay(
     scene: OverlaySceneFacts,
     surface: Option<OverlaySurfaceFacts>,
     candidate: Option<&SurfaceDmabuf>,
-    plane: OverlayPlaneFacts,
+    plane: AuxPlaneFacts,
 ) -> OverlayPlan {
     let plausible_candidate = surface.is_some_and(|surface| {
         scene.candidate_is_topmost
@@ -387,6 +431,12 @@ pub fn plan_overlay(
     }
     if scene.window_switcher_active {
         return OverlayPlan::composite(OverlayRejectReason::WindowSwitcher, plausible_candidate);
+    }
+    if scene.workspace_glow_active {
+        return OverlayPlan::composite(OverlayRejectReason::WorkspaceGlow, plausible_candidate);
+    }
+    if scene.annotation_active {
+        return OverlayPlan::composite(OverlayRejectReason::Annotation, plausible_candidate);
     }
     let Some(surface) = surface else {
         return OverlayPlan::composite(OverlayRejectReason::NoCandidate, false);
@@ -532,7 +582,7 @@ pub fn intersects_any(target: Rect, regions: &[Rect]) -> bool {
 /// the new rectangle must be repainted before the overlay plane covers it.
 /// Identical plans produce no Primary damage: overlay buffer updates belong to
 /// the overlay plane alone.
-pub fn overlay_transition_damage(previous: Option<Rect>, next: Option<Rect>) -> Vec<Rect> {
+pub fn aux_plane_transition_damage(previous: Option<Rect>, next: Option<Rect>) -> Vec<Rect> {
     match (previous, next) {
         (Some(previous), Some(next)) if previous == next => Vec::new(),
         (previous, next) => previous.into_iter().chain(next).collect(),
@@ -665,8 +715,8 @@ mod tests {
         }
     }
 
-    fn plane() -> OverlayPlaneFacts {
-        OverlayPlaneFacts {
+    fn plane() -> AuxPlaneFacts {
+        AuxPlaneFacts {
             available: true,
             format_supported: true,
             modifier_supported: true,
@@ -865,27 +915,27 @@ mod tests {
     }
 
     #[test]
-    fn overlay_transition_damage_repaints_only_changed_rectangles() {
+    fn aux_plane_transition_damage_repaints_only_changed_rectangles() {
         let first = rect(10, 20, 100, 80);
         let second = rect(300, 40, 100, 80);
-        assert!(overlay_transition_damage(Some(first), Some(first)).is_empty());
+        assert!(aux_plane_transition_damage(Some(first), Some(first)).is_empty());
         assert_eq!(
-            overlay_transition_damage(Some(first), Some(second)),
+            aux_plane_transition_damage(Some(first), Some(second)),
             vec![first, second]
         );
-        assert_eq!(overlay_transition_damage(None, Some(first)), vec![first]);
-        assert_eq!(overlay_transition_damage(Some(first), None), vec![first]);
-        assert!(overlay_transition_damage(None, None).is_empty());
+        assert_eq!(aux_plane_transition_damage(None, Some(first)), vec![first]);
+        assert_eq!(aux_plane_transition_damage(Some(first), None), vec![first]);
+        assert!(aux_plane_transition_damage(None, None).is_empty());
     }
 
-    fn placement() -> OverlayPlacement {
-        OverlayPlacement {
+    fn placement() -> AuxPlanePlacement {
+        AuxPlanePlacement {
             window: WindowId(7),
             surface_id: 11,
             output: "DP-1".into(),
             target: rect(100, 100, 640, 480),
             zpos: Some(2),
-            underlay: false,
+            role: AuxPlaneRole::AbovePrimary,
             primary_zpos: None,
         }
     }
@@ -893,22 +943,22 @@ mod tests {
     #[test]
     fn test_inv_arch_130_placement_identity_excludes_buffer_generation() {
         let first = placement();
-        let mut state = OverlayState::default();
+        let mut state = AuxPlaneState::default();
         assert_eq!(
             state.reconcile(Some(first.clone())),
-            OverlayChange::Activated
+            AuxPlaneChange::Activated
         );
 
         let mut updated = first;
         updated.surface_id = 12;
-        assert_eq!(state.reconcile(Some(updated)), OverlayChange::Updated);
+        assert_eq!(state.reconcile(Some(updated)), AuxPlaneChange::Updated);
         assert_eq!(state.active().map(|active| active.surface_id), Some(12));
     }
 
     #[test]
     fn test_inv_arch_131_buffer_only_updates_do_not_damage_primary() {
         let first = placement();
-        let mut state = OverlayState::default();
+        let mut state = AuxPlaneState::default();
         assert!(
             state
                 .reconcile(Some(first.clone()))
@@ -918,14 +968,14 @@ mod tests {
         let mut updated = first;
         updated.surface_id = 12;
         let change = state.reconcile(Some(updated));
-        assert_eq!(change, OverlayChange::Updated);
+        assert_eq!(change, AuxPlaneChange::Updated);
         assert!(!change.requires_primary_repaint());
     }
 
     #[test]
     fn test_inv_arch_132_placement_transitions_damage_primary() {
         let first = placement();
-        let mut state = OverlayState::default();
+        let mut state = AuxPlaneState::default();
         assert!(
             state
                 .reconcile(Some(first.clone()))
@@ -945,12 +995,12 @@ mod tests {
         facts.session_locked = true;
         let plan = plan_overlay(facts, Some(surface()), Some(&candidate()), plane());
         assert!(
-            OverlayPlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480)).is_none()
+            AuxPlanePlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480)).is_none()
         );
 
         let plan = plan_overlay(scene(), Some(surface()), Some(&candidate()), plane());
         let placement =
-            OverlayPlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480)).unwrap();
+            AuxPlanePlacement::from_plan(&plan, "DP-1".into(), rect(100, 100, 640, 480)).unwrap();
         assert_eq!(placement.window, WindowId(7));
         assert_eq!(placement.surface_id, 11);
         assert_eq!(placement.output, "DP-1");
@@ -993,7 +1043,7 @@ mod tests {
                 source: identity.then(|| ScanoutSource::full(640, 480)),
                 scene_feedback: feedback,
             };
-            let capabilities = OverlayPlaneFacts {
+            let capabilities = AuxPlaneFacts {
                 available: plane_available,
                 format_supported,
                 modifier_supported: format_supported,

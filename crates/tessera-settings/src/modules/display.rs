@@ -16,8 +16,8 @@ use crate::kit::{
     self, Callout, ChoiceSpec, ControlState, Name, SliderSpec, Tone, metrics, weight,
 };
 use crate::module::{
-    ApplyPolicy, DraftState, Kit, ModuleAvailability, ModuleCategory, ModuleEvents, ModuleId,
-    ModuleMetadata, PageTint, SettingsModule,
+    ApplyPolicy, DraftState, Kit, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata, PageTint,
+    SettingsModule,
 };
 
 pub(crate) const DISPLAY_MODULE_ID: ModuleId = ModuleId::new("display");
@@ -40,9 +40,30 @@ const VRR_ON: usize = 2;
 /// labels on the page.
 const MODE_W: f32 = 230.0;
 
+/// Derived once per output snapshot. Mode strings contain no localized text.
+struct OutputLabels {
+    picker_id: String,
+    current: String,
+    modes: Vec<String>,
+}
+
+impl OutputLabels {
+    fn new(index: usize, output: &OutputInfo) -> Self {
+        Self {
+            picker_id: format!("display-pick-{index}"),
+            current: format_output_mode(&output.geometry.mode),
+            modes: output_modes(output)
+                .iter()
+                .map(format_output_mode)
+                .collect(),
+        }
+    }
+}
+
 /// Display editor with an explicit apply boundary.
 pub(crate) struct DisplayModule {
     status: DisplayStatus,
+    labels: Vec<OutputLabels>,
     output_index: usize,
     mode_index: usize,
     scale: f32,
@@ -66,6 +87,7 @@ impl DisplayModule {
     pub(crate) fn new() -> Self {
         Self {
             status: DisplayStatus::default(),
+            labels: Vec::new(),
             output_index: 0,
             mode_index: 0,
             scale: 1.0,
@@ -104,7 +126,7 @@ impl DisplayModule {
                     .position(|output| output.connector == connector)
             })
             .unwrap_or(0);
-        let output = outputs[preferred].clone();
+        let output = &outputs[preferred];
         self.output_index = preferred;
         self.editor_connector = Some(output.connector.clone());
         self.mode_index = output
@@ -151,19 +173,14 @@ impl DisplayModule {
         self.y.set(&output.geometry.logical_origin.y.to_string());
         self.layout = outputs
             .first()
-            .map(|primary| infer_layout(&output, primary))
+            .map(|primary| infer_layout(output, primary))
             .unwrap_or(LAYOUT_CUSTOM);
         self.touched = false;
         self.baseline = Some(self.pending_settings());
     }
 
     fn position(&self, output: &OutputInfo, mode: OutputMode) -> Option<Point> {
-        let custom = || {
-            Some(Point {
-                x: self.x.as_str().trim().parse().ok()?,
-                y: self.y.as_str().trim().parse().ok()?,
-            })
-        };
+        let custom = || custom_position(&self.x, &self.y);
         if self.layout == LAYOUT_CUSTOM {
             return custom();
         }
@@ -209,9 +226,8 @@ impl DisplayModule {
 
     /// Outputs `output` may mirror: other physical outputs that are not
     /// mirrors themselves.
-    fn mirror_candidates(&self, output: &OutputInfo) -> Vec<usize> {
-        self.status
-            .outputs
+    fn mirror_candidates(outputs: &[OutputInfo], output: &OutputInfo) -> Vec<usize> {
+        outputs
             .iter()
             .enumerate()
             .filter(|(_, candidate)| {
@@ -240,7 +256,7 @@ impl DisplayModule {
             _ => VrrMode::Off,
         });
         if role == ROLE_MIRROR {
-            let candidates = self.mirror_candidates(output);
+            let candidates = Self::mirror_candidates(&self.status.outputs, output);
             let source = candidates
                 .get(
                     self.mirror_source_index
@@ -334,7 +350,7 @@ impl DisplayModule {
                         );
                         kit.label(
                             frame,
-                            &format_output_mode(&output.geometry.mode),
+                            &self.labels[index].current,
                             kit.caption_size(),
                             weight::REGULAR,
                             text.1,
@@ -354,7 +370,7 @@ impl DisplayModule {
                         let (response, ()) = frame
                             .column()
                             .with_opts(&opts)
-                            .id_label(&format!("display-pick-{index}"), &output.connector)
+                            .id_label(&self.labels[index].picker_id, &output.connector)
                             .show(body);
                         if response.clicked && !selected {
                             picked = Some(output.connector.clone());
@@ -390,7 +406,6 @@ impl SettingsModule for DisplayModule {
             category: ModuleCategory::Hardware,
             keywords: &["display", "monitor", "resolution", "refresh", "scale"],
             apply_policy: ApplyPolicy::Explicit,
-            availability: ModuleAvailability::Available,
         }
     }
 
@@ -432,7 +447,8 @@ impl SettingsModule for DisplayModule {
         }
 
         self.render_picker(frame, kit);
-        let output = self.status.outputs[self.output_index].clone();
+        let output = &self.status.outputs[self.output_index];
+        let labels = &self.labels[self.output_index];
 
         if !self.status.configurable {
             kit.callout(
@@ -452,7 +468,7 @@ impl SettingsModule for DisplayModule {
                     group.value(
                         i18n.text(Message::ResolutionAndRefresh),
                         None,
-                        &format_output_mode(&output.geometry.mode),
+                        &labels.current,
                     );
                     group.value(
                         i18n.text(Message::Scale),
@@ -518,7 +534,7 @@ impl SettingsModule for DisplayModule {
                 let mirroring = can_mirror && self.role == ROLE_MIRROR;
 
                 if mirroring {
-                    let candidates = self.mirror_candidates(&output);
+                    let candidates = Self::mirror_candidates(&self.status.outputs, output);
                     if candidates.is_empty() {
                         group.note(Some(Tone::Warning), i18n.text(Message::NoMirrorSource));
                     } else {
@@ -548,10 +564,8 @@ impl SettingsModule for DisplayModule {
                     }
                 }
 
-                let modes = output_modes(&output);
-                let labels = modes.iter().map(format_output_mode).collect::<Vec<_>>();
-                let items = labels.iter().map(String::as_str).collect::<Vec<_>>();
-                self.mode_index = self.mode_index.min(modes.len() - 1);
+                let items = labels.modes.iter().map(String::as_str).collect::<Vec<_>>();
+                self.mode_index = self.mode_index.min(items.len() - 1);
                 edited |= group.choice_with(
                     &ChoiceSpec {
                         id: "display-mode",
@@ -693,8 +707,7 @@ impl SettingsModule for DisplayModule {
                                 }
                             });
                     });
-                    let mode = modes[self.mode_index];
-                    if self.position(&output, mode).is_none() {
+                    if custom_position(&self.x, &self.y).is_none() {
                         group.note(Some(Tone::Critical), i18n.text(Message::InvalidPosition));
                     }
                 }
@@ -760,17 +773,29 @@ impl SettingsModule for DisplayModule {
 
     fn update_settings(&mut self, snapshot: &SettingsSnapshot) {
         let selected = self.editor_connector.clone();
-        let selected_still_present = selected.as_deref().is_some_and(|connector| {
+        let selected_index = selected.as_deref().and_then(|connector| {
             snapshot
                 .display
                 .outputs
                 .iter()
-                .any(|output| output.connector == connector)
+                .position(|output| output.connector == connector)
         });
         let pending = self.edited();
-        self.status = snapshot.display.clone();
+        if self.status.outputs != snapshot.display.outputs {
+            self.labels = snapshot
+                .display
+                .outputs
+                .iter()
+                .enumerate()
+                .map(|(index, output)| OutputLabels::new(index, output))
+                .collect();
+        }
+        self.status.clone_from(&snapshot.display);
         self.topology_index = topology_index(self.status.topology);
-        if !pending || !selected_still_present {
+        if pending && let Some(index) = selected_index {
+            // Hotplug can reorder outputs while a draft is open.
+            self.output_index = index;
+        } else {
             self.sync_editor(selected.as_deref());
         }
     }
@@ -902,12 +927,19 @@ fn role_text(role: &OutputRole, i18n: &tessera_i18n::Localizer) -> String {
     }
 }
 
+fn custom_position(x: &TextBuf, y: &TextBuf) -> Option<Point> {
+    Some(Point {
+        x: x.as_str().trim().parse().ok()?,
+        y: y.as_str().trim().parse().ok()?,
+    })
+}
+
 /// The modes an output offers; never empty.
-fn output_modes(output: &OutputInfo) -> Vec<OutputMode> {
+fn output_modes(output: &OutputInfo) -> &[OutputMode] {
     if output.available_modes.is_empty() {
-        vec![output.geometry.mode]
+        std::slice::from_ref(&output.geometry.mode)
     } else {
-        output.available_modes.clone()
+        &output.available_modes
     }
 }
 
@@ -958,6 +990,27 @@ pub(crate) mod tests {
         });
         module.sync_editor(Some("DP-1"));
         module
+    }
+
+    #[test]
+    fn display_labels_and_draft_follow_connector_after_hotplug() {
+        let mut module = two_displays();
+        module.scale = 1.5;
+        module.touched = true;
+        let mut display = module.status.clone();
+        display.outputs.swap(0, 1);
+        display.outputs[0].available_modes.clear();
+        display.outputs[0].geometry.mode.width = 2880;
+        module.update_settings(&SettingsSnapshot {
+            display,
+            ..Default::default()
+        });
+        assert_eq!(module.output().unwrap().connector, "DP-1");
+        assert_eq!(module.scale, 1.5);
+        assert_eq!(module.draft_state(), DraftState::Dirty);
+        let labels = &module.labels[module.output_index];
+        assert!(labels.current.contains("2880"));
+        assert_eq!(labels.modes, std::slice::from_ref(&labels.current));
     }
 
     #[test]

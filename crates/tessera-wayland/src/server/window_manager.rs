@@ -481,6 +481,26 @@ impl Server {
         });
     }
 
+    /// The same monotonic origin and duration used for the rendered strip.
+    pub fn workspace_slide_timing(
+        &self,
+    ) -> Option<(
+        std::time::Instant,
+        std::time::Duration,
+        tessera_primitives::Rect,
+    )> {
+        let slide = self
+            .state
+            .workspace_slide
+            .as_ref()
+            .filter(|s| s.is_active_at(self.now_ms()))?;
+        Some((
+            self.epoch + std::time::Duration::from_millis(slide.started_ms),
+            std::time::Duration::from_millis(slide.duration_ms),
+            slide.output,
+        ))
+    }
+
     pub fn workspace_slide_pending(&self) -> bool {
         self.state
             .workspace_slide
@@ -581,6 +601,8 @@ impl Server {
             if retire {
                 self.state.show_desktop = None;
             }
+            // The pointer can stay still while a window slides away or returns.
+            self.rehit_pointer_after_stack_change();
             settled += 1;
         }
         // A retired ghost's last painted pixels are still on the output. The
@@ -682,6 +704,9 @@ impl Server {
         &self,
         s: &SurfaceRec,
     ) -> Option<tessera_primitives::Rect> {
+        if s.window.transition.is_none() && self.state.show_desktop.is_none() {
+            return None;
+        }
         let now = self.now_ms();
         let target = tessera_primitives::Rect {
             origin: s.position,
@@ -1403,7 +1428,13 @@ impl Server {
                     y: dst_rect.origin.y.saturating_add(rel_y),
                 };
                 reposition_toplevel_with_popups(rec, new_origin);
-                if let Some(saved) = (*rec).saved_floating_rect.as_mut() {
+                for saved in [
+                    (*rec).saved_floating_rect.as_mut(),
+                    (*rec).saved_minimize_rect.as_mut(),
+                ]
+                .into_iter()
+                .flatten()
+                {
                     let s_rel_x =
                         (saved.origin.x - src_rect.origin.x).clamp(0, (dst_rect.size.w - 1).max(0));
                     let s_rel_y =
@@ -1453,7 +1484,13 @@ impl Server {
                         y: pos.y.saturating_add(dy),
                     },
                 );
-                if let Some(saved) = (*rec).saved_floating_rect.as_mut() {
+                for saved in [
+                    (*rec).saved_floating_rect.as_mut(),
+                    (*rec).saved_minimize_rect.as_mut(),
+                ]
+                .into_iter()
+                .flatten()
+                {
                     saved.origin.x = saved.origin.x.saturating_add(dx);
                     saved.origin.y = saved.origin.y.saturating_add(dy);
                 }
@@ -1800,16 +1837,11 @@ impl Server {
             let win_screen_rect = self.state.output_rect_for_window(id);
             let win_work_area = self.state.work_area_for_window(id);
             unsafe {
-                if (*rec).xdg_toplevel.is_null() || !(*rec).mapped {
+                if (*rec).xdg_toplevel.is_null() || !(*rec).mapped || (*rec).window.minimized {
                     continue;
                 }
                 if (*rec).window.state.fullscreen {
-                    if (*rec).saved_floating_rect.is_none() {
-                        (*rec).saved_floating_rect = Some(tessera_primitives::Rect {
-                            origin: (*rec).position,
-                            size: (*rec).window.size,
-                        });
-                    }
+                    capture_floating_rect_if_needed(rec);
                     if (*rec).layout_target != Some(win_screen_rect) {
                         let old = tessera_primitives::Rect {
                             origin: (*rec).position,
@@ -1826,12 +1858,7 @@ impl Server {
                         }
                     }
                 } else if (*rec).window.state.maximized {
-                    if (*rec).saved_floating_rect.is_none() {
-                        (*rec).saved_floating_rect = Some(tessera_primitives::Rect {
-                            origin: (*rec).position,
-                            size: (*rec).window.size,
-                        });
-                    }
+                    capture_floating_rect_if_needed(rec);
                     if (*rec).layout_target != Some(win_work_area) {
                         let old = tessera_primitives::Rect {
                             origin: (*rec).position,

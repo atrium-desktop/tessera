@@ -125,6 +125,12 @@ impl Server {
         Ok(())
     }
 
+    /// Subsequent sandbox clients of this domain share one human-visible
+    /// workspace. The domain seat and directed output remain independent.
+    pub fn reserve_interaction_domain_workspace(&mut self, domain: InteractionDomainId) {
+        self.state.domain_workspaces.entry(domain).or_default();
+    }
+
     pub(crate) fn accept_interaction_domain_portal_clients(&mut self) {
         for portal in &self.interaction_domain_portals {
             loop {
@@ -608,6 +614,7 @@ impl Server {
             .state
             .authority
             .revoke_interaction_domain(interaction_domain, fallback)?;
+        self.state.domain_workspaces.remove(&interaction_domain);
         for (client, _) in &transfers {
             unsafe {
                 self.state
@@ -1413,9 +1420,6 @@ impl Server {
                 self.rehit_pointer_after_stack_change();
             }
         }
-        unsafe {
-            ffi::wl_display_flush_clients(self.state.display);
-        }
         if self.state.session_lock_phase.is_active() {
             // The compositor-rendered opaque fallback is sufficient after the
             // bounded grace period even if the locker has not mapped every
@@ -1424,7 +1428,10 @@ impl Server {
                 .session_lock_phase
                 .expire_surface_grace(std::time::Instant::now(), std::time::Duration::from_secs(1));
         }
-        unsafe { extensions::update_idle_notifications(self.state.as_mut()) };
+        unsafe {
+            extensions::update_idle_notifications(self.state.as_mut());
+            ffi::wl_display_flush_clients(self.state.display);
+        }
     }
 
     /// Drain scene damage in virtual-output logical coordinates.
@@ -1495,15 +1502,10 @@ impl Server {
     }
 
     /// Set or clear the effective surfaceless idle inhibitor held by scoped
-    /// IPC connections. While set, idle notifications stay resumed as if a
-    /// visible per-surface inhibitor were active.
+    /// IPC connections. While set and honored, idle notifications stay resumed
+    /// as if a visible per-surface inhibitor were active.
     pub fn set_ipc_idle_inhibit(&mut self, inhibited: bool) {
-        if self.state.ipc_idle_inhibit == inhibited {
-            return;
-        }
-        log::info!("idle: IPC idle inhibit {inhibited}");
-        self.state.ipc_idle_inhibit = inhibited;
-        unsafe { extensions::update_idle_notifications(self.state.as_mut()) };
+        unsafe { extensions::set_ipc_idle_inhibit(self.state.as_mut(), inhibited) };
     }
 
     /// Whether normal client content and compositor chrome must be hidden.

@@ -13,7 +13,7 @@
 
 use super::output::{plane_modifiers, property_map, required_prop};
 use super::*;
-use crate::host::OverlayFormatInfo;
+use crate::host::AuxPlaneFormatInfo;
 
 /// The three KMS plane roles. There is deliberately no `Background` or
 /// `AlwaysOnTop` variant: those are scene concepts, not scanout layers.
@@ -34,7 +34,7 @@ pub(super) struct PlaneCapabilities {
 
 /// Atomic properties used to program one overlay plane.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct OverlayPlaneProperties {
+pub(super) struct AuxPlaneProperties {
     pub(super) fb_id: property::Handle,
     pub(super) crtc_id: property::Handle,
     pub(super) src_x: property::Handle,
@@ -53,20 +53,20 @@ pub(super) struct OverlayPlaneProperties {
 
 /// Capabilities the overlay planner needs from one KMS overlay plane.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct OverlayPlaneCapabilities {
+pub(super) struct AuxPlaneCapabilities {
     pub(super) handle: plane::Handle,
     pub(super) possible_crtcs: Vec<crtc::Handle>,
-    pub(super) formats: Vec<OverlayFormatInfo>,
+    pub(super) formats: Vec<AuxPlaneFormatInfo>,
     /// Driver-declared `zpos` range. `None` means the plane keeps its default
     /// order relative to Primary and Cursor.
     pub(super) zpos: Option<(u64, u64)>,
     pub(super) alpha: bool,
     pub(super) in_fence_fd: bool,
     pub(super) fb_damage_clips: bool,
-    pub(super) props: OverlayPlaneProperties,
+    pub(super) props: AuxPlaneProperties,
 }
 
-impl OverlayPlaneCapabilities {
+impl AuxPlaneCapabilities {
     pub(super) fn supports(&self, fourcc: u32, modifier: u64) -> bool {
         self.formats
             .iter()
@@ -87,19 +87,19 @@ impl OverlayPlaneCapabilities {
 pub(super) struct PlaneInventory {
     pub(super) primary: Vec<PlaneCapabilities>,
     pub(super) cursor: Vec<PlaneCapabilities>,
-    pub(super) overlay: Vec<OverlayPlaneCapabilities>,
+    pub(super) overlay: Vec<AuxPlaneCapabilities>,
 }
 
 /// Overlay allocation policy.
 ///
 /// The overlay portion of one output's plane allocation (ADR-0291).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct OverlayPlaneAllocation {
+pub(super) struct AuxPlaneAllocation {
     /// Overlay planes that can drive this output's CRTC, with the
     /// format/modifier/zpos facts a complete-set planner needs. The handles
     /// also let telemetry distinguish a plane shared by several CRTCs from
     /// separate planes.
-    pub(super) discovered: Vec<OverlayPlaneCapabilities>,
+    pub(super) discovered: Vec<AuxPlaneCapabilities>,
     /// Unified presentation bypass policy (ADR-0291). Defaults to
     /// [`tessera_primitives::PresentationPolicy::Auto`], enabling both overlay
     /// (above Primary) and underlay (below Primary) subject to per-commit
@@ -107,8 +107,8 @@ pub(super) struct OverlayPlaneAllocation {
     pub(super) policy: tessera_primitives::PresentationPolicy,
 }
 
-impl OverlayPlaneAllocation {
-    pub(super) fn disabled(discovered: Vec<OverlayPlaneCapabilities>) -> Self {
+impl AuxPlaneAllocation {
+    pub(super) fn disabled(discovered: Vec<AuxPlaneCapabilities>) -> Self {
         Self {
             discovered,
             policy: tessera_primitives::PresentationPolicy::CompositeOnly,
@@ -157,7 +157,7 @@ pub(super) struct OutputPlanes {
     /// source framebuffer). Retaining the handle lets every commit clear any
     /// stale kernel cursor state instead of leaving a zombie sprite on screen.
     pub(super) disabled_cursor: Option<CursorPlane>,
-    pub(super) overlay: OverlayPlaneAllocation,
+    pub(super) overlay: AuxPlaneAllocation,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -202,7 +202,7 @@ pub(super) struct PrimaryPlane {
     /// Alpha formats (`ARGB8888`, `ABGR8888`, `ABGR2101010`, `ARGB2101010`)
     /// and modifiers accepted by Primary for hole-punched underlay commits
     /// (ADR-0277).
-    pub(super) alpha_formats: Vec<OverlayFormatInfo>,
+    pub(super) alpha_formats: Vec<AuxPlaneFormatInfo>,
 }
 
 impl PrimaryPlane {
@@ -336,13 +336,13 @@ fn overlay_capabilities(
     handle: plane::Handle,
     possible_crtcs: Vec<crtc::Handle>,
     formats: &[u32],
-) -> Option<OverlayPlaneCapabilities> {
+) -> Option<AuxPlaneCapabilities> {
     let formats = formats
         .iter()
         .filter_map(|&fourcc| {
             let format = DrmFourcc::try_from(fourcc).ok()?;
             let modifiers = plane_modifiers(card, handle, format).ok()?;
-            (!modifiers.is_empty()).then_some(OverlayFormatInfo { fourcc, modifiers })
+            (!modifiers.is_empty()).then_some(AuxPlaneFormatInfo { fourcc, modifiers })
         })
         .collect::<Vec<_>>();
     if formats.is_empty() {
@@ -359,7 +359,7 @@ fn overlay_capabilities(
             None
         }
     });
-    Some(OverlayPlaneCapabilities {
+    Some(AuxPlaneCapabilities {
         handle,
         possible_crtcs,
         formats,
@@ -367,7 +367,7 @@ fn overlay_capabilities(
         alpha: properties.contains_key("alpha"),
         in_fence_fd: properties.contains_key("IN_FENCE_FD"),
         fb_damage_clips: properties.contains_key("FB_DAMAGE_CLIPS"),
-        props: OverlayPlaneProperties {
+        props: AuxPlaneProperties {
             fb_id: required_prop(&properties, "FB_ID").ok()?,
             crtc_id: required_prop(&properties, "CRTC_ID").ok()?,
             src_x: required_prop(&properties, "SRC_X").ok()?,
@@ -521,10 +521,10 @@ mod tests {
     fn overlay_plane_support_checks_format_and_zpos() {
         let handle =
             plane::Handle::from(std::num::NonZeroU32::new(3).expect("non-zero test handle"));
-        let capabilities = OverlayPlaneCapabilities {
+        let capabilities = AuxPlaneCapabilities {
             handle,
             possible_crtcs: Vec::new(),
-            formats: vec![OverlayFormatInfo {
+            formats: vec![AuxPlaneFormatInfo {
                 fourcc: DrmFourcc::Xrgb8888 as u32,
                 modifiers: vec![0, 7],
             }],
@@ -532,7 +532,7 @@ mod tests {
             alpha: true,
             in_fence_fd: true,
             fb_damage_clips: true,
-            props: OverlayPlaneProperties {
+            props: AuxPlaneProperties {
                 fb_id: property::Handle::from(std::num::NonZeroU32::new(4).unwrap()),
                 crtc_id: property::Handle::from(std::num::NonZeroU32::new(5).unwrap()),
                 src_x: property::Handle::from(std::num::NonZeroU32::new(6).unwrap()),
@@ -564,10 +564,10 @@ mod tests {
     fn test_inv_arch_128_disabled_policy_never_allocates_overlay() {
         let handle =
             plane::Handle::from(std::num::NonZeroU32::new(3).expect("non-zero test handle"));
-        let capabilities = OverlayPlaneCapabilities {
+        let capabilities = AuxPlaneCapabilities {
             handle,
             possible_crtcs: Vec::new(),
-            formats: vec![OverlayFormatInfo {
+            formats: vec![AuxPlaneFormatInfo {
                 fourcc: DrmFourcc::Xrgb8888 as u32,
                 modifiers: vec![0],
             }],
@@ -575,7 +575,7 @@ mod tests {
             alpha: true,
             in_fence_fd: true,
             fb_damage_clips: true,
-            props: OverlayPlaneProperties {
+            props: AuxPlaneProperties {
                 fb_id: property::Handle::from(std::num::NonZeroU32::new(4).unwrap()),
                 crtc_id: property::Handle::from(std::num::NonZeroU32::new(5).unwrap()),
                 src_x: property::Handle::from(std::num::NonZeroU32::new(6).unwrap()),
@@ -592,7 +592,7 @@ mod tests {
                 fb_damage_clips: None,
             },
         };
-        let allocation = OverlayPlaneAllocation::disabled(vec![capabilities.clone()]);
+        let allocation = AuxPlaneAllocation::disabled(vec![capabilities.clone()]);
         assert_eq!(
             allocation.policy,
             tessera_primitives::PresentationPolicy::CompositeOnly
@@ -605,7 +605,7 @@ mod tests {
     /// (ADR-0291, `[INV-ARCH-173]`).
     #[test]
     fn unified_presentation_policy_governs_overlay_and_underlay() {
-        let mut allocation = OverlayPlaneAllocation::disabled(Vec::new());
+        let mut allocation = AuxPlaneAllocation::disabled(Vec::new());
         assert!(!allocation.allows_allocation());
         assert!(!allocation.allows_underlay());
         assert!(!allocation.admits(false));

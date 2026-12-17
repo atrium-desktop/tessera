@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) fn write_output_capture<H: Handler>(
     stream: &mut UnixStream,
+    desktop_generation: Option<u64>,
     payload: CaptureOutputPayload,
     lease_deadline: std::time::Instant,
     handler: &H,
@@ -29,11 +30,7 @@ pub(super) fn write_output_capture<H: Handler>(
         }
         Ok(_blob)
             if !handler.capture_security_active()
-                || !scope.resolve(handler).is_some_and(|scope| {
-                    scope.ops.as_ref().is_some_and(|ops| {
-                        ops.contains(&tessera_protocol::schema::ActorCapability::CaptureOutput)
-                    })
-                }) =>
+                || !scope.output_authorized(handler, desktop_generation) =>
         {
             audit_capability_effect(
                 handler,
@@ -112,6 +109,32 @@ impl LiveScopeBinding {
             }
             _ => false,
         }
+    }
+
+    pub(super) fn desktop_observation_response(
+        &self,
+        handler: &impl Handler,
+        report: tessera_protocol::DesktopReport,
+        generation: u64,
+        deadline: std::time::Instant,
+    ) -> Response {
+        let response = if std::time::Instant::now() < deadline
+            && self.output_authorized(handler, Some(generation))
+        {
+            Response::DesktopControl { report }
+        } else {
+            Response::Error {
+                message: "desktop authorization changed before observation delivery".into(),
+            }
+        };
+        audit_capability_response(
+            handler,
+            self,
+            ActorCapability::ControlDesktop,
+            tessera_protocol::CapabilityUseAction::Observe,
+            &response,
+        );
+        response
     }
 
     fn can_deliver_observation(
@@ -255,6 +278,7 @@ pub(super) fn write_interaction_domain_capture<H: Handler>(
 
 pub(super) fn write_window_capture<H: Handler>(
     stream: &mut UnixStream,
+    desktop_generation: Option<u64>,
     mut payload: CaptureWindowPayload,
     lease_deadline: std::time::Instant,
     handler: &H,
@@ -295,7 +319,9 @@ pub(super) fn write_window_capture<H: Handler>(
                         live.decide_window_capture(payload.capture.window),
                     )
                 })
-                && handler.window_capture_target_exists(payload.capture.window);
+                && handler.window_capture_target_exists(payload.capture.window)
+                && desktop_generation
+                    .is_none_or(|epoch| scope.output_authorized(handler, Some(epoch)));
             if !authorized {
                 audit_capability_effect(
                     handler,

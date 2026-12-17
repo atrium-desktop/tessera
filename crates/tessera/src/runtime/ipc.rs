@@ -18,6 +18,7 @@ pub(super) struct LiveChannels {
     pub(super) interaction_domain_capture: FrameSender<InteractionDomainCaptureRequest>,
     pub(super) window_capture: FrameSender<WindowCaptureRequest>,
     pub(super) interaction_domain_observe: FrameSender<InteractionDomainObserveRequest>,
+    pub(super) desktop_requests: FrameSender<DesktopRequest>,
     pub(super) actor_actions: FrameSender<InteractionDomainActorActionRequest>,
     pub(super) observation_discards: FrameSender<ObservationDiscardRequest>,
     pub(super) actor_disconnects: std::sync::mpsc::Sender<u64>,
@@ -120,6 +121,8 @@ pub(super) struct LiveState {
     captures_in_flight: std::sync::atomic::AtomicUsize,
     window_capture: FrameSender<WindowCaptureRequest>,
     interaction_domain_observe: FrameSender<InteractionDomainObserveRequest>,
+    desktop_requests: FrameSender<DesktopRequest>,
+    pub(super) desktop_lease: std::sync::Mutex<tessera_authority::authority::DesktopLease>,
     actor_actions: FrameSender<InteractionDomainActorActionRequest>,
     observation_discards: FrameSender<ObservationDiscardRequest>,
     actor_disconnects: std::sync::mpsc::Sender<u64>,
@@ -230,6 +233,48 @@ fn resource_confirmation(
 }
 
 impl LiveState {
+    fn confirm_with_style(
+        &self,
+        conn_id: u64,
+        title: String,
+        body: String,
+        accept_label: Option<String>,
+        style: tessera_shell::component::ConfirmPickStyle,
+    ) -> Result<Option<u64>, String> {
+        let deadline = std::time::Instant::now() + PICK_TIMEOUT;
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        self.confirm_pick_controls
+            .submit(ConfirmPickControlRequest {
+                conn_id,
+                action: ConfirmPickControl::Start {
+                    deadline,
+                    title,
+                    body,
+                    accept_label,
+                    style,
+                    reply: reply_tx,
+                },
+            })?;
+        // The reply parks until the user confirms or cancels, exactly like
+        // the other picks; the timeout bounds an abandoned dialog and
+        // cancels the chrome so the panel never lingers for a dead
+        // requester. The yes/no style only ever answers Confirmed or
+        // Cancelled; map defensively anyway.
+        match reply_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok(Ok((tessera_shell::component::ConfirmAnswer::Confirmed, epoch))) => Ok(Some(epoch)),
+            Ok(Ok(_)) => Ok(None),
+            Ok(Err(message)) => Err(message),
+            Err(_) => {
+                self.confirm_pick_controls
+                    .deliver_cleanup(ConfirmPickControlRequest {
+                        conn_id,
+                        action: ConfirmPickControl::Cancel,
+                    });
+                Err("confirmation timed out".to_owned())
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         channels: LiveChannels,
@@ -277,6 +322,8 @@ impl LiveState {
             captures_in_flight: std::sync::atomic::AtomicUsize::new(0),
             window_capture: channels.window_capture,
             interaction_domain_observe: channels.interaction_domain_observe,
+            desktop_requests: channels.desktop_requests,
+            desktop_lease: Default::default(),
             actor_actions: channels.actor_actions,
             observation_discards: channels.observation_discards,
             actor_disconnects: channels.actor_disconnects,
@@ -465,6 +512,150 @@ impl LiveState {
             }
         }
         plane.waiters = remaining;
+    }
+
+    // Separate, independently scoped desktop-management clients retain their
+    // own grants. A principal paired for takeover must also hold the live lease.
+    fn command_generation(
+        &self,
+        conn_id: u64,
+        subject: Option<&str>,
+        commands: &[tessera_protocol::Command],
+    ) -> Result<Option<u64>, String> {
+        use tessera_protocol::Command;
+        let Some(principal) = subject else {
+            return Ok(None);
+        };
+        if commands.iter().all(|c| {
+            matches!(
+                c,
+                Command::Notify { .. }
+                    | Command::DismissNotification { .. }
+                    | Command::LaunchInInteractionDomain { .. }
+            )
+        }) {
+            return Ok(None);
+        }
+        let identity = self
+            .agent_auth
+            .read()
+            .map_err(|_| "agent registry unavailable")?
+            .identity_for_principal(principal)
+            .ok_or("agent identity revoked")?;
+        // A prompt can outlive a ceiling change. Recheck the live principal
+        // before treating a former takeover client as an independent one.
+        if commands.iter().any(|command| {
+            let op = command.op_class();
+            !independent_of_desktop(&op)
+                && !identity.gated.contains(&op)
+                && !identity.pregranted.contains(&op)
+                && !(matches!(command, Command::Focus { .. })
+                    && identity
+                        .pregranted
+                        .contains(&tessera_protocol::ActorCapability::FocusOwnWindow))
+        }) {
+            return Err("desktop operation revoked".into());
+        }
+        if !identity
+            .gated
+            .contains(&tessera_protocol::ActorCapability::ControlDesktop)
+        {
+            return Ok(None);
+        }
+        tessera_ipc::Handler::desktop_generation(self, conn_id, principal)
+            .map(Some)
+            .ok_or_else(|| "desktop control requires fresh approval".into())
+    }
+
+    pub(super) fn command_generation_valid(&self, generation: Option<u64>) -> bool {
+        generation.is_none_or(|epoch| {
+            self.desktop_lease
+                .lock()
+                .is_ok_and(|lease| lease.generation(std::time::Instant::now()) == Some(epoch))
+        })
+    }
+
+    fn confirm_desktop_operation(
+        &self,
+        conn_id: u64,
+        principal: &str,
+        op: tessera_protocol::ActorCapability,
+    ) -> Result<bool, String> {
+        let (actor, _) = self.actor_binding(conn_id, Some(principal))?;
+        let (generation, deadline) = {
+            let lease = self
+                .desktop_lease
+                .lock()
+                .map_err(|_| "desktop unavailable")?;
+            let now = std::time::Instant::now();
+            if lease.owner(now) != Some(&actor) {
+                return Err("desktop control requires fresh approval".into());
+            }
+            (
+                lease.generation(now).ok_or("desktop control paused")?,
+                now + lease.remaining(now),
+            )
+        };
+        let body = format!(
+            "Agent {principal}\n{}\nAllow this once and resume screen access\nand control until the original deadline.\nMove or type to pause. Esc ends control.",
+            op.label()
+        );
+        let answer = self.confirm_with_style(
+            conn_id,
+            "Resume desktop control?".into(),
+            body,
+            Some("Allow once".into()),
+            tessera_shell::component::ConfirmPickStyle::Desktop,
+        )?;
+        let Some(epoch) = answer else {
+            return Ok(false);
+        };
+        let (reply, receipt) =
+            mutation_receipt(deadline.min(std::time::Instant::now() + FRAME_REQUEST_TIMEOUT));
+        self.desktop_requests.submit(DesktopRequest {
+            actor,
+            lease_deadline: deadline,
+            operation: tessera_protocol::DesktopAction::Start,
+            consent: Some(DesktopConsent {
+                epoch,
+                resume_from: Some(generation),
+            }),
+            reply,
+        })?;
+        receipt.wait("desktop operation confirmation")?;
+        self.auth_event(
+            Some(conn_id),
+            principal,
+            tessera_protocol::AgentAuthAction::Granted {
+                op,
+                persistence: tessera_protocol::GrantPersistence::Once,
+            },
+        );
+        Ok(true)
+    }
+
+    fn cancel_desktop_lease(&self, principal: &str) {
+        let mut lease = self.desktop_lease.lock().unwrap_or_else(|e| e.into_inner());
+        if lease
+            .owner(std::time::Instant::now())
+            .is_some_and(|a| a.principal.as_deref() == Some(principal))
+        {
+            lease.end();
+        }
+    }
+
+    pub(super) fn desktop_authorized(&self, actor: &ActorBinding) -> bool {
+        let Some(principal) = actor.principal.as_deref() else {
+            return false;
+        };
+        let op = tessera_protocol::ActorCapability::ControlDesktop;
+        self.agent_auth.try_read().is_ok_and(|r| {
+            r.identity_for_principal(principal)
+                .is_some_and(|identity| identity.gated.contains(&op))
+        }) && self
+            .grants
+            .try_read()
+            .is_ok_and(|g| g.decision_for(principal, op) != Some(false))
     }
 
     fn actor_binding(
@@ -657,6 +848,10 @@ impl LiveState {
             .unwrap_or_else(|e| e.into_inner())
             .revoke_session(snapshot.id);
         self.cancel_actor_waiters_for_connection(snapshot.connection_id, "Actor session ended");
+        self.desktop_lease
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .disconnect(snapshot.connection_id);
         let _ = self.actor_disconnects.send(snapshot.connection_id);
         self.audit_event(
             origin.clone(),
@@ -1067,6 +1262,11 @@ impl tessera_ipc::Handler for LiveState {
         cmd: tessera_protocol::Command,
     ) -> Result<(), String> {
         self.commands.submit(IpcCommandRequest {
+            desktop_generation: self.command_generation(
+                conn_id,
+                subject,
+                std::slice::from_ref(&cmd),
+            )?,
             origin: tessera_protocol::Origin::ipc(conn_id, subject),
             command: cmd,
         })
@@ -1083,6 +1283,7 @@ impl tessera_ipc::Handler for LiveState {
         let deadline = std::time::Instant::now() + FRAME_REQUEST_TIMEOUT;
         let (reply, receipt) = mutation_receipt(deadline);
         self.transacts.submit(TransactRequest {
+            desktop_generation: self.command_generation(conn_id, subject, &ops)?,
             origin: tessera_protocol::Origin::ipc(conn_id, subject),
             expected_journal_seq,
             expected_interaction_domain_revision,
@@ -1499,7 +1700,7 @@ impl tessera_ipc::Handler for LiveState {
                     .agent_auth
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
-                    .issue(label, &ops)?;
+                    .issue_reviewed(label, requested, ops)?;
                 self.auth_event(
                     Some(conn_id),
                     &paired.principal,
@@ -1539,14 +1740,23 @@ impl tessera_ipc::Handler for LiveState {
         principal: &str,
         op: tessera_protocol::ActorCapability,
     ) -> Result<bool, String> {
-        let label = self
-            .agent_auth
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .principals()
-            .iter()
-            .find(|record| record.id == principal)
-            .and_then(|record| record.label.clone());
+        let (label, takeover) = {
+            let registry = self.agent_auth.read().map_err(|_| "registry unavailable")?;
+            let record = registry
+                .principals()
+                .iter()
+                .find(|record| record.id == principal);
+            (
+                record.and_then(|r| r.label.clone()),
+                record.is_some_and(|r| {
+                    r.gated
+                        .contains(&tessera_protocol::ActorCapability::ControlDesktop)
+                }),
+            )
+        };
+        if takeover && !independent_of_desktop(&op) {
+            return self.confirm_desktop_operation(conn_id, principal, op);
+        }
         let title = format!(
             "Allow {} to borrow a sensitive capability?",
             label.as_deref().unwrap_or(principal)
@@ -1573,7 +1783,7 @@ impl tessera_ipc::Handler for LiveState {
         // The grant prompt parks like the picks; the timeout closes the
         // chrome so it never lingers for a dead requester.
         match reply_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-            Ok(Ok(tessera_shell::component::ConfirmAnswer::AllowOnce)) => {
+            Ok(Ok((tessera_shell::component::ConfirmAnswer::AllowOnce, _))) => {
                 self.auth_event(
                     Some(conn_id),
                     principal,
@@ -1584,7 +1794,7 @@ impl tessera_ipc::Handler for LiveState {
                 );
                 Ok(true)
             }
-            Ok(Ok(tessera_shell::component::ConfirmAnswer::AllowSession)) => {
+            Ok(Ok((tessera_shell::component::ConfirmAnswer::AllowSession, _))) => {
                 self.grants
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
@@ -1599,7 +1809,7 @@ impl tessera_ipc::Handler for LiveState {
                 );
                 Ok(true)
             }
-            Ok(Ok(tessera_shell::component::ConfirmAnswer::AllowAlways)) => {
+            Ok(Ok((tessera_shell::component::ConfirmAnswer::AllowAlways, _))) => {
                 self.grants
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
@@ -1742,6 +1952,7 @@ impl tessera_ipc::Handler for LiveState {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .set_ceiling(principal, pregranted.to_vec(), gated.to_vec())?;
+        self.cancel_desktop_lease(principal);
         self.cancel_actor_waiters_for_subject(principal, "agent ceiling changed");
         self.auth_event(
             None,
@@ -1775,6 +1986,9 @@ impl tessera_ipc::Handler for LiveState {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .revoke(principal, op)?;
+        if op == tessera_protocol::ActorCapability::ControlDesktop || !independent_of_desktop(&op) {
+            self.cancel_desktop_lease(principal);
+        }
         self.cancel_actor_waiters_for_subject(principal, "agent grant revoked");
         self.auth_event(
             None,
@@ -1782,6 +1996,78 @@ impl tessera_ipc::Handler for LiveState {
             tessera_protocol::AgentAuthAction::GrantRevoked { op },
         );
         Ok(())
+    }
+
+    fn desktop_generation(&self, connection: u64, principal: &str) -> Option<u64> {
+        let now = std::time::Instant::now();
+        let lease = self.desktop_lease.lock().ok()?;
+        let actor = lease.owner(now)?;
+        if actor.connection_id != connection || actor.principal.as_deref() != Some(principal) {
+            return None;
+        }
+        lease.generation(now)
+    }
+
+    fn desktop_control(
+        &self,
+        connection: u64,
+        principal: &str,
+        lease_deadline: std::time::Instant,
+        operation: tessera_protocol::DesktopAction,
+    ) -> Result<tessera_protocol::DesktopReport, String> {
+        let (actor, _) = self.actor_binding(connection, Some(principal))?;
+        let consent = if matches!(operation, tessera_protocol::DesktopAction::Start) {
+            if !self.desktop_authorized(&actor) {
+                return Err("desktop control ceiling revoked".into());
+            }
+            if !self
+                .desktop_lease
+                .lock()
+                .map_err(|_| "desktop control unavailable")?
+                .can_start(&actor, std::time::Instant::now())
+            {
+                return Err("desktop control already reserved".into());
+            }
+            let label = self
+                .agent_auth
+                .read()
+                .map_err(|_| "registry unavailable")?
+                .principals()
+                .iter()
+                .find(|entry| entry.id == principal)
+                .and_then(|entry| entry.label.clone())
+                .unwrap_or_else(|| principal.into());
+            let label: String = label.chars().filter(|c| !c.is_control()).take(32).collect();
+            let body = format!(
+                "Agent {label}\nID {principal}\n\
+                Can see your screen, operate apps and switch\n\
+                workspaces for up to 5 minutes.\n\
+                Move or type to pause. Esc ends control."
+            );
+            let result = self.confirm_with_style(
+                connection,
+                "Allow desktop control?".into(),
+                body,
+                Some("Allow".into()),
+                tessera_shell::component::ConfirmPickStyle::Desktop,
+            )?;
+            Some(DesktopConsent {
+                epoch: result.ok_or("desktop control declined")?,
+                resume_from: None,
+            })
+        } else {
+            None
+        };
+        let (reply, receipt) =
+            mutation_receipt(lease_deadline.min(std::time::Instant::now() + FRAME_REQUEST_TIMEOUT));
+        self.desktop_requests.submit(DesktopRequest {
+            actor,
+            lease_deadline,
+            operation,
+            consent,
+            reply,
+        })?;
+        receipt.wait("desktop control")
     }
 
     fn capture_output(
@@ -2323,40 +2609,20 @@ impl tessera_ipc::Handler for LiveState {
         body: String,
         accept_label: Option<String>,
     ) -> Result<tessera_protocol::ConfirmPickResult, String> {
-        let deadline = std::time::Instant::now() + PICK_TIMEOUT;
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        self.confirm_pick_controls
-            .submit(ConfirmPickControlRequest {
-                conn_id,
-                action: ConfirmPickControl::Start {
-                    deadline,
-                    title,
-                    body,
-                    accept_label,
-                    style: tessera_shell::component::ConfirmPickStyle::YesNo,
-                    reply: reply_tx,
-                },
-            })?;
-        // The reply parks until the user confirms or cancels, exactly like
-        // the other picks; the timeout bounds an abandoned dialog and
-        // cancels the chrome so the panel never lingers for a dead
-        // requester. The yes/no style only ever answers Confirmed or
-        // Cancelled; map defensively anyway.
-        match reply_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-            Ok(Ok(tessera_shell::component::ConfirmAnswer::Confirmed)) => {
-                Ok(tessera_protocol::ConfirmPickResult::Confirmed)
+        self.confirm_with_style(
+            conn_id,
+            title,
+            body,
+            accept_label,
+            tessera_shell::component::ConfirmPickStyle::YesNo,
+        )
+        .map(|answer| {
+            if answer.is_some() {
+                tessera_protocol::ConfirmPickResult::Confirmed
+            } else {
+                tessera_protocol::ConfirmPickResult::Cancelled
             }
-            Ok(Ok(_)) => Ok(tessera_protocol::ConfirmPickResult::Cancelled),
-            Ok(Err(message)) => Err(message),
-            Err(_) => {
-                self.confirm_pick_controls
-                    .deliver_cleanup(ConfirmPickControlRequest {
-                        conn_id,
-                        action: ConfirmPickControl::Cancel,
-                    });
-                Err("confirmation timed out".to_owned())
-            }
-        }
+        })
     }
 
     fn prompt_secret(

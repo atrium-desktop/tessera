@@ -431,7 +431,7 @@ impl Server {
             }
         }
 
-        // While macOS-style Show Desktop is active, clicking a peeking window
+        // While macOS-style Show Desktop is active, clicking a moving window
         // in one of the four corners smoothly restores all windows and focuses
         // that window (without leaking the click into its content).
         if self.state.active_seat == HUMAN_SEAT && state.is_pressed() && self.show_desktop_active()
@@ -464,6 +464,7 @@ impl Server {
         // from the nearest edge/corner. Both detach a layout-owned window so
         // tiling policy does not overwrite the interactive geometry.
         if self.state.active_seat == HUMAN_SEAT
+            && self.state.synthetic_target.is_none()
             && state.is_pressed()
             && (button == BTN_LEFT || button == BTN_RIGHT)
             && self
@@ -495,17 +496,6 @@ impl Server {
                         return;
                     }
                 } else if !resize_edges.is_none() {
-                    unsafe {
-                        (*rec).window.layout_role = tessera_desktop::layout::LayoutRole::Floating;
-                        (*rec).layout_target = None;
-                        let state_changed =
-                            (*rec).window.state.maximized || (*rec).window.state.fullscreen;
-                        (*rec).window.state.maximized = false;
-                        (*rec).window.state.fullscreen = false;
-                        if state_changed {
-                            reconfigure_with_state(rec);
-                        }
-                    }
                     self.start_interactive_resize(id, resize_edges);
                     if self.state.interactive.is_some() {
                         self.state.compositor_pointer_grab = true;
@@ -715,7 +705,10 @@ impl Server {
             && state.is_pressed()
             && (XF86_SWITCH_VT_1..=XF86_SWITCH_VT_12).contains(&outcome.keysym)
         {
-            self.state.pending_vt_switch = Some((outcome.keysym - XF86_SWITCH_VT_1 + 1) as i32);
+            // Consume VT keysyms from synthetic batches without changing the session.
+            if self.state.synthetic_target.is_none() {
+                self.state.pending_vt_switch = Some((outcome.keysym - XF86_SWITCH_VT_1 + 1) as i32);
+            }
             return Some(PreparedKeyboardEvent {
                 evdev_code,
                 state,
@@ -787,9 +780,19 @@ impl Server {
                 .consume_latched_modifiers();
         }
         let time = self.epoch.elapsed().as_millis() as u32;
-        if unsafe {
-            extensions::input_method_grab_key(self.state.as_mut(), evdev_code, state, outcome, time)
-        } {
+        // A targeted desktop batch must reach the validated focus directly.
+        // An IME may forward hardware events long after the lease has ended.
+        if !(self.state.active_seat == HUMAN_SEAT && self.state.synthetic_target.is_some())
+            && unsafe {
+                extensions::input_method_grab_key(
+                    self.state.as_mut(),
+                    evdev_code,
+                    state,
+                    outcome,
+                    time,
+                )
+            }
+        {
             return None;
         }
         // Maintain the client-facing logical key stream independently from
@@ -850,8 +853,17 @@ impl Server {
     /// assigned at map time); later surfaces in the surfaces Vec are
     /// considered "above" earlier ones.
     pub(crate) fn hit_test_focus(&self, x: f32, y: f32) -> *mut ffi::wl_resource {
-        let visible = self.visible();
+        let mut visible = self.visible();
         let physical = self.state.active_seat == HUMAN_SEAT;
+        if physical
+            && let Some(sd) = &self.state.show_desktop
+            && sd.active
+            && !sd.is_animating_at(self.now_ms())
+        {
+            for window in &sd.windows {
+                visible.remove(&window.id);
+            }
+        }
         let synthetic_target = self.state.synthetic_target;
         let mut hit: *mut ffi::wl_resource = std::ptr::null_mut();
         for p in self.state.live_surfaces() {
@@ -920,29 +932,31 @@ impl Server {
                 }
                 continue;
             }
-            let (hit_x, hit_y) = if physical {
-                let (dx, dy) = self
-                    .state
-                    .show_desktop
-                    .as_ref()
-                    .and_then(|sd| {
-                        let root_ref = unsafe { &*root };
-                        let win_rect = tessera_primitives::Rect {
-                            origin: root_ref.position,
-                            size: if root_ref.window.size.w > 0 && root_ref.window.size.h > 0 {
-                                root_ref.window.size
-                            } else {
-                                surface_logical_size(root_ref)
-                            },
-                        };
-                        let output_rect = self.state.output_rect_for_window(window);
-                        sd.offset_for(window, win_rect, output_rect, self.now_ms())
-                    })
-                    .unwrap_or((0, 0));
-                (x - dx as f32, y - dy as f32)
-            } else {
-                (x, y)
-            };
+            let (mut hit_x, mut hit_y) = (x, y);
+            if physical && let Some(sd) = &self.state.show_desktop {
+                let root_ref = unsafe { &*root };
+                let win_rect = tessera_primitives::Rect {
+                    origin: root_ref.position,
+                    size: if root_ref.window.size.w > 0 && root_ref.window.size.h > 0 {
+                        root_ref.window.size
+                    } else {
+                        surface_logical_size(root_ref)
+                    },
+                };
+                let output = self.state.output_rect_for_window(window);
+                if let Some((dx, dy)) = sd.offset_for(window, win_rect, output, self.now_ms()) {
+                    // Match root_output_clip during both outward and return
+                    // flights. Off-output pixels must not take pointer input.
+                    if !output.contains(tessera_primitives::Point {
+                        x: x.floor() as i32,
+                        y: y.floor() as i32,
+                    }) {
+                        continue;
+                    }
+                    hit_x -= dx as f32;
+                    hit_y -= dy as f32;
+                }
+            }
             Self::hit_test_tree(s, hit_x, hit_y, &mut hit, 0);
         }
         // The shell panel stacks above every client window (ADR-0297). It
@@ -1086,26 +1100,16 @@ impl Server {
                     if (*rec).window.parent.is_none()
                         && let Some(app_id) = (*rec).window.app_id.as_deref()
                         && !app_id.is_empty()
+                        && let Some(rect) = persistable_floating_rect(&*rec)
                     {
-                        let rect = fold_nudged_origin(
-                            &*rec,
-                            (*rec)
-                                .saved_floating_rect
-                                .unwrap_or(tessera_primitives::Rect {
-                                    origin: (*rec).position,
-                                    size: (*rec).window.size,
-                                }),
-                        );
-                        if rect.size.w > 0 && rect.size.h > 0 {
-                            let ws_idx = self.state.workspace_number_for_window((*rec).window.id);
+                        let ws_idx = self.state.workspace_number_for_window((*rec).window.id);
 
-                            self.state.persist_app_geometry(
-                                app_id,
-                                rect,
-                                ws_idx,
-                                Some((*rec).window.layout_role),
-                            );
-                        }
+                        self.state.persist_app_geometry(
+                            app_id,
+                            rect,
+                            ws_idx,
+                            Some((*rec).window.layout_role),
+                        );
                     }
                 }
             }
@@ -1483,6 +1487,23 @@ impl Server {
 #[cfg(test)]
 mod resize_tests {
     use super::*;
+
+    #[test]
+    fn desktop_target_cannot_switch_virtual_terminals() {
+        use tessera_primitives::input::ButtonState::{Pressed, Released};
+        let mut server = Server::new_without_listener().unwrap();
+        server.state.synthetic_target = Some(tessera_primitives::WindowId(1));
+        for code in [29, 56, 59] {
+            server.keyboard_key(code, Pressed, None);
+        }
+        for code in [59, 56, 29] {
+            server.keyboard_key(code, Released, None);
+        }
+        assert_eq!(server.take_vt_switch(), None);
+        server.state.synthetic_target = None;
+        assert!(server.state.client_pressed_keys.is_empty());
+        assert_eq!(server.depressed_modifiers().0, 0);
+    }
 
     #[test]
     fn popup_grab_routes_owner_events_and_dismisses_true_outside_clicks() {

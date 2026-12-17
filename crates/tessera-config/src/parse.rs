@@ -196,6 +196,9 @@ impl Config {
         if let Err(message) = cfg.idle.validate() {
             diagnostics.push(Diagnostic::new(Some("idle".into()), message));
         }
+        if let Err(message) = cfg.sounds.validate() {
+            diagnostics.push(Diagnostic::new(Some("sounds.volume".into()), message));
+        }
         if let Err(message) = cfg.battery.validate() {
             diagnostics.push(Diagnostic::new(Some("battery".into()), message));
         }

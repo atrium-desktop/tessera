@@ -1418,8 +1418,10 @@ impl SecondaryScanoutCard {
             return Err(commit_error(error));
         }
 
+        let commit_returned = crate::drm::FlipTiming::trace_return();
         self.slots[index].flip_timing.submitted(
             commit_started,
+            commit_returned,
             gpu_sample,
             scanout.acquire_fence.take(),
         );

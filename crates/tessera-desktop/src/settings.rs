@@ -601,6 +601,55 @@ impl Default for WallpaperSettings {
     }
 }
 
+/// Built-in session sound palettes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum SoundTheme {
+    #[default]
+    Classic,
+    Soft,
+}
+
+/// Independent gain and category gates for session feedback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+pub struct SoundConfig {
+    pub theme: SoundTheme,
+    pub workspaces: bool,
+    pub screenshots: bool,
+    pub enabled: bool,
+    pub volume: u8,
+    pub adjustments: bool,
+    pub battery: bool,
+    pub notifications: bool,
+}
+
+impl Default for SoundConfig {
+    fn default() -> Self {
+        Self {
+            theme: SoundTheme::default(),
+            workspaces: false,
+            screenshots: false,
+            enabled: true,
+            volume: 50,
+            adjustments: true,
+            battery: true,
+            notifications: false,
+        }
+    }
+}
+
+impl SoundConfig {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.volume > 100 {
+            return Err("sound volume must be between 0 and 100");
+        }
+        Ok(())
+    }
+}
+
 /// Coherent persistent-settings snapshot. `revision` changes after every
 /// accepted mutation and lets clients reject stale drafts.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -614,6 +663,8 @@ pub struct SettingsSnapshot {
     pub display: DisplayStatus,
     pub preferences: DesktopPreferences,
     pub idle: IdleSettings,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub sounds: SoundConfig,
     pub dock: DockSettings,
     pub wallpaper: WallpaperSettings,
     /// What the shell draws right now: `preferences.material` after every
@@ -649,6 +700,9 @@ pub enum SettingsAction {
     /// Replace only the perimeter bindings, retaining dwell and proximity.
     SetHotZones {
         bindings: Option<Vec<crate::hot_zone::HotZoneBinding>>,
+    },
+    SetSounds {
+        settings: SoundConfig,
     },
     SetDock {
         settings: DockSettings,
@@ -700,6 +754,7 @@ impl SettingsAction {
             Self::SetDisplay { settings } => settings.validate(),
             Self::SetDisplayTopology { .. } | Self::ConfirmDisplay => Ok(()),
             Self::SetDesktopPreferences { preferences } => preferences.validate(),
+            Self::SetSounds { settings } => settings.validate(),
             Self::SetIdle { settings } => settings.validate(),
             Self::SetHotZones {
                 bindings: Some(bindings),

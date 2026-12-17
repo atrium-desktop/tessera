@@ -618,6 +618,10 @@ fn apply_sched_policy_fallback(plan: &SchedPlan, role: ThreadRole, policy: Sched
             // helper processes forked from the compositor never inherit
             // realtime scheduling and compete at parity with the frame thread.
             if try_set_sched(libc::SCHED_RR | libc::SCHED_RESET_ON_FORK, rt) {
+                // The login session can already impose RLIMIT_RTTIME.
+                // Protect startup too, before entering the frame loop.
+                #[cfg(target_os = "linux")]
+                install_sigxcpu_handler();
                 log::info!("sched[{role}]: elevated to SCHED_RR priority {rt} (reset-on-fork)");
             } else {
                 apply_sched_policy_fallback(plan, role, SchedPolicy::Other);
@@ -829,10 +833,8 @@ pub fn lockdown_memory(memory_lock: MemoryLock) {
 /// handler if the calling thread is currently running under a realtime policy
 /// (`SCHED_RR` or `SCHED_FIFO`).
 ///
-/// Lowering `RLIMIT_RTTIME` and installing a signal handler require zero
-/// capabilities, so this runs right at `run_loop` entry — after one-time
-/// startup work (`decode_icons`) completes and after `CAP_SYS_NICE` has
-/// already been permanently dropped.
+/// Promotion already installs the handler for inherited limits. At loop
+/// entry also cover inherited realtime policies and bound the kernel limits.
 pub fn arm_rttime_watchdog_if_realtime() {
     #[cfg(target_os = "linux")]
     {

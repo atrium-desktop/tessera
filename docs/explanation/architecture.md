@@ -57,7 +57,9 @@ implementation, security decisions, and process supervision.
 
 `tessera-shell` owns the optics-ui host and built-in UI chrome components (`dock`,
 `hud`, `pivot`, `control_center`, `settings`, and shared `widgets`). Components
-emit typed events. The compositor decides whether an event is authorized and
+declare an explicit [`ChromeLayer`] stacking band (`WindowGuard < AmbientFeedback
+< Decoration < Annotation < Modal < Exclusive < Privacy`, [ADR-0314](../adr/0314-aux-plane-roles-and-explicit-chrome-layering.md))
+and emit typed events. The compositor decides whether an event is authorized and
 applies the corresponding desktop mutation.
 
 ## Domain boundaries
@@ -78,9 +80,21 @@ Durable integrity-checked event storage lives in `tessera-audit`.
 
 `tessera-wayland` owns Wayland object lifecycle, while
 `tessera-wayland-protocols` contains generated protocol tables.
-`tessera-platform` owns DRM/KMS, nested display, seat, and input adapters.
-`tessera-composite` owns buffer import, composition, damage, scanout, stream
-production, and GPU readback capture encoding.
+`tessera-platform` owns DRM/KMS (including position-neutral hardware auxiliary
+planes `AuxPlaneInfo`, [ADR-0314](../adr/0314-aux-plane-roles-and-explicit-chrome-layering.md)),
+nested display, seat, and input adapters.
+`tessera-composite` owns buffer import, composition, damage, per-output plane
+assignment (`DirectScanout` -> `AbovePrimary` (Overlay) -> `BelowPrimary`
+(Underlay) -> `Composite`), stream production, and GPU readback capture encoding.
+Active Workspace Agent sessions present a compositor-trusted minimalist
+cool-white perimeter glow (`tessera-material::WorkspaceGlowFilter`,
+[ADR-0315](../adr/0315-minimalist-cool-white-workspace-edge-glow.md)) over four
+disjoint border strips on Primary, temporarily returning hardware plane bypasses
+to Primary until the session completes. Interactive live screen annotations
+(`tessera-shell::ScreenAnnotation`, `ChromeLayer::Annotation`,
+[ADR-0316](../adr/0316-live-screen-annotation-glass.md)) follow the same
+Primary-first contract with a three-state `Destroyed` / `Editing` / `Pinned`
+(click-through) lifecycle.
 
 Wallpaper startup, configuration reload, and portal requests share one
 background loader for file access, media decoding, model parsing, and decoder

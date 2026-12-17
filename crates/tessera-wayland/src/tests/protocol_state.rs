@@ -957,6 +957,291 @@ fn maximized_tear_off_drag_reanchors_to_cursor() {
             start_position: tessera_primitives::Point { x: 896, y: 0 },
         })
     );
+    assert_eq!(
+        rec.restore_pending_size,
+        Some(tessera_primitives::Size { w: 800, h: 600 }),
+        "tear-off must arm the commit guard against in-flight maximized buffers"
+    );
+
+    // A stale maximized-sized buffer arriving during the drag must not
+    // overwrite `window.size` or leak into persistence on button release.
+    rec.window_geometry = Some(tessera_primitives::Rect::new(0, 0, 1920, 1080));
+    unsafe { apply_committed_window_size(&mut rec) };
+    assert_eq!(
+        rec.window.size,
+        tessera_primitives::Size { w: 800, h: 600 },
+        "stale maximized commit during tear-off must not overwrite floating size"
+    );
+    assert_eq!(
+        persistable_floating_rect(&rec),
+        Some(tessera_primitives::Rect::new(896, 0, 800, 600)),
+        "persistence on drag release must record the restored floating size"
+    );
+
+    // Once the client commits the restored size, the guard retires.
+    rec.window_geometry = Some(tessera_primitives::Rect::new(0, 0, 800, 600));
+    unsafe { apply_committed_window_size(&mut rec) };
+    assert_eq!(rec.restore_pending_size, None);
+}
+
+#[test]
+fn pre_map_maximize_seeds_saved_floating_rect_from_window_state_store() {
+    let mut state = State::new(std::ptr::null_mut());
+    state.output_geometry = tessera_desktop::output::OutputGeometry {
+        mode: tessera_desktop::output::OutputMode {
+            width: 1920,
+            height: 1080,
+            refresh_mhz: 60_000,
+        },
+        logical_size_override: None,
+        ..Default::default()
+    };
+    state.window_state_store = window_state::WindowStateStore::default();
+    state.window_state_store.update(
+        "org.example.premap".into(),
+        window_state::SavedWindowState {
+            position: Some(tessera_primitives::Point { x: 120, y: 80 }),
+            size: Some(tessera_primitives::Size { w: 900, h: 600 }),
+            workspace: None,
+            layout_role: Some(tessera_desktop::layout::LayoutRole::Floating),
+            maximized: None,
+        },
+    );
+
+    let mut rec = SurfaceRec::new(std::ptr::null_mut());
+    rec.state = &mut state;
+    rec.window.app_id = Some("org.example.premap".into());
+    rec.window.size = tessera_primitives::Size { w: 0, h: 0 };
+
+    // Client requests maximize before its first buffer commit (0x0 live size).
+    rec.window.state.maximized = true;
+    let max_size = unsafe { apply_state_geometry(&mut rec) };
+    assert_eq!(max_size, (1920, 1080));
+    assert_eq!(
+        rec.saved_floating_rect,
+        Some(tessera_primitives::Rect::new(120, 80, 900, 600)),
+        "pre-map maximize must seed saved_floating_rect from remembered state"
+    );
+    assert_eq!(
+        persistable_floating_rect(&rec),
+        Some(tessera_primitives::Rect::new(120, 80, 900, 600)),
+        "closing while maximized must preserve the remembered floating rect"
+    );
+
+    // Unmaximizing restores the remembered floating rect and arms the commit guard.
+    rec.window.state.maximized = false;
+    let restored = unsafe { apply_state_geometry(&mut rec) };
+    assert_eq!(restored, (900, 600));
+    assert_eq!(rec.position, tessera_primitives::Point { x: 120, y: 80 });
+    assert_eq!(rec.window.size, tessera_primitives::Size { w: 900, h: 600 });
+    assert_eq!(
+        rec.restore_pending_size,
+        Some(tessera_primitives::Size { w: 900, h: 600 })
+    );
+}
+
+#[test]
+fn persistable_floating_rect_never_leaks_maximized_fullscreen_or_minimized_geometry() {
+    let mut rec = SurfaceRec::new(std::ptr::null_mut());
+    rec.position = tessera_primitives::Point { x: 0, y: 0 };
+    rec.window.size = tessera_primitives::Size { w: 1920, h: 1080 };
+
+    // Maximized with no saved floating rect must never persist the work-area size.
+    rec.window.state.maximized = true;
+    rec.saved_floating_rect = None;
+    assert_eq!(persistable_floating_rect(&rec), None);
+
+    // Fullscreen with no saved floating rect must never persist the output size.
+    rec.window.state.maximized = false;
+    rec.window.state.fullscreen = true;
+    assert_eq!(persistable_floating_rect(&rec), None);
+
+    // Maximized with a valid saved floating rect persists only the floating rect.
+    rec.window.state.fullscreen = false;
+    rec.window.state.maximized = true;
+    rec.saved_floating_rect = Some(tessera_primitives::Rect::new(100, 90, 840, 560));
+    assert_eq!(
+        persistable_floating_rect(&rec),
+        Some(tessera_primitives::Rect::new(100, 90, 840, 560))
+    );
+
+    // Minimized while maximized still persists the floating rect, not the
+    // maximized or dock-icon rect.
+    rec.window.minimized = true;
+    rec.saved_minimize_rect = Some(tessera_primitives::Rect::new(0, 0, 1920, 1080));
+    rec.position = tessera_primitives::Point { x: 940, y: 1032 };
+    rec.window.size = tessera_primitives::Size { w: 48, h: 48 };
+    assert_eq!(
+        persistable_floating_rect(&rec),
+        Some(tessera_primitives::Rect::new(100, 90, 840, 560))
+    );
+
+    // Minimized while floating persists the pre-minimize rect, not the 48x48 dock icon.
+    rec.window.state.maximized = false;
+    rec.saved_floating_rect = None;
+    rec.saved_minimize_rect = Some(tessera_primitives::Rect::new(220, 140, 860, 580));
+    assert_eq!(
+        persistable_floating_rect(&rec),
+        Some(tessera_primitives::Rect::new(220, 140, 860, 580))
+    );
+}
+
+#[test]
+fn minimize_and_unminimize_preserve_floating_geometry_and_maximize_restore_rect() {
+    let mut state = State::new(std::ptr::null_mut());
+    state.output_geometry = tessera_desktop::output::OutputGeometry {
+        mode: tessera_desktop::output::OutputMode {
+            width: 1920,
+            height: 1080,
+            refresh_mhz: 60_000,
+        },
+        logical_size_override: None,
+        ..Default::default()
+    };
+
+    // --- Part 1: Floating window minimize -> focus-drop reconfigure -> unminimize ---
+    let mut rec = SurfaceRec::new(std::ptr::null_mut());
+    rec.state = &mut state;
+    rec.mapped = true;
+    rec.position = tessera_primitives::Point { x: 250, y: 140 };
+    rec.window.size = tessera_primitives::Size { w: 920, h: 640 };
+
+    // Simulate minimize saving into `saved_minimize_rect` and moving to dock flight target.
+    rec.saved_minimize_rect = Some(tessera_primitives::Rect::new(250, 140, 920, 640));
+    rec.position = tessera_primitives::Point { x: 936, y: 1032 };
+    rec.window.size = tessera_primitives::Size { w: 48, h: 48 };
+    rec.window.minimized = true;
+
+    // Focus-drop or suspended-state reconfigure while minimized must not clear
+    // `saved_minimize_rect`, clobber the dock-flight rect, or touch `saved_floating_rect`.
+    let configure_dims = unsafe { apply_state_geometry(&mut rec) };
+    assert_eq!(configure_dims, (920, 640));
+    assert_eq!(rec.position, tessera_primitives::Point { x: 936, y: 1032 });
+    assert_eq!(rec.window.size, tessera_primitives::Size { w: 48, h: 48 });
+    assert_eq!(
+        rec.saved_minimize_rect,
+        Some(tessera_primitives::Rect::new(250, 140, 920, 640))
+    );
+    assert_eq!(rec.saved_floating_rect, None);
+
+    // Late client commit while minimized must not overwrite the flight geometry.
+    rec.window_geometry = Some(tessera_primitives::Rect::new(0, 0, 920, 640));
+    unsafe { apply_committed_window_size(&mut rec) };
+    assert_eq!(rec.window.size, tessera_primitives::Size { w: 48, h: 48 });
+
+    // Unminimize restores the exact pre-minimize rect and leaves `saved_floating_rect` clean.
+    let restored = unsafe { restore_minimized_geometry(&mut rec) };
+    assert_eq!(restored, tessera_primitives::Rect::new(250, 140, 920, 640));
+    assert!(!rec.window.minimized);
+    assert_eq!(rec.position, tessera_primitives::Point { x: 250, y: 140 });
+    assert_eq!(rec.window.size, tessera_primitives::Size { w: 920, h: 640 });
+    assert_eq!(rec.saved_minimize_rect, None);
+    assert_eq!(rec.saved_floating_rect, None);
+
+    // Resizing after unminimize must be reflected in persistence (no stale rect).
+    rec.position = tessera_primitives::Point { x: 50, y: 60 };
+    rec.window.size = tessera_primitives::Size { w: 1100, h: 700 };
+    assert_eq!(
+        persistable_floating_rect(&rec),
+        Some(tessera_primitives::Rect::new(50, 60, 1100, 700))
+    );
+
+    // --- Part 2: Maximized window minimize -> unminimize -> unmaximize ---
+    rec.window.state.maximized = true;
+    let _ = unsafe { apply_state_geometry(&mut rec) };
+    assert_eq!(
+        rec.saved_floating_rect,
+        Some(tessera_primitives::Rect::new(50, 60, 1100, 700))
+    );
+
+    rec.saved_minimize_rect = Some(tessera_primitives::Rect::new(0, 0, 1920, 1080));
+    rec.position = tessera_primitives::Point { x: 936, y: 1032 };
+    rec.window.size = tessera_primitives::Size { w: 48, h: 48 };
+    rec.window.minimized = true;
+
+    let _ = unsafe { apply_state_geometry(&mut rec) };
+    assert_eq!(
+        rec.saved_floating_rect,
+        Some(tessera_primitives::Rect::new(50, 60, 1100, 700)),
+        "reconfigure while minimized must keep saved_floating_rect intact"
+    );
+
+    // Unminimize restores maximized geometry without disturbing `saved_floating_rect`.
+    let unmin_max = unsafe { restore_minimized_geometry(&mut rec) };
+    assert_eq!(unmin_max, tessera_primitives::Rect::new(0, 0, 1920, 1080));
+    assert!(!rec.window.minimized);
+    assert!(rec.window.state.maximized);
+    assert_eq!(
+        rec.saved_floating_rect,
+        Some(tessera_primitives::Rect::new(50, 60, 1100, 700))
+    );
+
+    // Unmaximizing afterwards still restores the exact original floating rect.
+    rec.window.state.maximized = false;
+    let unmax = unsafe { apply_state_geometry(&mut rec) };
+    assert_eq!(unmax, (1100, 700));
+    assert_eq!(rec.position, tessera_primitives::Point { x: 50, y: 60 });
+    assert_eq!(
+        rec.window.size,
+        tessera_primitives::Size { w: 1100, h: 700 }
+    );
+    assert_eq!(rec.saved_floating_rect, None);
+}
+
+#[test]
+fn cell_snapped_commit_retires_restore_guard_while_stale_maximized_commit_is_ignored() {
+    let mut state = State::new(std::ptr::null_mut());
+    state.output_geometry = tessera_desktop::output::OutputGeometry {
+        mode: tessera_desktop::output::OutputMode {
+            width: 1920,
+            height: 1080,
+            refresh_mhz: 60_000,
+        },
+        logical_size_override: None,
+        ..Default::default()
+    };
+    let mut rec = SurfaceRec::new(std::ptr::null_mut());
+    rec.state = &mut state;
+    rec.mapped = true;
+    rec.position = tessera_primitives::Point { x: 200, y: 100 };
+    rec.window.size = tessera_primitives::Size { w: 800, h: 600 };
+
+    // Maximize -> unmaximize arms both target and stale sizes.
+    rec.window.state.maximized = true;
+    let _ = unsafe { apply_state_geometry(&mut rec) };
+    rec.window.state.maximized = false;
+    let _ = unsafe { apply_state_geometry(&mut rec) };
+    assert_eq!(
+        rec.restore_pending_size,
+        Some(tessera_primitives::Size { w: 800, h: 600 })
+    );
+    assert_eq!(
+        rec.restore_stale_size,
+        Some(tessera_primitives::Size { w: 1920, h: 1080 })
+    );
+
+    // Stale maximized buffer is still rejected.
+    rec.window_geometry = Some(tessera_primitives::Rect::new(0, 0, 1920, 1080));
+    unsafe { apply_committed_window_size(&mut rec) };
+    assert_eq!(rec.window.size, tessera_primitives::Size { w: 800, h: 600 });
+    assert!(rec.restore_pending_size.is_some());
+
+    // A terminal snapping to character cells commits 796x592 instead of 800x600:
+    // it has moved away from the stale maximized size, so it must be accepted
+    // and retire the guard rather than wedging future commits forever.
+    rec.window_geometry = Some(tessera_primitives::Rect::new(0, 0, 796, 592));
+    unsafe { apply_committed_window_size(&mut rec) };
+    assert_eq!(rec.window.size, tessera_primitives::Size { w: 796, h: 592 });
+    assert_eq!(rec.restore_pending_size, None);
+    assert_eq!(rec.restore_stale_size, None);
+
+    // Subsequent client-initiated resizes continue to latch normally.
+    rec.window_geometry = Some(tessera_primitives::Rect::new(0, 0, 1024, 768));
+    unsafe { apply_committed_window_size(&mut rec) };
+    assert_eq!(
+        rec.window.size,
+        tessera_primitives::Size { w: 1024, h: 768 }
+    );
 }
 
 #[test]
@@ -1586,6 +1871,36 @@ fn enroll_windows_on_current_workspace(
     for &window in windows {
         state.workspaces.place_toplevel(workspace, window);
     }
+}
+
+#[test]
+fn plane_candidates_exclude_subsurfaces_in_the_shared_damage_snapshot() {
+    let mut server = Server::new_without_listener().unwrap();
+    let id = tessera_desktop::window::WindowId(42);
+    enroll_windows_on_current_workspace(&mut server.state, &[id]);
+    let mut root = mapped_toplevel_fixture(id, 0x1010);
+    let mut child = Box::new(SurfaceRec::new(0x1020usize as *mut ffi::wl_resource));
+    for surface in [&mut *root, &mut *child] {
+        surface.state = &mut *server.state;
+        surface.mapped = true;
+        surface.width = 64;
+        surface.height = 48;
+        surface.content_is_dmabuf = true;
+        surface.dmabuf = Some(DmabufBuffer::empty(surface.state));
+    }
+    let root = Box::into_raw(root);
+    child.parent = root;
+    let child = Box::into_raw(child);
+    // Both records remain live until server teardown.
+    unsafe { (*root).children.push(child) };
+    server.state.surfaces.extend([root, child]);
+
+    let sets = server.desktop_frame_sets();
+    assert_eq!(sets.dmabuf.len(), 2);
+    assert_eq!(sets.toplevel_dmabuf_count, 1);
+    assert_eq!(sets.dmabuf[0].id, 0x1010);
+    assert_eq!(sets.dmabuf[1].id, 0x1020);
+    assert_eq!(sets.dmabuf[1].window, Some(id));
 }
 
 #[test]
@@ -2678,8 +2993,15 @@ fn test_inv_arch_110_tearing_control_double_buffering_and_inert_lifecycle() {
     unsafe { extensions::tearing_control_surface_destroyed(std::ptr::null_mut()) };
 }
 
+fn registered_surface(server: &Server, id: tessera_desktop::window::WindowId) -> &SurfaceRec {
+    let ptr = server.find_surface_by_window_id(id);
+    assert!(!ptr.is_null());
+    // SAFETY: The server owns this live record and cannot dispatch while borrowed.
+    unsafe { &*ptr }
+}
+
 #[test]
-fn show_desktop_glides_visible_windows_to_corners_translucent_without_minimizing() {
+fn show_desktop_hides_entire_windows_without_minimizing() {
     let mut server = Server::new_without_listener().expect("Server::new_without_listener");
     server.state.output_geometry = tessera_desktop::output::OutputGeometry {
         mode: tessera_desktop::output::OutputMode {
@@ -2699,63 +3021,75 @@ fn show_desktop_glides_visible_windows_to_corners_translucent_without_minimizing
 
     let mut s1 = mapped_toplevel_fixture(id1, 0x1010);
     s1.position = tessera_primitives::Point { x: 40, y: 60 };
+    s1.width = 640;
+    s1.height = 480;
     s1.window.size = tessera_primitives::Size { w: 640, h: 480 };
     s1.state = &mut *server.state;
 
     let mut s2 = mapped_toplevel_fixture(id2, 0x1020);
     s2.position = tessera_primitives::Point { x: 1100, y: 520 };
     s2.window.size = tessera_primitives::Size { w: 700, h: 500 };
+    s2.window.state.fullscreen = true;
     s2.state = &mut *server.state;
 
     let mut s3 = mapped_toplevel_fixture(id_already_min, 0x1030);
     s3.window.minimized = true;
     s3.state = &mut *server.state;
 
-    server.state.surfaces.push(s1.as_mut());
-    server.state.surfaces.push(s2.as_mut());
-    server.state.surfaces.push(s3.as_mut());
+    // Server::drop owns every registered record, including on assertion failure.
+    server
+        .state
+        .surfaces
+        .extend([s1, s2, s3].map(Box::into_raw));
 
-    // First toggle: activates macOS-style Show Desktop without minimizing.
+    assert!(server.space_use().client_owns_output());
     assert!(server.toggle_show_desktop());
     assert!(server.show_desktop_active());
+    let [s1, s2, s3] = [id1, id2, id_already_min].map(|id| registered_surface(&server, id));
     assert!(!s1.window.minimized);
     assert!(!s2.window.minimized);
     assert!(s3.window.minimized);
 
     // Model positions stay intact while render rects are displaced toward
-    // opposite corners and opacity drops to translucent.
+    // opposite corners and opacity drops to zero.
     assert_eq!(s1.position, tessera_primitives::Point { x: 40, y: 60 });
     assert_eq!(s2.position, tessera_primitives::Point { x: 1100, y: 520 });
     let r1 = server
-        .transition_render_rect(&s1)
+        .transition_render_rect(s1)
         .expect("s1 displaced to corner");
     let r2 = server
-        .transition_render_rect(&s2)
+        .transition_render_rect(s2)
         .expect("s2 displaced to corner");
-    assert!(r1.origin.x < s1.position.x && r1.origin.y < s1.position.y);
-    assert!(r2.origin.x > s2.position.x && r2.origin.y > s2.position.y);
+    let output = server.output_logical_rect();
+    assert!(r1.intersect(output).is_none());
+    // Even a neighbouring output cannot hit the displaced window.
     assert!(
         server
-            .root_render_opacity(&s1)
-            .is_some_and(|a| (a - tessera_desktop::transition::SHOW_DESKTOP_OPACITY).abs() < 1e-5)
+            .hit_test_focus(r1.origin.x as f32 + 10.0, r1.origin.y as f32 + 10.0)
+            .is_null()
     );
-    assert!(
-        server
-            .root_render_opacity(&s2)
-            .is_some_and(|a| (a - tessera_desktop::transition::SHOW_DESKTOP_OPACITY).abs() < 1e-5)
-    );
+    assert!(r2.intersect(output).is_none());
+    assert_eq!(server.root_render_opacity(s1), Some(0.0));
+    assert_eq!(server.root_render_opacity(s2), Some(0.0));
+    let scene = server.desktop_frame_sets();
+    assert!(scene.occluded.contains(&id1));
+    assert!(scene.occluded.contains(&id2));
+    assert!(!scene.occluded.contains(&id_already_min));
+    assert!(!server.space_use().client_owns_output());
     // Already-minimized windows are not affected.
-    assert!(server.transition_render_rect(&s3).is_none());
+    assert!(server.transition_render_rect(s3).is_none());
 
     // Second toggle: restores all windows cleanly.
     assert!(server.toggle_show_desktop());
     assert!(!server.show_desktop_active());
-    assert!(server.transition_render_rect(&s1).is_none());
-    assert!(server.transition_render_rect(&s2).is_none());
-    assert_eq!(server.root_render_opacity(&s1), None);
+    let [s1, s2, s3] = [id1, id2, id_already_min].map(|id| registered_surface(&server, id));
+    assert!(server.transition_render_rect(s1).is_none());
+    assert!(server.transition_render_rect(s2).is_none());
+    assert_eq!(server.root_render_opacity(s1), None);
+    assert!(server.space_use().client_owns_output());
+    assert!(!server.desktop_frame_sets().occluded.contains(&id2));
+    assert_eq!(server.hit_test_focus(50.0, 70.0), s1.resource);
     assert!(s3.window.minimized);
-
-    server.state.surfaces.clear();
 }
 
 #[test]
@@ -2777,10 +3111,17 @@ fn show_desktop_animates_smoothly_and_reverses_mid_flight() {
 
     let mut s1 = mapped_toplevel_fixture(id1, 0x2010);
     s1.position = tessera_primitives::Point { x: 100, y: 100 };
+    s1.width = 500;
+    s1.height = 400;
     s1.window.size = tessera_primitives::Size { w: 500, h: 400 };
     s1.state = &mut *server.state;
 
-    server.state.surfaces.push(s1.as_mut());
+    // The fixture has an opaque test ID, not a live wl_resource. Keep the
+    // stationary seat outside its path while probing hit_test_focus directly.
+    server.state.pointer_x = 1500.;
+    server.state.pointer_y = 800.;
+    let resource = s1.resource;
+    server.state.surfaces.push(Box::into_raw(s1));
 
     // Entering Show Desktop starts an active animation.
     assert!(server.toggle_show_desktop());
@@ -2793,6 +3134,10 @@ fn show_desktop_animates_smoothly_and_reverses_mid_flight() {
     if let Some(sd) = server.state.show_desktop.as_mut() {
         sd.spring.started_ms = now.saturating_sub(120);
     }
+    // A translated surface straddles the output edge during the flight.
+    // Input must respect the same clip as the compositor.
+    assert!(server.hit_test_focus(-1., -1.).is_null());
+    assert_eq!(server.hit_test_focus(1., 1.), resource);
     assert!(server.toggle_show_desktop());
     assert!(!server.show_desktop_active());
     assert!(server.show_desktop_animating());
@@ -2808,7 +3153,12 @@ fn show_desktop_animates_smoothly_and_reverses_mid_flight() {
     let sd = server.state.show_desktop.as_ref().expect("re-enter flight");
     assert_eq!(sd.spring.target, 1.0);
 
-    server.state.surfaces.clear();
+    server.epoch -= std::time::Duration::from_secs(2);
+    server.settle_finished_transitions();
+    assert!(!server.show_desktop_animating());
+    assert!(server.desktop_frame_sets().occluded.contains(&id1));
+    let s1 = registered_surface(&server, id1);
+    assert_eq!(server.root_render_opacity(s1), Some(0.0));
 }
 
 /// An interactive resize drags continuously, and a pointer delivers several

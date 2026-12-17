@@ -48,6 +48,17 @@ impl TextField {
         self.preedit.is_some()
     }
 
+    pub fn preedit_text(&self) -> Option<&str> {
+        self.preedit
+            .as_ref()
+            .map(|p| p.text.as_str())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn cursor_byte(&self) -> usize {
+        self.cursor
+    }
+
     fn selection(&self) -> Range<usize> {
         self.cursor.min(self.anchor)..self.cursor.max(self.anchor)
     }

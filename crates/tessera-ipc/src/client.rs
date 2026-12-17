@@ -538,6 +538,7 @@ impl Client {
         desktop_id: impl Into<String>,
     ) -> io::Result<()> {
         self.command(Command::LaunchInInteractionDomain {
+            background_workspace: false,
             interaction_domain,
             desktop_id: desktop_id.into(),
         })
@@ -579,6 +580,27 @@ impl Client {
     /// Dismiss a notification by id.
     pub fn dismiss_notification(&mut self, id: u64) -> io::Result<()> {
         self.command(Command::DismissNotification { id })
+    }
+
+    pub fn desktop_control(
+        &mut self,
+        operation: tessera_protocol::DesktopAction,
+    ) -> io::Result<tessera_protocol::DesktopReport> {
+        if self.protocol_version < tessera_protocol::DESKTOP_CONTROL_VERSION {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "desktop control requires protocol v42",
+            ));
+        }
+        write_msg(&mut self.stream, &Request::DesktopControl { operation })?;
+        match read_msg::<_, Response>(&mut self.stream)? {
+            Response::DesktopControl { report } => Ok(report),
+            Response::Error { message } => Err(io::Error::other(message)),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected DesktopControl",
+            )),
+        }
     }
 
     /// Capture the focused output as a PNG, returning `(width, height, png
@@ -790,6 +812,14 @@ impl Client {
         expected_revision: Option<u64>,
         action: SettingsAction,
     ) -> io::Result<SettingsReceipt> {
+        if matches!(action, SettingsAction::SetSounds { .. })
+            && self.protocol_version() < tessera_protocol::SOUND_SETTINGS_VERSION
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Sound settings require protocol version 44",
+            ));
+        }
         write_msg(
             &mut self.stream,
             &Request::Settings {
@@ -939,6 +969,14 @@ impl Client {
         &mut self,
         intent: ActorActionIntent,
     ) -> io::Result<ClientActorActionOutcome> {
+        if self.protocol_version < tessera_protocol::WORKSPACE_INPUT_MIN_PROTOCOL_VERSION
+            && intent.coordinate_space == tessera_protocol::ActorCoordinateSpace::WorkspaceLocal
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "workspace operation requires protocol v41",
+            ));
+        }
         write_msg(
             &mut self.stream,
             &Request::ActInInteractionDomain { intent },
@@ -1010,6 +1048,14 @@ impl Client {
         predicate: tessera_protocol::ActorWaitPredicate,
         timeout_ms: u64,
     ) -> io::Result<tessera_protocol::ActorWaitOutcome> {
+        if self.protocol_version < tessera_protocol::WORKSPACE_INPUT_MIN_PROTOCOL_VERSION
+            && predicate == tessera_protocol::ActorWaitPredicate::WindowOpened
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "workspace operation requires protocol v41",
+            ));
+        }
         write_msg(
             &mut self.stream,
             &Request::WaitForInteractionDomainChange {
@@ -1630,6 +1676,20 @@ impl Client {
     /// Re-query with [`Client::windows`] or subscribe to
     /// [`Event::WindowsChanged`] to observe fire-and-forget commands.
     pub fn command(&mut self, cmd: Command) -> io::Result<()> {
+        if self.protocol_version < tessera_protocol::WORKSPACE_INPUT_MIN_PROTOCOL_VERSION
+            && matches!(
+                cmd,
+                Command::LaunchInInteractionDomain {
+                    background_workspace: true,
+                    ..
+                }
+            )
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "background workspace requires protocol v41",
+            ));
+        }
         write_msg(&mut self.stream, &Request::Do { cmd })?;
         match read_msg::<_, Response>(&mut self.stream)? {
             Response::Ok => Ok(()),

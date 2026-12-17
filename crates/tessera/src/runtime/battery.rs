@@ -39,15 +39,10 @@ impl CompositorRuntime<'_> {
         let Some(battery) = self.probes.system_status.battery else {
             return;
         };
-        if self.server.session_locked() || !self.host.is_active() {
+        if self.desktop_unavailable() {
             return;
         }
-        if self.prompts.pending_pick.is_some()
-            || self.prompts.pending_app_pick.is_some()
-            || self.prompts.pending_secret_prompt.is_some()
-            || self.prompts.pending_confirm_pick.is_some()
-            || self.prompts.pending_capability_pick.is_some()
-            || self.shell.screenshot_active()
+        if self.protected_desktop()
             || self.shell.window_switcher_active()
             || !self.server.shell_panel_bound()
         {
@@ -67,6 +62,10 @@ impl CompositorRuntime<'_> {
         };
         // The lowest configured threshold is the one that ends the session.
         let critical = thresholds.iter().min().copied() == Some(threshold);
+        self.feedback_event(
+            super::feedback::Event::BatteryLow { critical },
+            std::time::Instant::now(),
+        );
         if critical {
             self.server
                 .send_shell_command(&tessera_wayland::ShellCommand::BatteryAlert {

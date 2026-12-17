@@ -14,7 +14,7 @@ use tessera_design::{Design, PreviewSelectionStyle};
 use crate::component::preview;
 use crate::component::{
     Chrome, ChromeCommand, ChromeEvents, ChromeUpdate, IconSet, Localizer, Message, PreviewCard,
-    WindowSwitcherPresentation, ellipsize,
+    WindowSwitcherPresentation, ellipsize, window_title,
 };
 use tessera_desktop::window::Window;
 use tessera_desktop::window::WindowId;
@@ -25,6 +25,13 @@ use tessera_primitives::input::key_action;
 
 const FADE_RATE: f32 = 18.0;
 const SLIDE_RATE: f32 = 15.0;
+
+/// Use the same half-open interval for positions and distances. On an even
+/// ring a half-turn must choose the same direction for every card, including
+/// cards whose canonical positions cross the seam.
+fn wrapped_slot(slot: f32, ring: f32) -> f32 {
+    slot - ring * (slot / ring + 0.5).floor()
+}
 
 pub struct WindowSwitcher {
     open: bool,
@@ -43,9 +50,8 @@ pub struct WindowSwitcher {
     mode_locked: bool,
     mode: crate::layout::window_switcher::Mode,
     animated_cards: HashMap<WindowId, AnimCard>,
-    /// Continuous, unwrapped carousel slot per window. A window crossing the
-    /// ring seam steps by one slot like every other card; its off-panel copy is
-    /// drawn one ring away, so nothing is teleported while visible.
+    /// Fractional slot per window, kept within half a turn of the centre.
+    /// Adjacent copies preserve visual continuity across the seam.
     animated_slots: HashMap<WindowId, f32>,
     animated_selection: Option<AnimCard>,
     /// The panel body is part of the motion, not a static frame around it: a
@@ -311,8 +317,7 @@ impl WindowSwitcher {
                     // Pick the ring copy nearest the current position. This
                     // makes the canonical -2 -> +2 representation change on the
                     // seam a -1 slot step instead of a jump.
-                    let target_slot =
-                        canonical as f32 + ring * ((*current - canonical as f32) / ring).round();
+                    let target_slot = *current + wrapped_slot(canonical as f32 - *current, ring);
                     *current = crate::widgets::motion::approach(
                         *current,
                         target_slot,
@@ -322,6 +327,10 @@ impl WindowSwitcher {
                     );
                     cards_moving |= (*current - target_slot).abs() > 0.002;
 
+                    // Discard completed turns after measuring motion against
+                    // the unwrapped target. Otherwise repeated cycling moves
+                    // even the nearest drawn copy outside the panel.
+                    *current = wrapped_slot(*current, ring);
                     for lane in -1..=1 {
                         let slot = *current + lane as f32 * ring;
                         let card =
@@ -437,6 +446,10 @@ impl WindowSwitcher {
 }
 
 impl Chrome for WindowSwitcher {
+    fn layer(&self) -> crate::ChromeLayer {
+        crate::ChromeLayer::Exclusive
+    }
+
     fn render(
         &mut self,
         frame: &mut Frame,
@@ -579,11 +592,11 @@ impl Chrome for WindowSwitcher {
             };
             let label_rect = to_ui(label_visible);
             let fallback_title = i18n.text(Message::UntitledWindow);
-            let hierarchy_title = resolve_switcher_hierarchy_title(window, windows, fallback_title);
+            let hierarchy_title = window_title(window, windows, fallback_title);
             let icon = window
                 .app_id
                 .as_deref()
-                .and_then(|app_id| self.icons.get(&app_id.to_ascii_lowercase()))
+                .and_then(|app_id| self.icons.for_app(app_id))
                 .or_else(|| self.icons.default_icon());
             let occupied_width = 16.0 + if icon.is_some() { 20.0 + 7.0 } else { 0.0 };
             let icon_tint = design.colors.application_text;
@@ -954,51 +967,6 @@ fn layer_size(width: f32, height: f32) -> LayoutOpts {
     }
 }
 
-fn resolve_switcher_hierarchy_title(window: &Window, windows: &[Window], fallback: &str) -> String {
-    let mut chain = Vec::new();
-    let mut current_id = window.parent_id;
-    let mut depth = 0;
-    while let Some(pid) = current_id {
-        if depth >= 10 {
-            break;
-        }
-        if let Some(parent) = windows.iter().find(|w| w.id == pid) {
-            let p_title = parent
-                .title
-                .as_deref()
-                .or(parent.app_id.as_deref())
-                .unwrap_or(fallback);
-            chain.push(p_title);
-            current_id = parent.parent_id;
-            depth += 1;
-        } else {
-            break;
-        }
-    }
-    let own_title = window
-        .title
-        .as_deref()
-        .or(window.app_id.as_deref())
-        .unwrap_or(fallback);
-
-    if chain.is_empty() {
-        if window.suspended_by_modal {
-            format!("{own_title} ⧗")
-        } else {
-            own_title.to_string()
-        }
-    } else {
-        chain.reverse();
-        let mut full = chain.join(" › ");
-        full.push_str(" › ");
-        full.push_str(own_title);
-        if window.suspended_by_modal {
-            full.push_str(" ⧗");
-        }
-        full
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1024,16 +992,13 @@ mod tests {
         };
         let windows = vec![parent.clone(), dialog.clone(), leaf.clone()];
 
+        assert_eq!(window_title(&parent, &windows, "Untitled"), "GIMP");
         assert_eq!(
-            resolve_switcher_hierarchy_title(&parent, &windows, "Untitled"),
-            "GIMP"
-        );
-        assert_eq!(
-            resolve_switcher_hierarchy_title(&dialog, &windows, "Untitled"),
+            window_title(&dialog, &windows, "Untitled"),
             "GIMP › Color Picker"
         );
         assert_eq!(
-            resolve_switcher_hierarchy_title(&leaf, &windows, "Untitled"),
+            window_title(&leaf, &windows, "Untitled"),
             "GIMP › Color Picker › Select Palette"
         );
     }
@@ -1047,10 +1012,7 @@ mod tests {
             ..Default::default()
         };
         let windows = vec![parent.clone()];
-        assert_eq!(
-            resolve_switcher_hierarchy_title(&parent, &windows, "Untitled"),
-            "Settings ⧗"
-        );
+        assert_eq!(window_title(&parent, &windows, "Untitled"), "Settings ⧗");
     }
 
     fn windows(count: u64) -> (Vec<Window>, Vec<WindowId>) {
@@ -1240,6 +1202,38 @@ mod tests {
     }
 
     #[test]
+    fn carousel_keeps_the_selection_visible_across_multiple_laps() {
+        let display = tessera_primitives::Rect::new(0, 0, 1920, 1080);
+        let input = Input::new((1920.0, 1080.0), 1.0 / 60.0);
+        for count in [5, 6] {
+            let (windows, order) = windows(count);
+            for reduced in [false, true] {
+                let mut switcher = WindowSwitcher::new();
+                switcher.set_reduced_motion(reduced);
+                switcher.start_window_switcher();
+                let laps = order.iter().cycle().take(4 * order.len());
+                let back = order.iter().rev().cycle().take(8 * order.len());
+                for (step, &selected) in laps.chain(back).enumerate() {
+                    // Ten key repeats per second at 60 Hz.
+                    for _ in 0..6 {
+                        let frame = switcher
+                            .prepare(&input, display, &windows, &order, Some(selected))
+                            .unwrap();
+                        let centre = frame.selection_indicator.unwrap().outer;
+                        assert!(
+                            frame.cards.iter().any(|card| {
+                                card.window == selected
+                                    && (!reduced || card.geometry.outer == centre)
+                            }),
+                            "count={count}, reduced={reduced}, step={step}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn escape_requests_cancellation_without_selecting_a_window() {
         let mut switcher = WindowSwitcher::new();
         switcher.start_window_switcher();
@@ -1283,6 +1277,26 @@ mod tests {
             "the panel casts a separating shadow"
         );
         assert!(style.body.components().3 >= 236, "the panel body is opaque");
+    }
+
+    #[test]
+    fn batched_half_turn_keeps_carousel_cards_one_slot_apart() {
+        let mut switcher = WindowSwitcher::new();
+        switcher.start_window_switcher();
+        let display = tessera_primitives::Rect::new(0, 0, 1920, 1080);
+        let (windows, order) = windows(6);
+        let input = Input::new((1920., 1080.), 1. / 60.);
+        // Several key repeats can arrive before a single redraw.
+        for index in [0, 3, 0, 5, 2, 5] {
+            switcher
+                .prepare(&input, display, &windows, &order, Some(order[index]))
+                .unwrap();
+            for pair in order.windows(2) {
+                let gap = (switcher.animated_slots[&pair[1]] - switcher.animated_slots[&pair[0]])
+                    .rem_euclid(6.);
+                assert!((gap - 1.).abs() < 0.001, "index={index}, gap={gap}");
+            }
+        }
     }
 
     #[test]

@@ -99,6 +99,8 @@ pub enum ScanoutRejectReason {
     Overview,
     WindowSwitcher,
     MirrorPresent,
+    WorkspaceGlow,
+    Annotation,
     VisibleShellPixels,
     ClientOverlay,
     SoftwareCursor,
@@ -157,6 +159,8 @@ impl ScanoutRejectReason {
             Self::Overview => "overview",
             Self::WindowSwitcher => "window-switcher",
             Self::MirrorPresent => "mirror-present",
+            Self::WorkspaceGlow => "workspace-glow",
+            Self::Annotation => "annotation",
             Self::VisibleShellPixels => "visible-shell-pixels",
             Self::ClientOverlay => "client-overlay",
             Self::SoftwareCursor => "software-cursor",
@@ -200,6 +204,8 @@ pub struct ScanoutSceneFacts {
     pub transition_pending: bool,
     pub overview_active: bool,
     pub window_switcher_active: bool,
+    pub workspace_glow_active: bool,
+    pub annotation_active: bool,
     pub shell_visible_pixels: bool,
     /// The first chrome component behind `shell_visible_pixels`, named in the
     /// rejection so the log points at the culprit.
@@ -249,6 +255,12 @@ pub fn evaluate_scene(facts: ScanoutSceneFacts) -> Result<(), ScanoutRejectReaso
     }
     if facts.window_switcher_active {
         return Err(ScanoutRejectReason::WindowSwitcher);
+    }
+    if facts.workspace_glow_active {
+        return Err(ScanoutRejectReason::WorkspaceGlow);
+    }
+    if facts.annotation_active {
+        return Err(ScanoutRejectReason::Annotation);
     }
     if facts.shell_visible_pixels {
         return Err(ScanoutRejectReason::VisibleShellPixels);

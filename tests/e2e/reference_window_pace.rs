@@ -442,7 +442,7 @@ fn controlled_overlap_preserves_hidden_updates_and_partial_damage() {
         (child, stream)
     }
 
-    fn step(server: &mut Server, stream: &mut UnixStream, cmd: u8, count: u64) {
+    fn query(server: &mut Server, stream: &mut UnixStream, cmd: u8) -> u64 {
         stream.write_all(&[cmd]).unwrap();
         let mut ack = [0; 8];
         let mut n = 0;
@@ -456,7 +456,11 @@ fn controlled_overlap_preserves_hidden_updates_and_partial_damage() {
             }
             n == 8
         }));
-        assert_eq!(u64::from_be_bytes(ack), count);
+        u64::from_be_bytes(ack)
+    }
+
+    fn step(server: &mut Server, stream: &mut UnixStream, cmd: u8, count: u64) {
+        assert_eq!(query(server, stream, cmd), count);
     }
 
     let work = tempfile::tempdir().unwrap();
@@ -533,6 +537,7 @@ fn controlled_overlap_preserves_hidden_updates_and_partial_damage() {
             }
         }
     }
+    step(&mut server, &mut pattern, b'?', 2);
     step(&mut server, &mut pattern, b'i', 2);
     let stable = server
         .toplevel_frames()
@@ -542,13 +547,16 @@ fn controlled_overlap_preserves_hidden_updates_and_partial_damage() {
         .generation;
     for n in 2..=6 {
         server.acknowledge_presented_surface_damage([&back, &front], false);
-        step(&mut server, &mut cover, b'C', n);
+        step(&mut server, &mut cover, b'P', n);
         let frames = server.toplevel_frames();
         let f = frames.iter().find(|f| f.id == front).unwrap();
         assert!(f.format_opaque);
-        assert_eq!(f.pixels[0], 32 + n as u8);
-        assert_eq!(f.pixels[64 * 4], 33);
-        assert_eq!(f.damage, [Rect::new(0, 0, 64, 16)]);
+        for (index, pixel) in f.pixels.chunks_exact(4).enumerate() {
+            let inside = (112..144).contains(&(index % 256)) && (64..96).contains(&(index / 256));
+            let expected = if inside { 32 + n as u8 } else { 33 };
+            assert_eq!(&pixel[..3], &[expected; 3], "pixel {index}");
+        }
+        assert_eq!(f.damage, [Rect::new(112, 64, 32, 32)]);
         assert!(!f.damage_full);
         let v = frames.iter().find(|f| f.id == back).unwrap();
         assert_eq!(v.generation, stable);
@@ -558,8 +566,27 @@ fn controlled_overlap_preserves_hidden_updates_and_partial_damage() {
     step(&mut server, &mut cover, b'F', 7);
     let frames = server.toplevel_frames();
     let f = frames.iter().find(|f| f.id == front).unwrap();
-    assert_eq!(f.pixels[64 * 4], 39);
+    assert!(f.pixels.chunks_exact(4).all(|p| p[..3] == [39; 3]));
     assert!(f.damage_full || f.damage == [Rect::new(0, 0, 256, 160)]);
+    // Check a timed frame after the initial command. A marker-only stream
+    // would leave the rest of the window at its previous color.
+    server.acknowledge_presented_surface_damage([&back, &front], false);
+    step(&mut server, &mut cover, b'f', 8);
+    // A counter read must leave streaming enabled. The next timed commit
+    // can race the query, so use the acknowledged count as the baseline.
+    let baseline = query(&mut server, &mut cover, b'?');
+    assert!(baseline >= 8);
+    assert!(wait_until(Duration::from_secs(3), || {
+        server.dispatch();
+        let frames = server.toplevel_frames();
+        let f = frames.iter().find(|f| f.id == front).unwrap();
+        if f.pixels[0] == 32 + (baseline % 192) as u8 {
+            return false;
+        }
+        assert!(f.pixels.chunks_exact(4).all(|p| p[..3] == [f.pixels[0]; 3]));
+        assert!(f.damage_full || f.damage == [Rect::new(0, 0, 256, 160)]);
+        true
+    }));
     cover.write_all(b"q").unwrap();
     assert!(wait_until(Duration::from_secs(3), || {
         server.dispatch();

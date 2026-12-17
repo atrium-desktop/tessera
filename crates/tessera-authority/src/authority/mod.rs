@@ -8,6 +8,8 @@
 //! that may commit validated GUI actions.
 
 mod capability;
+mod desktop;
+pub use desktop::{DESKTOP_CONTROL_LIMIT, DesktopLease};
 mod identity;
 mod observation;
 mod policy;

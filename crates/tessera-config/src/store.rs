@@ -33,9 +33,16 @@ pub enum ConfigEdit {
     },
     /// Replace all compositor-owned desktop appearance and UI preference
     /// fields while preserving unrelated presentation policy.
-    SetDesktopPreferences { preferences: DesktopPreferences },
+    SetDesktopPreferences {
+        preferences: DesktopPreferences,
+    },
     /// Replace the complete `[idle]` staged inactivity policy.
-    SetIdle { settings: IdleSettings },
+    SetIdle {
+        settings: IdleSettings,
+    },
+    SetSounds {
+        settings: SoundConfig,
+    },
     /// Replace the desktop wallpaper presentation mode and primary source.
     SetWallpaper {
         mode: WallpaperMode,
@@ -154,6 +161,26 @@ impl ConfigStore {
             }
             ConfigEdit::SetDesktopPreferences { preferences } => {
                 apply_desktop_preferences(&mut document, &preferences)
+            }
+            ConfigEdit::SetSounds { settings } => {
+                if !document
+                    .get("sounds")
+                    .is_some_and(toml_edit::Item::is_table_like)
+                {
+                    document["sounds"] = toml_edit::Item::Table(toml_edit::Table::new());
+                }
+                let sounds = &mut document["sounds"];
+                sounds["theme"] = toml_edit::value(match settings.theme {
+                    SoundTheme::Classic => "classic",
+                    SoundTheme::Soft => "soft",
+                });
+                sounds["volume"] = toml_edit::value(i64::from(settings.volume));
+                sounds["enabled"] = toml_edit::value(settings.enabled);
+                sounds["adjustments"] = toml_edit::value(settings.adjustments);
+                sounds["battery"] = toml_edit::value(settings.battery);
+                sounds["notifications"] = toml_edit::value(settings.notifications);
+                sounds["screenshots"] = toml_edit::value(settings.screenshots);
+                sounds["workspaces"] = toml_edit::value(settings.workspaces);
             }
             ConfigEdit::SetIdle { settings } => apply_idle(&mut document, settings),
             ConfigEdit::SetWallpaper { mode, source } => {

@@ -682,7 +682,10 @@ pub(super) fn capture_desktop(
     logical_size: (u32, u32),
     clear: u32,
     draw_wallpaper: bool,
-    scene: impl FnOnce(&optics_gfx::CanvasCommands<'_>) -> Result<(), optics_gfx::Error>,
+    scene: impl FnOnce(
+        &optics_gfx::CanvasCommands<'_>,
+        Option<&wallpaper::Wallpaper>,
+    ) -> Result<(), optics_gfx::Error>,
 ) -> Result<(), optics_gfx::Error> {
     let session = canvas.begin_session(
         optics_gfx::ImageTarget {
@@ -702,7 +705,7 @@ pub(super) fn capture_desktop(
     if draw_wallpaper {
         draw_wallpaper_background(&session, device, wallpaper, logical_size, plan.scale);
     }
-    let drawn = scene(&session);
+    let drawn = scene(&session, wallpaper.as_ref());
     session.restore();
     let ended = session.end();
     drawn.and(ended)
@@ -891,7 +894,7 @@ mod tests {
             (W, H),
             optics_gfx::rgba(0, 0, 0, 255),
             false,
-            |canvas| {
+            |canvas, _| {
                 stripes(canvas);
                 Ok(())
             },

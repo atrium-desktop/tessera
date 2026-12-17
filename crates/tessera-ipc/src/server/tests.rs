@@ -2065,6 +2065,10 @@ struct ComputerUseTestHandler {
 }
 
 impl Handler for ComputerUseTestHandler {
+    fn desktop_generation(&self, connection: u64, principal: &str) -> Option<u64> {
+        (connection == 9 && principal == "prin_desktop").then_some(2)
+    }
+
     fn policy_caps(&self) -> ConnectionCapabilities {
         ConnectionCapabilities {
             query: true,
@@ -2158,6 +2162,12 @@ impl Handler for ComputerUseTestHandler {
         _timeout_ms: u64,
     ) -> Result<tessera_protocol::ActorWaitOutcome, String> {
         let fact = match predicate {
+            tessera_protocol::ActorWaitPredicate::WindowOpened => {
+                tessera_protocol::ActorChangeFact::ToplevelJoinedGroup {
+                    group: tessera_authority::interaction_domain::InteractionGroupId(1),
+                    window: tessera_desktop::window::WindowId(5),
+                }
+            }
             tessera_protocol::ActorWaitPredicate::WindowClosed { window } => {
                 tessera_protocol::ActorChangeFact::WindowClosed { window }
             }
@@ -2179,7 +2189,94 @@ impl Handler for ComputerUseTestHandler {
 }
 
 #[test]
-fn v39_client_is_rejected_before_mutation_on_v40_computer_use_ops() {
+fn window_views_keep_only_permitted_durable_parent_ids() {
+    use tessera_desktop::window::{Window, WindowId};
+    let child = Window {
+        id: WindowId(2),
+        parent: Some(0x1234),
+        parent_id: Some(WindowId(1)),
+        ..Window::default()
+    };
+    let mut value = serde_json::to_value(&child).unwrap();
+    assert!(value.get("parent").is_none());
+    value["parent"] = serde_json::json!(999);
+    assert!(
+        serde_json::from_value::<Window>(value)
+            .unwrap()
+            .parent
+            .is_none()
+    );
+    let limited = Scope {
+        windows: Some(vec![child.id]),
+        ..Scope::default()
+    };
+    assert!(
+        filter_windows(vec![child.clone()], &limited)[0]
+            .parent_id
+            .is_none()
+    );
+    assert_eq!(
+        filter_windows(vec![child], &Scope::default())[0].parent_id,
+        Some(WindowId(1))
+    );
+}
+
+#[test]
+fn transactions_cannot_borrow_control_from_an_input_lease() {
+    let handler = ComputerUseTestHandler {
+        act_calls: AtomicU64::new(0),
+        scope: Scope {
+            ops: Some(vec![ActorCapability::Minimize]),
+            ..Scope::default()
+        },
+    };
+    std::thread::scope(|scope| {
+        let (server, mut client) = UnixStream::pair().unwrap();
+        let (tx, rx) = mpsc::sync_channel(OUTBOUND_QUEUE_DEPTH);
+        scope.spawn(move || {
+            let mut read = server.try_clone().unwrap();
+            drive_read_loop(
+                &mut read,
+                &tx,
+                &handler,
+                &Mutex::default(),
+                &Mutex::default(),
+                &Mutex::default(),
+                &AtomicU64::new(0),
+                &AtomicU64::new(1),
+                &Arc::new(server),
+                &RequestWake::default(),
+                9,
+                std::process::id(),
+            )
+        });
+        let mut hello = scope_hello(Some("cu-test"));
+        if let Request::Hello { caps, .. } = &mut hello {
+            caps.control = false;
+        }
+        write_msg(&mut client, &hello).unwrap();
+        assert!(matches!(recv_response(&rx), Response::Hello { .. }));
+        let op = TransactOp::Minimize {
+            id: tessera_desktop::window::WindowId(2),
+        };
+        for request in [
+            Request::Do { cmd: op.command() },
+            Request::Transact {
+                ops: vec![op],
+                expected_interaction_domain_revision: None,
+                expected_journal_seq: None,
+            },
+        ] {
+            write_msg(&mut client, &request).unwrap();
+            assert!(
+                matches!(recv_response(&rx),Response::Error{message} if message.contains("capability not granted"))
+            );
+        }
+    });
+}
+
+#[test]
+fn older_clients_are_rejected_before_mutation_on_new_computer_use_ops() {
     use tessera_authority::interaction_domain::InteractionDomainId;
     use tessera_protocol::{ActorCoordinateSpace, ActorInputAction, ObservationToken};
     let handler = ComputerUseTestHandler {
@@ -2193,105 +2290,141 @@ fn v39_client_is_rejected_before_mutation_on_v40_computer_use_ops() {
             ..Scope::default()
         },
     };
-    std::thread::scope(|scope| {
-        let (server_end, mut client) = UnixStream::pair().unwrap();
-        let (tx, rx) = mpsc::sync_channel(OUTBOUND_QUEUE_DEPTH);
-        let handler = &handler;
-        scope.spawn(move || {
-            let subs = Mutex::new(HashMap::new());
-            let journal_subs = Mutex::new(HashMap::new());
-            let streams = Mutex::new(HashMap::new());
-            let next_sub = AtomicU64::new(0);
-            let next_lease = AtomicU64::new(1);
-            let mut read = server_end.try_clone().unwrap();
-            let shutdown = Arc::new(server_end);
-            let wake = RequestWake::default();
-            drive_read_loop(
-                &mut read,
-                &tx,
-                handler,
-                &subs,
-                &journal_subs,
-                &streams,
-                &next_sub,
-                &next_lease,
-                &shutdown,
-                &wake,
-                9,
-                std::process::id(),
-            )
-        });
-        // Negotiate v39 (pre-cutover).
-        write_msg(
-            &mut client,
-            &Request::Hello {
-                version: 39,
-                caps: handler.policy_caps(),
-                scope: Some("cu-test".into()),
-                lease: Some(tessera_protocol::LeaseRequest::default()),
-                agent: None,
-                delegated_subject: None,
-            },
-        )
-        .unwrap();
-        match recv_response(&rx) {
-            Response::Hello { version, .. } => assert_eq!(version, 39),
-            other => panic!("expected Hello, got {other:?}"),
-        }
+    for version in [39, 40] {
+        std::thread::scope(|scope| {
+            let (server_end, mut client) = UnixStream::pair().unwrap();
+            let (tx, rx) = mpsc::sync_channel(OUTBOUND_QUEUE_DEPTH);
+            let handler = &handler;
+            scope.spawn(move || {
+                let subs = Mutex::new(HashMap::new());
+                let journal_subs = Mutex::new(HashMap::new());
+                let streams = Mutex::new(HashMap::new());
+                let next_sub = AtomicU64::new(0);
+                let next_lease = AtomicU64::new(1);
+                let mut read = server_end.try_clone().unwrap();
+                let shutdown = Arc::new(server_end);
+                let wake = RequestWake::default();
+                drive_read_loop(
+                    &mut read,
+                    &tx,
+                    handler,
+                    &subs,
+                    &journal_subs,
+                    &streams,
+                    &next_sub,
+                    &next_lease,
+                    &shutdown,
+                    &wake,
+                    9,
+                    std::process::id(),
+                )
+            });
 
-        let domain = InteractionDomainId(2);
-        let reqs = vec![
-            Request::ObserveInteractionDomain {
-                interaction_domain: domain,
-            },
-            Request::CaptureInteractionDomain {
-                interaction_domain: domain,
-                region: None,
-            },
-            Request::ActInInteractionDomain {
-                intent: ActorActionIntent {
-                    interaction_domain: domain,
-                    target_window: tessera_desktop::window::WindowId(1),
-                    observation: ObservationToken("a".repeat(64)),
-                    coordinate_space: ActorCoordinateSpace::WindowLocal,
-                    actions: vec![ActorInputAction::KeyPress { code: 30 }],
+            write_msg(
+                &mut client,
+                &Request::Hello {
+                    version,
+                    caps: handler.policy_caps(),
+                    scope: Some("cu-test".into()),
+                    lease: Some(tessera_protocol::LeaseRequest::default()),
+                    agent: None,
+                    delegated_subject: None,
                 },
-            },
-            Request::LookupActorAction {
-                interaction_domain: domain,
-                key: tessera_protocol::ActorActionKey {
-                    compositor_lifetime: 42,
-                    action_id: 1,
-                },
-            },
-            Request::WaitForInteractionDomainChange {
-                interaction_domain: domain,
-                after_cursor: "v1:1:2:_local:0".into(),
-                predicate: tessera_protocol::ActorWaitPredicate::WindowClosed {
-                    window: tessera_desktop::window::WindowId(1),
-                },
-                timeout_ms: 100,
-            },
-        ];
-        for req in reqs {
-            write_msg(&mut client, &req).unwrap();
+            )
+            .unwrap();
             match recv_response(&rx) {
-                Response::Error { message } => {
-                    assert!(
-                        message.contains("unsupported computer-use contract"),
-                        "unexpected message: {message}"
-                    );
-                }
-                other => panic!("expected unsupported-contract Error, got {other:?}"),
+                Response::Hello {
+                    version: negotiated,
+                    ..
+                } => assert_eq!(negotiated, version),
+                other => panic!("expected Hello, got {other:?}"),
             }
-        }
-        assert_eq!(
-            handler.act_calls.load(Ordering::SeqCst),
-            0,
-            "old v39 client must fail before reaching act handler"
-        );
-        drop(client);
-    });
+
+            let domain = InteractionDomainId(2);
+            let reqs = if version == 40 {
+                vec![
+                    Request::Do {
+                        cmd: Command::LaunchInInteractionDomain {
+                            interaction_domain: domain,
+                            desktop_id: "editor.desktop".into(),
+                            background_workspace: true,
+                        },
+                    },
+                    Request::ActInInteractionDomain {
+                        intent: ActorActionIntent {
+                            interaction_domain: domain,
+                            target_window: tessera_desktop::window::WindowId(1),
+                            observation: ObservationToken("a".repeat(64)),
+                            coordinate_space: ActorCoordinateSpace::WorkspaceLocal,
+                            actions: vec![ActorInputAction::KeyPress { code: 30 }],
+                        },
+                    },
+                    Request::WaitForInteractionDomainChange {
+                        interaction_domain: domain,
+                        after_cursor: "v1:1:2:_local:0".into(),
+                        predicate: tessera_protocol::ActorWaitPredicate::WindowOpened,
+                        timeout_ms: 100,
+                    },
+                ]
+            } else {
+                vec![
+                    Request::ObserveInteractionDomain {
+                        interaction_domain: domain,
+                    },
+                    Request::CaptureInteractionDomain {
+                        interaction_domain: domain,
+                        region: None,
+                    },
+                    Request::ActInInteractionDomain {
+                        intent: ActorActionIntent {
+                            interaction_domain: domain,
+                            target_window: tessera_desktop::window::WindowId(1),
+                            observation: ObservationToken("a".repeat(64)),
+                            coordinate_space: ActorCoordinateSpace::WindowLocal,
+                            actions: vec![ActorInputAction::KeyPress { code: 30 }],
+                        },
+                    },
+                    Request::LookupActorAction {
+                        interaction_domain: domain,
+                        key: tessera_protocol::ActorActionKey {
+                            compositor_lifetime: 42,
+                            action_id: 1,
+                        },
+                    },
+                    Request::WaitForInteractionDomainChange {
+                        interaction_domain: domain,
+                        after_cursor: "v1:1:2:_local:0".into(),
+                        predicate: tessera_protocol::ActorWaitPredicate::WindowClosed {
+                            window: tessera_desktop::window::WindowId(1),
+                        },
+                        timeout_ms: 100,
+                    },
+                ]
+            };
+            for req in reqs {
+                write_msg(&mut client, &req).unwrap();
+                match recv_response(&rx) {
+                    Response::Error { message } => {
+                        assert!(
+                            message.contains(if version == 40 {
+                                "protocol v41"
+                            } else {
+                                "unsupported computer-use contract"
+                            }),
+                            "unexpected message: {message}"
+                        );
+                    }
+                    other => panic!("expected unsupported-contract Error, got {other:?}"),
+                }
+            }
+            assert_eq!(
+                handler.act_calls.load(Ordering::SeqCst),
+                0,
+                "older client must fail before reaching act handler"
+            );
+            drop(client);
+        });
+    }
 }
 
 #[test]
@@ -2885,4 +3018,59 @@ fn wait_delivery_rechecks_window_and_pixel_access_after_queueing() {
             }
         ));
     }
+}
+
+#[test]
+fn output_delivery_refuses_a_previous_desktop_activation_or_changed_ceiling() {
+    let mut handler = ComputerUseTestHandler {
+        act_calls: AtomicU64::new(0),
+        scope: Scope {
+            ask_ops: Some(vec![ActorCapability::ControlDesktop]),
+            ops: Some(vec![]),
+            ..Scope::default()
+        },
+    };
+    let mut binding = LiveScopeBinding {
+        connection_id: 9,
+        session: tessera_authority::authority::ActorSessionId(1),
+        name: Some("cu-test".into()),
+        principal: Some(tessera_authority::authority::ActorPrincipal::new("prin_desktop").unwrap()),
+        delegated_subject: None,
+        fallback: Scope::default(),
+    };
+    let report = || tessera_protocol::DesktopReport {
+        state: tessera_protocol::DesktopState::Active,
+        remaining_ms: 1000,
+        actions_dispatched: 0,
+        observation: Some(tessera_protocol::DesktopObservation {
+            observation_token: tessera_protocol::ObservationToken::generate().unwrap(),
+            ttl_ms: 1000,
+            windows: vec![],
+            outputs: vec![],
+            workspaces: handler.workspaces(),
+        }),
+    };
+    let now = std::time::Instant::now();
+    let later = now + std::time::Duration::from_secs(5);
+    for (epoch, deadline) in [(1, later), (2, now)] {
+        assert!(matches!(
+            binding.desktop_observation_response(&handler, report(), epoch, deadline),
+            Response::Error { .. }
+        ));
+    }
+    assert!(matches!(
+        binding.desktop_observation_response(&handler, report(), 2, later),
+        Response::DesktopControl { .. }
+    ));
+    assert!(binding.output_authorized(&handler, Some(2)));
+    assert!(!binding.output_authorized(&handler, Some(1)));
+    assert!(!binding.output_authorized(&handler, None));
+    binding.connection_id = 10;
+    assert!(!binding.output_authorized(&handler, Some(2)));
+    binding.connection_id = 9;
+    handler.scope.outputs = Some(Vec::new());
+    assert!(!binding.output_authorized(&handler, Some(2)));
+    handler.scope.outputs = None;
+    handler.scope.ask_ops = None;
+    assert!(!binding.output_authorized(&handler, Some(2)));
 }

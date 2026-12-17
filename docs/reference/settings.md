@@ -27,20 +27,65 @@ and `Ctrl+V` pastes from any other client.
 | `input` | Hardware | Instant | Tessera input policy and libinput backend (keyboard repeat, mouse and touchpad) |
 | `power` | System | Explicit Apply button | Tessera idle policy, session lock, output power, and logind sleep |
 | `appearance` | Personalization | Explicit Apply button | Tessera desktop preferences and portal projection |
+| `sound` | Personalization | Instant, gain commits on release | [System sound effects](config.md#system-sounds), theme, independent gain and five event categories |
 | `dock` | Personalization | Instant | Tessera `[dock]` configuration |
 | `hot-zones` | Personalization | Explicit Apply button | Tessera [hot zone bindings](config.md#hot-zones) |
 | `accessibility` | Personalization | Instant | Tessera accessibility preferences |
-| `users` | System | Explicit | Not available yet; needs an AccountsService and authorization adapter |
-| `window-rules` | System | Explicit | Not available yet; needs a revisioned window-rule backend |
+| `users` | System | Current user only | Local accounts and Tessera portrait |
+| `about` | System | Read-only | Local device, processor, memory, operating system and kernel |
 
-Pages without a backend stay listed and say so, so the page set does not
-change shape with the build. Search matches each page's title, its id, and
-its keywords.
+The `about` page reads local device information and remains available while
+Settings reconnects. Click the device to replay the animation. To rotate
+it, drag horizontally, scroll sideways with two fingers, or hold Shift and
+use the mouse wheel. Vertical scrolling moves the page.
+The picture is a family illustration. Memory shows the kernel's
+reported total in GiB, which can differ from installed RAM.
+
+Search matches each page's title, id and keywords.
+
+## Local users and portraits
+
+Open **Settings → User Accounts** to see the current user and other local
+interactive users. Settings uses the login UID range in `/etc/login.defs`.
+Other accounts are read-only.
+
+Use **Choose photo** to crop a local image to a square. If the chooser
+fails, enter an absolute path and select **Use photo**.
+
+Click the current portrait or **Edit 3D avatar** to open the editor.
+
+- **Framing** offers head, half-body and full-body views. Drag to pan,
+  right-drag to orbit and use the wheel to zoom. A touchpad can pan with two
+  fingers and zoom with a pinch when the compositor exposes pointer gestures.
+  Double-click the preview to reset the camera.
+- **Motion bindings** previews clips and assigns an idle loop, a centered
+  lock-screen action and a Control Center action. Automatic idle shuffles
+  idle clips. The lock screen prefers `greeting` and otherwise picks a random
+  action. Control Center picks a random action. Each role can also be off.
+- **Model** chooses an installed or saved model, imports a VRM, and adds
+  idle or one-shot VRMA clips. File stems identify clips and must be unique.
+  A failed portal request exposes a local path field for the next import.
+
+**Save and use** stores the model, motions and camera in the current user's
+data directory. The default data home is `~/.local/share`. Cancel, Escape,
+switching models and leaving the page discard the current draft. **Automatic
+portrait** resumes normal photo and model discovery. Original files remain
+intact. The development preview keeps changes in memory.
+
+## Dock
+
+Select a minimize style to apply it and watch a window minimize and return.
+Click the picture to replay without changing settings. Reduced motion keeps
+the preview still. Both Dock and Hot Zones use the static wallpaper when
+available, with the built-in picture as a fallback for dynamic backgrounds.
 
 ## Hot Zones
 
 Open **Settings → Hot Zones** or run `tessera-settings hot-zones`.
-Choose an edge and position, or choose a corner. Set **Main action** to
+The diagram follows the primary display's proportions. Hover over a marker
+to see its actions. A yellow dot indicates a right-click action. Select a
+marker to edit it, or use the edge and position menus. The blue marker shows
+the selected location. Set **Main action** to
 **Unassigned** to let clicks pass through and disable hover at that spot.
 A click binding can have a different **Right-click action**. Hover
 bindings perform one action after a dwell.
@@ -100,7 +145,7 @@ scope claim is refused has nothing it may observe and reports the refusal.
 | Surface | Access | Scope |
 |---------|--------|-------|
 | Control Center | `Super+S`, left-click the shared edge or use IPC | Wi-Fi, Bluetooth, Cast, Do Not Disturb, color scheme, volume, brightness, microphone, keyboard backlight, Stay Awake, battery, media, tray |
-| Notifications | `Super+N` or right-click the shared edge or top-right corner | Read and dismiss messages |
+| Notifications | `Super+N` or right-click the shared top-edge slot | Read and dismiss messages |
 
 Live controls change service state, not persistent configuration. Their wire
 schema is in [live system controls](ipc.md#live-system-controls).

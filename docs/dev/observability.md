@@ -255,6 +255,15 @@ plus `repaint_rects` and `repaint_bbox_px` so separated dirty regions (such as
 a window and a bottom dock) remain distinguishable from contiguous repaints.
 The union surface uses `target=union`.
 
+The renderer owns timestamp capacity, nesting and upload retirement.
+Tessera associates the returned labels with the previous submission on
+that surface and slot. Replacing the surface discards that association.
+Never carry it across outputs. The [repaint report](triage/overview-pacing.md#damage-and-repaint)
+joins CPU decisions and delayed pixel counters by output and frame ID.
+Keep the SHM snapshot ownership boundary in [ADR-0323](../adr/0323-shm-snapshot-storage.md)
+when interpreting transfers. Work submitted before frame acquisition can
+be absent from `upload-batches`.
+
 Optics returns the measurements when it reuses a completed frame slot.
 `sample_age_us` is the time from the original recording to collection.
 Stages can overlap on the GPU. `recorded` spans the compositor's recording
@@ -279,6 +288,10 @@ object and both feedback timestamps. The strict physical check follows each
 serial through its window to one KMS flip and reports the hardware vblank delta.
 Use the same executable in private-socket CI and on a spare VT. A complete
 recorded VT2 window can also be replayed offline. [Reference client and replay commands](../../tests/README.md#window-update-pacing)
+
+For overview motion, use the [controlled profile](verification/overview-pacing.md)
+and [timing field reference](triage/overview-pacing.md). Keep client commits,
+render starts, CPU durations and KMS flip intervals separate.
 
 `tessera::wallpaper=trace` places the worker's texture upload and the
 frame thread's scene installation on the same monotonic clock as the window

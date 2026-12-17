@@ -16,6 +16,7 @@ dbus-system = ["dep:tessera-dbus"]
 [dependencies]
 tessera-control = { workspace = true }
 tessera-cast = { workspace = true }
+tessera-audio.workspace = true
 tessera-desktop.workspace = true
 tessera-primitives.workspace = true
 tessera-ipc.workspace = true
@@ -30,8 +31,8 @@ tessera-platform = { workspace = true }
 # Compositor-owned chrome (overview, switcher, prompts, pickers, hot zones,
 # Agent feedback) and the shared application catalog. Ordinary chrome is
 # composed by the shell process (`tessera-shell-client`, ADR-0297).
-tessera-shell = { workspace = true, default-features = false, features = ["app-catalog"] }
-tessera-wallpaper = { workspace = true }
+tessera-shell = { workspace = true, default-features = false, features = ["app-catalog", "agent-sprites"] }
+tessera-wallpaper = { workspace = true, features = ["renderer"] }
 # Declarative configuration: TOML schema + live reload (ADR-0026).
 tessera-config = { workspace = true }
 # IPC and introspection surface (ADR-0027).

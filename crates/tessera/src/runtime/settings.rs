@@ -346,6 +346,9 @@ impl CompositorRuntime<'_> {
                     ),
                 }
             }
+            SettingsAction::SetSounds { settings } => ConfigEdit::SetSounds {
+                settings: *settings,
+            },
             SettingsAction::SetIdle { settings } => ConfigEdit::SetIdle {
                 settings: *settings,
             },
@@ -414,6 +417,15 @@ impl CompositorRuntime<'_> {
                 }
                 _ => {}
             }
+            let preview = matches!(request.action, SettingsAction::SetSounds { .. })
+                && matches!(
+                    request.origin,
+                    tessera_protocol::Origin::Ipc { .. } | tessera_protocol::Origin::Chrome
+                )
+                && {
+                    let old = self.config.as_ref().map(|c| c.sounds).unwrap_or_default();
+                    old.theme != snapshot.sounds.theme || old.volume != snapshot.sounds.volume
+                };
             self.install_configuration(Some(snapshot));
             self.probes.system_status.display.pending_revert_seconds = self
                 .pending_display_revert
@@ -422,6 +434,12 @@ impl CompositorRuntime<'_> {
             self.settings_revision = self.settings_revision.saturating_add(1);
             if let Some(warning) = prepared.durability_warning {
                 return Err(warning);
+            }
+            if preview {
+                self.feedback_event(
+                    super::feedback::Event::SoundPreview,
+                    std::time::Instant::now(),
+                );
             }
             Ok(tessera_protocol::SettingsReceipt {
                 revision: self.settings_revision,
@@ -572,6 +590,7 @@ pub(super) fn publish_settings_parts(
     ipc: &Option<tessera_ipc::Server>,
 ) {
     let snapshot = tessera_protocol::SettingsSnapshot {
+        sounds: config.map(|c| c.sounds).unwrap_or_default(),
         hot_zones: hot_zone_settings(config, shell),
         revision,
         input: status.input.clone(),

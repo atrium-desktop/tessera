@@ -34,12 +34,17 @@ fn button_index(button: u32) -> Option<usize> {
 const BUTTONS: [MouseButton; 3] = [MouseButton::Left, MouseButton::Right, MouseButton::Middle];
 
 impl InputState {
+    pub(super) fn primary_down(&self) -> bool {
+        self.down[0]
+    }
+
     pub fn pointer_moved(&mut self, position: (f64, f64)) {
         self.cursor = Some((position.0 as f32, position.1 as f32));
     }
 
     pub fn pointer_left(&mut self) {
         self.cursor = None;
+        self.scroll = (0., 0.);
         // A button held across the window edge must not stay latched.
         for index in 0..3 {
             if self.down[index] {
@@ -69,8 +74,10 @@ impl InputState {
                 axis.discrete as f32 * LINE_PIXELS
             }
         };
-        self.scroll.0 += pixels(horizontal);
-        self.scroll.1 += pixels(vertical);
+        // Wayland reports movement into the document (right/down positive).
+        // Optics accepts the displacement of the content (left/up negative).
+        self.scroll.0 -= pixels(horizontal);
+        self.scroll.1 -= pixels(vertical);
     }
 
     pub fn modifiers(&mut self, modifiers: Modifiers) {
@@ -243,5 +250,44 @@ mod tests {
         state.pointer_left();
         let third = state.take_frame((100.0, 100.0), 1.0 / 60.0);
         assert!(!third.as_raw().mouse_down[0]);
+    }
+
+    #[test]
+    fn pointer_frames_accumulate_without_double_counting_discrete_steps() {
+        let mut input = InputState::default();
+        input.axis(
+            AxisScroll {
+                absolute: 2.25,
+                discrete: 1,
+            },
+            AxisScroll::default(),
+        );
+        input.axis(
+            AxisScroll {
+                absolute: 1.5,
+                discrete: 0,
+            },
+            AxisScroll {
+                absolute: 0.,
+                discrete: -1,
+            },
+        );
+        assert_eq!(
+            input.take_frame((420., 360.), 0.016).scroll_pixels(),
+            (-3.75, LINE_PIXELS)
+        );
+        assert_eq!(
+            input.take_frame((420., 360.), 0.016).scroll_pixels(),
+            (0., 0.)
+        );
+        input.axis(
+            AxisScroll {
+                absolute: -12.,
+                discrete: 0,
+            },
+            AxisScroll::default(),
+        );
+        input.pointer_left();
+        assert!(!input.has_edges());
     }
 }

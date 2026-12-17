@@ -50,6 +50,14 @@ resource capabilities. Keep launcher isolation mechanisms separately reviewable.
 Remove the unintegrated remote prototype from the production workspace and
 preserve it as an explicitly experimental project.
 
+The dependency policy records the exact set of declared edges per kind.
+Removing a dependency also removes its permission. Platform variants can
+share a rule for the same package and kind. The checker reports stale
+permissions, unknown kinds and forbidden edges together. The minimal avatar
+profile requires only libc. Settings consumes the wallpaper asset with all
+renderer features disabled. Verify these consumers separately because Cargo
+can merge features across a workspace build.
+
 ### Invariants & Behavioral Boundaries
 
 - No production library depends on the Tessera application package.

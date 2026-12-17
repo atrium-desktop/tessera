@@ -1,5 +1,26 @@
 use super::*;
 
+#[inline(always)]
+fn copy_xrgb(dst: &mut [u8], src: &[u8]) {
+    // Copy and normalize in one pass, without assuming aligned SHM.
+    for (pixel, input) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
+        *pixel = (u32::from_le_bytes(*input) | 0xff00_0000).to_le_bytes();
+    }
+}
+
+// Keep the pixel operation identical across CPU targets. Allow LLVM to
+// vectorize a whole packed image, including unaligned client buffers.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn copy_xrgb_avx2(dst: &mut [u8], src: &[u8]) {
+    copy_xrgb(dst, src);
+}
+
 /// Copy one row range between a raw shm buffer and the tightly packed snapshot.
 pub(super) fn copy_shm_rows(
     snapshot: &mut [u8],
@@ -25,11 +46,37 @@ pub(super) fn copy_shm_rows(
         if src_end > source.len() || dst_end > snapshot.len() {
             return;
         }
-        snapshot[dst_start..dst_end].copy_from_slice(&source[src_start..src_end]);
+        let dst = &mut snapshot[dst_start..dst_end];
+        let src = &source[src_start..src_end];
         if xrgb {
-            for quad in snapshot[dst_start..dst_end].chunks_exact_mut(4) {
-                quad[3] = 0xff;
-            }
+            copy_xrgb(dst, src);
+        } else {
+            dst.copy_from_slice(src);
+        }
+    }
+}
+
+impl SnapshotRepair<'_> {
+    /// A single rectangle covering the entire buffer makes all other
+    /// repairs redundant. Check surface damage after viewport mapping.
+    pub(crate) fn coalesce_full(
+        self,
+        geometry: &tessera_primitives::SurfaceGeometry,
+        w: i32,
+        h: i32,
+    ) -> Self {
+        let Self::Rects { surface, buffer } = self else {
+            return self;
+        };
+        let extent = tessera_primitives::Rect::new(0, 0, w, h);
+        if buffer.iter().any(|r| r.intersect(extent) == Some(extent))
+            || surface
+                .iter()
+                .any(|&r| geometry.surface_rect_to_buffer(r, w, h) == Some(extent))
+        {
+            Self::Full
+        } else {
+            self
         }
     }
 }
@@ -67,6 +114,13 @@ pub(crate) fn copy_shm_snapshot(
     }
     match repair {
         SnapshotRepair::Full => {
+            #[cfg(target_arch = "x86_64")]
+            if xrgb && stride == tight && std::is_x86_feature_detected!("avx2") {
+                let len = tight * height;
+                // SAFETY: the runtime check above establishes AVX2 support.
+                unsafe { copy_xrgb_avx2(&mut snapshot[..len], &source[..len]) };
+                return;
+            }
             copy_shm_rows(snapshot, source, tight, stride, 0, 0, width, height, xrgb);
         }
         SnapshotRepair::Rects { surface, buffer } => {
@@ -250,8 +304,7 @@ pub(super) unsafe fn apply_committed_buffer(
                 (*rec).shm_opaque = opaque;
                 (*rec).width = 1;
                 (*rec).height = 1;
-                (*rec).pixels.clear();
-                (*rec).pixels.extend_from_slice(&bgra);
+                (*rec).pixels = bgra.to_vec().into();
                 (*rec).generation = (*rec).generation.wrapping_add(1);
                 (*rec).mapped = true;
                 ffi::wl_resource_post_event(buffer, ffi::WL_BUFFER_RELEASE);
@@ -270,8 +323,8 @@ pub(super) unsafe fn apply_committed_buffer(
                 // damage the protocol guarantees the new buffer differs from the
                 // previous frame only inside the damaged region, so copying the
                 // damaged rows onto the retained snapshot yields the new frame
-                // without a full-buffer memcpy (and without the per-commit
-                // allocation — the snapshot Vec is reused while its size holds).
+                // without a full-buffer copy when the snapshot is writable.
+                // A pending GPU read may require private replacement storage.
                 // A new buffer with no damage request carries no information and
                 // forces a full copy; a commit that reported damage outside the
                 // visible surface copies nothing. Surface-local damage maps to
@@ -322,29 +375,38 @@ pub(super) unsafe fn apply_committed_buffer(
                             && (*rec).height == h
                             && (*rec).pixels.len() == needed
                             && matches!(repair, SnapshotRepair::Rects { .. });
-                        if (*rec).pixels.len() != needed {
-                            (*rec).pixels = vec![0u8; needed];
-                        }
                         let repair = if incremental {
                             repair
                         } else {
                             SnapshotRepair::Full
                         };
-                        ffi::wl_shm_buffer_begin_access(shm);
-                        if let Some(source_len) = stride.checked_mul(h as usize) {
-                            let source = std::slice::from_raw_parts(src, source_len);
-                            copy_shm_snapshot(
-                                &mut (*rec).pixels,
-                                source,
-                                w,
-                                h,
-                                stride,
-                                &geometry,
-                                repair,
-                                tessera_primitives::dmabuf::is_wl_shm_format_xrgb(format),
-                            );
-                        }
-                        ffi::wl_shm_buffer_end_access(shm);
+                        let snapshot_start =
+                            log::log_enabled!(target: "tessera.damage.shm", log::Level::Trace)
+                                .then(std::time::Instant::now);
+                        let copy = repair.coalesce_full(&geometry, w, h);
+                        let full = matches!(copy, SnapshotRepair::Full);
+                        let allocator = (*rec)
+                            .state
+                            .as_ref()
+                            .and_then(|s| s.snapshot_allocator.as_ref());
+                        (*rec).pixels.repair(needed, full, allocator, |dst| {
+                            ffi::wl_shm_buffer_begin_access(shm);
+                            if let Some(source_len) = stride.checked_mul(h as usize) {
+                                let source = std::slice::from_raw_parts(src, source_len);
+                                copy_shm_snapshot(
+                                    dst,
+                                    source,
+                                    w,
+                                    h,
+                                    stride,
+                                    &geometry,
+                                    copy,
+                                    tessera_primitives::dmabuf::is_wl_shm_format_xrgb(format),
+                                );
+                            }
+                            ffi::wl_shm_buffer_end_access(shm);
+                        });
+                        let snapshot_elapsed = snapshot_start.map(|start| start.elapsed());
                         let damage = retire_staged_dmabuf(rec);
                         retire_surface_buffer(rec);
                         accumulate_committed_damage(&mut *rec, &damage.rects, damage.full);
@@ -378,7 +440,7 @@ pub(super) unsafe fn apply_committed_buffer(
                             };
                             log::trace!(
                                 target: "tessera.damage.shm",
-                                "shm snapshot repair metric=shm.snapshot count=1 surface={} window={:?} generation={} width={} height={} transform={:?} buffer_scale={} viewport_src={:?} viewport_dst={:?} surface_extent={:?} damage_reported={} unknown_full={} geometry_revision={} reason={} surface_commit_rects={:?} buffer_commit_rects={:?} mapped={:?}",
+                                "shm snapshot repair metric=shm.snapshot count=1 surface={} window={:?} generation={} width={} height={} transform={:?} buffer_scale={} viewport_src={:?} viewport_dst={:?} surface_extent={:?} damage_reported={} unknown_full={} geometry_revision={} reason={} surface_commit_rects={:?} buffer_commit_rects={:?} mapped={:?} elapsed_us={}",
                                 (*rec).resource as usize,
                                 (*rec).window.id,
                                 (*rec).generation,
@@ -396,6 +458,7 @@ pub(super) unsafe fn apply_committed_buffer(
                                 surface_rects,
                                 buffer_rects,
                                 mapped,
+                                snapshot_elapsed.unwrap_or_default().as_micros(),
                             );
                         }
                     }
@@ -517,50 +580,78 @@ pub(super) unsafe fn handle_toplevel_mapping(rec: *mut SurfaceRec, was_mapped: b
                 // parent-centering pass below owns them.
                 (*rec).position
             };
-            (*rec).position = base_pos;
-            (*rec).window.position = base_pos;
-            if parent_rect.is_none() {
-                let occupied = if (*rec).state.is_null() {
-                    Vec::new()
-                } else {
-                    (*(*rec).state)
-                        .live_surfaces()
-                        .filter(|p| {
-                            *p != rec
-                                && !(**p).xdg_toplevel.is_null()
-                                && (**p).mapped
-                                && (**p).window.parent.is_none()
-                        })
-                        .map(|p| (*p).position)
-                        .collect::<Vec<_>>()
-                };
-                if let Some(nudged) = nudged_origin_if_colliding(base_pos, &occupied, output) {
-                    (*rec).placement_nudge = Some(PlacementNudge {
-                        base: base_pos,
-                        nudged,
-                    });
-                    (*rec).position = nudged;
-                    (*rec).window.position = nudged;
-                }
-            }
-
             let target_size =
                 rule_size.or_else(|| remembered_store_entry.as_ref().and_then(|s| s.size));
             let mapped_size = (*rec)
                 .window_geometry
                 .map(|geometry| geometry.size)
                 .unwrap_or_else(|| surface_logical_size(&*rec));
-            if let Some(size) = target_size.and_then(valid_policy_size) {
-                (*rec).window.size = size;
-                // Normally this was already advertised in the initial
-                // configure. Only correct a client that mapped a different
-                // size; do not send the redundant post-map configure that
-                // made windows visibly "open, then shrink".
-                if mapped_size != size {
-                    reconfigure_with_size(rec, size.w, size.h);
+            let pre_map_layout_state =
+                (*rec).window.state.maximized || (*rec).window.state.fullscreen;
+            if pre_map_layout_state {
+                // The client requested maximized/fullscreen before its first
+                // buffer mapped. Keep the live work-area/output geometry intact
+                // and seed `saved_floating_rect` with the remembered/rule
+                // floating rect so unmaximizing restores the floating size.
+                if (*rec).saved_floating_rect.is_none()
+                    && let Some(size) = target_size.and_then(valid_policy_size)
+                {
+                    (*rec).saved_floating_rect = Some(tessera_primitives::Rect {
+                        origin: base_pos,
+                        size,
+                    });
+                }
+                if !(*rec).state.is_null() {
+                    let layout_rect = if (*rec).window.state.fullscreen {
+                        (*(*rec).state).output_rect_for_window((*rec).window.id)
+                    } else {
+                        (*(*rec).state).work_area_for_window((*rec).window.id)
+                    };
+                    (*rec).position = layout_rect.origin;
+                    (*rec).window.position = layout_rect.origin;
+                    (*rec).window.size = layout_rect.size;
+                    (*rec).layout_target = Some(layout_rect);
                 }
             } else {
-                (*rec).window.size = mapped_size;
+                (*rec).position = base_pos;
+                (*rec).window.position = base_pos;
+                if parent_rect.is_none() {
+                    let occupied = if (*rec).state.is_null() {
+                        Vec::new()
+                    } else {
+                        (*(*rec).state)
+                            .live_surfaces()
+                            .filter(|p| {
+                                *p != rec
+                                    && !(**p).xdg_toplevel.is_null()
+                                    && (**p).mapped
+                                    && (**p).window.parent.is_none()
+                            })
+                            .map(|p| (*p).position)
+                            .collect::<Vec<_>>()
+                    };
+                    if let Some(nudged) = nudged_origin_if_colliding(base_pos, &occupied, output) {
+                        (*rec).placement_nudge = Some(PlacementNudge {
+                            base: base_pos,
+                            nudged,
+                        });
+                        (*rec).position = nudged;
+                        (*rec).window.position = nudged;
+                    }
+                }
+
+                if let Some(size) = target_size.and_then(valid_policy_size) {
+                    (*rec).window.size = size;
+                    // Normally this was already advertised in the initial
+                    // configure. Only correct a client that mapped a different
+                    // size; do not send the redundant post-map configure that
+                    // made windows visibly "open, then shrink".
+                    if mapped_size != size {
+                        reconfigure_with_size(rec, size.w, size.h);
+                    }
+                } else {
+                    (*rec).window.size = mapped_size;
+                }
             }
 
             if rule_pos.is_none()
@@ -593,7 +684,8 @@ pub(super) unsafe fn handle_toplevel_mapping(rec: *mut SurfaceRec, was_mapped: b
             if !(*rec).state.is_null() {
                 let id = (*rec).window.id;
                 let st = &mut *(*rec).state;
-                if let Some(wid) = st.workspaces.current_workspace(st.output) {
+                let domain_placed = st.place_domain_mirror(id);
+                if !domain_placed && let Some(wid) = st.workspaces.current_workspace(st.output) {
                     st.workspaces.place_toplevel(wid, id);
                 }
                 // A dialog must never open on a different workspace than its
@@ -608,7 +700,9 @@ pub(super) unsafe fn handle_toplevel_mapping(rec: *mut SurfaceRec, was_mapped: b
                 // rule/store workspace override below.
                 // Transients follow their parent instead, so only root
                 // toplevels consume a pending entry.
-                let launch_placement_applied = if is_transient {
+                let launch_placement_applied = if domain_placed {
+                    true
+                } else if is_transient {
                     false
                 } else {
                     let pid = {
@@ -683,7 +777,7 @@ pub(super) unsafe fn handle_toplevel_mapping(rec: *mut SurfaceRec, was_mapped: b
                 (*rec).window.layout_role =
                     resolve_layout_role(workspace_tiled, (*rec).window.parent.is_some(), rule_role);
 
-                let is_user_launch = launch_placement_applied;
+                let is_user_launch = launch_placement_applied && !domain_placed;
                 let client = ffi::wl_resource_get_client((*rec).resource);
                 let is_focused_client = !st.keyboard_focus.is_null()
                     && ffi::wl_resource_get_client(st.keyboard_focus) == client;

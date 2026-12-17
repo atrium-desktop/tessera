@@ -365,6 +365,7 @@ typedef enum tessera_material__shader : uint32_t {
     TESSERA_MATERIAL__SHADER_FROSTED,
     TESSERA_MATERIAL__SHADER_STORAGE_CLEAR,
     TESSERA_MATERIAL__SHADER_BACKDROP_STATS, /* samples only: one storage class */
+    TESSERA_MATERIAL__SHADER_WORKSPACE_GLOW,
     TESSERA_MATERIAL__SHADER_COUNT,
 } tessera_material__shader;
 

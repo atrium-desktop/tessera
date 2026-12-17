@@ -8,12 +8,22 @@ publish = false
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["renderer"]
+renderer = [
+    "dep:optics-gfx",
+    "dep:tessera-scene",
+    "dep:optics-ui",
+    "dep:tessera-image",
+    "dep:log",
+]
+
 [dependencies]
-optics-gfx = { workspace = true }
-tessera-scene = { workspace = true }
-optics-ui = { workspace = true }
-tessera-image = { workspace = true }
-log.workspace = true
+optics-gfx = { workspace = true, optional = true }
+tessera-scene = { workspace = true, optional = true }
+optics-ui = { workspace = true, optional = true }
+tessera-image = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
 
 [lints]
 workspace = true
