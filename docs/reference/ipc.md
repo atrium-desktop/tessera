@@ -1,6 +1,6 @@
 # IPC Reference
 
-The tessera IPC is protocol version 46, carried as length-framed JSON over the
+The tessera IPC is protocol version 47, carried as length-framed JSON over the
 owner-only Unix socket at `$XDG_RUNTIME_DIR/tessera.sock`, or at
 `$TESSERA_IPC_SOCKET` when that is set (see [Socket Path](#socket-path)). Every connection starts
 with `Hello`; commands are accepted only after capability and scope checks.
@@ -93,7 +93,10 @@ survive; its execution session cannot.
 | `GetInteractionDomains` | `InteractionDomains` | `query`; Actor: `ObserveOwnInteractionDomains` or `ObserveInteractionDomains` |
 | `GetSettings` | `Settings` with a revisioned snapshot | `query`; Actor: `ObserveSettings` |
 | `GetSystemStatus` | `SystemStatus` with a live snapshot | `query`; Actor: `ObserveSystem` |
-| `GetFrameStats` | `FrameStats` with `compositor_pid`, rolling 256-frame timing percentiles, KMS bypass path counts, physical pixel totals for acquired targets (`damage_px_window`, `repaint_px_window`, `target_px_window`, default zero), stage averages/maximums, and recent watchdog stalls (ADR-0292) | `query`; Actor: `ObserveSystem` |
+| `GetFrameStats` | `FrameStats` with `compositor_pid`, rolling 256-frame timing percentiles, cumulative `retry_frames` and `max_retry_streak` counters (ADR-0329), KMS bypass path counts, physical pixel totals for acquired targets (`damage_px_window`, `repaint_px_window`, `target_px_window`, default zero), stage averages/maximums, and recent watchdog stalls (ADR-0292) | `query`; Actor: `ObserveSystem` |
+| `FlightRecorderStart { facets, duration_ms, trigger? }` | `FlightRecorderLease` with bounded lease id, clamped facets, and server-capped duration (`<= 60_000` ms; protocol 47, ADR-0329) | `query`; Actor: `ObserveSystem` |
+| `FlightRecorderSnapshot { lease_id, stop?, metadata_only? }` | `FlightRecorderData` with frozen or live `FlightSnapshot` (`metadata_only = true` omits the event array for low-overhead trigger polling; protocol 47, ADR-0329) | `query`; Actor: `ObserveSystem` |
+| `FlightRecorderStop { lease_id }` | `Ok` (disarms the active lease and frees its ring buffer immediately; protocol 47, ADR-0329) | `query`; Actor: `ObserveSystem` |
 | `InteractionDomain { action }` | `InteractionDomain` with a commit receipt | `interaction_domain` + explicit scope op |
 | `Settings { expected_revision, action }` | `SettingsApplied` with a commit receipt | `session` |
 | `CaptureOutput` | `CaptureOutput` | `control` + explicit scope op |

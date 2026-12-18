@@ -348,24 +348,6 @@ impl Server {
         occluded
     }
 
-    /// Compatibility alias for
-    /// [`client_surface_frame_order`](Self::client_surface_frame_order).
-    ///
-    /// Callers that only provide xdg-role frame payloads safely ignore the
-    /// subsurface ids in the returned order.
-    pub fn toplevel_frame_order(&self) -> Vec<usize> {
-        self.client_surface_frame_order()
-    }
-
-    /// Compatibility alias for
-    /// [`interaction_domain_client_surface_frame_order`](Self::interaction_domain_client_surface_frame_order).
-    pub fn interaction_domain_toplevel_frame_order(
-        &self,
-        interaction_domain: InteractionDomainId,
-    ) -> Vec<usize> {
-        self.interaction_domain_client_surface_frame_order(interaction_domain)
-    }
-
     /// Every mapped client surface id in physical-desktop paint order.
     ///
     /// Each toplevel is emitted as an indivisible stacking unit: its

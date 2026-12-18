@@ -80,9 +80,10 @@ pub trait AudioFrameSource: Send {
     }
 }
 
-/// A live `pw-record` → `ffmpeg` pipeline producing AAC ADTS frames.
+/// A live `pw-record` (or synthesized pattern tone) → `ffmpeg` pipeline
+/// producing AAC ADTS frames.
 pub struct AacCapture {
-    record: Child,
+    record: Option<Child>,
     encode: Child,
     frames: Receiver<AudioFrame>,
     failure: Arc<Mutex<Option<String>>>,
@@ -176,7 +177,64 @@ impl AacCapture {
             .map_err(|error| format!("could not start the audio reader: {error}"))?;
 
         Ok(Self {
-            record,
+            record: Some(record),
+            encode,
+            frames,
+            failure,
+        })
+    }
+
+    /// Synthesize a soft, unobtrusive ambient chord (48 kHz stereo AAC-LC) for
+    /// `--source pattern --audio` testing without requiring PipeWire playback.
+    pub fn start_pattern_tone(bitrate_kbps: u32) -> Result<Self, String> {
+        let bitrate = format!("{bitrate_kbps}k");
+        // Gentle (~-19 dBFS mean, -10 dBFS peak) warm C-major triad (C4/E4/G4)
+        // with a slow 5-second breathing envelope so audio verification is
+        // clearly audible on a living-room TV yet calm and unobtrusive.
+        const AMBIENT_EXPR: &str = "aevalsrc=\
+            0.30*(0.6+0.4*sin(2*PI*0.2*t))*(0.5*sin(2*PI*261.63*t)+0.3*sin(2*PI*329.63*t)+0.2*sin(2*PI*392.00*t))|\
+            0.30*(0.6+0.4*cos(2*PI*0.2*t))*(0.5*sin(2*PI*261.63*t)+0.3*sin(2*PI*329.63*t)+0.2*sin(2*PI*392.00*t))\
+            :s=48000";
+        let mut encode = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-re",
+                "-f",
+                "lavfi",
+                "-i",
+                AMBIENT_EXPR,
+                "-c:a",
+                "aac",
+                "-b:a",
+                &bitrate,
+                "-f",
+                "adts",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("could not start ffmpeg pattern audio: {error}"))?;
+        let Some(encode_stdout) = encode.stdout.take() else {
+            let _ = encode.kill();
+            let _ = encode.wait();
+            return Err("ffmpeg did not expose its stdout".to_owned());
+        };
+
+        const AUDIO_FRAME_QUEUE_CAPACITY: usize = 64;
+        let (sender, frames) = std::sync::mpsc::sync_channel(AUDIO_FRAME_QUEUE_CAPACITY);
+        let failure = Arc::new(Mutex::new(None));
+        let thread_failure = Arc::clone(&failure);
+        thread::Builder::new()
+            .name("tessera-cast-pattern-audio".to_owned())
+            .spawn(move || read_adts(encode_stdout, sender, thread_failure))
+            .map_err(|error| format!("could not start the audio reader: {error}"))?;
+
+        Ok(Self {
+            record: None,
             encode,
             frames,
             failure,
@@ -198,7 +256,8 @@ impl AudioFrameSource for AacCapture {
         if let Some(reason) = self.failure.lock().ok().and_then(|slot| slot.clone()) {
             return Some(reason);
         }
-        if let Ok(Some(status)) = self.record.try_wait()
+        if let Some(record) = self.record.as_mut()
+            && let Ok(Some(status)) = record.try_wait()
             && !status.success()
         {
             return Some(format!("pw-record exited: {status}"));
@@ -217,9 +276,13 @@ impl Drop for AacCapture {
         // The children hold the PipeWire and encoder resources; stop both and
         // reap them so a finished session leaves no stray process behind.
         let _ = self.encode.kill();
-        let _ = self.record.kill();
+        if let Some(record) = self.record.as_mut() {
+            let _ = record.kill();
+        }
         let _ = self.encode.wait();
-        let _ = self.record.wait();
+        if let Some(record) = self.record.as_mut() {
+            let _ = record.wait();
+        }
     }
 }
 

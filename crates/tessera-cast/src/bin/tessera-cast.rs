@@ -309,6 +309,7 @@ fn run_serve_command(args: &[String], media: bool) -> ExitCode {
         settle: Duration::from_secs(options.settle),
         video_formats,
         audio: options.audio,
+        virtual_source: false,
         audio_source: if options.audio_source == "microphone" {
             AudioSourceKind::Microphone
         } else {
@@ -352,7 +353,7 @@ fn run_serve_command(args: &[String], media: bool) -> ExitCode {
             eprintln!(
                 "warning: the host firewall will drop the sink's connection.\n\
                  add an ingress rule for the P2P interface, for example:\n\
-                 \n  sudo nft add rule inet filter input iifname \"wlan0-p2p*\" accept\n"
+                 \n  sudo nft add rule inet filter input iifname \"p2p-*\" accept\n"
             );
         }
         SessionEvent::RadioAuthority(authority) => println!("radio: {authority}"),
@@ -544,7 +545,7 @@ fn run_discover(args: &[String]) -> ExitCode {
     if inbound.is_blocked() {
         println!(
             "  the sink's RTSP connection will be dropped; add an ingress rule, e.g.\n  \
-             sudo nft add rule inet filter input iifname \"wlan0-p2p*\" accept"
+             sudo nft add rule inet filter input iifname \"p2p-*\" accept"
         );
     }
 
@@ -611,7 +612,7 @@ fn run_doctor(args: &[String]) -> ExitCode {
     let inbound = tessera_cast::firewall::observe(port);
     println!("firewall tcp/{port}      {}", inbound.describe());
     if inbound.is_blocked() {
-        println!("  fix: sudo nft add rule inet filter input iifname \"wlan0-p2p*\" accept");
+        println!("  fix: sudo nft add rule inet filter input iifname \"p2p-*\" accept");
     } else if matches!(
         inbound,
         tessera_cast::firewall::InboundVerdict::Unverified(_)

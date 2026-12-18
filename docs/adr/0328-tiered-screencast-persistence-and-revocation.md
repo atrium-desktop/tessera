@@ -79,6 +79,11 @@ and gives users a single place to audit and revoke remembered grants.
 - `PERSIST_MODE_REVOKABLE = 2`: persisted atomically (`0600`) to
   `$XDG_DATA_HOME/atrium-portal/screencast-restore.json` (`version = 2`),
   bound to `app_id`, valid until explicitly revoked.
+- On the backend D-Bus wire (`org.freedesktop.impl.portal.ScreenCast` v4+),
+  tokens cross as `restore_data` (`(suv)`) = `("ATRIUM", 1_u32, Variant(token))`
+  so `xdg-desktop-portal` translates them into per-application `restore_token`
+  strings; foreign vendors or unknown versions fail closed to interactive
+  selection.
 - Each persisted entry carries an opaque public `grant_id` (distinct from the
   secret `restore_token`), `created_at`, and `last_used_at` timestamps.
 - Upgrading `STORE_VERSION` from `1` to `2` fails closed on pre-fix inverted

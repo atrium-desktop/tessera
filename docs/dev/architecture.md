@@ -48,6 +48,7 @@ layer boundaries are prohibited.
 │  Layer 1: Axiomatic Primitives                                  │
 │  - Physical values: `tessera-primitives`                        │
 │  - Locale negotiation: `tessera-i18n`                           │
+│  - Native telemetry: `tessera-telemetry`                        │
 └─────────────────────────────────────────────────────────────────┘
 ```
 

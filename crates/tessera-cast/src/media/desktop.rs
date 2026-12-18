@@ -79,20 +79,37 @@ impl DesktopCaptureSource {
             (width, height)
         };
 
-        // Spawn GStreamer pipewiresrc to capture raw NV12 frames from PipeWire
+        // Spawn GStreamer pipewiresrc to capture raw NV12 frames from PipeWire.
+        // Wayland ScreenCast is damage-driven (idle screens emit ~1-2 fps), so:
+        //   1. `videorate drop-only=true max-rate={fps}` caps bursts before scaling.
+        //   2. `videoscale` + `videoconvert` run multi-threaded to 1080p NV12.
+        //   3. A trailing `videorate` duplicates the already-scaled NV12 frame
+        //      at a steady `{fps}/1` cadence so ffmpeg and the WFD PCR clock
+        //      stay locked at target fps even when the desktop is static.
         let mut capture_child = Command::new("gst-launch-1.0")
             .arg("-q")
             .arg("pipewiresrc")
             .arg(format!("path={node_id}"))
             .arg("do-timestamp=true")
             .arg("!")
-            .arg("videoconvert")
+            .arg("videorate")
+            .arg("drop-only=true")
+            .arg(format!("max-rate={fps}"))
             .arg("!")
             .arg("videoscale")
+            .arg("method=1")
+            .arg("n-threads=4")
+            .arg("!")
+            .arg("videoconvert")
+            .arg("n-threads=4")
             .arg("!")
             .arg(format!(
                 "video/x-raw,width={target_width},height={target_height},format=NV12"
             ))
+            .arg("!")
+            .arg("videorate")
+            .arg("!")
+            .arg(format!("video/x-raw,framerate={fps}/1"))
             .arg("!")
             .arg("fdsink")
             .arg("fd=1")
@@ -132,10 +149,12 @@ impl DesktopCaptureSource {
             .arg("hwupload")
             .arg("-c:v")
             .arg("h264_vaapi")
-            .arg("-tune")
-            .arg("zerolatency")
+            .arg("-g")
+            .arg(fps.to_string())
+            .arg("-bf")
+            .arg("0")
             .arg("-b:v")
-            .arg("4M")
+            .arg("6M")
             .arg("-f")
             .arg("h264")
             .arg("-")
@@ -147,10 +166,8 @@ impl DesktopCaptureSource {
         let encode_child = match vaapi_res {
             Ok(child) => child,
             Err(err) => {
-                log::warn!(
-                    "VA-API hardware encoder failed to spawn ({err}); falling back to libx264"
-                );
-                // Re-spawn capture child with new pipe if needed, or fallback
+                let _ = capture_child.kill();
+                let _ = capture_child.wait();
                 return Err(DesktopCaptureError::Pipeline(format!(
                     "VA-API hardware encoder error: {err}"
                 )));
@@ -158,9 +175,15 @@ impl DesktopCaptureSource {
         };
 
         let mut encode_child = encode_child;
-        let encode_stdout = encode_child.stdout.take().ok_or_else(|| {
-            DesktopCaptureError::Pipeline("could not capture encoder stdout".into())
-        })?;
+        let Some(encode_stdout) = encode_child.stdout.take() else {
+            let _ = encode_child.kill();
+            let _ = encode_child.wait();
+            let _ = capture_child.kill();
+            let _ = capture_child.wait();
+            return Err(DesktopCaptureError::Pipeline(
+                "could not capture encoder stdout".into(),
+            ));
+        };
 
         let reader = H264AccessUnitReader::new(encode_stdout);
 
@@ -214,9 +237,11 @@ impl FrameSource for DesktopCaptureSource {
 
 impl Drop for DesktopCaptureSource {
     fn drop(&mut self) {
+        let _ = self._encode_child.kill();
         if let Some(mut child) = self._capture_child.take() {
             let _ = child.kill();
+            let _ = child.wait();
         }
-        let _ = self._encode_child.kill();
+        let _ = self._encode_child.wait();
     }
 }

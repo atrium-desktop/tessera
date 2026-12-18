@@ -94,7 +94,7 @@ The external compatibility boundary is `tessera-protocol`. It contains
 versioned wire DTOs and audit vocabulary, and does not contain sockets,
 threads, filesystem persistence, or GPU types. Unix framing, socket paths,
 client connectivity, and the server dispatch loop live in `tessera-ipc`.
-Bounded in-memory event ring storage lives in `tessera-audit` ([ADR-0260](../adr/0260-unified-in-memory-observability-event-bus.md)).
+Bounded in-memory event ring storage lives in `tessera-audit` ([ADR-0260](../adr/0260-unified-in-memory-observability-event-bus.md)), and the zero-overhead-when-off native Flight Recorder and diagnostic analyzers live in `tessera-telemetry` ([ADR-0329](../adr/0329-native-flight-recorder-and-intent-first-diagnostics.md)).
 
 ## Platform and presentation
 

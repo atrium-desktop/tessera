@@ -38,7 +38,7 @@ one without the other:
 
 | Half | Provided by |
 |------|-------------|
-| Radio — a Wi-Fi Display P2P authority | the system's Wi-Fi authority: **iwd** (reference configuration) or **NetworkManager**'s `wifi-p2p` device |
+| Radio — a Wi-Fi Display P2P authority | the system's Wi-Fi authority: **Kestrel** (`com.hihusky.Kestrel.P2P`), **NetworkManager**'s `wifi-p2p` device, or **iwd** |
 | Protocol — the WFD session (RTSP M1–M6 + SETUP/PLAY, MPEG2-TS over RTP, H.264) | this crate |
 
 Station networking and casting are separate roles (ADR-0242). The caster
@@ -46,16 +46,16 @@ selects its P2P authority (`radio::open_system`) without touching the station:
 
 | Host | P2P authority |
 |------|---------------|
-| iwd only | iwd |
-| NetworkManager with its **iwd backend** | iwd (NetworkManager exposes no `wifi-p2p` device) |
+| Kestrel running (`com.hihusky.Kestrel.P2P`) | Kestrel |
 | NetworkManager with **wpa_supplicant** | NetworkManager's `wifi-p2p` device (`p2p-dev-wlan0`) |
+| iwd only, or NetworkManager with its **iwd backend** | iwd (NetworkManager exposes no `wifi-p2p` device) |
 
-NetworkManager is chosen whenever it exposes a ready `wifi-p2p` device,
-because then wpa_supplicant owns the adapter and iwd cannot enable P2P. Neither
-the probe nor the selection **starts** a daemon: iwd and NetworkManager are
-contacted only when they already own their bus names. Both are
-D-Bus-activatable on many distributions, and an activated daemon can fight the
-running authority for the adapter.
+Kestrel is chosen first when present; otherwise NetworkManager is chosen whenever
+it exposes a ready `wifi-p2p` device (because then wpa_supplicant owns the adapter
+and iwd cannot enable P2P), falling back to iwd. Neither
+the probe nor the selection **starts** a daemon: Kestrel, iwd, and NetworkManager are
+contacted only when they already own their bus names. D-Bus-activatable daemons
+could otherwise fight the running authority for the adapter.
 
 On NetworkManager, a group is a **volatile, user-owned** `wifi-p2p` profile
 (`connection.permissions = user:<login>`, so only `settings.modify.own` is
@@ -76,6 +76,7 @@ tessera-cast probe
 tessera-cast discover [--settle <seconds>] [--port <port>]
 tessera-cast doctor [--settle <seconds>] [--port <port>]
 tessera-cast cast --video-formats <value> [options]
+tessera-cast record [options]
 tessera-cast handshake --video-formats <value> [options]
 tessera-cast sink [--connect <addr>] [--rtp-port <port>] [--play]
 tessera-cast formats "<value>"
@@ -218,7 +219,7 @@ from the P2P interface. `probe` reports this as a blocker and both commands warn
 with the exact rule, for example:
 
 ```bash
-sudo nft add rule inet filter input iifname "wlan0-p2p*" accept
+sudo nft add rule inet filter input iifname "p2p-*" accept
 ```
 
 A dropping input policy silently discards the sink's SYN; the failure looks
@@ -263,10 +264,12 @@ During streaming:
 
 ### Audio (opt-in)
 
-Audio is off unless explicitly enabled. `--audio` captures the selected PipeWire
-node, encodes AAC-LC 48 kHz stereo with ffmpeg, and interleaves it into the same
-MPEG2-TS/RTP flow. The source echoes the sink's AAC value in M5; if the sink has
-no AAC it stays video-only and emits `AudioUnavailable`.
+Audio is off unless explicitly enabled. With `--source desktop`, `--audio`
+captures the selected PipeWire node, encodes AAC-LC 48 kHz stereo with ffmpeg,
+and interleaves it into the same MPEG2-TS/RTP flow. With `--source pattern`,
+`--audio` synthesizes a self-contained AAC test tone without PipeWire. The
+source negotiates AAC in M4/M5; if the sink has no AAC it stays video-only and
+emits `AudioUnavailable`.
 
 - `--audio-source system` (default): the default sink's monitor, i.e. desktop
   output. The capture stream declares `stream.capture.sink=true`; without it

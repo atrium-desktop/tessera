@@ -192,6 +192,7 @@ fn session_options() -> SessionOptions {
         timeout: Duration::from_secs(10),
         fps: 30,
         source: MediaSource::Pattern,
+        virtual_source: false,
         duration: None,
         max_frames: None,
         // The media path is covered by the end-to-end suite; fixed RTP ports

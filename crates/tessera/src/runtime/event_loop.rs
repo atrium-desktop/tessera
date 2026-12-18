@@ -280,19 +280,40 @@ impl CompositorRuntime<'_> {
     }
 
     fn wait_for_work(&mut self) -> bool {
+        if tessera_telemetry::active_mask() != 0 {
+            tessera_telemetry::expire_if_due(tessera_wayland::monotonic_ns() / 1_000);
+        }
         self.reconcile_presentation_state();
         let timeout = self
             .presentation
             .wait_timeout(self.idle_wait(), std::time::Instant::now());
-        let wait_start = log::log_enabled!(target:"tessera::pacing", log::Level::Trace)
-            .then(tessera_wayland::monotonic_ns);
+        let pacing_trace = log::log_enabled!(target: "tessera::pacing", log::Level::Trace);
+        let pacing_flight = tessera_telemetry::is_enabled(tessera_telemetry::Facet::PACING);
+        let wait_start = (pacing_trace || pacing_flight).then(tessera_wayland::monotonic_ns);
         let alive = if timeout.is_zero() {
             self.host.dispatch_nonblocking()
         } else {
             self.host.dispatch_timeout(timeout)
         };
         if let Some(start) = wait_start {
-            log::trace!(target:"tessera::pacing", "wait_start_us={} wake_us={} timeout_us={}",start/1000, tessera_wayland::monotonic_ns()/1000,timeout.as_micros());
+            let wake_us = tessera_wayland::monotonic_ns() / 1_000;
+            let start_us = start / 1_000;
+            if pacing_trace {
+                log::trace!(
+                    target: "tessera::pacing",
+                    "wait_start_us={} wake_us={} timeout_us={}",
+                    start_us,
+                    wake_us,
+                    timeout.as_micros()
+                );
+            }
+            if pacing_flight {
+                tessera_telemetry::record(tessera_telemetry::FlightEvent::wait_wake(
+                    wake_us,
+                    timeout.as_micros() as u64,
+                    wake_us.saturating_sub(start_us),
+                ));
+            }
         }
         self.reconcile_presentation_state();
         alive && !self.shell.should_quit() && !self.quit_requested
@@ -715,6 +736,37 @@ impl CompositorRuntime<'_> {
 
             match outcome {
                 PresentationOutcome::Submitted => {
+                    if tessera_telemetry::is_enabled(tessera_telemetry::Facet::SCANOUT) {
+                        let path_code = match self.active_frame_profile.path {
+                            tessera_composite::presentation::FramePath::Composited => {
+                                tessera_telemetry::FramePathCode::Composited
+                            }
+                            tessera_composite::presentation::FramePath::DirectScanout => {
+                                tessera_telemetry::FramePathCode::DirectScanout
+                            }
+                            tessera_composite::presentation::FramePath::Overlay => {
+                                tessera_telemetry::FramePathCode::Overlay
+                            }
+                            tessera_composite::presentation::FramePath::Underlay => {
+                                tessera_telemetry::FramePathCode::Underlay
+                            }
+                            tessera_composite::presentation::FramePath::CursorOnly => {
+                                tessera_telemetry::FramePathCode::CursorOnly
+                            }
+                            tessera_composite::presentation::FramePath::NoDamage => {
+                                tessera_telemetry::FramePathCode::NoDamage
+                            }
+                            tessera_composite::presentation::FramePath::Retry => {
+                                tessera_telemetry::FramePathCode::Retry
+                            }
+                        };
+                        tessera_telemetry::record(tessera_telemetry::FlightEvent::frame_submitted(
+                            tessera_wayland::monotonic_ns() / 1_000,
+                            u64::from(self.active_frame_profile.total_us),
+                            u64::from(self.active_frame_profile.interval_us),
+                            path_code,
+                        ));
+                    }
                     if !self.bypass.last_submission_was_cursor_only {
                         self.bypass.vrr_cursor_throttle.note_content_present(now);
                     }
@@ -750,8 +802,26 @@ impl CompositorRuntime<'_> {
                     let presentation_pending = self.backend_presentation_pending();
                     self.presentation
                         .retry(wait, presentation_pending, now, refresh_interval);
+                    let streak = self.presentation.untracked_retry_streak();
+                    self.live.record_retry(streak);
+                    if tessera_telemetry::is_enabled(tessera_telemetry::Facet::PACING) {
+                        let backoff_us = self
+                            .presentation
+                            .wait_timeout(refresh_interval, now)
+                            .as_micros() as u64;
+                        let downgraded =
+                            matches!(wait, RetryWait::BackendEvent) && !presentation_pending;
+                        tessera_telemetry::record(tessera_telemetry::FlightEvent::retry(
+                            tessera_wayland::monotonic_ns() / 1_000,
+                            backoff_us,
+                            streak,
+                            presentation_pending,
+                            downgraded,
+                        ));
+                    }
                 }
                 PresentationOutcome::RetryAt { at } => {
+                    self.live.record_retry(0);
                     self.presentation.retry_at(at, RetryWait::Deadline);
                 }
             }
@@ -828,6 +898,8 @@ fn frame_stats_snapshot_from_summary(
         watchdog_budget_us: summary.watchdog_budget_us,
         budget_miss_frames: summary.budget_miss_frames,
         stall_frames: summary.stall_frames,
+        retry_frames: 0,
+        max_retry_streak: 0,
         last_path: summary.last_path.as_str().to_owned(),
         path_counts_total: frame_path_counts_to_wire(summary.path_counts_total),
         path_counts_window: frame_path_counts_to_wire(summary.path_counts_window),

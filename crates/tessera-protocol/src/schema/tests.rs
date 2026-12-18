@@ -2457,6 +2457,8 @@ fn frame_stats_request_and_response_roundtrip() {
         watchdog_budget_us: 100_000,
         budget_miss_frames: 12,
         stall_frames: 2,
+        retry_frames: 4,
+        max_retry_streak: 1,
         last_path: "overlay".into(),
         path_counts_total: FramePathCounts {
             composited: 100,
@@ -2568,4 +2570,47 @@ fn paired_handoff_requires_the_preview_even_over_native_ipc() {
     ] {
         assert!(invalid.validate_agent_transfer(PROTOCOL_VERSION).is_err());
     }
+}
+
+#[test]
+fn flight_recorder_messages_roundtrip() {
+    const { assert!(PROTOCOL_VERSION >= 47) };
+
+    let start = Request::FlightRecorderStart {
+        facets: tessera_telemetry::Facet::PACING | tessera_telemetry::Facet::SCANOUT,
+        duration_ms: 10_000,
+        trigger: Some(tessera_telemetry::FlightTrigger::AnyStutter),
+    };
+    let decoded: Request = serde_json::from_str(&serde_json::to_string(&start).unwrap()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&decoded).unwrap(),
+        serde_json::to_value(&start).unwrap()
+    );
+
+    // `metadata_only` defaults to false when omitted by older peers.
+    let snap_req: Request =
+        serde_json::from_str(r#"{"type":"FlightRecorderSnapshot","lease_id":7,"stop":true}"#)
+            .unwrap();
+    match snap_req {
+        Request::FlightRecorderSnapshot {
+            lease_id: 7,
+            stop: true,
+            metadata_only: false,
+        } => {}
+        other => panic!("unexpected snapshot request: {other:?}"),
+    }
+
+    let lease_resp = Response::FlightRecorderLease {
+        lease: tessera_telemetry::FlightLease {
+            lease_id: 7,
+            facets: tessera_telemetry::Facet::ALL,
+            duration_ms: 10_000,
+        },
+    };
+    let decoded_resp: Response =
+        serde_json::from_str(&serde_json::to_string(&lease_resp).unwrap()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&decoded_resp).unwrap(),
+        serde_json::to_value(&lease_resp).unwrap()
+    );
 }

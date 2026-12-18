@@ -38,10 +38,10 @@ impl DrmBackend {
             property.handle,
             property::Value::UnsignedRange(value),
         );
-        match self
-            .card()
-            .atomic_commit(AtomicCommitFlags::TEST_ONLY, request)
-        {
+        let Some(card) = self.card.as_ref() else {
+            return;
+        };
+        match card.atomic_commit(AtomicCommitFlags::TEST_ONLY, request) {
             Ok(()) => {
                 self.displays.outputs[index].content_type.written = value;
                 log::info!("drm: {output} content type -> {content_type:?}");
@@ -92,10 +92,10 @@ impl DrmBackend {
             vrr_enabled,
             property::Value::UnsignedRange(u64::from(enabled)),
         );
-        match self
-            .card()
-            .atomic_commit(AtomicCommitFlags::TEST_ONLY, request)
-        {
+        let Some(card) = self.card.as_ref() else {
+            return self.displays.outputs[index].vrr.written;
+        };
+        match card.atomic_commit(AtomicCommitFlags::TEST_ONLY, request) {
             Ok(()) => {
                 self.displays.outputs[index].vrr.written = enabled;
                 log::info!(
@@ -284,7 +284,7 @@ impl DrmBackend {
             if !self.slots[output_index].modeset_done {
                 flags |= AtomicCommitFlags::ALLOW_MODESET;
             }
-            self.card()
+            self.try_card()?
                 .atomic_commit(flags, request)
                 .map_err(commit_error)
         })();

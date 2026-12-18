@@ -132,7 +132,11 @@ impl DrmBackend {
                 return false;
             }
         };
-        let card_fd = self.card().as_fd().as_raw_fd();
+        let card_fd = self
+            .card
+            .as_ref()
+            .map(|card| card.as_fd().as_raw_fd())
+            .unwrap_or(-1);
         let input_fd = self.input.as_ref().map(AsRawFd::as_raw_fd).unwrap_or(-1);
         let hotplug_fd = self.hotplug.as_ref().map(AsRawFd::as_raw_fd).unwrap_or(-1);
         let server_fd = self.wakeup_fd.unwrap_or(-1);
@@ -263,9 +267,12 @@ impl DrmBackend {
             });
         }
 
-        if self.active && card_revents & (libc::POLLIN | libc::POLLERR) != 0 {
-            let monotonic = self.card().monotonic_flip_timestamps;
-            match self.card().receive_events() {
+        if self.active
+            && card_revents & (libc::POLLIN | libc::POLLERR) != 0
+            && let Some(card) = self.card.as_ref()
+        {
+            let monotonic = card.monotonic_flip_timestamps;
+            match card.receive_events() {
                 Ok(events) => {
                     for event in events {
                         if let control::Event::PageFlip(event) = event {
@@ -923,10 +930,6 @@ impl DrmBackend {
             PointerEvent::ScrollContinuous(event) => {
                 self.push_scroll_sequence(&event, PointerAxisSource::Continuous);
             }
-            #[allow(deprecated)]
-            PointerEvent::Axis(event) => {
-                self.push_legacy_scroll(&event);
-            }
             _ => {}
         }
     }
@@ -977,28 +980,6 @@ impl DrmBackend {
             self.touchpad_config.scroll_speed
         } else {
             self.mouse_config.scroll_speed
-        }
-    }
-
-    #[allow(deprecated)]
-    pub(super) fn push_legacy_scroll(&mut self, event: &PointerAxisEvent) {
-        let source = match event.axis_source() {
-            AxisSource::Wheel => PointerAxisSource::Wheel,
-            AxisSource::Finger => PointerAxisSource::Finger,
-            AxisSource::Continuous => PointerAxisSource::Continuous,
-            AxisSource::WheelTilt => PointerAxisSource::WheelTilt,
-        };
-        let mut frame = PointerAxisFrame {
-            time: event.time(),
-            source: Some(source),
-            ..PointerAxisFrame::default()
-        };
-        let inverted = event.device().config_scroll_natural_scroll_enabled();
-        let factor = self.scroll_factor_for(&event.device());
-        frame.horizontal = legacy_axis(event, Axis::Horizontal, source, inverted, factor);
-        frame.vertical = legacy_axis(event, Axis::Vertical, source, inverted, factor);
-        if frame.has_data() {
-            self.input_events.push(InputEvent::PointerAxis(frame));
         }
     }
 

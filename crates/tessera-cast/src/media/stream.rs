@@ -140,10 +140,33 @@ pub fn stream<S: Read + Write, F: FrameSource>(
     let mut audio_group = Vec::new();
     let mut audio_group_pts = 0u64;
     let mut audio_group_frames = 0usize;
+    let mut audio_pts_base: Option<u64> = None;
     let mut next_sr = Instant::now();
     let mut pts_90k = MEDIA_START_PTS;
     let mut ts_dump =
         std::env::var_os("TESSERA_CAST_DUMP_TS").and_then(|path| std::fs::File::create(path).ok());
+
+    // Discard stale audio buffered while waiting for RTSP/portal setup, keeping
+    // only a short recent pre-roll (~4 frames ≈ 85 ms) so audio and video start
+    // aligned on the same MEDIA_START_PTS timeline.
+    if let Some(source) = audio.as_mut() {
+        let mut recent = std::collections::VecDeque::with_capacity(5);
+        while let Some(frame) = source.try_next() {
+            if recent.len() == 4 {
+                recent.pop_front();
+            }
+            recent.push_back(frame);
+        }
+        for frame in recent {
+            let base = *audio_pts_base.get_or_insert(frame.pts_90k);
+            if audio_group_frames == 0 {
+                audio_group_pts = MEDIA_START_PTS + frame.pts_90k.saturating_sub(base);
+            }
+            audio_group.extend_from_slice(&frame.data);
+            audio_group_frames += 1;
+            audio_frames_sent += 1;
+        }
+    }
 
     let termination;
 
@@ -194,8 +217,9 @@ pub fn stream<S: Read + Write, F: FrameSource>(
         // audio decoders; a grouped PES keeps the track continuously fed.
         if let Some(source) = audio.as_mut() {
             while let Some(frame) = source.try_next() {
+                let base = *audio_pts_base.get_or_insert(frame.pts_90k);
                 if audio_group_frames == 0 {
-                    audio_group_pts = frame.pts_90k + MEDIA_START_PTS;
+                    audio_group_pts = MEDIA_START_PTS + frame.pts_90k.saturating_sub(base);
                 }
                 audio_group.extend_from_slice(&frame.data);
                 audio_group_frames += 1;
@@ -264,19 +288,26 @@ pub fn stream<S: Read + Write, F: FrameSource>(
         }
         let rtp_packets = rtp_packetizer.packetize_ts(&ts_data, pts_90k as u32);
         let packet_count = rtp_packets.len();
+        // Spread RTP datagrams across only the remaining budget of this frame
+        // interval so live capture/encode time plus packet pacing never exceeds
+        // one frame period and halves the effective frame rate.
+        let remaining_budget = frame_interval.saturating_sub(frame_start.elapsed());
         let packet_interval =
-            Duration::from_nanos(frame_interval.as_nanos() as u64 / packet_count.max(1) as u64);
+            Duration::from_nanos(remaining_budget.as_nanos() as u64 / packet_count.max(1) as u64);
         for (index, rtp) in rtp_packets.iter().enumerate() {
             if let Err(err) = media_sender.send_rtp_packet(rtp) {
                 termination = StreamTermination::Error(format!("UDP send failed: {err}"));
                 break 'stream_loop;
             }
-            if index + 1 < packet_count {
+            if index + 1 < packet_count && !packet_interval.is_zero() {
                 std::thread::sleep(packet_interval);
             }
         }
         frames_sent += 1;
-        pts_90k += pts_step;
+        let elapsed_90k =
+            (start_time.elapsed().as_nanos() * u128::from(H264_CLOCK_RATE) / 1_000_000_000) as u64;
+        let wall_pts = MEDIA_START_PTS + elapsed_90k;
+        pts_90k = (pts_90k + pts_step).max(wall_pts);
 
         // 3. Service any pending RTSP control messages without blocking.
         loop {

@@ -411,6 +411,13 @@ impl PresentationScheduler {
     /// 120 Hz+ vblank interval.
     const UNTRACKED_BACKEND_RETRY_BACKOFF: Duration = Duration::from_millis(1);
 
+    /// Current consecutive untracked backend retry streak (0 after any
+    /// successful submission, no-damage cycle, or tracked pending flip).
+    #[must_use]
+    pub const fn untracked_retry_streak(&self) -> u32 {
+        self.untracked_retry_streak as u32
+    }
+
     pub fn retry_at(&mut self, not_before: Instant, wait: RetryWait) {
         assert!(
             matches!(self.state, PresentationState::Rendering(_)),

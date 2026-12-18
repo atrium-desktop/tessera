@@ -280,8 +280,11 @@ impl DrmBackend {
                 )
             })
             .collect::<HashMap<_, _>>();
+        let Some(card) = self.card.as_ref() else {
+            return;
+        };
         let mut selected = match select_outputs(
-            self.card(),
+            card,
             &self.configured_modes,
             &self.configured_color,
             &self.configured_icc,
@@ -312,8 +315,10 @@ impl DrmBackend {
         if !any_link_bad && display_signature(&selected) == display_signature(&self.displays) {
             // Probe created fresh mode blobs. The existing display set remains
             // authoritative, so release only the redundant probe resources.
-            for output in selected.outputs {
-                destroy_output_blobs(self.card(), &output);
+            if let Some(card) = self.card.as_ref() {
+                for output in selected.outputs {
+                    destroy_output_blobs(card, &output);
+                }
             }
             self.render_ready = true;
             return;
@@ -424,9 +429,8 @@ impl DrmBackend {
         if !disable_plan.is_empty() {
             let mut request = atomic::AtomicModeReq::new();
             apply_disable_plan(&mut request, &disable_plan);
-            if let Err(error) = self
-                .card()
-                .atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request)
+            if let Some(card) = self.card.as_ref()
+                && let Err(error) = card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request)
             {
                 log::warn!("drm: failed to disable removed hotplug outputs: {error}");
             }
@@ -528,8 +532,10 @@ impl DrmBackend {
                 self.release_overlay_scanout(overlay);
             }
         }
-        for output in old.outputs {
-            destroy_output_blobs(self.card(), &output);
+        if let Some(card) = self.card.as_ref() {
+            for output in old.outputs {
+                destroy_output_blobs(card, &output);
+            }
         }
 
         if !self.hardware_cursor_supported() {
@@ -694,16 +700,19 @@ impl DrmBackend {
         match ownership {
             PrimaryScanoutOwnership::TransientCompositor
             | PrimaryScanoutOwnership::TransientClient => {
-                let card = self.card();
-                if let Err(error) = card.destroy_framebuffer(framebuffer) {
-                    log::warn!("DRM: failed to destroy framebuffer: {error}");
-                }
-                if let Err(error) = card.close_buffer(gem) {
-                    log::warn!("DRM: failed to close imported GEM handle: {error}");
-                }
-                for extra_gem in extra_gems.into_iter().flatten() {
-                    if let Err(error) = card.close_buffer(extra_gem) {
-                        log::warn!("DRM: failed to close imported auxiliary GEM handle: {error}");
+                if let Some(card) = self.card.as_ref() {
+                    if let Err(error) = card.destroy_framebuffer(framebuffer) {
+                        log::warn!("DRM: failed to destroy framebuffer: {error}");
+                    }
+                    if let Err(error) = card.close_buffer(gem) {
+                        log::warn!("DRM: failed to close imported GEM handle: {error}");
+                    }
+                    for extra_gem in extra_gems.into_iter().flatten() {
+                        if let Err(error) = card.close_buffer(extra_gem) {
+                            log::warn!(
+                                "DRM: failed to close imported auxiliary GEM handle: {error}"
+                            );
+                        }
                     }
                 }
             }
@@ -752,7 +761,7 @@ impl DrmBackend {
         if !plan.is_empty() {
             let mut request = atomic::AtomicModeReq::new();
             apply_disable_plan(&mut request, &plan);
-            self.card()
+            self.try_card()?
                 .atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request)?;
             for slot in &mut self.slots {
                 slot.mark_scanout_disabled();

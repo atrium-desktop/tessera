@@ -83,7 +83,7 @@ jobs:
       - name: Clippy (native-free crates)
         run: >-
           cargo clippy --locked
-          -p tessera-desktop -p tessera-primitives -p tessera-authority -p tessera-audit
+          -p tessera-desktop -p tessera-primitives -p tessera-telemetry -p tessera-authority -p tessera-audit
           -p tessera-config -p tessera-ipc -p tessera-protocol -p tessera-launch-services -p tessera-env
           -p tessera-control -p tessera-mcp -p tessera-idle
           -p tessera-wayland-protocols -p tessera-wayland
@@ -91,7 +91,7 @@ jobs:
       - name: Doc check (native-free crates)
         run: >-
           cargo doc --locked --no-deps
-          -p tessera-desktop -p tessera-primitives -p tessera-authority -p tessera-audit
+          -p tessera-desktop -p tessera-primitives -p tessera-telemetry -p tessera-authority -p tessera-audit
           -p tessera-config -p tessera-ipc -p tessera-protocol -p tessera-launch-services -p tessera-env
           -p tessera-control -p tessera-mcp -p tessera-idle
           -p tessera-wayland-protocols -p tessera-wayland
@@ -127,7 +127,7 @@ jobs:
           runtime=$(mktemp -d)
           trap 'rm -rf "$runtime"' EXIT
           XDG_RUNTIME_DIR="$runtime" cargo nextest run --profile ci --locked \
-            -p xtask -p tessera-desktop -p tessera-primitives -p tessera-authority \
+            -p xtask -p tessera-desktop -p tessera-primitives -p tessera-telemetry -p tessera-authority \
             -p tessera-audit -p tessera-config -p tessera-ipc -p tessera-protocol \
             -p tessera-launch-services -p tessera-env -p tessera-control \
             -p tessera-mcp -p tessera-idle -p tessera-wayland

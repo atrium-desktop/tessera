@@ -114,7 +114,7 @@ persistent compositor settings.
 |---------|--------|
 | `tessera system` | Show the normalized live-system snapshot. |
 | `tessera system status` | Show volume, mute, microphone level/mute/capture state, connectivity, radios, battery (level, charging, and time to empty or full once estimated), brightness, Do Not Disturb, both audio inventories, and layout state. |
-| `tessera system frame-stats [--watch [100..=60000]]` | Show rolling 256-frame compositor timing percentiles (avg/P50/P95/P99/max), GPU target damage and repaint percentages weighted by physical pixel count, KMS bypass path breakdown (`direct_scanout`/`overlay`/`underlay`/`composited`/`cursor_only`), per-stage averages/maximums, recent slow-frame breakdowns, and client-sampled host CPU/PSI/GPU/memory metrics (ADR-0292). With `--watch`, streams updates (or newline-delimited JSONL with `--json`). |
+| `tessera system frame-stats [--watch [100..=60000]]` | Show rolling 256-frame compositor timing percentiles (avg/P50/P95/P99/max), cumulative `retry_frames` and `max_retry_streak` counters (ADR-0329), GPU target damage and repaint percentages weighted by physical pixel count, KMS bypass path breakdown (`direct_scanout`/`overlay`/`underlay`/`composited`/`cursor_only`), per-stage averages/maximums, recent slow-frame breakdowns, and client-sampled host CPU/PSI/GPU/memory metrics (ADR-0292). With `--watch`, streams updates (or newline-delimited JSONL with `--json`). |
 | `tessera system mute` | Toggle mute on the default audio sink. |
 | `tessera system step-volume <-100..100>` | Adjust the default audio sink by a signed percentage step. |
 | `tessera system volume <0..100>` | Set the default audio-sink volume percentage. |
@@ -130,6 +130,13 @@ persistent compositor settings.
 
 Control acknowledgments mean the action was queued. Run
 `tessera system status` or `tessera events` to observe reconciled service state.
+
+## Diagnostics Commands
+
+| Command | Result |
+|---------|--------|
+| `tessera doctor` | Run an instant live health check against the compositor session (frame timing percentiles, stalls, untracked retry storms, recent multi-vblank gaps, and frame-thread realtime scheduling; ADR-0329). |
+| `tessera diagnose [stutter\|direct-scanout\|pacing\|full] [--duration <1..=60>] [--facets <CSV>] [--out <PATH>]` | Arm the compositor's zero-overhead-when-off native Flight Recorder with a bounded fail-closed lease (default 10 s), capture live multi-facet binary events without restarting the session, run native Rust root-cause analyzers, and optionally write the full JSON diagnostic bundle to `--out` (ADR-0329). |
 
 ## Interaction Domain Commands
 

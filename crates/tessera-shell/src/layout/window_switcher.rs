@@ -216,11 +216,6 @@ fn lerp_card(from: Card, to: Card, fraction: f32) -> Card {
     }
 }
 
-/// Compatibility entry point for fixed strips used by live-preview callers.
-pub fn layout(display: Rect, windows: usize) -> Layout {
-    fixed_layout(display, windows)
-}
-
 fn standard_card_size(display: Rect) -> (i32, i32) {
     let max_card_h =
         (display.size.h.max(1) * MAX_HEIGHT_PERCENT / 100 - PANEL_PAD * 2).max(CARD_LABEL_H + 56);

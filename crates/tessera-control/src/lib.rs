@@ -162,6 +162,13 @@ fn dispatch_command(socket: &Path, cli: Cli) -> Result<String, CliError> {
         Cmd::System { command } => {
             dispatch_system(socket, command.unwrap_or(SystemCmd::Status), json)
         }
+        Cmd::Doctor => dispatch_doctor(socket, json),
+        Cmd::Diagnose {
+            profile,
+            duration_secs,
+            facets,
+            out,
+        } => dispatch_diagnose(socket, profile, duration_secs, facets, out.as_deref(), json),
         Cmd::Vista => {
             let mut client = owner_client(socket, control_caps()).map_err(connect_err)?;
             client
@@ -1623,6 +1630,12 @@ fn format_frame_stats_report(report: &FrameStatsReport) -> String {
         stats.stage_max.sync_wait_us as f64 / 1000.0,
     );
 
+    if stats.retry_frames > 0 {
+        out.push_str(&format!(
+            "\nretries: {} (max streak: {})",
+            stats.retry_frames, stats.max_retry_streak
+        ));
+    }
     if stats.target_px_window > 0 {
         use std::fmt::Write as _;
         let pct = |px: u64| px as f64 * 100.0 / stats.target_px_window as f64;
@@ -1747,6 +1760,193 @@ fn format_frame_stats_report(report: &FrameStatsReport) -> String {
         }
     }
     out
+}
+
+#[derive(serde::Serialize)]
+struct DoctorReport {
+    overall: tessera_telemetry::Severity,
+    findings: Vec<tessera_telemetry::Finding>,
+    frame: tessera_protocol::FrameStatsSnapshot,
+    host: sys_metrics::HostMetricsSnapshot,
+}
+
+fn dispatch_doctor(socket: &Path, json: bool) -> Result<String, CliError> {
+    let mut client = owner_client(socket, query_caps()).map_err(connect_err)?;
+    let mut sampler = sys_metrics::HostMetricsSampler::new();
+    let frame = client.frame_stats().map_err(io_err)?;
+    let host = sampler.sample(frame.compositor_pid);
+
+    let mut findings = Vec::new();
+    if frame.stall_frames > 0 {
+        findings.push(tessera_telemetry::Finding {
+            code: "compositor.watchdog_stalls".into(),
+            severity: tessera_telemetry::Severity::Critical,
+            title: "Compositor frame watchdog stalls recorded".into(),
+            detail: format!(
+                "{} stall frame(s) exceeded {:.1} ms budget (worst {:.2} ms).",
+                frame.stall_frames,
+                frame.watchdog_budget_us as f64 / 1000.0,
+                frame.max_us as f64 / 1000.0,
+            ),
+        });
+    }
+    if frame.max_retry_streak >= 4 {
+        findings.push(tessera_telemetry::Finding {
+            code: "drm.retry_streak".into(),
+            severity: tessera_telemetry::Severity::Warning,
+            title: "Elevated untracked DRM retry streak".into(),
+            detail: format!(
+                "{} total retries (max consecutive streak {}). Run `tessera diagnose` for a live trace.",
+                frame.retry_frames, frame.max_retry_streak,
+            ),
+        });
+    }
+    for flip in &frame.output_flips {
+        if let Some(gap) = flip.last_vblank_gap
+            && (gap.vblanks >= 6 || gap.interval_us >= 50_000)
+        {
+            findings.push(tessera_telemetry::Finding {
+                code: "scanout.recent_vblank_gap".into(),
+                severity: tessera_telemetry::Severity::Warning,
+                title: format!("Recent multi-vblank gap on {}", flip.connector),
+                detail: format!(
+                    "Last gap skipped {} vblanks ({:.1} ms, flip #{}). Note: idle screens also span vblanks; run `tessera diagnose` while reproducing active stutter.",
+                    gap.vblanks,
+                    gap.interval_us as f64 / 1000.0,
+                    gap.sequence,
+                ),
+            });
+        }
+    }
+    if let Some(ft) = host.frame_thread
+        && ft.policy_name() == "OTHER"
+    {
+        findings.push(tessera_telemetry::Finding {
+            code: "sched.not_realtime".into(),
+            severity: tessera_telemetry::Severity::Warning,
+            title: "Compositor frame thread is not running realtime".into(),
+            detail: "Frame thread policy is SCHED_OTHER; check RLIMIT_RTPRIO drop-in.".into(),
+        });
+    }
+
+    let overall = findings
+        .iter()
+        .map(|f| f.severity)
+        .max()
+        .unwrap_or(tessera_telemetry::Severity::Ok);
+    let report = DoctorReport {
+        overall,
+        findings,
+        frame,
+        host,
+    };
+    Ok(render(&report, json, |r| {
+        let mut s = format!(
+            "Tessera Doctor [{}] — {} frames (path: {}, p99 {:.2}ms, max {:.2}ms, stalls {}, retries {})\n",
+            r.overall.label(),
+            r.frame.total_frames,
+            if r.frame.last_path.is_empty() {
+                "unknown"
+            } else {
+                r.frame.last_path.as_str()
+            },
+            r.frame.p99_us as f64 / 1000.0,
+            r.frame.max_us as f64 / 1000.0,
+            r.frame.stall_frames,
+            r.frame.retry_frames,
+        );
+        if r.findings.is_empty() {
+            s.push_str("  verdict: Session looks healthy. Use `tessera diagnose` for live multi-facet capture.");
+        } else {
+            for f in &r.findings {
+                s.push_str(&format!(
+                    "  - [{}] {}: {}\n",
+                    f.severity.label(),
+                    f.title,
+                    f.detail
+                ));
+            }
+        }
+        s
+    }))
+}
+
+#[derive(serde::Serialize)]
+struct DiagnoseBundle {
+    report: tessera_telemetry::DiagnosisReport,
+    frame_stats: tessera_protocol::FrameStatsSnapshot,
+    host: sys_metrics::HostMetricsSnapshot,
+    snapshot: tessera_telemetry::FlightSnapshot,
+}
+
+fn dispatch_diagnose(
+    socket: &Path,
+    profile: tessera_telemetry::DiagnosticProfile,
+    duration_secs: u32,
+    explicit_facets: Option<u32>,
+    out_path: Option<&Path>,
+    json: bool,
+) -> Result<String, CliError> {
+    let mut client = owner_client(socket, query_caps()).map_err(connect_err)?;
+    let mut sampler = sys_metrics::HostMetricsSampler::new();
+    let facets = explicit_facets.unwrap_or_else(|| profile.facets());
+    let duration_ms = duration_secs.saturating_mul(1_000);
+    let trigger = match profile {
+        tessera_telemetry::DiagnosticProfile::Stutter
+        | tessera_telemetry::DiagnosticProfile::DirectScanout => {
+            Some(tessera_telemetry::FlightTrigger::AnyStutter)
+        }
+        _ => None,
+    };
+
+    let lease = client
+        .flight_recorder_start(facets, duration_ms, trigger)
+        .map_err(io_err)?;
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(u64::from(lease.duration_ms));
+    while std::time::Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        std::thread::sleep(remaining.min(std::time::Duration::from_millis(250)));
+        if trigger.is_some() {
+            match client.flight_recorder_snapshot(lease.lease_id, false, true) {
+                Ok(meta) if !meta.active => break,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }
+
+    let snapshot = client
+        .flight_recorder_snapshot(lease.lease_id, true, false)
+        .map_err(io_err)?;
+
+    let frame_stats = client.frame_stats().map_err(io_err)?;
+    let host = sampler.sample(frame_stats.compositor_pid);
+    let report = tessera_telemetry::diagnose_snapshot(profile, &snapshot);
+
+    if let Some(path) = out_path {
+        let bundle = DiagnoseBundle {
+            report: report.clone(),
+            frame_stats,
+            host,
+            snapshot,
+        };
+        let encoded = serde_json::to_string_pretty(&bundle)
+            .map_err(|e| CliError::Fs(format!("failed to serialize diagnosis bundle: {e}")))?;
+        std::fs::write(path, encoded)
+            .map_err(|e| CliError::Fs(format!("failed to write {}: {e}", path.display())))?;
+    }
+
+    if json {
+        serde_json::to_string(&report)
+            .map_err(|e| CliError::Fs(format!("failed to serialize report: {e}")))
+    } else {
+        let mut text = report.format_human();
+        if let Some(path) = out_path {
+            text.push_str(&format!("  saved bundle: {}\n", path.display()));
+        }
+        Ok(text.trim_end().to_owned())
+    }
 }
 
 fn format_system_status(status: &tessera_protocol::SystemStatus) -> String {
@@ -2162,6 +2362,8 @@ mod tests {
             watchdog_budget_us: 100_000,
             budget_miss_frames: 5,
             stall_frames: 1,
+            retry_frames: 0,
+            max_retry_streak: 0,
             last_path: "direct_scanout".into(),
             path_counts_total: tessera_protocol::FramePathCounts {
                 direct_scanout: 80,
@@ -2244,5 +2446,44 @@ mod tests {
         assert!(rendered.contains("recent slow frames:"));
         assert!(rendered.contains("DP-1 (CRTC 42) | flip #5 | commit-to-flip 2.00ms"));
         assert!(rendered.contains("commit=130.0"));
+    }
+
+    #[test]
+    fn doctor_and_diagnose_cli_parsing() {
+        let doc = crate::cli::Cli::try_parse_from(["tessera", "doctor"]).unwrap();
+        assert!(matches!(doc.command, Some(crate::cli::Command::Doctor)));
+
+        let diag_default = crate::cli::Cli::try_parse_from(["tessera", "diagnose"]).unwrap();
+        assert!(matches!(
+            diag_default.command,
+            Some(crate::cli::Command::Diagnose {
+                profile: tessera_telemetry::DiagnosticProfile::Stutter,
+                duration_secs: 10,
+                facets: None,
+                out: None,
+            })
+        ));
+
+        let diag_custom = crate::cli::Cli::try_parse_from([
+            "tessera",
+            "diagnose",
+            "direct-scanout",
+            "--duration",
+            "5",
+            "--facets",
+            "pacing,scanout",
+            "--out",
+            "/tmp/diag.json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            diag_custom.command,
+            Some(crate::cli::Command::Diagnose {
+                profile: tessera_telemetry::DiagnosticProfile::DirectScanout,
+                duration_secs: 5,
+                facets: Some(f),
+                out: Some(_),
+            }) if f == (tessera_telemetry::Facet::PACING | tessera_telemetry::Facet::SCANOUT)
+        ));
     }
 }

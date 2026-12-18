@@ -28,8 +28,10 @@ below require separate evidence from the shipping compositor.
 | 5. Qualify the shared desktop | Runtime, presentation and platform maintainers | After stage 4, run the acceptance scenario below in nested and physical DRM sessions. Record build, backend, GPU, mode, scale, refresh, workload, sample counts, results and failures separately. |
 
 The [decision registry](../adr/index.md) records accepted ADRs 0299
-(delegation), 0300 (observed scene), 0301 (receipts and waits) and 0309
-(reviewed handoff and recovery). Hardware qualification remains open.
+(delegation), 0300 (observed scene), 0301 (receipts and waits), 0309
+(reviewed handoff and recovery), 0315 (workspace perimeter glow), and 0317
+(computer-use scopes and temporary desktop handoff). Hardware qualification
+remains open.
 
 ## Reproduce the automated checks
 

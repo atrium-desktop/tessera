@@ -485,7 +485,14 @@ impl DrmBackend {
                 {
                     value
                 } else {
-                    match self.card().create_property_blob(&clips[..]) {
+                    match self
+                        .card
+                        .as_ref()
+                        .ok_or(DrmError::Inactive)
+                        .and_then(|card| {
+                            card.create_property_blob(&clips[..])
+                                .map_err(DrmError::from)
+                        }) {
                         Ok(value @ property::Value::Blob(id)) => {
                             damage_blobs.push(id);
                             value
@@ -543,9 +550,16 @@ impl DrmBackend {
             if needs_modeset {
                 test_flags |= AtomicCommitFlags::ALLOW_MODESET;
             }
-            if let Err(error) = self.card().atomic_commit(test_flags, request.clone()) {
+            let Some(card) = self.card.as_ref() else {
+                for overlay in overlay_scanouts.into_iter().flatten() {
+                    self.release_overlay_scanout(overlay);
+                }
+                self.release_scanout_options(scanouts);
+                return Err(DrmError::Inactive);
+            };
+            if let Err(error) = card.atomic_commit(test_flags, request.clone()) {
                 for blob in damage_blobs {
-                    let _ = self.card().destroy_property_blob(blob);
+                    let _ = card.destroy_property_blob(blob);
                 }
                 for overlay in overlay_scanouts.into_iter().flatten() {
                     self.release_overlay_scanout(overlay);
@@ -602,7 +616,14 @@ impl DrmBackend {
                     .is_some_and(|s| s.acquire_fence.is_none()),
             )
         });
-        let commit_started = self.card().commit_timestamp();
+        let Some(card) = self.card.as_ref() else {
+            for overlay in overlay_scanouts.into_iter().flatten() {
+                self.release_overlay_scanout(overlay);
+            }
+            self.release_scanout_options(scanouts);
+            return Err(DrmError::Inactive);
+        };
+        let commit_started = card.commit_timestamp();
         let commit_result = if let Some(index) = async_target_index
             && can_async
             && let Some(scanout) = scanouts[index].as_ref()
@@ -621,7 +642,7 @@ impl DrmBackend {
                 property::Value::Framebuffer(Some(fb)),
             );
             let async_flags = flags | AtomicCommitFlags::PAGE_FLIP_ASYNC;
-            match self.card().atomic_commit(async_flags, async_request) {
+            match card.atomic_commit(async_flags, async_request) {
                 Ok(()) => Ok(()),
                 Err(error) => {
                     if !commit_error_is_transient(&error) {
@@ -631,15 +652,17 @@ impl DrmBackend {
                             output.name
                         );
                     }
-                    self.card().atomic_commit(flags, request)
+                    card.atomic_commit(flags, request)
                 }
             }
         } else {
-            self.card().atomic_commit(flags, request)
+            card.atomic_commit(flags, request)
         };
         if let Err(error) = commit_result {
-            for blob in damage_blobs {
-                let _ = self.card().destroy_property_blob(blob);
+            if let Some(card) = self.card.as_ref() {
+                for blob in damage_blobs {
+                    let _ = card.destroy_property_blob(blob);
+                }
             }
             for overlay in overlay_scanouts.into_iter().flatten() {
                 self.release_overlay_scanout(overlay);
@@ -662,8 +685,10 @@ impl DrmBackend {
             return Err(self.commit_error(error));
         }
         let commit_returned = crate::drm::FlipTiming::trace_return();
-        for blob in damage_blobs {
-            let _ = self.card().destroy_property_blob(blob);
+        if let Some(card) = self.card.as_ref() {
+            for blob in damage_blobs {
+                let _ = card.destroy_property_blob(blob);
+            }
         }
         self.cursor_plane_active = self.cursor_state.is_some();
         self.cursor_dirty = false;

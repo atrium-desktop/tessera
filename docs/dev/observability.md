@@ -129,15 +129,22 @@ correlates with user-visible clients.
 
 ---
 
-## Frame Telemetry and Zero-Interference Observation
+## Frame Telemetry, Native Flight Recorder, and Zero-Interference Observation
 
-Per-frame execution timing and KMS bypass counters are collected in-memory on
-every session with zero heap allocation, zero file I/O, and zero visible pixels
-(ADR-0292). The compositor never reads `/proc` or `/sys` on its frame thread;
-host CPU, Linux PSI, memory, and GPU frequency/engine metrics are sampled
-externally by `tessera system frame-stats`:
+Per-frame execution timing, retry visibility (`retry_frames`, `max_retry_streak`),
+and KMS bypass counters are collected in-memory on every session with zero heap
+allocation, zero file I/O, and zero visible pixels (ADR-0292, ADR-0329). The
+compositor never reads `/proc` or `/sys` on its frame thread; host CPU, Linux
+PSI, memory, and GPU frequency/engine metrics are sampled externally by
+`tessera doctor` and `tessera system frame-stats`:
 
 ```bash
+# Instant live health check (frame stats, retry storms, vblank gaps, RT scheduling)
+tessera doctor
+
+# Zero-restart multi-facet Flight Recorder capture + native Rust root-cause diagnosis
+tessera diagnose [stutter|direct-scanout|pacing|full] [--duration 10] [--out /tmp/bundle.json]
+
 # Inspect the in-memory 256-frame blackbox + recent stalls after a test
 tessera system frame-stats
 
@@ -147,6 +154,13 @@ tessera system frame-stats --watch 500
 # Headless zero-window background JSONL recording during fullscreen direct-scanout tests
 tessera system frame-stats --watch 500 --json > /tmp/tessera-trace.jsonl &
 ```
+
+The native Flight Recorder (`tessera-telemetry`, ADR-0329) stays completely
+dormant until armed via IPC (`FlightRecorderStart`): disabled hot-path probes
+reduce to a single relaxed atomic bitmask check (`[INV-ARCH-184]`), active
+recording writes fixed-size `Copy` events via non-blocking `try_lock`
+(`[INV-ARCH-185]`), and leases expire fail-closed after at most 60 seconds
+(`[INV-ARCH-186]`).
 
 The **GPU targets** line compares the physical damage submitted at image
 acquisition with the repair scope of the acquired image. Both are percentages of all acquired

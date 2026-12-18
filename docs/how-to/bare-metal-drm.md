@@ -24,7 +24,7 @@ is the bare-metal bring-up and smoke checklist.
 Build the release binary before leaving the graphical session:
 
 ```bash
-cargo build --locked --release -p tessera
+cargo build --locked --release --workspace --bins
 ```
 
 ## Start
@@ -138,7 +138,7 @@ First bare-metal run, in order:
 3. **Input under load.** Wiggle the mouse continuously from the first
    frame; the compositor must keep pacing frames (60 Hz) and must not
    exit. This exercises the flip-wait deadline loop.
-4. **Clients.** Launch a terminal from the launcher (`Super+A`) and
+4. **Clients.** Launch a terminal from Pivot (`Super+Space`) and
    confirm keyboard focus, typing, and window move (`Super+drag`).
 5. **GPU clients.** Run `wayland-info` and confirm
    `zwp_linux_dmabuf_v1` is version 4 with a main device. Launch an OpenGL

@@ -283,6 +283,73 @@ markers.
 
 ---
 
+## 11. Untracked Post-Flip `EBUSY` Retries Must Yield (`direct_scanout` Livelock)
+
+On direct scanout, Tessera bypasses Vulkan compositing and submits the next
+`drmModeAtomicCommit(NONBLOCK)` within ~20 µs of `DRM_EVENT_FLIP_COMPLETE`. On
+Intel `i915` (and similar DRM drivers whose vblank IRQ delivers the flip event
+before `commit_tail` finishes cleaning up the previous commit), that immediate
+commit intermittently returns `EBUSY` (`DrmError::Busy`) even though
+`backend_presentation_pending()` is already `false` (no further page-flip event
+is coming).
+
+- **Owner**: `crates/tessera-composite/src/presentation/scheduler.rs`
+  (`PresentationScheduler::retry`),
+  `crates/tessera/src/runtime/event_loop.rs` (`PresentationOutcome::Retry`).
+- **Failure Mode**: If a `RetryWait::BackendEvent` outcome is parked while
+  `backend_pending == false`, the very next iteration's
+  `reconcile_backend(false)` immediately promotes `Retrying` back to
+  `Queued(None)` with `timeout = Duration::ZERO`. The `SCHED_RR` realtime frame
+  thread then spins at 100% CPU (~60k ioctls/s) and starves the normal-priority
+  kernel `kworker` trying to finish the previous commit, turning a ~100 µs
+  driver race into **100–450 ms fullscreen-only freezes**.
+- **Deceptive Signature**: Windowed (`composited`) runs stay smooth because the
+  0.5–2 ms composite pass naturally outlives `i915`'s post-flip cleanup window.
+  In `tessera system frame-stats`, per-frame CPU `max_us` stays `< 1 ms` with
+  `stalls: 0` (each individual busy-loop retry takes ~15 µs and never trips the
+  watchdog), while `output_flips[].last_vblank_gap` reports 15–55 vblank gaps
+  and client VSync FPS graphs show 100–450 ms red spikes.
+- **Invariant**: `PresentationScheduler::retry` downgrades
+  `RetryWait::BackendEvent` with `backend_pending == false` to
+  `RetryWait::Deadline` using bounded exponential backoff
+  (`1 ms → 2 ms → 4 ms → 8 ms → min(refresh_interval)`), resetting the streak
+  on any `submitted`, `no_damage`, availability change, or tracked pending flip.
+  The initial 1 ms sleep immediately yields the realtime CPU so `kworker`
+  finishes in ~100 µs, allowing the retry to land inside the same 120 Hz vblank
+  with zero dropped frames while preventing persistent rejections from polling
+  at 1 kHz.
+
+### Automated VT2 Direct-Scanout Regression Check
+
+For live, zero-restart diagnosis on any active session (ADR-0329):
+
+```bash
+tessera doctor
+tessera diagnose direct-scanout --duration 10
+```
+
+For full trace-level verification, follow
+[Automated Isolated-VT DRM Verification](../verification/automated-isolated-vt-drm.md)
+with `RUST_LOG=info,tessera::app_frame=trace,tessera::scanout=trace,tessera::pacing=trace,tessera::flip_detail=trace`
+and `TESSERA_LOG_FORMAT=json`, driving a fullscreen 120 Hz Vulkan client on the
+isolated VT2 session:
+
+```bash
+chrt -o 0 mpv --no-config --no-audio --no-osc --cursor-autohide=always \
+  --vo=gpu-next --gpu-api=vulkan --gpu-context=waylandvk \
+  --fs --loop=inf 'av://lavfi:testsrc2=size=3072x1920:rate=120'
+```
+
+Verify three steady-state invariants over 10+ seconds:
+1. `frame-stats` confirms `direct_scanout` stays active (`composited` delta = 0).
+2. Zero multi-vblank gaps (`vblanks >= 2`) in `tessera::scanout` during steady
+   direct scanout.
+3. No `timeout_us=0` retry spin storms in `tessera::pacing` (transient post-flip
+   `EBUSY` hits recover via bounded `~1000 us` deadline sleeps within the same
+   vblank).
+
+---
+
 ## Quick Symptom-to-Root-Cause Matrix
 
 | Observed Symptom | Primary Suspect | Where to Inspect |
@@ -291,14 +358,15 @@ markers.
 | `direct scanout blocked` with `viewport`, `not-fully-opaque`, or `geometry-mismatch` for a fullscreen game | Identity `wp_viewport` or destination-space `opaque_region` mishandled | `crates/tessera-composite/src/presentation/scanout.rs` (`evaluate_surface`, `surface_is_fully_opaque`) |
 | Fullscreen client's F3 render resolution exceeds the physical mode | `wl_output.scale` rounding (`ceil`) or a fractional automatic scale driving the logical configure (ADR-0184) | `crates/tessera-desktop/src/output.rs` (`automatic_scale`), `crates/tessera-wayland/src/protocol/output.rs` (`integer_output_scale`), `crates/tessera-wayland/src/protocol/xdg_shell.rs` (`apply_state_geometry`) |
 | `direct scanout blocked (live-backdrop-effect)` while the client fills the output and reports `fullscreen = false` | Chrome stand-down keyed on the state bit instead of physical ownership (ADR-0183) | `crates/tessera-wayland/src/server/input/routing.rs` (`Server::space_use`), `crates/tessera-desktop/src/presentation.rs` (`SurfacePresentation::owns`) |
-| `direct scanout blocked (geometry-mismatch)` / `(non-zero-origin)` only when a second display is connected | Union presentation domain: eligibility is measured against the union, not the candidate's output (ADR-0185, not yet implemented) | `crates/tessera-platform/src/drm/output.rs` (`DisplaySet::size`), `crates/tessera/src/runtime/presentation.rs` (`physical_size`) |
-| The client renders steadily but presentation beats against a fixed vblank (visible judder at 55–90 fps) | No VRR support: the backend never programs `VRR_ENABLED` and never uses async flips, so every frame snaps to the fixed refresh interval | `crates/tessera-platform/src/drm/` (no VRR property is discovered or set; a separate decision) |
-| Frame rate pinned to the slowest connected display's refresh rate | One atomic batch spans every CRTC and the domain retires only when the last flips (ADR-0185, not yet implemented) | `crates/tessera-platform/src/drm/device.rs` (`commit_scanout`, `pending_flips`) |
+| `direct scanout blocked (geometry-mismatch)` / `(non-zero-origin)` only when a second display is connected | Per-output presentation group or scanout eligibility mismatch (ADR-0185, ADR-0249, ADR-0324) | `crates/tessera-composite/src/presentation/scanout.rs` (`evaluate_surface`), `crates/tessera/src/runtime/presentation.rs` |
+| The client renders steadily but presentation beats against a fixed vblank (visible judder at 55–90 fps) | VRR (`VRR_ENABLED`, ADR-0272) or atomic async flip (`PAGE_FLIP_ASYNC`, ADR-0325) refused by the connector/panel (e.g. eDP PSR2) or `allow_async` suppressed | `crates/tessera-platform/src/drm/vrr.rs`, `crates/tessera-platform/src/drm/device/commit.rs` (`can_attempt_atomic_async_flip`) |
+| Frame rate pinned to the slowest connected display's refresh rate | Outputs merged into one spanning/mirrored presentation group instead of disjoint per-output groups (ADR-0185, ADR-0249) | `crates/tessera-platform/src/drm/device.rs` (`commit_scanout`, `pending_flips`), `crates/tessera/src/runtime/presentation.rs` |
 | Compositor GPU busy on a frame that is entirely a fullscreen client | Wallpaper or occluded-window surface/shadow draws not elided | `crates/tessera/src/runtime/presentation.rs` (`wallpaper_occluded`), `crates/tessera/src/runtime/rendering.rs` (`PreparedDesktopFrames::collect`) |
 | Steady per-frame KMS ioctl traffic under direct scanout | Client framebuffer cache miss (identity unknown, or unbounded eviction) | `crates/tessera-platform/src/drm/device.rs` (`import_scanout_client`, `reap_client_fb_cache`) |
 | One-frame flicker on entering fullscreen | Scene snapshots pushed after the plane decision | `crates/tessera/src/runtime/presentation.rs` (`sync_shell_and_ipc_snapshots` call order) |
 | Random full-output composites while a game owns the screen | `[INV-ARCH-71]` merge clearing pointer-only, or `cursor_motion_plain` rejecting clamped motion | `crates/tessera/src/runtime/input.rs` (`FrameState::merge`, `cursor_motion_plain`) |
 | Per-import command-pool churn in a frame capture | dma-buf transition pool tagged `UINT32_MAX` | `../optics/libs/gfx/src/core/dmabuf.c` (`dmabuf_transition_image_layout`) |
+| Fullscreen direct-scanout client runs at full FPS but suffers intermittent 100–450 ms freezes while windowed stays smooth (`frame-stats` `max_us < 1 ms`, `stalls: 0`) | Untracked post-flip `i915` `EBUSY` (`backend_pending == false`) parked as `RetryWait::BackendEvent`, immediately promoted by `reconcile_backend(false)` into a `SCHED_RR` busy-loop starving kernel `kworker` | `crates/tessera-composite/src/presentation/scheduler.rs` (`PresentationScheduler::retry`), `crates/tessera/src/runtime/event_loop.rs` (`PresentationOutcome::Retry`), `tessera::pacing=trace` |
 
 ## Third-Party Behaviours Tessera Must Not Work Around
 
@@ -313,7 +381,9 @@ markers.
 
 A physical DRM/KMS session is required to confirm any of the above; a nested run
 cannot exercise direct scanout, page flips, or plane allocation. Follow
-[How to Run tessera on Bare Metal](../../how-to/bare-metal-drm.md) and
-[VT/DRM Verification](../verification/vt-drm-verification.md), and confirm the plan transitions
-through the [Rendering Reference](../../reference/rendering.md#diagnostic-messages)
+[How to Run tessera on Bare Metal](../../how-to/bare-metal-drm.md),
+[VT/DRM Verification](../verification/vt-drm-verification.md), and
+[Automated Isolated-VT DRM Verification](../verification/automated-isolated-vt-drm.md),
+and confirm the plan transitions through the
+[Rendering Reference](../../reference/rendering.md#diagnostic-messages)
 diagnostic messages.

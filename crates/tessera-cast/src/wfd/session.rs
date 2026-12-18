@@ -65,6 +65,7 @@ pub struct WfdSourceSession {
     phase: Phase,
     trace: Trace,
     sink_rtp_port: Option<u16>,
+    sink_client_rtp_ports: Option<String>,
     sink_audio_codecs: Option<String>,
     audio_enabled: bool,
 }
@@ -76,6 +77,7 @@ impl WfdSourceSession {
             phase: Phase::AwaitingOptions,
             trace: Trace::new(),
             sink_rtp_port: None,
+            sink_client_rtp_ports: None,
             sink_audio_codecs: None,
             audio_enabled: false,
         }
@@ -98,15 +100,23 @@ impl WfdSourceSession {
     }
 
     fn absorb_parameters(&mut self, parameters: &std::collections::BTreeMap<String, String>) {
-        if let Some(ports) = parameters.get("wfd_client_rtp_ports")
-            && let Some(port) = parse_client_rtp_port(ports)
+        if let Some(ports) = parameters.get("wfd_client_rtp_ports") {
+            self.sink_client_rtp_ports = Some(ports.clone());
+            if let Some(port) = parse_client_rtp_port(ports) {
+                self.sink_rtp_port = Some(port);
+            }
+        }
+        if let Some(video) = parameters.get("wfd_video_formats")
+            && let Some(selected) = negotiate_video_formats(video, &self.parameters.video_formats)
         {
-            self.sink_rtp_port = Some(port);
+            self.parameters.video_formats = selected;
         }
         if let Some(codec) = parameters.get("wfd_audio_codecs") {
             self.sink_audio_codecs = Some(codec.clone());
-            if self.audio_enabled && codec.starts_with("AAC") {
-                self.parameters.audio_codecs = codec.clone();
+            if self.audio_enabled
+                && let Some(aac) = select_aac_codec(codec)
+            {
+                self.parameters.audio_codecs = aac;
             }
         }
     }
@@ -122,6 +132,16 @@ impl WfdSourceSession {
     /// The RTP port the sink receives media on, negotiated during M4 or M6.
     pub fn sink_rtp_port(&self) -> Option<u16> {
         self.sink_rtp_port
+    }
+
+    /// The M4 body: the source parameters, echoing `wfd_client_rtp_ports` if the
+    /// sink advertised one in M3.
+    pub fn parameters_body(&self) -> Result<Vec<u8>, super::parameters::ParameterError> {
+        let mut map = self.parameters.to_map()?;
+        if let Some(ports) = &self.sink_client_rtp_ports {
+            map.insert("wfd_client_rtp_ports".to_owned(), ports.clone());
+        }
+        Ok(super::rtsp::write_parameters(&map))
     }
 
     /// The M5 body: the source parameters plus the SETUP trigger.
@@ -381,6 +401,83 @@ fn status_reply(
             message
         }
     }
+}
+
+/// Select a mutually supported `wfd_video_formats` string from the sink's M3
+/// advertisement.
+///
+/// If the caller's configured `preferred` format already intersects the sink's
+/// advertised H.264 profile, level, and CEA resolution bitmap, it is kept as-is.
+/// Otherwise, a single profile, level, and CEA resolution bit (preferring
+/// 1080p30, then 720p30, 1080p60, 720p60, ...) supported by the sink is chosen.
+fn negotiate_video_formats(sink_value: &str, preferred: &str) -> Option<String> {
+    let (sink_profile, sink_level, sink_cea) = parse_h264_caps(sink_value)?;
+    if sink_profile == 0 || sink_level == 0 || sink_cea == 0 {
+        return None;
+    }
+    if let Some((pref_profile, pref_level, pref_cea)) = parse_h264_caps(preferred)
+        && (pref_profile & sink_profile) != 0
+        && (pref_level & sink_level) != 0
+        && (pref_cea & sink_cea) != 0
+    {
+        return None;
+    }
+
+    let profile = pick_bit_u8(sink_profile, &[0x01, 0x02])?;
+    let level = pick_bit_u8(sink_level, &[0x02, 0x04, 0x01, 0x08, 0x10])?;
+    let cea = pick_bit_u32(
+        sink_cea,
+        &[
+            0x0000_0080, // 1920x1080p30
+            0x0000_0020, // 1280x720p30
+            0x0000_0100, // 1920x1080p60
+            0x0000_0040, // 1280x720p60
+            0x0000_4000, // 1920x1080p25
+            0x0000_1000, // 1280x720p25
+            0x0000_2000, // 1280x720p50
+            0x0000_0001, // 640x480p60
+        ],
+    )?;
+    Some(format!(
+        "00 00 {profile:02x} {level:02x} {cea:08x} 00000000 00000000 00 0000 0000 00 none none"
+    ))
+}
+
+fn parse_h264_caps(value: &str) -> Option<(u8, u8, u32)> {
+    let tokens: Vec<&str> = value.split_whitespace().collect();
+    if tokens.len() < 7 || tokens[0].eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let profile = u8::from_str_radix(tokens[2], 16).ok()?;
+    let level = u8::from_str_radix(tokens[3], 16).ok()?;
+    let cea = u32::from_str_radix(tokens[4], 16).ok()?;
+    Some((profile, level, cea))
+}
+
+fn pick_bit_u8(mask: u8, preference: &[u8]) -> Option<u8> {
+    preference
+        .iter()
+        .copied()
+        .find(|bit| (mask & bit) != 0)
+        .or_else(|| (mask != 0).then(|| mask & mask.wrapping_neg()))
+}
+
+fn pick_bit_u32(mask: u32, preference: &[u32]) -> Option<u32> {
+    preference
+        .iter()
+        .copied()
+        .find(|bit| (mask & bit) != 0)
+        .or_else(|| (mask != 0).then(|| mask & mask.wrapping_neg()))
+}
+
+/// Extract the `AAC ...` codec descriptor from a comma-separated
+/// `wfd_audio_codecs` list (e.g. `LPCM 00000003 00, AAC 00000001 00`).
+fn select_aac_codec(codecs: &str) -> Option<String> {
+    codecs
+        .split(',')
+        .map(str::trim)
+        .find(|entry| entry.starts_with("AAC"))
+        .map(str::to_owned)
 }
 
 /// Parse the client RTP port from a `wfd_client_rtp_ports` value
@@ -758,5 +855,33 @@ mod tests {
         assert_eq!(session.audio_codec(), None);
         let body = session.parameters_trigger_body().expect("M5 body");
         assert!(String::from_utf8_lossy(&body).contains("wfd_audio_codecs: none"));
+    }
+
+    #[test]
+    fn audio_extracts_aac_from_comma_separated_codec_list() {
+        let mut session = session();
+        session.enable_audio();
+        let _ = session.on_message(&m4_response(Some("LPCM 00000003 00, AAC 00000001 00")));
+        assert_eq!(session.audio_codec(), Some("AAC 00000001 00"));
+        let body = session.parameters_body().expect("M4 body");
+        assert!(
+            String::from_utf8_lossy(&body).contains("wfd_audio_codecs: AAC 00000001 00"),
+            "M4 must select AAC from multi-codec list: {}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+
+    #[test]
+    fn video_formats_negotiates_sink_supported_mode_when_preferred_is_unsupported() {
+        // Redmi Smart TV A75 advertises CHP/3.2 with 1080p30 (0x80) and no 720p30 (0x20).
+        let sink_caps = "00 00 02 02 00017380 00000000 00000000 00 0000 0000 11 none none";
+        let default_720p = "38 00 01 01 00000020 00000000 00000000 00 0000 0000 00 none none";
+        assert_eq!(
+            negotiate_video_formats(sink_caps, default_720p).as_deref(),
+            Some("00 00 02 02 00000080 00000000 00000000 00 0000 0000 00 none none")
+        );
+        // When the preferred format already intersects the sink's advertisement, keep it.
+        let skyworth_caps = "38 00 01 01 f9cf94a0 00000000 00000000 00 0000 0000 00 none none";
+        assert_eq!(negotiate_video_formats(skyworth_caps, default_720p), None);
     }
 }

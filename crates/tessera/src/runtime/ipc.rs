@@ -107,6 +107,8 @@ pub(super) struct LiveState {
     settings: std::sync::RwLock<tessera_protocol::SettingsSnapshot>,
     system_status: std::sync::RwLock<tessera_protocol::SystemStatus>,
     frame_stats: std::sync::RwLock<tessera_protocol::FrameStatsSnapshot>,
+    retry_frames: std::sync::atomic::AtomicU64,
+    max_retry_streak: std::sync::atomic::AtomicU32,
     notifications: std::sync::Arc<std::sync::Mutex<tessera_desktop::notify::NotificationQueue>>,
     journal:
         std::sync::Arc<std::sync::Mutex<tessera_audit::AuditLog<tessera_audit::journal::Entry>>>,
@@ -322,6 +324,8 @@ impl LiveState {
             settings: std::sync::RwLock::new(tessera_protocol::SettingsSnapshot::default()),
             system_status: std::sync::RwLock::new(tessera_protocol::SystemStatus::default()),
             frame_stats: std::sync::RwLock::new(tessera_protocol::FrameStatsSnapshot::default()),
+            retry_frames: std::sync::atomic::AtomicU64::new(0),
+            max_retry_streak: std::sync::atomic::AtomicU32::new(0),
             notifications,
             journal,
             commands: channels.commands,
@@ -1060,6 +1064,13 @@ impl LiveState {
 
     /// Best-effort non-blocking publication of rolling frame telemetry so the
     /// realtime frame thread never contends with an IPC reader.
+    pub(super) fn record_retry(&self, streak: u32) {
+        self.retry_frames
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.max_retry_streak
+            .fetch_max(streak, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub(super) fn try_set_frame_stats(&self, snapshot: tessera_protocol::FrameStatsSnapshot) {
         if let Ok(mut guard) = self.frame_stats.try_write() {
             *guard = snapshot;
@@ -1183,10 +1194,42 @@ impl tessera_ipc::Handler for LiveState {
     }
 
     fn frame_stats(&self) -> tessera_protocol::FrameStatsSnapshot {
-        self.frame_stats
+        let mut snap = self
+            .frame_stats
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .clone();
+        snap.retry_frames = self.retry_frames.load(std::sync::atomic::Ordering::Relaxed);
+        snap.max_retry_streak = self
+            .max_retry_streak
+            .load(std::sync::atomic::Ordering::Relaxed);
+        snap
+    }
+
+    fn flight_recorder_start(
+        &self,
+        facets: u32,
+        duration_ms: u32,
+        trigger: Option<tessera_telemetry::FlightTrigger>,
+    ) -> Result<tessera_telemetry::FlightLease, String> {
+        let now_us = tessera_wayland::monotonic_ns() / 1_000;
+        tessera_telemetry::start_lease(facets, duration_ms, trigger, now_us)
+            .ok_or_else(|| "at least one valid telemetry facet must be requested".into())
+    }
+
+    fn flight_recorder_snapshot(
+        &self,
+        lease_id: u64,
+        stop: bool,
+        metadata_only: bool,
+    ) -> Result<tessera_telemetry::FlightSnapshot, String> {
+        let now_us = tessera_wayland::monotonic_ns() / 1_000;
+        tessera_telemetry::snapshot_lease(lease_id, stop, metadata_only, now_us)
+            .ok_or_else(|| format!("no active flight recorder lease matching id {lease_id}"))
+    }
+
+    fn flight_recorder_stop(&self, lease_id: u64) -> bool {
+        tessera_telemetry::stop_lease(lease_id)
     }
 
     fn authorize_interaction_domain_action(

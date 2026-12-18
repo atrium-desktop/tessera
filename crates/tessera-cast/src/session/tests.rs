@@ -116,6 +116,7 @@ fn options(timeout: Duration) -> SessionOptions {
         timeout,
         fps: 30,
         source: MediaSource::Pattern,
+        virtual_source: false,
         duration: None,
         max_frames: None,
         // Handshake only: these tests are about the radio lifecycle, and the

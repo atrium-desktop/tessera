@@ -217,14 +217,22 @@ fn the_trace_covers_both_directions_of_the_whole_exchange() {
 }
 
 #[test]
-fn an_initiator_source_drives_m3_and_m5_then_waits_for_setup() {
-    // The reference Android sink answered OPTIONS and then waited 30 s for
-    // the source to send M3. After M5 the sink drives the trigger and SETUP;
-    // sending M7 from the source made it close.
+fn an_initiator_source_drives_m3_m4_and_m5_then_waits_for_setup() {
+    // Source-driven WFD exchange: M1 OPTIONS -> M3 GET_PARAMETER -> M4
+    // SET_PARAMETER (parameters + echoed wfd_client_rtp_ports) -> M5
+    // SET_PARAMETER (wfd_trigger_method: SETUP), then the sink drives SETUP
+    // and PLAY. Android 10 stagefright/1.1 drops the connection after SETUP
+    // if M3 is empty or M4/M5 are merged without wfd_client_rtp_ports.
     let sink = ScriptedSink::new(vec![
         RtspMessage::status(200, "OK", 1, Vec::new()),
-        RtspMessage::status(200, "OK", 2, Vec::new()),
+        RtspMessage::status(
+            200,
+            "OK",
+            2,
+            b"wfd_client_rtp_ports: RTP/AVP/UDP;unicast 15550 0 mode=play\r\n".to_vec(),
+        ),
         RtspMessage::status(200, "OK", 3, Vec::new()),
+        RtspMessage::status(200, "OK", 4, Vec::new()),
         request(Method::Setup, 5, Vec::new()),
     ]);
     let recorder = sink.recorder();
@@ -250,7 +258,7 @@ fn an_initiator_source_drives_m3_and_m5_then_waits_for_setup() {
         )),
         "M3 GET_PARAMETER is missing: {written:?}"
     );
-    let set_parameters = written
+    let set_parameters: Vec<_> = written
         .iter()
         .filter(|message| {
             matches!(
@@ -261,19 +269,25 @@ fn an_initiator_source_drives_m3_and_m5_then_waits_for_setup() {
                 }
             )
         })
-        .count();
-    assert_eq!(set_parameters, 1, "M5 only: {written:?}");
+        .collect();
+    assert_eq!(
+        set_parameters.len(),
+        2,
+        "M4 (parameters) + M5 (SETUP trigger): {written:?}"
+    );
+    let m4_body = String::from_utf8_lossy(&set_parameters[0].body);
     assert!(
-        written.iter().any(|message| {
-            String::from_utf8_lossy(&message.body).contains("wfd_video_formats")
-        }),
-        "M5 must advertise the source parameters"
+        m4_body.contains("wfd_video_formats"),
+        "M4 must advertise the source parameters: {m4_body}"
     );
     assert!(
-        written.iter().any(|message| {
-            String::from_utf8_lossy(&message.body).contains("wfd_trigger_method: SETUP")
-        }),
-        "M5 must carry the SETUP trigger"
+        m4_body.contains("wfd_client_rtp_ports: RTP/AVP/UDP;unicast 15550 0 mode=play"),
+        "M4 must echo the sink's wfd_client_rtp_ports: {m4_body}"
+    );
+    let m5_body = String::from_utf8_lossy(&set_parameters[1].body);
+    assert!(
+        m5_body.contains("wfd_trigger_method: SETUP"),
+        "M5 must carry the SETUP trigger: {m5_body}"
     );
 }
 

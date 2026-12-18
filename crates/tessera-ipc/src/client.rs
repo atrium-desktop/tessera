@@ -799,6 +799,69 @@ impl Client {
         }
     }
 
+    /// Arm the compositor's zero-overhead-when-off Flight Recorder (ADR-0329).
+    pub fn flight_recorder_start(
+        &mut self,
+        facets: u32,
+        duration_ms: u32,
+        trigger: Option<tessera_telemetry::FlightTrigger>,
+    ) -> io::Result<tessera_telemetry::FlightLease> {
+        write_msg(
+            &mut self.stream,
+            &Request::FlightRecorderStart {
+                facets,
+                duration_ms,
+                trigger,
+            },
+        )?;
+        match read_msg::<_, Response>(&mut self.stream)? {
+            Response::FlightRecorderLease { lease } => Ok(lease),
+            Response::Error { message } => Err(io::Error::other(message)),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("expected FlightRecorderLease, got {other:?}"),
+            )),
+        }
+    }
+
+    /// Snapshot (and optionally stop) an active Flight Recorder lease.
+    pub fn flight_recorder_snapshot(
+        &mut self,
+        lease_id: u64,
+        stop: bool,
+        metadata_only: bool,
+    ) -> io::Result<tessera_telemetry::FlightSnapshot> {
+        write_msg(
+            &mut self.stream,
+            &Request::FlightRecorderSnapshot {
+                lease_id,
+                stop,
+                metadata_only,
+            },
+        )?;
+        match read_msg::<_, Response>(&mut self.stream)? {
+            Response::FlightRecorderData { snapshot } => Ok(snapshot),
+            Response::Error { message } => Err(io::Error::other(message)),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("expected FlightRecorderData, got {other:?}"),
+            )),
+        }
+    }
+
+    /// Stop an active Flight Recorder lease immediately.
+    pub fn flight_recorder_stop(&mut self, lease_id: u64) -> io::Result<()> {
+        write_msg(&mut self.stream, &Request::FlightRecorderStop { lease_id })?;
+        match read_msg::<_, Response>(&mut self.stream)? {
+            Response::Ok => Ok(()),
+            Response::Error { message } => Err(io::Error::other(message)),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("expected Ok, got {other:?}"),
+            )),
+        }
+    }
+
     /// Apply one live-system control and return only after the compositor main
     /// loop reports the authoritative result.
     pub fn apply_system_action(&mut self, action: SystemAction) -> io::Result<()> {

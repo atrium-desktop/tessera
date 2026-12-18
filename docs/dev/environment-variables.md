@@ -47,7 +47,7 @@ nested instance, use the same name for startup and socket discovery.
 
 | Variable | Values | Purpose |
 |----------|--------|---------|
-| `TESSERA_PREVIEW` | `control-center`, `glance`, `vista`, `pivot`, `switcher` | **Opens the named surface at startup** and isolates dock state in a temporary sandbox. Bypasses `Super+S` and other keystrokes the host compositor captures in nested sessions. Presentation only. |
+| `TESSERA_PREVIEW` | `control-center`, `skylight`, `vista`, `pivot`, `switcher` | **Opens the named surface at startup** and isolates dock state in a temporary sandbox. Bypasses `Super+S` and other keystrokes the host compositor captures in nested sessions. Presentation only. |
 | `TESSERA_SETTINGS_TRACE_FRAMES` | `1` | Emits per-frame redraw and timing diagnostics from `tessera-settings`. |
 
 > [!NOTE]

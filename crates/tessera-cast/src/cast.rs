@@ -59,13 +59,15 @@ pub enum Opening {
 /// How far the source-driven exchange has progressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InitiatorPhase {
-    /// Waiting for the sink's `200` to our opening `OPTIONS`.
+    /// Waiting for the sink's `200` to our opening `OPTIONS` (M1).
     AwaitingOptionsReply,
-    /// Sent M3 `GET_PARAMETER`; waiting for M4.
-    AwaitingM4,
-    /// Sent M5 `SET_PARAMETER`; the sink now drives the trigger/`SETUP`.
-    AwaitingM6,
-    /// M5 is acknowledged; the sink's trigger and `SETUP` follow.
+    /// Sent M3 `GET_PARAMETER`; waiting for the sink's `200` with capabilities.
+    AwaitingM3Reply,
+    /// Sent M4 `SET_PARAMETER` with negotiated parameters; waiting for `200`.
+    AwaitingM4Reply,
+    /// Sent M5 `SET_PARAMETER` (`wfd_trigger_method: SETUP`); waiting for `200`.
+    AwaitingM5Reply,
+    /// M5 is acknowledged; the sink now drives `SETUP` (M6) and `PLAY` (M7).
     Done,
 }
 
@@ -360,29 +362,58 @@ fn handshake_with<S: Read + Write>(
             let acknowledged = matches!(inbound.start, StartLine::Status { code: 200, .. });
             let next = match (phase, acknowledged, cseq) {
                 (InitiatorPhase::AwaitingOptionsReply, true, Some(1)) => {
-                    let message = RtspMessage::request(Method::GetParameter, "*", 2, Vec::new());
+                    const M3_QUERY: &[u8] = b"wfd_video_formats\r\n\
+wfd_audio_codecs\r\n\
+wfd_content_protection\r\n\
+wfd_uibc_capability\r\n\
+wfd_coupled_sink\r\n\
+wfd_client_rtp_ports\r\n";
+                    let message = RtspMessage::request(
+                        Method::GetParameter,
+                        "rtsp://localhost/wfd1.0",
+                        2,
+                        M3_QUERY.to_vec(),
+                    );
                     transport.send(&message).map_err(CastError::Transport)?;
                     session.note_outbound(
                         &message,
                         vec!["M3 GET_PARAMETER (ask the sink for its parameters)".to_owned()],
                     );
-                    Some(InitiatorPhase::AwaitingM4)
+                    Some(InitiatorPhase::AwaitingM3Reply)
                 }
-                (InitiatorPhase::AwaitingM4, true, Some(2)) => {
+                (InitiatorPhase::AwaitingM3Reply, true, Some(2)) => {
                     let body = session
-                        .parameters_trigger_body()
+                        .parameters_body()
                         .map_err(|error| CastError::Session(error.to_string()))?;
-                    let message = RtspMessage::request(Method::SetParameter, "*", 3, body);
+                    let message = RtspMessage::request(
+                        Method::SetParameter,
+                        "rtsp://localhost/wfd1.0",
+                        3,
+                        body,
+                    );
                     transport.send(&message).map_err(CastError::Transport)?;
                     session.note_outbound(
                         &message,
-                        vec!["M5 SET_PARAMETER (source parameters + SETUP trigger)".to_owned()],
+                        vec!["M4 SET_PARAMETER (source parameters)".to_owned()],
                     );
-                    Some(InitiatorPhase::AwaitingM6)
+                    Some(InitiatorPhase::AwaitingM4Reply)
                 }
-                (InitiatorPhase::AwaitingM6, true, Some(3)) => {
-                    // M5 is acknowledged. The trigger (when requested) was part
-                    // of the M5 body; the sink drives SETUP and PLAY.
+                (InitiatorPhase::AwaitingM4Reply, true, Some(3)) => {
+                    let message = RtspMessage::request(
+                        Method::SetParameter,
+                        "rtsp://localhost/wfd1.0",
+                        4,
+                        b"wfd_trigger_method: SETUP\r\n".to_vec(),
+                    );
+                    transport.send(&message).map_err(CastError::Transport)?;
+                    session.note_outbound(
+                        &message,
+                        vec!["M5 SET_PARAMETER (SETUP trigger)".to_owned()],
+                    );
+                    Some(InitiatorPhase::AwaitingM5Reply)
+                }
+                (InitiatorPhase::AwaitingM5Reply, true, Some(4)) => {
+                    // M5 is acknowledged; the sink now drives SETUP (M6) and PLAY (M7).
                     Some(InitiatorPhase::Done)
                 }
                 _ => None,

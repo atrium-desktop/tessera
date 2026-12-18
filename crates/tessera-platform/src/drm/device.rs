@@ -224,12 +224,13 @@ impl DrmBackend {
         for key in &keys {
             if let Some(entry) = self.composite_fb_cache.remove(key) {
                 debug_assert_eq!(entry.users, 0, "destroying a referenced cache entry");
-                let card = self.card();
-                if let Err(error) = card.destroy_framebuffer(entry.framebuffer) {
-                    log::warn!("DRM: failed to destroy cached framebuffer: {error}");
-                }
-                if let Err(error) = card.close_buffer(entry.gem) {
-                    log::warn!("DRM: failed to close cached GEM handle: {error}");
+                if let Some(card) = self.card.as_ref() {
+                    if let Err(error) = card.destroy_framebuffer(entry.framebuffer) {
+                        log::warn!("DRM: failed to destroy cached framebuffer: {error}");
+                    }
+                    if let Err(error) = card.close_buffer(entry.gem) {
+                        log::warn!("DRM: failed to close cached GEM handle: {error}");
+                    }
                 }
             }
         }
@@ -242,12 +243,13 @@ impl DrmBackend {
         for key in &client_keys {
             if let Some(entry) = self.client_fb_cache.remove(key) {
                 debug_assert_eq!(entry.users, 0, "destroying a referenced client cache entry");
-                let card = self.card();
-                if let Err(error) = card.destroy_framebuffer(entry.framebuffer) {
-                    log::warn!("DRM: failed to destroy cached client framebuffer: {error}");
-                }
-                if let Err(error) = card.close_buffer(entry.gem) {
-                    log::warn!("DRM: failed to close cached client GEM handle: {error}");
+                if let Some(card) = self.card.as_ref() {
+                    if let Err(error) = card.destroy_framebuffer(entry.framebuffer) {
+                        log::warn!("DRM: failed to destroy cached client framebuffer: {error}");
+                    }
+                    if let Err(error) = card.close_buffer(entry.gem) {
+                        log::warn!("DRM: failed to close cached client GEM handle: {error}");
+                    }
                 }
             }
         }
@@ -262,8 +264,9 @@ impl DrmBackend {
             }));
         let keys = std::mem::take(&mut self.composite_fb_reap);
         for key in &keys {
-            if let Some(entry) = self.composite_fb_cache.remove(key) {
-                let card = self.card();
+            if let Some(entry) = self.composite_fb_cache.remove(key)
+                && let Some(card) = self.card.as_ref()
+            {
                 if let Err(error) = card.destroy_framebuffer(entry.framebuffer) {
                     log::warn!("DRM: failed to destroy stale cached framebuffer: {error}");
                 }
@@ -283,8 +286,9 @@ impl DrmBackend {
             }));
         let keys = std::mem::take(&mut self.client_fb_reap);
         for key in &keys {
-            if let Some(entry) = self.client_fb_cache.remove(key) {
-                let card = self.card();
+            if let Some(entry) = self.client_fb_cache.remove(key)
+                && let Some(card) = self.card.as_ref()
+            {
                 if let Err(error) = card.destroy_framebuffer(entry.framebuffer) {
                     log::warn!("DRM: failed to destroy stale cached client framebuffer: {error}");
                 }
@@ -312,7 +316,7 @@ impl DrmBackend {
         modifier: DrmModifier,
         format: DrmFourcc,
     ) -> Result<(control::framebuffer::Handle, BufferHandle), DrmError> {
-        let card = self.card();
+        let card = self.try_card()?;
         let gem = card.prime_fd_to_buffer(fd)?;
         let buffer = ImportedBuffer {
             size: (width, height),
@@ -869,7 +873,7 @@ impl DrmBackend {
             });
         }
 
-        let card = self.card();
+        let card = self.try_card()?;
         let gem = card.prime_fd_to_buffer(fd)?;
         let mut extra_planes: [Option<(BufferHandle, u32, u32)>; 3] = [None; 3];
         let mut extra_gems: [Option<BufferHandle>; 3] = [None; 3];
@@ -1477,10 +1481,14 @@ impl DrmBackend {
 
         // Complete-plane preflight (`[INV-ARCH-125]`): reject before touching
         // live scanout state if the driver declines the overlay swap.
-        if let Err(error) = self
-            .card()
-            .atomic_commit(AtomicCommitFlags::TEST_ONLY, request.clone())
-        {
+        let card = match self.try_card() {
+            Ok(card) => card,
+            Err(error) => {
+                self.release_overlay_scanout(overlay_scanout);
+                return Err(error);
+            }
+        };
+        if let Err(error) = card.atomic_commit(AtomicCommitFlags::TEST_ONLY, request.clone()) {
             self.release_overlay_scanout(overlay_scanout);
             let mapped = self.commit_error(error);
             return Err(match mapped {
@@ -1490,8 +1498,8 @@ impl DrmBackend {
         }
 
         let flags = AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT;
-        let commit_started = self.card().commit_timestamp();
-        if let Err(error) = self.card().atomic_commit(flags, request) {
+        let commit_started = card.commit_timestamp();
+        if let Err(error) = card.atomic_commit(flags, request) {
             self.release_overlay_scanout(overlay_scanout);
             let cursor_rejected = !commit_error_is_transient(&error)
                 && (self.cursor_state.is_some() || self.cursor_plane_active);
@@ -1733,7 +1741,7 @@ impl DrmBackend {
             );
         }
         if let Err(error) = self
-            .card()
+            .try_card()?
             .atomic_commit(AtomicCommitFlags::NONBLOCK, request)
         {
             let cursor_rejected = !commit_error_is_transient(&error)
@@ -1798,8 +1806,8 @@ impl DrmBackend {
         mapped
     }
 
-    pub(super) fn card(&self) -> &Card {
-        self.card.as_ref().expect("DRM card exists until drop")
+    pub(super) fn try_card(&self) -> Result<&Card, DrmError> {
+        self.card.as_ref().ok_or(DrmError::Inactive)
     }
 
     fn clone_dmabuf(

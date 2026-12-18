@@ -107,7 +107,7 @@ impl DrmBackend {
             return Ok(self.cursor_buffers[0].framebuffer);
         }
 
-        let card = self.card();
+        let card = self.try_card()?;
         let mut dumb = card.create_dumb_buffer(self.cursor_extent, DrmFourcc::Argb8888, 32)?;
         let pitch = dumb.pitch() as usize;
         {
@@ -153,12 +153,13 @@ impl DrmBackend {
             let Some(evicted) = self.cursor_buffers.pop() else {
                 break;
             };
-            let card = self.card();
-            if let Err(error) = card.destroy_framebuffer(evicted.framebuffer) {
-                log::warn!("DRM: failed to destroy evicted cursor framebuffer: {error}");
-            }
-            if let Err(error) = card.destroy_dumb_buffer(evicted.dumb) {
-                log::warn!("DRM: failed to destroy evicted cursor buffer: {error}");
+            if let Some(card) = self.card.as_ref() {
+                if let Err(error) = card.destroy_framebuffer(evicted.framebuffer) {
+                    log::warn!("DRM: failed to destroy evicted cursor framebuffer: {error}");
+                }
+                if let Err(error) = card.destroy_dumb_buffer(evicted.dumb) {
+                    log::warn!("DRM: failed to destroy evicted cursor buffer: {error}");
+                }
             }
         }
         Ok(framebuffer)

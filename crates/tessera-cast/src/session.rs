@@ -84,6 +84,9 @@ pub struct SessionOptions {
     pub opening: Opening,
     /// Capture and send AAC audio alongside the video stream.
     pub audio: bool,
+    /// When `source` is `Desktop`, request a virtual extend output instead of
+    /// mirroring the primary display. Defaults to `false` (mirroring).
+    pub virtual_source: bool,
     /// The PipeWire node to capture when `audio` is set.
     pub audio_source: AudioSourceKind,
     /// AAC bitrate in kbit/s (32..=512).
@@ -338,7 +341,13 @@ pub fn run_with_radio(
     // Start audio capture before the RTSP exchange so the sink's audio decoder
     // receives a small pre-roll at PLAY instead of starting on an empty pipe.
     let mut pre_roll_audio = if options.audio && options.ts_file.is_none() {
-        match AacCapture::start(options.audio_source, options.audio_bitrate_kbps) {
+        let started = match options.source {
+            MediaSource::Pattern => AacCapture::start_pattern_tone(options.audio_bitrate_kbps),
+            MediaSource::Desktop => {
+                AacCapture::start(options.audio_source, options.audio_bitrate_kbps)
+            }
+        };
+        match started {
             Ok(capture) => Some(capture),
             Err(error) => {
                 events(SessionEvent::AudioUnavailable(error));
@@ -514,21 +523,25 @@ pub fn run_with_radio(
                 rtcp,
                 config,
             ),
-            MediaSource::Desktop => match DesktopCaptureSource::open(options.fps, true) {
-                Ok(source) => stream(transport, &mut session, sender, source, audio, rtcp, config),
-                Err(error) => {
-                    events(SessionEvent::MediaFallback(error.to_string()));
-                    stream(
-                        transport,
-                        &mut session,
-                        sender,
-                        TestPatternSource::new(options.fps),
-                        audio,
-                        rtcp,
-                        config,
-                    )
+            MediaSource::Desktop => {
+                match DesktopCaptureSource::open(options.fps, options.virtual_source) {
+                    Ok(source) => {
+                        stream(transport, &mut session, sender, source, audio, rtcp, config)
+                    }
+                    Err(error) => {
+                        events(SessionEvent::MediaFallback(error.to_string()));
+                        stream(
+                            transport,
+                            &mut session,
+                            sender,
+                            TestPatternSource::new(options.fps),
+                            audio,
+                            rtcp,
+                            config,
+                        )
+                    }
                 }
-            },
+            }
         };
         stats
     };

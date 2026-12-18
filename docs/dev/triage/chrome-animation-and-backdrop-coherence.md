@@ -10,10 +10,11 @@ across `tessera-shell` and `tessera` (see
 [ADR-0181](../../adr/0181-canonical-chrome-prepass-seam-occlusion-elision-and-deferred-scanout-ownership.md),
 and [ADR-0217](../../adr/0217-idle-chrome-does-not-keep-the-frame-clock-and-hover-damage-is-bounded-by-the-component-that-owns-it.md)).
 
-> **Scope note.** This guide described the analytic-glass era until ADR-0213. Every
-> rule that referenced a capture, a blur cache key, or a material declaration has
-> been removed rather than reworded: those mechanisms no longer exist, so a rule
-> about them can only mislead. Chrome draws painted fills with a painted halo.
+> **Scope note.** Ordinary chrome (`Dock`, `ControlCenter`, `Skylight`, `Pivot`)
+> now runs out-of-process in `tessera-shell-client` (ADR-0297), and frosted /
+> liquid-glass backdrop materials are provided by `tessera-material` (ADR-0252,
+> ADR-0262). The pre-pass and frame-clock rules below still apply to every
+> `Chrome` implementation and to compositor-owned overlays.
 
 ---
 
@@ -156,12 +157,13 @@ let desktop_occluded = shell_requires_composition
     && live_previews.is_empty();
 ```
 
-- `Chrome::occludes_desktop` is asserted by the occluder itself (only
-  `ControlCenter`, and only once `canvas_alpha(reveal) == 255`); it is never
-  inferred from aggregate chrome alpha.
-- There is deliberately no "declared material" term. Chrome draws no material any
-  more (ADR-0213), so a component cannot declare a backdrop the compositor must
-  keep alive beneath it; the consumer set above is the complete list.
+- `Chrome::occludes_desktop` is asserted only by an opaque full-output
+  compositor-owned occluder; it is never inferred from aggregate chrome alpha
+  (translucent or out-of-process chrome such as `ControlCenter` returns
+  `false`).
+- Any surface that samples the desktop beneath it (live previews, frosted /
+  liquid-glass backdrop materials, overview thumbnails, screenshot scrims) must
+  prevent base-pass elision.
 - **Failure Mode**: eliding the base pass while *any* scene consumer is live
   renders uninitialized pixels (or the clear colour) where the desktop should be
   — a black or torn panel, not a subtle artefact. A new chrome surface that draws

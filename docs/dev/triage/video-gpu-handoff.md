@@ -100,21 +100,18 @@ TESSERA_PERF_REPORT_JSON=target/perf-report.json \
 
 For manual physical KMS checks on a spare VT, use `./scripts/run-drm-session.sh`
 and follow the [spare VT procedure](../verification/vt-drm-verification.md#keep-a-running-desktop-on-its-own-vt),
-inspecting `tessera --json frame-stats` and `/proc/<pid>/fdinfo` DRM engine
+inspecting `tessera --json system frame-stats` and `/proc/<pid>/fdinfo` DRM engine
 counters directly.
 
 ## Locate the first expansion
 
-1. Repeat a separate run with `--trace`. The runner writes `frames.jsonl`
-   for completed `recorded` stages. Match `record_start_mono_us` × 1000 to
-   the phase's `mono_ns` range. A final query can remain uncollected if
-   playback stops. The raw log contains the individual stages.
-   Join `damage.visibility` to
-   `tessera::cpu_frame` and `tessera::gpu_frame` by `assessment`. One
-   assessment can produce zero or multiple targets. Join late timestamp
-   records and flips by process and original `frame`. Use `image_index`
-   within a target lifetime for image reuse. `slot` identifies the query
-   resources. Never group separate stages as extra frames.
+1. Run with `TESSERA_LOG_FORMAT=json RUST_LOG=info,tessera.damage.assess=trace,tessera::cpu_frame=trace,tessera::gpu_frame=trace`
+   (or use `tessera diagnose` for live pacing/scanout/app-frame capture). Join
+   `damage.visibility` to `tessera::cpu_frame` and `tessera::gpu_frame` by
+   `assessment`. One assessment can produce zero or multiple targets. Join late
+   timestamp records and flips by process and original `frame`. Use
+   `image_index` within a target lifetime for image reuse. `slot` identifies the
+   query resources. Never group separate stages as extra frames.
 2. Compare stable surface `submitted_area` and `visible_area` in logical
    pixels. Account for other damage, scale, rotation and startup before
    comparing physical `damage_px` and `repaint_px`. Compare rectangle

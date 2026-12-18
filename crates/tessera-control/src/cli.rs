@@ -84,7 +84,7 @@ impl FromStr for Shell {
 
 impl Shell {
     pub fn generate(self, out: &mut dyn Write) {
-        let cmds = "run calc query display window workspace notification journal interaction-domain permissions config system vista events completions quit";
+        let cmds = "run calc query display window workspace notification journal interaction-domain permissions config system vista events doctor diagnose completions quit";
         match self {
             Self::Bash => {
                 let _ = writeln!(
@@ -223,6 +223,8 @@ fn main_help() -> String {
        permissions          Manage agent permissions and grants\n  \
        config               Validate or explicitly migrate the local Tessera configuration\n  \
        system               Inspect and control immediate live-system state\n  \
+       doctor               Run an instant health check on the live compositor session\n  \
+       diagnose             Capture live multi-facet telemetry and diagnose stutters or scanout issues\n  \
        vista             Toggle the window/workspace vista\n  \
        events               Stream coarse compositor state-change events\n  \
        completions          Print shell completions for the given shell to stdout\n  \
@@ -348,6 +350,11 @@ fn parse_command(args: &[String]) -> Result<Command, ParseError> {
         "system" => Ok(Command::System {
             command: parse_system(rest)?,
         }),
+        "doctor" => {
+            ensure_no_extra(rest, "doctor")?;
+            Ok(Command::Doctor)
+        }
+        "diagnose" => parse_diagnose(rest),
         "vista" => {
             ensure_no_extra(rest, "vista")?;
             Ok(Command::Vista)
@@ -374,6 +381,72 @@ fn parse_command(args: &[String]) -> Result<Command, ParseError> {
         }
         other => Err(usage_err(format!("unrecognized subcommand '{other}'"))),
     }
+}
+
+fn parse_diagnose(args: &[String]) -> Result<Command, ParseError> {
+    const HELP: &str = "Usage: tessera diagnose [stutter|direct-scanout|pacing|full] [--duration <1..=60>] [--facets <CSV>] [--out <PATH>]";
+    check_help(args, HELP)?;
+    let mut profile = tessera_telemetry::DiagnosticProfile::Stutter;
+    let mut profile_set = false;
+    let mut duration_secs: u32 = 10;
+    let mut facets: Option<u32> = None;
+    let mut out: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--duration" | "-d" => {
+                let raw = next_opt_val(args, &mut i, "--duration")?;
+                let secs: u32 = parse_val(raw, "duration")?;
+                if !(1..=60).contains(&secs) {
+                    return Err(ParseError::new(
+                        ParseErrorKind::InvalidValue,
+                        format!("duration must be in 1..=60 seconds, got {secs}"),
+                    ));
+                }
+                duration_secs = secs;
+            }
+            "--facets" => {
+                let raw = next_opt_val(args, &mut i, "--facets")?;
+                let parsed = tessera_telemetry::parse_facets_csv(raw)
+                    .map_err(|msg| ParseError::new(ParseErrorKind::InvalidValue, msg))?;
+                facets = Some(parsed);
+            }
+            "--out" | "-o" => {
+                let raw = next_opt_val(args, &mut i, "--out")?;
+                out = Some(PathBuf::from(raw));
+            }
+            arg if arg.starts_with('-') => {
+                return Err(usage_err(format!(
+                    "unrecognized option '{arg}' for diagnose"
+                )));
+            }
+            arg => {
+                if profile_set {
+                    return Err(usage_err(format!(
+                        "unexpected argument '{arg}' for diagnose"
+                    )));
+                }
+                profile = tessera_telemetry::DiagnosticProfile::from_name(arg).ok_or_else(|| {
+                    ParseError::new(
+                        ParseErrorKind::InvalidValue,
+                        format!(
+                            "unknown diagnostic profile '{arg}' (expected stutter, direct-scanout, pacing, or full)"
+                        ),
+                    )
+                })?;
+                profile_set = true;
+            }
+        }
+        i += 1;
+    }
+
+    Ok(Command::Diagnose {
+        profile,
+        duration_secs,
+        facets,
+        out,
+    })
 }
 
 fn ensure_no_extra(args: &[String], name: &str) -> Result<(), ParseError> {
@@ -1206,6 +1279,13 @@ pub enum Command {
     },
     System {
         command: Option<SystemCmd>,
+    },
+    Doctor,
+    Diagnose {
+        profile: tessera_telemetry::DiagnosticProfile,
+        duration_secs: u32,
+        facets: Option<u32>,
+        out: Option<PathBuf>,
     },
     Vista,
     Events,

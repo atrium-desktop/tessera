@@ -20,7 +20,7 @@ fn frame(stream_id: u64) -> StreamFramePayload {
 fn bare_server() -> Server {
     Server {
         _accept: thread::spawn(|| {}),
-        socket: crate::socket_paths::SocketGuard::bind(PathBuf::new())
+        _socket: crate::socket_paths::SocketGuard::bind(PathBuf::new())
             .expect("empty path is never a live socket"),
         subs: Arc::new(Mutex::new(HashMap::new())),
         journal_broadcaster: JournalBroadcaster::default(),

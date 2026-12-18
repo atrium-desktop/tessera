@@ -26,7 +26,7 @@ the other `docs/` sections; see the [documentation index](../index.md).
 | [Error Handling & Panic Discipline](error-handling.md) | Distinguishing recoverable errors from panics, lock poisoning recovery, and ratchet checks |
 | [PR Workflow & Review Gates](workflow.md) | Code-to-documentation trigger matrix, xtask validation gates, and commit hygiene |
 | [Design Language](design/index.md) | System-wide foundations, components, patterns, guidelines, tooling, and product surface specifications |
-| [Observability](observability.md) | The tracing-based logging seam, log levels, and `RUST_LOG` workflow |
+| [Observability](observability.md) | Structured logging (`RUST_LOG`), frame telemetry, and the native Flight Recorder (`tessera doctor` / `tessera diagnose`) |
 | [Development Environment Variables](environment-variables.md) | Contributor environment overrides for backend selection, nested UI debugging, asset dumps, and XDG isolation |
 | [Issue Triage](triage/index.md) | Case-based bug-attribution know-how: invariants, diagnostic recipes, and fix ownership |
 | [Engineering Standards](standards/README.md) | Universal meta-standards for taxonomy, ADRs, RFCs, testing, verification, runbooks, and postmortems |

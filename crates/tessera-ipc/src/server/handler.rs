@@ -99,6 +99,29 @@ pub trait Handler: Send + Sync {
     fn frame_stats(&self) -> tessera_protocol::FrameStatsSnapshot {
         tessera_protocol::FrameStatsSnapshot::default()
     }
+    /// Arm the compositor's native Flight Recorder with a bounded fail-closed
+    /// lease (ADR-0329).
+    fn flight_recorder_start(
+        &self,
+        _facets: u32,
+        _duration_ms: u32,
+        _trigger: Option<tessera_telemetry::FlightTrigger>,
+    ) -> Result<tessera_telemetry::FlightLease, String> {
+        Err("FlightRecorderStart is unavailable".into())
+    }
+    /// Snapshot (and optionally stop) an active Flight Recorder lease.
+    fn flight_recorder_snapshot(
+        &self,
+        _lease_id: u64,
+        _stop: bool,
+        _metadata_only: bool,
+    ) -> Result<tessera_telemetry::FlightSnapshot, String> {
+        Err("FlightRecorderSnapshot is unavailable".into())
+    }
+    /// Stop an active Flight Recorder lease and free its ring buffer.
+    fn flight_recorder_stop(&self, _lease_id: u64) -> bool {
+        false
+    }
     /// Resolve a named scope from configuration (ADR-0034). Returns `None`
     /// if the name is unknown; an explicitly named connection is refused.
     fn resolve_scope(&self, _name: &str) -> Option<Scope> {

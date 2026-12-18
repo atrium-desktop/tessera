@@ -169,7 +169,7 @@ use crate::journal::{JournalEntry, JournalSnapshot};
 /// and three-tier interactive picking (`PickKind::Workspace`, `PickResult::Workspace`).
 /// Version 46 (ADR-0328) adds explicit persistence opt-in (`remember_label` and
 /// `ConfirmPickResult::ConfirmedAndRemember`) to `Request::PickConfirm`.
-pub const PROTOCOL_VERSION: u32 = 46;
+pub const PROTOCOL_VERSION: u32 = 47;
 pub const WORKSPACE_STREAM_VERSION: u32 = 45;
 pub const SOUND_SETTINGS_VERSION: u32 = 44;
 pub const WORKSPACE_AUTHORITY_VERSION: u32 = 43;
@@ -1902,6 +1902,26 @@ pub enum Request {
     GetSystemStatus,
     /// Fetch rolling compositor frame-timing telemetry and recent slow frames.
     GetFrameStats,
+    /// Arm the compositor's zero-overhead-when-off Flight Recorder with a
+    /// server-capped fail-closed lease (ADR-0329).
+    FlightRecorderStart {
+        facets: u32,
+        duration_ms: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trigger: Option<tessera_telemetry::FlightTrigger>,
+    },
+    /// Snapshot (and optionally stop) an active Flight Recorder lease (ADR-0329).
+    FlightRecorderSnapshot {
+        lease_id: u64,
+        #[serde(default)]
+        stop: bool,
+        #[serde(default)]
+        metadata_only: bool,
+    },
+    /// Immediately stop an active Flight Recorder lease and free its buffer.
+    FlightRecorderStop {
+        lease_id: u64,
+    },
     /// Persist and apply one settings edit on the compositor main loop. The
     /// response confirms completion and carries the new revision.
     Settings {
@@ -2285,6 +2305,14 @@ pub enum Response {
     FrameStats {
         snapshot: FrameStatsSnapshot,
     },
+    /// Reply to [`Request::FlightRecorderStart`].
+    FlightRecorderLease {
+        lease: tessera_telemetry::FlightLease,
+    },
+    /// Reply to [`Request::FlightRecorderSnapshot`].
+    FlightRecorderData {
+        snapshot: tessera_telemetry::FlightSnapshot,
+    },
     SettingsApplied {
         receipt: SettingsReceipt,
     },
@@ -2464,6 +2492,8 @@ impl std::fmt::Debug for Response {
             Self::Settings { .. } => "Settings",
             Self::SystemStatus { .. } => "SystemStatus",
             Self::FrameStats { .. } => "FrameStats",
+            Self::FlightRecorderLease { .. } => "FlightRecorderLease",
+            Self::FlightRecorderData { .. } => "FlightRecorderData",
             Self::SettingsApplied { .. } => "SettingsApplied",
             Self::InteractionDomain { .. } => "InteractionDomain",
             Self::Observed { .. } => "Observed",
@@ -2638,6 +2668,12 @@ pub struct FrameStatsSnapshot {
     pub budget_miss_frames: u64,
     #[serde(default)]
     pub stall_frames: u64,
+    /// Cumulative presentation retries (e.g. transient KMS `EBUSY`).
+    #[serde(default)]
+    pub retry_frames: u64,
+    /// Longest consecutive streak of untracked backend retries observed.
+    #[serde(default)]
+    pub max_retry_streak: u32,
     #[serde(default)]
     pub last_path: String,
     #[serde(default)]

@@ -922,11 +922,6 @@ fn client_surface_order_keeps_each_window_tree_occluded_as_a_unit() {
     ];
     assert_eq!(server.client_surface_frame_order(), expected_order);
     assert_eq!(
-        server.toplevel_frame_order(),
-        expected_order,
-        "the compatibility API must not expose the old global role order"
-    );
-    assert_eq!(
         server
             .client_surface_frames()
             .iter()

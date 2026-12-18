@@ -2,7 +2,7 @@
 # Review changes here alongside the owning package manifest.
 
 [tessera]
-normal = ["optics-gfx", "optics-gfx-sys", "tessera-material", "optics-ui", "optics-ui-sys", "libc", "log", "serde", "serde_json", "sha2", "tessera-assets", "tessera-audio", "tessera-audit", "tessera-authority", "tessera-cast", "tessera-control", "tessera-composite", "tessera-config", "tessera-dbus", "tessera-design", "tessera-desktop", "tessera-env", "tessera-ipc", "tessera-launch-services", "tessera-network", "tessera-platform", "tessera-primitives", "tessera-protocol", "tessera-shell", "tessera-wallpaper", "tessera-wayland", "zeroize"]
+normal = ["optics-gfx", "optics-gfx-sys", "tessera-material", "optics-ui", "optics-ui-sys", "libc", "log", "serde", "serde_json", "sha2", "tessera-assets", "tessera-audio", "tessera-audit", "tessera-authority", "tessera-cast", "tessera-control", "tessera-composite", "tessera-config", "tessera-dbus", "tessera-design", "tessera-desktop", "tessera-env", "tessera-ipc", "tessera-launch-services", "tessera-network", "tessera-platform", "tessera-primitives", "tessera-protocol", "tessera-shell", "tessera-telemetry", "tessera-wallpaper", "tessera-wayland", "zeroize"]
 build = []
 dev = ["flate2", "tessera-image", "tempfile"]
 
@@ -32,7 +32,7 @@ build = []
 dev = []
 
 [tessera-platform]
-normal = ["ash", "drm", "optics-gfx", "input", "libc", "libseat", "log", "tessera-desktop", "tessera-primitives", "tessera-wayland-protocols", "udev"]
+normal = ["ash", "drm", "optics-gfx", "input", "libc", "libseat", "log", "tessera-desktop", "tessera-primitives", "tessera-telemetry", "tessera-wayland-protocols", "udev"]
 build = ["pkg-config"]
 dev = []
 
@@ -50,7 +50,7 @@ build = []
 dev = []
 
 [tessera-control]
-normal = ["serde", "serde_json", "tessera-authority", "tessera-config", "tessera-desktop", "tessera-env", "tessera-i18n", "tessera-ipc", "tessera-launch-services", "tessera-primitives", "tessera-protocol", "zeroize"]
+normal = ["serde", "serde_json", "tessera-authority", "tessera-config", "tessera-desktop", "tessera-env", "tessera-i18n", "tessera-ipc", "tessera-launch-services", "tessera-primitives", "tessera-protocol", "tessera-telemetry", "zeroize"]
 build = []
 dev = []
 
@@ -101,7 +101,7 @@ build = []
 dev = ["tempfile"]
 
 [tessera-ipc]
-normal = ["libc", "serde", "serde_json", "tessera-authority", "tessera-desktop", "tessera-primitives", "tessera-protocol", "zeroize"]
+normal = ["libc", "serde", "serde_json", "tessera-authority", "tessera-desktop", "tessera-primitives", "tessera-protocol", "tessera-telemetry", "zeroize"]
 build = []
 dev = ["tempfile"]
 
@@ -116,13 +116,13 @@ build = []
 dev = []
 
 [tessera-protocol]
-normal = ["serde", "serde_json", "tessera-authority", "tessera-desktop", "tessera-primitives", "zeroize"]
+normal = ["serde", "serde_json", "tessera-authority", "tessera-desktop", "tessera-primitives", "tessera-telemetry", "zeroize"]
 build = []
 dev = ["proptest", "tessera-audit"]
 
 [tessera-composite]
-# Structured damage diagnostics are emitted with tracing; the binary installs
-# the subscriber (ADR-0079, ADR-0230, ADR-0232).
+# Structured damage diagnostics are emitted through `log`; the binary installs
+# the logger through `tessera-env` (ADR-0079, ADR-0230, ADR-0232).
 normal = ["optics-gfx", "tessera-image", "libc", "log", "tessera-desktop", "tessera-primitives"]
 build = []
 dev = ["proptest", "serde", "serde_json"]
@@ -156,9 +156,9 @@ build = []
 dev = ["tessera-composite"]
 
 [tessera-wayland]
-# Structured damage diagnostics are emitted with tracing; the binary installs
-# the subscriber (ADR-0079, ADR-0230, ADR-0232).
-normal = ["libc", "log", "serde", "serde_json", "tessera-authority", "tessera-desktop", "tessera-primitives", "tessera-wayland-protocols", "xkbcommon"]
+# Structured damage diagnostics are emitted through `log` and hot-path probes
+# through `tessera-telemetry` (ADR-0079, ADR-0230, ADR-0232, ADR-0329).
+normal = ["libc", "log", "serde", "serde_json", "tessera-authority", "tessera-desktop", "tessera-primitives", "tessera-telemetry", "tessera-wayland-protocols", "xkbcommon"]
 build = ["pkg-config"]
 dev = ["proptest", "tempfile", "wayland-client", "wayland-protocols", "wayland-scanner"]
 
@@ -205,5 +205,10 @@ normal = []
 
 [tessera-audio]
 normal = ["crossbeam-queue", "log", "pipewire", "rustix"]
+build = []
+dev = []
+
+[tessera-telemetry]
+normal = ["serde"]
 build = []
 dev = []

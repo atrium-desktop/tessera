@@ -5,8 +5,8 @@
 //! The seam owns exactly the responsibilities enumerated by ADR-0147
 //! Decision 2, gated by the `check-bootstrap-admission` xtask:
 //!
-//! 1. **Observability assembly** — the process-global `tracing`
-//!    subscriber and the `log` bridge (ADR-0079).
+//! 1. **Observability assembly** — the process-global structured `log`
+//!    logger and `RUST_LOG` filter (ADR-0079).
 //! 2. **Runtime-environment resolution** — [`runtime_dir`] resolves
 //!    `$XDG_RUNTIME_DIR` with the absolute-path validation the XDG
 //!    basedir specification requires.
@@ -17,8 +17,8 @@
 //! The seam owns no business assembly (that is the composition root)
 //! and nothing that runs after the entry point hands control to `run()`.
 //!
-//! Filtering honors `RUST_LOG` as a `tracing_subscriber::EnvFilter`
-//! directive (for example `info,tessera_platform=debug`).
+//! Filtering honors `RUST_LOG` directives (for example
+//! `info,tessera_platform=debug`).
 //! `TESSERA_LOG_FORMAT=json` switches the console format to JSON for log
 //! aggregation; otherwise logs are written as human-readable text with
 //! ANSI color auto-detected from the TTY and `NO_COLOR`. Every process

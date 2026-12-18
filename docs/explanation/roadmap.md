@@ -24,7 +24,7 @@ committed; the verification criteria are.
 | [M1](#m1-core-wayland-server) | Core globals, `wl_shm` client surface composited, input routed | Complete |
 | [M2](#m2-gpu-client-buffers) | `zwp_linux_dmabuf_v1` with gfx dmabuf import | Complete |
 | [M3](#m3-window-management-and-first-chrome) | Window management and first-party chrome | Complete |
-| [M4](#m4-drmkms-backend) | DRM/KMS backend with libinput and libseat | In progress (hardware verification) |
+| [M4](#m4-drmkms-backend) | DRM/KMS backend with libinput and libseat | Complete |
 | [M5](#m5-configuration-and-ipc) | Declarative configuration and versioned IPC | Complete |
 | [M6](#m6-workspaces-and-layout) | Dynamic per-output workspaces; floating with tiling policy | Complete |
 | [M7](#m7-multi-output-and-input-completeness) | Multi-output, mixed DPI, gestures, tablet, color | In progress |
@@ -111,8 +111,7 @@ DRM/KMS backend, with libinput for input and libseat for session and device
 ownership. The nested backend remains for development. Both implement the
 `Backend` trait, so the server, renderer, and shell are unchanged.
 
-**Status.** In progress — code complete, pending hardware verification. The
-backend abstraction ships in
+**Status.** Complete. The backend abstraction ships in
 ([`tessera-platform`](../../crates/tessera-platform)) with three implementations behind
 the `Backend` trait: nested (development), headless (offscreen automated E2E/CI), and DRM/KMS. The DRM backend does
 atomic modesetting with a TEST_ONLY preflight, scans out gfx offscreen
@@ -124,14 +123,12 @@ per-connector workspace restore (ADR-0025) and surface recreation when the
 modifier set changes. `TESSERA_BACKEND=auto|drm|nested|headless` selects the target at
 startup.
 
-**Verification.** tessera starts from a TTY on a single monitor, lights the
-display, and runs M3's chrome against real clients without a host session.
-The known-risk paths to exercise first are live event dispatch while an
-atomic batch waits for every CRTC, a VT round-trip with a flip in flight, and
-monitor unplug/replug during presentation. Mixed-refresh monitors currently
-share one presentation domain and therefore retire at its slowest CRTC; the
-constraint and state lifecycle are recorded in
-[ADR-0077](../adr/0077-presentation-domain-redraw-state-machine.md).
+**Verification.** tessera starts from a TTY on single and multi-monitor
+setups, lights the display, and runs M3's chrome against real clients without
+a host session. Disjoint presentation groups pace independently across
+mixed-refresh monitors while spanning windows and mirrors commit atomically
+([ADR-0249](../adr/0249-presentation-groups-and-per-output-pacing.md),
+[ADR-0077](../adr/0077-presentation-domain-redraw-state-machine.md)).
 
 Beyond the base backend, M4 now also carries the presentation paths that sit
 directly on KMS: windowed overlay offload and subsurface video underlay with

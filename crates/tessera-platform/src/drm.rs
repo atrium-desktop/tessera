@@ -53,10 +53,8 @@ use input::event::gesture::{
     GesturePinchEvent, GesturePinchEventTrait, GestureSwipeEvent,
 };
 use input::event::keyboard::{KeyboardEvent, KeyboardEventTrait};
-#[allow(deprecated)]
 use input::event::pointer::{
-    Axis, AxisSource, PointerAxisEvent, PointerEvent, PointerEventTrait, PointerScrollEvent,
-    PointerScrollWheelEvent,
+    Axis, PointerEvent, PointerEventTrait, PointerScrollEvent, PointerScrollWheelEvent,
 };
 use input::event::tablet_tool::{
     ProximityState, TabletToolButtonEvent, TabletToolEvent, TabletToolEventTrait, TabletToolType,
@@ -852,6 +850,21 @@ impl FlipTiming {
         self.commit_to_flip.record(sample.commit_to_flip_us);
         self.intervals.record(sample.interval_us);
         self.latest = Some(sample);
+        if let Some(gap_record) = gap
+            && tessera_telemetry::is_enabled(tessera_telemetry::Facet::SCANOUT)
+        {
+            let now_us = crate::monotonic_time()
+                .map(|t| t.as_micros() as u64)
+                .or(gap_record.flip_mono_us)
+                .unwrap_or(0);
+            tessera_telemetry::record(tessera_telemetry::FlightEvent::vblank_gap(
+                now_us,
+                gap_record.interval_us,
+                u64::from(gap_record.sequence),
+                sample.commit_to_flip_us.unwrap_or(0),
+                gap_record.vblanks,
+            ));
+        }
         let render_fence = self.render_fence.take();
         let frame = self.gpu_sample.take();
         let frame_id = frame.map_or(0, |id| id.get());
@@ -1612,45 +1625,6 @@ fn sequence_axis<T: PointerScrollEvent>(
     }
 }
 
-#[allow(deprecated)]
-fn legacy_axis(
-    event: &PointerAxisEvent,
-    axis: Axis,
-    source: PointerAxisSource,
-    inverted: bool,
-    factor: f32,
-) -> PointerAxis {
-    if !event.has_axis(axis) {
-        return PointerAxis::default();
-    }
-    let raw = event.axis_value(axis) as f32;
-    let discrete = event
-        .axis_value_discrete(axis)
-        .map(|value| value.round() as i32)
-        .filter(|value| *value != 0);
-    let value = match (source, discrete) {
-        (PointerAxisSource::Wheel | PointerAxisSource::WheelTilt, Some(steps)) => {
-            steps as f32 * 10.0 * factor
-        }
-        _ => raw * factor,
-    };
-    PointerAxis {
-        value: (value != 0.0).then_some(value),
-        discrete,
-        stop: value == 0.0
-            && matches!(
-                source,
-                PointerAxisSource::Finger | PointerAxisSource::Continuous
-            ),
-        relative_direction: (value != 0.0).then_some(if inverted {
-            PointerAxisRelativeDirection::Inverted
-        } else {
-            PointerAxisRelativeDirection::Identical
-        }),
-        ..PointerAxis::default()
-    }
-}
-
 impl Backend for DrmBackend {
     fn size(&self) -> Size {
         let (width, height) = self.displays.size;
@@ -1837,10 +1811,13 @@ impl Backend for DrmBackend {
                         }
                         lut.extend_from_slice(&0u16.to_ne_bytes());
                     }
-                    match self.card().create_property_blob(&lut[..]) {
+                    let Some(card) = self.card.as_ref() else {
+                        return;
+                    };
+                    match card.create_property_blob(&lut[..]) {
                         Ok(value @ property::Value::Blob(id)) => {
                             if let Some(previous) = self.gamma_blob.replace(id) {
-                                let _ = self.card().destroy_property_blob(previous);
+                                let _ = card.destroy_property_blob(previous);
                             }
                             value
                         }
@@ -1859,17 +1836,17 @@ impl Backend for DrmBackend {
         if !touched {
             return;
         }
+        let Some(card) = self.card.as_ref() else {
+            return;
+        };
         // Property-only commit: no modeset, no page-flip event.
-        if let Err(error) = self
-            .card()
-            .atomic_commit(AtomicCommitFlags::empty(), request)
-        {
+        if let Err(error) = card.atomic_commit(AtomicCommitFlags::empty(), request) {
             log::warn!("drm: GAMMA_LUT commit failed: {error}");
         }
         if gains.is_none()
             && let Some(previous) = self.gamma_blob.take()
         {
-            let _ = self.card().destroy_property_blob(previous);
+            let _ = card.destroy_property_blob(previous);
         }
     }
 

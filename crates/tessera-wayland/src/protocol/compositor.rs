@@ -651,6 +651,20 @@ unsafe fn latch_staged_commit(
         if log::log_enabled!(target: crate::app_frame::TARGET, log::Level::Trace) {
             crate::app_frame::promoted(rec, now_ns, held_ns, acquire_ready);
         }
+        if tessera_telemetry::is_enabled(tessera_telemetry::Facet::APP_FRAME) {
+            let surface_id = if (*rec).resource.is_null() {
+                0
+            } else {
+                ffi::wl_resource_get_id((*rec).resource)
+            };
+            tessera_telemetry::record(tessera_telemetry::FlightEvent::app_promote(
+                now_ns / 1_000,
+                held_ns,
+                0,
+                surface_id,
+                acquire_ready,
+            ));
+        }
     }
 }
 

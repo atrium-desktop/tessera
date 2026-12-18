@@ -52,7 +52,7 @@ different protocol and must not be reintroduced.
 
 | Layer | Protocol / mechanism | Implemented in | Notes |
 |-------|----------------------|----------------|-------|
-| Radio / group | Wi-Fi Direct (P2P) through **iwd** | `radio/iwd.rs`, `discover.rs` | `RegisterDisplayService`, `RequestDiscovery`, `SimpleConfiguration.PushButton`, `Peer.Disconnect` |
+| Radio / group | Wi-Fi Direct (P2P) through **Kestrel**, **NetworkManager**, or **iwd** | `radio/kestrel.rs`, `radio/networkmanager.rs`, `radio/iwd.rs`, `discover.rs` | Kestrel `P2P`, NM `wifi-p2p`, or iwd `RegisterDisplayService` / `SimpleConfiguration` |
 | Discovery | P2P probe + **WFD IE** | iwd / WFD | **Not mDNS**; see §2.1 |
 | Control | **RTSP 1.0** (RFC 2326), WFD M1–M6, `SETUP`/`PLAY` | `wfd/rtsp.rs`, `wfd/session.rs`, `cast.rs` | source is the RTSP server on 7236 |
 | Parameters | WFD `text/parameters` (`wfd_video_formats`, `wfd_audio_codecs`, `wfd_client_rtp_ports`, `wfd_presentation_URL`, `wfd_trigger_method`, …) | `wfd/parameters.rs`, `wfd/session.rs` | never invent packed bitfields |
@@ -102,7 +102,7 @@ Screen Mirroring mode, and the host's P2P state.
                                         └────────────────────────┘
 
 tessera-castd
-  ├─ radio/iwd: enable P2P, register WFD source, discovery, group formation
+  ├─ radio/{kestrel,networkmanager,iwd}: enable P2P, register WFD source, discovery, group formation
   ├─ session: accept the sink on 7236, WFD handshake, media loop
   ├─ media: portal/PipeWire/VA-API or pattern; optional PipeWire audio
   └─ wfd: RTSP, parameters, TS, RTP, RTCP
@@ -294,7 +294,7 @@ codec the source cannot encode), the session continues video-only with a named
 
 ### 7.1 Video
 
-- **Pattern**: `assets/pattern_720p.h264`, a 1280×720 Constrained Baseline
+- **Pattern**: `crates/tessera-cast/assets/pattern_720p.h264`, a 1280×720 Constrained Baseline
   Level 3.1 IDR frame repeated at the requested frame rate. This is a Stage-0
   diagnostic source, not the final desktop source.
 - **Desktop**: `org.freedesktop.portal.ScreenCast` (v6) → PipeWire → normalized

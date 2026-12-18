@@ -12,6 +12,7 @@ build = "build.rs"
 [dependencies]
 tessera-desktop.workspace = true
 tessera-primitives.workspace = true
+tessera-telemetry.workspace = true
 tessera-wayland-protocols = { workspace = true }
 optics-gfx = { workspace = true }
 ash = { workspace = true }

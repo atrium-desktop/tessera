@@ -939,6 +939,63 @@ pub(super) fn drive_read_loop<H: Handler>(
                     }
                 }
             }
+            Request::FlightRecorderStart {
+                facets,
+                duration_ms,
+                trigger,
+            } => {
+                let scope = live_scope.resolve(handler);
+                if granted.query
+                    && scope.as_ref().is_some_and(|scope| {
+                        scope.permits_observation(ActorCapability::ObserveSystem)
+                    })
+                {
+                    match handler.flight_recorder_start(facets, duration_ms, trigger) {
+                        Ok(lease) => Response::FlightRecorderLease { lease },
+                        Err(message) => Response::Error { message },
+                    }
+                } else {
+                    Response::Error {
+                        message: "FlightRecorderStart requires the query capability".into(),
+                    }
+                }
+            }
+            Request::FlightRecorderSnapshot {
+                lease_id,
+                stop,
+                metadata_only,
+            } => {
+                let scope = live_scope.resolve(handler);
+                if granted.query
+                    && scope.as_ref().is_some_and(|scope| {
+                        scope.permits_observation(ActorCapability::ObserveSystem)
+                    })
+                {
+                    match handler.flight_recorder_snapshot(lease_id, stop, metadata_only) {
+                        Ok(snapshot) => Response::FlightRecorderData { snapshot },
+                        Err(message) => Response::Error { message },
+                    }
+                } else {
+                    Response::Error {
+                        message: "FlightRecorderSnapshot requires the query capability".into(),
+                    }
+                }
+            }
+            Request::FlightRecorderStop { lease_id } => {
+                let scope = live_scope.resolve(handler);
+                if granted.query
+                    && scope.as_ref().is_some_and(|scope| {
+                        scope.permits_observation(ActorCapability::ObserveSystem)
+                    })
+                {
+                    let _ = handler.flight_recorder_stop(lease_id);
+                    Response::Ok
+                } else {
+                    Response::Error {
+                        message: "FlightRecorderStop requires the query capability".into(),
+                    }
+                }
+            }
             Request::Settings {
                 action: tessera_protocol::SettingsAction::SetSounds { .. },
                 ..

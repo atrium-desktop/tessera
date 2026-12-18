@@ -391,8 +391,7 @@ pub struct Server {
     /// Owns the socket file's lifecycle: dropped after the accept thread
     /// shuts down, unlinks exactly the file this server bound (ADR-0147
     /// Decision 4). Never read; held for its Drop.
-    #[allow(dead_code)]
-    socket: crate::socket_paths::SocketGuard,
+    _socket: crate::socket_paths::SocketGuard,
     subs: Arc<Mutex<HashMap<SubId, SubscriptionLane>>>,
     journal_broadcaster: JournalBroadcaster,
     event_filter: Arc<Mutex<Option<EventFilter>>>,
@@ -565,7 +564,7 @@ impl Server {
         };
         Ok(Server {
             _accept: accept,
-            socket,
+            _socket: socket,
             subs,
             journal_broadcaster,
             event_filter,

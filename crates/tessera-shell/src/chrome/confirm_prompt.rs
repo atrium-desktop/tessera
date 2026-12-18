@@ -37,9 +37,8 @@ const PANEL_W: f32 = DEFAULT_MODAL_WIDTH;
 const PANEL_PAD: f32 = DEFAULT_MODAL_PAD;
 const TITLE_H: f32 = DEFAULT_TITLE_HEIGHT;
 const BODY_LINE_H: f32 = 18.0;
-const REMEMBER_GAP: f32 = 8.0;
-const REMEMBER_H: f32 = 28.0;
-const REMEMBER_BOX: f32 = 16.0;
+const REMEMBER_GAP: f32 = 12.0;
+const REMEMBER_H: f32 = 24.0;
 const BUTTON_H: f32 = DEFAULT_BUTTON_HEIGHT;
 const BUTTON_W: f32 = DEFAULT_BUTTON_WIDTH;
 const GRANT_ANSWERS: [ConfirmAnswer; 4] = [
@@ -81,7 +80,7 @@ impl PromptLayout {
             0.0
         };
         let panel_h =
-            PANEL_PAD + TITLE_H + 4.0 + body_h + remember_extra + 10.0 + BUTTON_H + PANEL_PAD;
+            PANEL_PAD + TITLE_H + 4.0 + body_h + remember_extra + 14.0 + BUTTON_H + PANEL_PAD;
         let panel = Rect {
             x: left + ((usable_w - panel_w) * 0.5).max(0.0),
             y: top + ((usable_h - panel_h) * 0.5).max(0.0),
@@ -265,12 +264,7 @@ impl ConfirmPrompt {
         }
         match self.style {
             ConfirmPickStyle::YesNo | ConfirmPickStyle::Desktop => {
-                if self.style == ConfirmPickStyle::YesNo
-                    && layout.remember.is_some_and(|rect| contains(rect, x, y))
-                {
-                    self.remember_checked = !self.remember_checked;
-                    out.scene_changed = true;
-                } else if contains(layout.cancel, x, y) {
+                if contains(layout.cancel, x, y) {
                     self.answer(ConfirmAnswer::Cancelled, out);
                 } else if contains(layout.accept, x, y) {
                     if self.style == ConfirmPickStyle::Desktop {
@@ -389,81 +383,27 @@ impl Chrome for ConfirmPrompt {
         if let (Some(remember_label), Some(remember_rect)) =
             (self.remember_label.as_deref(), layout.remember)
         {
-            let hovered = contains(remember_rect, cursor.0, cursor.1);
-            let row_bg = if hovered {
-                design.colors.application_surface_hover
-            } else {
-                optics_ui::Color::rgba(0, 0, 0, 0)
-            };
+            let label = ellipsize(
+                frame,
+                remember_label,
+                design.typography.label,
+                (remember_rect.w - 28.0).max(1.0),
+            );
             frame.place(
                 "tessera-confirm-prompt-remember",
-                &materials::chrome_place(
-                    remember_rect,
-                    optics_ui::LayoutOpts {
-                        bg: row_bg,
-                        corner_radii: optics_ui::CornerRadii::uniform(design.radii.control),
-                        padding: optics_ui::Insets::ZERO,
-                        ..materials::surface_layout()
-                    },
-                ),
-                |_| {},
-            );
-            let box_rect = Rect {
-                x: remember_rect.x + 4.0,
-                y: remember_rect.y + (remember_rect.h - REMEMBER_BOX) * 0.5,
-                w: REMEMBER_BOX,
-                h: REMEMBER_BOX,
-            };
-            let box_bg = if self.remember_checked {
-                design.colors.application_accent
-            } else {
-                design.colors.card_surface
-            };
-            frame.place(
-                "tessera-confirm-prompt-remember-box",
-                &materials::chrome_place(
-                    box_rect,
-                    optics_ui::LayoutOpts {
-                        bg: box_bg,
-                        corner_radii: optics_ui::CornerRadii::uniform(4.0),
-                        padding: optics_ui::Insets::ZERO,
-                        ..materials::surface_layout()
-                    },
-                ),
-                |frame| {
-                    if self.remember_checked {
-                        frame.centered(box_rect.w, box_rect.h, |frame| {
-                            frame.label_with(
-                                "✓",
-                                &optics_ui::LabelOpts {
-                                    size: design.typography.label,
-                                    ..Default::default()
-                                },
-                            );
-                        });
-                    }
+                &optics_ui::PlaceOpts {
+                    interactive: true,
+                    ..materials::chrome_place(remember_rect, materials::transparent())
                 },
-            );
-            let label_rect = Rect {
-                x: box_rect.x + box_rect.w + 8.0,
-                y: remember_rect.y,
-                w: (remember_rect.w - (box_rect.w + 16.0)).max(1.0),
-                h: remember_rect.h,
-            };
-            let label = ellipsize(frame, remember_label, design.typography.label, label_rect.w);
-            frame.place(
-                "tessera-confirm-prompt-remember-label",
-                &materials::chrome_place(label_rect, materials::transparent()),
                 |frame| {
-                    frame.row().with_opts(&stretch(label_rect)).show(|frame| {
-                        frame.label_with(
-                            &label,
-                            &optics_ui::LabelOpts {
-                                size: design.typography.label,
-                                ..Default::default()
-                            },
-                        );
-                    });
+                    frame
+                        .row()
+                        .with_opts(&stretch(remember_rect))
+                        .show(|frame| {
+                            if frame.checkbox(&label, &mut self.remember_checked) {
+                                out.scene_changed = true;
+                            }
+                        });
                 },
             );
         }
@@ -818,8 +758,14 @@ mod tests {
 
     #[test]
     fn remember_checkbox_defaults_unchecked_and_toggles_explicitly() {
+        let mut ui = optics_ui::Ui::headless().unwrap();
         let mut prompt = ConfirmPrompt::new();
         let display = (1280.0, 800.0);
+        let workspaces = crate::WorkspaceSnapshot {
+            outputs: Vec::new(),
+        };
+        let i18n = Localizer::new("en-US");
+
         prompt.start_confirm_pick(ConfirmPickParams {
             remember_label: Some("Remember this choice".to_string()),
             ..params()
@@ -832,20 +778,34 @@ mod tests {
         prompt.key_char(&enter(), &mut out);
         assert_eq!(out.confirm_pick_answered, Some(ConfirmAnswer::Confirmed));
 
-        // Reopen: clicking the checkbox row opts in, then clicking Accept returns ConfirmedAndRemember.
+        // Reopen: clicking the native optics-ui checkbox toggles opt-in, then
+        // clicking Accept returns ConfirmedAndRemember.
         prompt.start_confirm_pick(ConfirmPickParams {
             remember_label: Some("Remember this choice".to_string()),
             ..params()
         });
+        let click_pos = (remember.x + 12.0, remember.y + remember.h * 0.5);
+        for (down, pressed, released) in [
+            (false, false, false),
+            (true, true, false),
+            (false, false, true),
+        ] {
+            let mut input = Input::new(display, 1.0 / 60.0);
+            input.set_cursor(click_pos.0, click_pos.1);
+            input.set_mouse_down(optics_ui::MouseButton::Left, down);
+            input.set_mouse_pressed(optics_ui::MouseButton::Left, pressed);
+            input.set_mouse_released(optics_ui::MouseButton::Left, released);
+            let mut out = ChromeEvents::default();
+            ui.frame(&input, |frame| {
+                prompt.render(frame, &input, &[], &workspaces, &i18n, &mut out);
+            });
+            if let Ok(snapshot) = ui.snapshot() {
+                ui.activate(&snapshot).unwrap();
+            }
+            assert_eq!(out.confirm_pick_answered, None);
+        }
+        assert!(prompt.remember_checked, "native optics checkbox toggled on");
         let mut out = ChromeEvents::default();
-        prompt.press_at(
-            remember.x + 12.0,
-            remember.y + remember.h * 0.5,
-            display,
-            &mut out,
-        );
-        assert_eq!(out.confirm_pick_answered, None);
-        assert!(prompt.confirm_pick_active());
         prompt.press_at(
             layout.accept.x + layout.accept.w * 0.5,
             layout.accept.y + layout.accept.h * 0.5,

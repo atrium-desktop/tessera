@@ -25,7 +25,7 @@ crates/
   tessera-dbus            minimal native D-Bus wire client and server runtime
   tessera-design          product design tokens, themes, and glass materials
   tessera-desktop         pure desktop state, windows, workspaces, layouts, and deterministic rules
-  tessera-env             shared process environment, tracing/log bridge, and runtime hygiene
+  tessera-env             shared process environment, structured log seam, and runtime hygiene
   tessera-i18n            locale negotiation and generated translated message tables (ADR-0283)
   tessera-idle            out-of-process idle detection and inhibition sidecar
   tessera-image           image decoding/encoding kernels (PNG/JPEG/WebP)
@@ -43,6 +43,7 @@ crates/
   tessera-settings        standalone desktop settings application
   tessera-shell           Optics UI host, chrome components and the shared application catalog
   tessera-shell-client    The supervised shell process (`tessera-shell`) hosting ordinary chrome (ADR-0297)
+  tessera-telemetry       zero-overhead-when-off native Flight Recorder and diagnostic analyzers (ADR-0329)
   tessera-wallpaper       desktop wallpaper and continuous parallax runtime
   tessera-wayland         Wayland protocol handlers and client state machines
   tessera-wayland-protocols generated Wayland C ABI interface tables

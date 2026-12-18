@@ -175,7 +175,7 @@ pub fn run(options: DaemonOptions) -> Result<(), String> {
     let mut notes = Vec::new();
     if inbound.is_blocked() {
         notes.push(format!(
-            "{}; add an ingress rule, e.g. sudo nft add rule inet filter input iifname \"wlan0-p2p*\" accept",
+            "{}; add an ingress rule, e.g. sudo nft add rule inet filter input iifname \"p2p-*\" accept",
             inbound.describe()
         ));
     } else if matches!(inbound, crate::firewall::InboundVerdict::Unverified(_)) {
@@ -518,6 +518,7 @@ fn connect(
         timeout: options.session_timeout,
         fps: options.fps,
         source: options.source,
+        virtual_source: false,
         duration: None,
         max_frames: None,
         stream_media: true,

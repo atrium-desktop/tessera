@@ -119,8 +119,10 @@ impl Server {
         events: &[tessera_primitives::input::InputEvent],
         keymap: &tessera_desktop::keybind::Keymap,
     ) -> Vec<tessera_desktop::keybind::Action> {
-        let _guard = ActiveSeatGuard::enter(self.state.as_mut(), HUMAN_SEAT)
-            .expect("bootstrap human seat must remain enabled");
+        let Some(_guard) = ActiveSeatGuard::enter(self.state.as_mut(), HUMAN_SEAT) else {
+            log::error!("bootstrap human seat unavailable during forward_input");
+            return Vec::new();
+        };
         self.forward_input_active(events, Some(keymap))
     }
 
@@ -138,8 +140,10 @@ impl Server {
         prepared_keys: &[Option<PreparedKeyboardEvent>],
         keymap: &tessera_desktop::keybind::Keymap,
     ) -> Vec<tessera_desktop::keybind::Action> {
-        let _guard = ActiveSeatGuard::enter(self.state.as_mut(), HUMAN_SEAT)
-            .expect("bootstrap human seat must remain enabled");
+        let Some(_guard) = ActiveSeatGuard::enter(self.state.as_mut(), HUMAN_SEAT) else {
+            log::error!("bootstrap human seat unavailable during forward_prepared_input");
+            return Vec::new();
+        };
         self.forward_input_active_with_prepared(events, Some(keymap), Some(prepared_keys))
     }
 

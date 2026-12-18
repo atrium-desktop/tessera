@@ -16,7 +16,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.0.123"
+version = "0.0.124"
 edition = "2024"
 # Workspace crates contain MIT-licensed source, including the bundled cursor
 # art under crates/tessera-assets/assets/cursors (original, generated in-tree).
@@ -34,6 +34,7 @@ tessera-ipc = { path = "crates/tessera-ipc" }
 tessera-dbus = { path = "crates/tessera-dbus" }
 tessera-wl-client = { path = "crates/tessera-wl-client" }
 tessera-protocol = { path = "crates/tessera-protocol" }
+tessera-telemetry = { path = "crates/tessera-telemetry" }
 tessera-audit = { path = "crates/tessera-audit" }
 # optics-gfx (rendering engine) + optics-ui (immediate-mode UI engine) Rust bindings.
 # Canonical and production builds statically link the Optics archives by default
@@ -70,10 +71,9 @@ tessera-material = { path = "crates/tessera-material", features = ["static"] }
 tessera-scene = { path = "crates/tessera-scene", features = ["static"] }
 
 # Observability: crates emit through the `log` facade; each binary installs a
-# `tracing`-based subscriber through the shared `tessera-env` crate, which
-# bridges `log::` records into structured spans and fields (ADR-0079).
-# Long-term this seam is also how the AI-adaptation phase subscribes to
-# compositor events.
+# structured logger through the shared `tessera-env` crate (ADR-0079), and
+# hot-path diagnostics use the zero-overhead-when-off `tessera-telemetry`
+# flight recorder (ADR-0329).
 log = "0.4"
 unicode-segmentation = "1.13"
 

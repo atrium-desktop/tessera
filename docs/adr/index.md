@@ -335,3 +335,4 @@ fit together, see [Architecture](../explanation/architecture.md).
 | [0326](0326-flexible-hot-zone-placement-and-overview-preview.md) | Flexible Hot Zone Placement and Overview Preview (supersedes [0308](0308-adaptive-hot-zones-and-notification-placement.md)) | Accepted |
 | [0327](0327-component-owned-motion-and-skylight-privacy-fusion.md) | Component-Owned Position-Aware Motion, Skylight Privacy Fusion, and Icon-Only Battery Reading (amends [0312](0312-glance-hud-moments-and-a-clicked-card.md), [0313](0313-privacy-indicator-outranks-every-presentation.md)) | Accepted |
 | [0328](0328-tiered-screencast-persistence-and-revocation.md) | Tiered ScreenCast Persistence, Explicit Consent Opt-In, and Central Revocation | Accepted |
+| [0329](0329-native-flight-recorder-and-intent-first-diagnostics.md) | Native Flight Recorder and Intent-First Live Diagnostics | Accepted |

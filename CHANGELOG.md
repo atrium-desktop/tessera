@@ -14,6 +14,32 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.124] - 2026-12-19
+
+### Added
+- Native zero-overhead-when-off Flight Recorder (`tessera-telemetry`), protocol
+  47 IPC leases (`FlightRecorderStart`, `FlightRecorderSnapshot`,
+  `FlightRecorderStop`), native Rust root-cause analyzers, and intent-first
+  live diagnostics commands (`tessera doctor` and
+  `tessera diagnose [stutter|direct-scanout|pacing|full]`) without restarting
+  the session ([ADR-0329](docs/adr/0329-native-flight-recorder-and-intent-first-diagnostics.md)).
+- Always-on `retry_frames` and `max_retry_streak` counters in
+  `FrameStatsSnapshot` (`tessera system frame-stats` and `tessera doctor`) so
+  untracked backend retry storms are immediately visible.
+
+### Changed
+- Split the `tessera-cast` Miracast WFD RTSP initiator exchange into explicit
+  M3 (`GET_PARAMETER` capability query), M4 (`SET_PARAMETER` source
+  parameters), and M5 (`SET_PARAMETER` `SETUP` trigger) phases, add
+  self-contained synthetic AAC audio for `--source pattern --audio`, and expand
+  `tessera-cast` media/session diagnostics and documentation.
+- Refine `ConfirmPrompt` spacing and layout in `tessera-shell`, drop unused
+  window-switcher/Wayland helpers, reduce the `tessera-platform` and
+  `tessera-wayland` panic baselines, and update `xtask/dependency-policy.toml`
+  and CI for `tessera-telemetry`.
+- Verify Optics pins against the latest published `v0.0.114` release and
+  regenerate the canonical `Cargo.lock`.
+
 ## [0.0.123] - 2026-12-18
 
 ### Added

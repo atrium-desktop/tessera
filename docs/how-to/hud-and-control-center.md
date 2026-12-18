@@ -6,27 +6,27 @@ appears in Skylight only when you ask for it or when something changes
 Open Control Center for quick settings and the tray, or Notifications for message history.
 Persistent settings live in the Settings application.
 
-## Glance at Status
+## Skylight Status
 
 All floating status appears in one place: Skylight, at its Hot Zone
 mount. By default that is the middle of the top screen edge, or the bottom
 edge when the Dock is on top. Move or remove it under
-[Settings → Hot Zones](../reference/settings.md#hot-zones) and the HUD
+[Settings → Hot Zones](../reference/settings.md#hot-zones) and Skylight
 follows. Nothing stays on screen while nothing is happening.
 
-With several monitors, the HUD and the rest of the desktop's chrome are on
+With several monitors, Skylight and the rest of the desktop's chrome are on
 the primary one, and it reports that screen's workspace.
 
-The HUD grows out of that edge in one of two forms, never both at once.
+Skylight grows out of that edge in one of two forms, never both at once.
 
 ### Moments
 
-When something changes, the HUD shows a single reading for about two seconds
+When something changes, Skylight shows a single reading for about two seconds
 and then folds away:
 
 - a hardware key or a host change: volume, brightness, a wireless link, a
   Bluetooth peripheral, the audio output, with a bar for levels;
-- the workspace changing on the screen the HUD is on, however it was switched
+- the workspace changing on the screen Skylight is on, however it was switched
   (a key, a swipe, Overview, a script): "Workspace 2/4" with a dot per
   workspace;
 - the battery crossing a `[battery] warn_at` threshold (see below).
@@ -36,7 +36,7 @@ replaces the current one, so two volume steps are one reading.
 
 ### The card
 
-Click the HUD's Hot Zone at the screen edge, or tap `Super` twice within 300
+Click Skylight's Hot Zone at the screen edge, or tap `Super` twice within 300
 milliseconds without pressing another key or a pointer button in between
 (`Super` shortcuts and `Super`-drag are not affected). The Hot Zone never
 opens on hover, so passing the pointer along the edge does nothing. The card
