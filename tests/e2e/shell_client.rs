@@ -529,7 +529,7 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
 
     // Observe the actual client geometry after live configuration changes.
     // The retained snapshot by itself must never present a banner.
-    use tessera_desktop::hot_zone::{HotZoneBinding, HotZoneSlot, HotZoneTarget};
+    use tessera_desktop::hot_zone::{Corner, HotZoneBinding, HotZonePlace, HotZoneTarget};
     use tessera_wayland::{ShellCommand, ShellPresentMode, ShellSurface};
     let cards = |s: &tessera_wayland::Server| {
         s.shell_backdrop_bodies()
@@ -546,7 +546,7 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
         pump_frames(&mut server, &mut shell, Duration::from_secs(3), |s| {
             cards(s)
                 .iter()
-                .any(|r| r[0] > 150. && r[0] < 260. && r[1] < 20.)
+                .any(|r| r[0] > 300. && r[0] < 420. && r[1] < 20.)
         }),
         Some(true),
         "no top banner: {:?}",
@@ -557,7 +557,7 @@ fn the_shell_docks_reserves_survives_a_stop_and_retires_cleanly() {
         let mut settings = handler.settings.lock().unwrap();
         settings.revision = 1;
         settings.hot_zones.bindings = Some(vec![HotZoneBinding::new(
-            HotZoneSlot::BottomLeft,
+            HotZonePlace::corner(Corner::BottomLeft),
             HotZoneTarget::Notifications,
         )]);
     }

@@ -361,22 +361,24 @@ impl DrmBackend {
             .find(|plane| {
                 plane.supports(layer.surface.drm_format, layer.surface.modifier)
                     && plane.supports_zpos(layer.zpos)
-                    && (layer.surface.acquire_fence < 0 || plane.props.in_fence_fd.is_some())
             })
             .ok_or(DrmError::ScanoutUnsupported)?;
         if layer.surface.fd < 0 {
             return Err(DrmError::ScanoutUnsupported);
         }
+        // Match `present_scanout`: never hand an unsignaled client acquire
+        // fence to KMS `atomic_commit(NONBLOCK)` (where `i915` can stall the
+        // compositor's realtime main thread); fall back to Vulkan compositing
+        // which awaits the fence asynchronously on the GPU queue. Omit
+        // `IN_FENCE_FD` once the fence is already signaled.
+        if layer.surface.acquire_fence >= 0
+            && !crate::sync::sync_file_is_signaled(layer.surface.acquire_fence)
+        {
+            return Err(DrmError::ScanoutUnsupported);
+        }
         let plane_handle = plane.handle;
         let borrowed_fd = unsafe { BorrowedFd::borrow_raw(layer.surface.fd) };
-        let dup_fence = if layer.surface.acquire_fence >= 0 {
-            unsafe { BorrowedFd::borrow_raw(layer.surface.acquire_fence) }
-                .try_clone_to_owned()
-                .map(Some)
-                .map_err(|_| DrmError::ScanoutUnsupported)?
-        } else {
-            None
-        };
+        let dup_fence = None;
         let scanout = self.import_scanout_client(
             borrowed_fd,
             ClientScanoutDesc {

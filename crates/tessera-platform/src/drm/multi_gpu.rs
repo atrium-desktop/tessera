@@ -740,6 +740,8 @@ impl SecondaryScanoutCard {
                 flip_identity: Rc::new(()),
                 submission_serial: 0,
                 modeset_done: false,
+                committed_props: None,
+                async_flip_unsupported: false,
             })
             .collect();
         let pending_staging_signals = (0..slots.len()).map(|_| None).collect();
@@ -918,11 +920,17 @@ impl SecondaryScanoutCard {
     }
 
     fn commit_ready_staged(&mut self, index: usize, frame: ReadyStagedFrame) {
+        let (mode_w, mode_h) = self.displays.outputs[index].mode.size();
         let scanout = PrimaryScanout {
             framebuffer: frame.framebuffer,
             gem: frame.gem,
             extra_gems: [None; 3],
             slot: frame.render_slot,
+            layout: (
+                self.displays.format,
+                DrmModifier::Linear,
+                (u32::from(mode_w), u32::from(mode_h)),
+            ),
             acquire_fence: None,
             ownership: PrimaryScanoutOwnership::Cached(CompositeFbKey::staging_sentinel()),
             lease: None,
@@ -1046,6 +1054,11 @@ impl SecondaryScanoutCard {
                         gem,
                         extra_gems: [None; 3],
                         slot: target.dmabuf.slot,
+                        layout: (
+                            format,
+                            DrmModifier::from(target.dmabuf.modifier),
+                            (target.dmabuf.width, target.dmabuf.height),
+                        ),
                         acquire_fence: target.dmabuf.acquire_fence.take(),
                         ownership: PrimaryScanoutOwnership::TransientCompositor,
                         lease: Some(target.lease),
@@ -1211,16 +1224,14 @@ impl SecondaryScanoutCard {
         if self.slots[index].pending || surface.fd < 0 {
             return Err(DrmError::Busy);
         }
-        let acquire_fence = if surface.acquire_fence >= 0 {
-            // SAFETY: the server lends a live sync_file for this request.
-            Some(
-                unsafe { BorrowedFd::borrow_raw(surface.acquire_fence) }
-                    .try_clone_to_owned()
-                    .map_err(|_| DrmError::ScanoutUnsupported)?,
-            )
-        } else {
-            None
-        };
+        // Match primary `present_scanout`: never pass an unsignaled client
+        // acquire fence into `atomic_commit(NONBLOCK)`; omit `IN_FENCE_FD`
+        // once already signaled.
+        if surface.acquire_fence >= 0 && !crate::sync::sync_file_is_signaled(surface.acquire_fence)
+        {
+            return Err(DrmError::ScanoutUnsupported);
+        }
+        let acquire_fence = None;
         let format =
             DrmFourcc::try_from(surface.drm_format).map_err(|_| DrmError::ScanoutUnsupported)?;
         let modifier = DrmModifier::from(surface.modifier);
@@ -1282,6 +1293,7 @@ impl SecondaryScanoutCard {
             gem,
             extra_gems,
             slot: 0,
+            layout: (format, modifier, imported.size),
             acquire_fence,
             ownership: PrimaryScanoutOwnership::TransientClient,
             lease: None,
@@ -1313,17 +1325,20 @@ impl SecondaryScanoutCard {
             return Err(DrmError::ScanoutUnsupported);
         }
 
-        request.add_property(
-            output.connector,
-            props.connector_crtc_id,
-            property::Value::CRTC(Some(output.crtc)),
-        );
-        request.add_property(output.crtc, props.crtc_mode_id, output.mode_blob);
-        request.add_property(
-            output.crtc,
-            props.crtc_active,
-            property::Value::Boolean(true),
-        );
+        let needs_modeset = targets_need_modeset(&self.slots, &[index]);
+        if needs_modeset {
+            request.add_property(
+                output.connector,
+                props.connector_crtc_id,
+                property::Value::CRTC(Some(output.crtc)),
+            );
+            request.add_property(output.crtc, props.crtc_mode_id, output.mode_blob);
+            request.add_property(
+                output.crtc,
+                props.crtc_active,
+                property::Value::Boolean(true),
+            );
+        }
         request.add_property(
             primary.handle,
             plane_props.fb_id,
@@ -1388,17 +1403,15 @@ impl SecondaryScanoutCard {
             &self.cursor_buffers,
         );
 
-        let needs_modeset = targets_need_modeset(&self.slots, &[index]);
-        let mut test_flags = AtomicCommitFlags::TEST_ONLY;
         if needs_modeset {
-            test_flags |= AtomicCommitFlags::ALLOW_MODESET;
-        }
-        if let Err(error) = self.card.atomic_commit(test_flags, request.clone()) {
-            Self::release_one_shot(&self.card, scanout);
-            // A secondary card owns no session state of its own: the backend
-            // that drives it records the master loss and suspends on its next
-            // commit, so classification stays pure here (ADR-0281).
-            return Err(commit_error(error));
+            let test_flags = AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET;
+            if let Err(error) = self.card.atomic_commit(test_flags, request.clone()) {
+                Self::release_one_shot(&self.card, scanout);
+                // A secondary card owns no session state of its own: the backend
+                // that drives it records the master loss and suspends on its next
+                // commit, so classification stays pure here (ADR-0281).
+                return Err(commit_error(error));
+            }
         }
 
         let mut flags = AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT;

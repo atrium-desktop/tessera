@@ -3,14 +3,14 @@
 use optics_ui::Rect;
 use tessera_desktop::{
     dock::DockPosition,
-    hot_zone::{EdgePosition, SheetAnchor},
+    hot_zone::{EdgeOffset, SheetAnchor},
 };
 
 pub(super) fn grows_up(anchor: SheetAnchor) -> bool {
     match anchor.edge {
         DockPosition::Top => false,
         DockPosition::Bottom => true,
-        DockPosition::Left | DockPosition::Right => anchor.position == EdgePosition::End,
+        DockPosition::Left | DockPosition::Right => anchor.at >= EdgeOffset::THREE_QUARTERS,
     }
 }
 

@@ -411,7 +411,12 @@ mod tests {
         let owned = Toast::new().band((1920.0, 1080.0), 2, halo).unwrap();
         assert_eq!(owned.h, bare.h + halo);
         assert_eq!(owned.x, bare.x - halo);
-        assert_eq!(bare.x + bare.w * 0.5, 1200.0);
+        let expected_center = tessera_desktop::hot_zone::edge_center_for_offset(
+            1920.0,
+            tessera_desktop::hot_zone::EdgeOffset::DEFAULT_TOP_CONTROLS,
+        )
+        .unwrap();
+        assert!((bare.x + bare.w * 0.5 - expected_center).abs() < 1.0);
         assert_eq!(owned.x + owned.w, bare.x + bare.w + halo);
         assert!(Toast::new().band((1920.0, 1080.0), 0, halo).is_none());
     }
@@ -419,36 +424,30 @@ mod tests {
     #[test]
     fn banners_follow_live_history_placement_independently_of_controls() {
         use tessera_desktop::{
-            dock::DockPosition::*, hot_zone::EdgePosition, settings::SettingsSnapshot,
+            dock::DockPosition::*,
+            hot_zone::{EdgeOffset, HotZoneBinding, HotZonePlace, HotZoneTarget},
+            settings::SettingsSnapshot,
         };
         let mut toast = Toast::new();
         let mut settings = SettingsSnapshot::default();
         let display = (1440., 1080.);
-        for (edge, position) in [
-            (Bottom, EdgePosition::End),
-            (Left, EdgePosition::Center),
-            (Right, EdgePosition::Start),
-            (Top, EdgePosition::Before),
+        for (edge, at) in [
+            (Bottom, EdgeOffset::END),
+            (Left, EdgeOffset::CENTER),
+            (Right, EdgeOffset::START),
+            (Top, EdgeOffset::QUARTER),
         ] {
-            use tessera_desktop::hot_zone::{HotZoneBinding, HotZoneSlot, HotZoneTarget};
-            settings.hot_zones.bindings = Some(vec![HotZoneBinding {
-                position,
-                ..HotZoneBinding::new(
-                    HotZoneSlot::from_dock_position(edge),
-                    HotZoneTarget::Notifications,
-                )
-            }]);
+            settings.hot_zones.bindings = Some(vec![HotZoneBinding::new(
+                HotZonePlace::edge(edge, at),
+                HotZoneTarget::Notifications,
+            )]);
             toast.update(ChromeUpdate::Settings(&settings));
             let (sheet, stack) = toast.layout(display, 8);
             let history = sheet_layout(
                 display,
                 Reserved::default(),
                 stack.height + 64.,
-                SheetAnchor {
-                    edge,
-                    position,
-                    corner: false,
-                },
+                SheetAnchor { edge, at },
             );
             assert_eq!(sheet.anchor, history.anchor);
             assert_eq!(sheet.card.x, history.card.x);

@@ -1072,15 +1072,22 @@ pub struct DockConfig {
     pub minimize_animation: tessera_desktop::dock::MinimizeAnimationStyle,
 }
 
-/// One user-configured Hot Zone binding entry under `[[hot_zones.binding]]` (ADR-0254).
+/// One user-configured Hot Zone binding entry under `[[hot_zones.binding]]`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HotZoneBindingConfig {
+    /// Edge to mount on (`top`, `bottom`, `left`, `right`). Mutually exclusive with `corner`.
     #[serde(default)]
-    pub position: tessera_desktop::hot_zone::EdgePosition,
+    pub edge: Option<tessera_desktop::dock::DockPosition>,
+    /// Normalized position along the edge (`0.0..=1.0`, default `0.5`). Valid only with `edge`.
+    #[serde(default)]
+    pub at: Option<tessera_desktop::hot_zone::EdgeOffset>,
+    /// Corner to mount on (`top-left`, `top-right`, `bottom-left`, `bottom-right`).
+    /// Mutually exclusive with `edge`.
+    #[serde(default)]
+    pub corner: Option<tessera_desktop::hot_zone::Corner>,
     #[serde(default)]
     pub secondary: Option<tessera_desktop::hot_zone::HotZoneTarget>,
-    pub slot: tessera_desktop::hot_zone::HotZoneSlot,
     pub target: tessera_desktop::hot_zone::HotZoneTarget,
     /// Optional trigger mode override; defaults to the target component's
     /// declared `default_trigger`.
@@ -1088,7 +1095,28 @@ pub struct HotZoneBindingConfig {
     pub trigger: Option<tessera_desktop::hot_zone::HotZoneTrigger>,
 }
 
-/// The `[hot_zones]` section: adaptive screen perimeter triggers (ADR-0308).
+impl HotZoneBindingConfig {
+    /// Resolve the configured `edge`/`at` or `corner` fields into a [`tessera_desktop::hot_zone::HotZonePlace`].
+    pub fn place(&self) -> Result<tessera_desktop::hot_zone::HotZonePlace, &'static str> {
+        match (self.edge, self.corner) {
+            (Some(edge), None) => Ok(tessera_desktop::hot_zone::HotZonePlace::edge(
+                edge,
+                self.at.unwrap_or_default(),
+            )),
+            (None, Some(corner)) => {
+                if self.at.is_some() {
+                    Err("only edge bindings accept 'at'")
+                } else {
+                    Ok(tessera_desktop::hot_zone::HotZonePlace::corner(corner))
+                }
+            }
+            (Some(_), Some(_)) => Err("specify either 'edge' or 'corner', not both"),
+            (None, None) => Err("specify either 'edge' or 'corner'"),
+        }
+    }
+}
+
+/// The `[hot_zones]` section: flexible screen perimeter triggers.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HotZonesConfig {
@@ -1096,12 +1124,11 @@ pub struct HotZonesConfig {
     /// reveal their bezel-flush affordance.
     #[serde(default = "default_hot_zone_proximity_px")]
     pub proximity_px: f32,
-    /// Continuous dwell duration (ms) for `Hover`-triggered slots.
+    /// Continuous dwell duration (ms) for `Hover`-triggered zones.
     #[serde(default = "default_hot_zone_hover_dwell_ms")]
     pub hover_dwell_ms: u32,
-    /// Explicit slot-to-component bindings (`[[hot_zones.binding]]`). When
-    /// `None`, the compositor uses the default perimeter mapping seeded
-    /// with `[dock] position`.
+    /// Explicit perimeter bindings (`[[hot_zones.binding]]`). When `None`, the
+    /// compositor uses the default perimeter mapping seeded with `[dock] position`.
     #[serde(default, rename = "binding")]
     pub bindings: Option<Vec<HotZoneBindingConfig>>,
 }
@@ -1137,14 +1164,16 @@ impl HotZonesConfig {
                 hover_dwell_ms: self.hover_dwell_ms,
                 bindings: entries
                     .iter()
-                    .map(|entry| tessera_desktop::hot_zone::HotZoneBinding {
-                        slot: entry.slot,
-                        position: entry.position,
-                        secondary: entry.secondary,
-                        target: entry.target,
-                        trigger: entry
-                            .trigger
-                            .unwrap_or_else(|| entry.target.capability().default_trigger),
+                    .filter_map(|entry| {
+                        let place = entry.place().ok()?;
+                        Some(tessera_desktop::hot_zone::HotZoneBinding {
+                            place,
+                            secondary: entry.secondary,
+                            target: entry.target,
+                            trigger: entry
+                                .trigger
+                                .unwrap_or_else(|| entry.target.capability().default_trigger),
+                        })
                     })
                     .collect(),
             },
@@ -1181,32 +1210,52 @@ impl HotZonesConfig {
                 "must be between 20 and 2000",
             ));
         }
+        if let Some(entries) = &self.bindings {
+            let mut place_error = false;
+            for entry in entries {
+                if let Err(msg) = entry.place() {
+                    diagnostics.push(Diagnostic::new(Some("hot_zones.binding".into()), msg));
+                    place_error = true;
+                }
+            }
+            if place_error {
+                return diagnostics;
+            }
+        }
         if let Err(err) = self.resolve(dock_position).validate() {
             match err {
-                tessera_desktop::hot_zone::HotZoneValidationError::DuplicateSlot { slot } => {
+                tessera_desktop::hot_zone::HotZoneValidationError::DuplicateCorner { corner } => {
                     diagnostics.push(Diagnostic::new(
                         Some("hot_zones.binding".into()),
-                        format!("duplicate hot-zone slot '{}'", slot.name()),
+                        format!("duplicate hot-zone corner '{}'", corner.name()),
                     ));
                 }
-                tessera_desktop::hot_zone::HotZoneValidationError::UnsupportedSlot {
-                    target,
-                    slot,
-                } => {
+                tessera_desktop::hot_zone::HotZoneValidationError::OverlappingEdge { edge } => {
                     diagnostics.push(Diagnostic::new(
                         Some("hot_zones.binding".into()),
                         format!(
-                            "component '{}' cannot be mounted on hot-zone slot '{}'",
-                            target.name(),
-                            slot.name()
+                            "hot-zone bindings on '{}' edge are too close together",
+                            edge.name()
                         ),
                     ));
                 }
-                tessera_desktop::hot_zone::HotZoneValidationError::CornerPosition => diagnostics
-                    .push(Diagnostic::new(
-                        Some("hot_zones.binding.position".into()),
-                        "only edges support multiple positions",
-                    )),
+                tessera_desktop::hot_zone::HotZoneValidationError::UnsupportedPlace {
+                    target,
+                    place,
+                } => {
+                    let place_name = match place {
+                        tessera_desktop::hot_zone::HotZonePlace::Edge { edge, .. } => edge.name(),
+                        tessera_desktop::hot_zone::HotZonePlace::Corner { corner } => corner.name(),
+                    };
+                    diagnostics.push(Diagnostic::new(
+                        Some("hot_zones.binding".into()),
+                        format!(
+                            "component '{}' cannot be mounted on hot-zone '{}'",
+                            target.name(),
+                            place_name
+                        ),
+                    ));
+                }
                 tessera_desktop::hot_zone::HotZoneValidationError::InvalidSecondary => diagnostics
                     .push(Diagnostic::new(
                         Some("hot_zones.binding.secondary".into()),
@@ -1215,7 +1264,7 @@ impl HotZonesConfig {
                 tessera_desktop::hot_zone::HotZoneValidationError::DuplicateDockBinding => {
                     diagnostics.push(Diagnostic::new(
                         Some("hot_zones.binding".into()),
-                        "only one hot-zone slot may bind the dock",
+                        "only one hot-zone binding may mount the dock",
                     ));
                 }
             }

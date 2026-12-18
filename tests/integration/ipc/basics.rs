@@ -303,7 +303,8 @@ fn settings_mutation_requires_session_capability_and_is_audited() {
 
 #[test]
 fn hot_zone_edits_require_their_own_scope_and_reject_conflicting_bindings() {
-    use tessera_desktop::hot_zone::{HotZoneBinding, HotZoneSlot, HotZoneTarget};
+    use tessera_desktop::dock::DockPosition;
+    use tessera_desktop::hot_zone::{HotZoneBinding, HotZonePlace, HotZoneTarget};
     let path = scratch();
     let handler = Arc::new(TestHandler::permissive(sample_windows()));
     let _server = Server::start(&path, Arc::clone(&handler)).unwrap();
@@ -314,7 +315,10 @@ fn hot_zone_edits_require_their_own_scope_and_reject_conflicting_bindings() {
     };
     let binding = HotZoneBinding {
         secondary: Some(HotZoneTarget::Notifications),
-        ..HotZoneBinding::new(HotZoneSlot::Right, HotZoneTarget::ControlCenter)
+        ..HotZoneBinding::new(
+            HotZonePlace::edge_center(DockPosition::Right),
+            HotZoneTarget::ControlCenter,
+        )
     };
     let edit = SettingsAction::SetHotZones {
         bindings: Some(vec![binding]),

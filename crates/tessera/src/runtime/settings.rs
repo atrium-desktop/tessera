@@ -561,10 +561,7 @@ pub(super) fn hot_zone_settings(
         }
     } else {
         HotZoneSettings {
-            dock_position: policy
-                .dock_slot()
-                .and_then(|s| s.as_dock_position())
-                .unwrap_or_default(),
+            dock_position: policy.dock_edge().unwrap_or_default(),
             bindings: None,
         }
     }

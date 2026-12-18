@@ -348,11 +348,11 @@ impl Shell {
         }
     }
 
-    /// Drain a Hot Zone summon emitted this frame (ADR-0254).
+    /// Drain a Hot Zone summon emitted this frame.
     pub fn take_hot_zone_summon(
         &mut self,
     ) -> Option<(
-        tessera_desktop::hot_zone::HotZoneSlot,
+        tessera_desktop::hot_zone::HotZonePlace,
         tessera_desktop::hot_zone::HotZoneTarget,
     )> {
         self.events.hot_zone_summons.pop_front()
@@ -426,9 +426,9 @@ impl Shell {
         }
     }
 
-    /// Summon the Dock on the given edge slot via its Hot Zone (ADR-0254).
-    pub fn summon_dock(&mut self, slot: tessera_desktop::hot_zone::HotZoneSlot) {
-        self.broadcast_command(ChromeCommand::SummonDock(slot));
+    /// Summon the Dock on the given edge via its Hot Zone.
+    pub fn summon_dock(&mut self, edge: tessera_desktop::dock::DockPosition) {
+        self.broadcast_command(ChromeCommand::SummonDock(edge));
         self.dirty = true;
     }
 

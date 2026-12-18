@@ -7,10 +7,7 @@ mod studio;
 mod zones;
 
 use super::illustration::{canvas_slot, visible_regions};
-use crate::{
-    SettingsHost,
-    kit::{Panel, Zone},
-};
+use crate::{SettingsHost, kit::Panel};
 pub(super) use images::Loader;
 use optics_gfx::{CanvasCommands, Image, ImageDrawOpts, rgba};
 use optics_ui::{Input, Rect, Snapshot, Ui};
@@ -21,19 +18,17 @@ pub(super) struct Panels {
     portrait: Option<Image>,
     pub(super) studio: Option<studio::Studio>,
     loaded: bool,
-    targets: Vec<(Zone, f32, f32)>,
+    zones: zones::Editor,
     dock: dock::Demo,
 }
 
 impl Panels {
-    pub(super) fn pick(&self, input: &Input) -> Option<Zone> {
-        let (x, y) = input.cursor();
-        self.targets
-            .iter()
-            .map(|&(zone, a, b)| (zone, (x - a).hypot(y - b)))
-            .filter(|(_, distance)| *distance <= 16.)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(zone, _)| zone)
+    pub(super) fn route_zones(&mut self, host: &mut SettingsHost, input: &Input) -> bool {
+        self.zones.route(host, input)
+    }
+
+    pub(super) fn zones_dragging(&self) -> bool {
+        self.zones.dragging()
     }
 
     pub(super) fn paint(
@@ -45,7 +40,6 @@ impl Panels {
         c: &CanvasCommands<'_>,
         scale: f32,
     ) -> bool {
-        self.targets.clear();
         if let Some(studio) = &mut self.studio {
             studio.viewport = None;
         }
@@ -64,14 +58,22 @@ impl Panels {
                 .dock
                 .advance(*style, *replay, input.dt(), host.reduced_motion());
         }
-        if let Panel::Zones { display, .. } = panel
-            && menu.is_none()
+        if let Panel::Zones {
+            selected,
+            policy,
+            preview_secondary,
+            replay,
+            ..
+        } = panel
         {
-            zones::markers(r.w, r.h, *display, |zone, x, y| {
-                if (slot.y..slot.y + slot.h).contains(&(y + r.y)) {
-                    self.targets.push((zone, x + r.x, y + r.y));
-                }
-            });
+            animate = self.zones.advance(
+                *selected,
+                policy,
+                *preview_secondary,
+                *replay,
+                input.dt(),
+                host.reduced_motion(),
+            );
         }
         for region in visible_regions(slot, menu) {
             if region.w <= 0. || region.h <= 0. {
@@ -85,8 +87,20 @@ impl Panels {
                 Panel::Zones {
                     display,
                     selected,
+                    empty_place,
                     policy,
-                } => zones::paint(c, r, *display, *selected, policy, self.wallpaper.as_ref()),
+                    preview_secondary,
+                    ..
+                } => self.zones.paint(
+                    c,
+                    r,
+                    *display,
+                    *selected,
+                    *empty_place,
+                    policy,
+                    *preview_secondary,
+                    self.wallpaper.as_ref(),
+                ),
                 Panel::Dock { style, .. } => self.dock.paint(c, r, *style, self.wallpaper.as_ref()),
                 Panel::Editor(_) => {
                     if let Some(studio) = &mut self.studio {
@@ -152,10 +166,7 @@ mod tests {
     use crate::app::illustration::bounds;
     use optics_gfx::{Canvas, CanvasPassOptions};
     use optics_ui::MouseButton;
-    use tessera_desktop::{
-        hot_zone::{EdgePosition, HotZoneSlot},
-        settings::SettingsSnapshot,
-    };
+    use tessera_desktop::{dock::DockPosition, hot_zone::HotZonePlace, settings::SettingsSnapshot};
     use tessera_i18n::Localizer;
 
     #[test]
@@ -179,7 +190,7 @@ mod tests {
                     .set_mouse_down(MouseButton::Left, n == 2)
                     .set_mouse_pressed(MouseButton::Left, n == 2)
                     .set_mouse_released(MouseButton::Left, n == 3);
-                host.zone_pick = panels.pick(&input);
+                panels.route_zones(&mut host, &input);
                 ui.frame(&input, |f| host.render(f, size, &i));
                 let snapshot = ui.snapshot().unwrap();
                 let session = canvas
@@ -196,18 +207,26 @@ mod tests {
                     let rect = bounds(&mut ui, host.panel.as_ref().unwrap().0).unwrap();
                     at = (rect.x + rect.w / 2., rect.y + rect.h / 2.);
                     if page == "hot-zones" {
-                        let &(_, x, y) = panels
-                            .targets
-                            .iter()
-                            .find(|(z, _, _)| *z == (HotZoneSlot::Left, EdgePosition::Center))
-                            .unwrap();
-                        at = (x, y);
+                        let s = panels.zones.screen_bounds().unwrap();
+                        // Click along the empty left edge of the mini screen.
+                        at = (s.x, s.y + s.h * 0.5);
                     }
                 }
             }
             match host.panel.take().unwrap().1 {
-                Panel::Zones { selected, .. } => {
-                    assert_eq!(selected, (HotZoneSlot::Left, EdgePosition::Center))
+                Panel::Zones {
+                    selected,
+                    empty_place,
+                    ..
+                } => {
+                    assert_eq!(selected, None);
+                    assert!(matches!(
+                        empty_place,
+                        Some(HotZonePlace::Edge {
+                            edge: DockPosition::Left,
+                            ..
+                        })
+                    ));
                 }
                 Panel::Dock { replay, .. } => assert!(replay),
                 Panel::Editor(None) => assert_eq!(page, "users"),

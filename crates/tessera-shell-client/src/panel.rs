@@ -84,22 +84,20 @@ impl Dispatch<TesseraShellPanelV1, ()> for App {
                 app.dirty = true;
             }
             tessera_shell_panel_v1::Event::SummonDock { slot } => {
-                use tessera_desktop::hot_zone::HotZoneSlot;
+                use tessera_desktop::dock::DockPosition;
                 use tessera_shell_panel_v1::HotZoneSlot as Wire;
                 let Ok(slot) = slot.into_result() else {
                     log::warn!("shell: unknown hot zone slot");
                     return;
                 };
-                app.shell.summon_dock(match slot {
-                    Wire::Top => HotZoneSlot::Top,
-                    Wire::Bottom => HotZoneSlot::Bottom,
-                    Wire::Left => HotZoneSlot::Left,
-                    Wire::Right => HotZoneSlot::Right,
-                    Wire::TopLeft => HotZoneSlot::TopLeft,
-                    Wire::TopRight => HotZoneSlot::TopRight,
-                    Wire::BottomLeft => HotZoneSlot::BottomLeft,
-                    Wire::BottomRight => HotZoneSlot::BottomRight,
-                });
+                let edge = match slot {
+                    Wire::Top => DockPosition::Top,
+                    Wire::Bottom => DockPosition::Bottom,
+                    Wire::Left => DockPosition::Left,
+                    Wire::Right => DockPosition::Right,
+                    _ => return,
+                };
+                app.shell.summon_dock(edge);
                 app.dirty = true;
             }
             tessera_shell_panel_v1::Event::DismissModal => {

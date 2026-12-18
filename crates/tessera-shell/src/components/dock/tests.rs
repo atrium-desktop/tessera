@@ -4,7 +4,7 @@
 use super::*;
 use crate::component::ChromeCommand;
 use tessera_desktop::app::{ApplicationTarget, Entry};
-use tessera_desktop::hot_zone::{HotZoneSlot, HotZoneSlotMask, HotZoneTrigger};
+use tessera_desktop::hot_zone::{Corner, HotZonePlace, HotZoneTrigger};
 use tessera_desktop::window::{SpaceUse, Window, WindowId};
 
 fn sample_entry(id: &str, name: &str) -> Entry {
@@ -42,13 +42,13 @@ fn dock_declares_edge_only_hot_zone_capability() {
     let cap = dock
         .hot_zone_capability()
         .expect("Dock must advertise HotZoneCapability");
-    assert_eq!(cap.allowed_slots, HotZoneSlotMask::EDGES);
+    assert!(!cap.allow_corners);
     assert_eq!(cap.default_trigger, HotZoneTrigger::Hover);
-    assert!(!cap.allowed_slots.contains(HotZoneSlot::TopLeft));
-    assert!(cap.allowed_slots.contains(HotZoneSlot::Top));
-    assert!(cap.allowed_slots.contains(HotZoneSlot::Bottom));
-    assert!(cap.allowed_slots.contains(HotZoneSlot::Left));
-    assert!(cap.allowed_slots.contains(HotZoneSlot::Right));
+    assert!(!cap.allows(HotZonePlace::corner(Corner::TopLeft)));
+    assert!(cap.allows(HotZonePlace::edge_center(DockPosition::Top)));
+    assert!(cap.allows(HotZonePlace::edge_center(DockPosition::Bottom)));
+    assert!(cap.allows(HotZonePlace::edge_center(DockPosition::Left)));
+    assert!(cap.allows(HotZonePlace::edge_center(DockPosition::Right)));
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn hidden_autohide_dock_has_zero_footprint_and_summons_via_hot_zone_command() {
 
     // Summoned by HotZone command on the Top edge.
     let mut events = ChromeEvents::default();
-    dock.command(&ChromeCommand::SummonDock(HotZoneSlot::Top), &mut events);
+    dock.command(&ChromeCommand::SummonDock(DockPosition::Top), &mut events);
     assert_eq!(dock.position, DockPosition::Top);
     assert_eq!(dock.autohide_idle, 0.0);
     assert!(!dock.dismiss_latched);

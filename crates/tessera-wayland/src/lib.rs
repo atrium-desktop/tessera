@@ -722,7 +722,16 @@ pub struct SurfaceRec {
     committed_syncobj_release: Option<extensions::SyncobjRelease>,
     /// Latest committed dma-buf held back while its explicit acquire fence is
     /// still unsignaled (ADR-0302 `[INV-ARCH-103]`).
+    /// Front advancing dma-buf commit held back until its explicit acquire fence
+    /// signals so a slow GPU client never stalls the compositor's 120 Hz render
+    /// pass (ADR-0302 `[INV-ARCH-103]`). Never evicted by a newer unsignaled
+    /// commit on client surfaces, preventing livelock under `IMMEDIATE` /
+    /// `MAILBOX` presentation when GPU render time exceeds CPU submit interval.
     staged_dmabuf: Option<StagedDmabufCommit>,
+    /// Back latest-wins dma-buf commit queued behind `staged_dmabuf` while the
+    /// front commit's acquire fence is still in flight. Slides into
+    /// `staged_dmabuf` as soon as the front commit promotes.
+    queued_staged_dmabuf: Option<StagedDmabufCommit>,
     pub(crate) frame_callbacks: Vec<*mut ffi::wl_resource>,
     pub(crate) pending_frame_callbacks: Vec<*mut ffi::wl_resource>,
     /// `wp_presentation_feedback` objects awaiting the frame that carries the
@@ -953,12 +962,20 @@ impl SurfaceRec {
         {
             staged.buffer = std::ptr::null_mut();
         }
+        if let Some(staged) = &mut self.queued_staged_dmabuf
+            && staged.buffer == resource
+        {
+            staged.buffer = std::ptr::null_mut();
+        }
     }
 
     fn forget_buffer_release_callback(&mut self, resource: *mut ffi::wl_resource) {
         self.pending_release_callbacks.retain(|&cb| cb != resource);
         self.current_release_callbacks.retain(|&cb| cb != resource);
         if let Some(staged) = &mut self.staged_dmabuf {
+            staged.release_callbacks.retain(|&cb| cb != resource);
+        }
+        if let Some(staged) = &mut self.queued_staged_dmabuf {
             staged.release_callbacks.retain(|&cb| cb != resource);
         }
     }
@@ -1012,6 +1029,7 @@ impl SurfaceRec {
             committed_syncobj_acquire: None,
             committed_syncobj_release: None,
             staged_dmabuf: None,
+            queued_staged_dmabuf: None,
             frame_callbacks: Vec::new(),
             pending_frame_callbacks: Vec::new(),
             presentation_feedback: Vec::new(),

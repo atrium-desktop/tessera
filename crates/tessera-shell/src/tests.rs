@@ -2028,7 +2028,7 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
             dt,
             180,
         );
-        shell.summon_dock(tessera_desktop::hot_zone::HotZoneSlot::Bottom);
+        shell.summon_dock(tessera_desktop::dock::DockPosition::Bottom);
         for _ in 0..20 {
             shell.prepare_frame(&input_at(display, dt, (960.0, 1040.0)));
             present(&mut shell);
@@ -2053,7 +2053,7 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
 
         // Summon again and move pointer away without pressing Escape: inactivity
         // timeout must auto-collapse and drain cleanly to zero composition.
-        shell.summon_dock(tessera_desktop::hot_zone::HotZoneSlot::Bottom);
+        shell.summon_dock(tessera_desktop::dock::DockPosition::Bottom);
         for _ in 0..20 {
             shell.prepare_frame(&input_at(display, dt, (960.0, 1040.0)));
             present(&mut shell);

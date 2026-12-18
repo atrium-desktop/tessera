@@ -62,10 +62,20 @@ pub(crate) fn spacer(f: &mut Frame, height: f32) {
         .show(|_| {});
 }
 
-pub(crate) type Zone = (
-    tessera_desktop::hot_zone::HotZoneSlot,
-    tessera_desktop::hot_zone::EdgePosition,
-);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ZoneEvent {
+    Hover {
+        binding: Option<usize>,
+        place: Option<tessera_desktop::hot_zone::HotZonePlace>,
+    },
+    Select(usize),
+    Move {
+        index: usize,
+        place: tessera_desktop::hot_zone::HotZonePlace,
+        dragging: bool,
+    },
+    SelectEmpty(tessera_desktop::hot_zone::HotZonePlace),
+}
 
 pub(crate) enum PortraitChange {
     Photo(Option<String>),
@@ -75,8 +85,11 @@ pub(crate) enum PortraitChange {
 pub(crate) enum Panel {
     Zones {
         display: (f32, f32),
-        selected: Zone,
+        selected: Option<usize>,
+        empty_place: Option<tessera_desktop::hot_zone::HotZonePlace>,
         policy: tessera_desktop::hot_zone::HotZonePolicy,
+        preview_secondary: bool,
+        replay: bool,
     },
     Dock {
         style: tessera_desktop::dock::MinimizeAnimationStyle,
@@ -98,7 +111,7 @@ pub(crate) struct Illustration {
 /// tokens, the localizer, the width of the page column, and the text scale.
 pub struct Kit<'a> {
     pub(crate) panel: std::cell::Cell<Option<(u64, Panel)>>,
-    pub(crate) zone_pick: Option<Zone>,
+    pub(crate) zone_event: Option<ZoneEvent>,
     pub(crate) portrait_status: Option<Message>,
     pub(crate) editor: Option<&'a std::cell::RefCell<crate::editor::Editor>>,
     pub(crate) illustration: std::cell::Cell<Option<Illustration>>,
@@ -231,7 +244,7 @@ impl<'a> Kit<'a> {
         Self {
             illustration: Default::default(),
             panel: Default::default(),
-            zone_pick: None,
+            zone_event: None,
             portrait_status: None,
             editor: None,
             palette,

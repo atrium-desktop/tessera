@@ -503,20 +503,30 @@ pub(crate) unsafe fn arm_staged_dmabuf_fence_watch(rec: *mut SurfaceRec) {
     }
 }
 
-/// Immediately retire any staged (never-presented) dma-buf commit on `rec`,
+/// Target slot where `apply_committed_buffer` placed a newly committed dma-buf
+/// whose acquire fence is still unsignaled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StagedDmabufTarget {
+    None,
+    Front,
+    Queued,
+}
+
+/// Immediately retire one staged (never-presented) dma-buf commit on `rec`,
 /// removing its epoll watch first, then releasing its `wl_buffer`, signaling
 /// release callbacks/syncobj, discarding its presentation feedback, and
-/// preserving its frame callbacks so the client is never starved. The caller
-/// replacing it with another buffer carries forward its damage
-/// (ADR-0302 `[INV-ARCH-103]`).
-unsafe fn retire_staged_dmabuf(rec: *mut SurfaceRec) -> StagedCommitDamage {
+/// preserving its frame callbacks so the client is never starved.
+///
+/// When `syncobj_release` is present and the superseded commit still carries an
+/// unsignaled acquire fence, transfer that fence to the release timeline so the
+/// client waits for its own in-flight GPU write before reusing the buffer
+/// (preventing tight spin-submits from starving the GPU queue).
+unsafe fn retire_staged_commit(
+    rec: *mut SurfaceRec,
+    mut staged: StagedDmabufCommit,
+    slot: &'static str,
+) -> StagedCommitDamage {
     unsafe {
-        if rec.is_null() {
-            return StagedCommitDamage::default();
-        }
-        let Some(mut staged) = (*rec).staged_dmabuf.take() else {
-            return StagedCommitDamage::default();
-        };
         if !staged.fence_event_source.is_null() {
             wl_event_source_remove(staged.fence_event_source);
             staged.fence_event_source = std::ptr::null_mut();
@@ -530,8 +540,21 @@ unsafe fn retire_staged_dmabuf(rec: *mut SurfaceRec) -> StagedCommitDamage {
                 ffi::wl_resource_destroy(cb);
             }
         }
+        let mut fence_transferred = false;
         if let Some(ref mut release) = staged.syncobj_release {
-            release.signal_completed();
+            let acquire_fd = staged.dmabuf.resolved_acquire_fence();
+            if acquire_fd >= 0 && !extensions::sync_file_is_signaled(acquire_fd) {
+                if release.try_signal(Some(acquire_fd)) {
+                    fence_transferred = true;
+                } else {
+                    release.signal_completed();
+                }
+            } else {
+                release.signal_completed();
+            }
+        }
+        if log::log_enabled!(target: crate::app_frame::TARGET, log::Level::Trace) {
+            crate::app_frame::superseded(rec, crate::monotonic_ns(), slot, fence_transferred);
         }
         // A superseded staged frame will never be presented: discard its
         // presentation feedback and forward its frame callbacks so the client
@@ -542,31 +565,55 @@ unsafe fn retire_staged_dmabuf(rec: *mut SurfaceRec) -> StagedCommitDamage {
     }
 }
 
-/// Promote a staged dma-buf commit into `rec`'s live buffer once its explicit
-/// acquire fence signals (or the bounded hold-back deadline expires).
-/// Returns `true` if a promotion occurred.
-pub(crate) unsafe fn promote_staged_dmabuf(rec: *mut SurfaceRec, now_ns: u64) -> bool {
+/// Immediately retire only the back (`queued_staged_dmabuf`) slot on `rec`,
+/// leaving the front (`staged_dmabuf`) commit advancing on its GPU fence.
+unsafe fn retire_queued_staged_dmabuf(rec: *mut SurfaceRec) -> StagedCommitDamage {
     unsafe {
         if rec.is_null() {
-            return false;
+            return StagedCommitDamage::default();
         }
-        let Some(staged) = (*rec).staged_dmabuf.as_ref() else {
-            return false;
+        let Some(staged) = (*rec).queued_staged_dmabuf.take() else {
+            return StagedCommitDamage::default();
         };
-        let acquire_ready = staged.dmabuf.is_acquire_ready();
+        retire_staged_commit(rec, staged, "queued")
+    }
+}
+
+/// Immediately retire all staged (never-presented) dma-buf commits on `rec`
+/// (both front and queued back slots), carrying forward their combined damage
+/// (ADR-0302 `[INV-ARCH-103]`).
+unsafe fn retire_staged_dmabuf(rec: *mut SurfaceRec) -> StagedCommitDamage {
+    unsafe {
+        if rec.is_null() {
+            return StagedCommitDamage::default();
+        }
+        let mut combined = match (*rec).staged_dmabuf.take() {
+            Some(staged) => retire_staged_commit(rec, staged, "front"),
+            None => StagedCommitDamage::default(),
+        };
+        if let Some(queued) = (*rec).queued_staged_dmabuf.take() {
+            let queued_damage = retire_staged_commit(rec, queued, "queued");
+            accumulate_damage(
+                &mut combined.rects,
+                &mut combined.full,
+                &queued_damage.rects,
+                queued_damage.full,
+            );
+        }
+        combined
+    }
+}
+
+/// Latch one staged dma-buf commit into `rec`'s live buffer state.
+unsafe fn latch_staged_commit(
+    rec: *mut SurfaceRec,
+    mut staged: StagedDmabufCommit,
+    panel: bool,
+    now_ns: u64,
+    acquire_ready: bool,
+) {
+    unsafe {
         let held_ns = now_ns.saturating_sub(staged.staged_at_ns);
-        // A stalled producer in the supervised shell cannot hold the output
-        // queue hostage. Until it signals the rest of the desktop stays usable.
-        let panel = !(*rec).shell_panel.is_null();
-        if !acquire_ready && (panel || held_ns < STAGED_DMABUF_HOLD_DEADLINE_NS) {
-            // If a deferred syncobj point just materialized into a sync_file,
-            // attach the zero-polling epoll watch now.
-            arm_staged_dmabuf_fence_watch(rec);
-            return false;
-        }
-        let Some(mut staged) = (*rec).staged_dmabuf.take() else {
-            return false;
-        };
         if !staged.fence_event_source.is_null() {
             wl_event_source_remove(staged.fence_event_source);
             staged.fence_event_source = std::ptr::null_mut();
@@ -604,7 +651,48 @@ pub(crate) unsafe fn promote_staged_dmabuf(rec: *mut SurfaceRec, now_ns: u64) ->
         if log::log_enabled!(target: crate::app_frame::TARGET, log::Level::Trace) {
             crate::app_frame::promoted(rec, now_ns, held_ns, acquire_ready);
         }
-        true
+    }
+}
+
+/// Promote a staged dma-buf commit into `rec`'s live buffer once its explicit
+/// acquire fence signals (or the bounded hold-back deadline expires).
+///
+/// When a back commit is queued in `queued_staged_dmabuf`, it slides into the
+/// front slot immediately after the front commit promotes, arms its epoll
+/// watch, and also promotes right away if its own fence has already signaled.
+/// Returns `true` if at least one promotion occurred.
+pub(crate) unsafe fn promote_staged_dmabuf(rec: *mut SurfaceRec, now_ns: u64) -> bool {
+    unsafe {
+        if rec.is_null() {
+            return false;
+        }
+        let panel = !(*rec).shell_panel.is_null();
+        let mut promoted = false;
+        while let Some(staged) = (*rec).staged_dmabuf.as_ref() {
+            let acquire_ready = staged.dmabuf.is_acquire_ready();
+            let held_ns = now_ns.saturating_sub(staged.staged_at_ns);
+            // A stalled producer in the supervised shell cannot hold the output
+            // queue hostage. Until it signals the rest of the desktop stays usable.
+            if !acquire_ready && (panel || held_ns < STAGED_DMABUF_HOLD_DEADLINE_NS) {
+                // If a deferred syncobj point just materialized into a sync_file,
+                // attach the zero-polling epoll watch now.
+                arm_staged_dmabuf_fence_watch(rec);
+                break;
+            }
+            let Some(staged) = (*rec).staged_dmabuf.take() else {
+                break;
+            };
+            latch_staged_commit(rec, staged, panel, now_ns, acquire_ready);
+            promoted = true;
+            if let Some(next) = (*rec).queued_staged_dmabuf.take() {
+                (*rec).staged_dmabuf = Some(next);
+                // Continue: if the newly slid commit is already ready (or past its
+                // deadline), promote it immediately; otherwise arm its epoll watch.
+                continue;
+            }
+            break;
+        }
+        promoted
     }
 }
 
@@ -916,7 +1004,7 @@ pub(crate) unsafe extern "C" fn surface_commit(
         if log::log_enabled!(target: crate::app_frame::TARGET, log::Level::Trace) {
             crate::app_frame::commit(rec, buffer_set, buffer);
         }
-        let staged_dmabuf = apply_committed_buffer(
+        let staged_target = apply_committed_buffer(
             rec,
             buffer,
             buffer_set,
@@ -927,16 +1015,52 @@ pub(crate) unsafe extern "C" fn surface_commit(
             damage_reported,
             geometry_revision_changed,
         );
+        let staged_dmabuf = staged_target != StagedDmabufTarget::None;
         let full_damage = damage_space_changed || unknown_full || appearance_changed;
-        if let Some(staged) = (*rec).staged_dmabuf.as_mut()
-            && (staged_dmabuf || !buffer_set || full_damage)
-        {
-            accumulate_damage(
-                &mut staged.damage.rects,
-                &mut staged.damage.full,
-                &frame_damage,
-                full_damage,
-            );
+        match staged_target {
+            StagedDmabufTarget::Front => {
+                if let Some(staged) = (*rec).staged_dmabuf.as_mut() {
+                    accumulate_damage(
+                        &mut staged.damage.rects,
+                        &mut staged.damage.full,
+                        &frame_damage,
+                        full_damage,
+                    );
+                }
+            }
+            StagedDmabufTarget::Queued => {
+                if let Some(queued) = (*rec).queued_staged_dmabuf.as_mut() {
+                    accumulate_damage(
+                        &mut queued.damage.rects,
+                        &mut queued.damage.full,
+                        &frame_damage,
+                        full_damage,
+                    );
+                }
+                if full_damage && let Some(front) = (*rec).staged_dmabuf.as_mut() {
+                    accumulate_damage(&mut front.damage.rects, &mut front.damage.full, &[], true);
+                }
+            }
+            StagedDmabufTarget::None => {
+                if !buffer_set || full_damage {
+                    if let Some(staged) = (*rec).staged_dmabuf.as_mut() {
+                        accumulate_damage(
+                            &mut staged.damage.rects,
+                            &mut staged.damage.full,
+                            &frame_damage,
+                            full_damage,
+                        );
+                    }
+                    if let Some(queued) = (*rec).queued_staged_dmabuf.as_mut() {
+                        accumulate_damage(
+                            &mut queued.damage.rects,
+                            &mut queued.damage.full,
+                            &frame_damage,
+                            full_damage,
+                        );
+                    }
+                }
+            }
         }
         if !staged_dmabuf {
             accumulate_committed_damage(&mut *rec, &frame_damage, full_damage);
@@ -1107,6 +1231,9 @@ unsafe extern "C" fn frame_resource_destroy(resource: *mut ffi::wl_resource) {
         (*rec).frame_callbacks.retain(|&f| f != resource);
         (*rec).pending_frame_callbacks.retain(|&f| f != resource);
         if let Some(staged) = (*rec).staged_dmabuf.as_mut() {
+            staged.frame_callbacks.retain(|&f| f != resource);
+        }
+        if let Some(staged) = (*rec).queued_staged_dmabuf.as_mut() {
             staged.frame_callbacks.retain(|&f| f != resource);
         }
     }
@@ -1728,6 +1855,17 @@ mod staged_dmabuf_tests {
             fence_event_source: std::ptr::null_mut(),
             staged_at_ns: 1,
         });
+        surface.queued_staged_dmabuf = Some(StagedDmabufCommit {
+            dmabuf: make_test_dmabuf(640, 480, -1),
+            buffer,
+            release_callbacks: vec![release, other_release],
+            syncobj_release: None,
+            frame_callbacks: Vec::new(),
+            presentation_feedback: Vec::new(),
+            damage: StagedCommitDamage::default(),
+            fence_event_source: std::ptr::null_mut(),
+            staged_at_ns: 2,
+        });
 
         surface.forget_dmabuf_resource(buffer);
         surface.forget_buffer_release_callback(release);
@@ -1739,9 +1877,15 @@ mod staged_dmabuf_tests {
         let staged = surface
             .staged_dmabuf
             .as_ref()
-            .expect("still holds the DMA-BUF");
+            .expect("still holds the front DMA-BUF");
         assert!(staged.buffer.is_null());
         assert_eq!(staged.release_callbacks, [other_release]);
+        let queued = surface
+            .queued_staged_dmabuf
+            .as_ref()
+            .expect("still holds the queued DMA-BUF");
+        assert!(queued.buffer.is_null());
+        assert_eq!(queued.release_callbacks, [other_release]);
     }
 
     #[test]
@@ -1778,6 +1922,17 @@ mod staged_dmabuf_tests {
                 fence_event_source: std::ptr::null_mut(),
                 staged_at_ns: 1,
             });
+            surface.queued_staged_dmabuf = Some(StagedDmabufCommit {
+                dmabuf: make_test_dmabuf(640, 480, -1),
+                buffer: std::ptr::null_mut(),
+                release_callbacks: Vec::new(),
+                syncobj_release: None,
+                frame_callbacks: Vec::new(),
+                presentation_feedback: Vec::new(),
+                damage: StagedCommitDamage::default(),
+                fence_event_source: std::ptr::null_mut(),
+                staged_at_ns: 2,
+            });
             surface.pending_alpha_multiplier = 0.5;
             surface_commit(client, resource);
 
@@ -1788,6 +1943,12 @@ mod staged_dmabuf_tests {
             assert!(
                 surface
                     .staged_dmabuf
+                    .as_ref()
+                    .is_some_and(|s| s.damage.full)
+            );
+            assert!(
+                surface
+                    .queued_staged_dmabuf
                     .as_ref()
                     .is_some_and(|s| s.damage.full)
             );
@@ -1873,5 +2034,195 @@ mod staged_dmabuf_tests {
         assert_eq!(surface.height, 1080);
         assert_eq!(surface.generation, 4);
         assert!(surface.staged_dmabuf.is_none());
+    }
+
+    #[test]
+    fn queued_staged_dmabuf_prevents_livelock_and_slides_forward_on_promotion() {
+        use tessera_primitives::Rect;
+
+        let mut surface = Box::new(SurfaceRec::new(std::ptr::null_mut()));
+        surface.mapped = true;
+        surface.width = 640;
+        surface.height = 480;
+        surface.generation = 1;
+        surface.dmabuf = Some(make_test_dmabuf(640, 480, -1));
+
+        let front_efd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        let queued_efd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        assert!(front_efd >= 0 && queued_efd >= 0);
+
+        let front_damage = Rect::new(0, 0, 100, 100);
+        let queued_damage = Rect::new(100, 100, 200, 200);
+        surface.staged_dmabuf = Some(StagedDmabufCommit {
+            dmabuf: make_test_dmabuf(1280, 720, front_efd),
+            buffer: std::ptr::null_mut(),
+            release_callbacks: Vec::new(),
+            syncobj_release: None,
+            frame_callbacks: Vec::new(),
+            presentation_feedback: Vec::new(),
+            damage: StagedCommitDamage {
+                rects: vec![front_damage],
+                full: false,
+            },
+            fence_event_source: std::ptr::null_mut(),
+            staged_at_ns: 1_000_000,
+        });
+        surface.queued_staged_dmabuf = Some(StagedDmabufCommit {
+            dmabuf: make_test_dmabuf(1920, 1080, queued_efd),
+            buffer: std::ptr::null_mut(),
+            release_callbacks: Vec::new(),
+            syncobj_release: None,
+            frame_callbacks: Vec::new(),
+            presentation_feedback: Vec::new(),
+            damage: StagedCommitDamage {
+                rects: vec![queued_damage],
+                full: false,
+            },
+            fence_event_source: std::ptr::null_mut(),
+            staged_at_ns: 9_000_000,
+        });
+
+        let rec: *mut SurfaceRec = surface.as_mut();
+        // Neither fence signaled yet: front stays intact and nothing promotes.
+        assert!(!unsafe { promote_staged_dmabuf(rec, 20_000_000) });
+        assert_eq!(surface.width, 640);
+        assert!(surface.staged_dmabuf.is_some());
+        assert!(surface.queued_staged_dmabuf.is_some());
+
+        // Signal front fence only: front promotes, queued slides into front slot.
+        let one: u64 = 1;
+        assert_eq!(
+            unsafe {
+                libc::write(
+                    front_efd,
+                    (&one as *const u64).cast::<c_void>(),
+                    std::mem::size_of::<u64>(),
+                )
+            },
+            8
+        );
+        assert!(unsafe { promote_staged_dmabuf(rec, 25_000_000) });
+        assert_eq!(surface.width, 1280);
+        assert_eq!(surface.height, 720);
+        assert_eq!(surface.generation, 2);
+        assert!(surface.staged_dmabuf.is_some());
+        assert!(surface.queued_staged_dmabuf.is_none());
+        assert_eq!(surface.staged_dmabuf.as_ref().unwrap().dmabuf.width, 1920);
+
+        // Signal the newly slid front fence: promotes cleanly and empties queue.
+        assert_eq!(
+            unsafe {
+                libc::write(
+                    queued_efd,
+                    (&one as *const u64).cast::<c_void>(),
+                    std::mem::size_of::<u64>(),
+                )
+            },
+            8
+        );
+        assert!(unsafe { promote_staged_dmabuf(rec, 35_000_000) });
+        assert_eq!(surface.width, 1920);
+        assert_eq!(surface.height, 1080);
+        assert_eq!(surface.generation, 3);
+        assert!(surface.staged_dmabuf.is_none());
+        assert!(surface.queued_staged_dmabuf.is_none());
+    }
+
+    #[test]
+    fn promote_advances_through_both_slots_when_queued_commit_is_already_ready() {
+        let mut surface = Box::new(SurfaceRec::new(std::ptr::null_mut()));
+        surface.mapped = true;
+        surface.width = 640;
+        surface.height = 480;
+        surface.generation = 1;
+        surface.dmabuf = Some(make_test_dmabuf(640, 480, -1));
+
+        surface.staged_dmabuf = Some(StagedDmabufCommit {
+            dmabuf: make_test_dmabuf(1280, 720, -1),
+            buffer: std::ptr::null_mut(),
+            release_callbacks: Vec::new(),
+            syncobj_release: None,
+            frame_callbacks: Vec::new(),
+            presentation_feedback: Vec::new(),
+            damage: StagedCommitDamage::default(),
+            fence_event_source: std::ptr::null_mut(),
+            staged_at_ns: 1_000,
+        });
+        surface.queued_staged_dmabuf = Some(StagedDmabufCommit {
+            dmabuf: make_test_dmabuf(1920, 1080, -1),
+            buffer: std::ptr::null_mut(),
+            release_callbacks: Vec::new(),
+            syncobj_release: None,
+            frame_callbacks: Vec::new(),
+            presentation_feedback: Vec::new(),
+            damage: StagedCommitDamage::default(),
+            fence_event_source: std::ptr::null_mut(),
+            staged_at_ns: 2_000,
+        });
+
+        let rec: *mut SurfaceRec = surface.as_mut();
+        assert!(unsafe { promote_staged_dmabuf(rec, 3_000) });
+        assert_eq!(surface.width, 1920);
+        assert_eq!(surface.height, 1080);
+        assert_eq!(surface.generation, 3);
+        assert!(surface.staged_dmabuf.is_none());
+        assert!(surface.queued_staged_dmabuf.is_none());
+    }
+
+    #[test]
+    fn retire_queued_preserves_front_slot_and_retire_all_merges_both_slots_damage() {
+        use tessera_primitives::Rect;
+
+        let mut surface = Box::new(SurfaceRec::new(std::ptr::null_mut()));
+        let front_rect = Rect::new(0, 0, 50, 50);
+        let queued_rect = Rect::new(60, 60, 40, 40);
+        let replacement_rect = Rect::new(120, 120, 30, 30);
+
+        let make_staged = |rect, staged_at_ns| StagedDmabufCommit {
+            dmabuf: make_test_dmabuf(640, 480, -1),
+            buffer: std::ptr::null_mut(),
+            release_callbacks: Vec::new(),
+            syncobj_release: None,
+            frame_callbacks: Vec::new(),
+            presentation_feedback: Vec::new(),
+            damage: StagedCommitDamage {
+                rects: vec![rect],
+                full: false,
+            },
+            fence_event_source: std::ptr::null_mut(),
+            staged_at_ns,
+        };
+
+        surface.staged_dmabuf = Some(make_staged(front_rect, 10_000));
+        surface.queued_staged_dmabuf = Some(make_staged(queued_rect, 20_000));
+
+        let rec: *mut SurfaceRec = surface.as_mut();
+        // Retiring only the queued back slot keeps the front slot and its
+        // original deadline timestamp completely untouched.
+        let mut carried = unsafe { retire_queued_staged_dmabuf(rec) };
+        assert_eq!(carried.rects, [queued_rect]);
+        assert!(surface.queued_staged_dmabuf.is_none());
+        assert_eq!(surface.staged_dmabuf.as_ref().unwrap().staged_at_ns, 10_000);
+
+        // Install a newer back slot carrying forward superseded damage.
+        accumulate_damage(
+            &mut carried.rects,
+            &mut carried.full,
+            &[replacement_rect],
+            false,
+        );
+        surface.queued_staged_dmabuf = Some(StagedDmabufCommit {
+            damage: carried,
+            ..make_staged(replacement_rect, 30_000)
+        });
+
+        // Full retirement merges damage from both front and back slots.
+        let combined = unsafe { retire_staged_dmabuf(rec) };
+        assert!(surface.staged_dmabuf.is_none());
+        assert!(surface.queued_staged_dmabuf.is_none());
+        assert!(!combined.full);
+        for rect in [front_rect, queued_rect, replacement_rect] {
+            assert!(combined.rects.contains(&rect));
+        }
     }
 }

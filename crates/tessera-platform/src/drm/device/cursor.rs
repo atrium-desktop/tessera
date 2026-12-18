@@ -26,6 +26,7 @@ impl DrmBackend {
 
     pub fn disable_hardware_cursor(&mut self) {
         self.cursor_state = None;
+        self.cursor_dirty = true;
         self.hardware_cursor_failed = true;
         let backoff = Self::HARDWARE_CURSOR_RETRY_BASE
             .saturating_mul(1 << self.hardware_cursor_failures.min(10))
@@ -173,7 +174,9 @@ impl DrmBackend {
             ));
         }
         let Some(cursor) = cursor else {
-            self.cursor_state = None;
+            if self.cursor_state.take().is_some() {
+                self.cursor_dirty = true;
+            }
             return Ok(());
         };
         let (width, height) = cursor.size;
@@ -206,6 +209,7 @@ impl DrmBackend {
                 hotspot: cursor.hotspot,
                 per_output: Vec::new(),
             });
+            self.cursor_dirty = true;
             return Ok(());
         }
 
@@ -262,6 +266,7 @@ impl DrmBackend {
             hotspot: cursor.hotspot,
             per_output,
         });
+        self.cursor_dirty = true;
         Ok(())
     }
 }

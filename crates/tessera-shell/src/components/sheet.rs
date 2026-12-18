@@ -5,7 +5,7 @@ use crate::widgets::motion::SpringParams;
 use optics_ui::Rect;
 use tessera_desktop::{
     dock::DockPosition,
-    hot_zone::{EdgePosition, SheetAnchor},
+    hot_zone::{EdgeOffset, SheetAnchor, edge_center_for_offset},
 };
 
 const WIDTH: f32 = 396.0;
@@ -65,15 +65,14 @@ pub(super) fn sheet_layout(
     let w = WIDTH.min(right - left);
     let h = natural_h.clamp(1.0, bottom - top);
     let align = |length: f32, start: f32, end: f32, size: f32| {
-        if anchor.corner {
-            match anchor.position {
-                EdgePosition::Start => start,
-                _ => end - size,
-            }
+        let target = if anchor.at == EdgeOffset::START {
+            start
+        } else if anchor.at == EdgeOffset::END {
+            end - size
         } else {
-            (length * anchor.position.fraction(length).unwrap_or(0.5) - size * 0.5)
-                .clamp(start, (end - size).max(start))
-        }
+            edge_center_for_offset(length, anchor.at).unwrap_or(length * 0.5) - size * 0.5
+        };
+        target.clamp(start, (end - size).max(start))
     };
     let (x, y) = match anchor.edge {
         DockPosition::Top => (align(display.0, left, right, w), top),
@@ -115,8 +114,7 @@ mod tests {
         };
         let corner = SheetAnchor {
             edge: DockPosition::Top,
-            position: EdgePosition::End,
-            corner: true,
+            at: EdgeOffset::END,
         };
         for (w, h) in [(1920.0, 1080.0), (800.0, 700.0), (360.0, 320.0)] {
             let sheet = sheet_layout((w, h), reserved, 1200.0, corner);
@@ -169,8 +167,7 @@ mod tests {
                 200.,
                 SheetAnchor {
                     edge,
-                    position: EdgePosition::Center,
-                    corner: false,
+                    at: EdgeOffset::CENTER,
                 },
             );
             let start = sheet.shifted(0.).card;
@@ -189,30 +186,32 @@ mod tests {
     }
 
     #[test]
-    fn inner_positions_follow_the_slot_and_dormant_shortcuts_stay_on_screen() {
+    fn continuous_edge_anchors_follow_their_offset_and_clamp_on_narrow_outputs() {
         let anchor = SheetAnchor {
             edge: DockPosition::Top,
-            position: EdgePosition::After,
-            corner: false,
+            at: EdgeOffset::THREE_QUARTERS,
         };
-        for (width, expected) in [(1800., 1125.), (1200., 800.), (1000., 500.), (320., 160.)] {
+        for width in [1800., 1200., 1000., 320.] {
             let card = sheet_layout((width, 900.), Reserved::default(), 200., anchor).card;
-            assert_eq!(card.x + 0.5 * card.w, expected);
+            assert!(card.x >= EDGE_MARGIN - 0.01);
+            assert!(card.x + card.w <= width - EDGE_MARGIN + 0.01);
+            if width >= 1200. {
+                let expected = edge_center_for_offset(width, EdgeOffset::THREE_QUARTERS).unwrap();
+                assert!((card.x + 0.5 * card.w - expected).abs() < 0.5);
+            }
         }
     }
 
     #[test]
-    fn edge_start_and_end_center_on_their_slot_while_corners_hug_the_corner() {
+    fn center_is_centered_and_endpoints_hug_corners() {
         let display = (1920., 1080.);
-        // Top-center is flush to top edge and centered horizontally.
         let top_center = sheet_layout(
             display,
             Reserved::default(),
             200.,
             SheetAnchor {
                 edge: DockPosition::Top,
-                position: EdgePosition::Center,
-                corner: false,
+                at: EdgeOffset::CENTER,
             },
         );
         assert_eq!(top_center.card.y, EDGE_MARGIN);
@@ -223,31 +222,16 @@ mod tests {
             top_center.card.y - REVEAL_SLIDE
         );
 
-        // Edge End centers on 7/8 = 1680px rather than hugging the corner.
-        let edge_end = sheet_layout(
+        let end = sheet_layout(
             display,
             Reserved::default(),
             200.,
             SheetAnchor {
                 edge: DockPosition::Top,
-                position: EdgePosition::End,
-                corner: false,
+                at: EdgeOffset::END,
             },
         );
-        assert_eq!(edge_end.card.x + edge_end.card.w * 0.5, 1680.0);
-
-        // Corner TopRight hugs the top-right corner.
-        let corner_tr = sheet_layout(
-            display,
-            Reserved::default(),
-            200.,
-            SheetAnchor {
-                edge: DockPosition::Top,
-                position: EdgePosition::End,
-                corner: true,
-            },
-        );
-        assert_eq!(corner_tr.card.x + corner_tr.card.w, 1920.0 - EDGE_MARGIN);
-        assert_eq!(corner_tr.card.y, EDGE_MARGIN);
+        assert_eq!(end.card.x + end.card.w, 1920.0 - EDGE_MARGIN);
+        assert_eq!(end.card.y, EDGE_MARGIN);
     }
 }

@@ -197,7 +197,7 @@ fn apply_hot_zones(
     document: &mut DocumentMut,
     bindings: Option<&[tessera_desktop::hot_zone::HotZoneBinding]>,
 ) {
-    use tessera_desktop::hot_zone::{EdgePosition, HotZoneTrigger};
+    use tessera_desktop::hot_zone::{EdgeOffset, HotZonePlace, HotZoneTrigger};
     use toml_edit::{Array, ArrayOfTables, Item, Table, value};
 
     if !document.contains_key("hot_zones") {
@@ -216,9 +216,7 @@ fn apply_hot_zones(
         // Leave malformed input intact for the ordinary config validator.
         return;
     };
-    let previous = table
-        .remove("binding")
-        .and_then(|item| item.into_array_of_tables().ok());
+    let _ = table.remove("binding");
     let Some(bindings) = bindings else {
         return;
     };
@@ -228,50 +226,27 @@ fn apply_hot_zones(
     }
     let mut rows = ArrayOfTables::new();
     for binding in bindings {
-        let mut row = previous
-            .as_ref()
-            .and_then(|rows| {
-                rows.iter().find(|row| {
-                    row.get("slot").and_then(Item::as_str) == Some(binding.slot.name())
-                        && row
-                            .get("position")
-                            .and_then(Item::as_str)
-                            .unwrap_or("center")
-                            == binding.position.name()
-                })
-            })
-            .cloned()
-            .unwrap_or_default();
-        // toml_edit sorts parsed tables by their old document position.
-        // Binding order controls sheet placement, so emit in requested order.
-        row.set_position(None);
-        // Preserve comments and formatting on unchanged fields.
-        for (key, entry) in [
-            ("slot", Some(binding.slot.name())),
-            (
-                "position",
-                (row.contains_key("position") || binding.position != EdgePosition::Center)
-                    .then(|| binding.position.name()),
-            ),
-            ("target", Some(binding.target.name())),
-            ("secondary", binding.secondary.map(|target| target.name())),
-            (
-                "trigger",
-                (row.contains_key("trigger")
-                    || binding.trigger != binding.target.capability().default_trigger)
-                    .then_some(match binding.trigger {
-                        HotZoneTrigger::Click => "click",
-                        HotZoneTrigger::Hover => "hover",
-                    }),
-            ),
-        ] {
-            if let Some(entry) = entry {
-                if row.get(key).and_then(Item::as_str) != Some(entry) {
-                    row[key] = value(entry);
+        let mut row = Table::new();
+        match binding.place {
+            HotZonePlace::Edge { edge, at } => {
+                row["edge"] = value(edge.name());
+                if at != EdgeOffset::CENTER {
+                    row["at"] = value(f64::from(at.permille()) / f64::from(EdgeOffset::MAX));
                 }
-            } else {
-                row.remove(key);
             }
+            HotZonePlace::Corner { corner } => {
+                row["corner"] = value(corner.name());
+            }
+        }
+        row["target"] = value(binding.target.name());
+        if let Some(secondary) = binding.secondary {
+            row["secondary"] = value(secondary.name());
+        }
+        if binding.trigger != binding.target.capability().default_trigger {
+            row["trigger"] = value(match binding.trigger {
+                HotZoneTrigger::Click => "click",
+                HotZoneTrigger::Hover => "hover",
+            });
         }
         rows.push(row);
     }

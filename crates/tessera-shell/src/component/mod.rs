@@ -629,10 +629,10 @@ pub struct ChromeEvents {
     /// Ordered Interaction Domain lifecycle and authority mutations requested by trusted
     /// shell surfaces.
     pub interaction_domain_intents: Vec<InteractionDomainIntent>,
-    /// Hot Zone trigger activation emitted by the adaptive Hot Zone
-    /// chrome when the user activates a bound edge or corner (ADR-0254).
+    /// Hot Zone trigger activation emitted by the Hot Zone chrome when the
+    /// user activates a bound edge or corner.
     pub hot_zone_summons: std::collections::VecDeque<(
-        tessera_desktop::hot_zone::HotZoneSlot,
+        tessera_desktop::hot_zone::HotZonePlace,
         tessera_desktop::hot_zone::HotZoneTarget,
     )>,
 }
@@ -697,8 +697,8 @@ pub enum ChromeCommand<'a> {
         cursor: Option<(f32, f32)>,
         down: [bool; 2],
     },
-    /// Summon the Dock on the given edge slot via its Hot Zone (ADR-0254).
-    SummonDock(tessera_desktop::hot_zone::HotZoneSlot),
+    /// Summon the Dock on the given edge via its Hot Zone.
+    SummonDock(tessera_desktop::dock::DockPosition),
     /// Control the interactive screen annotation glass (ADR-0316).
     Annotation(crate::AnnotationAction),
     /// Force every active high-priority modal overlay to its safe-negative

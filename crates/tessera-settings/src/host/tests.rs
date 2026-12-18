@@ -69,7 +69,8 @@ fn center(node: &A11yNode) -> (f32, f32) {
 
 #[test]
 fn hot_zones_can_clear_the_shared_action_and_apply_once() {
-    use tessera_desktop::hot_zone::{EdgePosition, HotZoneSlot};
+    use tessera_desktop::dock::DockPosition;
+    use tessera_desktop::hot_zone::{EdgeOffset, HotZonePlace};
     let size = (1080., 820.);
     let i18n = Localizer::new("en-US");
     let mut host = connected();
@@ -117,7 +118,9 @@ fn hot_zones_can_clear_the_shared_action_and_apply_once() {
     };
     let shared = bindings
         .iter()
-        .find(|b| b.slot == HotZoneSlot::Top && b.position == EdgePosition::After)
+        .find(|b| {
+            b.place == HotZonePlace::edge(DockPosition::Top, EdgeOffset::DEFAULT_TOP_CONTROLS)
+        })
         .unwrap();
     assert_eq!(shared.secondary, None);
     assert_eq!(bindings.len(), 5);

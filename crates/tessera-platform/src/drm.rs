@@ -568,12 +568,31 @@ struct PrimaryScanout {
     /// and shared-BO multi-plane buffers.
     extra_gems: [Option<BufferHandle>; 3],
     slot: u32,
+    /// Framebuffer format, modifier, and pixel extent. Linux DRM's
+    /// `DRM_MODE_PAGE_FLIP_ASYNC` requires an identical layout to the
+    /// currently scanned-out framebuffer; comparing this prevents a one-time
+    /// format/modifier transition from falsely poisoning `async_flip_unsupported`.
+    layout: (DrmFourcc, DrmModifier, (u32, u32)),
     acquire_fence: Option<OwnedFd>,
     ownership: PrimaryScanoutOwnership,
     /// gfx image lease shared by every CRTC scanning this composited frame.
     /// The ring slot becomes reusable only when the last slot referencing the
     /// image retires and drops its lease (ADR-0185).
     lease: Option<std::rc::Rc<optics_gfx::DmabufLease>>,
+}
+
+/// Sticky CRTC/connector properties last accepted by KMS on one output slot.
+///
+/// Re-submitting unchanged connector/CRTC properties on every steady-state
+/// vblank is redundant and interferes with `i915` PSR2 / atomic async flip
+/// checks. Tracking the committed snapshot lets `commit_scanout` emit these
+/// properties only on modeset or actual state transitions (ADR-0271, ADR-0272,
+/// ADR-0274).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CommittedOutputProps {
+    signaled_mode: DisplayColorMode,
+    content_type: u64,
+    vrr_enabled: u64,
 }
 
 #[derive(Debug)]
@@ -602,6 +621,13 @@ struct PlaneSlot {
     /// This CRTC/connector has completed its initial modeset since the last
     /// power-on, hotplug, or VT resume.
     modeset_done: bool,
+    /// Sticky connector/CRTC properties committed on this output since the last
+    /// modeset. `None` forces a full property write on the next commit.
+    committed_props: Option<CommittedOutputProps>,
+    /// Set once the kernel rejects a minimal `DRM_MODE_PAGE_FLIP_ASYNC` commit
+    /// on this output with a permanent error (e.g. `EINVAL` on eDP PSR2), so
+    /// subsequent frames skip the futile async attempt until the next modeset.
+    async_flip_unsupported: bool,
 }
 
 /// A secure presentation receipt scoped to one output allocation.
@@ -1294,6 +1320,11 @@ pub struct DrmBackend {
     /// enabled. This intentionally survives a software-fallback decision
     /// until a later commit has actually disabled the kernel plane.
     cursor_plane_active: bool,
+    /// True whenever `cursor_state` changed since the last successful atomic
+    /// commit that included cursor-plane properties. Suppresses minimal
+    /// `PAGE_FLIP_ASYNC` commits (which touch only Primary `FB_ID`) so a
+    /// pending cursor move or hide is never dropped.
+    cursor_dirty: bool,
     cursor_extent: (u32, u32),
     hardware_cursor_failed: bool,
     /// When a disabled cursor plane may be probed again. Cursor commit

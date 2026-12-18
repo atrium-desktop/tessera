@@ -11,7 +11,8 @@
 use optics_ui::{Align, Color, CornerRadii, Frame, LabelOpts, LayoutOpts, Rect};
 use tessera_design::icons::Glyph;
 use tessera_design::{Design, SettingsColors, materials};
-use tessera_desktop::hot_zone::{HotZoneBinding, HotZoneSlot};
+use tessera_desktop::dock::DockPosition;
+use tessera_desktop::hot_zone::{Corner, HotZoneBinding, HotZonePlace, edge_center_for_offset};
 use tessera_desktop::system::{
     BatteryTime, BluetoothKind, NetworkState, SystemStatus, WifiLinkState,
 };
@@ -291,38 +292,39 @@ impl MomentBody {
     }
 }
 
-/// Where the HUD sits: the mounted slot and the anchor's coordinate along that
-/// edge. With no mount it sits top centre.
+/// Where the HUD sits: the mounted perimeter place and its coordinate along
+/// that edge. With no mount it sits top centre.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Anchor {
-    slot: HotZoneSlot,
+    place: HotZonePlace,
     along: f32,
 }
 
 impl Anchor {
-    pub(super) fn slot(self) -> HotZoneSlot {
-        self.slot
+    pub(super) fn place_kind(self) -> HotZonePlace {
+        self.place
     }
 
     pub(super) fn resolve(mount: Option<HotZoneBinding>, display: (f32, f32)) -> Self {
         let Some(binding) = mount else {
             return Anchor {
-                slot: HotZoneSlot::Top,
+                place: HotZonePlace::edge_center(DockPosition::Top),
                 along: display.0 * 0.5,
             };
         };
-        let length = match binding.slot {
-            HotZoneSlot::Left | HotZoneSlot::Right => display.1,
-            _ => display.0,
-        };
-        let fraction = if binding.slot.is_edge() {
-            binding.position.fraction(length).unwrap_or(0.5)
-        } else {
-            0.5
+        let along = match binding.place {
+            HotZonePlace::Edge { edge, at } => {
+                let length = match edge {
+                    DockPosition::Left | DockPosition::Right => display.1,
+                    DockPosition::Top | DockPosition::Bottom => display.0,
+                };
+                edge_center_for_offset(length, at).unwrap_or(length * 0.5)
+            }
+            HotZonePlace::Corner { .. } => 0.0,
         };
         Anchor {
-            slot: binding.slot,
-            along: length * fraction,
+            place: binding.place,
+            along,
         }
     }
 
@@ -330,16 +332,35 @@ impl Anchor {
     pub(super) fn place(self, size: (f32, f32), display: (f32, f32)) -> Rect {
         let (w, h) = size;
         let (dw, dh) = display;
-        use HotZoneSlot::*;
-        let (x, y) = match self.slot {
-            Top => (self.along - w * 0.5, EDGE_INSET),
-            Bottom => (self.along - w * 0.5, dh - EDGE_INSET - h),
-            Left => (EDGE_INSET, self.along - h * 0.5),
-            Right => (dw - EDGE_INSET - w, self.along - h * 0.5),
-            TopLeft => (EDGE_INSET, EDGE_INSET),
-            TopRight => (dw - EDGE_INSET - w, EDGE_INSET),
-            BottomLeft => (EDGE_INSET, dh - EDGE_INSET - h),
-            BottomRight => (dw - EDGE_INSET - w, dh - EDGE_INSET - h),
+        let (x, y) = match self.place {
+            HotZonePlace::Edge {
+                edge: DockPosition::Top,
+                ..
+            } => (self.along - w * 0.5, EDGE_INSET),
+            HotZonePlace::Edge {
+                edge: DockPosition::Bottom,
+                ..
+            } => (self.along - w * 0.5, dh - EDGE_INSET - h),
+            HotZonePlace::Edge {
+                edge: DockPosition::Left,
+                ..
+            } => (EDGE_INSET, self.along - h * 0.5),
+            HotZonePlace::Edge {
+                edge: DockPosition::Right,
+                ..
+            } => (dw - EDGE_INSET - w, self.along - h * 0.5),
+            HotZonePlace::Corner {
+                corner: Corner::TopLeft,
+            } => (EDGE_INSET, EDGE_INSET),
+            HotZonePlace::Corner {
+                corner: Corner::TopRight,
+            } => (dw - EDGE_INSET - w, EDGE_INSET),
+            HotZonePlace::Corner {
+                corner: Corner::BottomLeft,
+            } => (EDGE_INSET, dh - EDGE_INSET - h),
+            HotZonePlace::Corner {
+                corner: Corner::BottomRight,
+            } => (dw - EDGE_INSET - w, dh - EDGE_INSET - h),
         };
         let clamp = |v: f32, size: f32, extent: f32| {
             v.clamp(
@@ -359,12 +380,29 @@ impl Anchor {
     /// middle of where a `size` box would sit, pulled to the mounted edge.
     pub(super) fn origin(self, size: (f32, f32), display: (f32, f32)) -> Rect {
         let rect = self.place(size, display);
-        use HotZoneSlot::*;
-        let (x, y) = match self.slot {
-            Top | TopLeft | TopRight => (rect.x + rect.w * 0.5, rect.y),
-            Bottom | BottomLeft | BottomRight => (rect.x + rect.w * 0.5, rect.y + rect.h),
-            Left => (rect.x, rect.y + rect.h * 0.5),
-            Right => (rect.x + rect.w, rect.y + rect.h * 0.5),
+        let (x, y) = match self.place {
+            HotZonePlace::Edge {
+                edge: DockPosition::Top,
+                ..
+            }
+            | HotZonePlace::Corner {
+                corner: Corner::TopLeft | Corner::TopRight,
+            } => (rect.x + rect.w * 0.5, rect.y),
+            HotZonePlace::Edge {
+                edge: DockPosition::Bottom,
+                ..
+            }
+            | HotZonePlace::Corner {
+                corner: Corner::BottomLeft | Corner::BottomRight,
+            } => (rect.x + rect.w * 0.5, rect.y + rect.h),
+            HotZonePlace::Edge {
+                edge: DockPosition::Left,
+                ..
+            } => (rect.x, rect.y + rect.h * 0.5),
+            HotZonePlace::Edge {
+                edge: DockPosition::Right,
+                ..
+            } => (rect.x + rect.w, rect.y + rect.h * 0.5),
         };
         Rect {
             x,
@@ -586,7 +624,7 @@ pub(super) fn gauge_at(frame: &mut Frame, rect: Rect, battery: &BatteryReading, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tessera_desktop::hot_zone::{EdgePosition, HotZoneTarget};
+    use tessera_desktop::hot_zone::{EdgeOffset, HotZoneTarget};
     use tessera_desktop::system::{BatteryStatus, BluetoothDevice, PowerState};
 
     const DISPLAY: (f32, f32) = (1920.0, 1080.0);
@@ -597,52 +635,65 @@ mod tests {
         }
     }
 
-    fn mount(slot: HotZoneSlot, position: EdgePosition) -> Option<HotZoneBinding> {
-        Some(HotZoneBinding {
-            position,
-            ..HotZoneBinding::new(slot, HotZoneTarget::GlanceHud)
-        })
+    fn mount(place: HotZonePlace) -> Option<HotZoneBinding> {
+        Some(HotZoneBinding::new(place, HotZoneTarget::GlanceHud))
     }
 
     #[test]
     fn the_body_follows_the_mount_and_stays_inside_the_output() {
         let readings = Readings::default();
         let moment = MomentBody::Workspace;
-        for (slot, position) in [
-            (HotZoneSlot::Top, EdgePosition::Center),
-            (HotZoneSlot::Bottom, EdgePosition::Start),
-            (HotZoneSlot::Left, EdgePosition::Center),
-            (HotZoneSlot::Right, EdgePosition::End),
-            (HotZoneSlot::TopLeft, EdgePosition::Center),
-            (HotZoneSlot::BottomRight, EdgePosition::Center),
+        for place in [
+            HotZonePlace::edge(DockPosition::Top, EdgeOffset::CENTER),
+            HotZonePlace::edge(DockPosition::Bottom, EdgeOffset::START),
+            HotZonePlace::edge(DockPosition::Left, EdgeOffset::CENTER),
+            HotZonePlace::edge(DockPosition::Right, EdgeOffset::END),
+            HotZonePlace::corner(Corner::TopLeft),
+            HotZonePlace::corner(Corner::BottomRight),
         ] {
-            let anchor = Anchor::resolve(mount(slot, position), DISPLAY);
+            let anchor = Anchor::resolve(mount(place), DISPLAY);
             let card = anchor.place(card_size(&readings), DISPLAY);
             let moment = anchor.place(moment_size(&moment, &readings), DISPLAY);
             for rect in [card, moment] {
-                assert!(rect.x >= 0.0 && rect.y >= 0.0, "{slot:?} {rect:?}");
-                assert!(rect.x + rect.w <= DISPLAY.0, "{slot:?} {rect:?}");
-                assert!(rect.y + rect.h <= DISPLAY.1, "{slot:?} {rect:?}");
+                assert!(rect.x >= 0.0 && rect.y >= 0.0, "{place:?} {rect:?}");
+                assert!(rect.x + rect.w <= DISPLAY.0, "{place:?} {rect:?}");
+                assert!(rect.y + rect.h <= DISPLAY.1, "{place:?} {rect:?}");
             }
-            match slot {
-                HotZoneSlot::Top => {
+            match place {
+                HotZonePlace::Edge {
+                    edge: DockPosition::Top,
+                    ..
+                } => {
                     assert_eq!(card.y, EDGE_INSET);
                     assert_eq!(moment.y, EDGE_INSET);
                     assert!((card.x + card.w * 0.5 - DISPLAY.0 * 0.5).abs() < 0.5);
                 }
-                HotZoneSlot::Bottom => {
+                HotZonePlace::Edge {
+                    edge: DockPosition::Bottom,
+                    ..
+                } => {
                     assert_eq!(moment.y + moment.h, DISPLAY.1 - EDGE_INSET);
                     assert!(moment.x < DISPLAY.0 * 0.5, "start sits left of centre");
                 }
-                HotZoneSlot::Left => assert_eq!(card.x, EDGE_INSET),
-                HotZoneSlot::Right => {
+                HotZonePlace::Edge {
+                    edge: DockPosition::Left,
+                    ..
+                } => assert_eq!(card.x, EDGE_INSET),
+                HotZonePlace::Edge {
+                    edge: DockPosition::Right,
+                    ..
+                } => {
                     assert_eq!(card.x + card.w, DISPLAY.0 - EDGE_INSET);
                     assert!(card.y > DISPLAY.1 * 0.5, "end sits below centre");
                 }
-                HotZoneSlot::TopLeft => {
+                HotZonePlace::Corner {
+                    corner: Corner::TopLeft,
+                } => {
                     assert_eq!((moment.x, moment.y), (EDGE_INSET, EDGE_INSET));
                 }
-                HotZoneSlot::BottomRight => {
+                HotZonePlace::Corner {
+                    corner: Corner::BottomRight,
+                } => {
                     assert_eq!(card.x + card.w, DISPLAY.0 - EDGE_INSET);
                     assert_eq!(card.y + card.h, DISPLAY.1 - EDGE_INSET);
                 }
@@ -651,7 +702,7 @@ mod tests {
             // The body grows from the mounted edge.
             let origin = anchor.origin(card_size(&readings), DISPLAY);
             assert_eq!((origin.w, origin.h), (0.0, 0.0));
-            assert!(contains_point(card, origin.x, origin.y), "{slot:?}");
+            assert!(contains_point(card, origin.x, origin.y), "{place:?}");
         }
     }
 

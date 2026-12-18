@@ -62,6 +62,27 @@ pub(crate) unsafe fn promoted(surface: *mut SurfaceRec, now_ns: u64, held_ns: u6
     }
 }
 
+pub(crate) unsafe fn staged(surface: *mut SurfaceRec, now_ns: u64, slot: &'static str) {
+    unsafe {
+        event(surface, now_ns, format_args!("event=stage slot={slot}"));
+    }
+}
+
+pub(crate) unsafe fn superseded(
+    surface: *mut SurfaceRec,
+    now_ns: u64,
+    slot: &'static str,
+    fence_transferred: bool,
+) {
+    unsafe {
+        event(
+            surface,
+            now_ns,
+            format_args!("event=supersede slot={slot} fence_transferred={fence_transferred}"),
+        );
+    }
+}
+
 struct FeedbackIds<'a>(&'a [*mut ffi::wl_resource]);
 
 impl fmt::Debug for FeedbackIds<'_> {

@@ -27,7 +27,8 @@
 
 use optics_ui::{CornerRadii, Frame, Input, Rect};
 use tessera_design::{Design, SurfaceRole, materials};
-use tessera_desktop::hot_zone::{HotZoneBinding, HotZoneSlot, HotZoneTarget};
+use tessera_desktop::dock::DockPosition;
+use tessera_desktop::hot_zone::{Corner, HotZoneBinding, HotZonePlace, HotZoneTarget};
 use tessera_desktop::system::SystemStatus;
 use tessera_desktop::window::Window;
 use tessera_desktop::workspace::WorkspaceSnapshot;
@@ -98,25 +99,46 @@ fn placement(
     let before_x = hud.x - HUD_GAP - w;
     let below_y = hud.y + hud.h + HUD_GAP;
     let above_y = hud.y - HUD_GAP - HEIGHT;
-    use HotZoneSlot::*;
-    let (x, y) = match Anchor::resolve(mount, display).slot() {
+    let (x, y) = match Anchor::resolve(mount, display).place_kind() {
         // Along a horizontal edge, level with the HUD's first row.
-        Top | TopLeft => (if fits_x(after_x) { after_x } else { before_x }, EDGE_INSET),
-        TopRight => (
+        HotZonePlace::Edge {
+            edge: DockPosition::Top,
+            ..
+        }
+        | HotZonePlace::Corner {
+            corner: Corner::TopLeft,
+        } => (if fits_x(after_x) { after_x } else { before_x }, EDGE_INSET),
+        HotZonePlace::Corner {
+            corner: Corner::TopRight,
+        } => (
             if fits_x(before_x) { before_x } else { after_x },
             EDGE_INSET,
         ),
-        Bottom | BottomLeft => (
+        HotZonePlace::Edge {
+            edge: DockPosition::Bottom,
+            ..
+        }
+        | HotZonePlace::Corner {
+            corner: Corner::BottomLeft,
+        } => (
             if fits_x(after_x) { after_x } else { before_x },
             dh - EDGE_INSET - HEIGHT,
         ),
-        BottomRight => (
+        HotZonePlace::Corner {
+            corner: Corner::BottomRight,
+        } => (
             if fits_x(before_x) { before_x } else { after_x },
             dh - EDGE_INSET - HEIGHT,
         ),
         // Along a vertical edge, under the HUD.
-        Left => (EDGE_INSET, if fits_y(below_y) { below_y } else { above_y }),
-        Right => (
+        HotZonePlace::Edge {
+            edge: DockPosition::Left,
+            ..
+        } => (EDGE_INSET, if fits_y(below_y) { below_y } else { above_y }),
+        HotZonePlace::Edge {
+            edge: DockPosition::Right,
+            ..
+        } => (
             dw - EDGE_INSET - w,
             if fits_y(below_y) { below_y } else { above_y },
         ),
@@ -337,7 +359,7 @@ impl Chrome for PrivacyIndicator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tessera_desktop::hot_zone::{EdgePosition, HotZonePolicy};
+    use tessera_desktop::hot_zone::{EdgeOffset, HotZonePolicy};
 
     const DISPLAY: (f32, f32) = (1920.0, 1080.0);
 
@@ -431,29 +453,26 @@ mod tests {
             screen: true,
             microphone: true,
         };
-        for (slot, position) in [
-            (HotZoneSlot::Top, EdgePosition::Center),
-            (HotZoneSlot::Top, EdgePosition::End),
-            (HotZoneSlot::Bottom, EdgePosition::Start),
-            (HotZoneSlot::Left, EdgePosition::Center),
-            (HotZoneSlot::Right, EdgePosition::End),
-            (HotZoneSlot::TopLeft, EdgePosition::Center),
-            (HotZoneSlot::TopRight, EdgePosition::Center),
-            (HotZoneSlot::BottomRight, EdgePosition::Center),
+        for place in [
+            HotZonePlace::edge(DockPosition::Top, EdgeOffset::CENTER),
+            HotZonePlace::edge(DockPosition::Top, EdgeOffset::END),
+            HotZonePlace::edge(DockPosition::Bottom, EdgeOffset::START),
+            HotZonePlace::edge(DockPosition::Left, EdgeOffset::CENTER),
+            HotZonePlace::edge(DockPosition::Right, EdgeOffset::END),
+            HotZonePlace::corner(Corner::TopLeft),
+            HotZonePlace::corner(Corner::TopRight),
+            HotZonePlace::corner(Corner::BottomRight),
         ] {
-            let mount = Some(HotZoneBinding {
-                position,
-                ..HotZoneBinding::new(slot, HotZoneTarget::GlanceHud)
-            });
+            let mount = Some(HotZoneBinding::new(place, HotZoneTarget::GlanceHud));
             let rect = placement(mount, captures, DISPLAY, false);
             let hud = largest_rect(mount, DISPLAY);
             let overlaps = rect.x < hud.x + hud.w
                 && rect.x + rect.w > hud.x
                 && rect.y < hud.y + hud.h
                 && rect.y + rect.h > hud.y;
-            assert!(!overlaps, "{slot:?} {position:?}: {rect:?} under {hud:?}");
-            assert!(rect.x >= 0.0 && rect.x + rect.w <= DISPLAY.0, "{slot:?}");
-            assert!(rect.y >= 0.0 && rect.y + rect.h <= DISPLAY.1, "{slot:?}");
+            assert!(!overlaps, "{place:?}: {rect:?} under {hud:?}");
+            assert!(rect.x >= 0.0 && rect.x + rect.w <= DISPLAY.0, "{place:?}");
+            assert!(rect.y >= 0.0 && rect.y + rect.h <= DISPLAY.1, "{place:?}");
         }
         // Unmounted, it sits beside where the HUD opens: top centre.
         let rect = placement(None, captures, DISPLAY, false);

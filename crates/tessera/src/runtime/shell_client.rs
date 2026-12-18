@@ -295,21 +295,17 @@ pub(super) fn hot_zone_policy(
     )
 }
 
-/// The wire slot of a hot zone.
-pub(super) fn hot_zone_slot(
-    slot: tessera_desktop::hot_zone::HotZoneSlot,
+/// The wire slot for summoning the dock on an edge.
+pub(super) fn dock_hot_zone_slot(
+    edge: tessera_desktop::dock::DockPosition,
 ) -> tessera_wayland::ShellHotZoneSlot {
-    use tessera_desktop::hot_zone::HotZoneSlot;
+    use tessera_desktop::dock::DockPosition;
     use tessera_wayland::ShellHotZoneSlot as Wire;
-    match slot {
-        HotZoneSlot::Top => Wire::Top,
-        HotZoneSlot::Bottom => Wire::Bottom,
-        HotZoneSlot::Left => Wire::Left,
-        HotZoneSlot::Right => Wire::Right,
-        HotZoneSlot::TopLeft => Wire::TopLeft,
-        HotZoneSlot::TopRight => Wire::TopRight,
-        HotZoneSlot::BottomLeft => Wire::BottomLeft,
-        HotZoneSlot::BottomRight => Wire::BottomRight,
+    match edge {
+        DockPosition::Top => Wire::Top,
+        DockPosition::Bottom => Wire::Bottom,
+        DockPosition::Left => Wire::Left,
+        DockPosition::Right => Wire::Right,
     }
 }
 

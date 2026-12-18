@@ -492,6 +492,8 @@ impl DrmBackend {
                     flip_identity: Rc::new(()),
                     submission_serial: 0,
                     modeset_done: false,
+                    committed_props: None,
+                    async_flip_unsupported: false,
                 })
             })
             .collect();
@@ -629,8 +631,11 @@ impl DrmBackend {
                 flip_identity: Rc::new(()),
                 submission_serial: 0,
                 modeset_done: false,
+                committed_props: None,
+                async_flip_unsupported: false,
             })
             .collect();
+        self.cursor_dirty = true;
     }
 
     pub(super) fn any_modeset_done(&self) -> bool {
@@ -640,7 +645,10 @@ impl DrmBackend {
     pub(super) fn reset_modeset_done(&mut self) {
         for slot in &mut self.slots {
             slot.modeset_done = false;
+            slot.committed_props = None;
+            slot.async_flip_unsupported = false;
         }
+        self.cursor_dirty = true;
     }
 
     pub(super) fn slot_index_for_connector(&self, connector: &str) -> Option<usize> {

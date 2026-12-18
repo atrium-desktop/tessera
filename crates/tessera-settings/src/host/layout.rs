@@ -57,7 +57,7 @@ impl SettingsHost {
         };
         let page_w = (size.0 - gutter * 2.0).clamp(1.0, m.page_max_width);
         let mut kit = Kit::new(design, i18n, *palette, page_w, self.text_scale());
-        kit.zone_pick = self.zone_pick.take();
+        kit.zone_event = self.zone_event.take();
         kit.portrait_status = self.portrait_status;
         kit.editor = self.editor.as_ref();
         let metadata = self.modules.get(self.selected);

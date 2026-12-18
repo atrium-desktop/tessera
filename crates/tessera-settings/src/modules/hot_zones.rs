@@ -1,26 +1,33 @@
-//! A single draft for the entire perimeter. Changing the selected slot is
-//! local navigation. Only Apply writes the current set of bindings.
+//! A single draft for the entire perimeter. Dragging or picking on the
+//! Overview canvas edits the local draft; only Apply writes the bindings.
 
-use crate::kit::{self, Group, Tone};
+use crate::kit::{self, ControlState, Group, SliderSpec, Tone, ZoneEvent};
 use crate::module::{
     ApplyPolicy, DraftState, Kit, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata, PageTint,
     SettingsModule,
 };
 use optics_ui::Frame;
 use tessera_design::icons::Glyph;
+use tessera_desktop::dock::DockPosition;
 use tessera_desktop::hot_zone::{
-    EdgePosition as Position, HotZoneBinding as Binding, HotZonePolicy as Policy, HotZoneSettings,
-    HotZoneSlot as Slot, HotZoneTarget as Target, HotZoneTrigger as Trigger,
+    Corner, EdgeOffset, HotZoneBinding as Binding, HotZonePlace as Place, HotZonePolicy as Policy,
+    HotZoneSettings, HotZoneTarget as Target, HotZoneTrigger as Trigger,
 };
 use tessera_desktop::settings::{SettingsAction, SettingsSnapshot};
-use tessera_i18n::Message;
+use tessera_i18n::{Localizer, Message};
 
 pub(crate) struct HotZonesModule {
     saved: HotZoneSettings,
     draft: HotZoneSettings,
     conflict: bool,
-    slot: Slot,
-    position: Position,
+    /// Selected index into `draft.resolve().bindings`, or `None` when an empty
+    /// perimeter point (`empty_place`) is selected.
+    selected: Option<usize>,
+    empty_place: Option<Place>,
+    hovered_binding: Option<usize>,
+    hovered_place: Option<Place>,
+    preview_secondary: bool,
+    replay: bool,
     display: Option<(f32, f32)>,
 }
 
@@ -30,48 +37,31 @@ impl Default for HotZonesModule {
             saved: Default::default(),
             draft: Default::default(),
             conflict: false,
-            slot: Slot::Top,
-            position: Position::After,
+            // Default selects the shared Control Center / Notifications zone.
+            selected: Some(3),
+            empty_place: None,
+            hovered_binding: None,
+            hovered_place: None,
+            preview_secondary: false,
+            replay: false,
             display: None,
         }
     }
 }
 
 impl HotZonesModule {
-    fn on_slot(&self, b: &Binding) -> bool {
-        b.slot == self.slot && b.position == self.position
-    }
-
-    fn positions(&self, policy: &Policy) -> Vec<Position> {
-        Position::ALL
-            .into_iter()
-            .filter(|&p| self.fits(p) || policy.binding_for(self.slot, p).is_some())
-            .collect()
-    }
-
-    fn fits(&self, position: Position) -> bool {
-        self.display.is_none_or(|(w, h)| {
-            let length = if matches!(self.slot, Slot::Top | Slot::Bottom) {
-                w
-            } else {
-                h
-            };
-            position.fraction(length).is_some()
-        })
-    }
-
-    // Retain declaration order because the first primary action owns placement.
-    fn replace(&mut self, next: Option<Binding>) {
-        let mut bindings = self.draft.resolve().bindings;
-        let index = bindings.iter().position(|b| self.on_slot(b));
-        match (index, next) {
-            (Some(i), Some(b)) => bindings[i] = b,
-            (Some(i), None) => {
-                bindings.remove(i);
-            }
-            (None, Some(b)) => bindings.push(b),
-            (None, None) => return,
+    fn ensure_selection(&mut self, policy: &Policy) {
+        if let Some(idx) = self.selected
+            && idx >= policy.bindings.len()
+        {
+            self.selected = (!policy.bindings.is_empty()).then_some(0);
         }
+        if self.selected.is_none() && self.empty_place.is_none() && !policy.bindings.is_empty() {
+            self.selected = Some(0);
+        }
+    }
+
+    fn set_bindings(&mut self, bindings: Vec<Binding>) {
         self.draft.bindings =
             if self.saved.bindings.is_none() && bindings == self.saved.resolve().bindings {
                 None
@@ -80,92 +70,159 @@ impl HotZonesModule {
             };
     }
 
-    fn location(&mut self, group: &mut Group<'_, '_, '_>, policy: &Policy) {
+    fn handle_canvas_event(&mut self, event: ZoneEvent) {
+        match event {
+            ZoneEvent::Hover { binding, place } => {
+                self.hovered_binding = binding;
+                self.hovered_place = place;
+            }
+            ZoneEvent::Select(index) => {
+                if self.selected != Some(index) {
+                    self.selected = Some(index);
+                    self.empty_place = None;
+                    self.preview_secondary = false;
+                }
+                self.replay = true;
+            }
+            ZoneEvent::SelectEmpty(place) => {
+                self.selected = None;
+                self.empty_place = Some(place);
+                self.preview_secondary = false;
+            }
+            ZoneEvent::Move {
+                index,
+                place,
+                dragging,
+            } => {
+                let mut bindings = self.draft.resolve().bindings;
+                if let Some(binding) = bindings.get_mut(index) {
+                    binding.place = place;
+                    self.set_bindings(bindings);
+                    self.selected = Some(index);
+                    self.empty_place = None;
+                    if !dragging {
+                        self.replay = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn describe_place(i18n: &Localizer, place: Place) -> String {
         use Message::*;
-        let i18n = group.kit().i18n();
-        let mut slot = Slot::ALL
-            .iter()
-            .position(|&s| s == self.slot)
-            .unwrap_or_default();
-        let labels = [
-            ZoneTop,
-            ZoneBottom,
-            ZoneLeft,
-            ZoneRight,
-            ZoneTopLeft,
-            ZoneTopRight,
-            ZoneBottomLeft,
-            ZoneBottomRight,
-        ]
-        .map(|m| i18n.text(m));
-        if group.choice(
-            "zone-edge",
-            i18n.text(ZoneLocation),
-            None,
-            &mut slot,
-            &labels,
-            true,
-        ) {
-            self.slot = Slot::ALL[slot];
-            self.position = Position::Center;
-        }
-        if self.slot.is_corner() {
-            return;
-        }
-        let positions = self.positions(policy);
-        let mut index = positions
-            .iter()
-            .position(|&p| p == self.position)
-            .unwrap_or_else(|| {
-                positions
-                    .iter()
-                    .position(|p| *p == Position::Center)
-                    .unwrap_or_default()
-            });
-        let hint = if matches!(self.slot, Slot::Top | Slot::Bottom) {
-            ZoneHorizontal
-        } else {
-            ZoneVertical
-        };
-        let labels: Vec<_> = positions
-            .iter()
-            .map(|p| {
-                i18n.text(match p {
-                    Position::Start => ZoneStart,
-                    Position::NearStart => ZoneNearStart,
-                    Position::Before => ZoneBefore,
-                    Position::Center => ZoneCenter,
-                    Position::After => ZoneAfter,
-                    Position::NearEnd => ZoneNearEnd,
-                    Position::End => ZoneEnd,
+        match place {
+            Place::Edge { edge, at } => {
+                let edge_name = i18n.text(match edge {
+                    DockPosition::Top => ZoneTop,
+                    DockPosition::Bottom => ZoneBottom,
+                    DockPosition::Left => ZoneLeft,
+                    DockPosition::Right => ZoneRight,
+                });
+                format!("{edge_name} · {:.0}%", at.percent())
+            }
+            Place::Corner { corner } => i18n
+                .text(match corner {
+                    Corner::TopLeft => ZoneTopLeft,
+                    Corner::TopRight => ZoneTopRight,
+                    Corner::BottomLeft => ZoneBottomLeft,
+                    Corner::BottomRight => ZoneBottomRight,
                 })
-            })
-            .collect();
-        group.choice(
-            "zone-position",
-            i18n.text(ZonePosition),
-            Some(i18n.text(hint)),
-            &mut index,
-            &labels,
-            true,
-        );
-        self.position = positions[index];
-        if !self.fits(self.position) {
-            group.note(Some(Tone::Info), i18n.text(ZoneDormant));
+                .to_owned(),
         }
+    }
+
+    fn caption(&self, i18n: &Localizer, policy: &Policy) -> String {
+        let label = |target| {
+            TARGETS
+                .iter()
+                .find(|(t, _)| *t == target)
+                .map_or("", |(_, m)| i18n.text(*m))
+        };
+        if let Some(idx) = self.hovered_binding.or(self.selected)
+            && let Some(binding) = policy.bindings.get(idx)
+        {
+            let place = Self::describe_place(i18n, binding.place);
+            let trigger = if binding.trigger == Trigger::Hover {
+                Message::ZoneHover
+            } else {
+                Message::AgentClick
+            };
+            let mut text = format!(
+                "{place}  ·  {} · {}",
+                i18n.text(trigger),
+                label(binding.target)
+            );
+            if let Some(other) = binding.secondary {
+                text.push_str(&format!(
+                    "  ·  {} · {}",
+                    i18n.text(Message::ZoneRightClick),
+                    label(other)
+                ));
+            }
+            return text;
+        }
+        if let Some(place) = self.hovered_place.or(self.empty_place) {
+            return format!(
+                "{}  ·  {}",
+                Self::describe_place(i18n, place),
+                i18n.text(Message::ZoneEmpty)
+            );
+        }
+        i18n.text(Message::ZoneMap).to_owned()
     }
 
     fn actions(&mut self, group: &mut Group<'_, '_, '_>, policy: &Policy) {
         use Message::*;
         let i18n = group.kit().i18n();
-        let dock_elsewhere = policy.bindings.iter().any(|b| {
-            !self.on_slot(b) && (b.target == Target::Dock || b.secondary == Some(Target::Dock))
+
+        let current_place = self
+            .selected
+            .and_then(|i| policy.bindings.get(i).map(|b| b.place))
+            .or(self.empty_place);
+        let Some(place) = current_place else {
+            group.note(None, i18n.text(ZoneMap));
+            return;
+        };
+
+        // Fine-tune slider for edge zones (accessible & keyboard-friendly complement to dragging).
+        if let Place::Edge { edge, at } = place {
+            let mut pct = at.percent();
+            let reading = format!("{pct:.0}%");
+            if group.slider(
+                &SliderSpec {
+                    id: "zone-offset",
+                    title: i18n.text(ZonePosition),
+                    value_text: &reading,
+                    range: (0.0, 100.0),
+                    ends: Some((i18n.text(ZoneStart), i18n.text(ZoneEnd))),
+                    state: ControlState::Enabled,
+                },
+                &mut pct,
+            ) {
+                let next_place = Place::edge(edge, EdgeOffset::from_fraction(pct / 100.0));
+                if let Some(idx) = self.selected {
+                    let mut bindings = policy.bindings.clone();
+                    if let Some(b) = bindings.get_mut(idx) {
+                        b.place = next_place;
+                        self.set_bindings(bindings);
+                        self.replay = true;
+                    }
+                } else {
+                    self.empty_place = Some(next_place);
+                }
+            }
+        }
+
+        let dock_elsewhere = policy.bindings.iter().enumerate().any(|(i, b)| {
+            Some(i) != self.selected
+                && (b.target == Target::Dock || b.secondary == Some(Target::Dock))
         });
-        let old = policy.binding_for(self.slot, self.position);
+        let old = self.selected.and_then(|i| policy.bindings.get(i).copied());
         let mut primary = old.map(|b| b.target);
         let mut secondary = old.and_then(|b| b.secondary);
         let mut trigger = old.map(|b| b.trigger).unwrap_or(Trigger::Click);
-        let dock_allowed = self.slot.is_edge() && !dock_elsewhere;
+        let dock_allowed = place.is_edge() && !dock_elsewhere;
+
         if choose_target(
             group,
             "zone-primary",
@@ -182,7 +239,10 @@ impl HotZonesModule {
             {
                 trigger = target.capability().default_trigger;
             }
+            self.preview_secondary = false;
+            self.replay = true;
         }
+
         if let Some(target) = primary {
             let mut mode = usize::from(trigger == Trigger::Hover);
             if group.segmented(
@@ -197,31 +257,74 @@ impl HotZonesModule {
                 } else {
                     Trigger::Hover
                 };
+                self.replay = true;
             }
             if trigger == Trigger::Click {
-                choose_target(
+                if choose_target(
                     group,
                     "zone-secondary",
                     ZoneRightClick,
                     &mut secondary,
                     Some(target),
                     dock_allowed,
-                );
+                ) {
+                    if secondary.is_none() {
+                        self.preview_secondary = false;
+                    }
+                    self.replay = true;
+                }
+                if secondary.is_some() {
+                    let mut preview_idx = usize::from(self.preview_secondary);
+                    if group.segmented(
+                        "zone-preview-button",
+                        i18n.text(ZonePreviewTrigger),
+                        None,
+                        &mut preview_idx,
+                        &[i18n.text(AgentClick), i18n.text(ZoneRightClick)],
+                    ) {
+                        self.preview_secondary = preview_idx == 1;
+                        self.replay = true;
+                    }
+                }
             } else {
                 secondary = None;
+                self.preview_secondary = false;
             }
         } else {
             group.note(None, i18n.text(ZoneInert));
         }
+
         let next = primary.map(|target| Binding {
-            slot: self.slot,
-            position: self.position,
+            place,
             target,
             trigger,
             secondary,
         });
         if old != next {
-            self.replace(next);
+            let mut bindings = policy.bindings.clone();
+            match (self.selected, next) {
+                (Some(idx), Some(binding)) => {
+                    bindings[idx] = binding;
+                    self.set_bindings(bindings);
+                }
+                (Some(idx), None) => {
+                    let removed_place = bindings[idx].place;
+                    bindings.remove(idx);
+                    self.set_bindings(bindings);
+                    self.selected = None;
+                    self.empty_place = Some(removed_place);
+                    self.preview_secondary = false;
+                }
+                (None, Some(binding)) => {
+                    let idx = bindings.len();
+                    bindings.push(binding);
+                    self.set_bindings(bindings);
+                    self.selected = Some(idx);
+                    self.empty_place = None;
+                    self.replay = true;
+                }
+                (None, None) => {}
+            }
         }
     }
 }
@@ -291,57 +394,31 @@ impl SettingsModule for HotZonesModule {
 
     fn render(&mut self, frame: &mut Frame, kit: &Kit, _out: &mut ModuleEvents) {
         let i18n = kit.i18n();
+        if let Some(event) = kit.zone_event {
+            self.handle_canvas_event(event);
+        }
         let policy = self.draft.resolve();
+        self.ensure_selection(&policy);
         let display = self.display.unwrap_or((1920., 1080.));
-        let node = kit.group(frame, "zone-location", None, None, |group| {
-            let height = (group.inner_width() * display.1 / display.0.max(1.)).clamp(154., 244.);
-            let (node, clicked) = group.canvas(Message::ZoneMap, height);
-            if clicked && let Some((slot, position)) = kit.zone_pick {
-                self.slot = slot;
-                self.position = position;
-            }
-            // The caption identifies the mounted components before a click.
-            if let Some((slot, position)) = kit.zone_pick {
-                let label = |target| {
-                    TARGETS
-                        .iter()
-                        .find(|(t, _)| *t == target)
-                        .map_or("", |(_, m)| i18n.text(*m))
-                };
-                if let Some(binding) = policy.binding_for(slot, position) {
-                    let trigger = if binding.trigger == Trigger::Hover {
-                        Message::ZoneHover
-                    } else {
-                        Message::AgentClick
-                    };
-                    let mut text = format!("{} · {}", i18n.text(trigger), label(binding.target));
-                    if let Some(other) = binding.secondary {
-                        text.push_str(&format!(
-                            "     {} · {}",
-                            i18n.text(Message::ZoneRightClick),
-                            label(other)
-                        ));
-                    }
-                    group.note(None, &text);
-                } else {
-                    group.note(None, i18n.text(Message::ZoneEmpty));
-                }
-            } else {
-                group.note(None, i18n.text(Message::ZoneMap));
-            }
-            self.location(group, &policy);
+
+        let node = kit.group(frame, "zone-overview", None, None, |group| {
+            let height = (group.inner_width() * display.1 / display.0.max(1.)).clamp(176., 264.);
+            let (node, _clicked) = group.canvas(Message::ZoneMap, height);
+            let caption = self.caption(i18n, &policy);
+            group.note(None, &caption);
             node
         });
+
         kit.group(frame, "zone-actions", None, None, |group| {
             self.actions(group, &policy)
         });
+
+        let policy_after = self.draft.resolve();
         let label = i18n.text(Message::ZoneRestore);
         let width = kit.measure(frame, label, kit.body_size()) + kit.scaled(40.);
         kit.group(frame, "zone-defaults", None, None, |group| {
-            if policy.dock_slot().is_none() {
+            if policy_after.dock_edge().is_none() {
                 group.note(Some(Tone::Warning), i18n.text(Message::ZoneNoDock));
-            } else if self.slot.is_edge() {
-                group.note(None, i18n.text(Message::ZoneDockHint));
             }
             let enabled = self.draft.bindings.is_some();
             if group.row(
@@ -352,14 +429,23 @@ impl SettingsModule for HotZonesModule {
                 |f, kit| kit::button(f, kit, label, false, !enabled),
             ) {
                 self.draft.bindings = None;
+                self.selected = Some(3);
+                self.empty_place = None;
+                self.preview_secondary = false;
+                self.replay = true;
             }
         });
+
+        let replay = std::mem::take(&mut self.replay);
         kit.panel.set(Some((
             node,
             kit::Panel::Zones {
                 display,
-                selected: (self.slot, self.position),
+                selected: self.selected,
+                empty_place: self.empty_place,
                 policy: self.draft.resolve(),
+                preview_secondary: self.preview_secondary,
+                replay,
             },
         )));
     }
@@ -377,7 +463,6 @@ impl SettingsModule for HotZonesModule {
     }
 
     fn update_settings(&mut self, snapshot: &SettingsSnapshot) {
-        // The shell and pointer input are both sized to the primary output.
         self.display = snapshot.display.outputs.first().map(|o| {
             let size = o.geometry.logical_size();
             (size.w as f32, size.h as f32)
@@ -405,6 +490,7 @@ impl SettingsModule for HotZonesModule {
     fn revert(&mut self) {
         self.draft = self.saved.clone();
         self.conflict = false;
+        self.replay = true;
     }
 }
 
@@ -413,35 +499,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn positions_follow_logical_edge_length_and_keep_dormant_assignments_editable() {
-        let mut editor = HotZonesModule {
-            display: Some((1920., 740.)),
-            ..Default::default()
-        };
-        let mut policy = editor.draft.resolve();
-        assert_eq!(editor.positions(&policy), Position::ALL);
-        editor.slot = Slot::Left;
-        assert_eq!(editor.positions(&policy), [Position::Center]);
-        policy.bindings.push(Binding {
-            position: Position::Before,
-            ..Binding::new(Slot::Left, Target::Notifications)
+    fn dragging_a_zone_updates_its_continuous_place_and_marks_draft_dirty() {
+        let mut editor = HotZonesModule::default();
+        let moved = Place::edge(DockPosition::Left, EdgeOffset::clamped(320));
+        editor.handle_canvas_event(ZoneEvent::Move {
+            index: 3,
+            place: moved,
+            dragging: false,
         });
-        assert_eq!(
-            editor.positions(&policy),
-            [Position::Before, Position::Center]
-        );
-        assert!(!editor.fits(Position::Before));
-        editor.display = Some((980., 1260.));
-        assert_eq!(editor.positions(&policy).len(), 5);
-        editor.slot = Slot::Top;
-        // 980px fits Start, Center, End, plus the dormant default After binding.
-        assert_eq!(editor.positions(&policy).len(), 4);
+        assert_eq!(editor.draft_state(), DraftState::Dirty);
+        assert_eq!(editor.draft.resolve().bindings[3].place, moved);
+        assert!(editor.replay);
     }
 
     #[test]
     fn a_changed_mapping_cannot_silently_overwrite_an_external_edit() {
         let mut editor = HotZonesModule::default();
-        editor.replace(None);
+        editor.handle_canvas_event(ZoneEvent::Move {
+            index: 3,
+            place: Place::edge(DockPosition::Top, EdgeOffset::clamped(820)),
+            dragging: false,
+        });
         assert_eq!(editor.draft_state(), DraftState::Dirty);
         let mut next = SettingsSnapshot {
             revision: 2,

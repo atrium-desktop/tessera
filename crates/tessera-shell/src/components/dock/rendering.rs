@@ -430,8 +430,8 @@ impl Chrome for Dock {
     }
 
     fn command(&mut self, command: &crate::component::ChromeCommand<'_>, _out: &mut ChromeEvents) {
-        if let crate::component::ChromeCommand::SummonDock(slot) = command {
-            self.summon(slot.as_dock_position());
+        if let crate::component::ChromeCommand::SummonDock(edge) = command {
+            self.summon(Some(*edge));
         }
     }
 

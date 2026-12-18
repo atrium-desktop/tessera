@@ -1,16 +1,16 @@
 ---
 id: ADR-0308
 title: "Adaptive Hot Zones and Notification Placement"
-status: accepted
+status: superseded
 date: 2026-12-12
 scope: desktop, config, shell, runtime, settings, ipc
-superseded_by: null
+superseded_by: ADR-0326
 negative_knowledge: true
 ---
 
 # 0308. Adaptive Hot Zones and Notification Placement
 
-- Status: Accepted
+- Status: Superseded by [ADR-0326](0326-flexible-hot-zone-placement-and-overview-preview.md)
 - Date: 2026-12-12
 - Amends [ADR-0239](0239-the-control-center-is-a-right-anchored-sheet.md), [ADR-0254](0254-dual-channel-reachability-and-component-mounted-hot-zones.md) and [ADR-0267](0267-in-bounds-bezel-flush-hot-zone-geometry-and-damage-parity.md)
 

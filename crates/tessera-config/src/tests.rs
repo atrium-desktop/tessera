@@ -582,7 +582,9 @@ fn dock_position_rejects_unknown_spellings() {
 }
 
 #[test]
-fn hot_zones_config_validates_slots_and_component_capabilities() {
+fn hot_zones_config_validates_places_and_component_capabilities() {
+    use tessera_desktop::dock::DockPosition;
+    use tessera_desktop::hot_zone::{Corner, HotZoneTarget, HotZoneTrigger};
     // Valid explicit bindings
     let cfg = Config::parse(
         "schema_version = 2\n\
@@ -590,34 +592,25 @@ fn hot_zones_config_validates_slots_and_component_capabilities() {
          proximity_px = 64.0\n\
          hover_dwell_ms = 120\n\
          [[hot_zones.binding]]\n\
-         slot = \"top\"\n\
+         edge = \"top\"\n\
          target = \"dock\"\n\
          [[hot_zones.binding]]\n\
-         slot = \"top-left\"\n\
+         corner = \"top-left\"\n\
          target = \"overview\"\n\
          [[hot_zones.binding]]\n\
-         slot = \"bottom-right\"\n\
+         corner = \"bottom-right\"\n\
          target = \"show-desktop\"\n",
     )
     .unwrap();
     let policy = cfg.hot_zones.resolve(cfg.dock.position);
     assert_eq!(policy.proximity_px, 64.0);
     assert_eq!(policy.hover_dwell_ms, 120);
-    assert_eq!(
-        policy.dock_slot(),
-        Some(tessera_desktop::hot_zone::HotZoneSlot::Top)
-    );
+    assert_eq!(policy.dock_edge(), Some(DockPosition::Top));
     assert_eq!(
         policy
-            .binding_for(
-                tessera_desktop::hot_zone::HotZoneSlot::BottomRight,
-                tessera_desktop::hot_zone::EdgePosition::Center
-            )
+            .binding_at_corner(Corner::BottomRight)
             .map(|b| (b.target, b.trigger)),
-        Some((
-            tessera_desktop::hot_zone::HotZoneTarget::ShowDesktop,
-            tessera_desktop::hot_zone::HotZoneTrigger::Click,
-        ))
+        Some((HotZoneTarget::ShowDesktop, HotZoneTrigger::Click))
     );
 
     // Dock cannot mount on a corner
@@ -625,21 +618,23 @@ fn hot_zones_config_validates_slots_and_component_capabilities() {
         Config::parse(
             "schema_version = 2\n\
              [[hot_zones.binding]]\n\
-             slot = \"top-left\"\n\
+             corner = \"top-left\"\n\
              target = \"dock\"\n",
         )
         .is_err()
     );
 
-    // Duplicate slot is rejected
+    // Overlapping edge offsets are rejected
     assert!(
         Config::parse(
             "schema_version = 2\n\
              [[hot_zones.binding]]\n\
-             slot = \"top\"\n\
+             edge = \"top\"\n\
+             at = 0.5\n\
              target = \"glance-hud\"\n\
              [[hot_zones.binding]]\n\
-             slot = \"top\"\n\
+             edge = \"top\"\n\
+             at = 0.52\n\
              target = \"overview\"\n",
         )
         .is_err()
@@ -2344,24 +2339,24 @@ fn config_store_set_input_preserves_input_method_section() {
 fn hot_zone_positions_and_secondary_actions_resolve_stable_sheet_anchors() {
     use tessera_desktop::{
         dock::DockPosition,
-        hot_zone::{EdgePosition, SheetAnchor},
+        hot_zone::{EdgeOffset, SheetAnchor},
     };
     let config = Config::parse(
         r#"
 schema_version = 2
 [[hot_zones.binding]]
-slot = "right"
-position = "near-end"
+edge = "right"
+at = 0.85
 target = "control-center"
 secondary = "notifications"
 
 [[hot_zones.binding]]
-slot = "right"
-position = "start"
+edge = "right"
+at = 0.1
 target = "notifications"
 
 [[hot_zones.binding]]
-slot = "bottom-left"
+corner = "bottom-left"
 target = "notifications"
 "#,
     )
@@ -2372,16 +2367,14 @@ target = "notifications"
         anchors.controls,
         SheetAnchor {
             edge: DockPosition::Right,
-            position: EdgePosition::NearEnd,
-            corner: false,
+            at: EdgeOffset::clamped(850),
         }
     );
     assert_eq!(
         anchors.notifications,
         SheetAnchor {
             edge: DockPosition::Right,
-            position: EdgePosition::Start,
-            corner: false,
+            at: EdgeOffset::clamped(100),
         }
     );
 
@@ -2398,11 +2391,13 @@ target = "notifications"
 #[test]
 fn hot_zone_rejects_conflicting_positions_and_invalid_secondary_actions() {
     for binding in [
-        "slot='top-right'\nposition='end'\ntarget='notifications'",
-        "slot='left'\ntarget='notifications'\nsecondary='notifications'",
-        "slot='bottom'\ntarget='glance-hud'\ntrigger='hover'\nsecondary='control-center'",
-        "slot='top-left'\ntarget='control-center'\nsecondary='dock'",
-        "slot='right'\ntarget='control-center'\nposition='end'\n[[hot_zones.binding]]\nslot='right'\ntarget='notifications'\nposition='end'",
+        "corner='top-right'\nat=0.8\ntarget='notifications'",
+        "edge='top'\ncorner='top-right'\ntarget='notifications'",
+        "target='notifications'",
+        "edge='left'\ntarget='notifications'\nsecondary='notifications'",
+        "edge='bottom'\ntarget='glance-hud'\ntrigger='hover'\nsecondary='control-center'",
+        "corner='top-left'\ntarget='control-center'\nsecondary='dock'",
+        "edge='right'\ntarget='control-center'\nat=0.9\n[[hot_zones.binding]]\nedge='right'\ntarget='notifications'\nat=0.92",
     ] {
         assert!(
             Config::parse(&format!(
@@ -2416,8 +2411,9 @@ fn hot_zone_rejects_conflicting_positions_and_invalid_secondary_actions() {
 
 #[test]
 fn hot_zone_edits_round_trip_custom_empty_and_default_mappings() {
+    use tessera_desktop::dock::DockPosition;
     use tessera_desktop::hot_zone::{
-        EdgePosition, HotZoneBinding, HotZoneSlot, HotZoneTarget, HotZoneTrigger,
+        EdgeOffset, HotZoneBinding, HotZonePlace, HotZoneTarget, HotZoneTrigger,
     };
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("config.toml");
@@ -2426,8 +2422,7 @@ fn hot_zone_edits_round_trip_custom_empty_and_default_mappings() {
         "[hot_zones]\nproximity_px=35.0\nhover_dwell_ms=160",
         "hot_zones={proximity_px=35.0,hover_dwell_ms=160}",
         "hot_zones.proximity_px=35.0\nhot_zones.hover_dwell_ms=160",
-        "hot_zones={proximity_px=35.0,hover_dwell_ms=160,binding=[{slot='left',target='dock'}]}",
-        "[hot_zones]\nproximity_px=35.0\nhover_dwell_ms=160\n[[hot_zones.binding]]\nslot='left'\ntarget='dock'\nposition='center' # position\ntrigger='hover' # trigger",
+        "hot_zones={proximity_px=35.0,hover_dwell_ms=160,binding=[{edge='left',target='dock'}]}",
     ] {
         std::fs::write(
             &path,
@@ -2436,12 +2431,17 @@ fn hot_zone_edits_round_trip_custom_empty_and_default_mappings() {
         .unwrap();
         let bindings = vec![
             HotZoneBinding {
-                position: EdgePosition::NearEnd,
                 secondary: Some(HotZoneTarget::Notifications),
                 trigger: HotZoneTrigger::Click,
-                ..HotZoneBinding::new(HotZoneSlot::Bottom, HotZoneTarget::GlanceHud)
+                ..HotZoneBinding::new(
+                    HotZonePlace::edge(DockPosition::Bottom, EdgeOffset::clamped(820)),
+                    HotZoneTarget::GlanceHud,
+                )
             },
-            HotZoneBinding::new(HotZoneSlot::Left, HotZoneTarget::Dock),
+            HotZoneBinding::new(
+                HotZonePlace::edge_center(DockPosition::Left),
+                HotZoneTarget::Dock,
+            ),
         ];
         store
             .apply(ConfigEdit::SetHotZones {
@@ -2470,10 +2470,6 @@ fn hot_zone_edits_round_trip_custom_empty_and_default_mappings() {
             reversed
         );
         let saved = std::fs::read_to_string(&path).unwrap();
-        if section.contains("# position") {
-            assert!(saved.contains("position='center' # position"));
-            assert!(saved.contains("trigger='hover' # trigger"));
-        }
         assert!(
             store
                 .apply(ConfigEdit::SetHotZones {
@@ -2499,8 +2495,8 @@ fn hot_zone_edits_round_trip_custom_empty_and_default_mappings() {
         assert_eq!(config.hot_zones.proximity_px, 35.);
         assert_eq!(config.hot_zones.hover_dwell_ms, 160);
         assert_eq!(
-            config.hot_zones.resolve(config.dock.position).dock_slot(),
-            Some(HotZoneSlot::Left)
+            config.hot_zones.resolve(config.dock.position).dock_edge(),
+            Some(DockPosition::Left)
         );
         assert!(
             std::fs::read_to_string(&path)
@@ -2514,7 +2510,7 @@ fn hot_zone_edits_round_trip_custom_empty_and_default_mappings() {
 fn resetting_hot_zones_does_not_erase_an_invalid_binding_on_disk() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("config.toml");
-    let contents = "schema_version=2\n[[hot_zones.binding]]\nslot='top'\ntarget='unknown'\n";
+    let contents = "schema_version=2\n[[hot_zones.binding]]\nedge='top'\ntarget='unknown'\n";
     std::fs::write(&path, contents).unwrap();
     let result = ConfigStore::new(&path).apply(ConfigEdit::SetHotZones { bindings: None });
     assert!(matches!(result, Err(LoadError::Invalid { .. })));

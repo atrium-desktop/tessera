@@ -4,9 +4,12 @@ mod overlay;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-pub(super) use commit::hdr_output_metadata_bytes_for;
 pub(super) use commit::sdr_white_nits_for_output;
+#[cfg(test)]
+pub(super) use commit::{
+    can_attempt_atomic_async_flip, diff_sticky_output_props, hdr_output_metadata_bytes_for,
+    map_overlay_transition_test_error,
+};
 
 use super::*;
 use crate::sync::{CompletionFence, merge_completions};
@@ -522,6 +525,8 @@ impl DrmBackend {
                 flip_identity: Rc::new(()),
                 submission_serial: 0,
                 modeset_done: false,
+                committed_props: None,
+                async_flip_unsupported: false,
             })
             .collect();
         let presentation_policy = tessera_primitives::PresentationPolicy::Auto;
@@ -551,6 +556,7 @@ impl DrmBackend {
             cursor_buffers: Vec::new(),
             cursor_state: None,
             cursor_plane_active: false,
+            cursor_dirty: true,
             cursor_extent,
             hardware_cursor_failed: false,
             hardware_cursor_retry_at: None,
@@ -856,6 +862,7 @@ impl DrmBackend {
                 gem: entry.gem,
                 extra_gems: entry.extra_gems,
                 slot: 0,
+                layout: (desc.format, desc.modifier, (desc.width, desc.height)),
                 acquire_fence,
                 ownership: PrimaryScanoutOwnership::CachedClient(key),
                 lease: None,
@@ -936,6 +943,7 @@ impl DrmBackend {
                             gem,
                             extra_gems,
                             slot: 0,
+                            layout: (desc.format, desc.modifier, (desc.width, desc.height)),
                             acquire_fence,
                             ownership: PrimaryScanoutOwnership::CachedClient(key),
                             lease: None,
@@ -947,6 +955,7 @@ impl DrmBackend {
                     gem,
                     extra_gems,
                     slot: 0,
+                    layout: (desc.format, desc.modifier, (desc.width, desc.height)),
                     acquire_fence,
                     ownership: PrimaryScanoutOwnership::TransientClient,
                     lease: None,
@@ -1498,6 +1507,7 @@ impl DrmBackend {
 
         let commit_returned = crate::drm::FlipTiming::trace_return();
         self.cursor_plane_active = self.cursor_state.is_some();
+        self.cursor_dirty = false;
         if self.cursor_plane_active {
             self.hardware_cursor_failures = 0;
         }
@@ -1603,34 +1613,26 @@ impl DrmBackend {
         let format =
             DrmFourcc::try_from(client.drm_format).map_err(|_| DrmError::ScanoutUnsupported)?;
         let modifier = DrmModifier::from(client.modifier);
-        let all_planes_support_in_fence = self.displays.outputs[target_index]
-            .planes
-            .primary
-            .props
-            .in_fence_fd
-            .is_some();
-        if !scanout_acquire_fence_supported(client.acquire_fence >= 0, all_planes_support_in_fence)
-        {
-            // Never guess that implicit synchronization also covers an
-            // explicitly supplied producer fence. The runtime will composite
-            // this frame instead; gfx imports and waits on the same fence.
-            return Err(DrmError::ScanoutUnsupported);
-        }
         if client.fd < 0 {
             return Err(DrmError::ScanoutUnsupported);
         }
+        // Only direct-scan client buffers whose explicit acquire fence has
+        // already signaled. Normal clients wait in `staged_dmabuf` via epoll
+        // until signaled; an unsignaled fence here only happens on a first
+        // unmapped frame or a force-promoted hung GPU frame. Passing an
+        // unsignaled `IN_FENCE_FD` into `i915` `atomic_commit(NONBLOCK)` can
+        // block the compositor's realtime main thread for >100 ms, whereas
+        // Vulkan compositing imports and waits on the fence asynchronously on
+        // the GPU queue. When the fence is already signaled, omitting
+        // `IN_FENCE_FD` also satisfies Linux DRM's `PAGE_FLIP_ASYNC` rules.
+        if client.acquire_fence >= 0 && !crate::sync::sync_file_is_signaled(client.acquire_fence) {
+            log::debug!(
+                "drm: direct scanout on {target} skipped (unsignaled client acquire fence); falling back to composition"
+            );
+            return Err(DrmError::ScanoutUnsupported);
+        }
         let borrowed_fd = unsafe { BorrowedFd::borrow_raw(client.fd) };
-        let dup_fence = if client.acquire_fence >= 0 {
-            // The duplicate is consumed by KMS through IN_FENCE_FD. Failure to
-            // duplicate is a direct-scanout rejection, never permission to
-            // drop the client's synchronization contract.
-            unsafe { BorrowedFd::borrow_raw(client.acquire_fence) }
-                .try_clone_to_owned()
-                .map(Some)
-                .map_err(|_| DrmError::ScanoutUnsupported)?
-        } else {
-            None
-        };
+        let dup_fence = None;
         let scanout = self.import_scanout_client(
             borrowed_fd,
             ClientScanoutDesc {
@@ -1746,6 +1748,7 @@ impl DrmBackend {
             return Err(self.commit_error(error));
         }
         self.cursor_plane_active = self.cursor_state.is_some();
+        self.cursor_dirty = false;
         if self.cursor_plane_active {
             // A cursor-active commit landed: the plane is healthy again.
             self.hardware_cursor_failures = 0;

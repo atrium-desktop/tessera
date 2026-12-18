@@ -14,6 +14,28 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.121] - 2026-12-18
+
+### Fixed
+- Replace single-slot latest-wins staged DMA-BUF handling with a two-slot
+  advancing-front plus latest-wins-back queue, transfer unsignaled acquire
+  fences on superseded `syncobj_release`, reject unsignaled client acquire
+  fences on direct KMS scanout paths, emit minimal `FB_ID`-only
+  `PAGE_FLIP_ASYNC` commits with cached per-output permanent rejection, diff
+  sticky connector/CRTC properties, and map non-modeset overlay-transition
+  failures to scanout fallback ([ADR-0325](docs/adr/0325-two-slot-staged-dmabuf-and-minimal-atomic-async-scanout.md)).
+
+### Changed
+- Replace discrete Hot Zone slots with a unified edge/corner placement model,
+  add direct-manipulation perimeter dragging and Overview event previews in
+  Settings, preview Click/Hover and secondary actions, and remove legacy
+  `slot`/`position` configuration keys ([ADR-0326](docs/adr/0326-flexible-hot-zone-placement-and-overview-preview.md)).
+- Update Glance HUD, privacy indicator, notification, sheet, and Settings
+  placement to consume the shared hot-zone geometry resolver and localization
+  catalog.
+- Align the workspace Optics dependencies with the latest published `v0.0.113`
+  release and regenerate the canonical `Cargo.lock`.
+
 ## [0.0.120] - 2026-12-18
 
 ### Fixed

@@ -257,12 +257,17 @@ impl RenderSurface {
                 .panels
                 .studio
                 .as_mut()
-                .is_some_and(|s| s.route(host, input));
-        host.zone_pick = self.panels.pick(input);
+                .is_some_and(|s| s.route(host, input))
+            || self.panels.route_zones(host, input);
         self.ui.frame(input, |f| host.render(f, size, i18n));
 
         trace.built = trace.mark();
-        if !force && !self.preview.dragging() && !gesture && !needs_repaint(&mut self.ui) {
+        if !force
+            && !self.preview.dragging()
+            && !self.panels.zones_dragging()
+            && !gesture
+            && !needs_repaint(&mut self.ui)
+        {
             return Ok(FrameOutcome {
                 animating: false,
                 cursor: self.ui.cursor_hint(),

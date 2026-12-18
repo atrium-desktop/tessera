@@ -797,17 +797,18 @@ impl Chrome for GlanceHud {
 mod tests {
     use super::*;
     use crate::component::{OsdKind, OsdParams};
-    use tessera_desktop::hot_zone::{EdgePosition, HotZoneSlot};
+    use tessera_desktop::dock::DockPosition;
+    use tessera_desktop::hot_zone::HotZonePlace;
     use tessera_desktop::workspace::{OutputId, OutputSnapshot, WorkspaceEntry};
 
     const DISPLAY: (f32, f32) = (1920.0, 1080.0);
 
     fn mounted() -> GlanceHud {
         let mut hud = GlanceHud::new();
-        hud.mount = Some(HotZoneBinding {
-            position: EdgePosition::Center,
-            ..HotZoneBinding::new(HotZoneSlot::Top, HotZoneTarget::GlanceHud)
-        });
+        hud.mount = Some(HotZoneBinding::new(
+            HotZonePlace::edge_center(DockPosition::Top),
+            HotZoneTarget::GlanceHud,
+        ));
         hud.display = DISPLAY;
         hud
     }

@@ -108,6 +108,9 @@ unsafe extern "C" fn feedback_resource_destroy(resource: *mut ffi::wl_resource) 
         if let Some(staged) = (*rec).staged_dmabuf.as_mut() {
             staged.presentation_feedback.retain(|&f| f != resource);
         }
+        if let Some(staged) = (*rec).queued_staged_dmabuf.as_mut() {
+            staged.presentation_feedback.retain(|&f| f != resource);
+        }
     }
 }
 

@@ -74,6 +74,7 @@ impl DrmBackend {
                     gem: entry.gem,
                     extra_gems: [None; 3],
                     slot: dmabuf.slot,
+                    layout: (format, modifier, (dmabuf.width, dmabuf.height)),
                     acquire_fence: dmabuf.acquire_fence,
                     ownership: PrimaryScanoutOwnership::Cached(key),
                     lease: None,
@@ -102,6 +103,7 @@ impl DrmBackend {
                 gem,
                 extra_gems: [None; 3],
                 slot: dmabuf.slot,
+                layout: (format, modifier, (dmabuf.width, dmabuf.height)),
                 acquire_fence: dmabuf.acquire_fence,
                 ownership: PrimaryScanoutOwnership::Cached(key),
                 lease: None,
@@ -120,6 +122,7 @@ impl DrmBackend {
                 gem,
                 extra_gems: [None; 3],
                 slot: dmabuf.slot,
+                layout: (format, modifier, (dmabuf.width, dmabuf.height)),
                 acquire_fence: dmabuf.acquire_fence,
                 ownership: PrimaryScanoutOwnership::TransientCompositor,
                 lease: None,
@@ -221,6 +224,10 @@ impl DrmBackend {
         });
         let needs_kms_fence =
             source.needs_kms_completion_fence() || overlay_transition || leaving_direct_client;
+        let needs_modeset = targets_need_modeset(&self.slots, targets);
+        let mut desired_props: Vec<(usize, CommittedOutputProps)> =
+            Vec::with_capacity(targets.len());
+        let mut all_sticky_unchanged = true;
         for &output_index in targets {
             let output = &self.displays.outputs[output_index];
             let Some(scanout) = scanouts[output_index].as_ref() else {
@@ -252,35 +259,36 @@ impl DrmBackend {
                 self.cursor_state.as_ref(),
                 &self.cursor_buffers,
             );
-            request.add_property(
-                output.connector,
-                props.connector_crtc_id,
-                property::Value::CRTC(Some(output.crtc)),
-            );
-            if !self.slots[output_index].modeset_done
-                && let Some(link_status) = props.connector_link_status
-            {
-                // DRM_MODE_LINK_STATUS_GOOD (0): required on the modeset
-                // commit that retrains a connector after a `Bad` link uevent.
+            let slot_modeset_done = self.slots[output_index].modeset_done;
+            let prev_props = self.slots[output_index].committed_props;
+            if !slot_modeset_done {
                 request.add_property(
                     output.connector,
-                    link_status,
-                    property::Value::UnsignedRange(0),
+                    props.connector_crtc_id,
+                    property::Value::CRTC(Some(output.crtc)),
+                );
+                if let Some(link_status) = props.connector_link_status {
+                    // DRM_MODE_LINK_STATUS_GOOD (0): required on the modeset
+                    // commit that retrains a connector after a `Bad` link uevent.
+                    request.add_property(
+                        output.connector,
+                        link_status,
+                        property::Value::UnsignedRange(0),
+                    );
+                }
+                request.add_property(output.crtc, props.crtc_mode_id, output.mode_blob);
+                request.add_property(
+                    output.crtc,
+                    props.crtc_active,
+                    property::Value::Boolean(true),
                 );
             }
-            request.add_property(output.crtc, props.crtc_mode_id, output.mode_blob);
-            request.add_property(
-                output.crtc,
-                props.crtc_active,
-                property::Value::Boolean(true),
-            );
-            // Color pipeline signaling. These connector properties are
-            // sticky, so every commit sets them explicitly: an SDR commit
-            // after HDR must reset Colorspace and clear the HDR metadata.
-            // A mode-sized target, or a direct client buffer (which the
-            // planner admits only in its output's encoding), carries the
-            // output's own pipeline; the union framebuffer carries the
-            // session floor (ADR-0274).
+            // Color pipeline, content type, and VRR signaling are sticky
+            // connector/CRTC properties. Emit them on modeset or whenever the
+            // desired value differs from the last committed snapshot; omitting
+            // unchanged sticky properties on steady-state vblanks avoids
+            // redundant kernel property checks and PSR2/async-flip interference
+            // (ADR-0271, ADR-0272, ADR-0274).
             let signaled_mode = if geometry == PrimaryScanoutGeometry::ModeSizedTarget
                 || source == PrimaryPlaneSource::DirectClient
             {
@@ -288,64 +296,78 @@ impl DrmBackend {
             } else {
                 self.displays.color_mode
             };
-            if let Some((colorspace, default_value, bt2020_value)) =
-                output.props.connector_colorspace
+            let content_type_val = output.content_type.commit_value(needs_modeset);
+            let vrr_val = output.vrr.commit_value();
+            let desired = CommittedOutputProps {
+                signaled_mode,
+                content_type: content_type_val,
+                vrr_enabled: vrr_val,
+            };
+            desired_props.push((output_index, desired));
+            let sticky_diff = diff_sticky_output_props(slot_modeset_done, prev_props, desired);
+            if !sticky_diff.all_unchanged {
+                all_sticky_unchanged = false;
+            }
+            if sticky_diff.write_color {
+                if let Some((colorspace, default_value, bt2020_value)) =
+                    output.props.connector_colorspace
+                {
+                    let value = match signaled_mode {
+                        DisplayColorMode::Hdr => bt2020_value,
+                        DisplayColorMode::Sdr | DisplayColorMode::SdrDeepColor => default_value,
+                    };
+                    // The harvested enum value travels as a raw u64; the kernel
+                    // compares values, not the drm-rs variant.
+                    request.add_property(
+                        output.connector,
+                        colorspace,
+                        property::Value::UnsignedRange(value),
+                    );
+                }
+                if let Some(hdr_metadata) = output.props.connector_hdr_metadata {
+                    let value = match signaled_mode {
+                        DisplayColorMode::Hdr => output
+                            .hdr_metadata_blob
+                            .as_ref()
+                            .map(|(value, _)| *value)
+                            .unwrap_or(property::Value::Blob(0)),
+                        DisplayColorMode::Sdr | DisplayColorMode::SdrDeepColor => {
+                            property::Value::Blob(0)
+                        }
+                    };
+                    request.add_property(output.connector, hdr_metadata, value);
+                }
+                if let Some(max_bpc) = output.props.connector_max_bpc {
+                    let bpc = match signaled_mode {
+                        DisplayColorMode::Sdr => 8,
+                        DisplayColorMode::SdrDeepColor | DisplayColorMode::Hdr => 10,
+                    };
+                    request.add_property(
+                        output.connector,
+                        max_bpc,
+                        property::Value::UnsignedRange(bpc),
+                    );
+                }
+            }
+            if let Some(content_type) = output.props.connector_content_type
+                && sticky_diff.write_content_type
             {
-                let value = match signaled_mode {
-                    DisplayColorMode::Hdr => bt2020_value,
-                    DisplayColorMode::Sdr | DisplayColorMode::SdrDeepColor => default_value,
-                };
-                // The harvested enum value travels as a raw u64; the kernel
-                // compares values, not the drm-rs variant.
-                request.add_property(
-                    output.connector,
-                    colorspace,
-                    property::Value::UnsignedRange(value),
-                );
-            }
-            if let Some(hdr_metadata) = output.props.connector_hdr_metadata {
-                let value = match signaled_mode {
-                    DisplayColorMode::Hdr => output
-                        .hdr_metadata_blob
-                        .as_ref()
-                        .map(|(value, _)| *value)
-                        .unwrap_or(property::Value::Blob(0)),
-                    DisplayColorMode::Sdr | DisplayColorMode::SdrDeepColor => {
-                        property::Value::Blob(0)
-                    }
-                };
-                request.add_property(output.connector, hdr_metadata, value);
-            }
-            if let Some(content_type) = output.props.connector_content_type {
                 // Restate the accepted value; only a modeset commit may carry
                 // a value no TEST_ONLY has proven (ADR-0271).
                 request.add_property(
                     output.connector,
                     content_type.handle,
-                    property::Value::UnsignedRange(
-                        output
-                            .content_type
-                            .commit_value(targets_need_modeset(&self.slots, targets)),
-                    ),
+                    property::Value::UnsignedRange(content_type_val),
                 );
             }
-            if let Some(vrr_enabled) = output.props.crtc_vrr_enabled {
+            if let Some(vrr_enabled) = output.props.crtc_vrr_enabled
+                && sticky_diff.write_vrr
+            {
                 // Only a TEST_ONLY-proven value is ever committed (ADR-0272).
                 request.add_property(
                     output.crtc,
                     vrr_enabled,
-                    property::Value::UnsignedRange(output.vrr.commit_value()),
-                );
-            }
-            if let Some(max_bpc) = output.props.connector_max_bpc {
-                let bpc = match signaled_mode {
-                    DisplayColorMode::Sdr => 8,
-                    DisplayColorMode::SdrDeepColor | DisplayColorMode::Hdr => 10,
-                };
-                request.add_property(
-                    output.connector,
-                    max_bpc,
-                    property::Value::UnsignedRange(bpc),
+                    property::Value::UnsignedRange(vrr_val),
                 );
             }
             request.add_property(
@@ -510,7 +532,6 @@ impl DrmBackend {
                 }
             }
         }
-        let needs_modeset = targets_need_modeset(&self.slots, targets);
         let mut flags = AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT;
         if needs_modeset {
             flags |= AtomicCommitFlags::ALLOW_MODESET;
@@ -529,6 +550,19 @@ impl DrmBackend {
                 for overlay in overlay_scanouts.into_iter().flatten() {
                     self.release_overlay_scanout(overlay);
                 }
+                if overlay_transition && !needs_modeset {
+                    // An overlay-transition preflight rejection belongs to the
+                    // overlay plane configuration, not the hardware cursor or
+                    // the output target. Map non-transient errors to
+                    // `ScanoutUnsupported` (matching `present_overlay_only`) so
+                    // the runtime falls back to composition without tearing
+                    // down the output target or disabling the cursor plane.
+                    log::debug!(
+                        "drm: overlay-transition TEST_ONLY rejected ({error}); falling back to composition"
+                    );
+                    self.release_scanout_options(scanouts);
+                    return Err(map_overlay_transition_test_error(self.commit_error(error)));
+                }
                 let cursor_rejected = !commit_error_is_transient(&error)
                     && (self.cursor_state.is_some() || self.cursor_plane_active);
                 if cursor_rejected {
@@ -543,16 +577,60 @@ impl DrmBackend {
                 return Err(self.commit_error(error));
             }
         }
-        let can_async = allow_async && self.atomic_async_page_flip && !needs_modeset;
+        let async_target_index = (targets.len() == 1).then_some(targets[0]);
+        let can_async = async_target_index.is_some_and(|index| {
+            let slot = &self.slots[index];
+            let steady_primary = slot.source == Some(source)
+                && slot.geometry == geometry
+                && slot
+                    .current
+                    .as_ref()
+                    .zip(scanouts[index].as_ref())
+                    .is_some_and(|(cur, next)| cur.layout == next.layout);
+            can_attempt_atomic_async_flip(
+                allow_async,
+                self.atomic_async_page_flip,
+                needs_modeset,
+                overlay_transition,
+                self.cursor_dirty,
+                slot.async_flip_unsupported,
+                slot.modeset_done,
+                steady_primary,
+                all_sticky_unchanged,
+                scanouts[index]
+                    .as_ref()
+                    .is_some_and(|s| s.acquire_fence.is_none()),
+            )
+        });
         let commit_started = self.card().commit_timestamp();
-        let commit_result = if can_async {
+        let commit_result = if let Some(index) = async_target_index
+            && can_async
+            && let Some(scanout) = scanouts[index].as_ref()
+        {
+            // Linux DRM atomic async page flips only accept a primary-plane
+            // `FB_ID` swap (no connector/CRTC/cursor/geometry/IN_FENCE_FD/
+            // FB_DAMAGE_CLIPS properties). Send a minimal request and cache
+            // permanent per-output rejections (e.g. eDP PSR2) until modeset.
+            let output = &self.displays.outputs[index];
+            let primary = &output.planes.primary;
+            let fb = scanout.framebuffer;
+            let mut async_request = atomic::AtomicModeReq::new();
+            async_request.add_property(
+                primary.handle,
+                primary.props.fb_id,
+                property::Value::Framebuffer(Some(fb)),
+            );
             let async_flags = flags | AtomicCommitFlags::PAGE_FLIP_ASYNC;
-            match self.card().atomic_commit(async_flags, request.clone()) {
+            match self.card().atomic_commit(async_flags, async_request) {
                 Ok(()) => Ok(()),
                 Err(error) => {
-                    log::warn!(
-                        "drm: atomic async page flip rejected ({error}); falling back to synchronized flip"
-                    );
+                    if !commit_error_is_transient(&error) {
+                        self.slots[index].async_flip_unsupported = true;
+                        log::info!(
+                            "drm: atomic async page flip unsupported on {} ({error}); using synchronized flips until next modeset",
+                            output.name
+                        );
+                    }
                     self.card().atomic_commit(flags, request)
                 }
             }
@@ -565,6 +643,10 @@ impl DrmBackend {
             }
             for overlay in overlay_scanouts.into_iter().flatten() {
                 self.release_overlay_scanout(overlay);
+            }
+            if overlay_transition && !needs_modeset {
+                self.release_scanout_options(scanouts);
+                return Err(map_overlay_transition_test_error(self.commit_error(error)));
             }
             let cursor_rejected = !commit_error_is_transient(&error)
                 && (self.cursor_state.is_some() || self.cursor_plane_active);
@@ -584,6 +666,7 @@ impl DrmBackend {
             let _ = self.card().destroy_property_blob(blob);
         }
         self.cursor_plane_active = self.cursor_state.is_some();
+        self.cursor_dirty = false;
         if self.cursor_plane_active {
             // A cursor-active commit landed: the plane is healthy again.
             self.hardware_cursor_failures = 0;
@@ -642,11 +725,11 @@ impl DrmBackend {
                 .iter()
                 .map(|&index| self.displays.outputs[index].crtc),
         );
-        let committed_modeset = targets_need_modeset(&self.slots, targets);
-        for &index in targets {
+        for (index, desired) in desired_props {
             self.slots[index].modeset_done = true;
+            self.slots[index].committed_props = Some(desired);
             self.displays.outputs[index].link_bad = false;
-            if committed_modeset {
+            if needs_modeset {
                 let state = &mut self.displays.outputs[index].content_type;
                 state.written = state.wanted;
             }
@@ -682,6 +765,74 @@ impl DrmBackend {
 }
 
 const DEFAULT_SDR_WHITE_NITS: f32 = 203.0;
+
+/// Which sticky connector/CRTC property groups must be emitted on this commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::drm) struct StickyOutputPropDiff {
+    pub(in crate::drm) write_color: bool,
+    pub(in crate::drm) write_content_type: bool,
+    pub(in crate::drm) write_vrr: bool,
+    pub(in crate::drm) all_unchanged: bool,
+}
+
+/// Compare the desired sticky connector/CRTC properties against the slot's
+/// last committed snapshot. A modeset or unknown baseline writes every group;
+/// steady-state commits emit only groups whose value actually changed.
+pub(in crate::drm) fn diff_sticky_output_props(
+    modeset_done: bool,
+    prev: Option<CommittedOutputProps>,
+    desired: CommittedOutputProps,
+) -> StickyOutputPropDiff {
+    let write_color =
+        !modeset_done || prev.is_none_or(|p| p.signaled_mode != desired.signaled_mode);
+    let write_content_type =
+        !modeset_done || prev.is_none_or(|p| p.content_type != desired.content_type);
+    let write_vrr = !modeset_done || prev.is_none_or(|p| p.vrr_enabled != desired.vrr_enabled);
+    StickyOutputPropDiff {
+        write_color,
+        write_content_type,
+        write_vrr,
+        all_unchanged: modeset_done && prev == Some(desired),
+    }
+}
+
+/// Whether a single-output commit satisfies Linux DRM's strict contract for a
+/// minimal `DRM_MODE_PAGE_FLIP_ASYNC` (`FB_ID`-only) atomic commit.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::drm) fn can_attempt_atomic_async_flip(
+    allow_async: bool,
+    cap_supported: bool,
+    needs_modeset: bool,
+    overlay_transition: bool,
+    cursor_dirty: bool,
+    async_flip_unsupported: bool,
+    modeset_done: bool,
+    steady_primary_plane: bool,
+    sticky_props_unchanged: bool,
+    no_acquire_fence: bool,
+) -> bool {
+    allow_async
+        && cap_supported
+        && !needs_modeset
+        && !overlay_transition
+        && !cursor_dirty
+        && !async_flip_unsupported
+        && modeset_done
+        && steady_primary_plane
+        && sticky_props_unchanged
+        && no_acquire_fence
+}
+
+/// Classify a `TEST_ONLY` failure during a non-modeset overlay transition.
+/// Transient errors keep their retry semantics; permanent rejections (such as
+/// `EINVAL` from plane/bandwidth constraints) map to `ScanoutUnsupported` so
+/// the runtime falls back to compositing without recreating the output target.
+pub(in crate::drm) fn map_overlay_transition_test_error(mapped: DrmError) -> DrmError {
+    match mapped {
+        DrmError::Busy | DrmError::Inactive | DrmError::FlipTimeout => mapped,
+        _ => DrmError::ScanoutUnsupported,
+    }
+}
 const DEFAULT_HDR_MAX_LUMINANCE_NITS: u16 = 1000;
 const DEFAULT_HDR_MIN_LUMINANCE_0001_NITS: u16 = 50; // 0.005 cd/m²
 const DEFAULT_HDR_MAX_FALL_NITS: u16 = 400;

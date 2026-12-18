@@ -682,6 +682,8 @@ fn per_crtc_modeset_tracks_each_slot_independently() {
             flip_identity: Rc::new(()),
             submission_serial: 0,
             modeset_done: false,
+            committed_props: None,
+            async_flip_unsupported: false,
         },
         PlaneSlot {
             crtc: crtc::Handle::from(raw(2)),
@@ -697,6 +699,8 @@ fn per_crtc_modeset_tracks_each_slot_independently() {
             flip_identity: Rc::new(()),
             submission_serial: 0,
             modeset_done: false,
+            committed_props: None,
+            async_flip_unsupported: false,
         },
     ];
     // Before initial commit, every target needs ALLOW_MODESET.
@@ -1227,6 +1231,8 @@ fn lost_flip_recovery_retires_receipt_without_confirming_secure_lock() {
         flip_identity: Rc::new(()),
         submission_serial: 1,
         modeset_done: true,
+        committed_props: None,
+        async_flip_unsupported: false,
     };
     let receipt = slot.track_pending_flip();
     let lock = SecureFlip {
@@ -1488,4 +1494,112 @@ fn test_inv_arch_172_primary_alpha_fourcc_and_underlay_zpos_contract() {
         resolve_underlay_zpos(Some((0, 3)), Some(1), true, None),
         None
     );
+}
+
+#[test]
+fn atomic_async_flip_requires_minimal_steady_state_conditions() {
+    // All conditions met: steady-state single-output direct scanout with no
+    // modeset, overlay transition, cursor update, sticky prop change, or fence.
+    assert!(device::can_attempt_atomic_async_flip(
+        true, true, false, false, false, false, true, true, true, true
+    ));
+    // Any single violation must suppress PAGE_FLIP_ASYNC.
+    assert!(!device::can_attempt_atomic_async_flip(
+        false, true, false, false, false, false, true, true, true, true
+    ));
+    assert!(!device::can_attempt_atomic_async_flip(
+        true, false, false, false, false, false, true, true, true, true
+    ));
+    assert!(!device::can_attempt_atomic_async_flip(
+        true, true, true, false, false, false, true, true, true, true
+    ));
+    assert!(!device::can_attempt_atomic_async_flip(
+        true, true, false, true, false, false, true, true, true, true
+    ));
+    assert!(!device::can_attempt_atomic_async_flip(
+        true, true, false, false, true, false, true, true, true, true
+    ));
+    assert!(!device::can_attempt_atomic_async_flip(
+        true, true, false, false, false, true, true, true, true, true
+    ));
+    assert!(!device::can_attempt_atomic_async_flip(
+        true, true, false, false, false, false, false, true, true, true
+    ));
+    assert!(!device::can_attempt_atomic_async_flip(
+        true, true, false, false, false, false, true, false, true, true
+    ));
+    assert!(!device::can_attempt_atomic_async_flip(
+        true, true, false, false, false, false, true, true, false, true
+    ));
+    assert!(!device::can_attempt_atomic_async_flip(
+        true, true, false, false, false, false, true, true, true, false
+    ));
+}
+
+#[test]
+fn overlay_transition_test_error_maps_permanent_rejections_to_scanout_unsupported() {
+    assert!(matches!(
+        device::map_overlay_transition_test_error(DrmError::Io(std::io::Error::from_raw_os_error(
+            libc::EINVAL
+        ))),
+        DrmError::ScanoutUnsupported
+    ));
+    assert!(matches!(
+        device::map_overlay_transition_test_error(DrmError::Busy),
+        DrmError::Busy
+    ));
+    assert!(matches!(
+        device::map_overlay_transition_test_error(DrmError::Inactive),
+        DrmError::Inactive
+    ));
+    assert!(matches!(
+        device::map_overlay_transition_test_error(DrmError::FlipTimeout),
+        DrmError::FlipTimeout
+    ));
+}
+
+#[test]
+fn sticky_output_props_diff_emits_only_changed_groups_after_modeset() {
+    let base = CommittedOutputProps {
+        signaled_mode: DisplayColorMode::Sdr,
+        content_type: 0,
+        vrr_enabled: 0,
+    };
+
+    // Modeset or missing baseline writes every sticky group.
+    let initial = device::diff_sticky_output_props(false, None, base);
+    assert!(initial.write_color && initial.write_content_type && initial.write_vrr);
+    assert!(!initial.all_unchanged);
+
+    // Steady-state unchanged writes nothing and allows minimal async flip.
+    let steady = device::diff_sticky_output_props(true, Some(base), base);
+    assert!(!steady.write_color && !steady.write_content_type && !steady.write_vrr);
+    assert!(steady.all_unchanged);
+
+    // SDR -> HDR change writes only color group.
+    let hdr = CommittedOutputProps {
+        signaled_mode: DisplayColorMode::Hdr,
+        ..base
+    };
+    let color_diff = device::diff_sticky_output_props(true, Some(base), hdr);
+    assert!(color_diff.write_color && !color_diff.write_content_type && !color_diff.write_vrr);
+    assert!(!color_diff.all_unchanged);
+
+    // Content type change writes only content_type.
+    let game = CommittedOutputProps {
+        content_type: 4,
+        ..base
+    };
+    let ct_diff = device::diff_sticky_output_props(true, Some(base), game);
+    assert!(!ct_diff.write_color && ct_diff.write_content_type && !ct_diff.write_vrr);
+    assert!(!ct_diff.all_unchanged);
+
+    // VRR change writes only VRR.
+    let vrr = CommittedOutputProps {
+        vrr_enabled: 1,
+        ..base
+    };
+    let vrr_diff = device::diff_sticky_output_props(true, Some(base), vrr);
+    assert!(!vrr_diff.write_color && !vrr_diff.write_content_type && vrr_diff.write_vrr);
+    assert!(!vrr_diff.all_unchanged);
 }

@@ -175,8 +175,8 @@ pub(super) unsafe fn apply_committed_buffer(
     unknown_full: bool,
     damage_reported: bool,
     geometry_revision_changed: bool,
-) -> bool {
-    let mut staged = false;
+) -> StagedDmabufTarget {
+    let mut staged = StagedDmabufTarget::None;
     unsafe {
         if buffer_set && buffer.is_null() {
             // ADR-0029 close transition: snapshot the last frame before the
@@ -248,33 +248,75 @@ pub(super) unsafe fn apply_committed_buffer(
                             .acquire_fence
                             .set(std::os::fd::IntoRawFd::into_raw_fd(sync_file));
                     }
-                    // Latest-wins: any previously staged commit is superseded immediately.
-                    let damage = retire_staged_dmabuf(rec);
                     let release_callbacks = std::mem::take(&mut (*rec).pending_release_callbacks);
                     let syncobj_release = (*rec).committed_syncobj_release.take();
                     let hold = can_stage && !owned.is_acquire_ready();
-                    if !(*rec).shell_panel.is_null() {
+                    let is_panel = !(*rec).shell_panel.is_null();
+                    if is_panel {
                         log::trace!(target: "tessera::shell_frame",
                             "kind=state stage=panel_buffer mono_ns={} generation={} width={} height={} first={} held={hold}",
                             crate::monotonic_ns(), (*rec).generation, owned.width, owned.height, !(*rec).mapped);
                     }
                     if hold {
-                        (*rec).staged_dmabuf = Some(StagedDmabufCommit {
-                            dmabuf: owned,
-                            buffer,
-                            release_callbacks,
-                            syncobj_release,
-                            frame_callbacks: std::mem::take(&mut (*rec).pending_frame_callbacks),
-                            presentation_feedback: std::mem::take(
-                                &mut (*rec).pending_presentation_feedback,
-                            ),
-                            damage,
-                            fence_event_source: std::ptr::null_mut(),
-                            staged_at_ns: crate::monotonic_ns(),
-                        });
-                        arm_staged_dmabuf_fence_watch(rec);
-                        staged = true;
+                        if !is_panel && (*rec).staged_dmabuf.is_some() {
+                            // If the front staged commit's fence already signaled
+                            // earlier in this dispatch batch, promote it now so
+                            // the new commit takes the front slot immediately.
+                            let _ = promote_staged_dmabuf(rec, crate::monotonic_ns());
+                        }
+                        if !is_panel && (*rec).staged_dmabuf.is_some() {
+                            // Keep the front advancing commit intact on its GPU fence
+                            // (never reset its deadline or evict it mid-render); only
+                            // supersede the back latest-wins slot.
+                            let damage = retire_queued_staged_dmabuf(rec);
+                            let now_ns = crate::monotonic_ns();
+                            (*rec).queued_staged_dmabuf = Some(StagedDmabufCommit {
+                                dmabuf: owned,
+                                buffer,
+                                release_callbacks,
+                                syncobj_release,
+                                frame_callbacks: std::mem::take(
+                                    &mut (*rec).pending_frame_callbacks,
+                                ),
+                                presentation_feedback: std::mem::take(
+                                    &mut (*rec).pending_presentation_feedback,
+                                ),
+                                damage,
+                                fence_event_source: std::ptr::null_mut(),
+                                staged_at_ns: now_ns,
+                            });
+                            if log::log_enabled!(target: crate::app_frame::TARGET, log::Level::Trace)
+                            {
+                                crate::app_frame::staged(rec, now_ns, "queued");
+                            }
+                            staged = StagedDmabufTarget::Queued;
+                        } else {
+                            let damage = retire_staged_dmabuf(rec);
+                            let now_ns = crate::monotonic_ns();
+                            (*rec).staged_dmabuf = Some(StagedDmabufCommit {
+                                dmabuf: owned,
+                                buffer,
+                                release_callbacks,
+                                syncobj_release,
+                                frame_callbacks: std::mem::take(
+                                    &mut (*rec).pending_frame_callbacks,
+                                ),
+                                presentation_feedback: std::mem::take(
+                                    &mut (*rec).pending_presentation_feedback,
+                                ),
+                                damage,
+                                fence_event_source: std::ptr::null_mut(),
+                                staged_at_ns: now_ns,
+                            });
+                            arm_staged_dmabuf_fence_watch(rec);
+                            if log::log_enabled!(target: crate::app_frame::TARGET, log::Level::Trace)
+                            {
+                                crate::app_frame::staged(rec, now_ns, "front");
+                            }
+                            staged = StagedDmabufTarget::Front;
+                        }
                     } else {
+                        let damage = retire_staged_dmabuf(rec);
                         retire_surface_buffer(rec);
                         accumulate_committed_damage(&mut *rec, &damage.rects, damage.full);
                         (*rec).width = owned.width;

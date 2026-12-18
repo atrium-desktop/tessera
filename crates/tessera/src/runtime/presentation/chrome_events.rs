@@ -355,16 +355,18 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
             effect,
         );
     }
-    // Adaptive Hot Zone activation (ADR-0254).
-    while let Some((slot, target)) = parts.shell.take_hot_zone_summon() {
+    // Flexible Hot Zone activation.
+    while let Some((place, target)) = parts.shell.take_hot_zone_summon() {
         use tessera_desktop::hot_zone::HotZoneTarget;
         match target {
             HotZoneTarget::Dock => {
-                parts
-                    .server
-                    .send_shell_command(&tessera_wayland::ShellCommand::SummonDock(
-                        shell_client::hot_zone_slot(slot),
-                    ));
+                if let Some(edge) = place.dock_edge() {
+                    parts
+                        .server
+                        .send_shell_command(&tessera_wayland::ShellCommand::SummonDock(
+                            shell_client::dock_hot_zone_slot(edge),
+                        ));
+                }
             }
             HotZoneTarget::GlanceHud => {
                 parts

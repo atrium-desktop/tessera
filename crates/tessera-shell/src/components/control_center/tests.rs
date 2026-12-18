@@ -1831,13 +1831,14 @@ fn tray_item_is_menu_accepts_a_primary_click_and_has_a_hover_label() {
 #[test]
 fn bottom_history_reverses_navigation_and_switches_to_the_controls_anchor() {
     use tessera_desktop::{
-        dock::DockPosition::*, hot_zone::EdgePosition, settings::SettingsSnapshot,
+        dock::DockPosition::*,
+        hot_zone::{Corner, EdgeOffset, HotZoneBinding, HotZonePlace, HotZoneTarget},
+        settings::SettingsSnapshot,
     };
     let mut panel = ControlCenter::presented_for_test();
     let mut settings = SettingsSnapshot::default();
-    use tessera_desktop::hot_zone::{HotZoneBinding, HotZoneSlot, HotZoneTarget};
     settings.hot_zones.bindings = Some(vec![HotZoneBinding::new(
-        HotZoneSlot::BottomLeft,
+        HotZonePlace::corner(Corner::BottomLeft),
         HotZoneTarget::Notifications,
     )]);
     panel.update(ChromeUpdate::Settings(&settings));
@@ -1848,8 +1849,7 @@ fn bottom_history_reverses_navigation_and_switches_to_the_controls_anchor() {
         sheet.anchor,
         SheetAnchor {
             edge: Bottom,
-            position: EdgePosition::Start,
-            corner: true,
+            at: EdgeOffset::START,
         }
     );
     assert_eq!(sheet.card.x, 12.);
@@ -1872,28 +1872,27 @@ fn bottom_history_reverses_navigation_and_switches_to_the_controls_anchor() {
 fn hot_zone_mount_positions_and_animates_control_center_without_skew_and_retires_moves() {
     use tessera_desktop::dock::DockPosition;
     use tessera_desktop::hot_zone::{
-        EdgePosition, HotZoneBinding, HotZonePolicy, HotZoneSlot, HotZoneTarget,
+        EdgeOffset, HotZoneBinding, HotZonePlace, HotZonePolicy, HotZoneTarget,
+        edge_center_for_offset,
     };
 
     let mut panel = ControlCenter::presented_for_test();
     let initial = panel.resolve_sheet(DISPLAY);
-    // Default is Top + After (edge, not corner).
     assert_eq!(
         initial.anchor,
         SheetAnchor {
             edge: DockPosition::Top,
-            position: EdgePosition::After,
-            corner: false,
+            at: EdgeOffset::DEFAULT_TOP_CONTROLS,
         }
     );
-    assert_eq!(initial.card.x + initial.card.w * 0.5, DISPLAY.0 * 5.0 / 8.0);
+    let expected_center =
+        edge_center_for_offset(DISPLAY.0, EdgeOffset::DEFAULT_TOP_CONTROLS).unwrap();
+    assert!((initial.card.x + initial.card.w * 0.5 - expected_center).abs() < 0.5);
     assert_eq!(initial.card.y, crate::component::SCREEN_CORNER_INSET);
 
-    // Rebinding Control Center to Top Center via ChromeUpdate::HotZones centers it
-    // flush against the top edge, slides purely vertically, and retires the old footprint.
     let policy = HotZonePolicy {
         bindings: vec![HotZoneBinding::new(
-            HotZoneSlot::Top,
+            HotZonePlace::edge_center(DockPosition::Top),
             HotZoneTarget::ControlCenter,
         )],
         ..HotZonePolicy::default()
@@ -1904,8 +1903,7 @@ fn hot_zone_mount_positions_and_animates_control_center_without_skew_and_retires
         centered.anchor,
         SheetAnchor {
             edge: DockPosition::Top,
-            position: EdgePosition::Center,
-            corner: false,
+            at: EdgeOffset::CENTER,
         }
     );
     assert_eq!(centered.card.y, crate::component::SCREEN_CORNER_INSET);
