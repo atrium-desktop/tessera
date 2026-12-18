@@ -479,7 +479,7 @@ impl SettingsColors {
 #[non_exhaustive]
 pub struct SceneColors {
     pub clear_color: Color,
-    pub overview_scrim: Color,
+    pub vista_scrim: Color,
     pub window_switcher_scrim: Color,
     pub interaction_domain_clear: Color,
 }
@@ -559,7 +559,7 @@ pub(crate) fn dark_appearance() -> AppearanceColors {
         },
         scene: SceneColors {
             clear_color: Color::rgba(30, 30, 46, 255),
-            overview_scrim: Color::rgba(8, 10, 20, 255),
+            vista_scrim: Color::rgba(8, 10, 20, 255),
             window_switcher_scrim: Color::rgba(5, 7, 12, 255),
             interaction_domain_clear: Color::rgba(17, 20, 27, 255),
         },
@@ -592,7 +592,7 @@ pub(crate) fn light_appearance() -> AppearanceColors {
         },
         scene: SceneColors {
             clear_color: Color::rgba(243, 245, 249, 255),
-            overview_scrim: Color::rgba(243, 245, 249, 255),
+            vista_scrim: Color::rgba(243, 245, 249, 255),
             window_switcher_scrim: Color::rgba(243, 245, 249, 255),
             interaction_domain_clear: Color::rgba(243, 245, 249, 255),
         },

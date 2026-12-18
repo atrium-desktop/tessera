@@ -164,6 +164,12 @@ impl ScreenshotFreeze {
         self.opened = false;
         self.active_slot = None;
         self.trigger_cursor = None;
+    }
+
+    /// Drop cached snapshot targets after a surface resize or rebuild where
+    /// the stored dimensions no longer match the presentation surface.
+    pub(super) fn release_targets(&mut self) {
+        self.disarm();
         self.captures.clear();
     }
 
@@ -601,14 +607,14 @@ pub(super) fn draw_lock_scene(
     canvas.restore();
 }
 
-/// Overview scene (M9): the desktop dimmed, then every visible window drawn
-/// as a live thumbnail on the shared `tessera_shell::layout::overview` grid — the exact
-/// geometry the overview chrome uses for its frames, labels, and hit-testing.
+/// Vista scene (M9): the desktop dimmed, then every visible window drawn
+/// as a live thumbnail on the shared `tessera_shell::layout::vista` grid — the exact
+/// geometry the vista chrome uses for its frames, labels, and hit-testing.
 /// Z-order is preserved bottom-to-top so overlapping thumbnails read like
 /// the desktop stack. `progress` (0..1) is the chrome's reveal animation:
 /// thumbnails interpolate from each window's real geometry into its grid
 /// cell (and the scrim fades in) instead of popping onto the grid.
-pub(super) fn draw_overview_scene(
+pub(super) fn draw_vista_scene(
     canvas: &optics_gfx::CanvasCommands<'_>,
     device: &optics_gfx::Device,
     renderer: &mut tessera_composite::Renderer,
@@ -620,7 +626,7 @@ pub(super) fn draw_overview_scene(
     scale: f32,
     scheme: tessera_desktop::settings::ColorScheme,
     progress: f32,
-    layout: Option<&tessera_shell::layout::overview::OverviewLayout>,
+    layout: Option<&tessera_shell::layout::vista::VistaLayout>,
 ) {
     // Coalesce every SHM upload across rail miniatures and main thumbnails into
     // one Vulkan upload batch (`vkQueueSubmit`) per frame.
@@ -629,7 +635,7 @@ pub(super) fn draw_overview_scene(
     let t = progress.clamp(0.0, 1.0);
     let design = tessera_design::Design::for_scheme(scheme);
     let scrim_alpha = (198.0 * t).round() as u8;
-    let (scrim_r, scrim_g, scrim_b) = overview_scrim(scheme);
+    let (scrim_r, scrim_g, scrim_b) = vista_scrim(scheme);
     canvas.save();
     canvas.fill_rect(
         0.0,
@@ -745,7 +751,7 @@ pub(super) fn draw_overview_scene(
         }
         for item in wave.drain(..) {
             for clip in item.visible.into_iter().flatten() {
-                draw_overview_window(
+                draw_vista_window(
                     canvas,
                     device,
                     renderer,
@@ -948,7 +954,7 @@ impl PreviewOcclusion {
 
 /// The scissor and rounded image clip belong to one surface tree. A shared
 /// clip across a workspace can extend a client's edge pixels over its peers.
-fn draw_overview_window(
+fn draw_vista_window(
     canvas: &optics_gfx::CanvasCommands<'_>,
     device: &optics_gfx::Device,
     renderer: &mut tessera_composite::Renderer,
@@ -965,8 +971,7 @@ fn draw_overview_window(
         origin: window.position,
         size: window.size,
     };
-    let map =
-        |_, natural| tessera_shell::layout::overview::project_to_viewport(source, cell, natural);
+    let map = |_, natural| tessera_shell::layout::vista::project_to_viewport(source, cell, natural);
     if visible == cell && renderer.is_single_surface_preview(batch, target_id) {
         renderer.draw_preview_window(device, canvas, batch, target_id, &map, style);
     } else {
@@ -983,7 +988,7 @@ fn draw_overview_window(
 }
 
 /// Workspace rail miniatures: each workspace of the output drawn live into
-/// its top-rail tile using the shared `tessera_shell::layout::overview` geometry, so
+/// its top-rail tile using the shared `tessera_shell::layout::vista` geometry, so
 /// the chrome's tile frames, captions, and hit-testing line up. A tile is
 /// clipped to its rounded rect so miniature surface trees never spill into
 /// neighbouring tiles.
@@ -1002,12 +1007,12 @@ fn draw_workspace_rail_tiles(
     scale: f32,
     progress: f32,
 ) {
-    let tiles = tessera_shell::layout::overview::rail(display, output.workspaces.len());
+    let tiles = tessera_shell::layout::vista::rail(display, output.workspaces.len());
     if tiles.is_empty() {
         return;
     }
     use tessera_primitives::Rect;
-    use tessera_shell::layout::overview::{project_to_viewport, tile_content};
+    use tessera_shell::layout::vista::{project_to_viewport, tile_content};
     let source = server
         .output_infos()
         .iter()
@@ -1180,7 +1185,7 @@ fn draw_preview_card_scene(
     opacity: f32,
     brightness: f32,
 ) {
-    let cell = tessera_shell::layout::overview::fit(card.geometry.preview, window.size);
+    let cell = tessera_shell::layout::vista::fit(card.geometry.preview, window.size);
     let base = window.position;
     let window_size = window.size;
     let target = window.id;

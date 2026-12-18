@@ -16,7 +16,7 @@ pub(super) struct SwipeState {
     /// latches until SwipeEnd so a long swipe cannot oscillate the sheet.
     pub(super) control_center_fired: bool,
     /// Original modal state, retained across reversals and cancellation.
-    pub(super) overview_origin: Option<bool>,
+    pub(super) vista_origin: Option<bool>,
 }
 
 /// Baselines and carry-over owned by the output-damage pipeline.
@@ -42,7 +42,7 @@ pub(super) struct DamageTracking {
     /// Output revision and clear color of the identical static background
     /// written to every slot of the single startup target.
     pub(super) startup_backdrop: Option<(u64, u32)>,
-    /// (overview, window switcher, keyboard capture, screenshot selector,
+    /// (vista, window switcher, keyboard capture, screenshot selector,
     /// modal/exclusive active) at the last assessment — modal chrome changes
     /// outside signed paths. Shell-owned surfaces report their own damage.
     pub(super) last_chrome_mode: Option<(bool, bool, bool, bool, bool)>,

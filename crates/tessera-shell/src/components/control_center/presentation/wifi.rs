@@ -141,9 +141,9 @@ impl ControlCenter {
                                     f.spacer(0.0);
                                 });
                         } else {
+                            f.flex(1.0);
                             f.scroll("tessera-wifi-networks-scroll", |f| {
                                 f.column().with_opts(&LayoutOpts {
-                                        width: area.w,
                                         gap: 8.0,
                                         cross: Align::Stretch,
                                         ..Default::default()
@@ -165,7 +165,6 @@ impl ControlCenter {
 
                                             let mut row_action_consumed = false;
                                             let (row_resp, _) = f.row().with_opts(&LayoutOpts {
-                                                    width: area.w,
                                                     height: 48.0,
                                                     padding: optics_ui::Insets::all(8.0),
                                                     corner_radii: optics_ui::CornerRadii::uniform(12.0),

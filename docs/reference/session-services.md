@@ -92,7 +92,7 @@ and hardware validation.
 
 | Command or option | Result |
 |-------------------|--------|
-| `tessera-shell` | Run the supervised Wayland shell client hosting ordinary desktop chrome (Dock, Glance HUD, Control Center, Notifications, Pivot, Overview; [ADR-0297](../adr/0297-shell-client-panel-role-and-supervision.md)). |
+| `tessera-shell` | Run the supervised Wayland shell client hosting ordinary desktop chrome (Dock, Skylight, Control Center, Notifications, Pivot, Overview; [ADR-0297](../adr/0297-shell-client-panel-role-and-supervision.md)). |
 | `tessera-shell --help` | Print local usage. |
 | `tessera-shell --version` | Print the package version. |
 

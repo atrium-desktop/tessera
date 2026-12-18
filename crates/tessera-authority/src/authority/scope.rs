@@ -117,7 +117,7 @@ impl ActorScope {
             Cap::SetWindowAlwaysOnTop,
             Cap::Close,
             Cap::SwitchWorkspace,
-            Cap::ToggleOverview,
+            Cap::ToggleVista,
             Cap::LaunchApp,
             Cap::DismissNotification,
         ]);
@@ -145,7 +145,7 @@ impl ActorScope {
             Cap::ControlHostPower,
             Cap::Notify,
             Cap::DismissNotification,
-            Cap::ToggleOverview,
+            Cap::ToggleVista,
             Cap::CaptureOutput,
             Cap::ManageVirtualOutput,
             Cap::PersistVirtualOutput,

@@ -28,7 +28,7 @@ tessera-composite = { workspace = true }
 tessera-design = { workspace = true }
 tessera-wayland = { workspace = true }
 tessera-platform = { workspace = true }
-# Compositor-owned chrome (overview, switcher, prompts, pickers, hot zones,
+# Compositor-owned chrome (vista, switcher, prompts, pickers, hot zones,
 # Agent feedback) and the shared application catalog. Ordinary chrome is
 # composed by the shell process (`tessera-shell-client`, ADR-0297).
 tessera-shell = { workspace = true, default-features = false, features = ["app-catalog", "agent-sprites"] }

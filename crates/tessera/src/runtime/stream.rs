@@ -186,6 +186,48 @@ impl StreamPainter for RuntimePainter<'_> {
                     draw_software_cursor(canvas, device, self.cursor_cache, position, shape, scale);
                 }
             }
+            OffscreenTarget::Workspace(workspace) => {
+                let scale = geometry.scale_milli as f32 / 1000.0;
+                draw_wallpaper_background(
+                    canvas,
+                    device,
+                    self.wallpaper,
+                    (
+                        geometry.logical_size.w.max(0) as u32,
+                        geometry.logical_size.h.max(0) as u32,
+                    ),
+                    scale,
+                );
+                canvas.save();
+                if scale != 1.0 {
+                    canvas.scale(scale, scale);
+                }
+                let origin = geometry.origin;
+                let map = move |_: Option<tessera_desktop::window::WindowId>,
+                                natural: tessera_primitives::Rect| {
+                    tessera_primitives::Rect::new(
+                        natural.origin.x - origin.x,
+                        natural.origin.y - origin.y,
+                        natural.size.w,
+                        natural.size.h,
+                    )
+                };
+                let shm = self.server.workspace_capture_frames(*workspace);
+                let dmabuf = self.server.workspace_capture_dmabuf_frames(*workspace);
+                let surface_order = self.server.workspace_capture_frame_order(*workspace);
+                self.renderer.draw_surfaces_ordered_mapped(
+                    device,
+                    canvas,
+                    &surface_order,
+                    &shm,
+                    &dmabuf,
+                    &map,
+                );
+                canvas.restore();
+                if let Some((shape, position)) = cursor {
+                    draw_software_cursor(canvas, device, self.cursor_cache, position, shape, scale);
+                }
+            }
         }
     }
 }
@@ -230,6 +272,56 @@ fn virtual_output_tree_generations(
         .chain(
             server
                 .output_capture_dmabuf_frames(connector)
+                .iter()
+                .map(|frame| (frame.id, frame.generation)),
+        )
+        .collect()
+}
+
+pub(super) fn workspace_geometry(
+    server: &tessera_wayland::Server,
+    workspace: tessera_desktop::workspace::WorkspaceId,
+) -> Result<OffscreenGeometry, String> {
+    let connector = server
+        .workspace_output_connector(workspace)
+        .ok_or_else(|| format!("workspace {} closed", workspace.0))?;
+    let info = server
+        .output_infos()
+        .iter()
+        .find(|output| output.connector == connector)
+        .ok_or_else(|| format!("output '{connector}' disconnected"))?;
+    let (physical_width, physical_height) = if info.geometry.transform.swap_axes() {
+        (info.geometry.mode.height, info.geometry.mode.width)
+    } else {
+        (info.geometry.mode.width, info.geometry.mode.height)
+    };
+    if physical_width <= 0 || physical_height <= 0 {
+        return Err(format!(
+            "workspace {} has no measurable extent",
+            workspace.0
+        ));
+    }
+    let scale_milli = (info.geometry.scale.as_f32() * 1000.0).round().max(1.0) as u32;
+    Ok(OffscreenGeometry {
+        scale_milli,
+        physical_width: physical_width as u32,
+        physical_height: physical_height as u32,
+        origin: info.geometry.logical_origin,
+        logical_size: info.geometry.logical_size(),
+    })
+}
+
+fn workspace_tree_generations(
+    server: &tessera_wayland::Server,
+    workspace: tessera_desktop::workspace::WorkspaceId,
+) -> std::collections::HashMap<usize, u64> {
+    server
+        .workspace_capture_frames(workspace)
+        .iter()
+        .map(|frame| (frame.id, frame.generation))
+        .chain(
+            server
+                .workspace_capture_dmabuf_frames(workspace)
                 .iter()
                 .map(|frame| (frame.id, frame.generation)),
         )
@@ -396,6 +488,20 @@ impl CompositorRuntime<'_> {
                                     ),
                                 }
                             }
+                            tessera_protocol::StreamTarget::Workspace { workspace } => {
+                                match workspace_geometry(self.server, *workspace) {
+                                    Err(reason) => Err(reason),
+                                    Ok(geometry) => self.start_offscreen_stream(
+                                        request.conn_id,
+                                        max_fps,
+                                        target.clone(),
+                                        cursor,
+                                        allow_dmabuf,
+                                        OffscreenTarget::Workspace(*workspace),
+                                        geometry,
+                                    ),
+                                }
+                            }
                         }
                     };
                     if let Ok(info) = &result {
@@ -461,6 +567,10 @@ impl CompositorRuntime<'_> {
                             }
                             Some(tessera_protocol::StreamTarget::Window { window }) => {
                                 window_tree_geometry(self.server, *window)
+                                    .map(|geo| (geo.physical_width, geo.physical_height))
+                            }
+                            Some(tessera_protocol::StreamTarget::Workspace { workspace }) => {
+                                workspace_geometry(self.server, *workspace)
                                     .map(|geo| (geo.physical_width, geo.physical_height))
                             }
                         };
@@ -776,9 +886,10 @@ impl CompositorRuntime<'_> {
                         }
                     }
                 }
-                // Window streams render independently (ADR-0127) and are
+                // Window and workspace streams render independently and are
                 // never due for the shared readback.
-                tessera_protocol::StreamTarget::Window { .. } => continue,
+                tessera_protocol::StreamTarget::Window { .. }
+                | tessera_protocol::StreamTarget::Workspace { .. } => continue,
             };
             let delivered = ipc.push_stream_frame(payload);
             self.capture.streams.record_frame(stream_id, now, delivered);
@@ -892,6 +1003,7 @@ impl CompositorRuntime<'_> {
                 self.all_windows.signature.membership,
                 self.all_windows.signature.placement,
                 self.server.outputs_revision(),
+                self.server.workspace_signature(),
             ),
             origin: geometry.origin,
             logical_size: geometry.logical_size,
@@ -1219,6 +1331,7 @@ impl CompositorRuntime<'_> {
             self.all_windows.signature.membership,
             self.all_windows.signature.placement,
             self.server.outputs_revision(),
+            self.server.workspace_signature(),
         );
         if !self
             .capture
@@ -1251,12 +1364,18 @@ impl CompositorRuntime<'_> {
         let mut resolve_geometry = |target: &OffscreenTarget| match target {
             OffscreenTarget::Window(window) => window_tree_geometry(server, *window),
             OffscreenTarget::VirtualOutput(connector) => virtual_output_geometry(server, connector),
+            OffscreenTarget::Workspace(workspace) => workspace_geometry(server, *workspace),
         };
         let mut tree_generations = |target: &OffscreenTarget| match target {
             OffscreenTarget::Window(window) => window_tree_generations(server, *window),
             OffscreenTarget::VirtualOutput(connector) => {
                 virtual_output_tree_generations(server, connector)
             }
+            OffscreenTarget::Workspace(workspace) => workspace_tree_generations(server, *workspace),
+        };
+        let mut target_cursor_active = |target: &OffscreenTarget| match target {
+            OffscreenTarget::Window(_) | OffscreenTarget::VirtualOutput(_) => true,
+            OffscreenTarget::Workspace(workspace) => server.is_workspace_active(*workspace),
         };
         let damage_trackers = &mut self.capture.offscreen_damage;
         let mut tree_damage = |stream_id: u64, target: &OffscreenTarget| match target {
@@ -1278,6 +1397,15 @@ impl CompositorRuntime<'_> {
                         .chain(dmabuf.iter().map(|frame| frame as &dyn SurfaceDamageFrame)),
                 )
             }
+            OffscreenTarget::Workspace(workspace) => {
+                let shm = server.workspace_capture_frames(*workspace);
+                let dmabuf = server.workspace_capture_dmabuf_frames(*workspace);
+                damage_trackers.entry(stream_id).or_default().assess(
+                    shm.iter()
+                        .map(|frame| frame as &dyn SurfaceDamageFrame)
+                        .chain(dmabuf.iter().map(|frame| frame as &dyn SurfaceDamageFrame)),
+                )
+            }
         };
         let effects = self
             .capture
@@ -1290,6 +1418,7 @@ impl CompositorRuntime<'_> {
                 tree_generations: &mut tree_generations,
                 tree_damage: &mut tree_damage,
                 cursor_state,
+                target_cursor_active: &mut target_cursor_active,
                 clear: interaction_domain_clear(scheme),
                 security_generation,
                 painter: &mut painter,
@@ -1297,6 +1426,10 @@ impl CompositorRuntime<'_> {
         let now_ms = self.server.monotonic_ms();
         for connector in &effects.rendered_virtual_outputs {
             self.server.send_output_frame_callbacks(connector, now_ms);
+        }
+        for workspace in &effects.rendered_workspaces {
+            self.server
+                .send_workspace_frame_callbacks(*workspace, now_ms);
         }
         let Some(ipc) = self.ipc.as_ref() else {
             return;

@@ -3,7 +3,7 @@
 
 mod session;
 mod spatial;
-pub use session::OverviewLayout;
+pub use session::VistaLayout;
 
 use tessera_desktop::window::{Window, WindowId};
 use tessera_primitives::{Point, Rect, Size};
@@ -149,7 +149,7 @@ fn center(rect: Rect) -> (i32, i32) {
     )
 }
 
-/// Cardinal direction for 2D keyboard navigation across tiled overview cells.
+/// Cardinal direction for 2D keyboard navigation across tiled vista cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavDirection {
     Left,
@@ -486,7 +486,7 @@ pub fn navigate_spatial(
     best.map(|(id, _)| id)
 }
 
-/// Linear interpolation between two rects, used by the overview fly-in to
+/// Linear interpolation between two rects, used by the vista fly-in to
 /// move each thumbnail from the window's real geometry to its target cell.
 fn lerp_rect(from: Rect, to: Rect, t: f32) -> Rect {
     let l = |a: i32, b: i32| (a as f32 + (b - a) as f32 * t).round() as i32;

@@ -92,6 +92,9 @@ pub(super) fn scope_permits_stream<H: Handler>(
             tessera_protocol::schema::StreamTarget::Window { window } => {
                 scope.permits_window(*window)
             }
+            tessera_protocol::schema::StreamTarget::Workspace { workspace } => {
+                scope.permits_workspace(*workspace)
+            }
         }
 }
 

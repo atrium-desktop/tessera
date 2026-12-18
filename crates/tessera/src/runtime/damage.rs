@@ -178,7 +178,7 @@ impl CompositorRuntime<'_> {
             && !server.session_locked()
             && !server.show_desktop_in_effect()
             && !server.transitions_pending()
-            && self.shell.overview_reveal().is_none()
+            && self.shell.vista_reveal().is_none()
             && !self.shell.window_switcher_active()
         {
             let order =
@@ -229,10 +229,10 @@ impl CompositorRuntime<'_> {
             physical_size,
         } = assessment;
         // Modal chrome states whose transitions are not otherwise signed:
-        // overview, window switcher, keyboard-grabbing chrome (launcher),
+        // vista, window switcher, keyboard-grabbing chrome (launcher),
         // screenshot selector, and modal/exclusive overlays.
         let chrome_mode = (
-            self.shell.overview_active(),
+            self.shell.vista_active(),
             self.shell.window_switcher_active(),
             self.shell.captures_keyboard(),
             self.shell.screenshot_active(),

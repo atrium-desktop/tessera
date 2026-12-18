@@ -95,11 +95,9 @@ impl ControlCenter {
                                 }
                             });
 
-                        let list_h = (area.h - 36.0 - 12.0).max(1.0);
+                        f.flex(1.0);
                         f.scroll("tessera-cast-scroll", |f| {
                             f.column().with_opts(&LayoutOpts {
-                                    width: area.w,
-                                    height: list_h,
                                     gap: 12.0,
                                     cross: Align::Stretch,
                                     ..Default::default()

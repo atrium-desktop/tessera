@@ -1282,7 +1282,7 @@ impl Server {
         }
     }
 
-    /// Begin an interactive move from the shell (for example, an overview
+    /// Begin an interactive move from the shell (for example, an vista
     /// drag). Unlike the client-initiated
     /// `xdg_toplevel.move` path, no serial validation is performed — the
     /// compositor is initiating the grab itself. No-op if a grab is already
@@ -1499,7 +1499,7 @@ impl Server {
     }
 
     /// Whether an interactive grab (move or resize) is currently active.
-    /// The shell uses this to change the cursor or suppress overview
+    /// The shell uses this to change the cursor or suppress vista
     /// animations during a grab.
     pub fn interactive(&self) -> Option<tessera_desktop::window::Interactive> {
         self.state.interactive
@@ -1514,7 +1514,7 @@ impl Server {
     }
 
     /// Focus a toplevel by its surface id. Used by the shell's window list
-    /// (click-to-focus from chrome) and by future overview / launcher
+    /// (click-to-focus from chrome) and by future vista / launcher
     /// surfaces. Equivalent to the click-to-focus path driven from a pointer
     /// button press, but initiated by the compositor. No-op if the id does
     /// not name a live toplevel.
@@ -1535,7 +1535,7 @@ impl Server {
     /// window). A window on the current workspace is focused normally.
     ///
     /// The landing honors ADR-0148: a suspended tree activates its modal
-    /// leaf, so switcher commit, dock, overview, and shell window-list
+    /// leaf, so switcher commit, dock, vista, and shell window-list
     /// clicks land in the dialog that is blocking the requested window
     /// rather than in the suspended window itself.
     pub fn focus_surface_by_id_reveal(
@@ -1604,7 +1604,7 @@ impl Server {
     /// granted window (ADR-0103), so its keyboard focus must land there even
     /// when a modal descendant suspends the tree — silently retargeting
     /// across clients would deliver the agent's keystrokes to a process it
-    /// was never granted. User-facing activation (switcher, dock, overview,
+    /// was never granted. User-facing activation (switcher, dock, vista,
     /// pointer press) keeps using [`Self::focus_surface_by_id_reveal`].
     pub fn focus_surface_exact_for_synthetic_input(
         &mut self,

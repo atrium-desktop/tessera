@@ -33,7 +33,7 @@ untouched.
 | `[display]` | table | `topology = "mirror"` | Default extend-or-mirror policy for connectors without an explicit role. See [Displays](#displays). |
 | `[layout]` | table | gaps `8`, master_ratio `0.5` | Tiling policy parameters. See [Layout](#layout). |
 | `[dock]` | table | automatic pins | Applications pinned to the dock. See [Dock](#dock). |
-| `[hot_zones]` | table | Dock, Glance HUD, Overview, Control Center and Notifications zones, 48 px proximity; 140 ms dwell | Screen-edge and corner triggers that summon chrome surfaces. See [Hot Zones](#hot-zones). |
+| `[hot_zones]` | table | Dock, Skylight, Overview, Control Center and Notifications zones, 48 px proximity; 140 ms dwell | Screen-edge and corner triggers that summon chrome surfaces. See [Hot Zones](#hot-zones). |
 | `[ui]` | table | `hicolor` icons, `default` 24 px cursor, borderless windows, full motion | Desktop-wide UI and window-presentation policy. See [UI](#ui). |
 | `[input.keyboard]`, `[input.mouse]`, `[input.touchpad]`, `[[input.mapping]]` | tables | repeat 25/250 ms, neutral mouse, natural touchpad, no bindings | Keyboard repeat, mouse/touchpad motion, and absolute-device output bindings. See [Input](#input). |
 | `[input_method]` | table | `enabled = true`, `command = []` | Supervised Wayland input-method daemon (`zwp_input_method_manager_v2` / `zwp_virtual_keyboard_manager_v1`; [ADR-0307](../adr/0307-supervised-wayland-input-method-capability-handoff.md)). See [Input Method](#input-method). |
@@ -72,7 +72,7 @@ not written back to TOML.
 | `TESSERA_BACKEND` | `auto` | Presentation backend target: `auto`, `drm`, `nested`, or `headless`. When `auto`, automatically selects `nested` if `$WAYLAND_DISPLAY` is present, or `drm` on bare-metal virtual terminals. `headless` runs an offscreen virtual output (`VIRTUAL-headless`) with full Vulkan rendering and IPC capture for automated testing and CI. |
 | `TESSERA_HEADLESS_OUTPUT` | `1280x720@60@1.0` | Virtual output geometry, refresh rate, and scale (`WxH[@Hz[@scale]]`) when `TESSERA_BACKEND=headless`. |
 | `TESSERA_IPC_SOCKET` | `$XDG_RUNTIME_DIR/tessera.sock` | Session IPC socket path. The compositor binds it, and `tessera-idle`, the `tessera` CLI, `tessera-settings` and `tessera-mcp` connect to it when no `--socket` flag is given. It must be an absolute path: the compositor refuses to start on an empty or relative value, and clients refuse to connect. It selects only the endpoint: scope executable checks and lock-screen refusal still apply. The compositor passes it on to the applications it launches. See [IPC](ipc.md). |
-| `TESSERA_PREVIEW` | unset | Direct component preview routing: `pivot` (or `launcher`, `spotlight`), `control-center` (or `control_center`), `overview`, or `switcher`. Opens directly into the requested surface on startup and isolates state in a temporary disposable sandbox directory. |
+| `TESSERA_PREVIEW` | unset | Direct component preview routing: `pivot` (or `launcher`, `spotlight`), `control-center` (or `control_center`), `vista`, or `switcher`. Opens directly into the requested surface on startup and isolates state in a temporary disposable sandbox directory. |
 | `TESSERA_PRESENTATION_MODE` | `auto` | Unified hardware presentation bypass policy (ADR-0291): `auto` (default, enables Direct Scanout -> Overlay -> Underlay with atomic `TEST_ONLY` proof and fail-closed GPU composition) or `composite` (forces GPU composition on Primary for diagnostics). Replaces the legacy `TESSERA_OVERLAY_OFFLOAD` and `TESSERA_UNDERLAY_OFFLOAD` gates. |
 | `TESSERA_COLOR_SCHEME` | `[appearance] color_scheme`, then `system` | Process-start appearance scheme override: `dark`, `light`, or `system`. Overrides persistent configuration for the session and exports to toolkit portals without mutating configuration. Also accepts `TESSERA_THEME` as an alias. |
 | `TESSERA_AVATAR_DEBUG_ASSETS` | unset | Set to `1` in debug builds to prepend `crates/tessera-avatar/assets/debug/` to avatar discovery before system stills. Ignored in release builds. |
@@ -942,15 +942,15 @@ Each `[[hot_zones.binding]]` entry has these fields:
 | Target | Allowed slots | Default trigger | Effect |
 |--------|---------------|-----------------|--------|
 | `dock` | edges only | `hover` | Reveals the Dock on the slot's edge. |
-| `glance-hud` | any | `click` | Mounts the Glance HUD: its moments appear beside the slot, and a click opens or closes its card (time, workspace, readings). |
-| `overview` | any | `click` | Toggles the window and workspace overview. |
+| `skylight` | any | `click` | Mounts Skylight: its moments appear beside the slot, and a click opens or closes its card (time, workspace, readings). |
+| `vista` | any | `click` | Toggles the Vista (window and workspace view). |
 | `control-center` | any | `click` | Opens Control Center. |
 | `notifications` | any | `click` | Opens notification history. |
 | `show-desktop` | any | `click` | Shows the desktop. |
 | `pivot` | any | `click` | Toggles Pivot. |
 
 Without explicit bindings, the defaults follow `[dock] position`. The Dock
-takes its own edge, and the Glance HUD takes `top`, or `bottom` when the dock
+takes its own edge, and Skylight takes `top`, or `bottom` when the dock
 is on top. Overview takes `top-left` and Show Desktop takes `bottom-right`.
 The `after` position on the top edge (right-of-center, 2/3 along 1200–1799 px
 edges) hosts the shared mapping. Left-click opens Control Center and right-click
@@ -1222,7 +1222,7 @@ Letters (`a`–`z`, lowercased), digits (`0`–`9`), and the common controls:
 | Name | Aliases | Effect |
 |------|---------|--------|
 | `pivot` | `togglepivot`, `prism`, `toggleprism`, `spotlight`, `launcher`, `togglelauncher`, `apps` | Open or close the Pivot system intent surface (ADR-0151) |
-| `overview` | `toggleoverview` | Open or close the window and workspace overview |
+| `vista` | `toggleoverview` | Open or close the Vista (window and workspace view) |
 | `control_center` | `controlcenter` | Open or close the Control Center (quick controls, detail pages, tray) |
 | `notifications` | — | Open or close notification history |
 | `close` | `closefocused` | Close the focused toplevel |
@@ -1249,7 +1249,7 @@ configured:
 | `Super+Tab` | `cycle` |
 | `Super+Shift+Tab` | `prev` |
 | `Super+Space` | `pivot` |
-| `Super+O` | `overview` |
+| `Super+O` | `vista` |
 | `Super+S` | `control_center` |
 | `Super+N` | `notifications` |
 | `Super+Q` | `close` |
@@ -1324,7 +1324,7 @@ swipe's dominant direction selects the direction inside the action.
 | `workspace_switch` | `workspaces`, `workspace` | Horizontal: swipe left switches to the next workspace, right to the previous one |
 | `window_cycle` | `cycle_windows`, `windows`, `switcher` | Vertical: swipe up focuses the next toplevel on the current workspace, down the previous one; the live switcher stays open until the gesture ends |
 | `control_center` | `controlcenter` | Vertical: swipe down opens the Control Center, up closes it; fires once per gesture |
-| `overview` | `window_overview`, `picker` | Vertical swipes move the overview with your fingers. Swipe up to open or down to close. Reversing before halfway or cancelling restores the initial state. |
+| `vista` | `window_overview`, `picker` | Vertical swipes move Vista with your fingers. Swipe up to open or down to close. Reversing before halfway or cancelling restores the initial state. |
 | `none` | `unbind`, `disabled` | Consume the swipe without acting; shadows the built-in default on this axis |
 
 ### Default Gesture Bindings
@@ -1338,7 +1338,7 @@ configured:
 | 3 | vertical | `window_cycle` |
 | 4 | vertical | `control_center` |
 
-The four-finger vertical swipe opened the overview between ADR-0116 and
+The four-finger vertical swipe opened Vista between ADR-0116 and
 ADR-0119. Re-add that binding (shadowing the Control Center default) with:
 
 ```toml

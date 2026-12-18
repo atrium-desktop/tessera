@@ -235,7 +235,7 @@ exclusive filesystem lock, and never terminates the compositor.
 | `SwitchWorkspaceTo { id }` | `control` | `SwitchWorkspaceTo` | Workspace |
 | `MoveToWorkspace { window, workspace }` | `control` | `MoveToWorkspace` | Window and workspace |
 | `System { action }` | `control` | `SystemControl` | Live host or compositor-owned session state |
-| `ToggleOverview` | `control` | `ToggleOverview` | — |
+| `ToggleVista` | `control` | `ToggleVista` | — |
 | `Notify { summary, body, app_id, external_id }` | `control` | `Notify` | — |
 | `DismissNotification { id }` | `control` | `DismissNotification` | Notification |
 | `Screenshot { path }` | `control` | `Screenshot` | Focused output |
@@ -697,7 +697,7 @@ same-frame presentation readback path (ADR-0037), plus per-window offscreen
 capture. All are refused while the
 session is locked or the seat is inactive. The request copies the exact frame
 being submitted; later client commits, animations, or wallpaper frames cannot
-change the detached snapshot. Captures include the overview grid while
+change the detached snapshot. Captures include Vista grid while
 overview mode is active.
 
 `Command::Screenshot { path, region }` is a journaled `control` command that writes

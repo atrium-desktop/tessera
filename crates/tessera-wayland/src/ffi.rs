@@ -331,7 +331,7 @@ pub const TESSERA_SHELL_PANEL_V1_CLOSED: u32 = 1;
 pub const TESSERA_SHELL_PANEL_V1_SHOW_OSD: u32 = 2;
 /// Retired in version 5 and never sent; the opcode stays reserved so the
 /// events after it keep theirs.
-pub const TESSERA_SHELL_PANEL_V1_SHOW_GLANCE: u32 = 3;
+pub const TESSERA_SHELL_PANEL_V1_SHOW_SKYLIGHT: u32 = 3;
 pub const TESSERA_SHELL_PANEL_V1_BATTERY_ALERT: u32 = 4;
 pub const TESSERA_SHELL_PANEL_V1_BATTERY_ALERT_CANCEL: u32 = 5;
 pub const TESSERA_SHELL_PANEL_V1_PRESENT: u32 = 6;

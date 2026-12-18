@@ -596,7 +596,7 @@ fn hot_zones_config_validates_places_and_component_capabilities() {
          target = \"dock\"\n\
          [[hot_zones.binding]]\n\
          corner = \"top-left\"\n\
-         target = \"overview\"\n\
+         target = \"vista\"\n\
          [[hot_zones.binding]]\n\
          corner = \"bottom-right\"\n\
          target = \"show-desktop\"\n",
@@ -631,11 +631,11 @@ fn hot_zones_config_validates_places_and_component_capabilities() {
              [[hot_zones.binding]]\n\
              edge = \"top\"\n\
              at = 0.5\n\
-             target = \"glance-hud\"\n\
+             target = \"skylight\"\n\
              [[hot_zones.binding]]\n\
              edge = \"top\"\n\
              at = 0.52\n\
-             target = \"overview\"\n",
+             target = \"vista\"\n",
         )
         .is_err()
     );
@@ -2395,7 +2395,7 @@ fn hot_zone_rejects_conflicting_positions_and_invalid_secondary_actions() {
         "edge='top'\ncorner='top-right'\ntarget='notifications'",
         "target='notifications'",
         "edge='left'\ntarget='notifications'\nsecondary='notifications'",
-        "edge='bottom'\ntarget='glance-hud'\ntrigger='hover'\nsecondary='control-center'",
+        "edge='bottom'\ntarget='skylight'\ntrigger='hover'\nsecondary='control-center'",
         "corner='top-left'\ntarget='control-center'\nsecondary='dock'",
         "edge='right'\ntarget='control-center'\nat=0.9\n[[hot_zones.binding]]\nedge='right'\ntarget='notifications'\nat=0.92",
     ] {
@@ -2435,7 +2435,7 @@ fn hot_zone_edits_round_trip_custom_empty_and_default_mappings() {
                 trigger: HotZoneTrigger::Click,
                 ..HotZoneBinding::new(
                     HotZonePlace::edge(DockPosition::Bottom, EdgeOffset::clamped(820)),
-                    HotZoneTarget::GlanceHud,
+                    HotZoneTarget::Skylight,
                 )
             },
             HotZoneBinding::new(

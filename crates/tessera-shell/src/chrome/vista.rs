@@ -1,6 +1,6 @@
-//! The overview chrome (M9): a modal window/workspace picker in the GNOME
+//! The vista chrome (M9): a modal window/workspace picker in the GNOME
 //! Activities mold. The compositor's main loop draws the live window
-//! thumbnails onto the grid computed by the shared `crate::layout::overview`
+//! thumbnails onto the grid computed by the shared `crate::layout::vista`
 //! geometry; this component draws the cell frames, labels, and the workspace
 //! rail, and owns interaction: hover, click-to-focus, workspace switching,
 //! and dismissal. It is a view mode over the same snapshots every other
@@ -14,9 +14,9 @@ use tessera_design::materials::{chrome_place, surface_layout};
 
 use crate::component::{
     Chrome, ChromeCommand, ChromeEvents, ChromeUpdate, CursorShape, IconSet,
-    InteractionDomainIntent, Localizer, Message, ellipsize, fit_line, window_title,
+    InteractionDomainIntent, Localizer, Message, VistaPickMode, ellipsize, fit_line, window_title,
 };
-use crate::layout::overview as geom;
+use crate::layout::vista as geom;
 use tessera_authority::interaction_domain::InteractionDomain;
 use tessera_authority::interaction_domain::InteractionDomainId;
 use tessera_authority::interaction_domain::InteractionDomainKind;
@@ -32,9 +32,30 @@ const LABEL_ICON_SIZE: f32 = 16.0;
 const LABEL_ICON_GAP: f32 = 6.0;
 /// Pointer travel before a press becomes a drag instead of a click.
 const DRAG_THRESHOLD: f32 = 8.0;
+/// Bottom floating action bar geometry in ScreenCast pick mode.
+const PICK_BAR_HEIGHT: f32 = 60.0;
+const PICK_BAR_MARGIN: f32 = 24.0;
+const PICK_BAR_RESERVE: f32 = 96.0;
+const PICK_BAR_PAD_X: f32 = 18.0;
+const PICK_PILL_HEIGHT: f32 = 34.0;
+const PICK_PILL_PAD_X: f32 = 14.0;
+const PICK_PILL_GAP: f32 = 8.0;
 
-/// The overview chrome component.
-pub struct Overview {
+#[derive(Debug, Clone)]
+enum PickBarAction {
+    Workspace(tessera_desktop::workspace::WorkspaceId),
+    Output(Option<String>),
+    Cancel,
+}
+
+struct PickPill {
+    label: String,
+    action: PickBarAction,
+    rect: Rect,
+}
+
+/// The vista chrome component.
+pub struct Vista {
     open: bool,
     /// Reveal fade: 0 = hidden, 1 = fully open.
     visibility: f32,
@@ -54,7 +75,7 @@ pub struct Overview {
     /// Last pointer position so a stationary cursor does not override keyboard
     /// navigation.
     last_cursor: Option<(f32, f32)>,
-    layout: Arc<geom::OverviewLayout>,
+    layout: Arc<geom::VistaLayout>,
     /// Set when keyboard selection changes so the next frame always repaints
     /// even if the compositor was quiescent.
     selection_dirty: bool,
@@ -72,22 +93,31 @@ pub struct Overview {
     dragging: bool,
     interaction_domain_hovered: Option<InteractionDomainId>,
     reduced_motion: bool,
-    /// The design snapshot the overview paints from, from
+    /// When `Some`, Vista is hosting a live three-tier ScreenCast target pick
+    /// instead of normal browse/focus mode.
+    pick_mode: Option<VistaPickMode>,
+    /// Live outputs from [`ChromeUpdate::SystemStatus`] for output selection pills.
+    outputs: Vec<tessera_desktop::output::OutputInfo>,
+    /// Currently viewed workspace in Vista (used by keyboard confirm in workspace pick mode).
+    current_workspace: Option<tessera_desktop::workspace::WorkspaceId>,
+    /// Whether the pointer is currently over a clickable pick-bar pill.
+    pick_pill_hovered: bool,
+    /// The design snapshot the vista paints from, from
     /// [`ChromeUpdate::Appearance`]. Seeded on registration by
     /// [`crate::Shell::add`] and refreshed when the desktop color scheme
     /// changes; defaults to the dark appearance until the first update arrives.
     design: Design,
 }
 
-impl Default for Overview {
-    fn default() -> Overview {
-        Overview::new()
+impl Default for Vista {
+    fn default() -> Vista {
+        Vista::new()
     }
 }
 
-impl Overview {
-    pub fn new() -> Overview {
-        Overview {
+impl Vista {
+    pub fn new() -> Vista {
+        Vista {
             open: false,
             visibility: 0.0,
             swipe_start: None,
@@ -109,6 +139,10 @@ impl Overview {
             dragging: false,
             interaction_domain_hovered: None,
             reduced_motion: false,
+            pick_mode: None,
+            outputs: Vec::new(),
+            current_workspace: None,
+            pick_pill_hovered: false,
             design: Design::dark(),
         }
     }
@@ -118,6 +152,164 @@ impl Overview {
         self.open = false;
         self.anim_active = true;
         self.reset_drag();
+    }
+
+    fn finish_pick(&mut self) {
+        self.pick_mode = None;
+        self.pick_pill_hovered = false;
+        self.selected = None;
+        self.close();
+    }
+
+    fn default_output_connector(&self) -> Option<String> {
+        self.outputs
+            .iter()
+            .find(|o| o.kind.is_physical())
+            .map(|o| o.connector.clone())
+    }
+
+    fn build_pick_bar(
+        &self,
+        frame: &Frame,
+        display: tessera_primitives::Rect,
+        mode: VistaPickMode,
+        current_workspace: Option<tessera_desktop::workspace::WorkspaceId>,
+        rail_tiles: &[tessera_desktop::workspace::WorkspaceEntry],
+        i18n: &Localizer,
+    ) -> (Rect, String, String, f32, Vec<PickPill>) {
+        let display_w = display.size.w as f32;
+        let display_h = display.size.h as f32;
+        let display_x = display.origin.x as f32;
+        let display_y = display.origin.y as f32;
+        let title = i18n.text(Message::VistaPickTitle).to_owned();
+        let subtitle = i18n
+            .text(match mode {
+                VistaPickMode::Window => Message::VistaPickSubtitleWindow,
+                VistaPickMode::Output => Message::VistaPickSubtitleOutput,
+                VistaPickMode::Workspace => Message::VistaPickSubtitleWorkspace,
+            })
+            .to_owned();
+        let raw_header_w = frame
+            .measure_text(&title, self.design.typography.body)
+            .width
+            .max(
+                frame
+                    .measure_text(&subtitle, self.design.typography.caption)
+                    .width,
+            )
+            .ceil();
+
+        let mut items: Vec<(String, PickBarAction)> = Vec::new();
+        if matches!(mode, VistaPickMode::Window | VistaPickMode::Workspace)
+            && let Some(ws_id) = current_workspace
+        {
+            let label = if rail_tiles.len() > 1
+                && let Some(idx) = rail_tiles.iter().position(|w| w.id == ws_id)
+            {
+                i18n.text(Message::VistaPickWorkspaceN)
+                    .replace("{index}", &(idx + 1).to_string())
+            } else {
+                i18n.text(Message::VistaPickThisWorkspace).to_owned()
+            };
+            items.push((label, PickBarAction::Workspace(ws_id)));
+        }
+        if matches!(mode, VistaPickMode::Window | VistaPickMode::Output) {
+            let physical: Vec<&tessera_desktop::output::OutputInfo> = self
+                .outputs
+                .iter()
+                .filter(|o| o.kind.is_physical())
+                .collect();
+            if physical.len() > 1 {
+                for output in physical {
+                    items.push((
+                        output.connector.clone(),
+                        PickBarAction::Output(Some(output.connector.clone())),
+                    ));
+                }
+            } else {
+                items.push((
+                    i18n.text(Message::VistaPickEntireScreen).to_owned(),
+                    PickBarAction::Output(physical.first().map(|o| o.connector.clone())),
+                ));
+            }
+        }
+        items.push((
+            i18n.text(Message::VistaPickCancel).to_owned(),
+            PickBarAction::Cancel,
+        ));
+
+        let pill_widths: Vec<f32> = items
+            .iter()
+            .map(|(label, _)| {
+                frame
+                    .measure_text(label, self.design.typography.label)
+                    .width
+                    .ceil()
+                    + PICK_PILL_PAD_X * 2.0
+            })
+            .collect();
+        let pills_total_w: f32 = pill_widths.iter().sum::<f32>()
+            + PICK_PILL_GAP * pill_widths.len().saturating_sub(1) as f32;
+        let title_gap = 20.0;
+        let max_bar_w = (display_w - PICK_BAR_MARGIN * 2.0).max(200.0);
+        let available_header_w =
+            (max_bar_w - PICK_BAR_PAD_X * 2.0 - pills_total_w - title_gap).max(0.0);
+        let header_w = raw_header_w.min(available_header_w);
+        let title = if header_w > 16.0 {
+            ellipsize(frame, &title, self.design.typography.body, header_w)
+        } else {
+            String::new()
+        };
+        let subtitle = if header_w > 16.0 {
+            ellipsize(frame, &subtitle, self.design.typography.caption, header_w)
+        } else {
+            String::new()
+        };
+        let used_header_w = if title.is_empty() {
+            0.0
+        } else {
+            header_w + title_gap
+        };
+        let bar_w = (PICK_BAR_PAD_X * 2.0 + used_header_w + pills_total_w).min(max_bar_w);
+        let bar_rect = Rect {
+            x: display_x + ((display_w - bar_w) * 0.5).max(PICK_BAR_MARGIN),
+            y: display_y + (display_h - PICK_BAR_MARGIN - PICK_BAR_HEIGHT).max(0.0),
+            w: bar_w,
+            h: PICK_BAR_HEIGHT,
+        };
+
+        let pill_y = bar_rect.y + (PICK_BAR_HEIGHT - PICK_PILL_HEIGHT) * 0.5;
+        let mut cursor_x = bar_rect.x + bar_rect.w - PICK_BAR_PAD_X - pills_total_w;
+        let pills = items
+            .into_iter()
+            .zip(pill_widths)
+            .map(|((label, action), w)| {
+                let rect = Rect {
+                    x: cursor_x,
+                    y: pill_y,
+                    w,
+                    h: PICK_PILL_HEIGHT,
+                };
+                cursor_x += w + PICK_PILL_GAP;
+                PickPill {
+                    label,
+                    action,
+                    rect,
+                }
+            })
+            .collect();
+
+        (bar_rect, title, subtitle, header_w, pills)
+    }
+
+    fn apply_pick_bar_action(&mut self, action: PickBarAction, out: &mut ChromeEvents) {
+        match action {
+            PickBarAction::Workspace(id) => out.picked_workspace = Some(id),
+            PickBarAction::Output(Some(connector)) => out.picked_output = Some(connector),
+            PickBarAction::Output(None) => out.pick_output = true,
+            PickBarAction::Cancel => out.pick_cancelled = true,
+        }
+        self.finish_pick();
     }
 
     fn advance(&mut self, dt: f32) {
@@ -275,13 +467,13 @@ impl Overview {
     }
 }
 
-impl Chrome for Overview {
+impl Chrome for Vista {
     fn layer(&self) -> crate::ChromeLayer {
         crate::ChromeLayer::Modal
     }
 
     fn hot_zone_capability(&self) -> Option<tessera_desktop::hot_zone::HotZoneCapability> {
-        Some(tessera_desktop::hot_zone::HotZoneTarget::Overview.capability())
+        Some(tessera_desktop::hot_zone::HotZoneTarget::Vista.capability())
     }
     fn render(
         &mut self,
@@ -323,17 +515,26 @@ impl Chrome for Overview {
         // workspace — the same condition the thumbnail pass uses.
         let output = workspaces.outputs.first();
         let current_workspace = output.and_then(|o| o.current);
+        self.current_workspace = current_workspace;
         let rail_tiles = output.map(|o| o.workspaces.as_slice()).unwrap_or_default();
         let has_rail = rail_tiles.len() > 1;
-        let live_interaction_domains = self.live_interaction_domains();
+        let pick_mode = self.pick_mode;
+        let live_interaction_domains = if pick_mode.is_some() {
+            Vec::new()
+        } else {
+            self.live_interaction_domains()
+        };
         let has_interaction_domain_shelf = live_interaction_domains
             .iter()
             .any(|interaction_domain| interaction_domain.kind == InteractionDomainKind::Agent);
-        let area = geom::grid_area_with_interaction_domain_shelf(
+        let mut area = geom::grid_area_with_interaction_domain_shelf(
             display,
             has_rail,
             has_interaction_domain_shelf,
         );
+        if pick_mode.is_some() {
+            area.size.h = (area.size.h - PICK_BAR_RESERVE as i32).max(64);
+        }
         let targets = Arc::make_mut(&mut self.layout).update(
             display,
             area,
@@ -367,12 +568,33 @@ impl Chrome for Overview {
             Vec::new()
         };
 
+        let pick_bar = pick_mode.map(|mode| {
+            self.build_pick_bar(frame, display, mode, current_workspace, rail_tiles, i18n)
+        });
+        let pick_bar_hovered = pick_bar
+            .as_ref()
+            .is_some_and(|(bar_rect, _, _, _, _)| contains_ui_rect(*bar_rect, cursor.0, cursor.1));
+        let pick_pill_hovered = pick_bar.as_ref().and_then(|(_, _, _, _, pills)| {
+            pills
+                .iter()
+                .position(|pill| contains_ui_rect(pill.rect, cursor.0, cursor.1))
+        });
+        self.pick_pill_hovered = pick_pill_hovered.is_some();
+        if pressed
+            && let Some(pill_idx) = pick_pill_hovered
+            && let Some((_, _, _, _, pills)) = &pick_bar
+            && let Some(pill) = pills.get(pill_idx)
+        {
+            self.apply_pick_bar_action(pill.action.clone(), out);
+        }
+
         // Resolve overlaps in compositor stacking order during transitions.
         self.hovered = None;
         self.rail_hovered = None;
         self.interaction_domain_hovered = None;
         let chrome_opacity = ((frame_t - 0.65) / 0.35).clamp(0.0, 1.0);
-        if self.open {
+        let allow_window_pick = pick_mode.is_none() || pick_mode == Some(VistaPickMode::Window);
+        if self.open && !pick_bar_hovered && allow_window_pick {
             // Flying captions must never steal a hit from live client pixels.
             self.hovered = targets
                 .iter()
@@ -394,6 +616,7 @@ impl Chrome for Overview {
             }
         }
         if down
+            && pick_mode.is_none()
             && self.drag_candidate.is_some()
             && self.drag_origin.is_some_and(|origin| {
                 (cursor.0 - origin.0).hypot(cursor.1 - origin.1) >= DRAG_THRESHOLD
@@ -405,8 +628,8 @@ impl Chrome for Overview {
             if self.open && contains_rect(*tile, cursor.0, cursor.1) {
                 self.rail_hovered = Some(i);
                 if pressed && self.drag_candidate.is_none() {
-                    out.overview_switch = Some(rail_tiles[i].id);
-                    // Keep the overview open on the destination workspace.
+                    out.vista_switch = Some(rail_tiles[i].id);
+                    // Keep the vista open on the destination workspace.
                 }
             }
         }
@@ -443,23 +666,34 @@ impl Chrome for Overview {
                     .and_then(|index| windows.get(index))
                     .is_some_and(|candidate| candidate.id == window && !candidate.read_only)
                 {
-                    out.overview_pick = Some(window);
-                    self.close();
+                    if pick_mode == Some(VistaPickMode::Window) {
+                        out.picked_window = Some(window);
+                        self.finish_pick();
+                    } else if pick_mode.is_none() {
+                        out.vista_pick = Some(window);
+                        self.close();
+                    }
                 }
             }
             self.reset_drag();
         }
-        // A press that lands on neither a cell nor the rail dismisses the
-        // overview (GNOME-style click-away). Keep painting this frame so the
-        // exit fade begins without a 1-frame blank flash.
+        // A press that lands on neither a cell, the rail, nor the pick bar
+        // dismisses Vista (GNOME-style click-away; cancels an active pick).
         if pressed
+            && self.open
+            && !pick_bar_hovered
             && self.hovered.is_none()
             && self.rail_hovered.is_none()
             && !interaction_domain_tiles
                 .iter()
                 .any(|tile| contains_rect(*tile, cursor.0, cursor.1))
         {
-            self.close();
+            if pick_mode.is_some() {
+                out.pick_cancelled = true;
+                self.finish_pick();
+            } else {
+                self.close();
+            }
         }
 
         // Publish shadow emphasis with the same geometry as the captions.
@@ -482,7 +716,7 @@ impl Chrome for Overview {
             let content = to_ui(geom::tile_content(*tile));
             let high = design.contrast == tessera_desktop::settings::Contrast::High;
             frame.place(
-                &format!("tessera-overview-ws-{i}"),
+                &format!("tessera-vista-ws-{i}"),
                 &chrome_place(
                     content,
                     LayoutOpts {
@@ -518,7 +752,7 @@ impl Chrome for Overview {
                 .map_or_else(|| (i + 1).to_string(), str::to_owned);
             let label = ellipsize(frame, &name, typography.label, caption.w);
             frame.place(
-                &format!("tessera-overview-ws-label-{i}"),
+                &format!("tessera-vista-ws-label-{i}"),
                 &chrome_place(caption, LayoutOpts::default()),
                 move |frame| {
                     frame.centered(caption.w, caption.h, move |frame| {
@@ -542,7 +776,7 @@ impl Chrome for Overview {
                     h: 2.0,
                 };
                 frame.place(
-                    "tessera-overview-current",
+                    "tessera-vista-current",
                     &chrome_place(
                         mark,
                         LayoutOpts {
@@ -588,7 +822,7 @@ impl Chrome for Overview {
                     i18n.text(Message::InteractionDomainPaused)
                 };
                 frame.place(
-                    &format!("tessera-overview-interaction_domain-{i}"),
+                    &format!("tessera-vista-interaction_domain-{i}"),
                     &chrome_place(
                         to_ui(*tile),
                         LayoutOpts {
@@ -642,10 +876,10 @@ impl Chrome for Overview {
                 .position(|entry| Some(entry.id) == current_workspace)
                 .unwrap_or(0)
                 + 1;
-            let hint = i18n.glance_workspace_position(current, rail_tiles.len());
+            let hint = i18n.skylight_workspace_position(current, rail_tiles.len());
             let rect = to_ui(area);
             frame.place(
-                "tessera-overview-empty-state",
+                "tessera-vista-empty-state",
                 &chrome_place(rect, LayoutOpts::default()),
                 move |frame| {
                     frame.centered(rect.w, rect.h, move |frame| {
@@ -682,7 +916,7 @@ impl Chrome for Overview {
                     colors.application_accent
                 };
                 frame.place(
-                    &format!("tessera-overview-cell-{i}"),
+                    &format!("tessera-vista-cell-{i}"),
                     &chrome_place(
                         rect,
                         LayoutOpts {
@@ -728,10 +962,10 @@ impl Chrome for Overview {
             };
             let full_title = full_title.as_ref();
             frame.place(
-                &format!("tessera-overview-label-{i}"),
+                &format!("tessera-vista-label-{i}"),
                 &chrome_place(rect, LayoutOpts::default()),
                 move |frame| {
-                    let id = format!("overview-caption-{}", window.id.0);
+                    let id = format!("vista-caption-{}", window.id.0);
                     let row = frame.row().id_label(&id, full_title);
                     let row = if label != full_title {
                         row.tooltip(full_title)
@@ -777,7 +1011,7 @@ impl Chrome for Overview {
                 h: 48.0,
             };
             frame.place(
-                "tessera-overview-interaction_domain-drag-ghost",
+                "tessera-vista-interaction_domain-drag-ghost",
                 &chrome_place(
                     ghost,
                     LayoutOpts {
@@ -800,6 +1034,103 @@ impl Chrome for Overview {
                     });
                 },
             );
+        }
+
+        if let Some((bar_rect, title, subtitle, header_w, pills)) = pick_bar {
+            let mut bar_material = tessera_design::materials::surface(
+                &design,
+                tessera_design::SurfaceRole::FloatingPanel,
+            );
+            bar_material.corner_radii = CornerRadii::uniform(bar_rect.h * 0.5);
+            tessera_design::materials::place_floating(
+                frame,
+                "tessera-vista-pick-bar",
+                tessera_design::SurfaceRole::FloatingPanel,
+                &design,
+                bar_rect,
+                chrome_opacity,
+                bar_material,
+                |_| {},
+            );
+            let orig_theme = frame.theme();
+            frame.set_theme(orig_theme.with_fg(design.floating_foreground.primary));
+            if !title.is_empty() {
+                let header_rect = Rect {
+                    x: bar_rect.x + PICK_BAR_PAD_X,
+                    y: bar_rect.y,
+                    w: header_w + 4.0,
+                    h: bar_rect.h,
+                };
+                frame.place(
+                    "tessera-vista-pick-title",
+                    &chrome_place(header_rect, surface_layout()),
+                    |frame| {
+                        frame
+                            .column()
+                            .with_opts(&LayoutOpts {
+                                width: header_rect.w,
+                                height: header_rect.h,
+                                padding: Insets::xy(0.0, 10.0),
+                                gap: 2.0,
+                                ..Default::default()
+                            })
+                            .show(|frame| {
+                                frame.label_with(
+                                    &title,
+                                    &optics_ui::LabelOpts {
+                                        size: typography.body,
+                                        ..Default::default()
+                                    },
+                                );
+                                if !subtitle.is_empty() {
+                                    frame.set_theme(orig_theme.with_fg(
+                                        design.floating_foreground.primary.with_alpha(180),
+                                    ));
+                                    frame.label_with(
+                                        &subtitle,
+                                        &optics_ui::LabelOpts {
+                                            size: typography.caption,
+                                            ..Default::default()
+                                        },
+                                    );
+                                    frame.set_theme(
+                                        orig_theme.with_fg(design.floating_foreground.primary),
+                                    );
+                                }
+                            });
+                    },
+                );
+            }
+            for (idx, pill) in pills.iter().enumerate() {
+                let hovered = pick_pill_hovered == Some(idx);
+                let mut pill_mat = tessera_design::materials::selection(&design, hovered);
+                pill_mat.corner_radii = CornerRadii::uniform(pill.rect.h * 0.5);
+                frame.place(
+                    &format!("tessera-vista-pick-pill-{idx}"),
+                    &chrome_place(pill.rect, pill_mat),
+                    |frame| {
+                        frame
+                            .row()
+                            .with_opts(&LayoutOpts {
+                                width: pill.rect.w,
+                                height: pill.rect.h,
+                                padding: Insets::xy(PICK_PILL_PAD_X, 0.0),
+                                cross: Align::Center,
+                                ..Default::default()
+                            })
+                            .show(|frame| {
+                                frame.label_with(
+                                    &pill.label,
+                                    &optics_ui::LabelOpts {
+                                        size: typography.label,
+                                        ..Default::default()
+                                    },
+                                );
+                            });
+                    },
+                );
+            }
+            frame.set_theme(orig_theme);
         }
 
         frame.set_opacity(1.0);
@@ -828,7 +1159,7 @@ impl Chrome for Overview {
         self.open || self.visibility > 0.01
     }
 
-    /// The overview renders while modal — it *is* the modal component.
+    /// The vista renders while modal — it *is* the modal component.
     fn visible_during_modal(&self) -> bool {
         true
     }
@@ -843,6 +1174,10 @@ impl Chrome for Overview {
     ) -> Option<CursorShape> {
         Some(if self.dragging {
             CursorShape::Grabbing
+        } else if self.pick_pill_hovered
+            || (self.pick_mode.is_some() && (self.hovered.is_some() || self.rail_hovered.is_some()))
+        {
+            CursorShape::Pointer
         } else {
             CursorShape::Default
         })
@@ -855,8 +1190,13 @@ impl Chrome for Overview {
         }
         match key_action(key.keysym, key.ch) {
             KeyAction::Escape => {
-                self.close();
-                self.selected = None;
+                if self.pick_mode.is_some() {
+                    out.pick_cancelled = true;
+                    self.finish_pick();
+                } else {
+                    self.close();
+                    self.selected = None;
+                }
             }
             KeyAction::Left => self.select_step(Some(geom::NavDirection::Left), false),
             KeyAction::Right => self.select_step(Some(geom::NavDirection::Right), false),
@@ -865,21 +1205,49 @@ impl Chrome for Overview {
             KeyAction::Tab => {
                 self.select_step(None, key.mods.has(Mods::SHIFT));
             }
-            KeyAction::Enter => {
-                let pick = self.live_focus();
-                if let Some(wid) = pick {
-                    out.overview_pick = Some(wid);
-                    self.close();
-                    self.selected = None;
+            KeyAction::Enter => match self.pick_mode {
+                Some(VistaPickMode::Window) => {
+                    if let Some(wid) = self.live_focus() {
+                        out.picked_window = Some(wid);
+                    } else if let Some(conn) = self.default_output_connector() {
+                        out.picked_output = Some(conn);
+                    } else {
+                        out.pick_output = true;
+                    }
+                    self.finish_pick();
                 }
-            }
+                Some(VistaPickMode::Output) => {
+                    if let Some(conn) = self.default_output_connector() {
+                        out.picked_output = Some(conn);
+                    } else {
+                        out.pick_output = true;
+                    }
+                    self.finish_pick();
+                }
+                Some(VistaPickMode::Workspace) => {
+                    if let Some(ws) = self.current_workspace {
+                        out.picked_workspace = Some(ws);
+                    } else {
+                        out.pick_cancelled = true;
+                    }
+                    self.finish_pick();
+                }
+                None => {
+                    let pick = self.live_focus();
+                    if let Some(wid) = pick {
+                        out.vista_pick = Some(wid);
+                        self.close();
+                        self.selected = None;
+                    }
+                }
+            },
             _ => {}
         }
     }
 
     fn command(&mut self, command: &ChromeCommand<'_>, _out: &mut ChromeEvents) {
         match command {
-            ChromeCommand::OverviewSwipe(travel) if self.open => {
+            ChromeCommand::VistaSwipe(travel) if self.open => {
                 if let Some(distance) = travel {
                     let start = *self.swipe_start.get_or_insert(self.visibility);
                     if !self.reduced_motion {
@@ -890,7 +1258,8 @@ impl Chrome for Overview {
                 }
                 self.anim_active = true;
             }
-            ChromeCommand::ToggleOverview => {
+            ChromeCommand::ToggleVista => {
+                self.pick_mode = None;
                 self.open = !self.open;
                 self.selected = None;
                 self.last_cursor = None;
@@ -898,23 +1267,39 @@ impl Chrome for Overview {
                 self.reset_drag();
                 self.anim_active = true;
             }
-            ChromeCommand::CloseOverview | ChromeCommand::DismissModal if self.open => {
-                self.close();
+            ChromeCommand::StartVistaPick(mode) => {
+                self.pick_mode = Some(*mode);
+                self.open = true;
                 self.selected = None;
+                self.last_cursor = None;
+                self.swipe_start = None;
+                self.reset_drag();
+                self.anim_active = true;
+            }
+            ChromeCommand::CancelVistaPick if self.pick_mode.is_some() => {
+                self.finish_pick();
+            }
+            ChromeCommand::CloseVista | ChromeCommand::DismissModal if self.open => {
+                if self.pick_mode.is_some() {
+                    self.finish_pick();
+                } else {
+                    self.close();
+                    self.selected = None;
+                }
             }
             _ => {}
         }
     }
 
-    fn overview_active(&self) -> bool {
+    fn vista_active(&self) -> bool {
         self.open
     }
 
-    fn overview_progress(&self) -> f32 {
+    fn vista_progress(&self) -> f32 {
         self.progress()
     }
 
-    fn overview_layout(&self) -> Option<Arc<geom::OverviewLayout>> {
+    fn vista_layout(&self) -> Option<Arc<geom::VistaLayout>> {
         Some(self.layout.clone())
     }
 
@@ -930,6 +1315,9 @@ impl Chrome for Overview {
                 self.interaction_domains = snapshot.clone();
             }
             ChromeUpdate::Appearance(design) => self.design = *design,
+            ChromeUpdate::SystemStatus(status) => {
+                self.outputs = status.display.outputs.clone();
+            }
             _ => {}
         }
     }
@@ -940,6 +1328,10 @@ fn contains_rect(rect: tessera_primitives::Rect, x: f32, y: f32) -> bool {
         && y >= rect.origin.y as f32
         && x < (rect.origin.x + rect.size.w) as f32
         && y < (rect.origin.y + rect.size.h) as f32
+}
+
+fn contains_ui_rect(rect: Rect, x: f32, y: f32) -> bool {
+    x >= rect.x && y >= rect.y && x < rect.x + rect.w && y < rect.y + rect.h
 }
 
 fn to_ui(rect: tessera_primitives::Rect) -> Rect {
@@ -958,7 +1350,7 @@ mod tests {
     use tessera_desktop::window::WindowId;
 
     #[test]
-    fn overview_hierarchy_title_resolves_breadcrumbs() {
+    fn vista_hierarchy_title_resolves_breadcrumbs() {
         let parent = Window {
             id: WindowId(1),
             title: Some("Editor".into()),
@@ -981,18 +1373,18 @@ mod tests {
 
     #[test]
     fn swipe_can_reverse_and_release_and_close_reaches_the_desktop() {
-        let mut ov = Overview::new();
+        let mut ov = Vista::new();
         let mut out = ChromeEvents::default();
-        ov.command(&ChromeCommand::ToggleOverview, &mut out);
+        ov.command(&ChromeCommand::ToggleVista, &mut out);
         for t in [0.75, 0.5, 0.25] {
-            ov.command(&ChromeCommand::OverviewSwipe(Some(t)), &mut out);
+            ov.command(&ChromeCommand::VistaSwipe(Some(t)), &mut out);
             ov.advance(0.5);
             assert_eq!(ov.visibility, t);
         }
-        ov.command(&ChromeCommand::OverviewSwipe(None), &mut out);
+        ov.command(&ChromeCommand::VistaSwipe(None), &mut out);
         ov.advance(0.22);
         assert_eq!(ov.progress(), 1.0);
-        ov.command(&ChromeCommand::ToggleOverview, &mut out);
+        ov.command(&ChromeCommand::ToggleVista, &mut out);
         assert!(ov.anim_pending());
         ov.advance(0.09);
         assert!((ov.progress() - 0.5).abs() < 0.001);
@@ -1005,54 +1397,51 @@ mod tests {
     #[test]
     fn reversing_an_unfinished_reveal_starts_at_the_displayed_position() {
         for opening in [true, false] {
-            let mut ov = Overview::new();
+            let mut ov = Vista::new();
             let mut out = ChromeEvents::default();
             ov.open = opening;
             ov.visibility = 0.4;
             if !opening {
                 // The runtime opens the modal to claim an upward swipe.
-                ov.command(&ChromeCommand::ToggleOverview, &mut out);
+                ov.command(&ChromeCommand::ToggleVista, &mut out);
             }
             let sign = if opening { -1.0 } else { 1.0 };
             for distance in [0.125, 0.25, 0.125, 0.0] {
-                ov.command(
-                    &ChromeCommand::OverviewSwipe(Some(sign * distance)),
-                    &mut out,
-                );
+                ov.command(&ChromeCommand::VistaSwipe(Some(sign * distance)), &mut out);
                 ov.advance(0.25);
                 assert!((ov.visibility - (0.4 + sign * distance)).abs() < 0.0001);
             }
-            ov.command(&ChromeCommand::OverviewSwipe(None), &mut out);
+            ov.command(&ChromeCommand::VistaSwipe(None), &mut out);
             ov.advance(0.3);
             assert_eq!(ov.progress(), 1.0);
         }
     }
 
     #[test]
-    fn downward_swipe_uses_signed_travel_from_a_fully_open_overview() {
-        let mut ov = Overview::new();
+    fn downward_swipe_uses_signed_travel_from_a_fully_open_vista() {
+        let mut ov = Vista::new();
         let mut out = ChromeEvents::default();
-        ov.command(&ChromeCommand::ToggleOverview, &mut out);
+        ov.command(&ChromeCommand::ToggleVista, &mut out);
         ov.advance(0.3);
-        ov.command(&ChromeCommand::OverviewSwipe(Some(-0.5)), &mut out);
+        ov.command(&ChromeCommand::VistaSwipe(Some(-0.5)), &mut out);
         ov.advance(1.0);
         assert_eq!(ov.progress(), 0.5);
-        ov.command(&ChromeCommand::OverviewSwipe(None), &mut out);
-        ov.command(&ChromeCommand::ToggleOverview, &mut out);
+        ov.command(&ChromeCommand::VistaSwipe(None), &mut out);
+        ov.command(&ChromeCommand::ToggleVista, &mut out);
         ov.advance(0.2);
         assert_eq!(ov.progress(), 0.0);
     }
 
     #[test]
     fn reduced_motion_never_exposes_intermediate_geometry() {
-        let mut ov = Overview::new();
+        let mut ov = Vista::new();
         ov.reduced_motion = true;
         let mut out = ChromeEvents::default();
-        ov.command(&ChromeCommand::ToggleOverview, &mut out);
-        ov.command(&ChromeCommand::OverviewSwipe(Some(0.3)), &mut out);
+        ov.command(&ChromeCommand::ToggleVista, &mut out);
+        ov.command(&ChromeCommand::VistaSwipe(Some(0.3)), &mut out);
         ov.advance(0.016);
         assert_eq!(ov.progress(), 0.0);
-        ov.command(&ChromeCommand::OverviewSwipe(None), &mut out);
+        ov.command(&ChromeCommand::VistaSwipe(None), &mut out);
         ov.advance(0.016);
         assert_eq!(ov.progress(), 1.0);
     }
@@ -1063,7 +1452,7 @@ mod tests {
             XKB_KEY_Down, XKB_KEY_Escape, XKB_KEY_Return, XKB_KEY_Right, XKB_KEY_Tab,
         };
 
-        let mut ov = Overview::new();
+        let mut ov = Vista::new();
         ov.open = true;
         ov.nav_cells = vec![
             (
@@ -1127,7 +1516,7 @@ mod tests {
         );
         assert_eq!(ov.selected, Some(WindowId(1)));
 
-        // Enter confirms window 1 and closes overview.
+        // Enter confirms window 1 and closes vista.
         ov.key_char(
             &KeyChar {
                 keysym: XKB_KEY_Return,
@@ -1136,7 +1525,7 @@ mod tests {
             },
             &mut out,
         );
-        assert_eq!(out.overview_pick, Some(WindowId(1)));
+        assert_eq!(out.vista_pick, Some(WindowId(1)));
         assert!(!ov.open);
 
         // Escape dismisses without picking.
@@ -1151,8 +1540,76 @@ mod tests {
             },
             &mut out2,
         );
-        assert_eq!(out2.overview_pick, None);
+        assert_eq!(out2.vista_pick, None);
         assert!(!ov.open);
         assert_eq!(ov.selected, None);
+    }
+
+    #[test]
+    fn vista_pick_mode_supports_window_workspace_output_and_cancel() {
+        use tessera_desktop::workspace::WorkspaceId;
+        use tessera_primitives::input::{XKB_KEY_Escape, XKB_KEY_Return};
+
+        let mut vista = Vista::new();
+        let mut out = ChromeEvents::default();
+
+        // Start three-tier Window pick mode.
+        vista.command(
+            &ChromeCommand::StartVistaPick(VistaPickMode::Window),
+            &mut out,
+        );
+        assert!(vista.open);
+        assert_eq!(vista.pick_mode, Some(VistaPickMode::Window));
+
+        // Enter with a focused window picks that window and closes pick mode.
+        vista.nav_cells = vec![(WindowId(42), tessera_primitives::Rect::new(0, 0, 200, 150))];
+        vista.focused_window = Some(WindowId(42));
+        vista.key_char(
+            &KeyChar {
+                keysym: XKB_KEY_Return,
+                ch: None,
+                mods: Mods::NONE,
+            },
+            &mut out,
+        );
+        assert_eq!(out.picked_window, Some(WindowId(42)));
+        assert!(!vista.open);
+        assert_eq!(vista.pick_mode, None);
+
+        // Workspace pick mode: Enter confirms current_workspace.
+        let mut out_ws = ChromeEvents::default();
+        vista.command(
+            &ChromeCommand::StartVistaPick(VistaPickMode::Workspace),
+            &mut out_ws,
+        );
+        vista.current_workspace = Some(WorkspaceId(3));
+        vista.key_char(
+            &KeyChar {
+                keysym: XKB_KEY_Return,
+                ch: None,
+                mods: Mods::NONE,
+            },
+            &mut out_ws,
+        );
+        assert_eq!(out_ws.picked_workspace, Some(WorkspaceId(3)));
+        assert!(!vista.open);
+
+        // Output pick mode: Escape cancels with pick_cancelled = true.
+        let mut out_cancel = ChromeEvents::default();
+        vista.command(
+            &ChromeCommand::StartVistaPick(VistaPickMode::Output),
+            &mut out_cancel,
+        );
+        vista.key_char(
+            &KeyChar {
+                keysym: XKB_KEY_Escape,
+                ch: None,
+                mods: Mods::NONE,
+            },
+            &mut out_cancel,
+        );
+        assert!(out_cancel.pick_cancelled);
+        assert!(!vista.open);
+        assert_eq!(vista.pick_mode, None);
     }
 }

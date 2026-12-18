@@ -50,7 +50,7 @@ compositor process over its production Wayland socket, scoped owner-admin IPC,
 and event-driven `Request::Subscribe` push stream.
 `tests/e2e/desktop_automation.rs` exercises full-stack window mapping, synthetic
 pointer/keyboard interaction, pixel-verified GPU output captures (including
-Overview visual transitions), WM/workspace lifecycle, HiDPI headless geometry,
+Vista visual transitions), WM/workspace lifecycle, HiDPI headless geometry,
 dynamic multi-output virtual hotplug/resize/input routing (`VIRTUAL-ext-1`),
 first-party `tessera-settings` single-instance route hand-off
 (`appearance` → `display`) with pixel-verified UI updates, and real `tessera`
@@ -117,7 +117,7 @@ the client JSONL capture directly against the production server's
 `tessera::app_frame` JSON trace inside the Rust e2e test, without a desktop
 session or render device.
 
-For overview workloads, follow the [single profile procedure](../docs/dev/verification/overview-pacing.md).
+For vista workloads, follow the [single profile procedure](../docs/dev/verification/overview-pacing.md).
 It covers static and whole-window streaming loads on headless, nested and
 native DRM outputs. The profile uses `--scene Pattern|Cover WIDTH HEIGHT SOCKET`.
 The Unix stream commands are `F` for a complete frame, `f` to stream complete

@@ -399,7 +399,7 @@ impl CompositorRuntime<'_> {
         // Other workspaces and large or new textures stay on the draw path.
         if !session_locked
             && !self.capture.screenshot_freeze.active()
-            && self.shell.overview_reveal().is_some()
+            && self.shell.vista_reveal().is_some()
         {
             let start = std::time::Instant::now();
             self.renderer
@@ -1190,6 +1190,7 @@ impl CompositorRuntime<'_> {
             );
         let render_stage_start = std::time::Instant::now();
         let mut single_surface_shell_us: u32 = 0;
+        let disarm_freeze_after_present;
         match acquire_result {
             Ok(mut frame) => {
                 use gpu_timing::CpuStage;
@@ -1219,11 +1220,11 @@ impl CompositorRuntime<'_> {
                     scale,
                 };
                 // When an unoccluded fullscreen surface owns the output with
-                // no active transition, workspace slide, or overview, the
+                // no active transition, workspace slide, or vista, the
                 // wallpaper (both 2D background and 3D model) cannot reach any
                 // output pixel and is elided.
                 let wallpaper_occluded = {
-                    self.shell.overview_reveal().is_none()
+                    self.shell.vista_reveal().is_none()
                         && !session_locked
                         && !self.capture.screenshot_freeze.active()
                         && !self.server.workspace_slide_pending()
@@ -1235,17 +1236,17 @@ impl CompositorRuntime<'_> {
                         .wallpaper
                         .as_ref()
                         .is_some_and(wallpaper::Wallpaper::has_model);
-                // Overview mode (M9) swaps the whole client scene for the
+                // Vista mode (M9) swaps the whole client scene for the
                 // thumbnail grid and skips the backdrop graph capture path.
                 // The grid stays up while the reveal animation runs in
                 // either direction: keying the swap on `open` alone would
                 // pop the desktop back the instant the close fade starts,
                 // stranding the chrome's cell frames mid-flight.
-                let reveal = self.shell.overview_reveal();
-                let overview_active = reveal.is_some();
-                let overview_progress = reveal.unwrap_or_default();
-                let overview_layout = if overview_active {
-                    self.shell.overview_layout()
+                let reveal = self.shell.vista_reveal();
+                let vista_active = reveal.is_some();
+                let vista_progress = reveal.unwrap_or_default();
+                let vista_layout = if vista_active {
+                    self.shell.vista_layout()
                 } else {
                     None
                 };
@@ -1262,7 +1263,7 @@ impl CompositorRuntime<'_> {
                 // by `tessera-composite` inside the client-scene pass below.
                 // Exclude occluded windows so floating windows covered by a
                 // fullscreen or maximized surface never record offscreen masks
-                // or Gaussian blur compute dispatches. Overview replaces the
+                // or Gaussian blur compute dispatches. Vista replaces the
                 // client scene with a thumbnail grid that draws every window
                 // (occluded ones included), and it does not consume this layer
                 // at all, so the occlusion filter applies only outside it.
@@ -1278,13 +1279,13 @@ impl CompositorRuntime<'_> {
                 let output_damage_scope = frame_damage_scope(&repaint, physical_size);
 
                 // [INV-ARCH-70]: the frame sampled client dma-bufs beyond the
-                // visible desktop set whenever it drew overview thumbnails,
+                // visible desktop set whenever it drew vista thumbnails,
                 // the window switcher's live cards, the workspace rail's live
                 // miniatures, or a workspace-slide source page. Those buffers
                 // are owned by this frame too, so the acknowledgement cannot be
                 // restricted to the damage pass's own set (see
                 // `Server::acknowledge_presented_surface_damage`).
-                let drew_preview_sources = overview_active
+                let drew_preview_sources = vista_active
                     || window_switcher.is_some()
                     || self.server.workspace_slide_pending();
 
@@ -1312,9 +1313,8 @@ impl CompositorRuntime<'_> {
                         } else {
                             None
                         };
-                        let freeze_prepared_desktop = (!overview_active
-                            && window_switcher.is_none())
-                        .then(|| PreparedDesktopFrames::collect(self.server));
+                        let freeze_prepared_desktop = (!vista_active && window_switcher.is_none())
+                            .then(|| PreparedDesktopFrames::collect(self.server));
                         let freeze_slab = match freeze_plan.as_ref() {
                             Some(plan) => {
                                 let captured = match self.freeze_backdrop.capture_target(
@@ -1343,9 +1343,9 @@ impl CompositorRuntime<'_> {
                                                 &self.windows.windows,
                                                 &self.all_windows.windows,
                                                 render_geometry,
-                                                overview_active,
-                                                overview_progress,
-                                                overview_layout.as_deref(),
+                                                vista_active,
+                                                vista_progress,
+                                                vista_layout.as_deref(),
                                                 window_switcher.as_ref(),
                                                 color_scheme,
                                                 shadow_style,
@@ -1413,9 +1413,9 @@ impl CompositorRuntime<'_> {
                                 &self.windows.windows,
                                 &self.all_windows.windows,
                                 render_geometry,
-                                overview_active,
-                                overview_progress,
-                                overview_layout.as_deref(),
+                                vista_active,
+                                vista_progress,
+                                vista_layout.as_deref(),
                                 window_switcher.as_ref(),
                                 color_scheme,
                                 shadow_style,
@@ -1425,7 +1425,7 @@ impl CompositorRuntime<'_> {
                             if let Some(slab) = freeze_slab.as_ref() {
                                 slab.draw(&s2);
                             }
-                            if !overview_active {
+                            if !vista_active {
                                 draw_shell_panel(
                                     &s2,
                                     self.device,
@@ -1524,13 +1524,13 @@ impl CompositorRuntime<'_> {
                 // directly into a single clearing pass.
                 //
                 // The consumer list below is exhaustive and load-bearing: every
-                // surface that draws scene-derived content (overview thumbnails, the interactive
+                // surface that draws scene-derived content (vista thumbnails, the interactive
                 // screenshot picker's scrim, the window switcher, live window
                 // previews) must appear here, or it renders over the clear
                 // colour instead of the desktop (ADR-0181, [INV-ARCH-65]).
                 let desktop_occluded = shell_requires_composition
                     && self.shell.occludes_desktop()
-                    && !overview_active
+                    && !vista_active
                     && !self.shell.screenshot_active()
                     && !self.capture.screenshot_freeze.active()
                     && !session_locked
@@ -1595,7 +1595,7 @@ impl CompositorRuntime<'_> {
                     } else {
                         None
                     };
-                    let union_prepared_desktop = (!overview_active
+                    let union_prepared_desktop = (!vista_active
                         && window_switcher.is_none()
                         && !self.capture.screenshot_freeze.active())
                     .then(|| PreparedDesktopFrames::collect(self.server));
@@ -1626,9 +1626,9 @@ impl CompositorRuntime<'_> {
                                             &self.windows.windows,
                                             &self.all_windows.windows,
                                             render_geometry,
-                                            overview_active,
-                                            overview_progress,
-                                            overview_layout.as_deref(),
+                                            vista_active,
+                                            vista_progress,
+                                            vista_layout.as_deref(),
                                             window_switcher.as_ref(),
                                             color_scheme,
                                             shadow_style,
@@ -1714,9 +1714,9 @@ impl CompositorRuntime<'_> {
                             &self.windows.windows,
                             &self.all_windows.windows,
                             render_geometry,
-                            overview_active,
-                            overview_progress,
-                            overview_layout.as_deref(),
+                            vista_active,
+                            vista_progress,
+                            vista_layout.as_deref(),
                             window_switcher.as_ref(),
                             color_scheme,
                             shadow_style,
@@ -1733,7 +1733,7 @@ impl CompositorRuntime<'_> {
                         slab.draw(&active);
                     }
 
-                    if !overview_active {
+                    if !vista_active {
                         draw_shell_panel(&active, self.device, self.renderer, self.server, scale);
                     }
 
@@ -1841,7 +1841,11 @@ impl CompositorRuntime<'_> {
                     // A pending IPC pick opens the selector in its picker
                     // mode (ADR-0054); otherwise this is the Print key.
                     match self.prompts.pending_pick_open.take() {
-                        Some(kind) => self.shell.start_pick(picker_mode(kind)),
+                        Some(kind) => {
+                            if let Some(mode) = screenshot_picker_mode(kind) {
+                                self.shell.start_pick(mode);
+                            }
+                        }
                         None => self.shell.start_screenshot(),
                     }
                     self.shell
@@ -1921,10 +1925,20 @@ impl CompositorRuntime<'_> {
                 if let Some(id) = self.shell.take_picked_window()
                     && let Some(pick) = self.prompts.pending_pick.take()
                 {
-                    let result = if self.windows.windows.iter().any(|w| w.id == id) {
+                    let result = if self.all_windows.windows.iter().any(|w| w.id == id) {
                         Ok(tessera_protocol::PickResult::Window { id })
                     } else {
                         Err("the picked window is gone".to_owned())
+                    };
+                    let _ = pick.reply.send(result);
+                }
+                if let Some(id) = self.shell.take_picked_workspace()
+                    && let Some(pick) = self.prompts.pending_pick.take()
+                {
+                    let result = if self.server.workspace_output_connector(id).is_some() {
+                        Ok(tessera_protocol::PickResult::Workspace { id })
+                    } else {
+                        Err("the picked workspace is gone".to_owned())
                     };
                     let _ = pick.reply.send(result);
                 }
@@ -1962,25 +1976,27 @@ impl CompositorRuntime<'_> {
                 }
                 // Safety net: a picker overlay that closed without emitting
                 // any event still answers its request (ADR-0054).
+                let frozen_pick_closed =
+                    self.capture.screenshot_freeze.opened && !self.shell.screenshot_active();
+                let vista_pick_closed = self
+                    .prompts
+                    .pending_pick
+                    .as_ref()
+                    .is_some_and(|pick| vista_pick_mode(pick.kind).is_some())
+                    && !self.shell.vista_active();
                 if self.prompts.pending_pick.is_some()
-                    && self.capture.screenshot_freeze.opened
-                    && !self.shell.screenshot_active()
+                    && (frozen_pick_closed || vista_pick_closed)
                     && let Some(pick) = self.prompts.pending_pick.take()
                 {
                     let _ = pick.reply.send(Ok(tessera_protocol::PickResult::Cancelled));
                 }
-                // The selector closed this frame (confirmed above or
-                // cancelled). This frame still presented the frozen
-                // snapshot — exactly what the bound readback captures — so
-                // live rendering resumes from the next frame.
-                if self
+                // Defer disarming until after the frame is submitted and
+                // `submitted` is dropped so the next frame forces a full live
+                // repaint across the swapchain ring.
+                disarm_freeze_after_present = self
                     .capture
                     .screenshot_freeze
-                    .should_disarm(self.shell.screenshot_active())
-                {
-                    self.capture.screenshot_freeze.disarm();
-                    self.shell.set_screenshot_freeze(false);
-                }
+                    .should_disarm(self.shell.screenshot_active());
                 if session_locked {
                     draw_lock_scene(
                         &overlay_session,
@@ -2622,7 +2638,7 @@ impl CompositorRuntime<'_> {
                 // end the session and close the selector rather than
                 // presenting a stretched frame or cropping stale pixels.
                 if self.capture.screenshot_freeze.armed {
-                    self.capture.screenshot_freeze.disarm();
+                    self.capture.screenshot_freeze.release_targets();
                     self.shell.set_screenshot_freeze(false);
                     if self.shell.screenshot_active() {
                         self.shell.start_screenshot();
@@ -2640,6 +2656,13 @@ impl CompositorRuntime<'_> {
                     wait: RetryWait::Deadline,
                 });
             }
+        }
+
+        if disarm_freeze_after_present {
+            self.capture.screenshot_freeze.disarm();
+            self.shell.set_screenshot_freeze(false);
+            self.damage.force_full_redraw = true;
+            self.invalidate_all_surface_damage();
         }
 
         Ok(PresentationOutcome::Submitted)

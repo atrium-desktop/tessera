@@ -6,7 +6,7 @@
 //! connects a real `wl_shm` Wayland client application, and drives the desktop
 //! like a human user: mapping windows, repositioning geometry, injecting real
 //! pointer clicks and keyboard input, verifying client reaction over Wayland,
-//! switching workspaces, toggling overview, posting notifications, reading back
+//! switching workspaces, toggling vista, posting notifications, reading back
 //! real GPU-rendered PNG captures, and verifying clean shutdown.
 
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -733,37 +733,37 @@ fn full_desktop_automation_lifecycle_and_real_interaction() {
         .wait_for_window(Duration::from_secs(3), |w| w.id == win.id && !w.minimized)
         .expect("window did not unminimize on focus");
 
-    // Overview toggle: verify entering overview visibly transforms the output
-    // and leaving overview restores the mapped green window pixels.
-    let before_overview = driver
+    // Vista toggle: verify entering vista visibly transforms the output
+    // and leaving vista restores the mapped green window pixels.
+    let before_vista = driver
         .capture_output_image()
-        .expect("capture desktop before overview");
-    driver.toggle_overview().expect("open overview");
-    let overview_diff = driver
+        .expect("capture desktop before vista");
+    driver.toggle_vista().expect("open vista");
+    let vista_diff = driver
         .wait_for(
             Duration::from_secs(4),
-            "visual change when overview opens",
+            "visual change when vista opens",
             |d| {
                 let img = d.capture_output_image()?;
-                let diff = count_diff_pixels(d, &before_overview, &img, (40, 40, 760, 560), 20);
+                let diff = count_diff_pixels(d, &before_vista, &img, (40, 40, 760, 560), 20);
                 Ok((diff >= 50).then_some(diff))
             },
         )
-        .expect("ToggleOverview did not visibly alter the rendered compositor frame");
-    assert!(overview_diff >= 50);
+        .expect("ToggleVista did not visibly alter the rendered compositor frame");
+    assert!(vista_diff >= 50);
 
-    driver.toggle_overview().expect("close overview");
+    driver.toggle_vista().expect("close vista");
     driver
         .wait_for(
             Duration::from_secs(4),
-            "green window restored after closing overview",
+            "green window restored after closing vista",
             |d| {
                 let img = d.capture_output_image()?;
                 let px = d.sample_logical_pixel(&img, 260, 200);
                 Ok(rgb_near(px, [40, 210, 80], 3).then_some(px))
             },
         )
-        .expect("closing overview did not restore the mapped window pixels");
+        .expect("closing vista did not restore the mapped window pixels");
 
     // Workspace switch & cross-workspace window migration: moving the only
     // window off `before_id` lets dynamic workspaces reclaim the empty origin.
@@ -1216,11 +1216,11 @@ fn headless_multi_output_virtual_topology_resize_and_input_routing() {
     driver.quit().expect("clean shutdown");
 }
 
-fn open_overview_at(positions: &[(i32, i32)]) -> (DesktopDriver, Vec<InteractiveWaylandApp>) {
-    overview_session(positions, "1200x800@60")
+fn open_vista_at(positions: &[(i32, i32)]) -> (DesktopDriver, Vec<InteractiveWaylandApp>) {
+    vista_session(positions, "1200x800@60")
 }
 
-fn overview_session(
+fn vista_session(
     positions: &[(i32, i32)],
     output: &str,
 ) -> (DesktopDriver, Vec<InteractiveWaylandApp>) {
@@ -1229,10 +1229,10 @@ fn overview_session(
         ..DriverConfig::default()
     })
     .unwrap();
-    populate_overview(desktop, positions)
+    populate_vista(desktop, positions)
 }
 
-fn populate_overview(
+fn populate_vista(
     mut desktop: DesktopDriver,
     positions: &[(i32, i32)],
 ) -> (DesktopDriver, Vec<InteractiveWaylandApp>) {
@@ -1240,29 +1240,29 @@ fn populate_overview(
     let clients: Vec<_> = (0..positions.len())
         .map(|_| InteractiveWaylandApp::spawn(desktop.runtime_dir(), desktop.wayland_display()))
         .collect();
-    place_overview_clients(
+    place_vista_clients(
         &mut desktop,
         positions,
         "org.tessera.AutomationApp",
         timeout,
     );
     desktop.move_pointer(10, 10).unwrap();
-    desktop.toggle_overview().unwrap();
+    desktop.toggle_vista().unwrap();
     (desktop, clients)
 }
 
 #[test]
-fn overview_preserves_staggered_client_centers() {
+fn vista_preserves_staggered_client_centers() {
     check_staggered_centers("1200x800@60");
 }
 
 #[test]
-fn fractional_overview_preserves_staggered_client_centers() {
+fn fractional_vista_preserves_staggered_client_centers() {
     check_staggered_centers("1800x1200@60@1.5");
 }
 
 fn check_staggered_centers(output: &str) {
-    let (mut desktop, _clients) = overview_session(&[(10, 380), (440, 30), (860, 280)], output);
+    let (mut desktop, _clients) = vista_session(&[(10, 380), (440, 30), (860, 280)], output);
     desktop
         .wait_for(Duration::from_secs(6), "three staggered previews", |d| {
             let image = d.capture_output_image()?;
@@ -1283,8 +1283,8 @@ fn check_staggered_centers(output: &str) {
 }
 
 #[test]
-fn overview_keeps_the_survivor_then_reacts_to_placement_only_changes() {
-    let (mut desktop, _clients) = open_overview_at(&[(440, 280); 2]);
+fn vista_keeps_the_survivor_then_reacts_to_placement_only_changes() {
+    let (mut desktop, _clients) = open_vista_at(&[(440, 280); 2]);
     let timeout = Duration::from_secs(6);
     let mut ids: Vec<_> = desktop
         .windows()
@@ -1311,7 +1311,7 @@ fn overview_keeps_the_survivor_then_reacts_to_placement_only_changes() {
         })
         .unwrap();
     // A move changes placement but neither identity nor membership. It must
-    // invalidate the retained overview and reclaim the vacant slot.
+    // invalidate the retained vista and reclaim the vacant slot.
     desktop
         .move_resize(ids[0], Rect::new(760, 280, 320, 240))
         .unwrap();
@@ -1323,7 +1323,7 @@ fn overview_keeps_the_survivor_then_reacts_to_placement_only_changes() {
 }
 
 #[test]
-fn nested_overview_caption_click_focuses_the_rendered_client() {
+fn nested_vista_caption_click_focuses_the_rendered_client() {
     // InjectOutputInput targets clients. Use the parent to deliver a complete
     // wl_pointer click to the child's chrome between frames.
     let mut host = DesktopDriver::spawn(DriverConfig {
@@ -1359,7 +1359,7 @@ fn nested_overview_caption_click_focuses_the_rendered_client() {
     desktop
         .wait_for_window(timeout, |w| w.id == ids[1] && w.state.activated)
         .unwrap();
-    desktop.toggle_overview().unwrap();
+    desktop.toggle_vista().unwrap();
     // Coincident clients separate symmetrically around the center.
     let x = outer.position.x + cx - 178;
     let bottom = outer.position.y + cy + 165;
@@ -1376,8 +1376,8 @@ fn nested_overview_caption_click_focuses_the_rendered_client() {
 }
 
 #[test]
-fn overview_exposes_six_occluded_clients_in_two_rows() {
-    let (mut desktop, _clients) = open_overview_at(&[(440, 280); 6]);
+fn vista_exposes_six_occluded_clients_in_two_rows() {
+    let (mut desktop, _clients) = open_vista_at(&[(440, 280); 6]);
     let timeout = Duration::from_secs(6);
     desktop
         .wait_for(timeout, "two rows of three unobscured blue previews", |d| {
@@ -1399,12 +1399,12 @@ fn overview_exposes_six_occluded_clients_in_two_rows() {
 }
 
 #[test]
-fn overview_rail_tracks_raised_windows_and_minimization() {
+fn vista_rail_tracks_raised_windows_and_minimization() {
     check_rail_stack("1200x800@60");
 }
 
 #[test]
-fn fractional_overview_rail_tracks_raised_windows_and_minimization() {
+fn fractional_vista_rail_tracks_raised_windows_and_minimization() {
     check_rail_stack("1800x1200@60@1.5");
 }
 
@@ -1446,7 +1446,7 @@ fn check_rail_stack(output: &str) {
         })
         .unwrap();
     desktop.move_pointer(10, 10).unwrap();
-    desktop.toggle_overview().unwrap();
+    desktop.toggle_vista().unwrap();
     let green = [40, 210, 80];
     let blue = [30, 120, 220];
     desktop
@@ -1489,14 +1489,14 @@ fn check_rail_stack(output: &str) {
 }
 
 /// Use a release-fast compositor. Keep hardware-dependent timing out of CI.
-fn place_overview_clients(
+fn place_vista_clients(
     desktop: &mut DesktopDriver,
     positions: &[(i32, i32)],
     app_id: &str,
     timeout: Duration,
 ) {
     let ids = desktop
-        .wait_for(timeout, "mapped overview clients", |d| {
+        .wait_for(timeout, "mapped vista clients", |d| {
             let ids: Vec<_> = d
                 .windows()?
                 .into_iter()
@@ -1519,4 +1519,4 @@ fn place_overview_clients(
     }
 }
 
-mod overview_profile;
+mod vista_profile;

@@ -1,14 +1,14 @@
 # How to Read Status and Use the Control Center
 
 Tessera has no status bar. The top of the screen belongs to windows, and status
-appears in the Glance HUD only when you ask for it or when something changes
+appears in Skylight only when you ask for it or when something changes
 (ADR-0213, ADR-0214, ADR-0312).
 Open Control Center for quick settings and the tray, or Notifications for message history.
 Persistent settings live in the Settings application.
 
 ## Glance at Status
 
-All floating status appears in one place: the Glance HUD, at its Hot Zone
+All floating status appears in one place: Skylight, at its Hot Zone
 mount. By default that is the middle of the top screen edge, or the bottom
 edge when the Dock is on top. Move or remove it under
 [Settings → Hot Zones](../reference/settings.md#hot-zones) and the HUD
@@ -67,7 +67,7 @@ reading appears at the bottom of the card for a moment instead of closing it.
 ### See when something is recording or listening
 
 While the screen is recorded or cast, or an application captures audio, a
-small capsule with a dot sits beside where the Glance HUD opens:
+small capsule with a dot sits beside where Skylight opens:
 
 | Dot | Meaning |
 |-----|---------|

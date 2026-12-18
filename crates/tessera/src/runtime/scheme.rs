@@ -17,10 +17,10 @@ pub(super) fn clear_color(scheme: ColorScheme) -> u32 {
     scene(scheme).clear_color.raw()
 }
 
-/// Base RGB of the overview scrim; the caller scales its alpha by the
-/// overview's reveal progress.
-pub(super) fn overview_scrim(scheme: ColorScheme) -> (u8, u8, u8) {
-    let (r, g, b, _) = scene(scheme).overview_scrim.components();
+/// Base RGB of the vista scrim; the caller scales its alpha by the
+/// vista's reveal progress.
+pub(super) fn vista_scrim(scheme: ColorScheme) -> (u8, u8, u8) {
+    let (r, g, b, _) = scene(scheme).vista_scrim.components();
     (r, g, b)
 }
 

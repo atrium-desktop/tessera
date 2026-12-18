@@ -14,6 +14,26 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.122] - 2026-12-18
+
+### Added
+- Protocol 45 adds offscreen workspace streaming (`StreamTarget::Workspace`)
+  and three-tier interactive ScreenCast target picking (`Window`, `Workspace`,
+  `Output`) directly inside Vista instead of freezing the desktop in the
+  screenshot overlay.
+
+### Changed
+- Rename Overview to **Vista** and Glance HUD to **Skylight** across shell
+  chrome, layout, protocol/IPC, CLI, MCP, hot zones, Settings, localization
+  catalogs, developer scripts, tests, and documentation.
+- Align the workspace Optics dependencies with the latest published `v0.0.114`
+  release and regenerate the canonical `Cargo.lock`.
+
+### Fixed
+- Avoid wrapping the Control Center main body in a scroll container when its
+  sections fit within the available height, and track remaining body height
+  accurately when the session strip is open.
+
 ## [0.0.121] - 2026-12-18
 
 ### Fixed

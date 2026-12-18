@@ -943,7 +943,7 @@ impl CompositorRuntime<'_> {
         // A catalog rescan delivers its icons as decoded bitmaps on a worker
         // thread; the GPU upload for all of them is spread across frames here
         // rather than landing on one. Repaint compositor chrome only if it is
-        // actively composing (AppPicker / Overview / WindowSwitcher).
+        // actively composing (AppPicker / Vista / WindowSwitcher).
         if self.advance_icon_upload() {
             self.mark_compositor_chrome_dirty();
         }
@@ -1852,10 +1852,10 @@ impl CompositorRuntime<'_> {
                 pending_synthetic_input.push((cmd, ts, origin));
                 continue;
             }
-            // The overview lives in the shell; toggling it is a presentation
+            // The vista lives in the shell; toggling it is a presentation
             // change, not a server mutation, but it still passes the journal.
-            if matches!(cmd, tessera_protocol::Command::ToggleOverview) {
-                shell_client::toggle_overview(&mut self.shell, self.server);
+            if matches!(cmd, tessera_protocol::Command::ToggleVista) {
+                shell_client::toggle_vista(&mut self.shell, self.server);
                 journal_and_broadcast(&self.journal, &self.ipc, ts, origin, cmd);
                 continue;
             }

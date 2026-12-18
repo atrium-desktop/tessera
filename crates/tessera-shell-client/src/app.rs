@@ -190,7 +190,7 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     shell.set_app_catalog(dock.builtin_catalog(&icons));
     #[cfg(feature = "chrome-dock")]
     shell.add(Box::new(tessera_shell::components::dock::Dock::new()));
-    shell.add(Box::new(tessera_shell::GlanceHud::new()));
+    shell.add(Box::new(tessera_shell::Skylight::new()));
     shell.add(Box::new(tessera_shell::Toast::new()));
     #[cfg(feature = "chrome-pivot")]
     shell.add(Box::new(tessera_shell::components::pivot::Pivot::new()));
@@ -825,7 +825,7 @@ fn apply_preview_request(shell: &mut Shell) {
         match preview.trim().to_ascii_lowercase().as_str() {
             "control-center" | "control_center" => shell.toggle_control_center(),
             "pivot" => shell.toggle_pivot(),
-            "glance" => shell.open_glance_hud(),
+            "skylight" => shell.open_skylight(),
             _ => {}
         }
     }

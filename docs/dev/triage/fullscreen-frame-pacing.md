@@ -55,7 +55,7 @@ frame's buffers:
   acknowledgement defers that buffer to vblank, throttling a client whose commits
   never reach the output — the same starvation, mirrored.
 - **Failure Mode (sampled-set-only style)**: Marking only the damage set releases
-  a buffer the overview / switcher / rail is actively reading → visible tearing.
+  a buffer Vista / switcher / rail is actively reading → visible tearing.
 
 ---
 
@@ -112,7 +112,7 @@ not run.
 
 `draw_overview_scene` replaces the client scene with a thumbnail grid and
 paints analytic shadows per overview tile directly; filtering occluded windows
-there would suppress thumbnails the overview needs. Window-switcher cards route
+there would suppress thumbnails Vista needs. Window-switcher cards route
 through `draw_client_scene` and keep the visible desktop set. This mirrors
 `[INV-ARCH-65]`'s rule that the elided base pass requires a *dead* scene.
 

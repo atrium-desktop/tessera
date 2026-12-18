@@ -22,8 +22,8 @@ use tessera_primitives::input::{
 pub enum Action {
     /// Open or close the Pivot system intent and action surface.
     TogglePivot,
-    /// Open or close the window/workspace overview (M9).
-    ToggleOverview,
+    /// Open or close the window/workspace vista (M9).
+    ToggleVista,
     /// Open or close the modal control center (ADR-0080).
     ToggleControlCenter,
     /// Open or close notification history.
@@ -50,8 +50,8 @@ pub enum Action {
     /// Toggle session-scoped Always-on-Top on the currently focused toplevel
     /// (ADR-0084, ADR-0256).
     ToggleAlwaysOnTop,
-    /// Open or close the Glance HUD's card (ADR-0312).
-    ToggleGlanceHud,
+    /// Open or close the Skylight HUD's card (ADR-0312).
+    ToggleSkylight,
     /// Open the interactive screenshot region selector.
     Screenshot,
     /// Create the screen annotation canvas or toggle between Editing and Pinned
@@ -84,7 +84,7 @@ impl Action {
             Action::TogglePivot
                 | Action::ToggleControlCenter
                 | Action::ToggleNotifications
-                | Action::ToggleGlanceHud
+                | Action::ToggleSkylight
                 | Action::Screenshot
                 | Action::ToggleAnnotation
                 | Action::ClearAnnotation
@@ -121,7 +121,7 @@ impl Keymap {
                     Action::CycleFocusBack,
                 ),
                 kb(Mods::SUPER, b' ' as u32, Action::TogglePivot),
-                kb(Mods::SUPER, 0x6f, Action::ToggleOverview), /* 'o' */
+                kb(Mods::SUPER, 0x6f, Action::ToggleVista), /* 'o' */
                 kb(Mods::SUPER, 0x73, Action::ToggleControlCenter), /* 's' */
                 kb(Mods::SUPER, b'n' as u32, Action::ToggleNotifications),
                 kb(Mods::SUPER, 0x71, Action::CloseFocused), /* 'q' */
@@ -232,7 +232,7 @@ pub fn action_from_name(s: &str) -> Option<Action> {
     Some(match s.to_ascii_lowercase().as_str() {
         "pivot" | "togglepivot" | "prism" | "toggleprism" | "spotlight" | "launcher"
         | "togglelauncher" | "apps" => Action::TogglePivot,
-        "overview" | "toggleoverview" => Action::ToggleOverview,
+        "vista" | "togglevista" => Action::ToggleVista,
         "control_center" | "controlcenter" => Action::ToggleControlCenter,
         "notifications" => Action::ToggleNotifications,
         "close" | "closefocused" => Action::CloseFocused,
@@ -244,7 +244,7 @@ pub fn action_from_name(s: &str) -> Option<Action> {
         "always_on_top" | "alwaysontop" | "toggle_always_on_top" | "pin_window" => {
             Action::ToggleAlwaysOnTop
         }
-        "glance_hud" | "glance" | "hud" | "show_glance_hud" => Action::ToggleGlanceHud,
+        "skylight" | "toggleskylight" | "show_skylight" => Action::ToggleSkylight,
         "screenshot" | "snapshot" | "prtsc" => Action::Screenshot,
         "annotation" | "annotate" | "toggle_annotation" => Action::ToggleAnnotation,
         "clear_annotation" | "annotation_clear" => Action::ClearAnnotation,
@@ -302,12 +302,12 @@ pub fn keysym_from_name(s: &str) -> Option<u32> {
 }
 
 /// Maximum interval (milliseconds) between two bare `Super` taps to trigger
-/// the transient Glance HUD (`[INV-GLANCE-03]`, ADR-0255).
+/// the transient Skylight HUD (`[INV-SKYLIGHT-03]`, ADR-0255).
 pub const DOUBLE_SUPER_WINDOW_MS: u64 = 300;
 
 /// Pure state machine recognizing two consecutive bare `Super` press/release
 /// pairs within [`DOUBLE_SUPER_WINDOW_MS`] with no intervening chord key or
-/// pointer button (`[INV-GLANCE-03]`).
+/// pointer button (`[INV-SKYLIGHT-03]`).
 #[derive(Debug, Default, Clone)]
 pub struct DoubleSuperDetector {
     super_down: bool,
@@ -491,10 +491,7 @@ mod tests {
     fn action_filter_removes_unavailable_bindings() {
         let km = Keymap::defaults().retain_actions(|action| action != Action::TogglePivot);
         assert_eq!(km.match_key(Mods::SUPER, b' ' as u32), None);
-        assert_eq!(
-            km.match_key(Mods::SUPER, 0x6f),
-            Some(Action::ToggleOverview)
-        );
+        assert_eq!(km.match_key(Mods::SUPER, 0x6f), Some(Action::ToggleVista));
     }
 
     #[test]

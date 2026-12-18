@@ -4,7 +4,7 @@
 //! crossed this line". That is not the same as "stop what they are doing", and
 //! treating it as though it were is how a status readout turns into an
 //! interruption: the previous design raised a full-screen modal barrier on every
-//! threshold, so a user typing mid-drop was stopped to be told something a glance
+//! threshold, so a user typing mid-drop was stopped to be told something a skylight
 //! would have covered.
 //!
 //! The tiers are therefore:
@@ -97,7 +97,7 @@ mod tests {
 
     /// The tier a crossing belongs to. The compositor's `poll_battery_warning`
     /// reads the same two facts, so this pins the policy the user actually
-    /// experiences: a glance for every threshold, a barrier only for the one
+    /// experiences: a skylight for every threshold, a barrier only for the one
     /// that ends the session.
     fn tier_for(crossed: u8, thresholds: &[u8]) -> &'static str {
         if thresholds.iter().min().copied() == Some(crossed) {
@@ -108,7 +108,7 @@ mod tests {
     }
 
     #[test]
-    fn every_threshold_above_the_lowest_is_a_glance_not_a_barrier() {
+    fn every_threshold_above_the_lowest_is_a_skylight_not_a_barrier() {
         let thresholds = BatterySettings::default().warn_at;
         assert_eq!(thresholds, vec![20, 5], "the shipped policy is unchanged");
         assert_eq!(tier_for(20, &thresholds), "osd");

@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn caption_reuses_the_winning_measurement() {
         let mut probes = std::collections::HashSet::new();
-        let (label, advance) = fit_measured("桌面 overview", 4.5, |line| {
+        let (label, advance) = fit_measured("桌面 vista", 4.5, |line| {
             assert!(probes.insert(line.to_string()), "duplicate probe {line}");
             line.chars().count() as f32
         });

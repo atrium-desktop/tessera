@@ -1,5 +1,5 @@
 //! Capture stream negotiation and owned frame payloads, independent of transport.
-use crate::WindowId;
+use crate::{WindowId, WorkspaceId};
 use std::sync::Arc;
 
 /// The memory byte order of one stream frame pixel blob. Four
@@ -47,8 +47,13 @@ pub enum StreamTarget {
     /// it sits on (ADR-0127). The window keeps its real content whether it
     /// is visible, occluded, minimized, or on another workspace; popups
     /// extending past the toplevel bounds are clipped. The id comes from a
-    /// user-consent window pick window pick.
+    /// user-consent window pick.
     Window { window: WindowId },
+    /// One workspace, rendered offscreen at the capture scale of the output
+    /// it belongs to (version 45). The workspace keeps rendering its own
+    /// wallpaper and mapped windows even when the user switches to another
+    /// workspace.
+    Workspace { workspace: WorkspaceId },
 }
 
 impl Default for StreamTarget {

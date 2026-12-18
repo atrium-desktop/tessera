@@ -553,7 +553,7 @@ impl DesktopDriver {
             // Publish the workload and its trace together, after the bounded
             // copy succeeds. The original log remains available on failure.
             let mut sample = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-            writeln!(sample, "overview-profile-v1 {profile}")?;
+            writeln!(sample, "vista-profile-v1 {profile}")?;
             if io::copy(&mut source.take(len), &mut sample)? != len {
                 return Err(io::Error::other("incomplete profile trace"));
             }
@@ -801,8 +801,8 @@ impl DesktopDriver {
         res
     }
 
-    pub fn toggle_overview(&mut self) -> io::Result<()> {
-        let res = self.client.command(IpcCommand::ToggleOverview);
+    pub fn toggle_vista(&mut self) -> io::Result<()> {
+        let res = self.client.command(IpcCommand::ToggleVista);
         self.step_pause();
         res
     }

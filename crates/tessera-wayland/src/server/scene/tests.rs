@@ -107,7 +107,7 @@ fn sampled_presentation_completes_only_the_sampled_surfaces() {
 
 #[test]
 fn preview_sources_force_the_conservative_all_surfaces_fallback() {
-    // A frame that drew overview thumbnails or switcher cards sampled
+    // A frame that drew vista thumbnails or switcher cards sampled
     // surfaces the caller cannot enumerate, so every visible surface
     // completes rather than stranding the ones outside the id list.
     let ids = [0usize];

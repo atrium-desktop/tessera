@@ -746,7 +746,7 @@ fn queued_multi_action_batch_chains_expected_revisions_sequentially() {
 }
 
 #[test]
-fn overview_title_tracks_the_localized_page() {
+fn vista_title_tracks_the_localized_page() {
     let mut host = SettingsHost::new(Some("appearance"));
     let en = Localizer::new("en-US");
     let zh = Localizer::new("zh-CN");

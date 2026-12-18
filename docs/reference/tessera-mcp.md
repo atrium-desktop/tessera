@@ -287,7 +287,7 @@ transfer, observe, capture, act, lookup and wait.
 | `switch_workspace` | `control` / `SwitchWorkspace` | Queue an adjacent switch. |
 | `switch_workspace_to` | `control` / `SwitchWorkspaceTo` | Queue a switch by id. |
 | `set_window_geometry` | `control` / `SetWindowGeometry` | Queue a floating logical rectangle. |
-| `toggle_overview` | `control` / `ToggleOverview` | Queue the overview. |
+| `toggle_overview` | `control` / `ToggleVista` | Queue Vista. |
 | `post_notification` | `control` / `Notify` | Queue an agent notification. |
 | `interaction_domain_status` | `query` / `ObserveOwnInteractionDomains` or `ObserveInteractionDomains` | Inspect the bridge-managed Interaction Domain without creating it. |
 | `interaction_domain_ensure` ▲ | `interaction_domain` / `CreateInteractionDomain` | Create or recover the private Agent Interaction Domain. |

@@ -707,7 +707,7 @@ impl Renderer {
 
     /// As [`draw_toplevels`](Self::draw_toplevels), but each frame's natural
     /// destination rect is passed through `map` before drawing — the
-    /// overview's grid placement (M9). Window transitions do not apply in
+    /// vista's grid placement (M9). Window transitions do not apply in
     /// mapped mode; `map` fully owns placement.
     pub fn draw_toplevels_mapped(
         &mut self,
@@ -834,7 +834,7 @@ impl Renderer {
         );
     }
 
-    /// Ordered mixed-backing surface drawing with overview placement applied.
+    /// Ordered mixed-backing surface drawing with vista placement applied.
     pub fn draw_surfaces_ordered_mapped(
         &mut self,
         device: &optics_gfx::Device,
@@ -916,7 +916,7 @@ impl Renderer {
     }
 
     /// True when the preview window consists of a single surface whose own
-    /// rounded clip already bounds it to its overview cell.
+    /// rounded clip already bounds it to its vista cell.
     pub fn is_single_surface_preview(
         &self,
         batch: &PreviewSurfaces<'_>,
@@ -1511,7 +1511,7 @@ impl Renderer {
 
     /// As [`draw_dmabuf_toplevels`](Self::draw_dmabuf_toplevels), but each
     /// frame's natural destination rect is passed through `map` first (the
-    /// overview's grid placement, M9).
+    /// vista's grid placement, M9).
     pub fn draw_dmabuf_toplevels_mapped(
         &mut self,
         device: &optics_gfx::Device,
@@ -1757,7 +1757,7 @@ impl Renderer {
         self.draw_toplevels(device, canvas, frames, (0.0, 0.0));
     }
 
-    /// As [`draw_subsurfaces`](Self::draw_subsurfaces), with the overview's
+    /// As [`draw_subsurfaces`](Self::draw_subsurfaces), with the vista's
     /// grid mapping applied to every frame's natural rect (M9).
     pub fn draw_subsurfaces_mapped(
         &mut self,
@@ -1784,7 +1784,7 @@ impl Renderer {
     }
 
     /// As [`draw_dmabuf_subsurfaces`](Self::draw_dmabuf_subsurfaces), with
-    /// the overview's grid mapping applied (M9).
+    /// the vista's grid mapping applied (M9).
     pub fn draw_dmabuf_subsurfaces_mapped(
         &mut self,
         device: &optics_gfx::Device,

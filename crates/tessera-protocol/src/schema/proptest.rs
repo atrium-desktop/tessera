@@ -40,6 +40,7 @@ fn pick_kind() -> impl Strategy<Value = PickKind> {
         Just(PickKind::Pixel),
         Just(PickKind::Window),
         Just(PickKind::Output),
+        Just(PickKind::Workspace),
     ]
 }
 

@@ -198,7 +198,7 @@ output's current workspace, rendering and chrome see only the visible set,
 switching (`Super+Left`/`Super+Right`) drops keyboard focus from a now-hidden
 window, and removal reaps the emptied workspace. The IPC exposes
 `GetWorkspaces`, `SwitchWorkspace`/`SwitchWorkspaceTo`, and a
-`WorkspaceChanged` event (ADR-0027). The transient Glance HUD shows the
+`WorkspaceChanged` event (ADR-0027). The transient Skylight shows the
 current workspace position whenever you switch, and the Overview rail lists
 every workspace and switches on click (ADR-0255). The tiling policy is
 implemented end to end: a pure `tessera-desktop::layout` module (`LayoutRole`,
@@ -301,7 +301,7 @@ itself: non-interactive window geometry changes (tiling, IPC geometry)
 record previous and target rectangles, publish them in the snapshot, and
 interpolate at draw time, with subsurface trees glued to their root. The
 unified overview (window grid + workspace rail, live thumbnails, click to
-focus, `Super+O` or `tessera overview`) is in daily use, and a screenshot
+focus, `Super+O` or `tessera vista`) is in daily use, and a screenshot
 path (`tessera display capture`, scoped `CaptureOutput` pixel capture per
 [ADR-0041](../adr/0041-sealed-file-descriptor-pixel-transport.md)) covers the
 single-frame half of the capture story. The independently developed and packaged `xdg-desktop-portal-atrium` backend

@@ -380,7 +380,7 @@ pub(crate) unsafe fn topmost_modal_descendant(
 /// activates `rec` itself.
 ///
 /// This is the single landing rule behind pointer press, touch press, and
-/// `focus_surface_by_id` (switcher commit, dock, overview, shell window
+/// `focus_surface_by_id` (switcher commit, dock, vista, shell window
 /// list). Agent seats bypass it on purpose: `forward_agent_input_to`
 /// addresses exactly the granted window (ADR-0103) and must not be silently
 /// retargeted to another client's prompter.

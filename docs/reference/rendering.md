@@ -112,7 +112,7 @@ reach an output pixel is elided:
 - compositor window shadows, including their offscreen mask pass and Gaussian
   blur dispatches, for windows the surface fully covers.
 
-Window shadows are only elided for the plain client scene. The overview replaces
+Window shadows are only elided for the plain client scene. Vista replaces
 the client scene with a thumbnail grid and draws no shadow layer, so it keeps the
 complete window set.
 
@@ -131,7 +131,7 @@ Direct-scanout rejection telemetry uses the following stable labels.
 | `capture-pending` | Output, screenshot, or Interaction Domain capture requires a composited frame |
 | `screenshot-freeze` | A screenshot freeze session owns the visible frame |
 | `surface-transition` | A client-surface transition is active |
-| `overview` | Overview mode is visible |
+| `vista` | Overview mode is visible |
 | `window-switcher` | The live window switcher is opening, visible, or closing |
 | `visible-shell-pixels` | Shell chrome contributes pixels to the output |
 | `client-overlay` | A scene overlay (IME popup, drag icon, or client cursor surface) is visible, not a KMS overlay plane |

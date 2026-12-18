@@ -1,4 +1,4 @@
-//! One layout per open overview. Reflow and reveal have independent clocks.
+//! One layout per open vista. Reflow and reveal have independent clocks.
 use super::{
     LABEL_GAP, LABEL_HEIGHT, PreviewCell, Rect, SLOT_GAP, Window, WindowId, animated_target,
     lerp_rect, mission_control_layout,
@@ -19,7 +19,7 @@ struct Track {
 
 /// Shared read-only with the compositor after the chrome scene is built.
 #[derive(Clone, Default)]
-pub struct OverviewLayout {
+pub struct VistaLayout {
     bounds: Option<(Rect, Rect)>,
     tracks: HashMap<WindowId, Track>,
     elapsed: f32,
@@ -40,7 +40,7 @@ fn clear(a: Rect, b: Rect) -> bool {
         || b.origin.y + b.size.h + below <= a.origin.y
 }
 
-impl OverviewLayout {
+impl VistaLayout {
     pub fn preview(&self, id: WindowId) -> Option<(Rect, f32)> {
         self.tracks.get(&id).map(|t| (t.visible, t.emphasis))
     }
@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn removal_and_restacking_keep_survivors_under_the_pointer() {
         let display = Rect::new(0, 0, 1200, 800);
-        let mut layout = OverviewLayout::default();
+        let mut layout = VistaLayout::default();
         let mut clients = vec![
             client(1, 400, 250),
             client(2, 400, 250),
@@ -187,14 +187,14 @@ mod tests {
         assert_eq!(next[1].visible, first[0].visible);
         assert!(layout.preview(WindowId(2)).is_none());
         assert!(!layout.moving());
-        let fresh = OverviewLayout::default().update(display, display, &clients, 1.0, 0.0, false);
+        let fresh = VistaLayout::default().update(display, display, &clients, 1.0, 0.0, false);
         assert_ne!(fresh[0].visible, next[0].visible);
     }
 
     #[test]
     fn insertion_into_free_space_does_not_move_the_existing_target() {
         let display = Rect::new(0, 0, 2000, 1200);
-        let mut layout = OverviewLayout::default();
+        let mut layout = VistaLayout::default();
         let clients = [client(1, 40, 40), client(2, 1550, 850)];
         let first = layout.update(display, display, &clients[..1], 1.0, 0.0, false);
         let next = layout.update(display, display, &clients, 1.0, 0.0, false);
@@ -206,7 +206,7 @@ mod tests {
     #[test]
     fn insertion_retargets_in_flight_and_reduced_motion_settles_immediately() {
         let display = Rect::new(0, 0, 1200, 800);
-        let mut layout = OverviewLayout::default();
+        let mut layout = VistaLayout::default();
         let mut clients = vec![client(1, 400, 250)];
         let initial = layout.update(display, display, &clients, 1.0, 0.0, false)[0].visible;
         clients.push(client(2, 400, 250));
@@ -229,7 +229,7 @@ mod tests {
     fn refresh_rate_does_not_change_the_motion_path() {
         let display = Rect::new(0, 0, 1200, 800);
         let run = |hz| {
-            let mut layout = OverviewLayout::default();
+            let mut layout = VistaLayout::default();
             let clients = [client(1, 400, 250), client(2, 400, 250)];
             layout.update(display, display, &clients[..1], 1.0, 0.0, false);
             layout.update(display, display, &clients, 1.0, 0.0, false);

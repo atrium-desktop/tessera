@@ -4,8 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from overview_i915 import RefreshWindow, capture, correlate
-from overview_pacing import measure
+from vista_i915 import RefreshWindow, capture, correlate
+from vista_pacing import measure
 
 
 def sample(start, mhz=1800, *, requested=2100, wait=0, reasons=()):
@@ -20,7 +20,7 @@ class FrequencyTests(unittest.TestCase):
         for frame, seq, stamp, elapsed in [(1, 1, 1000, 0), (2, 2, 9000, 8000),
                                            (3, 4, 25000, 16000)]:
             trace.extend([
-                f"tessera::cpu_frame: frame={frame} host_entry_mono_us=1 output=eDP-1 overview=0.4",
+                f"tessera::cpu_frame: frame={frame} host_entry_mono_us=1 output=eDP-1 vista=0.4",
                 f"tessera::scanout: crtc=1 flip_sequence={seq} flip_time_us={stamp} frame={frame} "
                 f"interval_us=Some({elapsed}) connector=eDP-1 clock=monotonic",
             ])

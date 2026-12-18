@@ -162,12 +162,12 @@ fn dispatch_command(socket: &Path, cli: Cli) -> Result<String, CliError> {
         Cmd::System { command } => {
             dispatch_system(socket, command.unwrap_or(SystemCmd::Status), json)
         }
-        Cmd::Overview => {
+        Cmd::Vista => {
             let mut client = owner_client(socket, control_caps()).map_err(connect_err)?;
             client
-                .command(tessera_protocol::Command::ToggleOverview)
+                .command(tessera_protocol::Command::ToggleVista)
                 .map_err(io_err)?;
-            Ok(receipt("toggled overview", json))
+            Ok(receipt("toggled vista", json))
         }
         Cmd::Events => {
             run_stream(socket, None, json)?;

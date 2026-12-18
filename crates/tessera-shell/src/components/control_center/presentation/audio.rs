@@ -72,25 +72,10 @@ impl ControlCenter {
                                 self.design.colors.critical,
                             );
                         }
-                        // The scroll body keeps the remaining height: the header
-                        // (36px) and its 12px gap, plus the banner's 30px and its
-                        // gap when one is drawn. Both are flow elements, so the
-                        // body cannot overlap them.
-                        let header_h = 36.0;
-                        let gap = 12.0;
-                        let reserved = header_h
-                            + gap
-                            + if status.microphone_active {
-                                CAPTURE_BANNER_H + gap
-                            } else {
-                                0.0
-                            };
-                        let body_h = (area.h - reserved).max(1.0);
+                        f.flex(1.0);
                         f.scroll("tessera-audio-scroll", |f| {
                             f.column()
                                 .with_opts(&LayoutOpts {
-                                    width: area.w,
-                                    height: body_h,
                                     gap: 10.0,
                                     cross: Align::Stretch,
                                     ..Default::default()

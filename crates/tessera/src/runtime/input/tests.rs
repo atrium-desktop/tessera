@@ -322,12 +322,12 @@ fn mirror_hotplug_forces_redraw_and_cursor_reset_even_when_union_size_is_unchang
 }
 
 #[test]
-fn overview_swipe_commit_uses_signed_distance_and_honours_cancellation() {
+fn vista_swipe_commit_uses_signed_distance_and_honours_cancellation() {
     for open in [true, false] {
         let dy = if open { 120.0 } else { -120.0 };
-        assert_eq!(overview_swipe_destination(open, dy, false), !open);
-        assert_eq!(overview_swipe_destination(open, -dy, false), open);
-        assert_eq!(overview_swipe_destination(open, dy * 0.9, false), open);
-        assert_eq!(overview_swipe_destination(open, dy * 2.0, true), open);
+        assert_eq!(vista_swipe_destination(open, dy, false), !open);
+        assert_eq!(vista_swipe_destination(open, -dy, false), open);
+        assert_eq!(vista_swipe_destination(open, dy * 0.9, false), open);
+        assert_eq!(vista_swipe_destination(open, dy * 2.0, true), open);
     }
 }

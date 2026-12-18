@@ -94,7 +94,7 @@ pub struct ClientCursorSurface<'a> {
 #[derive(Clone, Copy)]
 pub enum PresentedSurfaces<'a> {
     /// The frame sampled exactly these surface ids. `drew_preview_sources`
-    /// means it also drew surfaces outside them (overview thumbnails, the
+    /// means it also drew surfaces outside them (vista thumbnails, the
     /// window switcher's live cards, the workspace rail's miniatures), so the
     /// caller cannot enumerate the set and the conservative fallback applies.
     Sampled {
@@ -245,7 +245,7 @@ impl Server {
         visible: &std::collections::HashSet<tessera_desktop::window::WindowId>,
     ) -> std::collections::HashSet<tessera_desktop::window::WindowId> {
         // Occlusion is a physical-desktop optimization. While the session lock
-        // or overview is active the renderer draws a different scene, and
+        // or vista is active the renderer draws a different scene, and
         // excluding windows here would starve lock-screen compositing.
         if self.state.session_lock_phase.is_active() || self.workspace_slide_pending() {
             return std::collections::HashSet::new();
@@ -922,21 +922,120 @@ impl Server {
     /// Fire `wl_surface.frame` callbacks for surfaces visible on `connector`
     /// when a virtual-output stream renders a frame offscreen (ADR-0186).
     pub fn send_output_frame_callbacks(&mut self, connector: &str, time_ms: u32) -> usize {
-        if self.state.session_lock_phase.is_active() {
-            return 0;
-        }
         let visible = self.output_visible_windows(connector);
-        if visible.is_empty() {
+        self.send_offscreen_frame_callbacks(&visible, time_ms)
+    }
+
+    /// Mapped, non-minimized toplevel ids belonging to `workspace`, regardless
+    /// of whether `workspace` is currently active on its output.
+    pub fn workspace_visible_windows(
+        &self,
+        workspace: tessera_desktop::workspace::WorkspaceId,
+    ) -> std::collections::HashSet<tessera_desktop::window::WindowId> {
+        let Some(ws) = self.state.workspaces.workspace(workspace) else {
+            return std::collections::HashSet::new();
+        };
+        ws.toplevels
+            .iter()
+            .copied()
+            .filter(|&window_id| {
+                let rec = self.find_surface_by_window_id(window_id);
+                if rec.is_null() {
+                    return false;
+                }
+                unsafe {
+                    let s = &*rec;
+                    s.mapped && !s.window.minimized
+                }
+            })
+            .collect()
+    }
+
+    /// Connector name of the output owning `workspace`, if `workspace` exists.
+    pub fn workspace_output_connector(
+        &self,
+        workspace: tessera_desktop::workspace::WorkspaceId,
+    ) -> Option<String> {
+        let ws = self.state.workspaces.workspace(workspace)?;
+        self.state
+            .workspaces
+            .output(ws.output)
+            .map(|output| output.connector.clone())
+    }
+
+    /// Whether `workspace` is currently the active workspace on its owning output.
+    pub fn is_workspace_active(&self, workspace: tessera_desktop::workspace::WorkspaceId) -> bool {
+        let Some(ws) = self.state.workspaces.workspace(workspace) else {
+            return false;
+        };
+        self.state
+            .workspaces
+            .output(ws.output)
+            .is_some_and(|output| output.workspaces.get(output.current) == Some(&workspace))
+    }
+
+    /// Mapped SHM client surfaces belonging to `workspace`, for offscreen
+    /// workspace streaming.
+    pub fn workspace_capture_frames(
+        &self,
+        workspace: tessera_desktop::workspace::WorkspaceId,
+    ) -> Vec<SurfacePixels<'_>> {
+        let visible = self.workspace_visible_windows(workspace);
+        let occluded = self.occluded_window_ids_with(&visible);
+        let mut frames = self.toplevel_frames_with(&visible, &occluded);
+        frames.extend(self.subsurface_frames_below_with(&visible, &occluded));
+        frames.extend(self.subsurface_frames_above_with(&visible, &occluded));
+        frames
+    }
+
+    /// Mapped DMA-BUF client surfaces belonging to `workspace`, for offscreen
+    /// workspace streaming.
+    pub fn workspace_capture_dmabuf_frames(
+        &self,
+        workspace: tessera_desktop::workspace::WorkspaceId,
+    ) -> Vec<SurfaceDmabuf> {
+        let visible = self.workspace_visible_windows(workspace);
+        let occluded = self.occluded_window_ids_with(&visible);
+        let mut frames = self.toplevel_dmabuf_frames_with(&visible, &occluded);
+        frames.extend(self.subsurface_dmabuf_frames_below_with(&visible, &occluded));
+        frames.extend(self.subsurface_dmabuf_frames_above_with(&visible, &occluded));
+        frames
+    }
+
+    /// Paint order for client surfaces belonging to `workspace`.
+    pub fn workspace_capture_frame_order(
+        &self,
+        workspace: tessera_desktop::workspace::WorkspaceId,
+    ) -> Vec<usize> {
+        let visible = self.workspace_visible_windows(workspace);
+        let occluded = self.occluded_window_ids_with(&visible);
+        self.client_surface_frame_order_with(&visible, &occluded)
+    }
+
+    /// Fire `wl_surface.frame` callbacks for surfaces belonging to `workspace`
+    /// when a workspace stream renders a frame offscreen.
+    pub fn send_workspace_frame_callbacks(
+        &mut self,
+        workspace: tessera_desktop::workspace::WorkspaceId,
+        time_ms: u32,
+    ) -> usize {
+        let visible = self.workspace_visible_windows(workspace);
+        self.send_offscreen_frame_callbacks(&visible, time_ms)
+    }
+
+    fn send_offscreen_frame_callbacks(
+        &mut self,
+        visible: &std::collections::HashSet<tessera_desktop::window::WindowId>,
+        time_ms: u32,
+    ) -> usize {
+        if self.state.session_lock_phase.is_active() || visible.is_empty() {
             return 0;
         }
-        let occluded = self.occluded_window_ids_with(&visible);
+        let occluded = self.occluded_window_ids_with(visible);
         // A frame streamed offscreen still presents the surfaces it samples;
         // their presentation feedback completes with it (ADR-0122, ADR-0186).
-        // Per-output capture builds a fresh frame list for this connector, so
-        // the caller cannot name the individual ids; `All` is the conservative
-        // "this frame rendered the connector's whole scene" claim.
         self.complete_presentation_feedback(
-            &visible,
+            visible,
             &occluded,
             false,
             PresentedSurfaces::All,
@@ -956,7 +1055,7 @@ impl Server {
             let output_visible = unsafe {
                 surface_receives_output_frame_callback(
                     p,
-                    &visible,
+                    visible,
                     &occluded,
                     false,
                     transition_now_ms,
@@ -1026,7 +1125,7 @@ impl Server {
         frames
     }
 
-    /// SHM client surfaces for an explicit preview window set. The overview's
+    /// SHM client surfaces for an explicit preview window set. The vista's
     /// workspace rail draws live miniatures of workspaces other than the
     /// visible one, so unlike [`client_preview_surface_frames`](Self::client_preview_surface_frames)
     /// the caller supplies the window set instead of the presentation-visible

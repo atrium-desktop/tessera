@@ -1,5 +1,5 @@
 //! A single draft for the entire perimeter. Dragging or picking on the
-//! Overview canvas edits the local draft; only Apply writes the bindings.
+//! Vista canvas edits the local draft; only Apply writes the bindings.
 
 use crate::kit::{self, ControlState, Group, SliderSpec, Tone, ZoneEvent};
 use crate::module::{
@@ -332,8 +332,8 @@ impl HotZonesModule {
 const TARGETS: [(Target, Message); 7] = [
     (Target::ControlCenter, Message::ControlCenter),
     (Target::Notifications, Message::Notifications),
-    (Target::GlanceHud, Message::ZoneGlance),
-    (Target::Overview, Message::ZoneOverview),
+    (Target::Skylight, Message::ZoneSkylight),
+    (Target::Vista, Message::ZoneVista),
     (Target::ShowDesktop, Message::ZoneShowDesktop),
     (Target::Pivot, Message::Applications),
     (Target::Dock, Message::Dock),
@@ -401,7 +401,7 @@ impl SettingsModule for HotZonesModule {
         self.ensure_selection(&policy);
         let display = self.display.unwrap_or((1920., 1080.));
 
-        let node = kit.group(frame, "zone-overview", None, None, |group| {
+        let node = kit.group(frame, "zone-vista", None, None, |group| {
             let height = (group.inner_width() * display.1 / display.0.max(1.)).clamp(176., 264.);
             let (node, _clicked) = group.canvas(Message::ZoneMap, height);
             let caption = self.caption(i18n, &policy);

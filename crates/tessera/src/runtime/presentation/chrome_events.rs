@@ -50,7 +50,7 @@ impl CompositorRuntime<'_> {
     /// `prepare_frame`.
     ///
     /// Called on every presentation path (including `render_output_targets`
-    /// and fast paths) so overview picks, hot-zone summons, interaction-domain
+    /// and fast paths) so vista picks, hot-zone summons, interaction-domain
     /// intents, and portal answers are never dropped when the union render path
     /// is bypassed.
     pub(in crate::runtime) fn drain_shell_chrome_events(&mut self) {
@@ -230,9 +230,9 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
         parts.server.cancel_window_switcher();
         parts.shell.finish_window_switcher();
     }
-    // Overview intents (M9): a thumbnail pick focuses its window;
-    // a rail tile switches workspace while the overview stays open.
-    if let Some(id) = parts.shell.take_overview_pick() {
+    // Vista intents (M9): a thumbnail pick focuses its window;
+    // a rail tile switches workspace while the vista stays open.
+    if let Some(id) = parts.shell.take_vista_pick() {
         apply_chrome_window_command(
             parts.server,
             parts.notif_queue,
@@ -243,7 +243,7 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
             ts,
         );
     }
-    if let Some(id) = parts.shell.take_overview_switch() {
+    if let Some(id) = parts.shell.take_vista_switch() {
         let cmd = tessera_protocol::Command::SwitchWorkspaceTo { id };
         apply_command_and_journal(
             parts.server,
@@ -368,16 +368,16 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
                         ));
                 }
             }
-            HotZoneTarget::GlanceHud => {
+            HotZoneTarget::Skylight => {
                 parts
                     .server
                     .send_shell_command(&tessera_wayland::ShellCommand::Present {
-                        surface: tessera_wayland::ShellSurface::Glance,
+                        surface: tessera_wayland::ShellSurface::Skylight,
                         mode: tessera_wayland::ShellPresentMode::Toggle,
                     });
                 let _ = parts.status_refresh_tx.try_send(());
             }
-            HotZoneTarget::Overview => shell_client::toggle_overview(parts.shell, parts.server),
+            HotZoneTarget::Vista => shell_client::toggle_vista(parts.shell, parts.server),
             HotZoneTarget::ControlCenter => {
                 shell_client::present_shell_surface(
                     parts.shell,
@@ -401,8 +401,8 @@ pub(super) fn drain_shell_chrome_events_parts(parts: ShellChromeDrainParts<'_>) 
             ),
             HotZoneTarget::ShowDesktop => {
                 let mut changed = false;
-                if parts.shell.overview_active() {
-                    parts.shell.toggle_overview();
+                if parts.shell.vista_active() {
+                    parts.shell.toggle_vista();
                     changed = true;
                 }
                 shell_client::close_sheets(parts.server);

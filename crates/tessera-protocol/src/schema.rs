@@ -165,7 +165,10 @@ use crate::journal::{JournalEntry, JournalSnapshot};
 /// Version 42 adds ephemeral desktop control for a paired connection.
 /// Version 43 adds own-domain discovery and state-only workspace transactions.
 /// Version 44 adds scoped sound preferences.
-pub const PROTOCOL_VERSION: u32 = 44;
+/// Version 45 adds offscreen workspace streaming (`StreamTarget::Workspace`)
+/// and three-tier interactive picking (`PickKind::Workspace`, `PickResult::Workspace`).
+pub const PROTOCOL_VERSION: u32 = 45;
+pub const WORKSPACE_STREAM_VERSION: u32 = 45;
 pub const SOUND_SETTINGS_VERSION: u32 = 44;
 pub const WORKSPACE_AUTHORITY_VERSION: u32 = 43;
 pub const DESKTOP_CONTROL_VERSION: u32 = 42;
@@ -694,8 +697,8 @@ pub enum Command {
     },
     /// Dismiss a notification by id before its TTL elapses. `control`.
     DismissNotification { id: u64 },
-    /// Toggle the window/workspace overview (M9). `control`.
-    ToggleOverview,
+    /// Toggle the window/workspace vista (M9). `control`.
+    ToggleVista,
     /// Quit the compositor. `session`.
     Quit,
 }
@@ -861,7 +864,7 @@ impl Command {
             Command::System { action } => system_action_capability(action),
             Command::Notify { .. } => ActorCapability::Notify,
             Command::DismissNotification { .. } => ActorCapability::DismissNotification,
-            Command::ToggleOverview => ActorCapability::ToggleOverview,
+            Command::ToggleVista => ActorCapability::ToggleVista,
             Command::Quit => ActorCapability::QuitSession,
         }
     }
@@ -1453,11 +1456,12 @@ pub enum PickKind {
     Region,
     /// Click one screen point; the compositor reads back its colour.
     Pixel,
-    /// Click a window, press Enter (or click empty desktop) for the whole
-    /// output, or Escape to cancel.
+    /// Pick a window, workspace, or output in Vista.
     Window,
     /// Click an output to pick it by connector (version 29, ADR-0128).
     Output,
+    /// Pick a workspace in Vista (version 45).
+    Workspace,
 }
 
 /// The outcome of a [`Request::PickTarget`], delivered as
@@ -1476,6 +1480,8 @@ pub enum PickResult {
     },
     /// A picked toplevel.
     Window { id: WindowId },
+    /// A picked workspace (version 45).
+    Workspace { id: WorkspaceId },
     /// A picked output. `connector` names the clicked connector for an
     /// output-mode pick (version 29, ADR-0128); it is absent for the legacy
     /// whole-output answer a window-mode pick produces with Enter or a

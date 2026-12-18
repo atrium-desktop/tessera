@@ -147,15 +147,15 @@ application presented an activation token.
 
 Additional windows an already-running background application opens on their
 own do not steal your keyboard focus — they appear without taking focus,
-and you can reach them from the switcher, the overview, or the Dock. They
+and you can reach them from the switcher, Vista, or the Dock. They
 are never buried below existing windows; they simply wait for you.
 
-## Pick a Window in the Overview
+## Pick a Window in Vista
 
-Press `Super+O` (or run `tessera overview`) to open the overview: every
+Press `Super+O` (or run `tessera vista`) to open Vista: every
 window on the current workspace appears as a live thumbnail, with a
 workspace rail on the left. Click a thumbnail to focus that window and
-close the overview; click a rail tile to switch workspaces while the
+close Vista; click a rail tile to switch workspaces while the
 overview stays open. `Escape`, `Super+O` again, or a click on empty space
 dismisses it.
 

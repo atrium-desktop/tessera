@@ -232,7 +232,7 @@ impl Shell {
             || window_switcher_active
             || self.immersive_elsewhere
             || self.components.iter().any(|component| {
-                component.pivot_active() || component.sheet_active() || component.overview_active()
+                component.pivot_active() || component.sheet_active() || component.vista_active()
             });
         let dock_expanded = self.dock_expanded_elsewhere
             || self
@@ -267,7 +267,7 @@ impl Shell {
             .any(|component| component.pivot_active());
         if opening {
             self.close_sheets();
-            self.broadcast_command(ChromeCommand::CloseOverview);
+            self.broadcast_command(ChromeCommand::CloseVista);
         }
         self.broadcast_command(ChromeCommand::TogglePivot);
     }
@@ -543,7 +543,7 @@ impl Shell {
             || self
                 .components
                 .iter()
-                .any(|c| c.pivot_active() || c.sheet_active() || c.overview_active());
+                .any(|c| c.pivot_active() || c.sheet_active() || c.vista_active());
         if modal_active
             || window_switcher_active
             || exclusive_presentation_active

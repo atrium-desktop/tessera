@@ -96,7 +96,7 @@ pub enum ScanoutRejectReason {
     CapturePending,
     ScreenshotFreeze,
     SurfaceTransition,
-    Overview,
+    Vista,
     WindowSwitcher,
     MirrorPresent,
     WorkspaceGlow,
@@ -156,7 +156,7 @@ impl ScanoutRejectReason {
             Self::CapturePending => "capture-pending",
             Self::ScreenshotFreeze => "screenshot-freeze",
             Self::SurfaceTransition => "surface-transition",
-            Self::Overview => "overview",
+            Self::Vista => "vista",
             Self::WindowSwitcher => "window-switcher",
             Self::MirrorPresent => "mirror-present",
             Self::WorkspaceGlow => "workspace-glow",
@@ -202,7 +202,7 @@ pub struct ScanoutSceneFacts {
     pub capture_pending: bool,
     pub screenshot_freeze: bool,
     pub transition_pending: bool,
-    pub overview_active: bool,
+    pub vista_active: bool,
     pub window_switcher_active: bool,
     pub workspace_glow_active: bool,
     pub annotation_active: bool,
@@ -250,8 +250,8 @@ pub fn evaluate_scene(facts: ScanoutSceneFacts) -> Result<(), ScanoutRejectReaso
     if facts.transition_pending {
         return Err(ScanoutRejectReason::SurfaceTransition);
     }
-    if facts.overview_active {
-        return Err(ScanoutRejectReason::Overview);
+    if facts.vista_active {
+        return Err(ScanoutRejectReason::Vista);
     }
     if facts.window_switcher_active {
         return Err(ScanoutRejectReason::WindowSwitcher);
@@ -1033,9 +1033,9 @@ mod tests {
     fn detail_is_only_attached_to_the_reason_it_explains() {
         let plan = plan_scanout(
             ScanoutSceneFacts {
-                overview_active: true,
+                vista_active: true,
                 shell_visible_pixels: true,
-                shell_blocker: Some("Overview"),
+                shell_blocker: Some("Vista"),
                 ..eligible_scene()
             },
             (3072, 1920),
@@ -1044,7 +1044,7 @@ mod tests {
             true,
         );
         let rejection = plan.rejection().expect("composited");
-        assert_eq!(rejection.reason, ScanoutRejectReason::Overview);
+        assert_eq!(rejection.reason, ScanoutRejectReason::Vista);
         assert_eq!(rejection.detail, None);
     }
 

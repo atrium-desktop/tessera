@@ -646,7 +646,7 @@ impl CompositorRuntime<'_> {
                 && log::log_enabled!(target: "tessera::cpu_frame", log::Level::Trace)
             {
                 let p = &self.active_frame_profile;
-                log::trace!(target:"tessera::cpu_frame", "stage=submitted overview={:.4} continuing={} interval_us={} total_us={} budget_us={} stages={:?}", self.shell.overview_progress(), was_animating, p.interval_us, p.total_us,refresh_budget_us,p.stages);
+                log::trace!(target:"tessera::cpu_frame", "stage=submitted vista={:.4} continuing={} interval_us={} total_us={} budget_us={} stages={:?}", self.shell.vista_progress(), was_animating, p.interval_us, p.total_us,refresh_budget_us,p.stages);
             }
             if let (Some(start), Some(dispatched), Some(prepared), Some(render)) =
                 (iteration_start, wayland_done, prepared, render_start)

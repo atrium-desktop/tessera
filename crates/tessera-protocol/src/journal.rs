@@ -178,7 +178,7 @@ pub enum AuditedCommand {
     DismissNotification {
         id: u64,
     },
-    ToggleOverview,
+    ToggleVista,
     Quit,
 }
 
@@ -210,7 +210,7 @@ impl AuditedCommand {
             | Self::System { .. }
             | Self::Notify { .. }
             | Self::DismissNotification { .. }
-            | Self::ToggleOverview
+            | Self::ToggleVista
             | Self::Quit => true,
         }
     }
@@ -317,7 +317,7 @@ impl From<&Command> for AuditedCommand {
                 app_id: app_id.clone(),
             },
             Command::DismissNotification { id } => Self::DismissNotification { id: *id },
-            Command::ToggleOverview => Self::ToggleOverview,
+            Command::ToggleVista => Self::ToggleVista,
             Command::Quit => Self::Quit,
         }
     }
@@ -500,7 +500,7 @@ impl JournalMutation {
                 | AuditedCommand::SwitchWorkspaceTo { .. }
                 | AuditedCommand::MoveToWorkspace { .. }
                 | AuditedCommand::LaunchApp { .. }
-                | AuditedCommand::ToggleOverview => EventTopic::Workspace,
+                | AuditedCommand::ToggleVista => EventTopic::Workspace,
                 AuditedCommand::LaunchInInteractionDomain { .. } => EventTopic::InteractionDomain,
                 AuditedCommand::InjectOutputInput { .. }
                 | AuditedCommand::System { .. }
@@ -1034,7 +1034,7 @@ mod tests {
     #[test]
     fn refusal_effects_are_reduced_to_payload_free_categories() {
         let mutation = JournalMutation::Command {
-            cmd: AuditedCommand::ToggleOverview,
+            cmd: AuditedCommand::ToggleVista,
         };
         let effect = mutation.privacy_minimize_effect(Effect::Refused {
             reason: "write /home/alice/private/customer.png: secret failure".into(),

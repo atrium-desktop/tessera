@@ -783,7 +783,7 @@ pub struct SurfacePixels<'a> {
     pub id: usize,
     /// Toplevel the surface belongs to (its root's window id), or `None`
     /// for compositor-owned overlays. Lets the renderer's mapped drawing
-    /// (overview) group frames per window.
+    /// (vista) group frames per window.
     pub window: Option<crate::WindowId>,
     pub width: i32,
     pub height: i32,
@@ -855,7 +855,7 @@ pub struct SurfaceDmabuf {
     pub id: usize,
     /// Toplevel the surface belongs to (its root's window id), or `None`
     /// for compositor-owned overlays. Lets the renderer's mapped drawing
-    /// (overview) group frames per window.
+    /// (vista) group frames per window.
     pub window: Option<crate::WindowId>,
     pub width: i32,
     pub height: i32,

@@ -80,7 +80,7 @@ pub enum ActorCapability {
     CaptureInteractionDomain,
 
     // Session & interactive consent prompts
-    ToggleOverview,
+    ToggleVista,
     /// Connection-scoped global idle inhibition.
     IdleInhibit,
     /// Background clipboard observation and mutation without window focus
@@ -342,7 +342,7 @@ impl ActorCapability {
                 Action::CapturePixels,
                 Resource::InteractionDomain(DomainSelector::Any),
             ),
-            Self::ToggleOverview => (Action::SessionToggleOverview, Resource::Session),
+            Self::ToggleVista => (Action::SessionToggleVista, Resource::Session),
             Self::IdleInhibit => (Action::SessionInhibitIdle, Resource::Session),
             Self::ControlClipboard => (Action::ClipboardControl, Resource::Session),
             Self::LockSession => (Action::SessionLock, Resource::Session),
@@ -511,7 +511,7 @@ impl ActorCapability {
             "streamoutput" => Self::StreamOutput,
             "capturewindow" => Self::CaptureWindow,
             "captureinteractiondomain" => Self::CaptureInteractionDomain,
-            "toggleoverview" => Self::ToggleOverview,
+            "togglevista" => Self::ToggleVista,
             "idleinhibit" => Self::IdleInhibit,
             "controlclipboard" => Self::ControlClipboard,
             "locksession" => Self::LockSession,
@@ -591,7 +591,7 @@ impl ActorCapability {
             Self::StreamOutput => "Stream screen outputs",
             Self::CaptureWindow => "Capture window contents",
             Self::CaptureInteractionDomain => "Capture its Interaction Domain",
-            Self::ToggleOverview => "Toggle the overview",
+            Self::ToggleVista => "Toggle the vista",
             Self::IdleInhibit => "Inhibit idle",
             Self::ControlClipboard => "Read and write clipboard in the background",
             Self::LockSession => "Lock the session",

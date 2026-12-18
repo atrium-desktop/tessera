@@ -29,9 +29,9 @@ pub enum GestureAction {
     /// Vertical swipe: down opens the control center, up closes it
     /// (ADR-0080). Fires at most once per gesture.
     ControlCenter,
-    /// Vertical swipe: up opens the window/workspace overview, down closes
+    /// Vertical swipe: up opens the window/workspace vista, down closes
     /// it (M9, ADR-0116). Fires at most once per gesture.
-    Overview,
+    Vista,
 }
 
 /// The axis a swipe binding listens on.
@@ -135,7 +135,7 @@ pub fn gesture_action_from_name(s: &str) -> Option<GestureAction> {
         "workspace_switch" | "workspaces" | "workspace" => GestureAction::WorkspaceSwitch,
         "window_cycle" | "cycle_windows" | "windows" | "switcher" => GestureAction::WindowCycle,
         "control_center" | "controlcenter" => GestureAction::ControlCenter,
-        "overview" | "window_overview" | "picker" => GestureAction::Overview,
+        "vista" | "window_vista" | "picker" => GestureAction::Vista,
         _ => return None,
     })
 }
@@ -235,8 +235,8 @@ mod tests {
         );
         assert_eq!(gesture_action_from_name("command_panel"), None);
         assert_eq!(
-            gesture_action_from_name("overview"),
-            Some(GestureAction::Overview)
+            gesture_action_from_name("vista"),
+            Some(GestureAction::Vista)
         );
         assert_eq!(gesture_action_from_name("none"), Some(GestureAction::None));
         assert_eq!(gesture_action_from_name("nonsense"), None);

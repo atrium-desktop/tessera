@@ -9,8 +9,8 @@ application does not also receive the shortcut.
 | Shortcut | Effect |
 |----------|--------|
 | `Super+Space` | Open or close Pivot, the application search and system intent surface |
-| `Super`, `Super` (double tap) | Show the Glance HUD: time, workspace position, and system readings. Two bare taps within 300 ms; any other key or pointer button in between cancels it |
-| `Super+O` | Open or close the window and workspace overview (`Escape` also closes it) |
+| `Super`, `Super` (double tap) | Show Skylight: time, workspace position, and system readings. Two bare taps within 300 ms; any other key or pointer button in between cancels it |
+| `Super+O` | Open or close the Vista (window and workspace view) (`Escape` also closes it) |
 | `Super+S` | Open or close the Control Center (quick controls, detail pages, tray) |
 | `Super+N` | Open or close Notifications |
 | `Super+Q` | Close the focused toplevel |
@@ -108,8 +108,8 @@ the bottom, the defaults are:
 | Zone | Trigger | Effect |
 |------|---------|--------|
 | Bottom edge center | Rest the pointer | Reveal a hidden Dock |
-| Top edge center | Click | Show the Glance HUD |
-| Top-left corner | Click | Open or close the overview |
+| Top edge center | Click | Show Skylight |
+| Top-left corner | Click | Open or close Vista |
 | Top edge right-of-center (`after`) | Left-click | Open Control Center |
 | Top edge right-of-center (`after`) | Right-click | Open Notifications |
 | Bottom-right corner | Click | Show the desktop |

@@ -422,7 +422,7 @@ pub struct OsdParams {
 ///
 /// Raised only for the lowest configured `[battery] warn_at` threshold, where
 /// the machine is about to suspend. Softer thresholds go to the transient OSD
-/// instead, so a working user is not interrupted to be told something a glance
+/// instead, so a working user is not interrupted to be told something a skylight
 /// could have told them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BatteryAlertParams {
@@ -433,17 +433,26 @@ pub struct BatteryAlertParams {
     pub critical: bool,
 }
 
-/// The interaction a portal picker session asks for (ADR-0054).
+/// The frozen-frame pixel interaction a screenshot/color picker session asks
+/// for (ADR-0054). ScreenCast target picking (`Window`, `Workspace`, `Output`)
+/// lives in [`VistaPickMode`] over live Vista instead of freezing the desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerMode {
     /// Drag out a screen region (the Print-key interaction).
     Region,
     /// Click one screen point (colour picking).
     Pixel,
-    /// Click a window, or choose the whole output.
+}
+
+/// The live three-tier ScreenCast picking mode hosted inside Vista.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VistaPickMode {
+    /// Full three-tier picker: Window (click any window), Workspace, or Output.
     Window,
-    /// Click an output to pick it by connector (version 29, ADR-0128).
+    /// Output/screen picker.
     Output,
+    /// Workspace picker.
+    Workspace,
 }
 
 /// Dock-specific pin/unpin action carried by the shared application menu.
@@ -543,21 +552,21 @@ pub struct ChromeEvents {
     /// (e.g. clicking the dock's Pivot tile). Drained by the main loop.
     pub toggle_pivot: bool,
     /// The chrome asked to open the Control Center this frame (a click on
-    /// the Glance card, ADR-0312). Presentation-only: drained in the shell.
+    /// the Skylight card, ADR-0312). Presentation-only: drained in the shell.
     pub open_control_center: bool,
-    /// The chrome asked to toggle the Overview this frame (e.g. "Show All
+    /// The chrome asked to toggle the Vista this frame (e.g. "Show All
     /// Windows" from a Dock app context menu). Drained by the main loop.
-    pub toggle_overview: bool,
+    pub toggle_vista: bool,
     /// Text to copy to the system clipboard (e.g. Pivot calculation result).
     pub clipboard_copy: Option<String>,
     /// Notification ids the user dismissed this frame (one card, or every
     /// card through "Clear all"), in order. Drained through the same
     /// command/journal path as an IPC dismissal.
     pub dismissed_notifications: Vec<u64>,
-    /// Window id the overview asked to focus this frame (a thumbnail click).
+    /// Window id the vista asked to focus this frame (a thumbnail click).
     /// Drained through the focus command/journal path; picking also closes
-    /// the overview.
-    pub overview_pick: Option<tessera_desktop::window::WindowId>,
+    /// the vista.
+    pub vista_pick: Option<tessera_desktop::window::WindowId>,
     /// Window id clicked in the held-modifier switcher.
     pub window_switcher_pick: Option<tessera_desktop::window::WindowId>,
     /// A mirror-guard drag asked the compositor to move a read-only mirror
@@ -565,18 +574,19 @@ pub struct ChromeEvents {
     pub mirror_move: Option<MirrorMove>,
     /// The switcher was dismissed by clicking outside its cards.
     pub window_switcher_cancel: bool,
-    /// Workspace id the overview's rail asked to switch to. Drained through
+    /// Workspace id the vista's rail asked to switch to. Drained through
     /// the same command/journal path as `SwitchWorkspaceTo`.
-    pub overview_switch: Option<tessera_desktop::workspace::WorkspaceId>,
+    pub vista_switch: Option<tessera_desktop::workspace::WorkspaceId>,
     /// Region the screenshot selector asked to capture this frame, if any.
     pub screenshot_region: Option<tessera_primitives::Rect>,
     /// Point the pixel picker was clicked at this frame (ADR-0054), in
     /// compositor logical pixels.
     pub picked_point: Option<tessera_primitives::Point>,
-    /// Window id the window picker was clicked on this frame (ADR-0054).
+    /// Window id picked in Vista ScreenCast pick mode.
     pub picked_window: Option<tessera_desktop::window::WindowId>,
-    /// The window-picker user chose the whole output instead of a window:
-    /// Enter/Space, or a click on empty desktop (ADR-0054).
+    /// Workspace id picked in Vista ScreenCast pick mode (version 45).
+    pub picked_workspace: Option<tessera_desktop::workspace::WorkspaceId>,
+    /// The picker user chose the whole desktop instead of a specific connector.
     pub pick_output: bool,
     /// Connector the output picker was clicked on this frame (version 29,
     /// ADR-0128). The main loop answers the waiting `PickTarget` request
@@ -656,10 +666,10 @@ pub enum ChromeCommand<'a> {
     TogglePivot,
     ClosePivot,
     OpenBuiltIn(BuiltInApplication),
-    ToggleOverview,
+    ToggleVista,
     /// Signed normalized travel since gesture start. None releases the animation.
-    OverviewSwipe(Option<f32>),
-    CloseOverview,
+    VistaSwipe(Option<f32>),
+    CloseVista,
     ToggleControlCenter,
     OpenControlCenter,
     ToggleNotifications,
@@ -670,6 +680,8 @@ pub enum ChromeCommand<'a> {
     FinishWindowSwitcher,
     StartPick(PickerMode),
     CancelPick,
+    StartVistaPick(VistaPickMode),
+    CancelVistaPick,
     StartAppPick(&'a AppPickParams),
     CancelAppPick,
     StartSecretPrompt(&'a SecretPromptParams),
@@ -684,13 +696,13 @@ pub enum ChromeCommand<'a> {
     /// rather than stacking: two volume readings in a row are one reading, not
     /// two panels.
     ShowOsd(&'a OsdParams),
-    /// Pin the Glance card open, or close it when it is already pinned: a
+    /// Pin the Skylight card open, or close it when it is already pinned: a
     /// deliberate request (Double Super, its key binding, a hot zone click).
-    ToggleGlanceHud,
-    /// Pin the Glance card open.
-    OpenGlanceHud,
-    /// Close the Glance card.
-    CloseGlanceHud,
+    ToggleSkylight,
+    /// Pin the Skylight card open.
+    OpenSkylight,
+    /// Close the Skylight card.
+    CloseSkylight,
     /// Ordered button and drag samples before the frame cursor is coalesced.
     HotZonePointer {
         display: (f32, f32),
@@ -797,7 +809,7 @@ pub enum ChromeLayer {
     WindowGuard,
     /// Non-interactive trusted feedback for Agent / workspace activity.
     AmbientFeedback,
-    /// Persistent desktop chrome (Dock, Glance HUD, Hot Zones, toasts).
+    /// Persistent desktop chrome (Dock, Skylight HUD, Hot Zones, toasts).
     #[default]
     Decoration,
     /// Live full-output screen annotation glass above ordinary desktop chrome.
@@ -1004,21 +1016,21 @@ pub trait Chrome {
         false
     }
 
-    /// Whether the component's overview mode is currently open. The main
-    /// loop swaps the desktop scene for the overview thumbnail grid while
+    /// Whether the component's vista mode is currently open. The main
+    /// loop swaps the desktop scene for the vista thumbnail grid while
     /// this holds or the reveal animation is still running (see
-    /// [`Chrome::overview_progress`]). Default `false`.
-    fn overview_active(&self) -> bool {
+    /// [`Chrome::vista_progress`]). Default `false`.
+    fn vista_active(&self) -> bool {
         false
     }
 
     /// Reveal value used by the prepared chrome scene.
-    fn overview_progress(&self) -> f32 {
+    fn vista_progress(&self) -> f32 {
         0.0
     }
 
-    /// Shared positions and shadow strengths for the prepared overview.
-    fn overview_layout(&self) -> Option<std::sync::Arc<crate::layout::overview::OverviewLayout>> {
+    /// Shared positions and shadow strengths for the prepared vista.
+    fn vista_layout(&self) -> Option<std::sync::Arc<crate::layout::vista::VistaLayout>> {
         None
     }
 

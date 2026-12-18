@@ -23,7 +23,7 @@ the hosting loop.
 - Own `persona::Profile`, the lightweight personalized-profile convention.
   The optional `persona` feature adds the shared still/VRM portrait, motion,
   and transactional-reload runtime used by the lock and Control Center.
-- Draw the launcher, notification toasts, Overview, the Interaction Domain transfer shelf,
+- Draw the launcher, notification toasts, Vista, the Interaction Domain transfer shelf,
   and trusted Agent operation feedback.
 - Answer each component's input region (`Chrome::input_region`) for a host
   that routes the pointer by region, and provide the shared application
@@ -56,7 +56,7 @@ multi-resolution filter while the shell renders the catalog surfaces above it.
 Modal chrome suppresses covered components; the launcher opts in as modal and
 persistent chrome such as the dock explicitly remains available during that
 presentation.
-Overview supports click-to-focus and drag-to-transfer. A window dropped on a
+Vista supports click-to-focus and drag-to-transfer. A window dropped on a
 Interaction Domain emits one interaction-group transfer intent; the shell never mutates
 Wayland or authority state directly.
 Successfully applied Interaction Domain input is projected through a separate,

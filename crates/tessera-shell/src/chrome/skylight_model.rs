@@ -1,4 +1,4 @@
-//! What the Glance HUD reads and how it draws it (ADR-0312).
+//! What the Skylight HUD reads and how it draws it (ADR-0312).
 //!
 //! The HUD has one body at its Hot Zone mount that appears in two forms: a
 //! **moment**, a single reading raised by a change (the old system OSD, a
@@ -271,7 +271,7 @@ impl MomentBody {
         match self {
             MomentBody::Reading(params) => params.title.clone(),
             MomentBody::Workspace => {
-                i18n.glance_workspace_position(readings.workspace.0, readings.workspace.1)
+                i18n.skylight_workspace_position(readings.workspace.0, readings.workspace.1)
             }
         }
     }
@@ -559,7 +559,7 @@ pub(super) fn dots_at(
 pub(super) fn gauge_at(frame: &mut Frame, rect: Rect, battery: &BatteryReading, design: &Design) {
     let ink = design.colors.menu_text;
     frame.place(
-        "tessera-glance-gauge",
+        "tessera-skylight-gauge",
         &materials::chrome_place(
             rect,
             LayoutOpts {
@@ -581,7 +581,7 @@ pub(super) fn gauge_at(frame: &mut Frame, rect: Rect, battery: &BatteryReading, 
     if level > 0.0 {
         fill_at(
             frame,
-            "tessera-glance-gauge-level",
+            "tessera-skylight-gauge-level",
             Rect {
                 x: rect.x + 2.0,
                 y: rect.y + 2.0,
@@ -594,7 +594,7 @@ pub(super) fn gauge_at(frame: &mut Frame, rect: Rect, battery: &BatteryReading, 
     }
     fill_at(
         frame,
-        "tessera-glance-gauge-nub",
+        "tessera-skylight-gauge-nub",
         Rect {
             x: rect.x + rect.w + 1.0,
             y: rect.y + rect.h * 0.5 - 2.5,
@@ -608,7 +608,7 @@ pub(super) fn gauge_at(frame: &mut Frame, rect: Rect, battery: &BatteryReading, 
         let bolt = 12.0;
         mark_at(
             frame,
-            "tessera-glance-gauge-bolt",
+            "tessera-skylight-gauge-bolt",
             Rect {
                 x: rect.x - bolt - 3.0,
                 y: rect.y + (rect.h - bolt) * 0.5,
@@ -636,7 +636,7 @@ mod tests {
     }
 
     fn mount(place: HotZonePlace) -> Option<HotZoneBinding> {
-        Some(HotZoneBinding::new(place, HotZoneTarget::GlanceHud))
+        Some(HotZoneBinding::new(place, HotZoneTarget::Skylight))
     }
 
     #[test]
@@ -933,7 +933,7 @@ mod tests {
         );
         assert_eq!(
             MomentBody::Workspace.title(&Readings::default(), &zh),
-            zh.glance_workspace_position(1, 1)
+            zh.skylight_workspace_position(1, 1)
         );
     }
 }

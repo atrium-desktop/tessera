@@ -660,15 +660,15 @@ impl CompositorRuntime<'_> {
             .as_ref()
             .map(|config| config.ui.window_shadow)
             .unwrap_or_default();
-        let reveal = self.shell.overview_reveal();
-        let overview_active = reveal.is_some();
-        let overview_progress = reveal.unwrap_or_default();
-        let overview_layout = if overview_active {
-            self.shell.overview_layout()
+        let reveal = self.shell.vista_reveal();
+        let vista_active = reveal.is_some();
+        let vista_progress = reveal.unwrap_or_default();
+        let vista_layout = if vista_active {
+            self.shell.vista_layout()
         } else {
             None
         };
-        let wallpaper_occluded = !overview_active
+        let wallpaper_occluded = !vista_active
             && !self.server.workspace_slide_pending()
             && !self.server.transitions_pending()
             && self.space_use.client_owns_output();
@@ -678,7 +678,7 @@ impl CompositorRuntime<'_> {
                 .as_ref()
                 .is_some_and(wallpaper::Wallpaper::has_model);
         let drew_preview_sources =
-            overview_active || window_switcher.is_some() || self.server.workspace_slide_pending();
+            vista_active || window_switcher.is_some() || self.server.workspace_slide_pending();
         let special_full = drew_preview_sources || model_active;
         let shell_composes = self.shell.requires_composition();
         let software_cursor = self.uses_software_cursor();
@@ -1025,7 +1025,7 @@ impl CompositorRuntime<'_> {
                     // Collect the desktop frame lists once for this output so
                     // backdrop capture and main output draw share one
                     // O(windows × surfaces) occlusion pass.
-                    let prepared_desktop = (!overview_active && window_switcher.is_none())
+                    let prepared_desktop = (!vista_active && window_switcher.is_none())
                         .then(|| PreparedDesktopFrames::collect(self.server));
                     // The backdrop beneath frosted / glass chrome (ADR-0253),
                     // captured and filtered at this pass boundary.
@@ -1074,9 +1074,9 @@ impl CompositorRuntime<'_> {
                                                 logical_size,
                                                 scale,
                                             },
-                                            overview_active,
-                                            overview_progress,
-                                            overview_layout.as_deref(),
+                                            vista_active,
+                                            vista_progress,
+                                            vista_layout.as_deref(),
                                             window_switcher,
                                             color_scheme,
                                             shadow_style,
@@ -1142,9 +1142,9 @@ impl CompositorRuntime<'_> {
                                     logical_size,
                                     scale,
                                 },
-                                overview_active,
-                                overview_progress,
-                                overview_layout.as_deref(),
+                                vista_active,
+                                vista_progress,
+                                vista_layout.as_deref(),
                                 window_switcher,
                                 color_scheme,
                                 shadow_style,
@@ -1157,7 +1157,7 @@ impl CompositorRuntime<'_> {
                             if let Some(slab) = backdrop_slab.as_ref() {
                                 slab.draw(session);
                             }
-                            if is_primary && !overview_active {
+                            if is_primary && !vista_active {
                                 session.save();
                                 session.translate(-(origin.x as f32), -(origin.y as f32));
                                 draw_shell_panel(
@@ -1811,7 +1811,7 @@ impl CompositorRuntime<'_> {
                                     (sample, times, host_entry)
                                 {
                                     log::trace!(target: gpu_timing::CPU_TARGET,
-                                        "frame={frame} export_begin_mono_us={begin} export_end_mono_us={end} host_entry_mono_us={entry} output={connector} overview={overview_progress:.4}");
+                                        "frame={frame} export_begin_mono_us={begin} export_end_mono_us={end} host_entry_mono_us={entry} output={connector} vista={vista_progress:.4}");
                                 }
                                 presented_sources.push((connector, sample));
                             }

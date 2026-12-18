@@ -40,22 +40,40 @@ pub(super) struct PendingPick {
     pub(super) reply: std::sync::mpsc::Sender<Result<tessera_protocol::PickResult, String>>,
 }
 
-/// Map an IPC pick kind onto the selector's interaction mode.
-pub(super) fn picker_mode(
+/// Map a frozen-frame IPC pick kind (`Region` or `Pixel`) onto the screenshot
+/// selector's interaction mode.
+pub(super) fn screenshot_picker_mode(
     kind: tessera_protocol::PickKind,
-) -> tessera_shell::component::PickerMode {
+) -> Option<tessera_shell::component::PickerMode> {
     match kind {
-        tessera_protocol::PickKind::Region => tessera_shell::component::PickerMode::Region,
-        tessera_protocol::PickKind::Pixel => tessera_shell::component::PickerMode::Pixel,
-        tessera_protocol::PickKind::Window => tessera_shell::component::PickerMode::Window,
-        tessera_protocol::PickKind::Output => tessera_shell::component::PickerMode::Output,
+        tessera_protocol::PickKind::Region => Some(tessera_shell::component::PickerMode::Region),
+        tessera_protocol::PickKind::Pixel => Some(tessera_shell::component::PickerMode::Pixel),
+        tessera_protocol::PickKind::Window
+        | tessera_protocol::PickKind::Output
+        | tessera_protocol::PickKind::Workspace => None,
+    }
+}
+
+/// Map a live ScreenCast IPC pick kind (`Window`, `Output`, or `Workspace`)
+/// onto Vista's live three-tier picking mode (no screen freeze).
+pub(super) fn vista_pick_mode(
+    kind: tessera_protocol::PickKind,
+) -> Option<tessera_shell::component::VistaPickMode> {
+    match kind {
+        tessera_protocol::PickKind::Window => Some(tessera_shell::component::VistaPickMode::Window),
+        tessera_protocol::PickKind::Output => Some(tessera_shell::component::VistaPickMode::Output),
+        tessera_protocol::PickKind::Workspace => {
+            Some(tessera_shell::component::VistaPickMode::Workspace)
+        }
+        tessera_protocol::PickKind::Region | tessera_protocol::PickKind::Pixel => None,
     }
 }
 
 impl CompositorRuntime<'_> {
-    /// Apply pick controls from IPC connection threads. A new pick freezes
-    /// the screen; the picker itself opens once the freeze holds (the same
-    /// trigger-frame pipeline as the Print key, routed in presentation).
+    /// Apply pick controls from IPC connection threads. Frozen pixel picks
+    /// (`Region`, `Pixel`) arm the freeze snapshot and open `ScreenshotSelector`
+    /// once captured. ScreenCast target picks (`Window`, `Output`, `Workspace`)
+    /// open live Vista immediately with zero screen freeze.
     pub(super) fn drain_pick_controls(&mut self) {
         for index in 0.. {
             let Some(request) = self.ingress.pick_rx.take(index) else {
@@ -82,10 +100,15 @@ impl CompositorRuntime<'_> {
                             kind,
                             reply,
                         });
-                        self.prompts.pending_pick_open = Some(kind);
-                        // Portal pickers intentionally retain their cursor-free
-                        // capture contract.
-                        self.capture.screenshot_freeze.request_open(None);
+                        if let Some(mode) = vista_pick_mode(kind) {
+                            self.shell.start_vista_pick(mode);
+                            self.damage.mark_chrome_dirty();
+                        } else {
+                            self.prompts.pending_pick_open = Some(kind);
+                            // Portal pixel/region pickers retain their cursor-free
+                            // frozen capture contract.
+                            self.capture.screenshot_freeze.request_open(None);
+                        }
                     }
                 }
                 PickControl::Cancel => {
@@ -110,8 +133,12 @@ impl CompositorRuntime<'_> {
             let _ = pick.reply.send(Err(reason.to_owned()));
         }
         self.prompts.pending_pick_open = None;
-        self.capture.screenshot_freeze.disarm();
-        self.shell.set_screenshot_freeze(false);
+        if self.capture.screenshot_freeze.armed {
+            self.capture.screenshot_freeze.disarm();
+            self.shell.set_screenshot_freeze(false);
+            self.damage.force_full_redraw = true;
+            self.invalidate_all_surface_damage();
+        }
         self.shell.cancel_pick();
     }
 }
@@ -121,22 +148,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pick_kinds_map_to_picker_modes() {
+    fn pick_kinds_route_to_screenshot_or_vista() {
         assert_eq!(
-            picker_mode(tessera_protocol::PickKind::Region),
-            tessera_shell::component::PickerMode::Region
+            screenshot_picker_mode(tessera_protocol::PickKind::Region),
+            Some(tessera_shell::component::PickerMode::Region)
         );
         assert_eq!(
-            picker_mode(tessera_protocol::PickKind::Pixel),
-            tessera_shell::component::PickerMode::Pixel
+            screenshot_picker_mode(tessera_protocol::PickKind::Pixel),
+            Some(tessera_shell::component::PickerMode::Pixel)
         );
         assert_eq!(
-            picker_mode(tessera_protocol::PickKind::Window),
-            tessera_shell::component::PickerMode::Window
+            vista_pick_mode(tessera_protocol::PickKind::Window),
+            Some(tessera_shell::component::VistaPickMode::Window)
         );
         assert_eq!(
-            picker_mode(tessera_protocol::PickKind::Output),
-            tessera_shell::component::PickerMode::Output
+            vista_pick_mode(tessera_protocol::PickKind::Output),
+            Some(tessera_shell::component::VistaPickMode::Output)
+        );
+        assert_eq!(
+            vista_pick_mode(tessera_protocol::PickKind::Workspace),
+            Some(tessera_shell::component::VistaPickMode::Workspace)
         );
     }
 }

@@ -1,4 +1,4 @@
-"""Measure overview rendering or physical flips in one compositor trace."""
+"""Measure vista rendering or physical flips in one compositor trace."""
 
 import argparse
 from bisect import bisect_left, bisect_right
@@ -10,10 +10,10 @@ import re
 def profile_lines(lines, backend, extra, output=None):
     """Read a single capture. Plain compositor logs have no workload metadata."""
     for index, line in enumerate(lines):
-        if not line.startswith("overview-profile-"):
+        if not line.startswith("vista-profile-"):
             yield line
             continue
-        if index or not line.startswith("overview-profile-v1 "):
+        if index or not line.startswith("vista-profile-v1 "):
             raise ValueError("expected a single supported profile at the start of the trace")
         profile = json.loads(line.split(" ", 1)[1])
         if not isinstance(profile, dict):
@@ -101,7 +101,7 @@ def measure(lines, output, *, i915=None):
             continue
         if "host_entry_mono_us=" in line and "tessera::cpu_frame" in line:
             fields = dict(re.findall(r"(\w+)=(\S+)", line))
-            if fields.get("output") == output and 0 < float(fields["overview"]) < 1:
+            if fields.get("output") == output and 0 < float(fields["vista"]) < 1:
                 pending[int(fields["frame"])] = int(fields["host_entry_mono_us"])
             continue
         gpu = "tessera::gpu_frame" in line
@@ -180,7 +180,7 @@ def measure(lines, output, *, i915=None):
                     consecutive[key] = (stamp, entry, fields)
         previous = crtc, seq, stamp, fields
     if not periods:
-        raise ValueError("no consecutive monotonic overview flips for this source output")
+        raise ValueError("no consecutive monotonic vista flips for this source output")
     periods.sort()
 
     def timestamp(fields, name):
@@ -320,7 +320,7 @@ def measure(lines, output, *, i915=None):
         }
 
     if i915 is not None:
-        from overview_i915 import RefreshWindow, correlate
+        from vista_i915 import RefreshWindow, correlate
         # GPU queries arrive on later slot reuse. Keep the first refresh
         # window fixed even when the matching pass took multiple periods.
         windows = (
@@ -462,7 +462,7 @@ def render_pacing(lines, backend, last=None, host_stats=None, connector=None):
                 current["frame"] = dict(re.findall(r"(\w+)=(\S+)", line))["frame"]
             elif "stage=submitted" in line:
                 fields = dict(re.findall(r"(\w+)=(\S+)", line))
-                moving = fields["continuing"] == "true" and 0 < float(fields["overview"]) < 1
+                moving = fields["continuing"] == "true" and 0 < float(fields["vista"]) < 1
                 if moving and previous is not None:
                     interval = current["start"] - previous["start"]
                     if interval <= 0:
@@ -524,7 +524,7 @@ if __name__ == "__main__":
     parser.add_argument("--require-gpu", action="store_true",
                         help="fail if any measured interval lacks a recorded GPU timestamp pair")
     parser.add_argument("--i915", type=argparse.FileType("r"),
-                        help="same-session JSON lines from overview_i915.py")
+                        help="same-session JSON lines from vista_i915.py")
     parser.add_argument("--require-iterations", action="store_true",
                         help="require a complete render iteration for every measured DRM interval")
     parser.add_argument("--require-completion", action="store_true",

@@ -42,9 +42,9 @@ pub(super) fn draw_direct_desktop_scene(
     windows: &[tessera_desktop::window::Window],
     all_windows: &[tessera_desktop::window::Window],
     geometry: RenderGeometry,
-    overview: bool,
-    overview_progress: f32,
-    overview_layout: Option<&tessera_shell::layout::overview::OverviewLayout>,
+    vista: bool,
+    vista_progress: f32,
+    vista_layout: Option<&tessera_shell::layout::vista::VistaLayout>,
     window_switcher: Option<&tessera_shell::component::WindowSwitcherPresentation>,
     scheme: tessera_desktop::settings::ColorScheme,
     shadow_style: tessera_desktop::window::WindowShadowStyle,
@@ -55,8 +55,8 @@ pub(super) fn draw_direct_desktop_scene(
         logical_size,
         scale,
     } = geometry;
-    if overview {
-        draw_overview_scene(
+    if vista {
+        draw_vista_scene(
             canvas,
             device,
             renderer,
@@ -67,8 +67,8 @@ pub(super) fn draw_direct_desktop_scene(
             logical_size,
             scale,
             scheme,
-            overview_progress,
-            overview_layout,
+            vista_progress,
+            vista_layout,
         );
     } else {
         draw_client_scene(
@@ -157,9 +157,9 @@ pub(super) fn apply_command(
             // beside the IPC command drain in the main loop.
             debug_assert!(false, "LaunchApp reached the generic command path");
         }
-        Command::ToggleOverview => {
-            // The overview is shell-owned; toggled beside the IPC drain.
-            debug_assert!(false, "ToggleOverview reached the generic command path");
+        Command::ToggleVista => {
+            // The vista is shell-owned; toggled beside the IPC drain.
+            debug_assert!(false, "ToggleVista reached the generic command path");
         }
         Command::System { .. } => {
             // Live system controls need the normalized status snapshot and are

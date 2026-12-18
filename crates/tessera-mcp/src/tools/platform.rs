@@ -691,9 +691,9 @@ impl TesseraPlatform {
                     "set_window_geometry",
                 )
             }
-            ToolKind::ToggleOverview => {
+            ToolKind::ToggleVista => {
                 parse::<NoArgs>(arguments)?;
-                self.command(Command::ToggleOverview, "toggle_overview")
+                self.command(Command::ToggleVista, "toggle_vista")
             }
             ToolKind::PostNotification => {
                 let args: NotificationArgs = parse(arguments)?;

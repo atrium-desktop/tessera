@@ -64,7 +64,7 @@ impl Dispatch<TesseraShellPanelV1, ()> for Peer {
                 critical,
             )),
             // Retired in version 5; the compositor never sends it.
-            tessera_shell_panel_v1::Event::ShowGlance => state.retired += 1,
+            tessera_shell_panel_v1::Event::ShowSkylight => state.retired += 1,
             tessera_shell_panel_v1::Event::BatteryAlert { .. }
             | tessera_shell_panel_v1::Event::BatteryAlertCancel
             | tessera_shell_panel_v1::Event::Present { .. }
@@ -565,7 +565,7 @@ fn legacy_panels_keep_their_backdrop_format_and_never_get_new_surface_values() {
             && body.opacity == 0.75
             && body.curvature == 0.0
             && body.beak_side == 0));
-        // Notifications arrived in version 4 and the glance card in 5.
+        // Notifications arrived in version 4 and the skylight card in 5.
         assert_eq!(
             server.send_shell_command(&ShellCommand::Present {
                 surface: ShellSurface::Notifications,
@@ -574,7 +574,7 @@ fn legacy_panels_keep_their_backdrop_format_and_never_get_new_surface_values() {
             version >= 4
         );
         assert!(!server.send_shell_command(&ShellCommand::Present {
-            surface: ShellSurface::Glance,
+            surface: ShellSurface::Skylight,
             mode: ShellPresentMode::Toggle,
         }));
         assert!(server.ping_shell_client());
@@ -916,7 +916,7 @@ fn shell_panel_event_opcodes_match_the_protocol_table() {
         (ffi::TESSERA_SHELL_PANEL_V1_CLOSED, "closed"),
         (ffi::TESSERA_SHELL_PANEL_V1_SHOW_OSD, "show_osd"),
         // Retired, never sent; its opcode stays reserved.
-        (ffi::TESSERA_SHELL_PANEL_V1_SHOW_GLANCE, "show_glance"),
+        (ffi::TESSERA_SHELL_PANEL_V1_SHOW_SKYLIGHT, "show_skylight"),
         (ffi::TESSERA_SHELL_PANEL_V1_BATTERY_ALERT, "battery_alert"),
         (
             ffi::TESSERA_SHELL_PANEL_V1_BATTERY_ALERT_CANCEL,

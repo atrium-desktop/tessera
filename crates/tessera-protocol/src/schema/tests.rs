@@ -1515,6 +1515,7 @@ fn pick_target_round_trips_all_kinds_and_results() {
         PickKind::Pixel,
         PickKind::Window,
         PickKind::Output,
+        PickKind::Workspace,
     ] {
         let req = Request::PickTarget { kind };
         let json = serde_json::to_string(&req).unwrap();
@@ -1529,6 +1530,7 @@ fn pick_target_round_trips_all_kinds_and_results() {
             rgb: [255, 128, 0],
         },
         PickResult::Window { id: WindowId(3) },
+        PickResult::Workspace { id: WorkspaceId(2) },
         PickResult::Output { connector: None },
         PickResult::Output {
             connector: Some("HDMI-A-1".into()),
@@ -1556,6 +1558,24 @@ fn pick_kind_output_serializes_as_a_bare_tag() {
     let json = serde_json::to_string(&req).unwrap();
     assert_eq!(json, r#"{"type":"PickTarget","kind":{"type":"Output"}}"#);
     assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
+
+    let ws_stream = Request::StreamOutputStart {
+        max_fps: Some(60),
+        target: StreamTarget::Workspace {
+            workspace: WorkspaceId(4),
+        },
+        dmabuf: Some(true),
+        cursor: Some(StreamCursorMode::Embedded),
+    };
+    let ws_json = serde_json::to_string(&ws_stream).unwrap();
+    assert!(
+        ws_json.contains(r#""target":{"type":"Workspace","workspace":4}"#),
+        "{ws_json}"
+    );
+    assert_eq!(
+        serde_json::from_str::<Request>(&ws_json).unwrap(),
+        ws_stream
+    );
 }
 
 #[test]
@@ -2132,7 +2152,7 @@ fn transact_op_command_round_trip_and_op_class() {
 
 #[test]
 fn transact_op_outside_vocabulary_has_no_mapping() {
-    assert!(TransactOp::from_command(&Command::ToggleOverview).is_none());
+    assert!(TransactOp::from_command(&Command::ToggleVista).is_none());
     assert!(TransactOp::from_command(&Command::Quit).is_none());
     assert!(
         TransactOp::from_command(&Command::LaunchApp {

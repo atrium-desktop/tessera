@@ -321,24 +321,21 @@ pub(super) fn close_sheets(server: &mut tessera_wayland::Server) {
     }
 }
 
-/// Toggle the compositor's overview. Opening it closes the shell's sheets,
-/// which the overview's scene would otherwise hide while they keep the
+/// Toggle the compositor's vista. Opening it closes the shell's sheets,
+/// which the vista's scene would otherwise hide while they keep the
 /// keyboard.
-pub(super) fn toggle_overview(
-    shell: &mut tessera_shell::Shell,
-    server: &mut tessera_wayland::Server,
-) {
-    if !shell.overview_active() {
+pub(super) fn toggle_vista(shell: &mut tessera_shell::Shell, server: &mut tessera_wayland::Server) {
+    if !shell.vista_active() {
         close_sheets(server);
         server.send_shell_command(&tessera_wayland::ShellCommand::Present {
             surface: tessera_wayland::ShellSurface::Pivot,
             mode: tessera_wayland::ShellPresentMode::Close,
         });
     }
-    shell.toggle_overview();
+    shell.toggle_vista();
 }
 
-/// Address a shell surface. Anything but a close first retires the overview,
+/// Address a shell surface. Anything but a close first retires the vista,
 /// so the surface is not opened beneath a presentation that hides it.
 pub(super) fn present_shell_surface(
     shell: &mut tessera_shell::Shell,
@@ -346,8 +343,8 @@ pub(super) fn present_shell_surface(
     surface: tessera_wayland::ShellSurface,
     mode: tessera_wayland::ShellPresentMode,
 ) {
-    if mode != tessera_wayland::ShellPresentMode::Close && shell.overview_active() {
-        shell.toggle_overview();
+    if mode != tessera_wayland::ShellPresentMode::Close && shell.vista_active() {
+        shell.toggle_vista();
     }
     server.send_shell_command(&tessera_wayland::ShellCommand::Present { surface, mode });
 }
@@ -439,10 +436,10 @@ impl super::CompositorRuntime<'_> {
     }
 
     /// Hide the shell panel while compositor-owned chrome owns the output:
-    /// an exclusive presentation, a modal prompt, the overview or a picker.
+    /// an exclusive presentation, a modal prompt, the vista or a picker.
     pub(super) fn sync_shell_suppression(&mut self) {
         let suppressed = self.shell.modal_or_exclusive_active()
-            || self.shell.overview_active()
+            || self.shell.vista_active()
             || self.shell.screenshot_active();
         self.server.set_shell_suppressed(suppressed);
     }

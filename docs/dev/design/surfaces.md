@@ -67,7 +67,7 @@ is deeper in dark appearance so dark solid surfaces float cleanly off dark windo
 
 | Role | Dark alpha | Light alpha | Blur | Y offset | Use |
 |------|------------|-------------|------|----------|-----|
-| `Chip` | 0.28 | 0.16 | 6 px | 3 px | Transient system readings, OSD, Glance HUD, loupe |
+| `Chip` | 0.28 | 0.16 | 6 px | 3 px | Transient system readings, OSD, Skylight, loupe |
 | `Tooltip` | 0.26 | 0.16 | 10 px | 5 px | Dock and Control Center hover labels |
 | `Menu` | 0.36 | 0.20 | 18 px | 8 px | Text-bearing transient surfaces: context menus, tray popovers |
 | `FloatingPanel` | 0.36 | 0.20 | 18 px | 8 px | Control Center cards, Dock live previews, window switcher |

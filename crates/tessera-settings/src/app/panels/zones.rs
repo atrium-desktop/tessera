@@ -1,4 +1,4 @@
-//! Interactive perimeter Hot Zone editor and live Overview trigger preview.
+//! Interactive perimeter Hot Zone editor and live Vista trigger preview.
 //!
 //! Geometry is shared with the compositor via [`resolve_hot_zones`] and
 //! [`edge_center_for_offset`], so dragged placements and sheet/HUD landing
@@ -321,7 +321,7 @@ impl Editor {
             .map(|h| h.index)
     }
 
-    /// Route pointer gestures inside the Zones Overview canvas. Returns `true`
+    /// Route pointer gestures inside the Zones Vista canvas. Returns `true`
     /// when a drag or interaction requires a repaint.
     pub(super) fn route(&mut self, host: &mut SettingsHost, input: &Input) -> bool {
         let Some((_, Panel::Zones { policy, .. })) = host.panel.as_ref() else {
@@ -507,9 +507,9 @@ impl Editor {
         // 1. Mini desktop background (wallpaper + screen bezel).
         background(c, s, image);
 
-        // 2. Live Overview preview of the selected binding's triggered effect.
+        // 2. Live Vista preview of the selected binding's triggered effect.
         let active_binding = selected.and_then(|i| policy.bindings.get(i)).copied();
-        paint_overview_scene(
+        paint_vista_scene(
             c,
             s,
             display,
@@ -790,7 +790,7 @@ fn mini_sheet_rect(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_overview_scene(
+fn paint_vista_scene(
     c: &CanvasCommands<'_>,
     s: Rect,
     display: (f32, f32),
@@ -821,11 +821,11 @@ fn paint_overview_scene(
         None => (0.0, 0.0),
     };
 
-    // Clip all interior overview chrome neatly to the mini screen.
+    // Clip all interior vista chrome neatly to the mini screen.
     c.save();
     c.clip_rect(s.x, s.y, s.w, s.h);
 
-    // Base simulated desktop windows (react to Overview and ShowDesktop).
+    // Base simulated desktop windows (react to Vista and ShowDesktop).
     let win1_base = Rect {
         x: s.x + s.w * 0.12,
         y: s.y + s.h * 0.18,
@@ -839,8 +839,8 @@ fn paint_overview_scene(
         h: s.h * 0.48,
     };
 
-    let (w1, w2, overview_focus) = match active {
-        Some((_, HotZoneTarget::Overview, _)) => {
+    let (w1, w2, vista_focus) = match active {
+        Some((_, HotZoneTarget::Vista, _)) => {
             let t = reveal_t;
             let lerp_r = |a: Rect, b: Rect| Rect {
                 x: a.x + (b.x - a.x) * t,
@@ -879,7 +879,7 @@ fn paint_overview_scene(
         _ => (win1_base, win2_base, 0.0),
     };
 
-    paint_mock_window(c, w1, overview_focus > 0.3);
+    paint_mock_window(c, w1, vista_focus > 0.3);
     paint_mock_window(c, w2, false);
 
     // Subtle resting Dock silhouette if mounted and not currently previewing Dock itself.
@@ -996,10 +996,10 @@ fn paint_overview_scene(
                     paint_mini_dock(c, s, edge, if dragging { 0.8 } else { reveal_t });
                 }
             }
-            HotZoneTarget::GlanceHud => {
+            HotZoneTarget::Skylight => {
                 let card = mini_sheet_rect(s, display, place, s.w * 0.26, s.h * 0.22);
                 let slide = slide_rect(card, place.as_sheet_anchor().edge, 1.0 - reveal_t, 10.0);
-                paint_mini_glance(c, slide, dragging, reveal_t);
+                paint_mini_skylight(c, slide, dragging, reveal_t);
             }
             HotZoneTarget::Pivot => {
                 let alpha = (reveal_t * 95.0) as u8;
@@ -1014,8 +1014,8 @@ fn paint_overview_scene(
                 };
                 paint_mini_pivot(c, pr, reveal_t);
             }
-            HotZoneTarget::Overview => {
-                // Workspace indicator pills along top of overview.
+            HotZoneTarget::Vista => {
+                // Workspace indicator pills along top of vista.
                 let alpha = (reveal_t * 210.0) as u8;
                 for i in 0..3 {
                     let bx = s.x + s.w * 0.5 - 16.0 + i as f32 * 13.0;
@@ -1182,7 +1182,7 @@ fn paint_mini_notifications(c: &CanvasCommands<'_>, r: Rect, ghost: bool, reveal
     }
 }
 
-fn paint_mini_glance(c: &CanvasCommands<'_>, r: Rect, ghost: bool, reveal: f32) {
+fn paint_mini_skylight(c: &CanvasCommands<'_>, r: Rect, ghost: bool, reveal: f32) {
     let a = ((if ghost { 0.55 } else { 0.92 }) * reveal * 255.0) as u8;
     if a == 0 {
         return;
@@ -1320,14 +1320,14 @@ fn symbol(c: &CanvasCommands<'_>, x: f32, y: f32, target: HotZoneTarget, ink: u3
             mark(-5.0, 1.0, 10.0, 2.0);
             mark(-1.0, 4.0, 2.0, 1.0);
         }
-        HotZoneTarget::GlanceHud => {
+        HotZoneTarget::Skylight => {
             mark(-5.0, -3.0, 10.0, 2.0);
             mark(-5.0, 1.0, 6.0, 2.0);
         }
         HotZoneTarget::ShowDesktop => {
             c.stroke_rrect(x - 5.0, y - 3.0, 10.0, 7.0, 1.0, 0.0, ink, 1.5)
         }
-        HotZoneTarget::Overview => {
+        HotZoneTarget::Vista => {
             mark(-5.0, -4.0, 4.0, 8.0);
             mark(0.0, -4.0, 5.0, 3.0);
             mark(0.0, 1.0, 5.0, 3.0);
@@ -1350,7 +1350,7 @@ mod tests {
     fn projection_snaps_to_key_stops_and_blocks_overlapping_neighbors() {
         let s = screen(320.0, 200.0, (1920.0, 1080.0));
         let mut policy = HotZonePolicy::default();
-        // Default has GlanceHud at Top 50% and ControlCenter at Top 75%.
+        // Default has Skylight at Top 50% and ControlCenter at Top 75%.
         let near_center = (s.x + s.w * 0.505, s.y);
         let projected = project_to_perimeter(
             near_center,
@@ -1367,7 +1367,7 @@ mod tests {
             HotZonePlace::edge(DockPosition::Top, EdgeOffset::CENTER)
         );
 
-        // Dragging index 1 onto ControlCenter (80%) must not collide with index 3.
+        // Dragging index 1 onto ControlCenter (92%) must not collide with index 3.
         let on_cc = place_center(
             HotZonePlace::edge(DockPosition::Top, EdgeOffset::DEFAULT_TOP_CONTROLS),
             s,

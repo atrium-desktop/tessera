@@ -247,7 +247,7 @@
       <arg name="critical" type="uint" summary="1 for the escalated tone"/>
     </event>
 
-    <event name="show_glance" deprecated-since="5">
+    <event name="show_skylight" deprecated-since="5">
       <description summary="retired: never sent">
         Retired in version 5 and never sent: the shell observes workspace
         switches in its own workspace snapshot. The event keeps its opcode
@@ -273,8 +273,8 @@
       <entry name="control_center" value="0"/>
       <entry name="pivot" value="1"/>
       <entry name="notifications" value="2" since="4"/>
-      <entry name="glance" value="3" since="5"
-             summary="the glance HUD card"/>
+      <entry name="skylight" value="3" since="5"
+             summary="the skylight HUD card"/>
     </enum>
 
     <enum name="present_mode">

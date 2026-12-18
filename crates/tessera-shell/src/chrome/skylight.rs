@@ -1,4 +1,4 @@
-//! The Glance HUD: one floating status body at its Hot Zone mount (ADR-0312).
+//! The Skylight HUD: one floating status body at its Hot Zone mount (ADR-0312).
 //!
 //! It appears in two forms:
 //!
@@ -21,10 +21,10 @@
 //! HUD's: the always-on [`super::PrivacyIndicator`] reports them (ADR-0313).
 //!
 //! Invariants enforced:
-//! - `[INV-GLANCE-01]` A moment never takes input; the open card takes the
+//! - `[INV-SKYLIGHT-01]` A moment never takes input; the open card takes the
 //!   pointer over the output, so an outside press dismisses it, and never the
 //!   keyboard.
-//! - `[INV-GLANCE-02]` Zero idle cost: once folded, no composition, damage,
+//! - `[INV-SKYLIGHT-02]` Zero idle cost: once folded, no composition, damage,
 //!   frames, wake or input region.
 
 use optics_ui::{Align, CornerRadii, Frame, Input, Rect};
@@ -37,7 +37,7 @@ use tessera_i18n::Localizer;
 
 use std::time::{Duration, Instant};
 
-use super::glance::{
+use super::skylight_model::{
     Anchor, CARD_DOTS_H, CARD_ICON, CARD_ICON_GAP, CARD_LINE_H, CARD_PAD, CARD_TIME_H, GAUGE_H,
     GAUGE_SPAN, GAUGE_W, MAX_DOTS, MOMENT_BAR_GAP, MOMENT_BAR_H, MOMENT_DETAIL_H, MOMENT_GLYPH,
     MOMENT_PAD, MOMENT_TITLE_H, MomentBody, Readings, card_size, chrome_output, dots_at, fill_at,
@@ -108,8 +108,8 @@ fn until_next_minute() -> Duration {
     Duration::from_millis(60_000 - (now.as_millis() % 60_000) as u64)
 }
 
-/// The Glance HUD chrome component.
-pub struct GlanceHud {
+/// The Skylight HUD chrome component.
+pub struct Skylight {
     /// What is wanted on screen; `None` folds the body away.
     form: Option<Form>,
     /// When the current moment, or the card's inline reading, expires.
@@ -138,13 +138,13 @@ pub struct GlanceHud {
     readings: Readings,
 }
 
-impl Default for GlanceHud {
+impl Default for Skylight {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl GlanceHud {
+impl Skylight {
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -190,7 +190,7 @@ impl GlanceHud {
     }
 
     /// Open the card, replacing a moment. Not while immersive chrome (Pivot,
-    /// a sheet, the Overview, a modal prompt) owns the output: the card would
+    /// a sheet, the Vista, a modal prompt) owns the output: the card would
     /// open beneath it and share its pointer.
     pub fn open(&mut self) {
         if !self.card_open() && !self.immersive {
@@ -306,7 +306,7 @@ impl GlanceHud {
         };
         mark_at(
             frame,
-            "tessera-glance-moment-mark",
+            "tessera-skylight-moment-mark",
             Rect {
                 x: head.x,
                 y: head.y + (head.h - MOMENT_GLYPH) * 0.5,
@@ -322,7 +322,7 @@ impl GlanceHud {
         // below shows the level.
         text_at(
             frame,
-            "tessera-glance-moment-title",
+            "tessera-skylight-moment-title",
             Rect {
                 x: text_x,
                 w: head.x + head.w - text_x,
@@ -338,7 +338,7 @@ impl GlanceHud {
         if let Some(detail) = moment.detail() {
             text_at(
                 frame,
-                "tessera-glance-moment-detail",
+                "tessera-skylight-moment-detail",
                 Rect {
                     x: text_x,
                     y,
@@ -365,7 +365,7 @@ impl GlanceHud {
             // one the compositor escalated.
             fill_at(
                 frame,
-                "tessera-glance-moment-track",
+                "tessera-skylight-moment-track",
                 bar,
                 design.colors.slider_track,
                 MOMENT_BAR_H * 0.5,
@@ -376,7 +376,7 @@ impl GlanceHud {
             };
             fill_at(
                 frame,
-                "tessera-glance-moment-fill",
+                "tessera-skylight-moment-fill",
                 Rect {
                     w: (bar.w * f32::from(level.min(100)) / 100.0).round(),
                     ..bar
@@ -389,7 +389,7 @@ impl GlanceHud {
         {
             dots_at(
                 frame,
-                "tessera-glance-moment-dot",
+                "tessera-skylight-moment-dot",
                 bar,
                 self.readings.workspace,
                 design,
@@ -419,7 +419,7 @@ impl GlanceHud {
         };
         text_at(
             frame,
-            "tessera-glance-time",
+            "tessera-skylight-time",
             top,
             &time,
             design.typography.hero,
@@ -433,7 +433,7 @@ impl GlanceHud {
             right -= percent_w;
             text_at(
                 frame,
-                "tessera-glance-battery-percent",
+                "tessera-skylight-battery-percent",
                 Rect {
                     x: right,
                     w: percent_w,
@@ -470,7 +470,7 @@ impl GlanceHud {
             };
             mark_at(
                 frame,
-                &format!("tessera-glance-icon-{i}"),
+                &format!("tessera-skylight-icon-{i}"),
                 cell,
                 *mark,
                 design,
@@ -487,7 +487,7 @@ impl GlanceHud {
         let half = inner.w * 0.5;
         text_at(
             frame,
-            "tessera-glance-date",
+            "tessera-skylight-date",
             Rect { w: half, ..line },
             &date,
             design.typography.footnote,
@@ -498,7 +498,7 @@ impl GlanceHud {
         if let Some(battery) = &readings.battery {
             text_at(
                 frame,
-                "tessera-glance-battery-caption",
+                "tessera-skylight-battery-caption",
                 Rect {
                     x: line.x + half,
                     w: half,
@@ -523,29 +523,35 @@ impl GlanceHud {
             if total > MAX_DOTS {
                 text_at(
                     frame,
-                    "tessera-glance-workspace",
+                    "tessera-skylight-workspace",
                     row,
-                    &i18n.glance_workspace_position(current, total),
+                    &i18n.skylight_workspace_position(current, total),
                     design.typography.caption,
                     0.0,
                     secondary,
                     Align::Center,
                 );
             } else {
-                dots_at(frame, "tessera-glance-dot", row, readings.workspace, design);
+                dots_at(
+                    frame,
+                    "tessera-skylight-dot",
+                    row,
+                    readings.workspace,
+                    design,
+                );
             }
         }
         frame.set_opacity(base);
     }
 }
 
-impl Chrome for GlanceHud {
+impl Chrome for Skylight {
     fn persistent_decoration(&self) -> bool {
         true
     }
 
     fn hot_zone_capability(&self) -> Option<HotZoneCapability> {
-        Some(HotZoneTarget::GlanceHud.capability())
+        Some(HotZoneTarget::Skylight.capability())
     }
 
     fn command(&mut self, command: &ChromeCommand<'_>, _out: &mut ChromeEvents) {
@@ -553,9 +559,9 @@ impl Chrome for GlanceHud {
             ChromeCommand::ShowOsd(params) => {
                 self.moment(MomentBody::Reading((**params).clone()), Instant::now());
             }
-            ChromeCommand::ToggleGlanceHud => self.toggle(),
-            ChromeCommand::OpenGlanceHud => self.open(),
-            ChromeCommand::CloseGlanceHud => self.close(),
+            ChromeCommand::ToggleSkylight => self.toggle(),
+            ChromeCommand::OpenSkylight => self.open(),
+            ChromeCommand::CloseSkylight => self.close(),
             _ => {}
         }
     }
@@ -566,7 +572,7 @@ impl Chrome for GlanceHud {
             ChromeUpdate::ReducedMotion(reduced) => self.reduced_motion = reduced,
             ChromeUpdate::Appearance(design) => self.design = *design,
             ChromeUpdate::HotZones(policy) => {
-                self.mount = policy.mount_of(HotZoneTarget::GlanceHud);
+                self.mount = policy.mount_of(HotZoneTarget::Skylight);
             }
             ChromeUpdate::LauncherActive(immersive) => {
                 self.immersive = immersive;
@@ -656,7 +662,7 @@ impl Chrome for GlanceHud {
         frame.set_opacity(base * presence);
         materials::place_floating(
             frame,
-            "tessera-glance-hud",
+            "tessera-skylight",
             SurfaceRole::Chip,
             &design,
             body,
@@ -803,18 +809,18 @@ mod tests {
 
     const DISPLAY: (f32, f32) = (1920.0, 1080.0);
 
-    fn mounted() -> GlanceHud {
-        let mut hud = GlanceHud::new();
+    fn mounted() -> Skylight {
+        let mut hud = Skylight::new();
         hud.mount = Some(HotZoneBinding::new(
             HotZonePlace::edge_center(DockPosition::Top),
-            HotZoneTarget::GlanceHud,
+            HotZoneTarget::Skylight,
         ));
         hud.display = DISPLAY;
         hud
     }
 
     /// Expire what is due at `now` and settle the body on its goal.
-    fn settle(hud: &mut GlanceHud, now: Instant) {
+    fn settle(hud: &mut Skylight, now: Instant) {
         hud.expire(now);
         hud.body = hud.target();
     }
@@ -898,7 +904,7 @@ mod tests {
     fn the_open_card_is_a_popup_until_dismissed() {
         let mut hud = mounted();
         let mut out = ChromeEvents::default();
-        hud.command(&ChromeCommand::ToggleGlanceHud, &mut out);
+        hud.command(&ChromeCommand::ToggleSkylight, &mut out);
         assert!(hud.card_open());
         settle(&mut hud, Instant::now() + Duration::from_secs(600));
         assert!(hud.card_open(), "an opened card waits to be dismissed");
@@ -909,7 +915,7 @@ mod tests {
         );
         assert!(hud.captures_pointer(5.0, 900.0, DISPLAY, &[], &no_workspaces()));
         assert!(!hud.captures_keyboard(), "typing still reaches the window");
-        hud.command(&ChromeCommand::ToggleGlanceHud, &mut out);
+        hud.command(&ChromeCommand::ToggleSkylight, &mut out);
         assert!(!hud.card_open(), "the same request closes it");
         assert!(hud.input_region(DISPLAY, &[], &no_workspaces()).is_empty());
     }
@@ -946,7 +952,7 @@ mod tests {
         assert!(hud.card_open());
         assert_eq!(hud.target().unwrap(), plain, "the reading leaves on time");
         // The privacy indicator clears the tallest card.
-        let largest = super::super::glance::largest_rect(hud.mount, DISPLAY);
+        let largest = super::super::skylight_model::largest_rect(hud.mount, DISPLAY);
         assert!(largest.h >= grown.h, "{largest:?} vs {grown:?}");
     }
 

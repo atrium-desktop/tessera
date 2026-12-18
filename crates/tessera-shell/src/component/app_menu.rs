@@ -693,7 +693,7 @@ impl AppMenu {
                 }
                 MenuAction::Spawn(entry) => out.activate_entry(*entry),
                 MenuAction::Focus(id) => out.window_actions.push(WindowAction::Focus(id)),
-                MenuAction::ShowAllWindows => out.toggle_overview = true,
+                MenuAction::ShowAllWindows => out.toggle_vista = true,
                 MenuAction::Hide(ids) => out
                     .window_actions
                     .extend(ids.into_iter().map(WindowAction::Minimize)),
@@ -1446,7 +1446,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_menu_renders_options_submenu_and_emits_toggle_overview_and_quit() {
+    fn headless_menu_renders_options_submenu_and_emits_toggle_vista_and_quit() {
         let mut ui = optics_ui::Ui::headless().unwrap();
         let i18n = Localizer::new("en-US");
         let mut menu = AppMenu::new("test-dock-menu", true);
@@ -1488,7 +1488,7 @@ mod tests {
         assert!(menu.last_submenu_rect.is_some());
 
         // Keyboard Down from Options (index 1) -> Show All Windows (index 2),
-        // then Enter emits toggle_overview and dismisses the menu.
+        // then Enter emits toggle_vista and dismisses the menu.
         menu.key_char(&KeyChar {
             keysym: 0xff51, // Left closes submenu
             ch: None,
@@ -1516,8 +1516,8 @@ mod tests {
             menu.render(f, &input, &windows, &i18n, &mut events);
         });
         assert!(
-            events.toggle_overview,
-            "Show All Windows must emit toggle_overview"
+            events.toggle_vista,
+            "Show All Windows must emit toggle_vista"
         );
         assert!(!menu.is_open(), "activating an item must dismiss the menu");
     }

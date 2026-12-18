@@ -49,7 +49,7 @@ pub const AGENT_REQUESTABLE: &[ActorCapability] = &[
     ActorCapability::Cycle,
     ActorCapability::SwitchWorkspace,
     ActorCapability::MoveToWorkspace,
-    ActorCapability::ToggleOverview,
+    ActorCapability::ToggleVista,
     ActorCapability::Notify,
     ActorCapability::DismissNotification,
     ActorCapability::ReadFile,
@@ -112,7 +112,7 @@ pub(crate) fn independent_of_desktop(op: &ActorCapability) -> bool {
             | Cycle
             | SwitchWorkspace
             | MoveToWorkspace
-            | ToggleOverview
+            | ToggleVista
             | LaunchApp
             | CaptureWindow
     )
@@ -716,7 +716,7 @@ const CAPABILITY_FAMILIES: &[(&str, &str, &[ActorCapability])] = &[
             ActorCapability::SetWindowFullscreen,
             ActorCapability::SetWindowAlwaysOnTop,
             ActorCapability::Cycle,
-            ActorCapability::ToggleOverview,
+            ActorCapability::ToggleVista,
         ],
     ),
     (
@@ -836,7 +836,7 @@ fn op_key(op: ActorCapability) -> Option<&'static str> {
         ActorCapability::Cycle => Some("Cycle"),
         ActorCapability::SwitchWorkspace => Some("SwitchWorkspace"),
         ActorCapability::MoveToWorkspace => Some("MoveToWorkspace"),
-        ActorCapability::ToggleOverview => Some("ToggleOverview"),
+        ActorCapability::ToggleVista => Some("ToggleVista"),
         ActorCapability::Notify => Some("Notify"),
         ActorCapability::DismissNotification => Some("DismissNotification"),
         ActorCapability::ReadFile => Some("ReadFile"),

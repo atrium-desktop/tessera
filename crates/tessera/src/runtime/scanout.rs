@@ -127,7 +127,7 @@ impl CompositorRuntime<'_> {
             screenshot_freeze: self.capture.screenshot_freeze.armed,
             transition_pending: self.server.transitions_pending()
                 || self.server.show_desktop_in_effect(),
-            overview_active: self.shell.overview_reveal().is_some(),
+            vista_active: self.shell.vista_reveal().is_some(),
             window_switcher_active: self.shell.window_switcher_active(),
             mirror_present,
             workspace_glow_active: self.workspace_glow.is_visible(),
@@ -139,7 +139,7 @@ impl CompositorRuntime<'_> {
             capture_pending: blockers.capture_pending,
             screenshot_freeze: blockers.screenshot_freeze,
             transition_pending: blockers.transition_pending,
-            overview_active: blockers.overview_active,
+            vista_active: blockers.vista_active,
             window_switcher_active: blockers.window_switcher_active,
             workspace_glow_active: blockers.workspace_glow_active,
             annotation_active: blockers.annotation_active,
@@ -249,7 +249,7 @@ impl CompositorRuntime<'_> {
             && !facts.capture_pending
             && !facts.screenshot_freeze
             && !facts.transition_pending
-            && !facts.overview_active
+            && !facts.vista_active
             && !facts.window_switcher_active
             && !facts.shell_visible_pixels
             && facts.client_overlay_count == 0
@@ -491,7 +491,7 @@ impl CompositorRuntime<'_> {
                         capture_pending: blockers.capture_pending,
                         screenshot_freeze: blockers.screenshot_freeze,
                         transition_pending: blockers.transition_pending,
-                        overview_active: blockers.overview_active,
+                        vista_active: blockers.vista_active,
                         window_switcher_active: blockers.window_switcher_active,
                         mirror_present: blockers.mirror_present,
                         workspace_glow_active: blockers.workspace_glow_active,
@@ -701,7 +701,7 @@ impl CompositorRuntime<'_> {
                 capture_pending: blockers.capture_pending,
                 screenshot_freeze: blockers.screenshot_freeze,
                 transition_pending: blockers.transition_pending,
-                overview_active: blockers.overview_active,
+                vista_active: blockers.vista_active,
                 window_switcher_active: blockers.window_switcher_active,
                 workspace_glow_active: blockers.workspace_glow_active,
                 annotation_active: blockers.annotation_active,

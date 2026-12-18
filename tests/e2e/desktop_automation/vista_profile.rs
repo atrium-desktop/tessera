@@ -1,5 +1,5 @@
 //! One controlled SHM workload across disposable compositor backends.
-use super::{AutomationBackend, DesktopDriver, DriverConfig, Duration, place_overview_clients};
+use super::{AutomationBackend, DesktopDriver, DriverConfig, Duration, place_vista_clients};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::Instant;
@@ -82,8 +82,8 @@ fn map_clients(
 }
 
 #[test]
-#[ignore = "explicit profile, see docs/dev/verification/overview-pacing.md"]
-fn overview_frame_profile() {
+#[ignore = "explicit profile, see docs/dev/verification/vista-pacing.md"]
+fn vista_frame_profile() {
     let option = |key: &str, default: usize| {
         std::env::var(key)
             .map(|s| s.parse::<usize>().expect("unsigned client count"))
@@ -136,11 +136,11 @@ fn overview_frame_profile() {
 
     let timeout = Duration::from_secs(6);
     let (clients, mut sockets) = map_clients(&mut desktop, count, timeout);
-    place_overview_clients(&mut desktop, &positions, "org.tessera.Pattern", timeout);
+    place_vista_clients(&mut desktop, &positions, "org.tessera.Pattern", timeout);
     let streaming = &mut sockets[..active];
     assert_eq!(command(streaming, b'f'), vec![2; active]);
     let toggle = |d: &mut DesktopDriver| {
-        d.toggle_overview().unwrap();
+        d.toggle_vista().unwrap();
         std::thread::sleep(Duration::from_millis(280));
     };
     std::thread::sleep(Duration::from_millis(400));
@@ -175,7 +175,7 @@ fn overview_frame_profile() {
         .iter()
         .map(|n| *n as f64 / elapsed.as_secs_f64())
         .collect();
-    eprintln!("overview streaming={active} commits_per_second={rates:.1?}");
+    eprintln!("vista streaming={active} commits_per_second={rates:.1?}");
     let count = end.total_frames - start.total_frames;
     let missed = end.budget_miss_frames - start.budget_miss_frames;
     eprintln!(
@@ -183,7 +183,7 @@ fn overview_frame_profile() {
         end.stage_avg, end.stage_max
     );
     eprintln!(
-        "overview clients={} backend={} mode={:?} frames={count} missed={missed} budget_us={} rolling={} p50_us={} p95_us={} p99_us={} max_us={}",
+        "vista clients={} backend={} mode={:?} frames={count} missed={missed} budget_us={} rolling={} p50_us={} p95_us={} p99_us={} max_us={}",
         positions.len(),
         mode,
         output.geometry.mode,
@@ -546,7 +546,7 @@ fn map_paired_clients(
 }
 
 #[test]
-fn overview_resource_lifecycle_and_mid_upload_exit_recovery() {
+fn vista_resource_lifecycle_and_mid_upload_exit_recovery() {
     const MODE: &str = "1200x800@60";
     const CLIENTS: usize = 6;
     const ROUNDS: usize = 5;
@@ -563,21 +563,21 @@ fn overview_resource_lifecycle_and_mid_upload_exit_recovery() {
 
     let run_churn_round = |desktop: &mut DesktopDriver, round: usize| -> ProcSample {
         let (mut clients, mut sockets) = map_paired_clients(desktop, CLIENTS, timeout);
-        place_overview_clients(desktop, &positions, "org.tessera.Pattern", timeout);
+        place_vista_clients(desktop, &positions, "org.tessera.Pattern", timeout);
         // 320x240 XRGB = 307,200 bytes > 256 KiB early-upload threshold, so
         // repeated full-frame commits promote to Optics UploadBuffer snapshots.
         assert_eq!(command(&mut sockets, b'f'), vec![2; CLIENTS]);
 
-        // Toggle overview on/off while all 6 clients stream full frames.
+        // Toggle vista on/off while all 6 clients stream full frames.
         for _ in 0..2 {
-            desktop.toggle_overview().unwrap();
+            desktop.toggle_vista().unwrap();
             std::thread::sleep(Duration::from_millis(160));
-            desktop.toggle_overview().unwrap();
+            desktop.toggle_vista().unwrap();
             std::thread::sleep(Duration::from_millis(160));
         }
 
-        // Open overview and abruptly SIGKILL half the clients mid-upload.
-        desktop.toggle_overview().unwrap();
+        // Open vista and abruptly SIGKILL half the clients mid-upload.
+        desktop.toggle_vista().unwrap();
         std::thread::sleep(Duration::from_millis(80));
         let before_surviving = command(&mut sockets[CLIENTS / 2..], b'?');
         for client in &mut clients[..CLIENTS / 2] {
@@ -590,7 +590,7 @@ fn overview_resource_lifecycle_and_mid_upload_exit_recovery() {
             .unwrap();
         std::thread::sleep(Duration::from_millis(120));
 
-        // Survivors must keep committing while overview stays healthy.
+        // Survivors must keep committing while vista stays healthy.
         let after_surviving = command(&mut sockets[CLIENTS / 2..], b'i');
         for (idx, (before, after)) in before_surviving.iter().zip(after_surviving).enumerate() {
             assert!(
@@ -599,8 +599,8 @@ fn overview_resource_lifecycle_and_mid_upload_exit_recovery() {
             );
         }
 
-        // Close overview and drop the remaining clients cleanly.
-        desktop.toggle_overview().unwrap();
+        // Close vista and drop the remaining clients cleanly.
+        desktop.toggle_vista().unwrap();
         std::thread::sleep(Duration::from_millis(120));
         drop(sockets);
         drop(clients);
@@ -625,7 +625,7 @@ fn overview_resource_lifecycle_and_mid_upload_exit_recovery() {
     }
 
     eprintln!(
-        "overview_lifecycle mode={MODE} clients={CLIENTS} rounds={ROUNDS} post_warmup={post_warmup:?} samples={samples:?}"
+        "vista_lifecycle mode={MODE} clients={CLIENTS} rounds={ROUNDS} post_warmup={post_warmup:?} samples={samples:?}"
     );
 
     let baseline = &samples[0];
@@ -659,7 +659,7 @@ fn overview_resource_lifecycle_and_mid_upload_exit_recovery() {
     );
 
     // Verify normal operation after cleanup: fresh clients map, stream, and
-    // overview toggles advance frames without presentation errors.
+    // vista toggles advance frames without presentation errors.
     let frames_before = desktop.frame_stats().unwrap().total_frames;
     let (clients, mut sockets) = map_clients(&mut desktop, 2, timeout);
     desktop
@@ -668,9 +668,9 @@ fn overview_resource_lifecycle_and_mid_upload_exit_recovery() {
         })
         .unwrap();
     assert_eq!(command(&mut sockets, b'f'), vec![2, 2]);
-    desktop.toggle_overview().unwrap();
+    desktop.toggle_vista().unwrap();
     std::thread::sleep(Duration::from_millis(180));
-    desktop.toggle_overview().unwrap();
+    desktop.toggle_vista().unwrap();
     std::thread::sleep(Duration::from_millis(180));
     let commits = command(&mut sockets, b'i');
     assert!(

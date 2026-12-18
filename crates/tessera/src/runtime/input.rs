@@ -32,11 +32,11 @@ struct KeybindingInvocation {
     super_held: bool,
 }
 
-const OVERVIEW_TRAVEL: f32 = 240.0;
+const VISTA_TRAVEL: f32 = 240.0;
 
-fn overview_swipe_destination(open: bool, dy: f32, cancelled: bool) -> bool {
+fn vista_swipe_destination(open: bool, dy: f32, cancelled: bool) -> bool {
     let travel = if open { dy } else { -dy };
-    if cancelled || travel < OVERVIEW_TRAVEL * 0.5 {
+    if cancelled || travel < VISTA_TRAVEL * 0.5 {
         open
     } else {
         !open
@@ -315,14 +315,10 @@ impl CompositorRuntime<'_> {
             // Never run gestures on a locked session; drop the state of any
             // swipe the lock interrupted so the next one starts clean.
             // `process_input` already finishes any active switcher.
-            if self
-                .swipe
-                .take()
-                .is_some_and(|s| s.overview_origin.is_some())
-            {
-                self.shell.overview_swipe(None);
-                if self.shell.overview_active() {
-                    self.shell.toggle_overview();
+            if self.swipe.take().is_some_and(|s| s.vista_origin.is_some()) {
+                self.shell.vista_swipe(None);
+                if self.shell.vista_active() {
+                    self.shell.toggle_vista();
                 }
             }
             return false;
@@ -330,7 +326,7 @@ impl CompositorRuntime<'_> {
         match *event {
             G::SwipeBegin { fingers, .. } => {
                 if let Some(previous) = self.swipe.take() {
-                    self.finish_overview_swipe(&previous, true);
+                    self.finish_vista_swipe(&previous, true);
                 }
                 let Ok(fingers) = u8::try_from(fingers) else {
                     return false;
@@ -451,20 +447,20 @@ impl CompositorRuntime<'_> {
                             let _ = self.probes.status_refresh_tx.try_send(());
                         }
                     }
-                    GestureAction::Overview => {
-                        if swipe.overview_origin.is_none() {
-                            let open = self.shell.overview_active();
+                    GestureAction::Vista => {
+                        if swipe.vista_origin.is_none() {
+                            let open = self.shell.vista_active();
                             if (open && swipe.dy <= 0.0) || (!open && swipe.dy >= 0.0) {
                                 return true;
                             }
-                            swipe.overview_origin = Some(open);
+                            swipe.vista_origin = Some(open);
                             if !open {
-                                shell_client::toggle_overview(&mut self.shell, self.server);
+                                shell_client::toggle_vista(&mut self.shell, self.server);
                             }
                         }
                         // The shell owns the in-flight reveal. Send signed
                         // travel, independent of the intended modal endpoint.
-                        self.shell.overview_swipe(Some(-swipe.dy / OVERVIEW_TRAVEL));
+                        self.shell.vista_swipe(Some(-swipe.dy / VISTA_TRAVEL));
                     }
                 }
                 true
@@ -473,7 +469,7 @@ impl CompositorRuntime<'_> {
                 let Some(swipe) = self.swipe.take() else {
                     return false;
                 };
-                self.finish_overview_swipe(&swipe, cancelled);
+                self.finish_vista_swipe(&swipe, cancelled);
                 if swipe.switcher {
                     self.shell.finish_window_switcher();
                     self.server.finish_window_switcher();
@@ -484,13 +480,11 @@ impl CompositorRuntime<'_> {
         }
     }
 
-    fn finish_overview_swipe(&mut self, swipe: &SwipeState, cancelled: bool) {
-        if let Some(origin) = swipe.overview_origin {
-            self.shell.overview_swipe(None);
-            if self.shell.overview_active()
-                && !overview_swipe_destination(origin, swipe.dy, cancelled)
-            {
-                self.shell.toggle_overview();
+    fn finish_vista_swipe(&mut self, swipe: &SwipeState, cancelled: bool) {
+        if let Some(origin) = swipe.vista_origin {
+            self.shell.vista_swipe(None);
+            if self.shell.vista_active() && !vista_swipe_destination(origin, swipe.dy, cancelled) {
+                self.shell.toggle_vista();
             }
         }
     }
@@ -512,7 +506,7 @@ impl CompositorRuntime<'_> {
                 tessera_wayland::ShellSurface::Pivot,
                 tessera_wayland::ShellPresentMode::Toggle,
             ),
-            Action::ToggleOverview => shell_client::toggle_overview(&mut self.shell, self.server),
+            Action::ToggleVista => shell_client::toggle_vista(&mut self.shell, self.server),
             Action::ToggleNotifications => shell_client::present_shell_surface(
                 &mut self.shell,
                 self.server,
@@ -651,10 +645,10 @@ impl CompositorRuntime<'_> {
                     );
                 }
             }
-            Action::ToggleGlanceHud => {
+            Action::ToggleSkylight => {
                 self.server
                     .send_shell_command(&tessera_wayland::ShellCommand::Present {
-                        surface: tessera_wayland::ShellSurface::Glance,
+                        surface: tessera_wayland::ShellSurface::Skylight,
                         mode: tessera_wayland::ShellPresentMode::Toggle,
                     });
                 let _ = self.probes.status_refresh_tx.try_send(());
@@ -978,7 +972,7 @@ impl CompositorRuntime<'_> {
                     PointerButton { button, state } => {
                         if state.is_pressed() {
                             // Cancel any in-progress bare Super tap so Super+drag /
-                            // Super+click never triggers Glance HUD ([INV-GLANCE-03]).
+                            // Super+click never triggers Skylight HUD ([INV-SKYLIGHT-03]).
                             self.double_super.on_other_input();
                         }
                         // Map Linux BTN_* codes (0x110=left, 0x111=right,
@@ -1013,8 +1007,8 @@ impl CompositorRuntime<'_> {
                         // split this batch into separate delivery paths.
                         let prepared = self.server.prepare_keyboard_event(code, state);
                         prepared_key_events[event_index] = prepared;
-                        // Bare Double-Super detection for the transient Glance
-                        // HUD ([INV-GLANCE-03], ADR-0255): any non-Super key
+                        // Bare Double-Super detection for the transient Skylight
+                        // HUD ([INV-SKYLIGHT-03], ADR-0255): any non-Super key
                         // cancels a pending bare tap so Super chords never
                         // trigger the HUD.
                         if session_locked {
@@ -1033,7 +1027,7 @@ impl CompositorRuntime<'_> {
                                     if self.double_super.on_super_release(now_ms) {
                                         self.server.send_shell_command(
                                             &tessera_wayland::ShellCommand::Present {
-                                                surface: tessera_wayland::ShellSurface::Glance,
+                                                surface: tessera_wayland::ShellSurface::Skylight,
                                                 mode: tessera_wayland::ShellPresentMode::Toggle,
                                             },
                                         );

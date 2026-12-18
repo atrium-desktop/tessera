@@ -1919,3 +1919,137 @@ fn hot_zone_mount_positions_and_animates_control_center_without_skew_and_retires
     }
     assert_eq!(panel.damage_regions(&[], DISPLAY).unwrap().len(), 1);
 }
+
+#[test]
+fn uncapped_main_page_never_spawns_a_scrollbar_even_at_fractional_origins() {
+    use tessera_desktop::dock::DockPosition;
+    use tessera_desktop::hot_zone::EdgeOffset;
+
+    let full_panel = |edge| {
+        let mut panel = ControlCenter::presented_for_test();
+        panel.anchors.controls = SheetAnchor {
+            edge,
+            at: EdgeOffset::CENTER,
+        };
+        panel.reserved = bottom_dock_reserved();
+        panel.status.volume = Some(53);
+        panel.status.microphone_volume = Some(26);
+        panel.status.brightness = Some(79);
+        panel.status.kbd_brightness = Some(0);
+        panel.status.kbd_brightness_levels = Some(3);
+        panel.now_playing.available = true;
+        panel.now_playing.title = "Now Playing".into();
+        panel.now_playing.identity = "Chrome".into();
+        panel.now_playing.playing = true;
+        panel.now_playing.can_play_pause = true;
+        panel.test_cells = tray_cells(1);
+        panel
+    };
+
+    // Uncapped displays — including a fractional logical height that produces a
+    // fractional card origin — must render without a scroll container or gutter.
+    for (display, scale, edge) in [
+        (DISPLAY, 2.0, DockPosition::Top),
+        ((1462.857, 822.857), 1.75, DockPosition::Right),
+    ] {
+        let mut panel = full_panel(edge);
+        let mut ui = optics_ui::Ui::headless().unwrap();
+        ui.set_scale(scale);
+        let mut out = ChromeEvents::default();
+        let i18n = Localizer::default();
+        let input = Input::new(display, 0.016);
+        let (windows, ws) = no_windows();
+        render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+        let snap = ui.snapshot().unwrap();
+        let nodes = snap.accessibility_nodes();
+        assert!(
+            nodes
+                .iter()
+                .all(|n| n.role != optics_ui::A11yRole::ScrollArea),
+            "uncapped main page on {display:?} must not mount a scroll viewport"
+        );
+        let bt = nodes
+            .iter()
+            .find(|n| {
+                n.name.as_deref() == Some("Bluetooth") && n.role == optics_ui::A11yRole::Button
+            })
+            .expect("Bluetooth tile present");
+        let expected_half = ((panel.sheet.card.w - layout::CARD_PAD * 2.0) - TILE_GAP) * 0.5;
+        assert!(
+            (bt.bounds.w - expected_half).abs() < 0.5,
+            "uncapped tiles keep full width without a scrollbar gutter: got {}, expected {expected_half}",
+            bt.bounds.w
+        );
+    }
+
+    // A genuinely short output still mounts the scroll viewport so no control
+    // is clipped out of reach.
+    let mut panel = full_panel(DockPosition::Top);
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let mut out = ChromeEvents::default();
+    let i18n = Localizer::default();
+    let input = Input::new((1280.0, 500.0), 0.016);
+    let (windows, ws) = no_windows();
+    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+    let snap = ui.snapshot().unwrap();
+    assert!(
+        snap.accessibility_nodes()
+            .iter()
+            .any(|n| n.role == optics_ui::A11yRole::ScrollArea),
+        "capped main page must mount a scroll viewport"
+    );
+}
+
+#[test]
+fn audio_detail_page_scrolls_when_outputs_exceed_viewport() {
+    let mut panel = ControlCenter::presented_for_test();
+    panel.page = Page::Sound;
+    panel.status.audio_outputs = (0..14)
+        .map(|i| tessera_desktop::system::AudioOutput {
+            name: format!("alsa_output.dev_{i}"),
+            description: format!("Output Device {i}"),
+            kind: tessera_desktop::system::AudioOutputKind::Speaker,
+            is_default: i == 0,
+        })
+        .collect();
+
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let mut out = ChromeEvents::default();
+    let i18n = Localizer::default();
+    let mut input = Input::new(DISPLAY, 0.016);
+    let (windows, ws) = no_windows();
+    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+    let snap1 = ui.snapshot().unwrap();
+    let nodes1 = snap1.accessibility_nodes();
+    let scroll = nodes1
+        .iter()
+        .find(|n| n.role == optics_ui::A11yRole::ScrollArea)
+        .expect("audio detail scroll area present")
+        .bounds;
+    // Scroll viewport stays inside the card's bottom padding.
+    assert!(
+        scroll.y + scroll.h <= panel.sheet.card.y + panel.sheet.card.h - layout::CARD_PAD + 0.5
+    );
+    let first_y1 = nodes1
+        .iter()
+        .find(|n| n.name.as_deref() == Some("Output Device 0"))
+        .expect("first output rendered")
+        .bounds
+        .y;
+
+    input.set_cursor(scroll.x + 20.0, scroll.y + 20.0);
+    input.set_scroll(0.0, -5.0);
+    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+    let snap2 = ui.snapshot().unwrap();
+    let first_y2 = snap2
+        .accessibility_nodes()
+        .into_iter()
+        .find(|n| n.name.as_deref() == Some("Output Device 0"))
+        .expect("first output still rendered")
+        .bounds
+        .y;
+    assert!(
+        first_y2 < first_y1,
+        "overflowing audio detail list must scroll: before={first_y1}, after={first_y2}"
+    );
+}

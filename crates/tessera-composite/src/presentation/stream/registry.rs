@@ -103,6 +103,7 @@ pub enum OffscreenStreamStage {
 pub enum OffscreenTarget {
     Window(tessera_desktop::window::WindowId),
     VirtualOutput(String),
+    Workspace(tessera_primitives::WorkspaceId),
 }
 
 /// Per-offscreen-stream independent rendering state (ADR-0127, ADR-0186).
@@ -114,11 +115,11 @@ pub struct OffscreenStream {
     /// The SHM readback target; `None` when the stream runs the dmabuf
     /// transport (its surface and canvas live in [`DmabufStream`]).
     pub shm: Option<OffscreenShmTarget>,
-    /// Window/output model signatures at the last geometry re-resolution:
-    /// `(membership, placement, outputs_revision)`. The live geometry is
-    /// re-resolved only when one of them moves — a window's *title* cannot
-    /// change an offscreen geometry.
-    pub geometry_sig: (u64, u64, u64),
+    /// Window/output/workspace model signatures at the last geometry
+    /// re-resolution: `(membership, placement, outputs_revision, workspace_sig)`.
+    /// The live geometry is re-resolved only when one of them moves — a
+    /// window's *title* cannot change an offscreen geometry.
+    pub geometry_sig: (u64, u64, u64, u64),
     /// Logical origin and extent at the last geometry re-resolution, for
     /// renders between re-resolutions and the cursor hit test.
     pub origin: tessera_primitives::Point,
@@ -805,8 +806,10 @@ impl OutputStreams {
                             }
                         }
                     }
-                    // Window streams keep their lazy delivery-time detection.
-                    StreamTarget::Window { .. } => GeometryAction::Unchanged,
+                    // Window and workspace streams detect geometry changes in their offscreen drives.
+                    StreamTarget::Window { .. } | StreamTarget::Workspace { .. } => {
+                        GeometryAction::Unchanged
+                    }
                 };
                 (action != GeometryAction::Unchanged).then_some((*stream_id, action))
             })

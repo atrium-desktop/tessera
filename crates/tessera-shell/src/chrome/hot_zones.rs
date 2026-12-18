@@ -223,8 +223,8 @@ fn target_label(target: HotZoneTarget) -> Message {
         HotZoneTarget::ControlCenter => Message::ControlCenter,
         HotZoneTarget::Notifications => Message::Notifications,
         HotZoneTarget::Dock => Message::Dock,
-        HotZoneTarget::GlanceHud => Message::ZoneGlance,
-        HotZoneTarget::Overview => Message::ZoneOverview,
+        HotZoneTarget::Skylight => Message::ZoneSkylight,
+        HotZoneTarget::Vista => Message::ZoneVista,
         HotZoneTarget::Pivot => Message::Applications,
         HotZoneTarget::ShowDesktop => Message::ZoneShowDesktop,
     }
@@ -808,7 +808,7 @@ mod tests {
         for corner in Corner::ALL {
             bindings.push(HotZoneBinding::new(
                 HotZonePlace::corner(corner),
-                HotZoneTarget::Overview,
+                HotZoneTarget::Vista,
             ));
         }
         for edge in [
@@ -820,7 +820,7 @@ mod tests {
             for permille in [0, 250, 500, 750, 1000] {
                 bindings.push(HotZoneBinding::new(
                     HotZonePlace::edge(edge, EdgeOffset::clamped(permille)),
-                    HotZoneTarget::Overview,
+                    HotZoneTarget::Vista,
                 ));
             }
         }
@@ -867,10 +867,8 @@ mod tests {
             HotZonePlace::corner(Corner::BottomRight),
         ];
         for place in places {
-            let resolved = resolve_hot_zones(
-                &[HotZoneBinding::new(place, HotZoneTarget::Overview)],
-                display,
-            );
+            let resolved =
+                resolve_hot_zones(&[HotZoneBinding::new(place, HotZoneTarget::Vista)], display);
             let zone = Zone {
                 geometry: resolved[0].geometry,
                 display,

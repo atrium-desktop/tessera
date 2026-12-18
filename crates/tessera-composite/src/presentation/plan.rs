@@ -27,7 +27,7 @@ pub struct OutputSceneBlockers {
     pub capture_pending: bool,
     pub screenshot_freeze: bool,
     pub transition_pending: bool,
-    pub overview_active: bool,
+    pub vista_active: bool,
     pub window_switcher_active: bool,
     pub mirror_present: bool,
     pub workspace_glow_active: bool,
@@ -42,7 +42,7 @@ impl OutputSceneBlockers {
             || self.capture_pending
             || self.screenshot_freeze
             || self.transition_pending
-            || self.overview_active
+            || self.vista_active
             || self.window_switcher_active
             || self.mirror_present
             || self.workspace_glow_active

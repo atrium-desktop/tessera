@@ -116,7 +116,7 @@ impl EdgeOffset {
     pub const QUARTER: Self = Self(250);
     pub const CENTER: Self = Self(500);
     pub const THREE_QUARTERS: Self = Self(750);
-    pub const DEFAULT_TOP_CONTROLS: Self = Self(800);
+    pub const DEFAULT_TOP_CONTROLS: Self = Self(920);
     pub const END: Self = Self(1000);
 
     #[inline]
@@ -299,10 +299,10 @@ pub enum HotZoneTrigger {
 pub enum HotZoneTarget {
     /// Application Dock (edges only; adapts to horizontal or vertical layout).
     Dock,
-    /// Glance HUD: moments and the clicked status card.
-    GlanceHud,
-    /// Window and workspace Overview.
-    Overview,
+    /// Skylight HUD: moments and the clicked status card.
+    Skylight,
+    /// Window and workspace Vista.
+    Vista,
     /// Quick settings sheet.
     ControlCenter,
     /// Retained notification history.
@@ -335,8 +335,8 @@ impl HotZoneTarget {
     pub const ALL: [Self; 7] = [
         Self::ControlCenter,
         Self::Notifications,
-        Self::GlanceHud,
-        Self::Overview,
+        Self::Skylight,
+        Self::Vista,
         Self::ShowDesktop,
         Self::Pivot,
         Self::Dock,
@@ -348,8 +348,8 @@ impl HotZoneTarget {
     pub const fn name(self) -> &'static str {
         match self {
             HotZoneTarget::Dock => "dock",
-            HotZoneTarget::GlanceHud => "glance-hud",
-            HotZoneTarget::Overview => "overview",
+            HotZoneTarget::Skylight => "skylight",
+            HotZoneTarget::Vista => "vista",
             HotZoneTarget::ControlCenter => "control-center",
             HotZoneTarget::Notifications => "notifications",
             HotZoneTarget::Pivot => "pivot",
@@ -366,8 +366,8 @@ impl HotZoneTarget {
                 allow_corners: false,
                 default_trigger: HotZoneTrigger::Hover,
             },
-            HotZoneTarget::GlanceHud
-            | HotZoneTarget::Overview
+            HotZoneTarget::Skylight
+            | HotZoneTarget::Vista
             | HotZoneTarget::ControlCenter
             | HotZoneTarget::Notifications
             | HotZoneTarget::Pivot
@@ -499,7 +499,7 @@ impl HotZonePolicy {
     #[must_use]
     pub fn with_dock_position(dock_position: DockPosition) -> Self {
         use HotZoneTarget::*;
-        let glance_edge = if dock_position == DockPosition::Top {
+        let skylight_edge = if dock_position == DockPosition::Top {
             DockPosition::Bottom
         } else {
             DockPosition::Top
@@ -516,8 +516,8 @@ impl HotZonePolicy {
             hover_dwell_ms: DEFAULT_HOT_ZONE_HOVER_DWELL_MS,
             bindings: vec![
                 HotZoneBinding::new(HotZonePlace::edge_center(dock_position), Dock),
-                HotZoneBinding::new(HotZonePlace::edge_center(glance_edge), GlanceHud),
-                HotZoneBinding::new(HotZonePlace::corner(Corner::TopLeft), Overview),
+                HotZoneBinding::new(HotZonePlace::edge_center(skylight_edge), Skylight),
+                HotZoneBinding::new(HotZonePlace::corner(Corner::TopLeft), Vista),
                 shared,
                 HotZoneBinding::new(HotZonePlace::corner(Corner::BottomRight), ShowDesktop),
             ],
@@ -679,7 +679,7 @@ pub fn edge_offset_for_coord(length: f32, coord: f32) -> EdgeOffset {
 /// Resolve all active Hot Zones for `display` (`(width, height)` in logical px).
 ///
 /// Single source of truth shared by compositor/shell hit testing, rendering,
-/// and the Settings overview canvas:
+/// and the Settings vista canvas:
 /// - Corners remain independent.
 /// - Edge tabs never enter the corner safety bands.
 /// - Adjacent edge tabs on a tight output shrink symmetrically around their
@@ -844,11 +844,11 @@ mod tests {
             bindings: vec![
                 HotZoneBinding::new(
                     HotZonePlace::edge(DockPosition::Top, EdgeOffset::CENTER),
-                    HotZoneTarget::GlanceHud,
+                    HotZoneTarget::Skylight,
                 ),
                 HotZoneBinding::new(
                     HotZonePlace::edge(DockPosition::Top, EdgeOffset::clamped(520)),
-                    HotZoneTarget::Overview,
+                    HotZoneTarget::Vista,
                 ),
             ],
         };
@@ -881,7 +881,7 @@ mod tests {
         let bindings = vec![
             HotZoneBinding::new(
                 HotZonePlace::edge(DockPosition::Top, EdgeOffset::clamped(450)),
-                HotZoneTarget::GlanceHud,
+                HotZoneTarget::Skylight,
             ),
             HotZoneBinding::new(
                 HotZonePlace::edge(DockPosition::Top, EdgeOffset::clamped(550)),
@@ -913,7 +913,7 @@ mod tests {
         // On an extremely narrow 300px output, both cannot fit -> earlier wins.
         let narrow = resolve_hot_zones(&bindings, (300.0, 300.0));
         assert_eq!(narrow.len(), 1);
-        assert_eq!(narrow[0].binding.target, HotZoneTarget::GlanceHud);
+        assert_eq!(narrow[0].binding.target, HotZoneTarget::Skylight);
     }
 
     #[cfg(feature = "serde")]

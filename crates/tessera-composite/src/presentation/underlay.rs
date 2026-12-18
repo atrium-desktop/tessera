@@ -132,7 +132,7 @@ pub enum UnderlayRejectReason {
     CapturePending,
     ScreenshotFreeze,
     SurfaceTransition,
-    Overview,
+    Vista,
     WindowSwitcher,
     MirrorPresent,
     WorkspaceGlow,
@@ -159,7 +159,7 @@ impl UnderlayRejectReason {
             Self::CapturePending => "capture-pending",
             Self::ScreenshotFreeze => "screenshot-freeze",
             Self::SurfaceTransition => "surface-transition",
-            Self::Overview => "overview",
+            Self::Vista => "vista",
             Self::WindowSwitcher => "window-switcher",
             Self::MirrorPresent => "mirror-present",
             Self::WorkspaceGlow => "workspace-glow",
@@ -194,7 +194,7 @@ pub struct UnderlaySceneFacts {
     pub capture_pending: bool,
     pub screenshot_freeze: bool,
     pub transition_pending: bool,
-    pub overview_active: bool,
+    pub vista_active: bool,
     pub window_switcher_active: bool,
     pub mirror_present: bool,
     pub workspace_glow_active: bool,
@@ -338,8 +338,8 @@ pub fn plan_underlay(
     if scene.transition_pending {
         return UnderlayPlan::rejected(UnderlayRejectReason::SurfaceTransition);
     }
-    if scene.overview_active {
-        return UnderlayPlan::rejected(UnderlayRejectReason::Overview);
+    if scene.vista_active {
+        return UnderlayPlan::rejected(UnderlayRejectReason::Vista);
     }
     if scene.window_switcher_active {
         return UnderlayPlan::rejected(UnderlayRejectReason::WindowSwitcher);

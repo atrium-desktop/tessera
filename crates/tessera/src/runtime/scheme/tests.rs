@@ -6,7 +6,7 @@ fn dark_scheme_keeps_the_historical_scene_colors() {
         clear_color(ColorScheme::Dark),
         optics_gfx::rgba(30, 30, 46, 255)
     );
-    assert_eq!(overview_scrim(ColorScheme::Dark), (8, 10, 20));
+    assert_eq!(vista_scrim(ColorScheme::Dark), (8, 10, 20));
     assert_eq!(window_switcher_scrim(ColorScheme::Dark), (5, 7, 12));
     assert_eq!(
         interaction_domain_clear(ColorScheme::Dark),
@@ -21,8 +21,8 @@ fn system_resolves_to_the_dark_fallback() {
         clear_color(ColorScheme::Dark)
     );
     assert_eq!(
-        overview_scrim(ColorScheme::System),
-        overview_scrim(ColorScheme::Dark)
+        vista_scrim(ColorScheme::System),
+        vista_scrim(ColorScheme::Dark)
     );
 }
 

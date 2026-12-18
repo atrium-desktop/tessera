@@ -7,12 +7,12 @@
 //! application captures audio (`microphone_active`). It exists only while one
 //! of them is live and is otherwise absent.
 //!
-//! It sits beside the Glance HUD's largest form at the HUD's Hot Zone mount,
+//! It sits beside the Skylight HUD's largest form at the HUD's Hot Zone mount,
 //! so the place a user looks for status also answers "is anything listening"
 //! and the HUD never covers it.
 //!
 //! The compositor draws it, above every other chrome, in every presentation:
-//! over fullscreen windows, modal prompts, the window switcher, the Overview
+//! over fullscreen windows, modal prompts, the window switcher, the Vista
 //! and the screenshot freeze. An indicator that steps aside is a promise the
 //! desktop cannot keep, so while it is visible it vetoes direct scanout, and
 //! it is part of captured frames.
@@ -34,7 +34,7 @@ use tessera_desktop::window::Window;
 use tessera_desktop::workspace::WorkspaceSnapshot;
 use tessera_i18n::Localizer;
 
-use super::glance::{Anchor, EDGE_INSET, Tone, fill_at, largest_rect};
+use super::skylight_model::{Anchor, EDGE_INSET, Tone, fill_at, largest_rect};
 use crate::component::{Chrome, ChromeEvents, ChromeUpdate};
 
 const DOT: f32 = 8.0;
@@ -224,7 +224,7 @@ impl Chrome for PrivacyIndicator {
             ChromeUpdate::SystemStatus(status) => self.captures = Captures::of(status),
             ChromeUpdate::Appearance(design) => self.design = *design,
             ChromeUpdate::HotZones(policy) => {
-                self.mount = policy.mount_of(HotZoneTarget::GlanceHud);
+                self.mount = policy.mount_of(HotZoneTarget::Skylight);
             }
             _ => {}
         }
@@ -463,7 +463,7 @@ mod tests {
             HotZonePlace::corner(Corner::TopRight),
             HotZonePlace::corner(Corner::BottomRight),
         ] {
-            let mount = Some(HotZoneBinding::new(place, HotZoneTarget::GlanceHud));
+            let mount = Some(HotZoneBinding::new(place, HotZoneTarget::Skylight));
             let rect = placement(mount, captures, DISPLAY, false);
             let hud = largest_rect(mount, DISPLAY);
             let overlaps = rect.x < hud.x + hud.w

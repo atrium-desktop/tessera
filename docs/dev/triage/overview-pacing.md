@@ -20,7 +20,7 @@ after the run. Select the connector carrying the nested window.
 
 ```sh
 tessera --json system frame-stats --watch 100 > /tmp/overview-host.jsonl
-python3 scripts/overview_pacing.py /path/to/nested.sample --backend nested --last 256 \
+python3 scripts/vista_pacing.py /path/to/nested.sample --backend nested --last 256 \
   --host-stats /tmp/overview-host.jsonl --connector eDP-1
 ```
 
@@ -178,7 +178,7 @@ comparisons and expect missing queries when the final slot is never reused.
 
 For a diagnostic run enable CPU, scanout and GPU traces together. Continue
 recording past the last transition to collect delayed queries. Run
-`python3 scripts/overview_pacing.py trace.log eDP-1 --require-gpu` to reject
+`python3 scripts/vista_pacing.py trace.log eDP-1 --require-gpu` to reject
 missing GPU pairs. Each group reports its own `missing_gpu` count.
 `submit_return_margin` measures time left at submission return until the
 first estimated refresh boundary. `post_submit_residual` subtracts the
@@ -209,7 +209,7 @@ the frame TID in `FRAME_TID` and the matching compositor log in `LOG`.
 ```sh
 python3 scripts/overview_i915.py /sys/class/drm/card1/gt/gt0 "$FRAME_TID" \
     --mode all --seconds 15 --period-us 3000 > gt.jsonl
-python3 scripts/overview_pacing.py "$LOG" eDP-1 --require-completion --i915 gt.jsonl
+python3 scripts/vista_pacing.py "$LOG" eDP-1 --require-completion --i915 gt.jsonl
 ```
 
 Use only samples entirely within the first expected refresh period,

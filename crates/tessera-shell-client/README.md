@@ -3,7 +3,7 @@
 `tessera-shell-client` builds `tessera-shell`, the desktop shell process the
 compositor supervises (ADR-0297). It presents the ordinary desktop chrome —
 the Dock, Pivot, the Control Center with its tray, notification toasts,
-system readings, the Glance HUD and the battery barrier — on the compositor's
+system readings, the Skylight HUD and the battery barrier — on the compositor's
 private `tessera_shell_v1` panel role.
 
 ## Responsibilities
@@ -39,7 +39,7 @@ cargo build -p tessera-shell-client --no-default-features \
   --features chrome-dock,chrome-pivot
 ```
 
-Notification toasts, system readings, the Glance HUD and the battery barrier
+Notification toasts, system readings, the Skylight HUD and the battery barrier
 are always present.
 
 ## Boundaries

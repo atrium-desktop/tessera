@@ -220,9 +220,9 @@ impl Localizer {
         )
     }
 
-    /// The Glance HUD's workspace position on its output (ADR-0255).
-    pub fn glance_workspace_position(self, current: usize, total: usize) -> String {
-        let current = self.text_with(Message::GlanceWorkspacePosition, "current", current);
+    /// The Skylight HUD's workspace position on its output (ADR-0255).
+    pub fn skylight_workspace_position(self, current: usize, total: usize) -> String {
+        let current = self.text_with(Message::SkylightWorkspacePosition, "current", current);
         interpolate(&current, "total", total)
     }
 
@@ -358,13 +358,13 @@ mod tests {
         assert_eq!(zh.text(Message::AgentKeyboard), "键盘输入");
         assert_eq!(zh.text(Message::NoActiveAgentWorkspaces), "暂无活动工作区");
         assert_eq!(en.agent_workspace_count(2), "2 workspaces");
-        assert_eq!(en.glance_workspace_position(2, 4), "Workspace 2/4");
+        assert_eq!(en.skylight_workspace_position(2, 4), "Workspace 2/4");
         assert_eq!(en.battery_time_left(40), "40 min left");
         assert_eq!(en.battery_time_left(120), "2 h left");
         assert_eq!(en.battery_time_to_full(135), "Full in 2 h 15 min");
         assert_eq!(zh.battery_time_left(135), "剩余 2 小时 15 分钟");
         assert_eq!(zh.battery_time_to_full(30), "30 分钟后充满");
-        assert_eq!(zh.glance_workspace_position(1, 1), "工作区 1/1");
+        assert_eq!(zh.skylight_workspace_position(1, 1), "工作区 1/1");
         assert_eq!(en.text(Message::QuickControls), "Quick Controls");
         assert_eq!(zh.text(Message::QuickControls), "快捷控制");
         assert_eq!(en.text(Message::NotPlaying), "Not Playing");

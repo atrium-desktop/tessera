@@ -97,7 +97,7 @@ pub enum ShellSurface {
     ControlCenter = 0,
     Pivot = 1,
     Notifications = 2,
-    Glance = 3,
+    Skylight = 3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1187,7 +1187,7 @@ impl crate::Server {
             ShellCommand::Present { surface, mode } => unsafe {
                 let since = match surface {
                     ShellSurface::Notifications => 4,
-                    ShellSurface::Glance => 5,
+                    ShellSurface::Skylight => 5,
                     ShellSurface::ControlCenter | ShellSurface::Pivot => 1,
                 };
                 if ffi::wl_resource_get_version(resource) < since {

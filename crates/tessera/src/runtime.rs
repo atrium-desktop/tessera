@@ -342,14 +342,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // notifications and modal trusted chrome. Directed Interaction Domain capture
     // renders client surfaces directly and therefore never includes this layer.
     shell.add(Box::new(tessera_shell::AgentFeedback::new(device)));
-    // Notification toasts, transient system readings and the Glance HUD are
+    // Notification toasts, transient system readings and the Skylight HUD are
     // presented by the supervised shell client (ADR-0297); the compositor
     // raises readings through `ShellCommand`.
     // Pivot (ADR-0151) runs in the shell client (ADR-0297); key bindings and
     // hot zones address it with `ShellCommand::Present`.
-    // The overview (M9): a modal window/workspace picker over the same live
+    // The vista (M9): a modal window/workspace picker over the same live
     // scene; registered with the modal chrome so it covers ordinary overlays.
-    shell.add(Box::new(tessera_shell::Overview::new()));
+    shell.add(Box::new(tessera_shell::Vista::new()));
     // The Control Center and its SNI tray host run in the shell client
     // (ADR-0297); the compositor addresses it with `ShellCommand::Present`.
     // Interactive screenshot region selector, triggered by the Print key.
@@ -494,7 +494,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     if let Ok(preview) = std::env::var("TESSERA_PREVIEW") {
         match preview.trim().to_ascii_lowercase().as_str() {
-            "overview" => shell.toggle_overview(),
+            "vista" => shell.toggle_vista(),
             "switcher" => shell.start_window_switcher(),
             _ => {}
         }

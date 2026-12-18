@@ -170,7 +170,7 @@ a partial PNG at the requested path.
 
 | Command | Result |
 |---------|--------|
-| `tessera overview` | Toggle the window/workspace overview. |
+| `tessera vista` | Toggle the Vista (window and workspace view). |
 | `tessera quit` | Request compositor shutdown. |
 
 ## JSON Output

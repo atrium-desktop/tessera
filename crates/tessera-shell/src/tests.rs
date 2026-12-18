@@ -1327,11 +1327,11 @@ fn a_backdrop_material_reports_the_bodies_of_the_built_scene() {
 fn default_chrome_shell() -> Shell {
     let mut shell = Shell::headless().unwrap();
     shell.add(Box::new(crate::ControlledWindowGuard::new()));
-    shell.add(Box::new(crate::GlanceHud::new()));
+    shell.add(Box::new(crate::Skylight::new()));
     shell.add(Box::new(crate::Toast::new()));
     #[cfg(feature = "chrome-pivot")]
     shell.add(Box::new(crate::components::pivot::Pivot::new()));
-    shell.add(Box::new(crate::Overview::new()));
+    shell.add(Box::new(crate::Vista::new()));
     #[cfg(feature = "chrome-control-center")]
     shell.add(Box::new(
         crate::components::control_center::ControlCenter::without_sources(),
@@ -1646,7 +1646,7 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
     let center = (960.0, 540.0);
     let dt = 1.0 / 60.0;
 
-    // 1. A Glance HUD reading moment, formerly the system OSD. Its lifetime
+    // 1. A Skylight HUD reading moment, formerly the system OSD. Its lifetime
     // is wall-clock time, not summed frame deltas, so the test waits it out
     // once for both motion modes.
     let mut moments: Vec<(bool, Shell)> = [false, true]
@@ -1654,7 +1654,7 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
         .map(|reduced| {
             let mut shell = Shell::headless().unwrap();
             shell.set_reduced_motion(reduced);
-            shell.add(Box::new(crate::GlanceHud::new()));
+            shell.add(Box::new(crate::Skylight::new()));
             shell.show_osd(crate::component::OsdParams {
                 kind: crate::component::OsdKind::Volume,
                 title: "Volume · 50%".into(),
@@ -1671,9 +1671,9 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
     for (reduced, shell) in &mut moments {
         assert_converges_to_idle(
             if *reduced {
-                "GlanceHud moment(reduced)"
+                "Skylight moment(reduced)"
             } else {
-                "GlanceHud moment"
+                "Skylight moment"
             },
             shell,
             display,
@@ -1683,12 +1683,12 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
         );
     }
 
-    // 2. The Glance HUD card: it waits to be dismissed, then folds away.
+    // 2. The Skylight HUD card: it waits to be dismissed, then folds away.
     for reduced in [false, true] {
         let mut shell = Shell::headless().unwrap();
         shell.set_reduced_motion(reduced);
-        shell.add(Box::new(crate::GlanceHud::new()));
-        shell.toggle_glance_hud();
+        shell.add(Box::new(crate::Skylight::new()));
+        shell.toggle_skylight();
         for _ in 0..30 {
             shell.prepare_frame(&input_at(display, 0.05, center));
             present(&mut shell);
@@ -1701,12 +1701,12 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
             !shell.anim_pending(),
             "a settled card owes no frames between minutes"
         );
-        shell.toggle_glance_hud();
+        shell.toggle_skylight();
         assert_converges_to_idle(
             if reduced {
-                "GlanceHud card(reduced)"
+                "Skylight card(reduced)"
             } else {
-                "GlanceHud card"
+                "Skylight card"
             },
             &mut shell,
             display,
@@ -1738,23 +1738,23 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
         assert_converges_to_idle("Toast", &mut shell, display, center, dt, 60);
     }
 
-    // 4. Overview (open -> close)
+    // 4. Vista (open -> close)
     {
         let mut shell = Shell::headless().unwrap();
-        shell.add(Box::new(crate::Overview::new()));
-        assert_eq!(shell.overview_reveal(), None);
-        shell.toggle_overview();
-        assert!(shell.overview_reveal().is_some());
+        shell.add(Box::new(crate::Vista::new()));
+        assert_eq!(shell.vista_reveal(), None);
+        shell.toggle_vista();
+        assert!(shell.vista_reveal().is_some());
         for _ in 0..10 {
             shell.prepare_frame(&input_at(display, dt, center));
             present(&mut shell);
         }
-        assert!(shell.requires_composition(), "Overview should be visible");
-        shell.toggle_overview();
-        assert!(!shell.overview_active());
-        assert!(shell.overview_reveal().is_some());
-        assert_converges_to_idle("Overview", &mut shell, display, center, dt, 180);
-        assert_eq!(shell.overview_reveal(), None);
+        assert!(shell.requires_composition(), "Vista should be visible");
+        shell.toggle_vista();
+        assert!(!shell.vista_active());
+        assert!(shell.vista_reveal().is_some());
+        assert_converges_to_idle("Vista", &mut shell, display, center, dt, 180);
+        assert_eq!(shell.vista_reveal(), None);
     }
 
     // 5. WindowSwitcher (both immediate cancel at zero visibility and visible fade-out)

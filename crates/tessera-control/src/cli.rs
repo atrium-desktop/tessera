@@ -84,7 +84,7 @@ impl FromStr for Shell {
 
 impl Shell {
     pub fn generate(self, out: &mut dyn Write) {
-        let cmds = "run calc query display window workspace notification journal interaction-domain permissions config system overview events completions quit";
+        let cmds = "run calc query display window workspace notification journal interaction-domain permissions config system vista events completions quit";
         match self {
             Self::Bash => {
                 let _ = writeln!(
@@ -223,7 +223,7 @@ fn main_help() -> String {
        permissions          Manage agent permissions and grants\n  \
        config               Validate or explicitly migrate the local Tessera configuration\n  \
        system               Inspect and control immediate live-system state\n  \
-       overview             Toggle the window/workspace overview\n  \
+       vista             Toggle the window/workspace vista\n  \
        events               Stream coarse compositor state-change events\n  \
        completions          Print shell completions for the given shell to stdout\n  \
        quit                 Request compositor shutdown\n\n\
@@ -348,9 +348,9 @@ fn parse_command(args: &[String]) -> Result<Command, ParseError> {
         "system" => Ok(Command::System {
             command: parse_system(rest)?,
         }),
-        "overview" => {
-            ensure_no_extra(rest, "overview")?;
-            Ok(Command::Overview)
+        "vista" => {
+            ensure_no_extra(rest, "vista")?;
+            Ok(Command::Vista)
         }
         "events" => {
             ensure_no_extra(rest, "events")?;
@@ -1207,7 +1207,7 @@ pub enum Command {
     System {
         command: Option<SystemCmd>,
     },
-    Overview,
+    Vista,
     Events,
     Completions {
         shell: Shell,

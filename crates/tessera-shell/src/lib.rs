@@ -24,8 +24,8 @@ pub use components::notifications::Toast;
 pub use chrome::{
     AgentFeedback, AnnotationAction, AnnotationMode, AnnotationStroke, AnnotationText,
     AnnotationTool, AppPicker, BatteryAlert, CapabilityPrompt, ConfirmPrompt,
-    ControlledWindowGuard, GlanceHud, HotZones, Overview, PrivacyIndicator, ScreenAnnotation,
-    ScreenshotSelector, SecretPrompt, WindowSwitcher,
+    ControlledWindowGuard, HotZones, PrivacyIndicator, ScreenAnnotation, ScreenshotSelector,
+    SecretPrompt, Skylight, Vista, WindowSwitcher,
 };
 
 pub mod accessibility;
@@ -626,7 +626,7 @@ impl Shell {
             || window_switcher_active
             || self.immersive_elsewhere
             || self.components.iter().any(|component| {
-                component.pivot_active() || component.sheet_active() || component.overview_active()
+                component.pivot_active() || component.sheet_active() || component.vista_active()
             });
         let dock_expanded = self.dock_expanded_elsewhere
             || self
@@ -972,16 +972,14 @@ impl Shell {
                     total.right += edge.right;
                     total
                 });
-            // Immersive modal surfaces (Pivot, Control Center, Overview, Window Switcher)
+            // Immersive modal surfaces (Pivot, Control Center, Vista, Window Switcher)
             // own the whole output: persistent decorations floating inside the field
             // hide or shed their transient popovers.
             let immersive_active = modal_active
                 || window_switcher_active
                 || self.immersive_elsewhere
                 || components.iter().any(|component| {
-                    component.pivot_active()
-                        || component.sheet_active()
-                        || component.overview_active()
+                    component.pivot_active() || component.sheet_active() || component.vista_active()
                 });
             let dock_expanded = self.dock_expanded_elsewhere
                 || components.iter().any(|component| component.dock_expanded());

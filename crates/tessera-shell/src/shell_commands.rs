@@ -15,7 +15,7 @@ impl Shell {
     /// Replace the host's snapshot of live toplevels.
     ///
     /// Identity and membership changes always invalidate chrome. Placement
-    /// changes also invalidate an open or closing overview, whose anchors
+    /// changes also invalidate an open or closing vista, whose anchors
     /// follow those positions. Ordinary desktop drags avoid a shell rebuild.
     pub fn set_windows(
         &mut self,
@@ -24,7 +24,7 @@ impl Shell {
         membership_changed: bool,
     ) {
         self.windows = windows;
-        if identity_changed || self.overview_active() || self.overview_progress() > 0.0 {
+        if identity_changed || self.vista_active() || self.vista_progress() > 0.0 {
             self.dirty = true;
         }
         for component in self.components.iter_mut() {
@@ -39,7 +39,7 @@ impl Shell {
     /// Replace the host's workspace-global snapshot of live toplevels — every
     /// mapped window across all workspaces, from `server.all_windows()`. Only
     /// components with a workspace-global strip (the dock) consume it; the
-    /// overview, window switcher, and other chrome keep the visible-set
+    /// vista, window switcher, and other chrome keep the visible-set
     /// [`Self::set_windows`] snapshot.
     ///
     /// Same contract as [`Self::set_windows`]. The dock's strip draws one icon
@@ -180,7 +180,7 @@ impl Shell {
         }
     }
 
-    /// Replace the Interaction Domain authority snapshot and notify the overview and
+    /// Replace the Interaction Domain authority snapshot and notify the vista and
     /// Agent Workspaces before their next frame.
     pub fn set_interaction_domains(&mut self, snapshot: InteractionDomainSnapshot) {
         if self.interaction_domains == snapshot {
@@ -264,8 +264,8 @@ impl Shell {
         std::mem::take(&mut self.events.open_control_center)
     }
 
-    pub fn take_toggle_overview(&mut self) -> bool {
-        std::mem::take(&mut self.events.toggle_overview)
+    pub fn take_toggle_vista(&mut self) -> bool {
+        std::mem::take(&mut self.events.toggle_vista)
     }
 
     /// Drain a pending clipboard copy request from chrome.
@@ -273,50 +273,48 @@ impl Shell {
         self.events.clipboard_copy.take()
     }
 
-    /// Toggle overview mode on the component that owns it (M9). Mirrors
-    /// [`Self::toggle_overview`]: fanned out to every component; static
+    /// Toggle vista mode on the component that owns it (M9). Mirrors
+    /// [`Self::toggle_vista`]: fanned out to every component; static
     /// components ignore it.
-    pub fn toggle_overview(&mut self) {
-        let opening = !self.overview_active();
+    pub fn toggle_vista(&mut self) {
+        let opening = !self.vista_active();
         if opening {
             self.broadcast_command(ChromeCommand::ClosePivot);
             self.close_sheets();
         }
-        self.broadcast_command(ChromeCommand::ToggleOverview);
+        self.broadcast_command(ChromeCommand::ToggleVista);
     }
 
-    /// Signed travel since gesture start, positive toward an open overview.
-    pub fn overview_swipe(&mut self, travel: Option<f32>) {
-        self.broadcast_command(ChromeCommand::OverviewSwipe(travel));
+    /// Signed travel since gesture start, positive toward an open vista.
+    pub fn vista_swipe(&mut self, travel: Option<f32>) {
+        self.broadcast_command(ChromeCommand::VistaSwipe(travel));
     }
 
-    /// Whether overview mode is currently open. The main loop swaps the
-    /// desktop scene for the overview thumbnail grid while this holds or
-    /// the reveal animation is still running (see [`Shell::overview_progress`]).
-    pub fn overview_active(&self) -> bool {
-        self.components.iter().any(|c| c.overview_active())
+    /// Whether vista mode is currently open. The main loop swaps the
+    /// desktop scene for the vista thumbnail grid while this holds or
+    /// the reveal animation is still running (see [`Shell::vista_progress`]).
+    pub fn vista_active(&self) -> bool {
+        self.components.iter().any(|c| c.vista_active())
     }
 
-    /// The overview's reveal progress (0 = hidden, 1 = fully open), the
+    /// The vista's reveal progress (0 = hidden, 1 = fully open), the
     /// maximum across components. Drives the thumbnail pass fly-in.
-    pub fn overview_progress(&self) -> f32 {
+    pub fn vista_progress(&self) -> f32 {
         self.components
             .iter()
-            .map(|c| c.overview_progress())
+            .map(|c| c.vista_progress())
             .fold(0.0_f32, f32::max)
     }
 
-    /// A newly opened overview owns its first frame even at zero progress.
+    /// A newly opened vista owns its first frame even at zero progress.
     /// Closing releases input before the final preview has left the output.
-    pub fn overview_reveal(&self) -> Option<f32> {
-        let progress = self.overview_progress();
-        (self.overview_active() || progress > 0.001).then_some(progress)
+    pub fn vista_reveal(&self) -> Option<f32> {
+        let progress = self.vista_progress();
+        (self.vista_active() || progress > 0.001).then_some(progress)
     }
 
-    pub fn overview_layout(
-        &self,
-    ) -> Option<std::sync::Arc<crate::layout::overview::OverviewLayout>> {
-        self.components.iter().find_map(|c| c.overview_layout())
+    pub fn vista_layout(&self) -> Option<std::sync::Arc<crate::layout::vista::VistaLayout>> {
+        self.components.iter().find_map(|c| c.vista_layout())
     }
 
     /// Deliver each button change and drag sample in host event order.
@@ -335,7 +333,7 @@ impl Shell {
                 && !self.window_switcher_active()
                 && !self.exclusive_presentation_active()
                 && !self.components.iter().any(|c| {
-                    c.modal_active() || c.overview_active() || c.pivot_active() || c.sheet_active()
+                    c.modal_active() || c.vista_active() || c.pivot_active() || c.sheet_active()
                 })
         });
         let command = ChromeCommand::HotZonePointer {
@@ -374,21 +372,21 @@ impl Shell {
         self.dirty = true;
     }
 
-    /// Pin the Glance card open, or close it if it is pinned (ADR-0312).
-    pub fn toggle_glance_hud(&mut self) {
-        self.broadcast_command(ChromeCommand::ToggleGlanceHud);
+    /// Pin the Skylight card open, or close it if it is pinned (ADR-0312).
+    pub fn toggle_skylight(&mut self) {
+        self.broadcast_command(ChromeCommand::ToggleSkylight);
         self.dirty = true;
     }
 
-    /// Pin the Glance card open (ADR-0312).
-    pub fn open_glance_hud(&mut self) {
-        self.broadcast_command(ChromeCommand::OpenGlanceHud);
+    /// Pin the Skylight card open (ADR-0312).
+    pub fn open_skylight(&mut self) {
+        self.broadcast_command(ChromeCommand::OpenSkylight);
         self.dirty = true;
     }
 
-    /// Close the Glance card (ADR-0312).
-    pub fn close_glance_hud(&mut self) {
-        self.broadcast_command(ChromeCommand::CloseGlanceHud);
+    /// Close the Skylight card (ADR-0312).
+    pub fn close_skylight(&mut self) {
+        self.broadcast_command(ChromeCommand::CloseSkylight);
         self.dirty = true;
     }
 
@@ -440,7 +438,7 @@ impl Shell {
     fn present_sheet(&mut self, command: ChromeCommand<'_>) {
         if !self.sheet_active() {
             self.broadcast_command(ChromeCommand::ClosePivot);
-            self.broadcast_command(ChromeCommand::CloseOverview);
+            self.broadcast_command(ChromeCommand::CloseVista);
         }
         self.broadcast_command(command);
         self.dismiss_banners_in_history();
@@ -568,9 +566,9 @@ impl Shell {
             .any(|component| component.exclusive_presentation_active())
     }
 
-    /// Window id the overview asked to focus this frame, if any.
-    pub fn take_overview_pick(&mut self) -> Option<tessera_desktop::window::WindowId> {
-        self.events.overview_pick.take()
+    /// Window id the vista asked to focus this frame, if any.
+    pub fn take_vista_pick(&mut self) -> Option<tessera_desktop::window::WindowId> {
+        self.events.vista_pick.take()
     }
 
     /// Window clicked in the held-modifier switcher, if any.
@@ -583,9 +581,9 @@ impl Shell {
         std::mem::take(&mut self.events.window_switcher_cancel)
     }
 
-    /// Workspace id the overview's rail asked to switch to, if any.
-    pub fn take_overview_switch(&mut self) -> Option<tessera_desktop::workspace::WorkspaceId> {
-        self.events.overview_switch.take()
+    /// Workspace id the vista's rail asked to switch to, if any.
+    pub fn take_vista_switch(&mut self) -> Option<tessera_desktop::workspace::WorkspaceId> {
+        self.events.vista_switch.take()
     }
 
     /// Open the screenshot region selector. No-op if no selector component is
@@ -614,16 +612,24 @@ impl Shell {
         self.broadcast_command(ChromeCommand::Annotation(crate::AnnotationAction::Destroy));
     }
 
-    /// Open an interactive picker session for a portal IPC request
-    /// (ADR-0054). No-op if no picker component is registered.
+    /// Open an interactive frozen-frame picker session (`Region` or `Pixel`).
     pub fn start_pick(&mut self, mode: PickerMode) {
         self.broadcast_command(ChromeCommand::StartPick(mode));
     }
 
-    /// Force-close any IPC picker session (requester gone); the Print-key
-    /// flow is unaffected.
+    /// Open Vista in live three-tier ScreenCast pick mode (`Window`, `Output`,
+    /// or `Workspace`) without freezing the desktop.
+    pub fn start_vista_pick(&mut self, mode: crate::component::VistaPickMode) {
+        self.broadcast_command(ChromeCommand::ClosePivot);
+        self.close_sheets();
+        self.broadcast_command(ChromeCommand::StartVistaPick(mode));
+    }
+
+    /// Force-close any IPC picker session (frozen screenshot picker or Vista
+    /// pick mode); the Print-key flow is unaffected.
     pub fn cancel_pick(&mut self) {
         self.broadcast_command(ChromeCommand::CancelPick);
+        self.broadcast_command(ChromeCommand::CancelVistaPick);
     }
 
     /// Region the screenshot selector asked to capture this frame, if any.
@@ -636,10 +642,14 @@ impl Shell {
         self.events.picked_point.take()
     }
 
-    /// Window id the window picker was clicked on this frame, if any
-    /// (ADR-0054).
+    /// Window id picked in Vista pick mode this frame, if any.
     pub fn take_picked_window(&mut self) -> Option<tessera_desktop::window::WindowId> {
         self.events.picked_window.take()
+    }
+
+    /// Workspace id picked in Vista pick mode this frame, if any.
+    pub fn take_picked_workspace(&mut self) -> Option<tessera_desktop::workspace::WorkspaceId> {
+        self.events.picked_workspace.take()
     }
 
     /// Whether the window-picker user chose the whole output this frame.

@@ -239,7 +239,7 @@ Candidate policy rejection labels come from
 | `capture-pending` | Screenshot/stream/Interaction Domain capture is active | Stop capture and retry |
 | `screenshot-freeze` | Freeze session owns the frame | Close the selector/freeze session |
 | `surface-transition` | A window/workspace transition is active | Wait for it to settle |
-| `overview` / `window-switcher` | A compositor surface owns the scene | Close it |
+| `vista` / `window-switcher` | A compositor surface owns the scene | Close it |
 | `no-candidate` | No eligible toplevel was gathered | Check the window is mapped and visible |
 | `candidate-mismatch` | Candidate surface does not belong to the selected window | Report a bug |
 | `not-topmost` | Another toplevel is above the candidate | Raise the candidate |

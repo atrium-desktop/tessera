@@ -30,7 +30,7 @@ pub enum OverlayRejectReason {
     CapturePending,
     ScreenshotFreeze,
     SurfaceTransition,
-    Overview,
+    Vista,
     WindowSwitcher,
     WorkspaceGlow,
     Annotation,
@@ -59,7 +59,7 @@ impl OverlayRejectReason {
             Self::CapturePending => "capture-pending",
             Self::ScreenshotFreeze => "screenshot-freeze",
             Self::SurfaceTransition => "surface-transition",
-            Self::Overview => "overview",
+            Self::Vista => "vista",
             Self::WindowSwitcher => "window-switcher",
             Self::WorkspaceGlow => "workspace-glow",
             Self::Annotation => "annotation",
@@ -100,7 +100,7 @@ pub struct OverlaySceneFacts {
     pub capture_pending: bool,
     pub screenshot_freeze: bool,
     pub transition_pending: bool,
-    pub overview_active: bool,
+    pub vista_active: bool,
     pub window_switcher_active: bool,
     pub workspace_glow_active: bool,
     pub annotation_active: bool,
@@ -426,8 +426,8 @@ pub fn plan_overlay(
     if scene.transition_pending {
         return OverlayPlan::composite(OverlayRejectReason::SurfaceTransition, plausible_candidate);
     }
-    if scene.overview_active {
-        return OverlayPlan::composite(OverlayRejectReason::Overview, plausible_candidate);
+    if scene.vista_active {
+        return OverlayPlan::composite(OverlayRejectReason::Vista, plausible_candidate);
     }
     if scene.window_switcher_active {
         return OverlayPlan::composite(OverlayRejectReason::WindowSwitcher, plausible_candidate);

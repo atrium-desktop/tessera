@@ -90,9 +90,14 @@ const INTERPOLATIONS: &[(&str, &str, &[&str])] = &[
     ("osd_battery_low", "osd_battery_critical", &["percent"]),
     ("audio_output", "osd_audio_output", &["name"]),
     (
-        "glance_workspace_position",
-        "glance_workspace_position",
+        "skylight_workspace_position",
+        "skylight_workspace_position",
         &["current", "total"],
+    ),
+    (
+        "vista_pick_workspace_n",
+        "vista_pick_workspace_n",
+        &["index"],
     ),
     (
         "material_drawn_as",

@@ -424,7 +424,7 @@ pub enum Action {
     SessionQuit,
     SessionInhibitIdle,
     SessionSetWallpaper,
-    SessionToggleOverview,
+    SessionToggleVista,
     SessionPromptUser {
         kind: PromptKind,
     },

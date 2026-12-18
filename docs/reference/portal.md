@@ -11,7 +11,7 @@ D-Bus as needed.
 | Item | Value |
 |------|-------|
 | Source repository | `https://github.com/atrium-desktop/xdg-desktop-portal-atrium` |
-| Release compatibility | Portal `v0.0.38` speaks Tessera IPC protocol 32 and negotiates down to 24. The [Portal compatibility reference](https://github.com/atrium-desktop/xdg-desktop-portal-atrium/blob/main/docs/reference/compatibility.md) lists the exact Tessera releases each Portal line serves and is authoritative |
+| Release compatibility | Portal speaks Tessera IPC protocol 45 and negotiates down to 24. The [Portal compatibility reference](https://github.com/atrium-desktop/xdg-desktop-portal-atrium/blob/main/docs/reference/compatibility.md) lists the exact Tessera releases each Portal line serves and is authoritative |
 | Distribution package | `xdg-desktop-portal-atrium` |
 | Backend executable | `/usr/libexec/xdg-desktop-portal-atrium` by default; distributions may configure `libexecdir` |
 | FileChooser prompter | `/usr/libexec/atrium-portal-prompter` by default; distributions may configure `libexecdir` |

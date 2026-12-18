@@ -36,6 +36,7 @@ impl ControlCenter {
             h: (rect.h - layout::CARD_PAD * 2.0).max(1.0),
         };
         let mut y = inner.y;
+        let mut remaining_h = inner.h;
         self.render_header(
             f,
             Rect {
@@ -49,7 +50,9 @@ impl ControlCenter {
         if !self.open {
             return;
         }
-        y += HEADER_H + layout::SECTION_GAP;
+        let header_step = HEADER_H + layout::SECTION_GAP;
+        y += header_step;
+        remaining_h -= header_step;
         if self.session_open {
             self.render_session_strip(
                 f,
@@ -61,11 +64,13 @@ impl ControlCenter {
                 i18n,
                 out,
             );
-            y += SESSION_STRIP_H + layout::SECTION_GAP;
+            let strip_step = SESSION_STRIP_H + layout::SECTION_GAP;
+            y += strip_step;
+            remaining_h -= strip_step;
         }
         let body = Rect {
             y,
-            h: (inner.y + inner.h - y).max(1.0),
+            h: remaining_h.max(1.0),
             ..inner
         };
         match self.page {
@@ -102,33 +107,38 @@ impl ControlCenter {
         } else {
             content.w
         };
+        let render_sections = |this: &mut Self, f: &mut Frame, out: &mut ChromeEvents| {
+            f.column()
+                .with_opts(&LayoutOpts {
+                    width: column_w,
+                    gap: layout::SECTION_GAP,
+                    cross: Align::Stretch,
+                    ..Default::default()
+                })
+                .show(|f| {
+                    this.render_toggle_grid(f, column_w, i18n, out);
+                    this.render_faders(f, column_w, hud, type_scale, i18n, out);
+                    if this.now_playing.available {
+                        this.render_bento_media_card(f, column_w, hud, type_scale, i18n);
+                    }
+                });
+        };
         f.place(
             "control-center-main",
             &chrome_place(content, transparent()),
             |f| {
-                f.column()
-                    .with_opts(&sized(content.w, content.h))
-                    .show(|f| {
-                        f.flex(1.0);
-                        f.scroll("control-center-main-scroll", |f| {
-                            f.column()
-                                .with_opts(&LayoutOpts {
-                                    width: column_w,
-                                    gap: layout::SECTION_GAP,
-                                    cross: Align::Stretch,
-                                    ..Default::default()
-                                })
-                                .show(|f| {
-                                    self.render_toggle_grid(f, column_w, i18n, out);
-                                    self.render_faders(f, column_w, hud, type_scale, i18n, out);
-                                    if self.now_playing.available {
-                                        self.render_bento_media_card(
-                                            f, column_w, hud, type_scale, i18n,
-                                        );
-                                    }
-                                });
+                if scrolls {
+                    f.column()
+                        .with_opts(&sized(content.w, content.h))
+                        .show(|f| {
+                            f.flex(1.0);
+                            f.scroll("control-center-main-scroll", |f| {
+                                render_sections(self, f, out);
+                            });
                         });
-                    });
+                } else {
+                    render_sections(self, f, out);
+                }
             },
         );
         f.set_theme(original);

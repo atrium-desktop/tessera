@@ -4,7 +4,7 @@
 rendering invariants. Use the ordinary desktop automation suite for pixel
 correctness. Use the single ignored profile below for pacing. The driver owns
 the isolated compositor, the scene client owns pixels and commits, and
-[overview_pacing.py](../../../scripts/overview_pacing.py) interprets traces
+[vista_pacing.py](../../../scripts/vista_pacing.py) interprets traces
 offline. The profile never switches VTs.
 
 ## Prepare on the desktop
@@ -110,10 +110,10 @@ filters to consecutive moving frames. A render report with `--last` further
 limits intervals without changing the header counters.
 
 ```bash
-python3 scripts/overview_pacing.py "$sample" --backend headless
-python3 scripts/overview_pacing.py "$sample" --backend nested
-python3 scripts/overview_pacing.py "$sample" "$TESSERA_PROFILE_CONNECTOR"
-python3 scripts/overview_pacing.py "$sample" "$TESSERA_PROFILE_CONNECTOR" --require-completion --require-iterations --require-gpu --require-uploads
+python3 scripts/vista_pacing.py "$sample" --backend headless
+python3 scripts/vista_pacing.py "$sample" --backend nested
+python3 scripts/vista_pacing.py "$sample" "$TESSERA_PROFILE_CONNECTOR"
+python3 scripts/vista_pacing.py "$sample" "$TESSERA_PROFILE_CONNECTOR" --require-completion --require-iterations --require-gpu --require-uploads
 ```
 
 Choose one command in order for headless, either nested backend, lightweight

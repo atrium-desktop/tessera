@@ -106,7 +106,7 @@ Workspaces are the second axis where the field diverges sharply.
 
 - **GNOME** uses dynamic workspaces: a new empty one is always available, and
   the set grows and shrinks with use. Workspaces live on a single global
-  vertical list, shown in the overview.
+  vertical list, shown in Vista.
 - **KDE Plasma** adds **Activities**: separate, named working contexts, each
   with its own virtual desktops, panels, and recently used apps. Activities
   are a heavier concept than workspaces.

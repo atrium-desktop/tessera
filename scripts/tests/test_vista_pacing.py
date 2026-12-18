@@ -1,18 +1,18 @@
 import json
 import unittest
 
-from overview_pacing import measure, render_pacing
+from vista_pacing import measure, render_pacing
 
 
 def sample(frame, seq, stamp, interval, output="eDP-1", crtc=1, progress=0.5):
     return [
-        f"tessera::cpu_frame: frame={frame} host_entry_mono_us=1 output={output} overview={progress}",
+        f"tessera::cpu_frame: frame={frame} host_entry_mono_us=1 output={output} vista={progress}",
         f"tessera::scanout: crtc={crtc} flip_sequence={seq} flip_time_us={stamp} frame={frame} "
         f"interval_us=Some({interval}) connector={output} clock=monotonic",
     ]
 
 
-class OverviewPacingTests(unittest.TestCase):
+class VistaPacingTests(unittest.TestCase):
     def test_completion_bands_use_unrounded_first_boundary_and_both_outcomes(self):
         trace = sample(1, 1, 1000, 0)
         for frame, seq, stamp, interval, returned, ready in [
@@ -320,7 +320,7 @@ def rendered(frame, start, progress, event=None):
     if event:
         lines.append(f"tessera::pacing: callback=arm mono_us={start + 900}")
     lines.append(
-        f"tessera::cpu_frame: stage=submitted overview={progress} "
+        f"tessera::cpu_frame: stage=submitted vista={progress} "
         "continuing=true total_us=1000 budget_us=8333"
     )
     if event:
@@ -334,14 +334,14 @@ class RenderPacingTests(unittest.TestCase):
                    "active": 1, "client_commits": [300], "elapsed_us": 5000000}
 
         def header(**changes):
-            return "overview-profile-v1 " + json.dumps(profile | changes)
+            return "vista-profile-v1 " + json.dumps(profile | changes)
 
         trace = sample(1, 1, 1000, 0) + sample(2, 2, 9000, 8000)
         self.assertEqual(measure([header()] + trace, "eDP-1")["profile"], profile)
         self.assertNotIn("profile", measure(trace, "eDP-1"))
         for invalid in [header(backend="nested"), header(connector="DP-2"),
                         header(client_commits=[0]), header(active=2), header(elapsed_us=0),
-                        header(active=True), "overview-profile-v2 {}"]:
+                        header(active=True), "vista-profile-v2 {}"]:
             with self.assertRaises(ValueError):
                 measure([invalid] + trace, "eDP-1")
         with self.assertRaises(ValueError):

@@ -27,10 +27,11 @@ use super::transport::{
 pub struct OffscreenStreamDrive<'a> {
     pub now: Instant,
     pub device: &'a optics_gfx::Device,
-    /// The window-set and output-revision signatures at this drive:
-    /// `(membership, placement, outputs_revision)`. Geometry re-resolution is
-    /// gated on them, so a title change never re-resolves an offscreen stream.
-    pub signature: (u64, u64, u64),
+    /// The window-set, output-revision, and workspace signatures at this drive:
+    /// `(membership, placement, outputs_revision, workspace_sig)`. Geometry
+    /// re-resolution is gated on them, so a title change never re-resolves an
+    /// offscreen stream.
+    pub signature: (u64, u64, u64, u64),
     /// Resolve an offscreen target's live geometry (window or virtual output).
     /// `Err` ends the stream with its reason.
     pub resolve_geometry: &'a mut dyn FnMut(&OffscreenTarget) -> Result<OffscreenGeometry, String>,
@@ -45,6 +46,10 @@ pub struct OffscreenStreamDrive<'a> {
     pub tree_damage: &'a mut dyn FnMut(u64, &OffscreenTarget) -> ClientDamage,
     /// The theme cursor, when one is currently drawable.
     pub cursor_state: Option<CaptureCursorState>,
+    /// Whether the physical pointer belongs to this offscreen target right now
+    /// (always true for windows and virtual outputs; for workspaces, only when
+    /// the workspace is currently active on its output).
+    pub target_cursor_active: &'a mut dyn FnMut(&OffscreenTarget) -> bool,
     /// The opaque clear colour for offscreen frames.
     pub clear: u32,
     /// The capture security generation snapshot at render time.
@@ -60,6 +65,7 @@ pub struct OffscreenDriveEffects {
     pub ended: Vec<(u64, String)>,
     pub frozen: Vec<(u64, u32, u32)>,
     pub rendered_virtual_outputs: Vec<String>,
+    pub rendered_workspaces: Vec<tessera_primitives::WorkspaceId>,
 }
 
 impl OutputStreams {
@@ -83,6 +89,7 @@ impl OutputStreams {
             tree_generations,
             tree_damage,
             cursor_state,
+            target_cursor_active,
             clear,
             security_generation,
             painter,
@@ -145,12 +152,11 @@ impl OutputStreams {
             });
 
             let cursor_draw = (stream.cursor
-                == tessera_primitives::stream::StreamCursorMode::Embedded)
-                .then_some(cursor_state.as_ref())
-                .flatten()
-                .and_then(|state| {
-                    window_stream_cursor(state, geometry.origin, geometry.logical_size)
-                });
+                == tessera_primitives::stream::StreamCursorMode::Embedded
+                && target_cursor_active(&target))
+            .then_some(cursor_state.as_ref())
+            .flatten()
+            .and_then(|state| window_stream_cursor(state, geometry.origin, geometry.logical_size));
 
             // Dirty check: the scene's content generations and cursor position against
             // the last rendered snapshot. A re-render of a clean scene happens only
@@ -206,10 +212,18 @@ impl OutputStreams {
                                 damage: sampled,
                             };
                             stream.last_frame = Some(now);
-                            if let OffscreenTarget::VirtualOutput(ref conn) = target
-                                && !effects.rendered_virtual_outputs.contains(conn)
-                            {
-                                effects.rendered_virtual_outputs.push(conn.clone());
+                            match target {
+                                OffscreenTarget::VirtualOutput(ref conn)
+                                    if !effects.rendered_virtual_outputs.contains(conn) =>
+                                {
+                                    effects.rendered_virtual_outputs.push(conn.clone());
+                                }
+                                OffscreenTarget::Workspace(wid)
+                                    if !effects.rendered_workspaces.contains(&wid) =>
+                                {
+                                    effects.rendered_workspaces.push(wid);
+                                }
+                                _ => {}
                             }
                         }
                         Err(reason) => {
@@ -269,10 +283,18 @@ impl OutputStreams {
                             offscreen.dirty = false;
                             stream.sequence += 1;
                             stream.last_frame = Some(now);
-                            if let OffscreenTarget::VirtualOutput(ref conn) = target
-                                && !effects.rendered_virtual_outputs.contains(conn)
-                            {
-                                effects.rendered_virtual_outputs.push(conn.clone());
+                            match target {
+                                OffscreenTarget::VirtualOutput(ref conn)
+                                    if !effects.rendered_virtual_outputs.contains(conn) =>
+                                {
+                                    effects.rendered_virtual_outputs.push(conn.clone());
+                                }
+                                OffscreenTarget::Workspace(wid)
+                                    if !effects.rendered_workspaces.contains(&wid) =>
+                                {
+                                    effects.rendered_workspaces.push(wid);
+                                }
+                                _ => {}
                             }
                         }
                         Err(BlitFailure::Retryable(reason)) => {
