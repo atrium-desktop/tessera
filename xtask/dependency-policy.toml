@@ -87,7 +87,7 @@ build = []
 dev = []
 
 # Backend-neutral network vocabulary and the compositor <-> service protocol
-# (ADR-0242). Pure: zbus and system D-Bus are deliberately absent.
+# (ADR-0242). Pure: D-Bus and system daemon access are deliberately absent.
 [tessera-network]
 normal = ["libc", "serde", "serde_json", "tessera-desktop", "zeroize"]
 build = []

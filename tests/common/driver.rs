@@ -533,10 +533,6 @@ impl DesktopDriver {
         &self.primary_connector
     }
 
-    pub fn primary_scale(&self) -> f32 {
-        self.primary_scale
-    }
-
     pub fn trace_offset(&self) -> u64 {
         fs::metadata(&self.log_path).unwrap().len()
     }

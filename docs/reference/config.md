@@ -36,11 +36,13 @@ untouched.
 | `[hot_zones]` | table | Dock, Glance HUD, Overview, Control Center and Notifications zones, 48 px proximity; 140 ms dwell | Screen-edge and corner triggers that summon chrome surfaces. See [Hot Zones](#hot-zones). |
 | `[ui]` | table | `hicolor` icons, `default` 24 px cursor, borderless windows, full motion | Desktop-wide UI and window-presentation policy. See [UI](#ui). |
 | `[input.keyboard]`, `[input.mouse]`, `[input.touchpad]`, `[[input.mapping]]` | tables | repeat 25/250 ms, neutral mouse, natural touchpad, no bindings | Keyboard repeat, mouse/touchpad motion, and absolute-device output bindings. See [Input](#input). |
+| `[input_method]` | table | `enabled = true`, `command = []` | Supervised Wayland input-method daemon (`zwp_input_method_manager_v2` / `zwp_virtual_keyboard_manager_v1`; [ADR-0307](../adr/0307-supervised-wayland-input-method-capability-handoff.md)). See [Input Method](#input-method). |
 | `[wallpaper]` | table | built-in image | Image, video, 3D, or multi-plane parallax wallpaper. See [Wallpaper](#wallpaper). |
 | `[lock_screen]` | table | cinematic layout, built-in lock artwork | Lock-screen composition and independently selected background. See [Lock Screen](#lock-screen). |
 | `[idle]` | table | dim 5 min, lock 10 min, display off 11 min, suspend 30 min | Ordered inactivity, session-lock, display-power, and suspend policy. See [Idle and Locking](#idle-and-locking). |
 | `[sounds]` | table | 50% gain | [System sounds](#system-sounds) |
 | `[battery]` | table | warn at 20% and 5% | Low-battery warning thresholds. See [Battery](#battery). |
+| `[night_light]` | table | disabled, 3400 K, 21:00–07:00 | Scheduled or manual warm color-temperature shift. See [Night Light](#night-light). |
 | `[cast]` | table | validated 720p30 formats, desktop source, source opening, audio off, 30 fps, ports 7236/19000 | Out-of-process Miracast service: formats, source, pacing, ports, audio, and timeouts. See [Cast](#cast). |
 | `[network]` | table | `backend = "auto"` | Station-network service backend: prefer NetworkManager, with iwd as the fallback when NetworkManager is not running. See [Network](#network). |
 | `[[output]]` | array of tables | none | Per-connector display policy: extend or mirror, source, mode, scale, position, transform, primary. See [Outputs](#outputs). |
@@ -51,6 +53,7 @@ untouched.
 | `[appearance]` | table | system color scheme, normal contrast, opaque material, standard fonts and scale | Desktop-wide color, contrast, chrome material, and typography preferences. See [Appearance](#appearance). |
 | `[agent]` | table | lockdown on | Agent authorization policy: whether unpaired connections keep privileged capabilities. See [Agent Authorization](#agent-authorization). |
 | `[audit]` | table | `capacity = 4096` | In-memory FIFO ring buffer backing the unified observability event bus. See [Audit (Observability Event Bus)](#audit-observability-event-bus). |
+| `[ipc]` | table | built-in scope policies | Optional named IPC scopes and capability limits. See [IPC](#ipc). |
 | `[interaction_domain_sandbox]` | table | default deny | Process-resource budgets for new Interaction Domain application launches; network and host files remain isolated. See [Interaction Domain Sandbox](#interaction-domain-sandbox). |
 
 ## Environment
@@ -1344,6 +1347,23 @@ fingers = 4
 axis = "vertical"
 action = "overview"
 ```
+
+## Input Method
+
+Configures the supervised Wayland input-method daemon launched over a
+pre-authenticated `WAYLAND_SOCKET`
+([ADR-0307](../adr/0307-supervised-wayland-input-method-capability-handoff.md)).
+The compositor grants `zwp_input_method_manager_v2` and
+`zwp_virtual_keyboard_manager_v1` exclusively to this supervised process while
+keeping the public `WAYLAND_DISPLAY` socket fail-closed.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | boolean | `true` | Enable or disable launching the supervised input-method daemon without clearing `command`. |
+| `command` | array of strings | `[]` | Executable and arguments (`argv`) of the Wayland input-method daemon (for example `["typio"]`). An empty list disables launch. |
+
+See [How to Configure a Wayland Input Method](../how-to/wayland-input-method.md)
+for setup and verification.
 
 ## Example
 

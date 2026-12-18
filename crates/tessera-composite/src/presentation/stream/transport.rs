@@ -296,7 +296,11 @@ pub fn enumerate_slot_ring(
         }
         *slot_fd = Some(dmabuf.fd);
     }
-    let stride = stride.expect("the slot ring exported at least one slot");
+    let stride = stride.ok_or_else(|| "capture slot ring exported no slots".to_owned())?;
+    let fds = fds
+        .into_iter()
+        .map(|fd| fd.ok_or_else(|| "capture ring slot was not exported".to_owned()))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(DmabufCapture {
         surface,
         canvas,
@@ -304,10 +308,7 @@ pub fn enumerate_slot_ring(
         table: tessera_primitives::stream::StreamSlotTable {
             stride,
             byte_len: u64::from(stride) * u64::from(height),
-            fds: fds
-                .into_iter()
-                .map(|fd| fd.expect("every ring slot exported"))
-                .collect(),
+            fds,
         },
     })
 }

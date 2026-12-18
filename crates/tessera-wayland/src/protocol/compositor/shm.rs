@@ -51,7 +51,9 @@ pub(super) fn copy_shm_rows(
         if xrgb {
             copy_xrgb(dst, src);
         } else {
-            dst.copy_from_slice(src);
+            for (d, s) in dst.iter_mut().zip(src) {
+                *d = *s;
+            }
         }
     }
 }
@@ -380,9 +382,7 @@ pub(super) unsafe fn apply_committed_buffer(
                         } else {
                             SnapshotRepair::Full
                         };
-                        let snapshot_start =
-                            log::log_enabled!(target: "tessera.damage.shm", log::Level::Trace)
-                                .then(std::time::Instant::now);
+                        let snapshot_start = std::time::Instant::now();
                         let copy = repair.coalesce_full(&geometry, w, h);
                         let full = matches!(copy, SnapshotRepair::Full);
                         let allocator = (*rec)
@@ -406,7 +406,37 @@ pub(super) unsafe fn apply_committed_buffer(
                             }
                             ffi::wl_shm_buffer_end_access(shm);
                         });
-                        let snapshot_elapsed = snapshot_start.map(|start| start.elapsed());
+                        let snapshot_elapsed = snapshot_start.elapsed();
+                        if snapshot_elapsed >= std::time::Duration::from_millis(16) {
+                            use std::sync::atomic::{AtomicU64, Ordering};
+                            static LAST_WARN_MS: AtomicU64 = AtomicU64::new(0);
+                            static SUPPRESSED: AtomicU64 = AtomicU64::new(0);
+                            let now_ms = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_millis() as u64);
+                            let prev_ms = LAST_WARN_MS.load(Ordering::Relaxed);
+                            if now_ms.saturating_sub(prev_ms) >= 5_000
+                                && LAST_WARN_MS
+                                    .compare_exchange(
+                                        prev_ms,
+                                        now_ms,
+                                        Ordering::Relaxed,
+                                        Ordering::Relaxed,
+                                    )
+                                    .is_ok()
+                            {
+                                let suppressed = SUPPRESSED.swap(0, Ordering::Relaxed);
+                                log::warn!(
+                                    "wayland: slow SHM snapshot repair took {:?} for {}x{} (full={full}, surface={:#x}, suppressed={suppressed})",
+                                    snapshot_elapsed,
+                                    w,
+                                    h,
+                                    (*rec).resource as usize,
+                                );
+                            } else {
+                                SUPPRESSED.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
                         let damage = retire_staged_dmabuf(rec);
                         retire_surface_buffer(rec);
                         accumulate_committed_damage(&mut *rec, &damage.rects, damage.full);
@@ -458,7 +488,7 @@ pub(super) unsafe fn apply_committed_buffer(
                                 surface_rects,
                                 buffer_rects,
                                 mapped,
-                                snapshot_elapsed.unwrap_or_default().as_micros(),
+                                snapshot_elapsed.as_micros(),
                             );
                         }
                     }

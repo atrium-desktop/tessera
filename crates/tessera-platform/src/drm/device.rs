@@ -9,22 +9,7 @@ pub(super) use commit::hdr_output_metadata_bytes_for;
 pub(super) use commit::sdr_white_nits_for_output;
 
 use super::*;
-use crate::sync::{CompletionFence, merge_completions, merge_sync_fences};
-
-/// Whether a KMS atomic commit returned an `OUT_FENCE_PTR` descriptor for every
-/// CRTC included in `targets` (ADR-0264).
-///
-/// Subset commits (`present_scanout`, single-group `present_render_targets`,
-/// `present_to`) only attach `OUT_FENCE_PTR` to `targets`, so completeness is
-/// checked against `targets.len()`, never against the display set's total
-/// output count.
-pub(super) fn out_fences_complete(
-    use_out_fences: bool,
-    collected_fences: usize,
-    target_count: usize,
-) -> bool {
-    use_out_fences && target_count > 0 && collected_fences == target_count
-}
+use crate::sync::{CompletionFence, merge_completions};
 
 /// Whether `commit_scanout` may attach the requested per-output overlay/underlay
 /// planes (`overlay_targets`) given the commit's `source` and `targets` slice
@@ -61,15 +46,6 @@ pub(super) fn scanout_formats_support(
     formats
         .get(&fourcc)
         .is_some_and(|modifiers| modifiers.contains(&modifier))
-}
-
-fn close_raw_fences(fences: &mut [i32]) {
-    for fence in fences {
-        if *fence >= 0 {
-            unsafe { libc::close(*fence) };
-            *fence = -1;
-        }
-    }
 }
 
 /// Whether a scanout carrying a producer acquire fence may be committed to
@@ -485,11 +461,10 @@ impl DrmBackend {
                     width,
                     height
                 ),
-                (None, None) => log::info!(
+                (None, _) => log::info!(
                     "drm: {} has no physical-size metadata; using scale 1.00",
                     output.name
                 ),
-                (None, Some(_)) => unreachable!("PPI requires physical dimensions"),
             }
         }
         let cursor_planes = displays
@@ -1275,9 +1250,9 @@ impl DrmBackend {
     /// source/destination is temporarily replaced with the target's full mode,
     /// and the complete group is committed once. KMS therefore flips the group
     /// at one atomic boundary without reintroducing a union framebuffer.
-    /// Returns the merged KMS `OUT_FENCE_PTR` when reclaiming a direct-scanned
-    /// client plane so retired client buffers can be released accurately
-    /// (ADR-0250, ADR-0264, `[INV-ARCH-159]`).
+    /// Returns a KMS page-flip completion receipt (`CompletionFence::Display`)
+    /// when reclaiming a direct-scanned client plane so retired client buffers
+    /// release accurately at vblank (ADR-0250, `[INV-ARCH-159]`).
     pub fn present_render_targets(
         &mut self,
         targets: Vec<crate::host::RenderTargetCommit>,
@@ -1491,9 +1466,6 @@ impl DrmBackend {
             overlay_scanout.zpos,
         );
 
-        let output_crtc = output.crtc;
-        let out_fence_prop = output.props.crtc_out_fence_ptr;
-
         // Complete-plane preflight (`[INV-ARCH-125]`): reject before touching
         // live scanout state if the driver declines the overlay swap.
         if let Err(error) = self
@@ -1508,18 +1480,9 @@ impl DrmBackend {
             });
         }
 
-        let mut out_fence_fd: i32 = -1;
-        if let Some(prop) = out_fence_prop {
-            let pointer = (&mut out_fence_fd as *mut i32) as usize as u64;
-            request.add_property(output_crtc, prop, property::Value::UnsignedRange(pointer));
-        }
-
         let flags = AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT;
         let commit_started = self.card().commit_timestamp();
         if let Err(error) = self.card().atomic_commit(flags, request) {
-            if out_fence_fd >= 0 {
-                unsafe { libc::close(out_fence_fd) };
-            }
             self.release_overlay_scanout(overlay_scanout);
             let cursor_rejected = !commit_error_is_transient(&error)
                 && (self.cursor_state.is_some() || self.cursor_plane_active);
@@ -1559,15 +1522,6 @@ impl DrmBackend {
         self.pending_flips
             .insert(self.displays.outputs[output_index].crtc);
 
-        if out_fence_prop.is_some() && out_fence_fd >= 0 {
-            // SAFETY: OUT_FENCE_PTR writes a fresh owned sync_file descriptor.
-            return Ok(CompletionFence::Live(unsafe {
-                OwnedFd::from_raw_fd(out_fence_fd)
-            }));
-        }
-        if out_fence_fd >= 0 {
-            unsafe { libc::close(out_fence_fd) };
-        }
         Ok(CompletionFence::Display {
             flips: vec![self.slots[output_index].track_pending_flip()],
             fences: Vec::new(),
@@ -1602,7 +1556,6 @@ impl DrmBackend {
         &mut self,
         client: &tessera_primitives::SurfaceDmabuf,
         target: &str,
-        damage: Option<&[tessera_primitives::Rect]>,
     ) -> Result<CompletionFence, DrmError> {
         if !self.active || !self.render_ready || !self.outputs_powered {
             return Err(DrmError::Inactive);
@@ -1696,12 +1649,17 @@ impl DrmBackend {
             .map(|_| None)
             .collect::<Vec<_>>();
         scanouts[target_index] = Some(scanout);
+        // A direct-scanout client buffer is mode-sized and anchored at (0, 0)
+        // of its own buffer (not the union canvas), and passing NULL
+        // `FB_DAMAGE_CLIPS` (`Some(&[])`) matches `present_render_targets_with_overlays`
+        // while avoiding per-frame property blob churn and i915 PSR2 selective
+        // fetch calculation failures on fullscreen direct scanout.
         let completion_fence = self.commit_scanout(
             &mut scanouts,
             &[target_index],
-            damage,
+            Some(&[]),
             PrimaryPlaneSource::DirectClient,
-            PrimaryScanoutGeometry::UnionLayout,
+            PrimaryScanoutGeometry::ModeSizedTarget,
             allow_async,
             &[],
         )?;

@@ -160,8 +160,9 @@ impl Transport {
                 "invalid D-Bus frame length {total}"
             ))));
         }
-        let mut buf = vec![0u8; total];
-        buf[..16].copy_from_slice(&prefix);
+        let mut buf = Vec::with_capacity(total);
+        buf.extend_from_slice(&prefix);
+        buf.resize(total, 0);
         if total > 16 {
             self.read_exact_with_fds(&mut buf[16..])?;
         }

@@ -1401,21 +1401,12 @@ impl SecondaryScanoutCard {
             return Err(commit_error(error));
         }
 
-        let mut out_fence_fd: i32 = -1;
-        if let Some(out_prop) = props.crtc_out_fence_ptr {
-            let ptr = std::ptr::addr_of_mut!(out_fence_fd) as u64;
-            request.add_property(output.crtc, out_prop, property::Value::UnsignedRange(ptr));
-        }
         let mut flags = AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT;
         if needs_modeset {
             flags |= AtomicCommitFlags::ALLOW_MODESET;
         }
         let commit_started = self.card.commit_timestamp();
         if let Err(error) = self.card.atomic_commit(flags, request) {
-            if out_fence_fd >= 0 {
-                // SAFETY: kernel-allocated sync_file fd not owned elsewhere.
-                unsafe { libc::close(out_fence_fd) };
-            }
             Self::release_one_shot(&self.card, scanout);
             return Err(commit_error(error));
         }
@@ -1437,17 +1428,10 @@ impl SecondaryScanoutCard {
         self.slots[index].modeset_done = true;
         self.pending_flips.insert(output.crtc);
 
-        if out_fence_fd >= 0 {
-            // SAFETY: fresh sync_file fd returned by the kernel `OUT_FENCE_PTR`.
-            Ok(CompletionFence::from_option(Some(unsafe {
-                OwnedFd::from_raw_fd(out_fence_fd)
-            })))
-        } else {
-            Ok(CompletionFence::Display {
-                flips: vec![self.slots[index].track_pending_flip()],
-                fences: Vec::new(),
-            })
-        }
+        Ok(CompletionFence::Display {
+            flips: vec![self.slots[index].track_pending_flip()],
+            fences: Vec::new(),
+        })
     }
 
     pub(crate) fn cleanup_blobs(&mut self) {

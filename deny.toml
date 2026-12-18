@@ -6,8 +6,7 @@
 # distribution of the resulting binaries.
 
 [advisories]
-# Advisory database state changes independently of this repository, so the
-# gate fails on a known vulnerability but not on yanked-crate metadata.
+# Fail on known vulnerabilities and yanked crates in the locked graph.
 version = 2
 yanked = "deny"
 ignore = []

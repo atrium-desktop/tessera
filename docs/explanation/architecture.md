@@ -16,37 +16,41 @@ The current architecture is recorded by [ADR-0158](../adr/0158-clean-break-works
 
 ## Domain Topology & Dependency Flow
 
+Dependencies flow inward from the composition root and UI clients toward pure
+domain crates and axiomatic primitives (enforced by `cargo xtask check-boundaries`):
+
 ```text
                     ┌──────────────────────────────┐
-                    │      tessera-shell           │  [Chrome & View Presentation]
-                    │ (Dock/Control/Pivot UI)      │
-                    └──────────────┬───────────────┘
-                                   │ (Render snapshots & actions)
-                    ┌──────────────▼───────────────┐
-                    │      tessera-desktop         │  [Spatial Desktop State]
-                    │(Window tree/Workspaces/Rules)│
+                    │           tessera            │  [Composition Root & Supervision]
+                    │  (compositor / IPC / policy) │
                     └──────┬───────────────┬───────┘
                            │               │
-            (Intent & exec)│               │(Render pass scene)
-                           ▼               ▼
-      ┌───────────────────────┐         ┌─────────────────────────┐
-      │tessera-launch-services│         │    tessera-composite    │  [GPU Optics & Composition]
-      │(XDG apps/icons/bwrap) │         │(Vulkan / Kawase / materials)│
-      └───────────┬───────────┘         └────────────┬────────────┘
-                  │                                  │
-                  │ (Process leases)                 │ (KMS Framebuffer)
-                  ▼                                  ▼
-      ┌───────────────────────┐         ┌─────────────────────────┐
-      │   tessera-authority   │         │    tessera-platform     │  [Hardware Backends]
-      │(Leases / A11y / Grants)         │  (Linux DRM/KMS/evdev)  │
-      └───────────┬───────────┘         └────────────┬────────────┘
-                  │                                  │
-                  │ (Protocol serialization)         │ (Physical displays)
-                  ▼                                  ▼
-      ┌───────────────────────┐         ┌─────────────────────────┐
-      │tessera-wayland/proto  │         │   tessera-primitives    │  [Axiomatic Primitives]
-      │ (IPC & Wayland wire)  │◄────────┤(Geometry/Color/FourCC)  │
-      └───────────────────────┘         └─────────────────────────┘
+           ┌───────────────▼──┐         ┌──▼──────────────────────┐
+           │  tessera-shell   │         │    tessera-composite    │  [GPU Composition & Chrome]
+           │ (Optics UI host) │         │ (Vulkan / materials)    │
+           └───────┬──────────┘         └──────────┬──────────────┘
+                   │                               │
+      ┌────────────▼──────────┐         ┌──────────▼──────────────┐
+      │tessera-launch-services│         │    tessera-platform     │  [Host & Platform Adapters]
+      │ (XDG apps/icons/exec) │         │  (DRM/KMS/nested/evdev) │
+      └────────────┬──────────┘         └──────────┬──────────────┘
+                   │                               │
+      ┌────────────▼──────────┐         ┌──────────▼──────────────┐
+      │   tessera-wayland     │         │    tessera-authority    │  [Protocol & Authority]
+      │  (Wayland server)     │         │  (Grants / Leases)      │
+      └────────────┬──────────┘         └──────────┬──────────────┘
+                   │                               │
+                   └───────────────┬───────────────┘
+                                   ▼
+                    ┌──────────────────────────────┐
+                    │       tessera-desktop        │  [Pure Spatial Desktop State]
+                    │ (Windows / Workspaces / Rules)│
+                    └──────────────┬───────────────┘
+                                   ▼
+                    ┌──────────────────────────────┐
+                    │      tessera-primitives      │  [Axiomatic Primitives]
+                    │  (Geometry / Color / FourCC) │
+                    └──────────────────────────────┘
 ```
 
 ## Resource ownership
@@ -70,7 +74,7 @@ applies the corresponding desktop mutation.
 ## Domain boundaries
 
 Foundational geometry, physical colors, buffer descriptors, identities, and input primitives live in `tessera-primitives` (ADR-0164).
-Window, workspace, layout, desktop preferences, and interactive accessibility/automation targets live in `tessera-desktop`.
+Window, workspace, layout, and desktop-preference rules live in `tessera-desktop`.
 Application discovery, scale-aware icon-theme lookup, detached process execution,
 and headless intent search live in `tessera-launch-services` (ADR-0164).
 Actor authority, credentials, grants, observation leases, and interaction-domain policy live in `tessera-authority`.

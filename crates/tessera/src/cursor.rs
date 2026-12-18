@@ -634,7 +634,9 @@ pub(crate) fn prepare_client_hardware_cursor<'a>(
                 let px = &src_row[x * 4..(x + 1) * 4];
                 for fx in 0..f {
                     let dst_off = (x * f + fx) * 4;
-                    first_dst_row[dst_off..dst_off + 4].copy_from_slice(px);
+                    for (d, s) in first_dst_row[dst_off..].iter_mut().zip(px) {
+                        *d = *s;
+                    }
                 }
             }
             for fy in 1..f {

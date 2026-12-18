@@ -838,7 +838,7 @@ impl ObservationLeaseRegistry {
         let lease = self
             .leases
             .remove(&intent.observation)
-            .expect("the Actor-bound observation was present immediately before removal");
+            .ok_or(ActorActionRefusal::UnknownOrConsumedObservation)?;
         if lease.expires_at <= Instant::now() {
             return Err(ActorActionRefusal::ExpiredObservation);
         }

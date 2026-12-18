@@ -26,7 +26,7 @@ committed; the verification criteria are.
 | [M3](#m3-window-management-and-first-chrome) | Window management and first-party chrome | Complete |
 | [M4](#m4-drmkms-backend) | DRM/KMS backend with libinput and libseat | In progress (hardware verification) |
 | [M5](#m5-configuration-and-ipc) | Declarative configuration and versioned IPC | Complete |
-| [M6](#m6-workspaces-and-layout) | Dynamic per-output workspaces; floating with tiling policy | Complete (single-output) |
+| [M6](#m6-workspaces-and-layout) | Dynamic per-output workspaces; floating with tiling policy | Complete |
 | [M7](#m7-multi-output-and-input-completeness) | Multi-output, mixed DPI, gestures, tablet, color | In progress |
 | [M8](#m8-xwayland-and-application-coverage) | XWayland integration and broad application coverage | Descoped |
 | [M9](#m9-polish-and-completeness) | Animations, overview, notifications, accessibility | In progress (screen-reader hooks remain) |
@@ -164,9 +164,10 @@ seed surface (ADR-0027): versioned length-framed JSON over
 `control`/`session` commands (`Focus`/`Close`/`Move`/`Cycle`/
 `SwitchWorkspace[To]`/`MoveToWorkspace`/`ToggleTiling`/`Quit`) applied on the
 main loop, and `WindowsChanged`/`WorkspaceChanged`/`Notified` event streams.
-Protocol version 4 extends the same boundary with revisioned persistent
-settings snapshots, confirmed display/input transactions, and settings
-journal entries for the standalone modular System Settings application.
+The IPC protocol (currently version 44) extends the same boundary with
+revisioned persistent settings snapshots, confirmed display/input transactions,
+settings journal entries for the standalone modular System Settings
+application, and scoped agent/computer-use operations.
 Layout, dock, UI policy, window rules, and agent scopes all load from the
 same file and apply live. See
 [ADR-0026](../adr/0026-configuration-system.md) and
@@ -187,7 +188,7 @@ configuration path.
 base and an optional, policy-driven tiling layer applied on top. Window
 rules from the configuration file drive placement and layout policy.
 
-**Status.** In progress. The pure workspace/output model landed in
+**Status.** Complete. The pure workspace/output model landed in
 `tessera-desktop::workspace` (`WorkspaceModel`, `Workspace`, `Output`,
 `WorkspaceId`/`OutputId`): dynamic per-output workspaces, the trailing-empty
 invariant, empty-workspace reaping, toplevel place/remove/move, switch and
@@ -212,13 +213,11 @@ to a survivor, and returns home when the same connector is re-added —
 unit-tested. See [ADR-0024](../adr/0024-layout-model.md) and
 [ADR-0025](../adr/0025-workspace-model.md).
 
-**M6 status: functionally complete for the single-output compositor.** The
-previously remaining items have landed: server-side output hotplug ships with
-the DRM/KMS backend (M4), including replug-restore against real connectors;
-the per-workspace tiling default is configurable (`[layout] default_tiled`);
+**M6 status: complete.** Server-side output hotplug ships with the DRM/KMS
+backend (M4), including replug-restore against real connectors; the
+per-workspace tiling default is configurable (`[layout] default_tiled`);
 transient dialogs are floating-role exceptions, both at map time and during
-the tiling sweep. What remains is polish: chrome-aware tiling margins for
-chrome beyond the dock (which already reserves the bottom edge).
+the tiling sweep.
 
 **Verification.** Each output has its own workspace set with an empty
 workspace always available. A window can be tiled or floated independently.

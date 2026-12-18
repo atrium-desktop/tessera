@@ -24,7 +24,7 @@ modal scaffolding but retain distinct authority and outcomes.
 
 ## Search and filtering
 
-Prism provides the current application-search reference. A general search
+Pivot provides the current application-search reference. A general search
 flow follows the same state sequence:
 
 1. Focus starts in the query field when search is the surface's primary job.

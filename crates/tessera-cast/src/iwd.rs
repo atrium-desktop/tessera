@@ -11,7 +11,7 @@
 //! the reference TV. A `NotFound` from a method or interface that iwd has already
 //! removed is classified as `Unsupported`, not a protocol failure.
 
-use tessera_dbus::{Connection, FromArgs, Message, ToArgs, Value};
+use tessera_dbus::{Connection, FromArgs, Value};
 
 /// iwd's well-known system-bus name.
 pub const IWD_SERVICE: &str = "net.connman.iwd";
@@ -70,17 +70,6 @@ impl std::fmt::Display for IwdError {
 
 impl std::error::Error for IwdError {}
 
-pub(crate) fn blocking_call<B: ToArgs>(
-    connection: &Connection,
-    destination: Option<&str>,
-    path: &str,
-    interface: Option<&str>,
-    method: &str,
-    body: &B,
-) -> tessera_dbus::Result<Message> {
-    connection.call_method(destination, path, interface, method, body)
-}
-
 /// Open the system bus for talking to an **already running** iwd.
 ///
 /// iwd ships a D-Bus activation file on many distributions, so the first method
@@ -92,19 +81,12 @@ pub(crate) fn blocking_call<B: ToArgs>(
 pub fn system_connection() -> Result<Connection, IwdError> {
     let connection =
         Connection::system().map_err(|error| IwdError::BusUnavailable(error.to_string()))?;
-    let running: bool = FromArgs::from_args(
-        blocking_call(
-            &connection,
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            Some("org.freedesktop.DBus"),
-            "NameHasOwner",
-            &(IWD_SERVICE,),
-        )
-        .map_err(|error| IwdError::BusUnavailable(error.to_string()))?
-        .body,
-    )
-    .map_err(|error| IwdError::Protocol(format!("NameHasOwner: {error}")))?;
+    let running = connection
+        .name_has_owner(IWD_SERVICE)
+        .map_err(|error| match error {
+            tessera_dbus::Error::Wire(err) => IwdError::Protocol(format!("NameHasOwner: {err}")),
+            other => IwdError::BusUnavailable(other.to_string()),
+        })?;
     if !running {
         return Err(IwdError::ServiceUnavailable);
     }
@@ -138,15 +120,15 @@ pub fn first_adapter(connection: &Connection) -> Result<String, IwdError> {
 
 /// Introspect one object path.
 pub fn introspect(connection: &Connection, path: &str) -> Result<String, IwdError> {
-    let reply = blocking_call(
-        connection,
-        Some(IWD_SERVICE),
-        path,
-        Some("org.freedesktop.DBus.Introspectable"),
-        "Introspect",
-        &(),
-    )
-    .map_err(|error| classify(error, "iwd"))?;
+    let reply = connection
+        .call_method(
+            Some(IWD_SERVICE),
+            path,
+            Some("org.freedesktop.DBus.Introspectable"),
+            "Introspect",
+            &(),
+        )
+        .map_err(|error| classify(error, "iwd"))?;
     FromArgs::from_args(reply.body)
         .map_err(|error| IwdError::Protocol(format!("introspection of {path}: {error}")))
 }
@@ -168,20 +150,20 @@ pub fn property(
     interface: &str,
     name: &str,
 ) -> Result<Value, IwdError> {
-    let reply = blocking_call(
-        connection,
-        Some(IWD_SERVICE),
-        path,
-        Some("org.freedesktop.DBus.Properties"),
-        "Get",
-        &(interface, name),
-    )
-    .map_err(|error| match classify(error, "property") {
-        // `Get` on a missing interface surfaces as an unknown-interface
-        // error; for the caller that means the capability is absent.
-        IwdError::Protocol(_) => IwdError::Unsupported(format!("{interface}.{name}")),
-        other => other,
-    })?;
+    let reply = connection
+        .call_method(
+            Some(IWD_SERVICE),
+            path,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(interface, name),
+        )
+        .map_err(|error| match classify(error, "property") {
+            // `Get` on a missing interface surfaces as an unknown-interface
+            // error; for the caller that means the capability is absent.
+            IwdError::Protocol(_) => IwdError::Unsupported(format!("{interface}.{name}")),
+            other => other,
+        })?;
     FromArgs::from_args(reply.body)
         .map_err(|error| IwdError::Protocol(format!("{interface}.{name}: {error}")))
 }
@@ -242,20 +224,20 @@ pub fn set_bool_property(
     name: &str,
     value: bool,
 ) -> Result<(), IwdError> {
-    blocking_call(
-        connection,
-        Some(IWD_SERVICE),
-        path,
-        Some("org.freedesktop.DBus.Properties"),
-        "Set",
-        &(
-            interface,
-            name,
-            Value::Variant(Box::new(Value::Bool(value))),
-        ),
-    )
-    .map(|_| ())
-    .map_err(|error| classify(error, &format!("{interface}.{name}")))
+    connection
+        .call_method(
+            Some(IWD_SERVICE),
+            path,
+            Some("org.freedesktop.DBus.Properties"),
+            "Set",
+            &(
+                interface,
+                name,
+                Value::Variant(Box::new(Value::Bool(value))),
+            ),
+        )
+        .map(|_| ())
+        .map_err(|error| classify(error, &format!("{interface}.{name}")))
 }
 
 /// Classify a D-Bus failure into the vocabulary callers can act on.

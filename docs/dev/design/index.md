@@ -77,7 +77,7 @@ implemented; deleting a local literal is not sufficient by itself.
 | Page | Purpose |
 |------|---------|
 | [Surfaces](surfaces.md) | Surface-role inventory for chrome with tokens and selection rules |
-| [Control Center](control-center.md) | The Control Center: canvas, tabbed main panel, side column, and motion |
+| [Control Center](control-center.md) | The Control Center: right-anchored sheet, sections, quick controls, and motion |
 | [Persona Portraits](persona.md) | Profile and portrait-content boundaries plus role-based frame styles |
 
 ## Engineering ownership

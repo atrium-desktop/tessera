@@ -164,9 +164,10 @@ impl ControlCenter {
                                         cross: Align::Stretch,
                                         ..Default::default()
                                     }).show(|f| {
-                                        for (idx, device) in
-                                            status.bluetooth_devices.iter().enumerate()
-                                        {
+                                        f.for_each(
+                                            &status.bluetooth_devices,
+                                            |device| device.address.as_str(),
+                                            |f, device| {
                                             let (border, border_width) =
                                                 hud.tile_border(device.connected);
                                             let (connect_resp, _) = f.row().with_opts(&LayoutOpts {
@@ -180,7 +181,7 @@ impl ControlCenter {
                                                     cross: Align::Center,
                                                     gap: 8.0,
                                                     ..Default::default()
-                                                }).id_label(&format!("tessera-bluetooth-device-{idx}"), &device.name).show(|f| {
+                                                }).id_label("tessera-bluetooth-device", &device.name).show(|f| {
                                                     f.set_theme(
                                                         themes::hud(&hud).with_fg(if device.connected {
                                                             hud.accent
@@ -201,7 +202,7 @@ impl ControlCenter {
                                                                 bg: hud.surface,
                                                                 cross: Align::Center,
                                                                 ..Default::default()
-                                                            }).id_label(&format!("tessera-bluetooth-disconnect-{idx}"), "Disconnect").show(|f| {
+                                                            }).id_label("tessera-bluetooth-disconnect", "Disconnect").show(|f| {
                                                                 f.flex(1.0);
                                                                 f.spacer(0.0);
                                                                 display_label(
@@ -227,7 +228,7 @@ impl ControlCenter {
                                                                 bg: hud.surface,
                                                                 cross: Align::Center,
                                                                 ..Default::default()
-                                                            }).id_label(&format!("tessera-bluetooth-pair-{idx}"), "Pair").show(|f| {
+                                                            }).id_label("tessera-bluetooth-pair", "Pair").show(|f| {
                                                                 f.flex(1.0);
                                                                 f.spacer(0.0);
                                                                 display_label(f, "Pair", type_scale.footnote);
@@ -250,7 +251,7 @@ impl ControlCenter {
                                                                 bg: hud.surface,
                                                                 cross: Align::Center,
                                                                 ..Default::default()
-                                                            }).id_label(&format!("tessera-bluetooth-forget-{idx}"), "Forget").show(|f| {
+                                                            }).id_label("tessera-bluetooth-forget", "Forget").show(|f| {
                                                                 f.flex(1.0);
                                                                 f.spacer(0.0);
                                                                 f.set_theme(
@@ -277,7 +278,8 @@ impl ControlCenter {
                                                     },
                                                 );
                                             }
-                                        }
+                                            },
+                                        );
                                     });
                             });
                         }

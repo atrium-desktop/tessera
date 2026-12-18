@@ -330,3 +330,4 @@ fit together, see [Architecture](../explanation/architecture.md).
 | [0321](0321-screen-relative-overview-placement.md) | Screen-relative overview placement | Accepted |
 | [0322](0322-overview-layout-lifetime.md) | Overview layout lifetime and dense placement | Accepted |
 | [0323](0323-shm-snapshot-storage.md) | Retain mutable SHM snapshots in renderer-provided storage | Accepted |
+| [0324](0324-page-flip-receipts-over-crtc-out-fences-and-direct-scanout-geometry.md) | Page-flip receipts over CRTC OUT_FENCE_PTR and mode-sized direct scanout (amends [0264](0264-fail-safe-sync-fence-merging-and-subset-out-fences.md), [0323](0323-shm-snapshot-storage.md)) | Accepted |

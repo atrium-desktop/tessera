@@ -148,7 +148,7 @@ impl ControlCenter {
                                         cross: Align::Stretch,
                                         ..Default::default()
                                     }).show(|f| {
-                                        for (idx, net) in status.wifi_networks.iter().enumerate() {
+                                        f.for_each(&status.wifi_networks, |net| net.ssid.as_str(), |f, net| {
                                             let is_curr = net.is_connected
                                                 || status.wifi_ssid.as_deref() == Some(&net.ssid);
                                             let is_connecting = status.wifi_state
@@ -163,7 +163,6 @@ impl ControlCenter {
                                             let (card_border, card_border_w) =
                                                 hud.tile_border(is_curr);
 
-                                            let row_id = format!("tessera-wifi-net-{idx}");
                                             let mut row_action_consumed = false;
                                             let (row_resp, _) = f.row().with_opts(&LayoutOpts {
                                                     width: area.w,
@@ -176,7 +175,7 @@ impl ControlCenter {
                                                     cross: Align::Center,
                                                     gap: 10.0,
                                                     ..Default::default()
-                                                }).id_label(&row_id, &net.ssid).show(|f| {
+                                                }).id_label("tessera-wifi-net", &net.ssid).show(|f| {
                                                     // Wifi icon
                                                     let icon_fg = if is_curr {
                                                         hud.accent
@@ -220,7 +219,7 @@ impl ControlCenter {
                                                                 cross: Align::Center,
                                                                 bg: hud.surface,
                                                                 ..Default::default()
-                                                            }).id_label(&format!("tessera-wifi-disconn-{idx}"), "Disconnect").show(|f| {
+                                                            }).id_label("tessera-wifi-disconn", "Disconnect").show(|f| {
                                                                 f.flex(1.0);
                                                                 f.spacer(0.0);
                                                                 display_label(f, "Disconnect", type_scale.footnote);
@@ -240,7 +239,7 @@ impl ControlCenter {
                                                                     cross: Align::Center,
                                                                     bg: hud.surface,
                                                                     ..Default::default()
-                                                                }).id_label(&format!("tessera-wifi-forget-{idx}"), "Forget").show(|f| {
+                                                                }).id_label("tessera-wifi-forget", "Forget").show(|f| {
                                                                     f.flex(1.0);
                                                                     f.spacer(0.0);
                                                                     display_label(f, "Forget", type_scale.footnote);
@@ -270,7 +269,7 @@ impl ControlCenter {
                                                                         hud.surface
                                                                     },
                                                                     ..Default::default()
-                                                                }).id_label(&format!("tessera-wifi-autoconn-{idx}"), "Auto").show(|f| {
+                                                                }).id_label("tessera-wifi-autoconn", "Auto").show(|f| {
                                                                     f.flex(1.0);
                                                                     f.spacer(0.0);
                                                                     f.set_theme(themes::hud(&hud).with_fg(if net.auto_connect {
@@ -297,7 +296,7 @@ impl ControlCenter {
                                                                     cross: Align::Center,
                                                                     bg: hud.surface,
                                                                     ..Default::default()
-                                                                }).id_label(&format!("tessera-wifi-forget-{idx}"), "Forget").show(|f| {
+                                                                }).id_label("tessera-wifi-forget", "Forget").show(|f| {
                                                                     f.flex(1.0);
                                                                     f.spacer(0.0);
                                                                     display_label(f, "Forget", type_scale.footnote);
@@ -375,7 +374,7 @@ impl ControlCenter {
                                                                 bg: hud.accent,
                                                                 cross: Align::Center,
                                                                 ..Default::default()
-                                                            }).id_label(&format!("tessera-wifi-conn-btn-{idx}"), "Connect").show(|f| {
+                                                            }).id_label("tessera-wifi-conn-btn", "Connect").show(|f| {
                                                                 f.flex(1.0);
                                                                 f.spacer(0.0);
                                                                 f.set_theme(themes::hud(&hud).with_fg(Color::rgba(255, 255, 255, 255)));
@@ -404,7 +403,7 @@ impl ControlCenter {
                                                                 bg: hud.surface_recessed,
                                                                 cross: Align::Center,
                                                                 ..Default::default()
-                                                            }).id_label(&format!("tessera-wifi-cancel-btn-{idx}"), "Cancel").show(|f| {
+                                                            }).id_label("tessera-wifi-cancel-btn", "Cancel").show(|f| {
                                                                 f.flex(1.0);
                                                                 f.spacer(0.0);
                                                                 f.set_theme(themes::hud(&hud).with_fg(hud.text_muted));
@@ -418,7 +417,7 @@ impl ControlCenter {
                                                         }
                                                     });
                                             }
-                                        }
+                                        });
                                     });
                             });
                         }

@@ -848,14 +848,14 @@ impl State {
                             !belongs
                         });
                     }
-                    for resource in &moved {
-                        self.seat_resource_owners.insert(*resource as usize, target);
+                    if let Some(dst) = self.seats.get_mut(&target) {
+                        for resource in &moved {
+                            self.seat_resource_owners.insert(*resource as usize, target);
+                        }
+                        dst.$field.extend(moved);
+                    } else {
+                        debug_assert!(false, "validated target seat disappeared");
                     }
-                    self.seats
-                        .get_mut(&target)
-                        .expect("validated target seat disappeared")
-                        .$field
-                        .extend(moved);
                 }};
             }
 
@@ -880,9 +880,11 @@ impl State {
             // A text_input record keeps its seat authoritative for routing
             // and destruction; retarget the migrated records to the seat
             // list now holding them.
-            for resource in self.seats[&target].text_inputs.iter().copied() {
-                if !resource.is_null() && ffi::wl_resource_get_client(resource) == client {
-                    crate::extensions::reseat_text_input(resource, target);
+            if let Some(dst) = self.seats.get(&target) {
+                for resource in dst.text_inputs.iter().copied() {
+                    if !resource.is_null() && ffi::wl_resource_get_client(resource) == client {
+                        crate::extensions::reseat_text_input(resource, target);
+                    }
                 }
             }
         }
@@ -922,12 +924,12 @@ impl State {
                         });
                     }
                     for (origin, resource) in moved {
-                        self.seat_resource_owners.insert(resource as usize, origin);
-                        self.seats
-                            .get_mut(&origin)
-                            .expect("validated original seat disappeared")
-                            .$field
-                            .push(resource);
+                        if let Some(dst) = self.seats.get_mut(&origin) {
+                            self.seat_resource_owners.insert(resource as usize, origin);
+                            dst.$field.push(resource);
+                        } else {
+                            debug_assert!(false, "validated original seat disappeared");
+                        }
                     }
                 }};
             }

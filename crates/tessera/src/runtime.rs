@@ -608,7 +608,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // A single outstanding request coalesces a burst of system actions.
     let (status_refresh_tx, status_refresh_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let poller_host = host_system.clone();
-    std::thread::Builder::new()
+    if let Err(error) = std::thread::Builder::new()
         .name("tessera-status".into())
         .spawn(move || {
             // Background status polling: de-prioritized and pinned off the
@@ -658,7 +658,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         })
-        .expect("spawn status poller");
+    {
+        log::warn!(
+            "failed to spawn status poller thread: {error}; continuing without periodic status updates"
+        );
+    }
     let quit_requested = false;
     let config_worker = ConfigWorker::spawn(config_path.clone(), capture_worker.wake_handle());
 

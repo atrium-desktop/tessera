@@ -245,7 +245,12 @@ pub(super) fn drive_read_loop<H: Handler>(
                 gc.interaction_domain = false;
             }
             let active_lease = if gc.privileged() {
-                let requested = lease.expect("privileged capabilities require a lease");
+                let Some(requested) = lease else {
+                    let _ = tx.send(Outbound::Response(Response::Error {
+                        message: "privileged capabilities require a lease".into(),
+                    }));
+                    return (None, None, false);
+                };
                 if !(MIN_LEASE_MS..=MAX_LEASE_MS).contains(&requested.ttl_ms) {
                     let _ = tx.send(Outbound::Response(Response::Error {
                         message: format!(
@@ -259,9 +264,14 @@ pub(super) fn drive_read_loop<H: Handler>(
                     ttl_ms: requested.ttl_ms,
                     renewable: true,
                 };
-                let deadline = std::time::Instant::now()
+                let Some(deadline) = std::time::Instant::now()
                     .checked_add(std::time::Duration::from_millis(grant.ttl_ms))
-                    .expect("bounded lease duration overflowed");
+                else {
+                    let _ = tx.send(Outbound::Response(Response::Error {
+                        message: "lease duration overflowed".into(),
+                    }));
+                    return (None, None, false);
+                };
                 Some((grant, deadline))
             } else {
                 None
@@ -1413,17 +1423,25 @@ pub(super) fn drive_read_loop<H: Handler>(
                     Response::Error {
                         message: "lease is absent or already expired".into(),
                     }
-                } else {
-                    let (grant, deadline) =
-                        active_lease.as_mut().expect("lease_alive checked presence");
-                    grant.ttl_ms = ttl_ms;
-                    *deadline = std::time::Instant::now()
+                } else if let Some((grant, deadline)) = active_lease.as_mut() {
+                    if let Some(new_deadline) = std::time::Instant::now()
                         .checked_add(std::time::Duration::from_millis(ttl_ms))
-                        .expect("bounded lease duration overflowed");
-                    *lease_deadline_shared
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = *deadline;
-                    Response::LeaseRenewed { lease: *grant }
+                    {
+                        grant.ttl_ms = ttl_ms;
+                        *deadline = new_deadline;
+                        *lease_deadline_shared
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()) = *deadline;
+                        Response::LeaseRenewed { lease: *grant }
+                    } else {
+                        Response::Error {
+                            message: "lease duration overflowed".into(),
+                        }
+                    }
+                } else {
+                    Response::Error {
+                        message: "lease is absent or already expired".into(),
+                    }
                 }
             }
             Request::DesktopControl { operation } => {
@@ -1522,31 +1540,34 @@ pub(super) fn drive_read_loop<H: Handler>(
                         Ok(payload) => {
                             let scope_still_allows =
                                 live_scope.output_authorized(handler, desktop_generation);
-                            let lease_deadline = active_lease
-                                .as_ref()
-                                .map(|(_, deadline)| *deadline)
-                                .expect("granted control has an active lease");
                             if !scope_still_allows {
                                 Response::Error {
                                     message: "out of scope before capture delivery".into(),
                                 }
-                            } else if std::time::Instant::now() >= lease_deadline {
+                            } else if let Some((_, lease_deadline)) = active_lease.as_ref() {
+                                let lease_deadline = *lease_deadline;
+                                if std::time::Instant::now() >= lease_deadline {
+                                    Response::Error {
+                                        message: "privileged capability lease expired".into(),
+                                    }
+                                } else {
+                                    if tx
+                                        .send(Outbound::CaptureOutput {
+                                            desktop_generation,
+                                            payload,
+                                            lease_deadline,
+                                            scope: live_scope.clone(),
+                                        })
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                            } else {
                                 Response::Error {
                                     message: "privileged capability lease expired".into(),
                                 }
-                            } else {
-                                if tx
-                                    .send(Outbound::CaptureOutput {
-                                        desktop_generation,
-                                        payload,
-                                        lease_deadline,
-                                        scope: live_scope.clone(),
-                                    })
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                                continue;
                             }
                         }
                         Err(message) => Response::Error { message },
@@ -1608,22 +1629,30 @@ pub(super) fn drive_read_loop<H: Handler>(
                             )
                         }) {
                         Ok(payload) if payload.capture.interaction_domain == interaction_domain => {
-                            let lease_deadline = active_lease
-                                .as_ref()
-                                .map(|(_, deadline)| *deadline)
-                                .expect("granted InteractionDomain capability has an active lease");
-                            if tx
-                                .send(Outbound::CaptureInteractionDomain {
-                                    payload,
-                                    lease_deadline,
-                                    scope: live_scope.clone(),
-                                    authorized,
-                                })
-                                .is_err()
-                            {
-                                break;
+                            if let Some((_, lease_deadline)) = active_lease.as_ref() {
+                                let lease_deadline = *lease_deadline;
+                                if tx
+                                    .send(Outbound::CaptureInteractionDomain {
+                                        payload,
+                                        lease_deadline,
+                                        scope: live_scope.clone(),
+                                        authorized,
+                                    })
+                                    .is_err()
+                                {
+                                    break;
+                                } else {
+                                    continue;
+                                }
                             } else {
-                                continue;
+                                handler.discard_observation(
+                                    conn_id,
+                                    principal.as_deref(),
+                                    &payload.capture.observation.token,
+                                );
+                                Response::Error {
+                                    message: "privileged capability lease expired".into(),
+                                }
                             }
                         }
                         Ok(payload) => {
@@ -1702,27 +1731,30 @@ pub(super) fn drive_read_loop<H: Handler>(
                 } else {
                     match handler.capture_window(conn_id, principal.as_deref(), window) {
                         Ok(payload) if payload.capture.window == window => {
-                            let lease_deadline = active_lease
-                                .as_ref()
-                                .map(|(_, deadline)| *deadline)
-                                .expect("granted control has an active lease");
-                            if std::time::Instant::now() >= lease_deadline {
+                            if let Some((_, lease_deadline)) = active_lease.as_ref() {
+                                let lease_deadline = *lease_deadline;
+                                if std::time::Instant::now() >= lease_deadline {
+                                    Response::Error {
+                                        message: "privileged capability lease expired".into(),
+                                    }
+                                } else if tx
+                                    .send(Outbound::CaptureWindow {
+                                        desktop_generation,
+                                        payload,
+                                        lease_deadline,
+                                        scope: live_scope.clone(),
+                                        via_grant,
+                                    })
+                                    .is_err()
+                                {
+                                    break;
+                                } else {
+                                    continue;
+                                }
+                            } else {
                                 Response::Error {
                                     message: "privileged capability lease expired".into(),
                                 }
-                            } else if tx
-                                .send(Outbound::CaptureWindow {
-                                    desktop_generation,
-                                    payload,
-                                    lease_deadline,
-                                    scope: live_scope.clone(),
-                                    via_grant,
-                                })
-                                .is_err()
-                            {
-                                break;
-                            } else {
-                                continue;
                             }
                         }
                         Ok(payload) => Response::Error {

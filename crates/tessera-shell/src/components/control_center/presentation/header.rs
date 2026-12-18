@@ -335,37 +335,41 @@ impl ControlCenter {
                         ..Default::default()
                     })
                     .show(|f| {
-                        for (index, (action, icon, label)) in actions.into_iter().enumerate() {
-                            let destructive = matches!(action, SystemAction::PowerOff);
-                            let (response, _) = f
-                                .row()
-                                .with_opts(&LayoutOpts {
-                                    width: button_w,
-                                    height: rect.h,
-                                    corner_radii: optics_ui::CornerRadii::uniform(10.0),
-                                    gap: 6.0,
-                                    padding: optics_ui::Insets::all(8.0),
-                                    cross: Align::Center,
-                                    bg: if destructive {
-                                        hud.selection_surface
-                                    } else {
-                                        hud.surface_recessed
-                                    },
-                                    ..Default::default()
-                                })
-                                .id_label(&format!("control-center-session-{index}"), label)
-                                .show(|f| {
-                                    f.flex(1.0);
-                                    f.spacer(0.0);
-                                    f.icon(icon, 16.0);
-                                    display_label(f, label, type_scale.footnote);
-                                    f.flex(1.0);
-                                    f.spacer(0.0);
-                                });
-                            if response.clicked {
-                                chosen = Some(action);
-                            }
-                        }
+                        f.for_each(
+                            actions.into_iter().enumerate(),
+                            |(index, _)| *index,
+                            |f, (_index, (action, icon, label))| {
+                                let destructive = matches!(action, SystemAction::PowerOff);
+                                let (response, _) = f
+                                    .row()
+                                    .with_opts(&LayoutOpts {
+                                        width: button_w,
+                                        height: rect.h,
+                                        corner_radii: optics_ui::CornerRadii::uniform(10.0),
+                                        gap: 6.0,
+                                        padding: optics_ui::Insets::all(8.0),
+                                        cross: Align::Center,
+                                        bg: if destructive {
+                                            hud.selection_surface
+                                        } else {
+                                            hud.surface_recessed
+                                        },
+                                        ..Default::default()
+                                    })
+                                    .id_label("control-center-session", label)
+                                    .show(|f| {
+                                        f.flex(1.0);
+                                        f.spacer(0.0);
+                                        f.icon(icon, 16.0);
+                                        display_label(f, label, type_scale.footnote);
+                                        f.flex(1.0);
+                                        f.spacer(0.0);
+                                    });
+                                if response.clicked {
+                                    chosen = Some(action);
+                                }
+                            },
+                        );
                     });
             },
         );

@@ -263,85 +263,89 @@ fn tiered(
                 ..Default::default()
             })
             .show(|f| {
-                for (index, tier) in tiers.iter().enumerate() {
-                    let is_active = index == active;
-                    let fg = if !tier.enabled {
-                        hud.text_muted.with_alpha(140)
-                    } else if is_active {
-                        hud.accent
-                    } else {
-                        hud.text_muted
-                    };
-                    // Keep the full pointer target and keyboard focus ring. For
-                    // hardware levels only the six-pixel mark responds to hover.
-                    let style = if label_size.is_none() {
-                        optics_ui::Style::new()
-                            .with_bg_hover(Color::TRANSPARENT)
-                            .with_bg_pressed(Color::TRANSPARENT)
-                    } else {
-                        optics_ui::Style::default()
-                    };
-                    f.set_theme(themes::hud(&hud).with_fg(fg));
-                    let (response, _) = f
-                        .row()
-                        .with_opts(&LayoutOpts {
-                            width: seg_w,
-                            height: inner_h,
-                            style,
-                            disabled: !tier.enabled,
-                            cross: Align::Center,
-                            corner_radii: optics_ui::CornerRadii::uniform(inner_h * 0.5),
-                            bg: Color::TRANSPARENT,
-                            ..Default::default()
-                        })
-                        .id_label(&format!("{id}-seg-{index}"), &tier.label)
-                        .show(|f| {
-                            let hovered = f.response().hovered && tier.enabled;
-                            f.centered(seg_w, inner_h, |f| {
-                                if let Some(label_size) = label_size {
-                                    f.label_with(
-                                        &tier.label,
-                                        &optics_ui::LabelOpts {
-                                            size: label_size,
-                                            weight: DISPLAY_WEIGHT,
-                                            ..Default::default()
-                                        },
-                                    );
-                                } else {
-                                    let selected =
-                                        (1.0 - (spring_pos - index as f32).abs()).max(0.0);
-                                    f.row()
-                                        .with_opts(&LayoutOpts {
-                                            width: (seg_w - 3.0).max(1.0),
-                                            height: 6.0,
-                                            corner_radii: optics_ui::CornerRadii::uniform(3.0),
-                                            bg: hud.control_track.lerp(
-                                                hud.text,
-                                                if hovered {
-                                                    selected.max(0.14)
-                                                } else {
-                                                    selected
-                                                },
-                                            ),
-                                            ..Default::default()
-                                        })
-                                        .show(|_| {});
-                                }
+                f.for_each(
+                    tiers.iter().enumerate(),
+                    |(index, _)| (id, *index),
+                    |f, (index, tier)| {
+                        let is_active = index == active;
+                        let fg = if !tier.enabled {
+                            hud.text_muted.with_alpha(140)
+                        } else if is_active {
+                            hud.accent
+                        } else {
+                            hud.text_muted
+                        };
+                        // Keep the full pointer target and keyboard focus ring. For
+                        // hardware levels only the six-pixel mark responds to hover.
+                        let style = if label_size.is_none() {
+                            optics_ui::Style::new()
+                                .with_bg_hover(Color::TRANSPARENT)
+                                .with_bg_pressed(Color::TRANSPARENT)
+                        } else {
+                            optics_ui::Style::default()
+                        };
+                        f.set_theme(themes::hud(&hud).with_fg(fg));
+                        let (response, _) = f
+                            .row()
+                            .with_opts(&LayoutOpts {
+                                width: seg_w,
+                                height: inner_h,
+                                style,
+                                disabled: !tier.enabled,
+                                cross: Align::Center,
+                                corner_radii: optics_ui::CornerRadii::uniform(inner_h * 0.5),
+                                bg: Color::TRANSPARENT,
+                                ..Default::default()
+                            })
+                            .id_label(id, &tier.label)
+                            .show(|f| {
+                                let hovered = f.response().hovered && tier.enabled;
+                                f.centered(seg_w, inner_h, |f| {
+                                    if let Some(label_size) = label_size {
+                                        f.label_with(
+                                            &tier.label,
+                                            &optics_ui::LabelOpts {
+                                                size: label_size,
+                                                weight: DISPLAY_WEIGHT,
+                                                ..Default::default()
+                                            },
+                                        );
+                                    } else {
+                                        let selected =
+                                            (1.0 - (spring_pos - index as f32).abs()).max(0.0);
+                                        f.row()
+                                            .with_opts(&LayoutOpts {
+                                                width: (seg_w - 3.0).max(1.0),
+                                                height: 6.0,
+                                                corner_radii: optics_ui::CornerRadii::uniform(3.0),
+                                                bg: hud.control_track.lerp(
+                                                    hud.text,
+                                                    if hovered {
+                                                        selected.max(0.14)
+                                                    } else {
+                                                        selected
+                                                    },
+                                                ),
+                                                ..Default::default()
+                                            })
+                                            .show(|_| {});
+                                    }
+                                });
                             });
-                        });
-                    // `pressed` is reported only by the segment that captured
-                    // the press, and stays true for the whole hold — so any
-                    // pressed segment means a drag is in flight.
-                    if response.pressed {
-                        outcome.dragging = true;
-                    }
-                    if response.hovered && tier.enabled {
-                        outcome.hovered = Some(index);
-                    }
-                    if response.clicked && tier.enabled && !is_active {
-                        selected = Some(index);
-                    }
-                }
+                        // `pressed` is reported only by the segment that captured
+                        // the press, and stays true for the whole hold — so any
+                        // pressed segment means a drag is in flight.
+                        if response.pressed {
+                            outcome.dragging = true;
+                        }
+                        if response.hovered && tier.enabled {
+                            outcome.hovered = Some(index);
+                        }
+                        if response.clicked && tier.enabled && !is_active {
+                            selected = Some(index);
+                        }
+                    },
+                );
             });
     });
 

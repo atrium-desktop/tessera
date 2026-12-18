@@ -7,6 +7,6 @@ auth include login
 # pam_sigil passes the authentication token directly to sigil daemon via
 # native memory Unix domain socket. Optional: authentication never depends
 # on the module.
-auth optional pam_sigil.so
+-auth optional pam_sigil.so
 account include login
-session optional pam_sigil.so
+-session optional pam_sigil.so

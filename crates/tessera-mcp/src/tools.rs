@@ -336,7 +336,7 @@ impl ToolKind {
         let lists_domains = observes(ActorCapability::ObserveInteractionDomains)
             || (grant.protocol_version >= tessera_protocol::WORKSPACE_AUTHORITY_VERSION
                 && observes(ActorCapability::ObserveOwnInteractionDomains));
-        match self {
+        let (capability, op) = match self {
             Self::DesktopSnapshot => {
                 return grant.capabilities.query
                     && [
@@ -359,9 +359,6 @@ impl ToolKind {
             }
             Self::InteractionDomainStatus => return grant.capabilities.query && lists_domains,
             Self::AppsList => return grant.capabilities.query,
-            _ => {}
-        }
-        let (capability, op) = match self {
             Self::DesktopControl
             | Self::DesktopObserve
             | Self::DesktopCapture
@@ -418,13 +415,6 @@ impl ToolKind {
                 ActorCapability::RevokeInteractionDomain,
             ),
             Self::WindowCapture => (grant.capabilities.control, ActorCapability::CaptureWindow),
-            Self::DesktopSnapshot
-            | Self::DesktopJournal
-            | Self::AppsList
-            | Self::InteractionDomainPreviewTransfer
-            | Self::InteractionDomainStatus => {
-                unreachable!("query tools returned above")
-            }
         };
         // RFC-0001: v40 computer-use operations are withheld when connected to
         // an older server revision rather than degrading silently.

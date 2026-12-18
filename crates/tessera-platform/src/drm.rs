@@ -362,9 +362,6 @@ struct OutputAtomicProperties {
     connector_crtc_id: property::Handle,
     crtc_mode_id: property::Handle,
     crtc_active: property::Handle,
-    /// `OUT_FENCE_PTR`: produces a sync_file for completion of an atomic
-    /// commit. Direct scanout uses it for correct Wayland buffer release.
-    crtc_out_fence_ptr: Option<property::Handle>,
     /// Connector `Colorspace` property plus the harvested enum values for
     /// `Default` and `BT2020_RGB` (None when the driver exposes neither the
     /// property nor those values). Set on every commit — the property is
@@ -648,6 +645,22 @@ impl PlaneSlot {
         if let Some((signal, _)) = self.flip_completion.take() {
             signal.retired();
         }
+    }
+
+    /// Reclaim scanout ownership after a lost page-flip event without falsely
+    /// confirming presentation: rotates `flip_identity`, retires any pending
+    /// flip receipt (`FlipState::Retired` unblocks retired client buffers while
+    /// keeping `SecureFlip::presented_on == false`), and clears `pending`.
+    fn recover_lost_flip(&mut self) {
+        self.flip_identity = Rc::new(());
+        if let Some((signal, _)) = self.flip_completion.take() {
+            signal.retired();
+        }
+        if self.pending {
+            self.flip_timing = FlipTiming::default();
+        }
+        self.pending = false;
+        self.source = None;
     }
 }
 

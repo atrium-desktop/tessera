@@ -36,7 +36,7 @@ tessera is a Wayland compositor for Linux, written in Rust on
 - Looking for Settings pages and backend availability: read the
   [Settings Reference](reference/settings.md).
 - Starting applications or using app-level window actions: read
-  [How to Use the Dock, Launcher, and Prism](how-to/dock-and-launcher.md).
+  [How to Use the Dock and Pivot](how-to/dock-and-launcher.md).
 - Managing a borderless window: read
   [How to Manage Borderless Windows](how-to/window-management.md).
 - Installing the lock client and validating PAM safely: read

@@ -1533,14 +1533,12 @@ impl From<OnOff> for bool {
     }
 }
 
-impl From<WorkspaceTarget> for tessera_desktop::workspace::Switch {
-    fn from(value: WorkspaceTarget) -> Self {
-        match value {
-            WorkspaceTarget::Next => tessera_desktop::workspace::Switch::Next,
-            WorkspaceTarget::Previous => tessera_desktop::workspace::Switch::Prev,
-            WorkspaceTarget::Id(_) => {
-                unreachable!("concrete workspace ids do not use adjacent switching")
-            }
+impl WorkspaceTarget {
+    pub fn as_switch(&self) -> Option<tessera_desktop::workspace::Switch> {
+        match self {
+            WorkspaceTarget::Next => Some(tessera_desktop::workspace::Switch::Next),
+            WorkspaceTarget::Previous => Some(tessera_desktop::workspace::Switch::Prev),
+            WorkspaceTarget::Id(_) => None,
         }
     }
 }

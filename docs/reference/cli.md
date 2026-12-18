@@ -18,6 +18,8 @@ for per-domain usage.
 | `tessera run` | Start the compositor explicitly. |
 | `tessera help`, `tessera --help`, `tessera -h` | Print local help without connecting. |
 | `tessera completions <shell>` | Print completions for `bash`, `zsh`, `fish`, `powershell`, or `elvish`. |
+| `tessera calc <expression>` | Evaluate a calculator expression locally without contacting the compositor. |
+| `tessera query <query>` | Search applications and intent providers locally without contacting the compositor. |
 
 ## Configuration Commands
 

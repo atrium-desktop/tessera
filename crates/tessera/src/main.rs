@@ -14,7 +14,7 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => {
             let use_stderr = error.use_stderr();
-            error.print().expect("print clap message");
+            let _ = error.print();
             return ExitCode::from(if use_stderr { 2 } else { 0 });
         }
     };

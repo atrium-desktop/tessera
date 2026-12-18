@@ -99,10 +99,9 @@ impl OutputStreams {
             let Some(stream) = self.streams.get_mut(&stream_id) else {
                 continue;
             };
-            let offscreen = stream
-                .offscreen
-                .as_mut()
-                .expect("offscreen stream state attached");
+            let Some(offscreen) = stream.offscreen.as_mut() else {
+                continue;
+            };
             let target = offscreen.target.clone();
 
             // Geometry re-resolution is signature-gated: between signature
@@ -183,10 +182,9 @@ impl OutputStreams {
             let Some(stream) = self.streams.get_mut(&stream_id) else {
                 continue;
             };
-            let offscreen = stream
-                .offscreen
-                .as_mut()
-                .expect("offscreen stream state attached");
+            let Some(offscreen) = stream.offscreen.as_mut() else {
+                continue;
+            };
 
             match &mut offscreen.shm {
                 Some(target_shm) => {

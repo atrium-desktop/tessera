@@ -147,7 +147,11 @@ impl RgbaImage {
 
     pub fn put_pixel(&mut self, x: u32, y: u32, pixel: [u8; 4]) {
         let off = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
-        self.data[off..off + 4].copy_from_slice(&pixel);
+        if let Some(dst) = self.data.get_mut(off..off + 4) {
+            for (d, s) in dst.iter_mut().zip(pixel) {
+                *d = s;
+            }
+        }
     }
 
     pub fn save_png(&self, path: impl AsRef<Path>) -> Result<(), ImageError> {
@@ -396,7 +400,11 @@ pub fn resize(src: &RgbaImage, dst_w: u32, dst_h: u32, filter: Filter) -> RgbaIm
                 acc[3] += src_row[off + 3] as f32 * w;
             }
             let doff = dx * 4;
-            dst_row[doff..doff + 4].copy_from_slice(&acc);
+            if let Some(dst) = dst_row.get_mut(doff..doff + 4) {
+                for (d, s) in dst.iter_mut().zip(acc) {
+                    *d = s;
+                }
+            }
         }
     }
 
@@ -452,8 +460,14 @@ pub fn resize_to_fill(src: &RgbaImage, dst_w: u32, dst_h: u32, filter: Filter) -
         let src_start = (((crop_y + y) * src.width + crop_x) * 4) as usize;
         let dst_start = (y * crop_w * 4) as usize;
         let row_bytes = (crop_w * 4) as usize;
-        cropped.data[dst_start..dst_start + row_bytes]
-            .copy_from_slice(&src.data[src_start..src_start + row_bytes]);
+        if let (Some(src_row), Some(dst_row)) = (
+            src.data.get(src_start..src_start + row_bytes),
+            cropped.data.get_mut(dst_start..dst_start + row_bytes),
+        ) {
+            for (d, s) in dst_row.iter_mut().zip(src_row) {
+                *d = *s;
+            }
+        }
     }
     resize(&cropped, dst_w, dst_h, filter)
 }

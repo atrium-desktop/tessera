@@ -939,161 +939,164 @@ fn render_menu_contents(
                         });
                 }
 
-                for row in group {
-                    let is_active = !row.disabled && active_row == Some(row_index);
-                    let is_submenu_parent = submenu_open && row.submenu_chevron && !is_active;
-                    let row_bg = if is_active {
-                        accent
-                    } else if is_submenu_parent {
-                        design.colors.menu_surface_hover
-                    } else {
-                        Color::TRANSPARENT
-                    };
-                    let fg = if row.disabled {
-                        design.colors.menu_text_disabled
-                    } else if is_active {
-                        white
-                    } else {
-                        design.colors.menu_text
-                    };
-                    frame.set_theme(menu_theme.with_fg(fg));
-                    frame.push_id(&format!("{id_prefix}-row-{row_index}"));
+                let group_start = row_index;
+                row_index += group.len();
+                frame.for_each(
+                    group.iter().enumerate(),
+                    |(offset, _)| (id_prefix, group_start + *offset),
+                    |frame, (offset, row)| {
+                        let current_row = group_start + offset;
+                        let is_active = !row.disabled && active_row == Some(current_row);
+                        let is_submenu_parent = submenu_open && row.submenu_chevron && !is_active;
+                        let row_bg = if is_active {
+                            accent
+                        } else if is_submenu_parent {
+                            design.colors.menu_surface_hover
+                        } else {
+                            Color::TRANSPARENT
+                        };
+                        let fg = if row.disabled {
+                            design.colors.menu_text_disabled
+                        } else if is_active {
+                            white
+                        } else {
+                            design.colors.menu_text
+                        };
+                        frame.set_theme(menu_theme.with_fg(fg));
 
-                    let pad_left = 6.0;
-                    let pad_right = 8.0;
-                    let chevron_space = if row.submenu_chevron { 16.0 } else { 0.0 };
-                    let gutter_space = if leading_gutter { GUTTER_WIDTH } else { 4.0 };
-                    let icon_space = if row.window_icon {
-                        WINDOW_ICON_WIDTH + ICON_TEXT_GAP
-                    } else {
-                        0.0
-                    };
-                    let text_max = (inner_w
-                        - pad_left
-                        - pad_right
-                        - gutter_space
-                        - icon_space
-                        - chevron_space)
-                        .max(12.0);
-                    let label = ellipsize(frame, &row.label, font_size, text_max);
+                        let pad_left = 6.0;
+                        let pad_right = 8.0;
+                        let chevron_space = if row.submenu_chevron { 16.0 } else { 0.0 };
+                        let gutter_space = if leading_gutter { GUTTER_WIDTH } else { 4.0 };
+                        let icon_space = if row.window_icon {
+                            WINDOW_ICON_WIDTH + ICON_TEXT_GAP
+                        } else {
+                            0.0
+                        };
+                        let text_max = (inner_w
+                            - pad_left
+                            - pad_right
+                            - gutter_space
+                            - icon_space
+                            - chevron_space)
+                            .max(12.0);
+                        let label = ellipsize(frame, &row.label, font_size, text_max);
 
-                    frame
-                        .row()
-                        .with_opts(&LayoutOpts {
-                            width: inner_w,
-                            height: ROW_HEIGHT,
-                            bg: row_bg,
-                            corner_radii: CornerRadii::uniform(ROW_RADIUS),
-                            corner_curvature: G2_CURVATURE,
-                            padding: Insets {
-                                top: 0.0,
-                                right: pad_right,
-                                bottom: 0.0,
-                                left: pad_left,
-                            },
-                            gap: 0.0,
-                            cross: Align::Center,
-                            ..Default::default()
-                        })
-                        .show(|frame| {
-                            // 1. Left state gutter (checkmark / minimized dash).
-                            if leading_gutter {
-                                frame
-                                    .row()
-                                    .with_opts(&LayoutOpts {
-                                        width: GUTTER_WIDTH,
-                                        height: ROW_HEIGHT,
-                                        align: Align::Center,
-                                        cross: Align::Center,
-                                        ..Default::default()
-                                    })
-                                    .show(|frame| match row.mark {
-                                        LeadingMark::Check => {
-                                            frame.icon(optics_ui::Icon::Check, 11.0)
-                                        }
-                                        LeadingMark::Minimized => {
-                                            frame.label_with(
-                                                "–",
-                                                &optics_ui::LabelOpts {
-                                                    size: design.typography.label,
-                                                    ..Default::default()
-                                                },
-                                            );
-                                        }
-                                        LeadingMark::None => {}
-                                    });
-                            } else {
-                                frame
-                                    .row()
-                                    .with_opts(&LayoutOpts {
-                                        width: 4.0,
-                                        height: ROW_HEIGHT,
-                                        ..Default::default()
-                                    })
-                                    .show(|_| {});
-                            }
-
-                            // 2. Optional crisp vector window glyph.
-                            if row.window_icon {
-                                frame
-                                    .row()
-                                    .with_opts(&LayoutOpts {
-                                        width: WINDOW_ICON_WIDTH + ICON_TEXT_GAP,
-                                        height: ROW_HEIGHT,
-                                        padding: Insets {
-                                            top: 0.0,
-                                            right: ICON_TEXT_GAP,
-                                            bottom: 0.0,
-                                            left: 0.0,
-                                        },
-                                        align: Align::Center,
-                                        cross: Align::Center,
-                                        ..Default::default()
-                                    })
-                                    .show(|frame| {
-                                        frame.icon(Glyph::AppWindow, 14.0);
-                                    });
-                            }
-
-                            // 3. Label (stretches to push submenu chevron right).
-                            frame
-                                .row()
-                                .with_opts(&LayoutOpts {
-                                    width: text_max,
-                                    height: ROW_HEIGHT,
-                                    cross: Align::Center,
-                                    ..Default::default()
-                                })
-                                .show(|frame| {
-                                    frame.label_with(
-                                        &label,
-                                        &optics_ui::LabelOpts {
-                                            size: font_size,
+                        frame
+                            .row()
+                            .with_opts(&LayoutOpts {
+                                width: inner_w,
+                                height: ROW_HEIGHT,
+                                bg: row_bg,
+                                corner_radii: CornerRadii::uniform(ROW_RADIUS),
+                                corner_curvature: G2_CURVATURE,
+                                padding: Insets {
+                                    top: 0.0,
+                                    right: pad_right,
+                                    bottom: 0.0,
+                                    left: pad_left,
+                                },
+                                gap: 0.0,
+                                cross: Align::Center,
+                                ..Default::default()
+                            })
+                            .show(|frame| {
+                                // 1. Left state gutter (checkmark / minimized dash).
+                                if leading_gutter {
+                                    frame
+                                        .row()
+                                        .with_opts(&LayoutOpts {
+                                            width: GUTTER_WIDTH,
+                                            height: ROW_HEIGHT,
+                                            align: Align::Center,
+                                            cross: Align::Center,
                                             ..Default::default()
-                                        },
-                                    );
-                                });
+                                        })
+                                        .show(|frame| match row.mark {
+                                            LeadingMark::Check => {
+                                                frame.icon(optics_ui::Icon::Check, 11.0)
+                                            }
+                                            LeadingMark::Minimized => {
+                                                frame.label_with(
+                                                    "–",
+                                                    &optics_ui::LabelOpts {
+                                                        size: design.typography.label,
+                                                        ..Default::default()
+                                                    },
+                                                );
+                                            }
+                                            LeadingMark::None => {}
+                                        });
+                                } else {
+                                    frame
+                                        .row()
+                                        .with_opts(&LayoutOpts {
+                                            width: 4.0,
+                                            height: ROW_HEIGHT,
+                                            ..Default::default()
+                                        })
+                                        .show(|_| {});
+                                }
 
-                            // 4. Right-aligned submenu chevron (`Options ▸`).
-                            if row.submenu_chevron {
+                                // 2. Optional crisp vector window glyph.
+                                if row.window_icon {
+                                    frame
+                                        .row()
+                                        .with_opts(&LayoutOpts {
+                                            width: WINDOW_ICON_WIDTH + ICON_TEXT_GAP,
+                                            height: ROW_HEIGHT,
+                                            padding: Insets {
+                                                top: 0.0,
+                                                right: ICON_TEXT_GAP,
+                                                bottom: 0.0,
+                                                left: 0.0,
+                                            },
+                                            align: Align::Center,
+                                            cross: Align::Center,
+                                            ..Default::default()
+                                        })
+                                        .show(|frame| {
+                                            frame.icon(Glyph::AppWindow, 14.0);
+                                        });
+                                }
+
+                                // 3. Label (stretches to push submenu chevron right).
                                 frame
                                     .row()
                                     .with_opts(&LayoutOpts {
-                                        width: chevron_space,
+                                        width: text_max,
                                         height: ROW_HEIGHT,
-                                        align: Align::End,
                                         cross: Align::Center,
                                         ..Default::default()
                                     })
                                     .show(|frame| {
-                                        frame.icon(Icon::ChevronRight, 11.0);
+                                        frame.label_with(
+                                            &label,
+                                            &optics_ui::LabelOpts {
+                                                size: font_size,
+                                                ..Default::default()
+                                            },
+                                        );
                                     });
-                            }
-                        });
 
-                    frame.pop_id();
-                    row_index += 1;
-                }
+                                // 4. Right-aligned submenu chevron (`Options ▸`).
+                                if row.submenu_chevron {
+                                    frame
+                                        .row()
+                                        .with_opts(&LayoutOpts {
+                                            width: chevron_space,
+                                            height: ROW_HEIGHT,
+                                            align: Align::End,
+                                            cross: Align::Center,
+                                            ..Default::default()
+                                        })
+                                        .show(|frame| {
+                                            frame.icon(Icon::ChevronRight, 11.0);
+                                        });
+                                }
+                            });
+                    },
+                );
             }
         });
 }

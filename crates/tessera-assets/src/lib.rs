@@ -334,7 +334,9 @@ fn fit_square_rgba(rgba: RgbaImage, extent: u32) -> RgbaImage {
             src_raw.get(src_start..src_start + row_bytes),
             dst_raw.get_mut(dst_start..dst_start + row_bytes),
         ) {
-            dst_row.copy_from_slice(src_row);
+            for (d, s) in dst_row.iter_mut().zip(src_row) {
+                *d = *s;
+            }
         }
     }
     canvas

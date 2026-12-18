@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tessera_dbus::{Connection, FromArgs, Message, MessageStream, OwnedObjectPath, ToArgs, Value};
+use tessera_dbus::{Connection, FromArgs, MessageStream, OwnedObjectPath, Value};
 use tessera_desktop::system::{NetworkState, WifiLinkState, WifiNetwork, WifiSecurity};
 use tessera_network::{BackendKind, NetworkBackend, NetworkError, NetworkSnapshot};
 
@@ -33,9 +33,6 @@ const ACTIVE_IFACE: &str = "org.freedesktop.NetworkManager.Connection.Active";
 const SETTINGS_IFACE: &str = "org.freedesktop.NetworkManager.Settings";
 const CONNECTION_IFACE: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 const PROPERTIES_IFACE: &str = "org.freedesktop.DBus.Properties";
-const DBUS_SERVICE: &str = "org.freedesktop.DBus";
-const DBUS_PATH: &str = "/org/freedesktop/DBus";
-const DBUS_IFACE: &str = "org.freedesktop.DBus";
 
 const DEVICE_TYPE_ETHERNET: u32 = 1;
 const DEVICE_TYPE_WIFI: u32 = 2;
@@ -175,10 +172,13 @@ impl NetworkManagerBackend {
     /// radio manager, and a stopped system service is an operator decision.
     pub fn open() -> Result<Self, NetworkError> {
         let connection = Connection::system().map_err(|_| NetworkError::Unavailable)?;
-        if !name_has_owner(&connection, NM_SERVICE)? {
+        if !connection
+            .name_has_owner(NM_SERVICE)
+            .map_err(|error| NetworkError::Service(format!("NameHasOwner failed: {error}")))?
+        {
             return Err(NetworkError::Unavailable);
         }
-        let api: Arc<dyn NmApi> = Arc::new(ZbusNmApi {
+        let api: Arc<dyn NmApi> = Arc::new(DbusNmApi {
             connection: connection.clone(),
         });
         // Once NetworkManager owns the name, every failure below is "present
@@ -606,31 +606,6 @@ impl NetworkBackend for NetworkManagerBackend {
     }
 }
 
-fn blocking_call<B: ToArgs>(
-    connection: &Connection,
-    destination: Option<&str>,
-    path: &str,
-    interface: Option<&str>,
-    method: &str,
-    body: &B,
-) -> tessera_dbus::Result<Message> {
-    connection.call_method(destination, path, interface, method, body)
-}
-
-fn name_has_owner(connection: &Connection, name: &str) -> Result<bool, NetworkError> {
-    let reply = blocking_call(
-        connection,
-        Some(DBUS_SERVICE),
-        DBUS_PATH,
-        Some(DBUS_IFACE),
-        "NameHasOwner",
-        &(name,),
-    )
-    .map_err(|error| NetworkError::Service(format!("NameHasOwner failed: {error}")))?;
-    FromArgs::from_args(reply.body)
-        .map_err(|error| NetworkError::Service(format!("NameHasOwner body: {error}")))
-}
-
 fn find_wifi_device(api: &Arc<dyn NmApi>, manager: &NmManager) -> Result<String, NetworkError> {
     for path in &manager.devices {
         if let Ok(device) = api.device(path)
@@ -841,11 +816,11 @@ fn apply_security(
     }
 }
 
-struct ZbusNmApi {
+struct DbusNmApi {
     connection: Connection,
 }
 
-impl NmApi for ZbusNmApi {
+impl NmApi for DbusNmApi {
     fn manager(&self) -> Result<NmManager, NetworkError> {
         let properties = get_all(&self.connection, NM_PATH, NM_IFACE)?;
         Ok(NmManager {
@@ -899,78 +874,80 @@ impl NmApi for ZbusNmApi {
     }
 
     fn list_connections(&self) -> Result<Vec<String>, NetworkError> {
-        let reply = blocking_call(
-            &self.connection,
-            Some(NM_SERVICE),
-            NM_SETTINGS_PATH,
-            Some(SETTINGS_IFACE),
-            "ListConnections",
-            &(),
-        )
-        .map_err(|error| map_call("ListConnections", error))?;
+        let reply = self
+            .connection
+            .call_method(
+                Some(NM_SERVICE),
+                NM_SETTINGS_PATH,
+                Some(SETTINGS_IFACE),
+                "ListConnections",
+                &(),
+            )
+            .map_err(|error| map_call("ListConnections", error))?;
         let paths: Vec<OwnedObjectPath> = FromArgs::from_args(reply.body)
             .map_err(|error| NetworkError::Service(format!("ListConnections body: {error}")))?;
         Ok(paths.into_iter().map(|path| path.to_string()).collect())
     }
 
     fn connection_settings(&self, path: &str) -> Result<NmSettings, NetworkError> {
-        let reply = blocking_call(
-            &self.connection,
-            Some(NM_SERVICE),
-            path,
-            Some(CONNECTION_IFACE),
-            "GetSettings",
-            &(),
-        )
-        .map_err(|error| map_call("GetSettings", error))?;
+        let reply = self
+            .connection
+            .call_method(
+                Some(NM_SERVICE),
+                path,
+                Some(CONNECTION_IFACE),
+                "GetSettings",
+                &(),
+            )
+            .map_err(|error| map_call("GetSettings", error))?;
         FromArgs::from_args(reply.body)
             .map_err(|error| NetworkError::Service(format!("GetSettings body: {error}")))
     }
 
     fn request_scan(&self, device: &str) -> Result<(), NetworkError> {
-        blocking_call(
-            &self.connection,
-            Some(NM_SERVICE),
-            device,
-            Some(WIRELESS_IFACE),
-            "RequestScan",
-            &(HashMap::<String, Value>::new(),),
-        )
-        .map_err(|error| map_call("RequestScan", error))?;
+        self.connection
+            .call_method(
+                Some(NM_SERVICE),
+                device,
+                Some(WIRELESS_IFACE),
+                "RequestScan",
+                &(HashMap::<String, Value>::new(),),
+            )
+            .map_err(|error| map_call("RequestScan", error))?;
         Ok(())
     }
 
     fn set_networking_enabled(&self, enabled: bool) -> Result<(), NetworkError> {
-        blocking_call(
-            &self.connection,
-            Some(NM_SERVICE),
-            NM_PATH,
-            Some(PROPERTIES_IFACE),
-            "Set",
-            &(
-                NM_IFACE,
-                "NetworkingEnabled",
-                Value::Variant(Box::new(Value::Bool(enabled))),
-            ),
-        )
-        .map_err(|error| map_call("Set NetworkingEnabled", error))?;
+        self.connection
+            .call_method(
+                Some(NM_SERVICE),
+                NM_PATH,
+                Some(PROPERTIES_IFACE),
+                "Set",
+                &(
+                    NM_IFACE,
+                    "NetworkingEnabled",
+                    Value::Variant(Box::new(Value::Bool(enabled))),
+                ),
+            )
+            .map_err(|error| map_call("Set NetworkingEnabled", error))?;
         Ok(())
     }
 
     fn set_wireless_enabled(&self, enabled: bool) -> Result<(), NetworkError> {
-        blocking_call(
-            &self.connection,
-            Some(NM_SERVICE),
-            NM_PATH,
-            Some(PROPERTIES_IFACE),
-            "Set",
-            &(
-                NM_IFACE,
-                "WirelessEnabled",
-                Value::Variant(Box::new(Value::Bool(enabled))),
-            ),
-        )
-        .map_err(|error| map_call("Set WirelessEnabled", error))?;
+        self.connection
+            .call_method(
+                Some(NM_SERVICE),
+                NM_PATH,
+                Some(PROPERTIES_IFACE),
+                "Set",
+                &(
+                    NM_IFACE,
+                    "WirelessEnabled",
+                    Value::Variant(Box::new(Value::Bool(enabled))),
+                ),
+            )
+            .map_err(|error| map_call("Set WirelessEnabled", error))?;
         Ok(())
     }
 
@@ -983,15 +960,15 @@ impl NmApi for ZbusNmApi {
         let profile = object_path(profile)?;
         let device = object_path(device)?;
         let specific = object_path(specific_object)?;
-        blocking_call(
-            &self.connection,
-            Some(NM_SERVICE),
-            NM_PATH,
-            Some(NM_IFACE),
-            "ActivateConnection",
-            &(profile, device, specific),
-        )
-        .map_err(|error| map_call("ActivateConnection", error))?;
+        self.connection
+            .call_method(
+                Some(NM_SERVICE),
+                NM_PATH,
+                Some(NM_IFACE),
+                "ActivateConnection",
+                &(profile, device, specific),
+            )
+            .map_err(|error| map_call("ActivateConnection", error))?;
         Ok(())
     }
 
@@ -1003,54 +980,54 @@ impl NmApi for ZbusNmApi {
     ) -> Result<(), NetworkError> {
         let device = object_path(device)?;
         let specific = object_path(specific_object)?;
-        blocking_call(
-            &self.connection,
-            Some(NM_SERVICE),
-            NM_PATH,
-            Some(NM_IFACE),
-            "AddAndActivateConnection",
-            &(settings, device, specific),
-        )
-        .map_err(|error| map_call("AddAndActivateConnection", error))?;
+        self.connection
+            .call_method(
+                Some(NM_SERVICE),
+                NM_PATH,
+                Some(NM_IFACE),
+                "AddAndActivateConnection",
+                &(settings, device, specific),
+            )
+            .map_err(|error| map_call("AddAndActivateConnection", error))?;
         Ok(())
     }
 
     fn disconnect_device(&self, device: &str) -> Result<(), NetworkError> {
-        blocking_call(
-            &self.connection,
-            Some(NM_SERVICE),
-            device,
-            Some(DEVICE_IFACE),
-            "Disconnect",
-            &(),
-        )
-        .map_err(|error| map_call("Disconnect", error))?;
+        self.connection
+            .call_method(
+                Some(NM_SERVICE),
+                device,
+                Some(DEVICE_IFACE),
+                "Disconnect",
+                &(),
+            )
+            .map_err(|error| map_call("Disconnect", error))?;
         Ok(())
     }
 
     fn update_connection(&self, path: &str, settings: NmSettings) -> Result<(), NetworkError> {
-        blocking_call(
-            &self.connection,
-            Some(NM_SERVICE),
-            path,
-            Some(CONNECTION_IFACE),
-            "Update",
-            &(settings,),
-        )
-        .map_err(|error| map_call("Update", error))?;
+        self.connection
+            .call_method(
+                Some(NM_SERVICE),
+                path,
+                Some(CONNECTION_IFACE),
+                "Update",
+                &(settings,),
+            )
+            .map_err(|error| map_call("Update", error))?;
         Ok(())
     }
 
     fn delete_connection(&self, path: &str) -> Result<(), NetworkError> {
-        blocking_call(
-            &self.connection,
-            Some(NM_SERVICE),
-            path,
-            Some(CONNECTION_IFACE),
-            "Delete",
-            &(),
-        )
-        .map_err(|error| map_call("Delete", error))?;
+        self.connection
+            .call_method(
+                Some(NM_SERVICE),
+                path,
+                Some(CONNECTION_IFACE),
+                "Delete",
+                &(),
+            )
+            .map_err(|error| map_call("Delete", error))?;
         Ok(())
     }
 }
@@ -1060,15 +1037,15 @@ fn get_all(
     path: &str,
     interface: &str,
 ) -> Result<HashMap<String, Value>, NetworkError> {
-    let reply = blocking_call(
-        connection,
-        Some(NM_SERVICE),
-        path,
-        Some(PROPERTIES_IFACE),
-        "GetAll",
-        &(interface,),
-    )
-    .map_err(|error| map_call("GetAll", error))?;
+    let reply = connection
+        .call_method(
+            Some(NM_SERVICE),
+            path,
+            Some(PROPERTIES_IFACE),
+            "GetAll",
+            &(interface,),
+        )
+        .map_err(|error| map_call("GetAll", error))?;
     FromArgs::from_args(reply.body)
         .map_err(|error| NetworkError::Service(format!("GetAll body: {error}")))
 }

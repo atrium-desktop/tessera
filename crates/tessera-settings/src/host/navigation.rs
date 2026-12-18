@@ -207,12 +207,21 @@ impl SettingsHost {
                                             );
                                         });
                                 }
-                                for module in group {
-                                    if nav_row(f, &kit, module, self.selected == module.id, inner_w)
-                                    {
-                                        picked = Some(module.id);
-                                    }
-                                }
+                                f.for_each(
+                                    group,
+                                    |module| module.id.as_str(),
+                                    |f, module| {
+                                        if nav_row(
+                                            f,
+                                            &kit,
+                                            module,
+                                            self.selected == module.id,
+                                            inner_w,
+                                        ) {
+                                            picked = Some(module.id);
+                                        }
+                                    },
+                                );
                             }
                             f.pop_style();
                         });
@@ -244,7 +253,7 @@ fn nav_row(f: &mut Frame, kit: &Kit, module: &ModuleMetadata, selected: bool, wi
             },
             ..Default::default()
         })
-        .id_label(&format!("settings-nav-{}", module.id.as_str()), title)
+        .id_label("settings-nav", title)
         .show(|f| {
             f.text(title)
                 .size(kit.body_size())

@@ -201,8 +201,14 @@ pub fn stream<S: Read + Write, F: FrameSource>(
                 audio_group_frames += 1;
                 audio_frames_sent += 1;
                 if audio_group_frames == 8 {
-                    ts_data
-                        .extend_from_slice(&muxer.audio_access_unit(&audio_group, audio_group_pts));
+                    if let Some(audio_ts) = muxer.audio_access_unit(&audio_group, audio_group_pts) {
+                        ts_data.extend_from_slice(&audio_ts);
+                    } else {
+                        log::warn!(
+                            "cast: dropping oversized audio group ({} bytes)",
+                            audio_group.len()
+                        );
+                    }
                     audio_group.clear();
                     audio_group_frames = 0;
                 }
@@ -210,7 +216,14 @@ pub fn stream<S: Read + Write, F: FrameSource>(
             // Prime the sink on the first frame instead of holding a partial
             // pre-roll group until eight frames have accumulated.
             if frames_sent == 0 && audio_group_frames > 0 {
-                ts_data.extend_from_slice(&muxer.audio_access_unit(&audio_group, audio_group_pts));
+                if let Some(audio_ts) = muxer.audio_access_unit(&audio_group, audio_group_pts) {
+                    ts_data.extend_from_slice(&audio_ts);
+                } else {
+                    log::warn!(
+                        "cast: dropping oversized audio group ({} bytes)",
+                        audio_group.len()
+                    );
+                }
                 audio_group.clear();
                 audio_group_frames = 0;
             }
@@ -312,8 +325,9 @@ pub fn stream<S: Read + Write, F: FrameSource>(
     }
 
     // Flush the last partial audio group so a short stream still carries it.
-    if audio_group_frames > 0 {
-        let ts_data = muxer.audio_access_unit(&audio_group, audio_group_pts);
+    if audio_group_frames > 0
+        && let Some(ts_data) = muxer.audio_access_unit(&audio_group, audio_group_pts)
+    {
         for rtp in rtp_packetizer.packetize_ts(&ts_data, pts_90k as u32) {
             let _ = media_sender.send_rtp_packet(&rtp);
         }

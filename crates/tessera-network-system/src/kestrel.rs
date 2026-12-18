@@ -10,9 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tessera_dbus::{
-    Connection, FromArgs, FromValue, Message, MessageStream, OwnedObjectPath, ToArgs, Value,
-};
+use tessera_dbus::{Connection, FromArgs, FromValue, MessageStream, OwnedObjectPath, Value};
 use tessera_desktop::system::{NetworkState, WifiLinkState, WifiNetwork, WifiSecurity};
 use tessera_network::{BackendKind, NetworkBackend, NetworkError, NetworkSnapshot};
 
@@ -22,12 +20,11 @@ const API_VERSION: &str = "1";
 
 const MANAGER_IFACE: &str = "com.hihusky.Kestrel.Manager";
 const DEVICE_IFACE: &str = "com.hihusky.Kestrel.Device";
+const HOTSPOT_IFACE: &str = "com.hihusky.Kestrel.Hotspot";
+const SESSION_IFACE: &str = "com.hihusky.Kestrel.Session";
 const PROFILE_IFACE: &str = "com.hihusky.Kestrel.Profile";
 const OBJECT_MANAGER_IFACE: &str = "org.freedesktop.DBus.ObjectManager";
 const PROPERTIES_IFACE: &str = "org.freedesktop.DBus.Properties";
-const DBUS_SERVICE: &str = "org.freedesktop.DBus";
-const DBUS_PATH: &str = "/org/freedesktop/DBus";
-const DBUS_IFACE: &str = "org.freedesktop.DBus";
 
 /// How long an initiated scan stays reflected as `Scanning` if the daemon has
 /// not yet flipped `Device.Scanning` or emitted a signal.
@@ -39,6 +36,7 @@ struct KestrelManager {
     version: String,
     wireless_enabled: bool,
     wireless_hardware_enabled: bool,
+    default_device: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -48,9 +46,12 @@ struct KestrelDevice {
     capabilities: Vec<String>,
     supported_security: Vec<String>,
     state: String,
+    online_state: String,
     ssid: String,
     scanning: bool,
-    autoconnect_held: bool,
+    autoconnect_enabled: bool,
+    hotspot_active: bool,
+    has_active_session: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -103,95 +104,57 @@ trait KestrelApi: Send + Sync {
     fn delete_profile(&self, profile_path: &str) -> Result<(), NetworkError>;
 }
 
-struct ZbusKestrelApi {
+struct DbusKestrelApi {
     connection: Connection,
 }
 
-impl KestrelApi for ZbusKestrelApi {
+impl KestrelApi for DbusKestrelApi {
     fn managed_objects(&self) -> Result<KestrelObjects, NetworkError> {
         // Per the D-Bus ObjectManager specification, GetManagedObjects only
         // returns descendant paths strictly below the ObjectManager root, so
         // `com.hihusky.Kestrel.Manager` on `/com/hihusky/Kestrel` must be
         // queried directly through `org.freedesktop.DBus.Properties.GetAll`.
-        let manager_reply = blocking_call(
-            &self.connection,
-            Some(KESTREL_SERVICE),
-            KESTREL_ROOT,
-            Some(PROPERTIES_IFACE),
-            "GetAll",
-            &(MANAGER_IFACE,),
-        )
-        .map_err(|error| map_call("Manager.GetAll", error))?;
+        let manager_reply = self
+            .connection
+            .call_method(
+                Some(KESTREL_SERVICE),
+                KESTREL_ROOT,
+                Some(PROPERTIES_IFACE),
+                "GetAll",
+                &(MANAGER_IFACE,),
+            )
+            .map_err(|error| map_call("Manager.GetAll", error))?;
         let manager_props: HashMap<String, Value> = FromArgs::from_args(manager_reply.body)
             .map_err(|error| NetworkError::Service(format!("Manager.GetAll body: {error}")))?;
-        let manager = KestrelManager {
-            version: get_str(&manager_props, "Version").unwrap_or_default(),
-            wireless_enabled: get_bool(&manager_props, "WirelessEnabled").unwrap_or(true),
-            wireless_hardware_enabled: get_bool(&manager_props, "WirelessHardwareEnabled")
-                .unwrap_or(true),
-        };
 
-        let reply = blocking_call(
-            &self.connection,
-            Some(KESTREL_SERVICE),
-            KESTREL_ROOT,
-            Some(OBJECT_MANAGER_IFACE),
-            "GetManagedObjects",
-            &(),
-        )
-        .map_err(|error| map_call("GetManagedObjects", error))?;
+        let reply = self
+            .connection
+            .call_method(
+                Some(KESTREL_SERVICE),
+                KESTREL_ROOT,
+                Some(OBJECT_MANAGER_IFACE),
+                "GetManagedObjects",
+                &(),
+            )
+            .map_err(|error| map_call("GetManagedObjects", error))?;
 
-        type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, Value>>>;
         let objects: ManagedObjects = FromArgs::from_args(reply.body)
             .map_err(|error| NetworkError::Service(format!("GetManagedObjects body: {error}")))?;
 
-        let mut parsed = KestrelObjects {
-            manager: Some(manager),
-            devices: Vec::new(),
-            profiles: Vec::new(),
-        };
-        for (path, interfaces) in objects {
-            let path_str = path.into_inner();
-            if let Some(props) = interfaces.get(DEVICE_IFACE) {
-                parsed.devices.push(KestrelDevice {
-                    path: path_str.clone(),
-                    interface: get_str(props, "Interface").unwrap_or_default(),
-                    capabilities: get_strings(props, "Capabilities"),
-                    supported_security: get_strings(props, "SupportedSecurity"),
-                    state: get_str(props, "State").unwrap_or_default(),
-                    ssid: get_str(props, "Ssid").unwrap_or_default(),
-                    scanning: get_bool(props, "Scanning").unwrap_or(false),
-                    autoconnect_held: get_bool(props, "AutoconnectHeld").unwrap_or(false),
-                });
-            }
-            if let Some(props) = interfaces.get(PROFILE_IFACE)
-                && let Some(settings) = get_dict(props, "Settings")
-                && let Some(ssid) = get_str(&settings, "ssid")
-            {
-                parsed.profiles.push(KestrelProfile {
-                    path: path_str,
-                    ssid,
-                    security: get_str(&settings, "security").unwrap_or_default(),
-                    autoconnect: get_bool(&settings, "autoconnect").unwrap_or(true),
-                    priority: get_i32(&settings, "priority").unwrap_or(0),
-                });
-            }
-        }
-        parsed.devices.sort_by(|a, b| a.interface.cmp(&b.interface));
-        parsed.profiles.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(parsed)
+        Ok(parse_managed_objects(&manager_props, objects))
     }
 
     fn scan_results(&self, device_path: &str) -> Result<Vec<KestrelScanEntry>, NetworkError> {
-        let reply = blocking_call(
-            &self.connection,
-            Some(KESTREL_SERVICE),
-            device_path,
-            Some(DEVICE_IFACE),
-            "GetScanResults",
-            &(),
-        )
-        .map_err(|error| map_call("GetScanResults", error))?;
+        let reply = self
+            .connection
+            .call_method(
+                Some(KESTREL_SERVICE),
+                device_path,
+                Some(DEVICE_IFACE),
+                "GetScanResults",
+                &(),
+            )
+            .map_err(|error| map_call("GetScanResults", error))?;
 
         let raw: Vec<Value> = FromArgs::from_args(reply.body)
             .map_err(|error| NetworkError::Service(format!("GetScanResults body: {error}")))?;
@@ -240,68 +203,68 @@ impl KestrelApi for ZbusKestrelApi {
     }
 
     fn scan(&self, device_path: &str) -> Result<(), NetworkError> {
-        blocking_call(
-            &self.connection,
-            Some(KESTREL_SERVICE),
-            device_path,
-            Some(DEVICE_IFACE),
-            "Scan",
-            &(),
-        )
-        .map_err(|error| map_call("Scan", error))?;
+        self.connection
+            .call_method(
+                Some(KESTREL_SERVICE),
+                device_path,
+                Some(DEVICE_IFACE),
+                "Scan",
+                &(),
+            )
+            .map_err(|error| map_call("Scan", error))?;
         Ok(())
     }
 
     fn connect(&self, device_path: &str, profile_path: &str) -> Result<(), NetworkError> {
         let profile = object_path(profile_path)?;
-        blocking_call(
-            &self.connection,
-            Some(KESTREL_SERVICE),
-            device_path,
-            Some(DEVICE_IFACE),
-            "Connect",
-            &(profile,),
-        )
-        .map_err(|error| map_call("Connect", error))?;
+        self.connection
+            .call_method(
+                Some(KESTREL_SERVICE),
+                device_path,
+                Some(DEVICE_IFACE),
+                "Connect",
+                &(profile,),
+            )
+            .map_err(|error| map_call("Connect", error))?;
         Ok(())
     }
 
     fn disconnect(&self, device_path: &str) -> Result<(), NetworkError> {
-        blocking_call(
-            &self.connection,
-            Some(KESTREL_SERVICE),
-            device_path,
-            Some(DEVICE_IFACE),
-            "Disconnect",
-            &(),
-        )
-        .map_err(|error| map_call("Disconnect", error))?;
+        self.connection
+            .call_method(
+                Some(KESTREL_SERVICE),
+                device_path,
+                Some(DEVICE_IFACE),
+                "Disconnect",
+                &(),
+            )
+            .map_err(|error| map_call("Disconnect", error))?;
         Ok(())
     }
 
     fn set_autoconnect(&self, device_path: &str, enabled: bool) -> Result<(), NetworkError> {
-        blocking_call(
-            &self.connection,
-            Some(KESTREL_SERVICE),
-            device_path,
-            Some(DEVICE_IFACE),
-            "SetAutoconnect",
-            &(enabled,),
-        )
-        .map_err(|error| map_call("SetAutoconnect", error))?;
+        self.connection
+            .call_method(
+                Some(KESTREL_SERVICE),
+                device_path,
+                Some(DEVICE_IFACE),
+                "SetAutoconnect",
+                &(enabled,),
+            )
+            .map_err(|error| map_call("SetAutoconnect", error))?;
         Ok(())
     }
 
     fn set_wireless_enabled(&self, enabled: bool) -> Result<(), NetworkError> {
-        blocking_call(
-            &self.connection,
-            Some(KESTREL_SERVICE),
-            KESTREL_ROOT,
-            Some(MANAGER_IFACE),
-            "SetWirelessEnabled",
-            &(enabled,),
-        )
-        .map_err(|error| map_call("SetWirelessEnabled", error))?;
+        self.connection
+            .call_method(
+                Some(KESTREL_SERVICE),
+                KESTREL_ROOT,
+                Some(MANAGER_IFACE),
+                "SetWirelessEnabled",
+                &(enabled,),
+            )
+            .map_err(|error| map_call("SetWirelessEnabled", error))?;
         Ok(())
     }
 
@@ -311,15 +274,16 @@ impl KestrelApi for ZbusKestrelApi {
         secret: &str,
     ) -> Result<String, NetworkError> {
         let secret_map = secret_bundle(secret);
-        let reply = blocking_call(
-            &self.connection,
-            Some(KESTREL_SERVICE),
-            KESTREL_ROOT,
-            Some(MANAGER_IFACE),
-            "AddProfile",
-            &(settings, secret_map),
-        )
-        .map_err(|error| map_call("AddProfile", error))?;
+        let reply = self
+            .connection
+            .call_method(
+                Some(KESTREL_SERVICE),
+                KESTREL_ROOT,
+                Some(MANAGER_IFACE),
+                "AddProfile",
+                &(settings, secret_map),
+            )
+            .map_err(|error| map_call("AddProfile", error))?;
         let path: OwnedObjectPath = FromArgs::from_args(reply.body)
             .map_err(|error| NetworkError::Service(format!("AddProfile body: {error}")))?;
         Ok(path.into_inner())
@@ -333,28 +297,28 @@ impl KestrelApi for ZbusKestrelApi {
         secret: &str,
     ) -> Result<(), NetworkError> {
         let secret_map = secret_bundle(secret);
-        blocking_call(
-            &self.connection,
-            Some(KESTREL_SERVICE),
-            profile_path,
-            Some(PROFILE_IFACE),
-            "Update",
-            &(settings, secret_action, secret_map),
-        )
-        .map_err(|error| map_call("Profile.Update", error))?;
+        self.connection
+            .call_method(
+                Some(KESTREL_SERVICE),
+                profile_path,
+                Some(PROFILE_IFACE),
+                "Update",
+                &(settings, secret_action, secret_map),
+            )
+            .map_err(|error| map_call("Profile.Update", error))?;
         Ok(())
     }
 
     fn delete_profile(&self, profile_path: &str) -> Result<(), NetworkError> {
-        blocking_call(
-            &self.connection,
-            Some(KESTREL_SERVICE),
-            profile_path,
-            Some(PROFILE_IFACE),
-            "Delete",
-            &(),
-        )
-        .map_err(|error| map_call("Profile.Delete", error))?;
+        self.connection
+            .call_method(
+                Some(KESTREL_SERVICE),
+                profile_path,
+                Some(PROFILE_IFACE),
+                "Delete",
+                &(),
+            )
+            .map_err(|error| map_call("Profile.Delete", error))?;
         Ok(())
     }
 }
@@ -376,10 +340,13 @@ impl KestrelBackend {
     /// it: a stopped service is an operator decision.
     pub fn open() -> Result<Self, NetworkError> {
         let connection = Connection::system().map_err(|_| NetworkError::Unavailable)?;
-        if !name_has_owner(&connection, KESTREL_SERVICE)? {
+        if !connection
+            .name_has_owner(KESTREL_SERVICE)
+            .map_err(|error| NetworkError::Service(format!("NameHasOwner failed: {error}")))?
+        {
             return Err(NetworkError::Unavailable);
         }
-        let api: Arc<dyn KestrelApi> = Arc::new(ZbusKestrelApi {
+        let api: Arc<dyn KestrelApi> = Arc::new(DbusKestrelApi {
             connection: connection.clone(),
         });
         // Once Kestrel owns the bus name, any failure to answer GetManagedObjects
@@ -392,7 +359,9 @@ impl KestrelBackend {
             NetworkError::Service("Kestrel did not export Manager interface".to_string())
         })?;
         check_api_version(&manager.version)?;
-        let device = select_station_device(&objects.devices, None)?.path.clone();
+        let device = select_station_device(&objects.devices, &manager.default_device)?
+            .path
+            .clone();
         let backend = Self::assemble(api, device);
         backend.refresh()?;
         if start_signal_thread(connection, backend.dirty.clone()) {
@@ -443,7 +412,7 @@ impl KestrelBackend {
         check_api_version(&manager.version)?;
 
         let tracked = self.device_path();
-        let device = select_station_device(&objects.devices, Some(&tracked))?;
+        let device = select_station_device(&objects.devices, &manager.default_device)?;
         if device.path != tracked {
             log::info!("network service: adopted Kestrel device {}", device.path);
             *self
@@ -571,7 +540,7 @@ impl KestrelBackend {
         })?;
         check_api_version(&manager.version)?;
         let tracked = self.device_path();
-        let device = select_station_device(&objects.devices, Some(&tracked))?.clone();
+        let device = select_station_device(&objects.devices, &manager.default_device)?.clone();
         if device.path != tracked {
             *self
                 .device
@@ -774,12 +743,83 @@ impl NetworkBackend for KestrelBackend {
             self.api
                 .update_profile(&profile.path, settings, "keep", "")?;
         }
-        if auto_connect && device.autoconnect_held && device.ssid == ssid {
+        if auto_connect && !device.autoconnect_enabled && device.ssid == ssid {
             let _ = self.api.set_autoconnect(&device.path, true);
         }
         let _ = self.refresh();
         Ok(())
     }
+}
+
+type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, Value>>>;
+
+fn parse_managed_objects(
+    manager_props: &HashMap<String, Value>,
+    objects: ManagedObjects,
+) -> KestrelObjects {
+    let manager = KestrelManager {
+        version: get_str(manager_props, "Version").unwrap_or_default(),
+        wireless_enabled: get_bool(manager_props, "WirelessEnabled").unwrap_or(true),
+        wireless_hardware_enabled: get_bool(manager_props, "WirelessHardwareEnabled")
+            .unwrap_or(true),
+        default_device: get_str(manager_props, "DefaultDevice").unwrap_or_default(),
+    };
+
+    let active_session_devices: std::collections::HashSet<String> = objects
+        .values()
+        .filter_map(|interfaces| {
+            let props = interfaces.get(SESSION_IFACE)?;
+            let state = get_str(props, "State").unwrap_or_default();
+            if state == "closed" {
+                return None;
+            }
+            get_str(props, "Device")
+        })
+        .collect();
+
+    let mut parsed = KestrelObjects {
+        manager: Some(manager),
+        devices: Vec::new(),
+        profiles: Vec::new(),
+    };
+    for (path, interfaces) in objects {
+        let path_str = path.into_inner();
+        if let Some(props) = interfaces.get(DEVICE_IFACE) {
+            let hotspot_active = interfaces.get(HOTSPOT_IFACE).is_some_and(|hs| {
+                let state = get_str(hs, "State").unwrap_or_default();
+                !state.is_empty() && state != "stopped"
+            });
+            let has_active_session = active_session_devices.contains(&path_str);
+            parsed.devices.push(KestrelDevice {
+                path: path_str.clone(),
+                interface: get_str(props, "Interface").unwrap_or_default(),
+                capabilities: get_strings(props, "Capabilities"),
+                supported_security: get_strings(props, "SupportedSecurity"),
+                state: get_str(props, "State").unwrap_or_default(),
+                online_state: get_str(props, "OnlineState").unwrap_or_default(),
+                ssid: get_str(props, "Ssid").unwrap_or_default(),
+                scanning: get_bool(props, "Scanning").unwrap_or(false),
+                autoconnect_enabled: get_bool(props, "AutoconnectEnabled").unwrap_or(true),
+                hotspot_active,
+                has_active_session,
+            });
+        }
+        if let Some(props) = interfaces.get(PROFILE_IFACE)
+            && let Some(settings) = get_dict(props, "Settings")
+            && let Some(ssid) = get_str(&settings, "ssid")
+        {
+            parsed.profiles.push(KestrelProfile {
+                path: path_str,
+                ssid,
+                security: get_str(&settings, "security").unwrap_or_default(),
+                autoconnect: get_bool(&settings, "autoconnect").unwrap_or(true),
+                priority: get_i32(&settings, "priority").unwrap_or(0),
+            });
+        }
+    }
+    parsed.devices.sort_by(|a, b| a.interface.cmp(&b.interface));
+    parsed.profiles.sort_by(|a, b| a.path.cmp(&b.path));
+    parsed
 }
 
 fn check_api_version(version: &str) -> Result<(), NetworkError> {
@@ -794,21 +834,45 @@ fn check_api_version(version: &str) -> Result<(), NetworkError> {
 
 fn select_station_device<'a>(
     devices: &'a [KestrelDevice],
-    preferred_path: Option<&str>,
+    default_device: &str,
 ) -> Result<&'a KestrelDevice, NetworkError> {
-    if let Some(preferred) = preferred_path
-        && let Some(device) = devices
-            .iter()
-            .find(|d| d.path == preferred && d.capabilities.iter().any(|c| c == "station"))
+    if !default_device.is_empty()
+        && let Some(device) = devices.iter().find(|d| {
+            d.interface == default_device && d.capabilities.iter().any(|c| c == "station")
+        })
     {
         return Ok(device);
     }
     devices
         .iter()
-        .find(|d| d.capabilities.iter().any(|c| c == "station"))
+        .filter(|d| d.capabilities.iter().any(|c| c == "station"))
+        .max_by(|a, b| {
+            device_state_rank(a)
+                .cmp(&device_state_rank(b))
+                // Prefer lexicographically smaller interface name on ties.
+                .then_with(|| b.interface.cmp(&a.interface))
+        })
         .ok_or_else(|| {
             NetworkError::Unsupported("Kestrel reported no wireless station device".to_string())
         })
+}
+
+/// Rank a Kestrel device by activity and online state, matching Kestrel's
+/// `Client::select_device` (ADR-0012).
+fn device_state_rank(device: &KestrelDevice) -> (u8, u8) {
+    let online = match device.online_state.as_str() {
+        "online" => 3,
+        "partial" => 2,
+        "unknown" => 1,
+        _ => 0,
+    };
+    match device.state.as_str() {
+        "connected" => (4, online),
+        "reconnecting" | "configuring-l3" | "associating" => (3, 0),
+        _ if device.hotspot_active || device.has_active_session => (2, 0),
+        "waiting" => (1, 0),
+        _ => (0, 0),
+    }
 }
 
 fn map_link_state(wifi_enabled: bool, state: &str, scan_active: bool) -> WifiLinkState {
@@ -899,31 +963,6 @@ fn profile_security_for_bss(
     }
 }
 
-fn blocking_call<B: ToArgs>(
-    connection: &Connection,
-    destination: Option<&str>,
-    path: &str,
-    interface: Option<&str>,
-    method: &str,
-    body: &B,
-) -> tessera_dbus::Result<Message> {
-    connection.call_method(destination, path, interface, method, body)
-}
-
-fn name_has_owner(connection: &Connection, name: &str) -> Result<bool, NetworkError> {
-    let reply = blocking_call(
-        connection,
-        Some(DBUS_SERVICE),
-        DBUS_PATH,
-        Some(DBUS_IFACE),
-        "NameHasOwner",
-        &(name,),
-    )
-    .map_err(|error| NetworkError::Service(format!("NameHasOwner failed: {error}")))?;
-    FromArgs::from_args(reply.body)
-        .map_err(|error| NetworkError::Service(format!("NameHasOwner body: {error}")))
-}
-
 fn start_signal_thread(connection: Connection, dirty: Arc<AtomicBool>) -> bool {
     std::thread::Builder::new()
         .name("tessera-kestrel-signals".into())
@@ -956,9 +995,8 @@ fn map_call(operation: &str, error: tessera_dbus::Error) -> NetworkError {
             | "com.hihusky.Kestrel.Error.AccessDenied" => NetworkError::Refused(msg.to_string()),
             "com.hihusky.Kestrel.Error.NotSupported" => NetworkError::Unsupported(msg.to_string()),
             "com.hihusky.Kestrel.Error.InvalidArgument"
-            | "com.hihusky.Kestrel.Error.WirelessDisabled" => {
-                NetworkError::Refused(msg.to_string())
-            }
+            | "com.hihusky.Kestrel.Error.WirelessDisabled"
+            | "com.hihusky.Kestrel.Error.Busy" => NetworkError::Refused(msg.to_string()),
             "com.hihusky.Kestrel.Error.NoSuchProfile"
             | "com.hihusky.Kestrel.Error.NoSuchDevice" => {
                 NetworkError::NetworkNotFound(msg.to_string())
@@ -1155,6 +1193,7 @@ mod tests {
                 version: API_VERSION.to_string(),
                 wireless_enabled: true,
                 wireless_hardware_enabled: true,
+                default_device: String::new(),
             },
             devices: vec![KestrelDevice {
                 path: "/com/hihusky/Kestrel/Device/wlan0".to_string(),
@@ -1167,9 +1206,12 @@ mod tests {
                     "wpa3-personal".to_string(),
                 ],
                 state: "connected".to_string(),
+                online_state: "online".to_string(),
                 ssid: "Home".to_string(),
                 scanning: false,
-                autoconnect_held: false,
+                autoconnect_enabled: true,
+                hotspot_active: false,
+                has_active_session: false,
             }],
             scan_results: vec![
                 KestrelScanEntry {
@@ -1275,7 +1317,7 @@ mod tests {
     #[test]
     fn forget_and_set_auto_connect_operate_on_matching_profiles() {
         let mut initial = base_state();
-        initial.devices[0].autoconnect_held = true;
+        initial.devices[0].autoconnect_enabled = false;
         let api = FakeKestrel::new(initial);
         let backend = KestrelBackend::with_api(api.clone(), "/com/hihusky/Kestrel/Device/wlan0");
 
@@ -1317,6 +1359,125 @@ mod tests {
         assert!(check_api_version("1").is_ok());
         let error = check_api_version("2").expect_err("version 2 must be rejected");
         assert!(error.to_string().contains("expected '1'"), "{error}");
+    }
+
+    #[test]
+    fn selects_configured_default_device_or_highest_ranked_active_station() {
+        let idle = KestrelDevice {
+            path: "/com/hihusky/Kestrel/Device/wlan0".to_string(),
+            interface: "wlan0".to_string(),
+            capabilities: vec!["station".to_string()],
+            state: "idle".to_string(),
+            autoconnect_enabled: true,
+            ..Default::default()
+        };
+        let connected = KestrelDevice {
+            path: "/com/hihusky/Kestrel/Device/wlan1".to_string(),
+            interface: "wlan1".to_string(),
+            capabilities: vec!["station".to_string()],
+            state: "connected".to_string(),
+            online_state: "online".to_string(),
+            autoconnect_enabled: true,
+            ..Default::default()
+        };
+        let devices = vec![idle, connected];
+
+        // Without DefaultDevice, the connected online radio beats an earlier idle radio.
+        assert_eq!(
+            select_station_device(&devices, "").unwrap().interface,
+            "wlan1"
+        );
+        // When Manager.DefaultDevice is configured and station-capable, it wins.
+        assert_eq!(
+            select_station_device(&devices, "wlan0").unwrap().interface,
+            "wlan0"
+        );
+        // An absent DefaultDevice falls back cleanly to activity ranking.
+        assert_eq!(
+            select_station_device(&devices, "wlan9").unwrap().interface,
+            "wlan1"
+        );
+    }
+
+    #[test]
+    fn parse_managed_objects_reads_default_device_autoconnect_and_session_activity() {
+        let mut manager_props = HashMap::new();
+        manager_props.insert(
+            "Version".to_string(),
+            Value::Variant(Box::new(Value::String("1".into()))),
+        );
+        manager_props.insert(
+            "WirelessEnabled".to_string(),
+            Value::Variant(Box::new(Value::Bool(true))),
+        );
+        manager_props.insert(
+            "WirelessHardwareEnabled".to_string(),
+            Value::Variant(Box::new(Value::Bool(true))),
+        );
+        manager_props.insert(
+            "DefaultDevice".to_string(),
+            Value::Variant(Box::new(Value::String("wlan1".into()))),
+        );
+
+        let mut objects: ManagedObjects = HashMap::new();
+        let dev_path = OwnedObjectPath::try_from("/com/hihusky/Kestrel/Device/wlan1").unwrap();
+        let mut dev_props = HashMap::new();
+        dev_props.insert(
+            "Interface".to_string(),
+            Value::Variant(Box::new(Value::String("wlan1".into()))),
+        );
+        dev_props.insert(
+            "Capabilities".to_string(),
+            Value::Variant(Box::new(Value::Array(
+                "s".into(),
+                vec![Value::String("station".into()), Value::String("p2p".into())],
+            ))),
+        );
+        dev_props.insert(
+            "State".to_string(),
+            Value::Variant(Box::new(Value::String("idle".into()))),
+        );
+        dev_props.insert(
+            "OnlineState".to_string(),
+            Value::Variant(Box::new(Value::String("offline".into()))),
+        );
+        dev_props.insert(
+            "AutoconnectEnabled".to_string(),
+            Value::Variant(Box::new(Value::Bool(false))),
+        );
+        let mut hs_props = HashMap::new();
+        hs_props.insert(
+            "State".to_string(),
+            Value::Variant(Box::new(Value::String("active".into()))),
+        );
+        let mut dev_ifaces = HashMap::new();
+        dev_ifaces.insert(DEVICE_IFACE.to_string(), dev_props);
+        dev_ifaces.insert(HOTSPOT_IFACE.to_string(), hs_props);
+        objects.insert(dev_path.clone(), dev_ifaces);
+
+        let sess_path = OwnedObjectPath::try_from("/com/hihusky/Kestrel/Session/1").unwrap();
+        let mut sess_props = HashMap::new();
+        sess_props.insert(
+            "Device".to_string(),
+            Value::Variant(Box::new(Value::ObjectPath(dev_path))),
+        );
+        sess_props.insert(
+            "State".to_string(),
+            Value::Variant(Box::new(Value::String("ready".into()))),
+        );
+        let mut sess_ifaces = HashMap::new();
+        sess_ifaces.insert(SESSION_IFACE.to_string(), sess_props);
+        objects.insert(sess_path, sess_ifaces);
+
+        let parsed = parse_managed_objects(&manager_props, objects);
+        let manager = parsed.manager.expect("manager");
+        assert_eq!(manager.default_device, "wlan1");
+        assert_eq!(parsed.devices.len(), 1);
+        let device = &parsed.devices[0];
+        assert!(!device.autoconnect_enabled);
+        assert!(device.hotspot_active);
+        assert!(device.has_active_session);
+        assert_eq!(device_state_rank(device), (2, 0));
     }
 
     #[test]

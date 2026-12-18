@@ -143,8 +143,7 @@ impl Keyboard {
         // Re-add the NUL terminator the safe wrapper strips; the Wayland
         // contract is "the fd contents are exactly `size` bytes of NUL-
         // terminated xkb string".
-        let keymap_string =
-            CString::new(keymap_string_raw).expect("keymap string contained an interior NUL");
+        let keymap_string = CString::new(keymap_string_raw).map_err(std::io::Error::other)?;
         let keymap_size = keymap_string.as_bytes_with_nul().len();
 
         let fd = Self::create_keymap_fd(&keymap_string, keymap_size)?;

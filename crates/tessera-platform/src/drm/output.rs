@@ -1533,7 +1533,6 @@ pub(super) fn build_output(
         connector_crtc_id: required_prop(&connector_props, "CRTC_ID")?,
         crtc_mode_id: required_prop(&crtc_props, "MODE_ID")?,
         crtc_active: required_prop(&crtc_props, "ACTIVE")?,
-        crtc_out_fence_ptr: optional_prop(&crtc_props, "OUT_FENCE_PTR"),
         connector_colorspace: colorspace_prop(&connector_props),
         connector_hdr_metadata: optional_prop(&connector_props, "HDR_OUTPUT_METADATA"),
         connector_max_bpc: optional_prop(&connector_props, "max bpc"),
@@ -1581,7 +1580,9 @@ pub(super) fn build_output(
     .collect::<Vec<_>>();
     let mode_blob = card.create_property_blob(&candidate.mode)?;
     let property::Value::Blob(mode_blob_id) = mode_blob else {
-        unreachable!("create_property_blob always returns Blob")
+        return Err(DrmError::Io(std::io::Error::other(
+            "create_property_blob did not return a Blob value",
+        )));
     };
     // A reusable clip covering this output's whole framebuffer rectangle for
     // commits whose damage is unknown or spans the output. The blob layout is

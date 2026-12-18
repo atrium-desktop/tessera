@@ -178,9 +178,10 @@ impl ControlCenter {
                                                 );
                                             });
                                     } else {
-                                        for (index, session) in
-                                            status.cast.sessions.iter().enumerate()
-                                        {
+                                        f.for_each(
+                                            &status.cast.sessions,
+                                            |session| session.id,
+                                            |f, session| {
                                             let (row, _) = f.row().with_opts(&LayoutOpts {
                                                     width: area.w,
                                                     height: 56.0,
@@ -192,7 +193,7 @@ impl ControlCenter {
                                                     cross: Align::Center,
                                                     gap: 10.0,
                                                     ..Default::default()
-                                                }).id_label(&format!("tessera-cast-session-{index}"), &session.sink_name).show(|f| {
+                                                }).id_label("tessera-cast-session", &session.sink_name).show(|f| {
                                                     f.set_theme(
                                                         themes::hud(&hud).with_fg(hud.accent),
                                                     );
@@ -254,9 +255,7 @@ impl ControlCenter {
                                                                 cross: Align::Center,
                                                                 bg: hud.surface,
                                                                 ..Default::default()
-                                                            }).id_label(&format!(
-                                                                "tessera-cast-stop-{index}"
-                                                            ), "Stop").show(|f| {
+                                                            }).id_label("tessera-cast-stop", "Stop").show(|f| {
                                                                 f.flex(1.0);
                                                                 f.spacer(0.0);
                                                                 f.set_theme(
@@ -281,7 +280,8 @@ impl ControlCenter {
                                                     }
                                                 });
                                             let _ = row;
-                                        }
+                                            },
+                                        );
                                     }
 
                                     // Section: nearby sinks
@@ -340,7 +340,10 @@ impl ControlCenter {
                                                 );
                                             });
                                     } else {
-                                        for (index, sink) in status.cast.sinks.iter().enumerate() {
+                                        f.for_each(
+                                            &status.cast.sinks,
+                                            |sink| sink.id.as_str(),
+                                            |f, sink| {
                                             let (row, _) = f.row().with_opts(&LayoutOpts {
                                                     width: area.w,
                                                     height: 56.0,
@@ -352,7 +355,7 @@ impl ControlCenter {
                                                     cross: Align::Center,
                                                     gap: 10.0,
                                                     ..Default::default()
-                                                }).id_label(&format!("tessera-cast-device-{index}"), &sink.name).show(|f| {
+                                                }).id_label("tessera-cast-device", &sink.name).show(|f| {
                                                     f.set_theme(
                                                         themes::hud(&hud).with_fg(hud.text),
                                                     );
@@ -411,9 +414,7 @@ impl ControlCenter {
                                                                 cross: Align::Center,
                                                                 bg: hud.accent,
                                                                 ..Default::default()
-                                                            }).id_label(&format!(
-                                                                "tessera-cast-connect-sink-{index}"
-                                                            ), "Connect").show(|f| {
+                                                            }).id_label("tessera-cast-connect-sink", "Connect").show(|f| {
                                                                 f.flex(1.0);
                                                                 f.spacer(0.0);
                                                                 f.set_theme(
@@ -441,7 +442,8 @@ impl ControlCenter {
                                                     }
                                                 });
                                             let _ = row;
-                                        }
+                                            },
+                                        );
                                     }
 
                                     // Guidance

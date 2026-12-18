@@ -391,14 +391,20 @@ impl super::CompositorRuntime<'_> {
                     );
                     self.capture.screenshot_freeze.request_open(Some(cursor));
                 }
-                ShellRequest::Session(action) => {
-                    let action = match action {
-                        ShellSessionAction::Suspend => SystemAction::Suspend,
-                        ShellSessionAction::Reboot => SystemAction::Reboot,
-                        ShellSessionAction::PowerOff => SystemAction::PowerOff,
-                        ShellSessionAction::Lock => unreachable!("handled above"),
-                    };
-                    self.prompts.system_confirm_requests.push(action);
+                ShellRequest::Session(ShellSessionAction::Suspend) => {
+                    self.prompts
+                        .system_confirm_requests
+                        .push(SystemAction::Suspend);
+                }
+                ShellRequest::Session(ShellSessionAction::Reboot) => {
+                    self.prompts
+                        .system_confirm_requests
+                        .push(SystemAction::Reboot);
+                }
+                ShellRequest::Session(ShellSessionAction::PowerOff) => {
+                    self.prompts
+                        .system_confirm_requests
+                        .push(SystemAction::PowerOff);
                 }
             }
         }

@@ -209,17 +209,19 @@ impl TsMuxer {
         pts_90k: u64,
         pcr_90k: Option<u64>,
     ) -> Vec<u8> {
-        let pes = self.pes_with_pts(PES_STREAM_ID_VIDEO, access_unit, pts_90k, false);
+        let pes = self.pes_with_pts(PES_STREAM_ID_VIDEO, access_unit, pts_90k, 0);
         let pid = self.layout.video_pid;
         self.access_unit_packets(pid, &pes, pcr_90k)
     }
 
     /// Wrap one AAC ADTS frame in a bounded PES packet and packetize it on the
     /// audio PID. Audio carries no PCR; the video PID owns the program clock.
-    pub fn audio_access_unit(&mut self, adts_frame: &[u8], pts_90k: u64) -> Vec<u8> {
-        let pes = self.pes_with_pts(PES_STREAM_ID_AUDIO, adts_frame, pts_90k, true);
+    /// Returns `None` if the frame exceeds the 16-bit PES packet length limit.
+    pub fn audio_access_unit(&mut self, adts_frame: &[u8], pts_90k: u64) -> Option<Vec<u8>> {
+        let pes_len = u16::try_from(3 + 5 + adts_frame.len()).ok()?;
+        let pes = self.pes_with_pts(PES_STREAM_ID_AUDIO, adts_frame, pts_90k, pes_len);
         let pid = self.layout.audio_pid;
-        self.access_unit_packets(pid, &pes, None)
+        Some(self.access_unit_packets(pid, &pes, None))
     }
 
     fn access_unit_packets(&mut self, pid: u16, pes: &[u8], pcr_90k: Option<u64>) -> Vec<u8> {
@@ -257,16 +259,8 @@ impl TsMuxer {
         out
     }
 
-    fn pes_with_pts(&self, stream_id: u8, payload: &[u8], pts_90k: u64, bounded: bool) -> Vec<u8> {
+    fn pes_with_pts(&self, stream_id: u8, payload: &[u8], pts_90k: u64, pes_len: u16) -> Vec<u8> {
         let header_data_len = 5u8;
-        // A PES length of zero is only legal for video; audio carries its exact
-        // length so a demuxer can bound the frame.
-        let pes_len: u16 = if bounded {
-            u16::try_from(3 + usize::from(header_data_len) + payload.len())
-                .expect("audio frame fits in a PES packet")
-        } else {
-            0
-        };
         let mut pes = Vec::with_capacity(payload.len() + 14);
         pes.extend_from_slice(&[0x00, 0x00, 0x01, stream_id]);
         pes.extend_from_slice(&pes_len.to_be_bytes());
@@ -318,7 +312,9 @@ impl TsMuxer {
             // `adaptation_field_length` counts the bytes after itself; add
             // stuffing so the payload lands at the end of the packet.
             let stuffing = TS_PAYLOAD_LEN - 1 - adaptation_content - chunk.len();
-            packet.push(u8::try_from(adaptation_content + stuffing).expect("fits in a packet"));
+            let adaptation_len = adaptation_content + stuffing;
+            debug_assert!(adaptation_len <= u8::MAX as usize);
+            packet.push(adaptation_len as u8);
             let mut flags = 0u8;
             if pcr_90k.is_some() {
                 flags |= 0x10; // PCR_flag
@@ -592,7 +588,9 @@ mod tests {
     fn an_audio_access_unit_has_a_bounded_pes_with_a_pts() {
         let mut muxer = TsMuxer::with_audio(TsLayout::default());
         let frame = vec![0xaa; 300];
-        let stream = muxer.audio_access_unit(&frame, 45_000);
+        let stream = muxer
+            .audio_access_unit(&frame, 45_000)
+            .expect("audio frame fits in PES");
         let pid = muxer.layout().audio_pid;
         for packet in stream.chunks_exact(TS_PACKET_LEN) {
             assert_eq!(packet_pid(packet), pid);
@@ -611,7 +609,11 @@ mod tests {
         let mut stream = muxer.pat();
         stream.extend_from_slice(&muxer.pmt());
         stream.extend_from_slice(&muxer.video_access_unit(&[0u8; 500], 0));
-        stream.extend_from_slice(&muxer.audio_access_unit(&[0xaa; 500], 0));
+        stream.extend_from_slice(
+            &muxer
+                .audio_access_unit(&[0xaa; 500], 0)
+                .expect("audio frame fits in PES"),
+        );
         assert_eq!(stream.len() % TS_PACKET_LEN, 0);
         for packet in stream.chunks_exact(TS_PACKET_LEN) {
             assert_eq!(packet[0], TS_SYNC);

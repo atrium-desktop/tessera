@@ -1,10 +1,10 @@
 use crate::*;
 
-pub(crate) enum SocketSpec<'a> {
+pub(crate) enum SocketSpec {
     None,
     Auto,
-    #[allow(dead_code)]
-    Named(&'a str),
+    #[cfg(test)]
+    Named(String),
 }
 
 impl Server {
@@ -77,7 +77,7 @@ impl Server {
     #[cfg(test)]
     pub(crate) fn new_with_socket(socket_name: &str) -> Result<Self, ServerError> {
         Self::create_display(
-            SocketSpec::Named(socket_name),
+            SocketSpec::Named(socket_name.to_owned()),
             true,
             true,
             Vec::new(),
@@ -124,7 +124,7 @@ impl Server {
     }
 
     pub(crate) fn create_display(
-        socket_spec: SocketSpec<'_>,
+        socket_spec: SocketSpec,
         dmabuf_supported: bool,
         explicit_sync_supported: bool,
         dmabuf_formats: Vec<tessera_primitives::dmabuf::DmabufFormat>,
@@ -146,8 +146,9 @@ impl Server {
                     }
                     CStr::from_ptr(sock).to_string_lossy().into_owned()
                 }
+                #[cfg(test)]
                 SocketSpec::Named(name) => {
-                    let Ok(c_name) = std::ffi::CString::new(name) else {
+                    let Ok(c_name) = std::ffi::CString::new(name.as_str()) else {
                         ffi::wl_display_destroy(display);
                         return Err(ServerError::Socket);
                     };
@@ -155,7 +156,7 @@ impl Server {
                         ffi::wl_display_destroy(display);
                         return Err(ServerError::Socket);
                     }
-                    name.to_owned()
+                    name
                 }
                 SocketSpec::None => String::new(),
             };

@@ -113,8 +113,8 @@ Only one sheet opens at a time. Use `Super+N` to switch from Control
 Center to Notifications. The sliders button in Notifications takes you
 back to Control Center. Switching sheets keeps your messages.
 
-A four-finger swipe down or a press on the Dock's reading cell opens Control
-Center. The tray stays pinned when the controls scroll on a short display.
+A four-finger swipe down also opens Control Center. The tray stays pinned
+when the controls scroll on a short display.
 
 Press the active shortcut again, swipe up with four fingers, or click outside
 to close the sheet. `Escape` first dismisses a tray menu, power menu or detail

@@ -149,7 +149,7 @@ impl BluetoothHandle {
 
         let worker_snapshot = snapshot.clone();
         let worker_revision = revision.clone();
-        thread::Builder::new()
+        if let Err(err) = thread::Builder::new()
             .name("tessera-bluetooth".into())
             .spawn(move || {
                 // Background bluetooth bridge: de-prioritized off the frame CPU.
@@ -200,7 +200,16 @@ impl BluetoothHandle {
                     }
                 }
             })
-            .expect("failed to spawn bluetooth worker thread");
+        {
+            log::error!(
+                "bluetooth subsystem: failed to spawn worker thread ({err}); adapter reported unavailable"
+            );
+            if let Ok(mut snap) = snapshot.lock() {
+                snap.enabled = None;
+                snap.state = BluetoothLinkState::Unavailable;
+                snap.devices.clear();
+            }
+        }
 
         Self {
             cmd_tx,

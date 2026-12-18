@@ -283,6 +283,7 @@ impl Shell {
         unsafe {
             let mut ui = Ui::with_device(device as *mut optics_ui::sys::optics_gfx_device)
                 .map_err(ShellError::Create)?;
+            ui.set_panic_on_duplicate_id(cfg!(debug_assertions));
             // Chrome glyphs are host-registered per context since Optics
             // v0.0.88; a failure leaves those icons blank, never wrong.
             if let Err(error) = tessera_design::icons::install(&mut ui) {
@@ -327,7 +328,8 @@ impl Shell {
 
     /// Create a headless shell without a GPU device, suitable for unit tests and headless layout.
     pub fn headless() -> Result<Shell, ShellError> {
-        let ui = Ui::headless().map_err(ShellError::Create)?;
+        let mut ui = Ui::headless().map_err(ShellError::Create)?;
+        ui.set_panic_on_duplicate_id(cfg!(debug_assertions));
         Ok(Shell {
             ui,
             windows: Vec::new(),

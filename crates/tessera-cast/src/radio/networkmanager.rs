@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use tessera_dbus::{Connection, FromArgs, FromValue, OwnedObjectPath, Value};
 
 use super::{DiscoveredPeer, DisplayCapabilities, P2pRadio};
-use crate::iwd::{IwdError, blocking_call};
+use crate::iwd::IwdError;
 use crate::wfd::ie::{DeviceInformation, DeviceType, WfdIe};
 
 pub const NM_SERVICE: &str = "org.freedesktop.NetworkManager";
@@ -44,8 +44,6 @@ const NM_DEVICE: &str = "org.freedesktop.NetworkManager.Device";
 const NM_WIFI_P2P: &str = "org.freedesktop.NetworkManager.Device.WifiP2P";
 const NM_P2P_PEER: &str = "org.freedesktop.NetworkManager.WifiP2PPeer";
 const NM_ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
-const DBUS_SERVICE: &str = "org.freedesktop.DBus";
-const DBUS_PATH: &str = "/org/freedesktop/DBus";
 
 /// `NM_DEVICE_TYPE_WIFI_P2P`.
 const DEVICE_TYPE_WIFI_P2P: u32 = 30;
@@ -265,26 +263,6 @@ fn error_name(error: &tessera_dbus::Error) -> Option<(String, String)> {
     }
 }
 
-/// Read-only: whether NetworkManager already owns its bus name.
-///
-/// A method call to `org.freedesktop.NetworkManager` is enough to D-Bus
-/// activate it. On an iwd-only host where NetworkManager is installed but
-/// intentionally stopped, that would start a second radio manager from a
-/// read-only probe. `NameHasOwner` never activates anything.
-fn name_has_owner(connection: &Connection, name: &str) -> Result<bool, IwdError> {
-    let reply = blocking_call(
-        connection,
-        Some(DBUS_SERVICE),
-        DBUS_PATH,
-        Some(DBUS_SERVICE),
-        "NameHasOwner",
-        &(name,),
-    )
-    .map_err(|error| classify(error, "NameHasOwner"))?;
-    FromArgs::from_args(reply.body)
-        .map_err(|error| IwdError::Protocol(format!("NameHasOwner: {error}")))
-}
-
 /// Read-only: whether NetworkManager has a `wifi-p2p` device that is ready.
 ///
 /// `Ok(false)` covers "NetworkManager is not running" and "no such device":
@@ -318,20 +296,23 @@ impl NmRadio {
     pub fn open() -> Result<Self, IwdError> {
         let connection =
             Connection::system().map_err(|error| IwdError::BusUnavailable(error.to_string()))?;
-        if !name_has_owner(&connection, NM_SERVICE)? {
+        if !connection
+            .name_has_owner(NM_SERVICE)
+            .map_err(|error| classify(error, "NameHasOwner"))?
+        {
             return Err(IwdError::Unsupported(
                 "NetworkManager is not running".to_owned(),
             ));
         }
-        let reply = blocking_call(
-            &connection,
-            Some(NM_SERVICE),
-            NM_PATH,
-            Some(NM_MANAGER),
-            "GetDevices",
-            &(),
-        )
-        .map_err(|error| classify(error, "GetDevices"))?;
+        let reply = connection
+            .call_method(
+                Some(NM_SERVICE),
+                NM_PATH,
+                Some(NM_MANAGER),
+                "GetDevices",
+                &(),
+            )
+            .map_err(|error| classify(error, "GetDevices"))?;
         let devices: Vec<OwnedObjectPath> = FromArgs::from_args(reply.body)
             .map_err(|error| IwdError::Protocol(format!("GetDevices: {error}")))?;
         for device in devices {
@@ -400,16 +381,16 @@ impl NmRadio {
     fn deactivate(&self, active: &OwnedObjectPath) -> Result<(), IwdError> {
         let path = OwnedObjectPath::try_from(active.as_str())
             .map_err(|error| IwdError::Protocol(error.to_string()))?;
-        blocking_call(
-            &self.connection,
-            Some(NM_SERVICE),
-            NM_PATH,
-            Some(NM_MANAGER),
-            "DeactivateConnection",
-            &(path,),
-        )
-        .map(|_| ())
-        .map_err(|error| classify(error, "DeactivateConnection"))
+        self.connection
+            .call_method(
+                Some(NM_SERVICE),
+                NM_PATH,
+                Some(NM_MANAGER),
+                "DeactivateConnection",
+                &(path,),
+            )
+            .map(|_| ())
+            .map_err(|error| classify(error, "DeactivateConnection"))
     }
 }
 
@@ -420,15 +401,15 @@ fn get<T: FromValue>(
     interface: &str,
     name: &str,
 ) -> Result<T, IwdError> {
-    let reply = blocking_call(
-        connection,
-        Some(NM_SERVICE),
-        path,
-        Some("org.freedesktop.DBus.Properties"),
-        "Get",
-        &(interface, name),
-    )
-    .map_err(|error| classify(error, &format!("{interface}.{name}")))?;
+    let reply = connection
+        .call_method(
+            Some(NM_SERVICE),
+            path,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(interface, name),
+        )
+        .map_err(|error| classify(error, &format!("{interface}.{name}")))?;
     let value: Value = FromArgs::from_args(reply.body)
         .map_err(|error| IwdError::Protocol(format!("{interface}.{name}: {error}")))?;
     T::from_value(value).map_err(|error| IwdError::Protocol(format!("{interface}.{name}: {error}")))
@@ -466,15 +447,15 @@ impl P2pRadio for NmRadio {
     fn request_discovery(&self) -> Result<(), IwdError> {
         let mut options: HashMap<&str, Value> = HashMap::new();
         options.insert("timeout", var(Value::Int32(FIND_TIMEOUT_SECONDS)));
-        blocking_call(
-            &self.connection,
-            Some(NM_SERVICE),
-            self.device.as_str(),
-            Some(NM_WIFI_P2P),
-            "StartFind",
-            &(options,),
-        )
-        .map_err(|error| classify(error, "StartFind"))?;
+        self.connection
+            .call_method(
+                Some(NM_SERVICE),
+                self.device.as_str(),
+                Some(NM_WIFI_P2P),
+                "StartFind",
+                &(options,),
+            )
+            .map_err(|error| classify(error, "StartFind"))?;
         *self.finding.lock().unwrap_or_else(|e| e.into_inner()) = true;
         Ok(())
     }
@@ -532,15 +513,16 @@ impl P2pRadio for NmRadio {
             .map_err(|error| IwdError::Protocol(error.to_string()))?;
         let mut options: HashMap<&str, Value> = HashMap::new();
         options.insert("persist", var(Value::String("volatile".into())));
-        let reply = blocking_call(
-            &self.connection,
-            Some(NM_SERVICE),
-            NM_PATH,
-            Some(NM_MANAGER),
-            "AddAndActivateConnection2",
-            &(settings, device, peer, options),
-        )
-        .map_err(|error| classify(error, "AddAndActivateConnection2"))?;
+        let reply = self
+            .connection
+            .call_method(
+                Some(NM_SERVICE),
+                NM_PATH,
+                Some(NM_MANAGER),
+                "AddAndActivateConnection2",
+                &(settings, device, peer, options),
+            )
+            .map_err(|error| classify(error, "AddAndActivateConnection2"))?;
         if reply.body.len() < 2 {
             return Err(IwdError::Protocol(
                 "AddAndActivateConnection2: missing object paths in reply".into(),
@@ -630,8 +612,7 @@ impl Drop for NmRadio {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         if finding
-            && let Err(error) = blocking_call(
-                &self.connection,
+            && let Err(error) = self.connection.call_method(
                 Some(NM_SERVICE),
                 self.device.as_str(),
                 Some(NM_WIFI_P2P),

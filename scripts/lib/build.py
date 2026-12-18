@@ -79,7 +79,7 @@ def inputs(profile, local):
     return {
         "worktree": str(root), "profile": profile, "optics": native,
         "sources": source_digest(root, ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
-                                        optics.cargo_config(), "crates", "assets"]),
+                                        optics.cargo_config(), "crates"]),
     }
 
 

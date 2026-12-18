@@ -2864,7 +2864,7 @@ fn random_portal_token() -> std::io::Result<String> {
     let mut token = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         use std::fmt::Write as _;
-        write!(&mut token, "{byte:02x}").expect("writing to a String cannot fail");
+        let _ = write!(&mut token, "{byte:02x}");
     }
     Ok(token)
 }

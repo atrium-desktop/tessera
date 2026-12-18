@@ -320,48 +320,52 @@ fn render_output_rows(
             ..Default::default()
         })
         .show(|f| {
-            for (idx, output) in status.audio_outputs.iter().enumerate() {
-                let is_default = output.is_default;
-                let (border, border_width) = hud.tile_border(is_default);
-                let (row, _) = f
-                    .row()
-                    .with_opts(&LayoutOpts {
-                        width: area.w,
-                        height: 44.0,
-                        padding: optics_ui::Insets::all(8.0),
-                        corner_radii: optics_ui::CornerRadii::uniform(12.0),
-                        bg: hud.surface_recessed,
-                        border,
-                        border_width,
-                        cross: Align::Center,
-                        gap: 8.0,
-                        ..Default::default()
-                    })
-                    .id_label(&format!("tessera-audio-output-{idx}"), &output.description)
-                    .show(|f| {
-                        f.set_theme(themes::hud(hud).with_fg(if is_default {
-                            hud.accent
-                        } else {
-                            hud.text
-                        }));
-                        f.icon(audio_output_icon(output.kind), 18.0);
-                        f.set_theme(themes::hud(hud).with_fg(hud.text));
-                        display_label(f, &output.description, type_scale.body);
-                        f.flex(1.0);
-                        f.spacer(0.0);
-                        if is_default {
-                            // The marker is the server's statement, not a
-                            // cached click.
-                            f.set_theme(themes::hud(hud).with_fg(hud.accent));
-                            f.icon(optics_ui::Icon::Check, 16.0);
-                        }
-                    });
-                if row.clicked
-                    && let Some(action) = ControlCenter::audio_output_intent(output)
-                {
-                    out.system_actions.push(action);
-                }
-            }
+            f.for_each(
+                &status.audio_outputs,
+                |output| output.name.as_str(),
+                |f, output| {
+                    let is_default = output.is_default;
+                    let (border, border_width) = hud.tile_border(is_default);
+                    let (row, _) = f
+                        .row()
+                        .with_opts(&LayoutOpts {
+                            width: area.w,
+                            height: 44.0,
+                            padding: optics_ui::Insets::all(8.0),
+                            corner_radii: optics_ui::CornerRadii::uniform(12.0),
+                            bg: hud.surface_recessed,
+                            border,
+                            border_width,
+                            cross: Align::Center,
+                            gap: 8.0,
+                            ..Default::default()
+                        })
+                        .id_label("tessera-audio-output", &output.description)
+                        .show(|f| {
+                            f.set_theme(themes::hud(hud).with_fg(if is_default {
+                                hud.accent
+                            } else {
+                                hud.text
+                            }));
+                            f.icon(audio_output_icon(output.kind), 18.0);
+                            f.set_theme(themes::hud(hud).with_fg(hud.text));
+                            display_label(f, &output.description, type_scale.body);
+                            f.flex(1.0);
+                            f.spacer(0.0);
+                            if is_default {
+                                // The marker is the server's statement, not a
+                                // cached click.
+                                f.set_theme(themes::hud(hud).with_fg(hud.accent));
+                                f.icon(optics_ui::Icon::Check, 16.0);
+                            }
+                        });
+                    if row.clicked
+                        && let Some(action) = ControlCenter::audio_output_intent(output)
+                    {
+                        out.system_actions.push(action);
+                    }
+                },
+            );
         });
 }
 
@@ -387,46 +391,50 @@ fn render_input_rows(
             ..Default::default()
         })
         .show(|f| {
-            for (idx, input) in status.audio_inputs.iter().enumerate() {
-                let is_default = input.is_default;
-                let (border, border_width) = hud.tile_border(is_default);
-                let (row, _) = f
-                    .row()
-                    .with_opts(&LayoutOpts {
-                        width: area.w,
-                        height: 44.0,
-                        padding: optics_ui::Insets::all(8.0),
-                        corner_radii: optics_ui::CornerRadii::uniform(12.0),
-                        bg: hud.surface_recessed,
-                        border,
-                        border_width,
-                        cross: Align::Center,
-                        gap: 8.0,
-                        ..Default::default()
-                    })
-                    .id_label(&format!("tessera-audio-input-{idx}"), &input.description)
-                    .show(|f| {
-                        f.set_theme(themes::hud(hud).with_fg(if is_default {
-                            hud.accent
-                        } else {
-                            hud.text
-                        }));
-                        f.icon(audio_input_icon(input.kind), 18.0);
-                        f.set_theme(themes::hud(hud).with_fg(hud.text));
-                        display_label(f, &input.description, type_scale.body);
-                        f.flex(1.0);
-                        f.spacer(0.0);
-                        if is_default {
-                            f.set_theme(themes::hud(hud).with_fg(hud.accent));
-                            f.icon(optics_ui::Icon::Check, 16.0);
-                        }
-                    });
-                if row.clicked
-                    && let Some(action) = ControlCenter::audio_input_intent(input)
-                {
-                    out.system_actions.push(action);
-                }
-            }
+            f.for_each(
+                &status.audio_inputs,
+                |input| input.name.as_str(),
+                |f, input| {
+                    let is_default = input.is_default;
+                    let (border, border_width) = hud.tile_border(is_default);
+                    let (row, _) = f
+                        .row()
+                        .with_opts(&LayoutOpts {
+                            width: area.w,
+                            height: 44.0,
+                            padding: optics_ui::Insets::all(8.0),
+                            corner_radii: optics_ui::CornerRadii::uniform(12.0),
+                            bg: hud.surface_recessed,
+                            border,
+                            border_width,
+                            cross: Align::Center,
+                            gap: 8.0,
+                            ..Default::default()
+                        })
+                        .id_label("tessera-audio-input", &input.description)
+                        .show(|f| {
+                            f.set_theme(themes::hud(hud).with_fg(if is_default {
+                                hud.accent
+                            } else {
+                                hud.text
+                            }));
+                            f.icon(audio_input_icon(input.kind), 18.0);
+                            f.set_theme(themes::hud(hud).with_fg(hud.text));
+                            display_label(f, &input.description, type_scale.body);
+                            f.flex(1.0);
+                            f.spacer(0.0);
+                            if is_default {
+                                f.set_theme(themes::hud(hud).with_fg(hud.accent));
+                                f.icon(optics_ui::Icon::Check, 16.0);
+                            }
+                        });
+                    if row.clicked
+                        && let Some(action) = ControlCenter::audio_input_intent(input)
+                    {
+                        out.system_actions.push(action);
+                    }
+                },
+            );
         });
 }
 

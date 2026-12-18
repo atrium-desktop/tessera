@@ -196,7 +196,9 @@ fn write_gif_pixel(
     transparent: Option<u8>,
 ) {
     if transparent == Some(idx) {
-        rgba[dst..dst + 4].copy_from_slice(&[0, 0, 0, 0]);
+        if let Some(px) = rgba.get_mut(dst..dst + 4) {
+            px.fill(0);
+        }
         return;
     }
     let off = usize::from(idx) * 3;

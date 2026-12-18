@@ -207,4 +207,95 @@ mod tests {
         renderer.prepare_pending_shm(&device, std::slice::from_ref(&source));
         assert_eq!(renderer.cache[&42].generation, 2);
     }
+
+    #[test]
+    fn upload_buffer_partial_region_flushes_and_reads_back_fast() {
+        let device = Arc::new(Device::new(true, &[], &[], 2).unwrap());
+        let alloc = snapshot_allocator(Arc::clone(&device));
+        let (w, h) = (1024u32, 1024u32);
+        let bytes = (w * h * 4) as usize; // 4 MiB
+        let mut storage = alloc(bytes).expect("allocate 4 MiB UploadBuffer");
+        {
+            let dst = storage.try_write().expect("fresh upload buffer writable");
+            for px in dst.chunks_exact_mut(4) {
+                px.copy_from_slice(&[0x10, 0x20, 0x30, 0xFF]);
+            }
+            // Write a distinct 16x16 partial region at (32, 48).
+            for y in 48..64usize {
+                for x in 32..48usize {
+                    let off = (y * w as usize + x) * 4;
+                    dst[off..off + 4].copy_from_slice(&[0xAA, 0xBB, 0xCC, 0xFF]);
+                }
+            }
+        }
+        // Verify CPU readback of the full UploadBuffer is cached and exact.
+        let start = std::time::Instant::now();
+        let copy = storage.bytes().to_vec();
+        let elapsed = start.elapsed();
+        assert_eq!(copy.len(), bytes);
+        assert_eq!(&copy[0..4], &[0x10, 0x20, 0x30, 0xFF]);
+        let patch_off = (50 * w as usize + 34) * 4;
+        assert_eq!(&copy[patch_off..patch_off + 4], &[0xAA, 0xBB, 0xCC, 0xFF]);
+        assert!(
+            elapsed < std::time::Duration::from_millis(150),
+            "4 MiB UploadBuffer CPU readback took {elapsed:?} (expected cached memory)"
+        );
+
+        // Partial-region upload must flush non-coherent cached mappings cleanly.
+        let initial = vec![0x10u8; bytes];
+        let image = Image::from_bytes_with_color_space(
+            &device,
+            w,
+            h,
+            optics_gfx::Format::Bgra8Unorm,
+            &initial,
+            optics_gfx::ImageColorSpace::default(),
+        )
+        .unwrap();
+        let frame = SurfacePixels {
+            id: 99,
+            window: None,
+            generation: 1,
+            pixels: SurfaceBytes::Upload(&*storage),
+            width: w as i32,
+            height: h as i32,
+            geometry: SurfaceGeometry::default(),
+            damage: &[],
+            damage_full: false,
+            format_opaque: true,
+            opaque_region: None,
+            color: None,
+        };
+        let mut batch = device.uploads_begin().unwrap();
+        upload(&image, &frame, (32, 48, 16, 16)).unwrap();
+        batch.flush().unwrap();
+
+        // Draw onto an offscreen readback target and verify GPU pixels match
+        // both the flushed partial patch and untouched background.
+        let surface = optics_gfx::Surface::offscreen_readback(&device, 64, 64).unwrap();
+        let mut canvas = optics_gfx::Canvas::new(&surface).unwrap();
+        {
+            let mut render_frame = surface.begin_frame().unwrap();
+            let session = canvas
+                .begin_session(&mut render_frame, optics_gfx::CanvasPassOptions::default())
+                .unwrap();
+            session.draw_image(&image, 0.0, 0.0, 64.0, 64.0);
+            session.end().unwrap();
+            render_frame.submit().unwrap().present().unwrap();
+        }
+        let mut readback = vec![0u8; 64 * 64 * 4];
+        surface.read_pixels(&mut readback).unwrap();
+        // (32..48, 48..64) in 1024x1024 maps to (2..3, 3..4) in 64x64.
+        // Source is BGRA8 ([0xAA, 0xBB, 0xCC, 0xFF]) -> RGBA readback ([0xCC, 0xBB, 0xAA, 0xFF]).
+        let patched = &readback[(3 * 64 + 2) * 4..(3 * 64 + 2) * 4 + 4];
+        assert!(
+            patched[0] > 180 && patched[1] > 160 && patched[2] > 140,
+            "expected flushed partial patch in GPU readback, got {patched:?}"
+        );
+        let untouched = &readback[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4];
+        assert!(
+            untouched[0] < 32 && untouched[1] < 32 && untouched[2] < 32,
+            "expected untouched background in GPU readback, got {untouched:?}"
+        );
+    }
 }

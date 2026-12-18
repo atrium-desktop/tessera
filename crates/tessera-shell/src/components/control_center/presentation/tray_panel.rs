@@ -160,14 +160,20 @@ impl ControlCenter {
                         // this runs once per slot per frame, so a heap
                         // allocation here would be per-frame churn on the
                         // chrome path.
-                        for index in 0..layout.visible_slots() {
-                            let Some(slot) = layout.slot_at(index) else {
-                                break;
-                            };
-                            match slot {
+                        f.for_each(
+                            (0..layout.visible_slots())
+                                .map_while(|index| layout.slot_at(index).map(|slot| (index, slot))),
+                            |(_, slot)| match *slot {
+                                tray_shelf::ShelfSlot::Item(offset) => {
+                                    (0u8, visuals.get(offset).map(|cell| cell.key.as_str()))
+                                }
+                                tray_shelf::ShelfSlot::Previous => (1u8, None),
+                                tray_shelf::ShelfSlot::Next => (2u8, None),
+                            },
+                            |f, (index, slot)| match slot {
                                 tray_shelf::ShelfSlot::Item(offset) => {
                                     let Some(cell) = visuals.get(offset) else {
-                                        continue;
+                                        return;
                                     };
                                     let is_open = self.menu_open_for.as_deref() == Some(&cell.key);
                                     // The pressable owns its plate ([INV-CHROME-06]).
@@ -197,7 +203,7 @@ impl ControlCenter {
                                             border_width: plate_border_w,
                                             ..Default::default()
                                         })
-                                        .id_label(&format!("tessera-hud-tray-item-{key}"), &title)
+                                        .id_label("tessera-hud-tray-item", &title)
                                         .show(|f| {
                                             f.centered(cell_w, TRAY_CELL, |f| {
                                                 if let Some(icon) = texture {
@@ -289,8 +295,8 @@ impl ControlCenter {
                                         page_step = 1;
                                     }
                                 }
-                            }
-                        }
+                            },
+                        );
                     });
             },
         );
@@ -505,40 +511,39 @@ impl ControlCenter {
                             }
                             f.pop_id();
                         }
-                        for row in visible.iter() {
-                            if !row.visible {
-                                continue;
-                            }
-                            if row.kind == tray::MenuEntryKind::Separator {
-                                f.spacer(MENU_SEP_GAP);
-                                f.size_next(inner_w, 1.0);
-                                f.separator();
-                                f.spacer(MENU_SEP_GAP);
-                                continue;
-                            }
-                            f.size_next(inner_w, MENU_ROW_HEIGHT);
-                            f.push_id(&format!("hud-menu-row-{}", row.id));
-                            if !row.enabled {
-                                // Disabled rows render as inert labels with a
-                                // dim foreground — selectable would still
-                                // capture the click, which the dbusmenu spec
-                                // forbids.
-                                f.set_theme(dim_theme);
-                                display_label(
-                                    f,
-                                    &truncate(&menu_row_label(row), 32),
-                                    type_scale.body,
-                                );
-                                f.set_theme(menu_theme);
-                            } else if f.selectable(&truncate(&menu_row_label(row), 32), false) {
-                                if row.has_submenu {
-                                    action = Some(MenuRowAction::Descend(row.id));
-                                } else {
-                                    action = Some(MenuRowAction::Click(row.id));
+                        f.for_each(
+                            visible.iter().filter(|row| row.visible),
+                            |row| ("hud-menu-row", row.id),
+                            |f, row| {
+                                if row.kind == tray::MenuEntryKind::Separator {
+                                    f.spacer(MENU_SEP_GAP);
+                                    f.size_next(inner_w, 1.0);
+                                    f.separator();
+                                    f.spacer(MENU_SEP_GAP);
+                                    return;
                                 }
-                            }
-                            f.pop_id();
-                        }
+                                f.size_next(inner_w, MENU_ROW_HEIGHT);
+                                if !row.enabled {
+                                    // Disabled rows render as inert labels with a
+                                    // dim foreground — selectable would still
+                                    // capture the click, which the dbusmenu spec
+                                    // forbids.
+                                    f.set_theme(dim_theme);
+                                    display_label(
+                                        f,
+                                        &truncate(&menu_row_label(row), 32),
+                                        type_scale.body,
+                                    );
+                                    f.set_theme(menu_theme);
+                                } else if f.selectable(&truncate(&menu_row_label(row), 32), false) {
+                                    if row.has_submenu {
+                                        action = Some(MenuRowAction::Descend(row.id));
+                                    } else {
+                                        action = Some(MenuRowAction::Click(row.id));
+                                    }
+                                }
+                            },
+                        );
                     });
             },
         );

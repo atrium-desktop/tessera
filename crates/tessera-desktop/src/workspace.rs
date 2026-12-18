@@ -570,8 +570,11 @@ impl WorkspaceModel {
     fn ensure_trailing_empty(&mut self, oi: usize) {
         let need = {
             let o = &self.outputs[oi];
-            let last = o.workspaces.last().expect("output always has ≥1 workspace");
-            !self.workspaces[last].toplevels.is_empty()
+            o.workspaces.last().is_none_or(|last| {
+                self.workspaces
+                    .get(last)
+                    .is_none_or(|ws| !ws.toplevels.is_empty())
+            })
         };
         if need {
             let connector = self.outputs[oi].connector.clone();

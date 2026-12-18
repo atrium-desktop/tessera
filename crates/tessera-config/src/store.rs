@@ -311,11 +311,8 @@ fn apply_desktop_preferences(document: &mut DocumentMut, preferences: &DesktopPr
     });
     if let Some(accent) = preferences.accent_color {
         appearance["accent_color"] = toml_edit::value(accent.to_hex());
-    } else {
-        appearance
-            .as_table_mut()
-            .expect("appearance was normalized to a table")
-            .remove("accent_color");
+    } else if let Some(table) = appearance.as_table_mut() {
+        table.remove("accent_color");
     }
     appearance["contrast"] = toml_edit::value(match preferences.contrast {
         Contrast::Normal => "normal",
@@ -504,9 +501,9 @@ fn apply_output(document: &mut DocumentMut, settings: tessera_desktop::settings:
     {
         document["output"] = toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new());
     }
-    let outputs = document["output"]
-        .as_array_of_tables_mut()
-        .expect("output was normalized to an array of tables");
+    let Some(outputs) = document["output"].as_array_of_tables_mut() else {
+        return;
+    };
 
     if primary {
         for table in outputs.iter_mut() {
@@ -538,9 +535,9 @@ fn apply_output(document: &mut DocumentMut, settings: tessera_desktop::settings:
             outputs.push(table);
             outputs.len() - 1
         });
-    let output = outputs
-        .get_mut(index)
-        .expect("selected output table must still exist");
+    let Some(output) = outputs.get_mut(index) else {
+        return;
+    };
     output["connector"] = toml_edit::value(connector);
     match mirror_source {
         Some(source) => {

@@ -56,14 +56,18 @@ fn main() {
             audio_index += 1;
             audio_pts += 1920;
             if group_frames == 8 {
-                out.extend_from_slice(&muxer.audio_access_unit(&group, group_pts));
+                if let Some(audio_ts) = muxer.audio_access_unit(&group, group_pts) {
+                    out.extend_from_slice(&audio_ts);
+                }
                 group.clear();
                 group_frames = 0;
             }
         }
     }
-    if group_frames > 0 {
-        out.extend_from_slice(&muxer.audio_access_unit(&group, group_pts));
+    if group_frames > 0
+        && let Some(audio_ts) = muxer.audio_access_unit(&group, group_pts)
+    {
+        out.extend_from_slice(&audio_ts);
     }
     std::fs::write("/tmp/ours_low.ts", out).expect("write our TS");
     eprintln!(

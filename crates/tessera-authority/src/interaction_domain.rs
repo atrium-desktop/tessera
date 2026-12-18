@@ -1166,7 +1166,7 @@ impl InteractionDomainModel {
         let target = self
             .interaction_groups
             .get_mut(&group)
-            .expect("validated interaction group disappeared");
+            .ok_or(InteractionDomainError::UnknownInteractionGroup(group))?;
         target.control_interaction_domain = target_interaction_domain;
         target
             .observer_interaction_domains
@@ -1279,7 +1279,9 @@ impl InteractionDomainModel {
         }
         self.interaction_domains
             .get_mut(&interaction_domain)
-            .expect("validated interaction_domain disappeared")
+            .ok_or(InteractionDomainError::UnknownInteractionDomain(
+                interaction_domain,
+            ))?
             .state = InteractionDomainState::Revoked;
         for seat in self
             .seats

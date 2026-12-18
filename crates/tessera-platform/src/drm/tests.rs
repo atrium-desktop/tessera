@@ -1197,16 +1197,58 @@ fn mode_sized_target_geometry_stays_local_without_clobbering_output_origin() {
 }
 
 #[test]
-fn test_inv_arch_159_subset_commit_out_fences_match_target_count() {
-    // Single-target subset commit on a multi-output display set (e.g.
-    // direct scanout on 1 of 2 displays, or one presentation group leaving
-    // direct scanout) collects one out-fence per target CRTC, not per display.
-    assert!(device::out_fences_complete(true, 1, 1));
-    assert!(device::out_fences_complete(true, 2, 2));
-    assert!(!device::out_fences_complete(true, 1, 2));
-    assert!(!device::out_fences_complete(true, 0, 1));
-    assert!(!device::out_fences_complete(true, 0, 0));
-    assert!(!device::out_fences_complete(false, 1, 1));
+fn test_inv_arch_159_direct_scanout_uses_mode_sized_geometry() {
+    let direct = device::primary_plane_geometry(
+        (3072, 1920),
+        (1920, 0),
+        (3072, 1920),
+        (0, 0, 3072, 1920),
+        device::PrimaryScanoutGeometry::ModeSizedTarget,
+    );
+    assert_eq!(direct.src, (0, 0, 3072, 1920));
+    assert_eq!(direct.dst, (0, 0, 3072, 1920));
+}
+
+#[test]
+fn lost_flip_recovery_retires_receipt_without_confirming_secure_lock() {
+    use tessera_primitives::completion::{FlipState, ReadCompletion};
+
+    let mut slot = PlaneSlot {
+        crtc: crtc::Handle::from(std::num::NonZeroU32::new(1).unwrap()),
+        current: None,
+        retiring: None,
+        current_overlay: None,
+        retiring_overlay: None,
+        source: None,
+        geometry: device::PrimaryScanoutGeometry::ModeSizedTarget,
+        pending: true,
+        flip_timing: Default::default(),
+        flip_completion: None,
+        flip_identity: Rc::new(()),
+        submission_serial: 1,
+        modeset_done: true,
+    };
+    let receipt = slot.track_pending_flip();
+    let lock = SecureFlip {
+        slot: Rc::clone(&slot.flip_identity),
+        receipt: receipt.clone(),
+    };
+    let read_completion = ReadCompletion::Flip(receipt.clone());
+    assert!(!read_completion.is_complete(|_| false));
+    assert!(!lock.presented_on(&slot));
+
+    slot.recover_lost_flip();
+
+    assert!(!slot.pending);
+    assert_eq!(receipt.state(), FlipState::Retired);
+    assert!(
+        read_completion.is_complete(|_| false),
+        "retired lost flip must unblock client buffer release"
+    );
+    assert!(
+        !lock.presented_on(&slot),
+        "retired lost flip must never falsely confirm a SecureFlip"
+    );
 }
 
 #[test]

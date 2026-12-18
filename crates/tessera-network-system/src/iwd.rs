@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use tessera_dbus::{
-    Connection, FromArgs, Message, MessageStream, ObjectHandler, OwnedObjectPath, ToArgs, Value,
+    Connection, FromArgs, Message, MessageStream, ObjectHandler, OwnedObjectPath, Value,
 };
 use tessera_desktop::system::{NetworkState, WifiLinkState, WifiNetwork, WifiSecurity};
 use tessera_network::{BackendKind, NetworkBackend, NetworkError, NetworkSnapshot};
@@ -43,17 +43,6 @@ fn get_object_path(props: &HashMap<String, Value>, key: &str) -> Option<String> 
 
 fn service_error(context: impl std::fmt::Display) -> NetworkError {
     NetworkError::Service(context.to_string())
-}
-
-fn blocking_call<B: ToArgs>(
-    connection: &Connection,
-    destination: Option<&str>,
-    path: &str,
-    interface: Option<&str>,
-    method: &str,
-    body: &B,
-) -> tessera_dbus::Result<Message> {
-    connection.call_method(destination, path, interface, method, body)
 }
 
 /// D-Bus authentication agent for iwd passphrase callbacks.
@@ -153,19 +142,9 @@ impl IwdBackend {
     /// start it, and on a NetworkManager host that is a second radio manager.
     pub fn open() -> Result<Self, NetworkError> {
         let conn = Connection::system().map_err(|_| NetworkError::Unavailable)?;
-        let running: bool = FromArgs::from_args(
-            blocking_call(
-                &conn,
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                Some("org.freedesktop.DBus"),
-                "NameHasOwner",
-                &(IWD_SERVICE,),
-            )
-            .map_err(|error| NetworkError::Service(format!("iwd NameHasOwner failed: {error}")))?
-            .body,
-        )
-        .map_err(|error| NetworkError::Service(format!("iwd NameHasOwner body: {error}")))?;
+        let running = conn
+            .name_has_owner(IWD_SERVICE)
+            .map_err(|error| NetworkError::Service(format!("iwd NameHasOwner failed: {error}")))?;
         if !running {
             return Err(NetworkError::Unavailable);
         }
@@ -179,8 +158,7 @@ impl IwdBackend {
 
         // Register the agent with iwd's AgentManager.
         if let Ok(path) = OwnedObjectPath::try_from(AGENT_PATH) {
-            let _ = blocking_call(
-                &conn,
+            let _ = conn.call_method(
                 Some(IWD_SERVICE),
                 "/net/connman/iwd",
                 Some(AGENT_MANAGER_IFACE),
@@ -224,24 +202,24 @@ impl IwdBackend {
     }
 
     fn refresh_cache(conn: &Connection, cache: &Arc<Mutex<IwdCache>>) -> Result<(), NetworkError> {
-        let reply = blocking_call(
-            conn,
-            Some(IWD_SERVICE),
-            "/",
-            Some(OBJECT_MANAGER_IFACE),
-            "GetManagedObjects",
-            &(),
-        )
-        .map_err(|error| match &error {
-            tessera_dbus::Error::MethodError { name, .. }
-                if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown" =>
-            {
-                // iwd is not on the bus: the backend is unreachable, not
-                // merely stale.
-                NetworkError::Unavailable
-            }
-            _ => service_error(format!("iwd ObjectManager call failed: {error}")),
-        })?;
+        let reply = conn
+            .call_method(
+                Some(IWD_SERVICE),
+                "/",
+                Some(OBJECT_MANAGER_IFACE),
+                "GetManagedObjects",
+                &(),
+            )
+            .map_err(|error| match &error {
+                tessera_dbus::Error::MethodError { name, .. }
+                    if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown" =>
+                {
+                    // iwd is not on the bus: the backend is unreachable, not
+                    // merely stale.
+                    NetworkError::Unavailable
+                }
+                _ => service_error(format!("iwd ObjectManager call failed: {error}")),
+            })?;
 
         type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, Value>>>;
         let objects: ManagedObjects = FromArgs::from_args(reply.body).map_err(|error| {
@@ -449,15 +427,15 @@ impl NetworkBackend for IwdBackend {
             .clone()
             .ok_or_else(|| NetworkError::Unsupported("no wireless station device found".into()))?;
 
-        blocking_call(
-            &self.conn,
-            Some(IWD_SERVICE),
-            station.as_str(),
-            Some(STATION_IFACE),
-            "Scan",
-            &(),
-        )
-        .map_err(|error| service_error(format!("iwd Scan failed: {error}")))?;
+        self.conn
+            .call_method(
+                Some(IWD_SERVICE),
+                station.as_str(),
+                Some(STATION_IFACE),
+                "Scan",
+                &(),
+            )
+            .map_err(|error| service_error(format!("iwd Scan failed: {error}")))?;
 
         let _ = self.refresh();
         Ok(())
@@ -480,15 +458,16 @@ impl NetworkBackend for IwdBackend {
             })?
         };
 
-        let reply = blocking_call(
-            &self.conn,
-            Some(IWD_SERVICE),
-            target_path.as_str(),
-            Some(STATION_IFACE),
-            "GetOrderedNetworks",
-            &(),
-        )
-        .map_err(|error| service_error(format!("GetOrderedNetworks failed: {error}")))?;
+        let reply = self
+            .conn
+            .call_method(
+                Some(IWD_SERVICE),
+                target_path.as_str(),
+                Some(STATION_IFACE),
+                "GetOrderedNetworks",
+                &(),
+            )
+            .map_err(|error| service_error(format!("GetOrderedNetworks failed: {error}")))?;
 
         type OrderedNetwork = (OwnedObjectPath, HashMap<String, Value>);
         let ordered: Vec<OrderedNetwork> = FromArgs::from_args(reply.body).map_err(|error| {
@@ -497,8 +476,7 @@ impl NetworkBackend for IwdBackend {
 
         let mut network_path = None;
         for (path, _) in &ordered {
-            if let Ok(reply) = blocking_call(
-                &self.conn,
+            if let Ok(reply) = self.conn.call_method(
                 Some(IWD_SERVICE),
                 path.as_str(),
                 Some("org.freedesktop.DBus.Properties"),
@@ -524,8 +502,7 @@ impl NetworkBackend for IwdBackend {
             *guard = Some(passphrase.to_string());
         }
 
-        let result = blocking_call(
-            &self.conn,
+        let result = self.conn.call_method(
             Some(IWD_SERVICE),
             network_path.as_str(),
             Some(NETWORK_IFACE),
@@ -551,15 +528,15 @@ impl NetworkBackend for IwdBackend {
             .clone()
             .ok_or_else(|| NetworkError::Unsupported("no wireless station device found".into()))?;
 
-        blocking_call(
-            &self.conn,
-            Some(IWD_SERVICE),
-            station.as_str(),
-            Some(STATION_IFACE),
-            "Disconnect",
-            &(),
-        )
-        .map_err(|error| service_error(format!("iwd Disconnect failed: {error}")))?;
+        self.conn
+            .call_method(
+                Some(IWD_SERVICE),
+                station.as_str(),
+                Some(STATION_IFACE),
+                "Disconnect",
+                &(),
+            )
+            .map_err(|error| service_error(format!("iwd Disconnect failed: {error}")))?;
 
         let _ = self.refresh();
         Ok(())
@@ -574,19 +551,21 @@ impl NetworkBackend for IwdBackend {
             .clone()
             .ok_or_else(|| NetworkError::Unsupported("no wireless device found".into()))?;
 
-        blocking_call(
-            &self.conn,
-            Some(IWD_SERVICE),
-            device.as_str(),
-            Some("org.freedesktop.DBus.Properties"),
-            "Set",
-            &(
-                DEVICE_IFACE,
-                "Powered",
-                Value::Variant(Box::new(Value::Bool(enabled))),
-            ),
-        )
-        .map_err(|error| service_error(format!("failed to set device powered state: {error}")))?;
+        self.conn
+            .call_method(
+                Some(IWD_SERVICE),
+                device.as_str(),
+                Some("org.freedesktop.DBus.Properties"),
+                "Set",
+                &(
+                    DEVICE_IFACE,
+                    "Powered",
+                    Value::Variant(Box::new(Value::Bool(enabled))),
+                ),
+            )
+            .map_err(|error| {
+                service_error(format!("failed to set device powered state: {error}"))
+            })?;
 
         let _ = self.refresh();
         Ok(())
@@ -602,15 +581,15 @@ impl NetworkBackend for IwdBackend {
             .map(|(path, _)| path.clone())
             .ok_or_else(|| NetworkError::NetworkNotFound(ssid.to_string()))?;
 
-        blocking_call(
-            &self.conn,
-            Some(IWD_SERVICE),
-            target.as_str(),
-            Some(KNOWN_NETWORK_IFACE),
-            "Forget",
-            &(),
-        )
-        .map_err(|error| service_error(format!("iwd Forget failed: {error}")))?;
+        self.conn
+            .call_method(
+                Some(IWD_SERVICE),
+                target.as_str(),
+                Some(KNOWN_NETWORK_IFACE),
+                "Forget",
+                &(),
+            )
+            .map_err(|error| service_error(format!("iwd Forget failed: {error}")))?;
         let _ = self.refresh();
         Ok(())
     }
@@ -625,19 +604,19 @@ impl NetworkBackend for IwdBackend {
             .map(|(path, _)| path.clone())
             .ok_or_else(|| NetworkError::NetworkNotFound(ssid.to_string()))?;
 
-        blocking_call(
-            &self.conn,
-            Some(IWD_SERVICE),
-            target.as_str(),
-            Some("org.freedesktop.DBus.Properties"),
-            "Set",
-            &(
-                KNOWN_NETWORK_IFACE,
-                "AutoConnect",
-                Value::Variant(Box::new(Value::Bool(auto_connect))),
-            ),
-        )
-        .map_err(|error| service_error(format!("iwd Set AutoConnect failed: {error}")))?;
+        self.conn
+            .call_method(
+                Some(IWD_SERVICE),
+                target.as_str(),
+                Some("org.freedesktop.DBus.Properties"),
+                "Set",
+                &(
+                    KNOWN_NETWORK_IFACE,
+                    "AutoConnect",
+                    Value::Variant(Box::new(Value::Bool(auto_connect))),
+                ),
+            )
+            .map_err(|error| service_error(format!("iwd Set AutoConnect failed: {error}")))?;
         let _ = self.refresh();
         Ok(())
     }

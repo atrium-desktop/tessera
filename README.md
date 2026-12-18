@@ -9,7 +9,7 @@ security boundaries.
 
 - Vulkan rendering through the
   [Optics](https://github.com/ming2k/optics) stack
-- Native Dock, full application launcher, Prism search, notifications, the
+- Native Dock, Pivot launcher and search, notifications, the
   Control Center, and multi-workspace window management
 - Extend or mirror physical displays, with automatic topology for a newly
   attached TV or monitor

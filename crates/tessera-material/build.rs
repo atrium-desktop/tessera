@@ -8,6 +8,8 @@
 //! block and module descriptor. Nothing shader-related is committed, and the
 //! build fails loudly if `slangc` or `spirv-val` is unavailable.
 
+mod gfx_headers;
+
 use std::path::{Path, PathBuf};
 
 use optics_build::{
@@ -20,20 +22,23 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     println!("cargo:rerun-if-changed=csrc");
     println!("cargo:rerun-if-changed=wrapper.h");
+    println!("cargo:rerun-if-changed=gfx_headers.rs");
     for var in [
         "OPTICS_SOURCE_DIR",
         "OPTICS_BUILD_DIR",
+        "OPTICS_PREBUILT_DIR",
         "OPTICS_SHADER_DIR",
         "OPTICS_SC",
         "OPTICS_SLANGC",
         "OPTICS_SPIRV_VAL",
+        "PKG_CONFIG_PATH",
     ] {
         println!("cargo:rerun-if-env-changed={var}");
     }
 
     compile_shaders(&out_dir);
 
-    let include_dirs = gfx_include_dirs();
+    let include_dirs = gfx_headers::gfx_include_dirs();
 
     let mut build = cc::Build::new();
     build
@@ -93,9 +98,6 @@ fn main() {
     optics_build::relay_rpaths(&["DEP_OPTICS_GFX_RPATHS"], false);
 }
 
-/// Let this crate's own test binaries load the gfx shared library in the
-/// dynamic development link mode (`OPTICS_DYNAMIC=1`); static builds publish
-/// no rpaths and this is a no-op.
 /// Compile every material shader through `optics-sc` into `OUT_DIR`.
 ///
 /// The tool and the `optics-gfx-shaders` contract are discovered through
@@ -177,51 +179,4 @@ fn compile_shaders(out_dir: &Path) {
         })
         .unwrap_or_else(|error| panic!("compiling {name}: {error}"));
     }
-}
-
-/// Include directories for the Optics gfx public headers and Vulkan.
-///
-/// Linking is owned by `optics-gfx-sys`; this only finds headers. A linked
-/// development worktree points `OPTICS_SOURCE_DIR` at the sibling checkout
-/// (`.cargo/optics-local.toml`); otherwise the installed `optics-gfx`
-/// pkg-config package (or a Meson build tree named by `OPTICS_BUILD_DIR`)
-/// supplies them.
-fn gfx_include_dirs() -> Vec<PathBuf> {
-    for var in ["OPTICS_SOURCE_DIR", "OPTICS_BUILD_DIR", "PKG_CONFIG_PATH"] {
-        println!("cargo:rerun-if-env-changed={var}");
-    }
-    let mut dirs = Vec::new();
-    if let Some(root) = std::env::var_os("OPTICS_SOURCE_DIR").map(PathBuf::from) {
-        let include = root.join("libs/gfx/include");
-        if include.join("optics/gfx/core.h").exists() {
-            dirs.push(include);
-        }
-    }
-    if dirs.is_empty() {
-        if let Some(build) = std::env::var_os("OPTICS_BUILD_DIR").map(PathBuf::from) {
-            let uninstalled = build.join("meson-uninstalled");
-            let path = std::env::var_os("PKG_CONFIG_PATH").unwrap_or_default();
-            let mut paths = vec![uninstalled];
-            paths.extend(std::env::split_paths(&path));
-            // SAFETY: build scripts are single-threaded at this point.
-            unsafe {
-                std::env::set_var(
-                    "PKG_CONFIG_PATH",
-                    std::env::join_paths(paths).expect("PKG_CONFIG_PATH"),
-                );
-            }
-        }
-        let gfx = pkg_config::Config::new()
-            .cargo_metadata(false)
-            .probe("optics-gfx")
-            .unwrap_or_else(|err| panic!("the Optics gfx headers are required: {err}"));
-        dirs.extend(gfx.include_paths);
-    }
-    if let Ok(vulkan) = pkg_config::Config::new()
-        .cargo_metadata(false)
-        .probe("vulkan")
-    {
-        dirs.extend(vulkan.include_paths);
-    }
-    dirs
 }

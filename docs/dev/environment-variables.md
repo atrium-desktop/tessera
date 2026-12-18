@@ -38,6 +38,8 @@ nested instance, use the same name for startup and socket discovery.
 | `TESSERA_BACKEND` | `auto`, `nested`, `headless`, `drm` | `auto` | Selects presentation host. In a graphical Wayland terminal, `auto` picks `nested`; on a bare TTY it selects `drm`. Use `headless` for offscreen CI/E2E automation or `nested` for visual local testing without falling back to DRM. |
 | `TESSERA_HEADLESS_OUTPUT` | `WxH[@Hz[@scale]]` (e.g. `1920x1080@120@2.0`) | `1280x720@60@1.0` | Virtual output geometry, refresh rate, and scale factor when `TESSERA_BACKEND=headless`. |
 | `TESSERA_DRM_DEVICE` | Path (e.g. `/dev/dri/card0`) | Auto-selected primary GPU | Explicitly selects the DRM primary and render device on multi-GPU systems. |
+| `TESSERA_RENDER_DEVICE` | Path (e.g. `/dev/dri/renderD128`) | Auto-selected render node | Explicitly selects the Vulkan render device when separating render and scanout GPUs. |
+| `TESSERA_PRESENTATION_MODE` | `auto`, `composite` | `auto` | Controls KMS direct scanout and overlay/underlay plane bypass (`composite` forces GPU composition). |
 
 ---
 
@@ -45,7 +47,8 @@ nested instance, use the same name for startup and socket discovery.
 
 | Variable | Values | Purpose |
 |----------|--------|---------|
-| `TESSERA_PREVIEW` | `control-center`, `overview`, `pivot`, `switcher` | **Opens the named surface at startup** and isolates dock state in a temporary sandbox. Bypasses `Super+S` and other keystrokes the host compositor captures in nested sessions. Presentation only. |
+| `TESSERA_PREVIEW` | `control-center`, `glance`, `overview`, `pivot`, `switcher` | **Opens the named surface at startup** and isolates dock state in a temporary sandbox. Bypasses `Super+S` and other keystrokes the host compositor captures in nested sessions. Presentation only. |
+| `TESSERA_SETTINGS_TRACE_FRAMES` | `1` | Emits per-frame redraw and timing diagnostics from `tessera-settings`. |
 
 > [!NOTE]
 > No build seeds demo notifications or tray items. To fill the Control
@@ -60,6 +63,8 @@ nested instance, use the same name for startup and socket discovery.
 |----------|--------|---------|
 | `TESSERA_AVATAR_DEBUG_DUMP` | File path (e.g. `/tmp/tessera-avatar.png`) | When running `tessera-shell` examples, writes a headless GPU-rendered snapshot of the active VRM avatar and camera framing to disk. |
 | `TESSERA_AVATAR_DEBUG_ASSETS` | `1` | Forces fallback to the in-tree debug assets directory instead of XDG directories. |
+| `TESSERA_AVATAR_DEBUG_DIR` | Directory path | Overrides the directory used for VRM/persona debug assets. |
+| `TESSERA_AVATAR_DEBUG_MOTION` | Motion name | Selects a specific debug motion clip during avatar inspection. |
 | `TESSERA_AVATAR_DEBUG_TIME` | Seconds (float, e.g. `1.5`) | Simulates animation playback elapsed time when generating offscreen avatar snapshots. |
 
 Example standalone VRM preview:
@@ -76,7 +81,9 @@ cargo run -p tessera-shell --features persona --example debug_avatar
 
 | Variable | Values | Purpose |
 |----------|--------|---------|
+| `TESSERA_WALLPAPER` | File path | Overrides the configured wallpaper image or video at process startup (not written back to `config.toml`). |
 | `TESSERA_WALLPAPER_MODEL` | `builtin`, path to `.glb` | Overrides the 3D scene wallpaper model. |
+| `TESSERA_COLOR_SCHEME`, `TESSERA_THEME` | `system`, `dark`, `light` | Startup color-scheme override (not written back to `config.toml`). |
 | `TESSERA_ICON_THEME` | Theme name (e.g. `Papirus-Dark`) | Highest-precedence override for application icon theme resolution. |
 
 ---
@@ -101,6 +108,8 @@ instance inside a live desktop session), these variables isolate volatile state:
 |----------|--------|---------|---------|
 | `RUST_LOG` | `error`, `warn`, `info`, `debug`, `trace` | `info` | Directs logging verbosity per module (e.g. `RUST_LOG="info,tessera_platform=debug"`). |
 | `TESSERA_LOG_FORMAT` | `text`, `json` | `text` | Switches logger output between human-readable text and structured JSON. |
+| `TESSERA_CAST_DUMP_AUDIO` | File path | Unset | Dumps raw captured audio from `tessera-castd` to disk for Miracast audio debugging. |
+| `TESSERA_CAST_DUMP_TS` | File path | Unset | Dumps the muxed MPEG-TS stream from `tessera-castd` to disk for Miracast transport debugging. |
 
 ---
 

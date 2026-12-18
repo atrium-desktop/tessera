@@ -319,27 +319,29 @@ impl CompositorRuntime<'_> {
                                     // sub-region of the desktop frame; an
                                     // unknown connector is an error, not a
                                     // fallback.
-                                    let region = match output {
-                                        None => Some(tessera_primitives::Rect::new(
-                                            0,
-                                            0,
-                                            width as i32,
-                                            height as i32,
-                                        )),
-                                        Some(connector) => resolve_output_rect(
-                                            self.server.output_infos(),
-                                            connector,
-                                            output_render_scale(self.server, self.host),
-                                            width,
-                                            height,
-                                        )
-                                        .filter(|rect| rect.size.w > 0 && rect.size.h > 0),
-                                    };
-                                    match (output, region) {
-                                        (Some(connector), None) => {
-                                            Err(format!("unknown output connector '{connector}'"))
-                                        }
-                                        (_, Some(region)) => {
+                                    let region: Result<tessera_primitives::Rect, String> =
+                                        match output {
+                                            None => Ok(tessera_primitives::Rect::new(
+                                                0,
+                                                0,
+                                                width as i32,
+                                                height as i32,
+                                            )),
+                                            Some(connector) => resolve_output_rect(
+                                                self.server.output_infos(),
+                                                connector,
+                                                output_render_scale(self.server, self.host),
+                                                width,
+                                                height,
+                                            )
+                                            .filter(|rect| rect.size.w > 0 && rect.size.h > 0)
+                                            .ok_or_else(|| {
+                                                format!("unknown output connector '{connector}'")
+                                            }),
+                                        };
+                                    match region {
+                                        Err(reason) => Err(reason),
+                                        Ok(region) => {
                                             let size = (region.size.w as u32, region.size.h as u32);
                                             let mut capture = None;
                                             if allow_dmabuf {
@@ -370,9 +372,6 @@ impl CompositorRuntime<'_> {
                                                     cursor,
                                                 )),
                                             }
-                                        }
-                                        (None, None) => {
-                                            unreachable!("whole-desktop region is sized")
                                         }
                                     }
                                 }

@@ -89,25 +89,23 @@ fn main() -> ExitCode {
                 "grant": platform.grant(),
                 "tools": platform.tool_names()
             });
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&output).expect("JSON value")
-            );
-            Ok::<(), std::convert::Infallible>(())
+            let text = serde_json::to_string_pretty(&output)?;
+            println!("{text}");
+            Ok::<(), serde_json::Error>(())
         }),
         Command::Smoke {
             observe_seconds,
             input_window,
         } => with_platform(|platform| {
-            let report = platform.smoke_with_input(
-                Duration::from_secs(observe_seconds),
-                input_window.map(tessera_desktop::window::WindowId),
-            )?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&report).expect("serializable smoke report")
-            );
-            Ok::<(), tessera_mcp::PlatformError>(())
+            let report = platform
+                .smoke_with_input(
+                    Duration::from_secs(observe_seconds),
+                    input_window.map(tessera_desktop::window::WindowId),
+                )
+                .map_err(|error| error.to_string())?;
+            let text = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
+            println!("{text}");
+            Ok::<(), String>(())
         }),
         Command::Serve => with_config(tessera_mcp::serve_config),
     }
@@ -175,7 +173,13 @@ fn print_config() -> ExitCode {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    let command = serde_json::to_string(&executable.to_string_lossy()).expect("string JSON");
+    let command = match serde_json::to_string(&executable.to_string_lossy()) {
+        Ok(command) => command,
+        Err(error) => {
+            eprintln!("tessera-mcp: cannot format executable path: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     println!(
         "[mcp.tessera]\ncommand = [{command}]\nenabled = true\nread_only = false\n\
          environment = {{ TESSERA_MCP_MODE = \"workspace\", TESSERA_MCP_INSTANCE_ID = \"{instance_id}\" }}"

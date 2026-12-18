@@ -108,7 +108,7 @@ the bottom, the defaults are:
 | Zone | Trigger | Effect |
 |------|---------|--------|
 | Bottom edge center | Rest the pointer | Reveal a hidden Dock |
-| Top edge center | Rest the pointer | Show the Glance HUD |
+| Top edge center | Click | Show the Glance HUD |
 | Top-left corner | Click | Open or close the overview |
 | Top edge right-of-center (`after`) | Left-click | Open Control Center |
 | Top edge right-of-center (`after`) | Right-click | Open Notifications |

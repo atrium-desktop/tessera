@@ -1,7 +1,7 @@
 # Session Service Commands
 
-`tessera` supervises `tessera-idle`, `tessera-networkd`, and `tessera-castd`,
-and `tessera-idle` starts `tessera-lock`. Installed session binaries must be
+`tessera` supervises `tessera-shell`, `tessera-idle`, `tessera-networkd`,
+and `tessera-castd`, and `tessera-idle` starts `tessera-lock`. Installed session binaries must be
 siblings of `tessera`: the compositor resolves each one next to its own
 executable, verifies ownership and mode, and refuses a replacement found on
 `PATH`. A missing sibling is reported as an unavailable service rather than
@@ -87,3 +87,16 @@ The compositor starts and supervises the service; chrome never opens a radio,
 spawns a caster, or kills a process by name. See the
 [tessera-cast reference](tessera-cast.md#tessera-castd) for the wire protocol
 and hardware validation.
+
+## Desktop Shell
+
+| Command or option | Result |
+|-------------------|--------|
+| `tessera-shell` | Run the supervised Wayland shell client hosting ordinary desktop chrome (Dock, Glance HUD, Control Center, Notifications, Pivot, Overview; [ADR-0297](../adr/0297-shell-client-panel-role-and-supervision.md)). |
+| `tessera-shell --help` | Print local usage. |
+| `tessera-shell --version` | Print the package version. |
+
+The compositor spawns `tessera-shell` over a pre-authenticated Wayland socket
+and automatically restarts it with bounded backoff if it exits unexpectedly.
+Compositor-owned security overlays, prompts, and the session lock remain
+outside `tessera-shell` so a shell crash never compromises session authority.

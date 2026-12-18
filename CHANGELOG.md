@@ -14,6 +14,29 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.120] - 2026-12-18
+
+### Fixed
+- Replace exported `CRTC OUT_FENCE_PTR` (`drm_crtc_fence`) handles with
+  page-flip receipts (`FlipReceipt`) and fail-safe lost-flip recovery, commit
+  mode-sized direct scanout with NULL `FB_DAMAGE_CLIPS` to avoid PSR2 Selective
+  Fetch failures, and split event-loop dispatch vs. prepare watchdog timings
+  ([ADR-0324](docs/adr/0324-page-flip-receipts-over-crtc-out-fences-and-direct-scanout-geometry.md)).
+- Use optional `-auth` and `-session` prefixes for `pam_sigil.so` in
+  `data/pam/tessera-lock` so missing optional PAM modules never emit errors.
+
+### Changed
+- Update the pinned Optics libraries and Rust bindings to `v0.0.113`, share
+  Optics `gfx` header discovery across `tessera-material` and `tessera-scene`,
+  and update shell widgets for Optics `v0.0.113` APIs.
+- Lower the production panic baseline from 83 to 16 sites across the compositor,
+  Wayland, platform, IPC, MCP, D-Bus, cast, image, config, and control crates.
+- Expand Kestrel network/cast D-Bus integration (hotspot, session, and default
+  device support) and streamline D-Bus client helpers across NetworkManager,
+  iwd, Kestrel, and BlueZ.
+- Align CLI, configuration, session-service, setup, and architecture
+  documentation with current features and prune retired device design assets.
+
 ## [0.0.119] - 2026-12-17
 
 ### Developer workflow

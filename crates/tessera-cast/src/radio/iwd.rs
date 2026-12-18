@@ -27,7 +27,6 @@ use tessera_dbus::{Connection, Value};
 use super::{DiscoveredPeer, DisplayCapabilities, P2pRadio};
 use crate::iwd::{
     self, IwdError, P2P_DEVICE, P2P_DISPLAY, P2P_PEER, P2P_SERVICE_MANAGER, SIMPLE_CONFIGURATION,
-    blocking_call,
 };
 
 /// A caster's radio, backed by one iwd adapter.
@@ -114,15 +113,15 @@ impl IwdRadio {
             }
         }
 
-        blocking_call(
-            &self.connection,
-            Some(iwd::IWD_SERVICE),
-            iwd::IWD_ROOT,
-            Some(P2P_SERVICE_MANAGER),
-            "RegisterDisplayService",
-            &(properties,),
-        )
-        .map_err(|error| iwd::classify(error, "RegisterDisplayService"))?;
+        self.connection
+            .call_method(
+                Some(iwd::IWD_SERVICE),
+                iwd::IWD_ROOT,
+                Some(P2P_SERVICE_MANAGER),
+                "RegisterDisplayService",
+                &(properties,),
+            )
+            .map_err(|error| iwd::classify(error, "RegisterDisplayService"))?;
         // Measured against iwd: the method returns no object path. The
         // registration is owned by this connection and unregistered without an
         // argument, so a flag is the whole state.
@@ -209,16 +208,17 @@ impl P2pRadio for IwdRadio {
     fn unregister_source(&self) -> Result<(), IwdError> {
         // Measured against iwd: this method takes no arguments and returns
         // nothing; the registration belongs to this connection.
-        let result = blocking_call(
-            &self.connection,
-            Some(iwd::IWD_SERVICE),
-            iwd::IWD_ROOT,
-            Some(P2P_SERVICE_MANAGER),
-            "UnregisterDisplayService",
-            &(),
-        )
-        .map(|_| ())
-        .map_err(|error| iwd::classify(error, "UnregisterDisplayService"));
+        let result = self
+            .connection
+            .call_method(
+                Some(iwd::IWD_SERVICE),
+                iwd::IWD_ROOT,
+                Some(P2P_SERVICE_MANAGER),
+                "UnregisterDisplayService",
+                &(),
+            )
+            .map(|_| ())
+            .map_err(|error| iwd::classify(error, "UnregisterDisplayService"));
         if result.is_ok() {
             *self.registered.lock().unwrap_or_else(|e| e.into_inner()) = false;
         }
@@ -226,16 +226,16 @@ impl P2pRadio for IwdRadio {
     }
 
     fn request_discovery(&self) -> Result<(), IwdError> {
-        blocking_call(
-            &self.connection,
-            Some(iwd::IWD_SERVICE),
-            self.adapter.as_str(),
-            Some(P2P_DEVICE),
-            "RequestDiscovery",
-            &(),
-        )
-        .map(|_| ())
-        .map_err(|error| iwd::classify(error, "RequestDiscovery"))
+        self.connection
+            .call_method(
+                Some(iwd::IWD_SERVICE),
+                self.adapter.as_str(),
+                Some(P2P_DEVICE),
+                "RequestDiscovery",
+                &(),
+            )
+            .map(|_| ())
+            .map_err(|error| iwd::classify(error, "RequestDiscovery"))
     }
 
     fn peers(&self) -> Result<Vec<DiscoveredPeer>, IwdError> {
@@ -287,29 +287,29 @@ impl P2pRadio for IwdRadio {
     }
 
     fn form_group(&self, peer_path: &str) -> Result<(), IwdError> {
-        blocking_call(
-            &self.connection,
-            Some(iwd::IWD_SERVICE),
-            peer_path,
-            Some(SIMPLE_CONFIGURATION),
-            "PushButton",
-            &(),
-        )
-        .map(|_| ())
-        .map_err(|error| iwd::classify(error, "PushButton"))
+        self.connection
+            .call_method(
+                Some(iwd::IWD_SERVICE),
+                peer_path,
+                Some(SIMPLE_CONFIGURATION),
+                "PushButton",
+                &(),
+            )
+            .map(|_| ())
+            .map_err(|error| iwd::classify(error, "PushButton"))
     }
 
     fn disconnect_peer(&self, peer_path: &str) -> Result<(), IwdError> {
-        blocking_call(
-            &self.connection,
-            Some(iwd::IWD_SERVICE),
-            peer_path,
-            Some(P2P_PEER),
-            "Disconnect",
-            &(),
-        )
-        .map(|_| ())
-        .map_err(|error| iwd::classify(error, "Disconnect"))
+        self.connection
+            .call_method(
+                Some(iwd::IWD_SERVICE),
+                peer_path,
+                Some(P2P_PEER),
+                "Disconnect",
+                &(),
+            )
+            .map(|_| ())
+            .map_err(|error| iwd::classify(error, "Disconnect"))
     }
 }
 

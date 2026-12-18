@@ -71,17 +71,8 @@ impl DrmBackend {
             self.pending_flips.len()
         );
         for slot in &mut self.slots {
-            if slot.flip_completion.is_some() {
-                // A delayed event must never acknowledge a later submission
-                // or release a buffer whose last scanout is still unproven.
-                continue;
-            }
             self.pending_flips.remove(&slot.crtc);
-            if slot.pending {
-                slot.flip_timing = Default::default();
-            }
-            slot.pending = false;
-            slot.source = None;
+            slot.recover_lost_flip();
         }
     }
 
@@ -125,7 +116,9 @@ impl DrmBackend {
             for row in 0..height as usize {
                 let source = &pixels[row * row_bytes..(row + 1) * row_bytes];
                 let destination = &mut mapping[row * pitch..row * pitch + row_bytes];
-                destination.copy_from_slice(source);
+                for (d, s) in destination.iter_mut().zip(source) {
+                    *d = *s;
+                }
             }
         }
         let imported = ImportedBuffer {

@@ -180,20 +180,10 @@ fn observe_screencast_portal() -> Verdict<()> {
         Err(error) => return Verdict::Unverified(format!("session bus unavailable: {error}")),
     };
     // Asking the bus rather than activating the portal keeps the probe inert.
-    let reply = match session.call_method(
-        Some("org.freedesktop.DBus"),
-        "/org/freedesktop/DBus",
-        Some("org.freedesktop.DBus"),
-        "NameHasOwner",
-        &("org.freedesktop.portal.Desktop",),
-    ) {
-        Ok(reply) => reply,
-        Err(error) => return Verdict::Unverified(format!("session bus query failed: {error}")),
-    };
-    match tessera_dbus::FromArgs::from_args(reply.body) {
+    match session.name_has_owner("org.freedesktop.portal.Desktop") {
         Ok(true) => Verdict::Observed(()),
         Ok(false) => Verdict::Absent,
-        Err(error) => Verdict::Unverified(format!("session bus reply unreadable: {error}")),
+        Err(error) => Verdict::Unverified(format!("session bus query failed: {error}")),
     }
 }
 

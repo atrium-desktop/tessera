@@ -12,7 +12,7 @@
 //!    component.
 //! 2. **`data/` tree, modes, templates & desktop entries** — every file under
 //!    `data/` (except `data/manifest.toml`) sits inside a known functional
-//!    directory (`applications`, `bin`, `icons`, `pam`, `systemd`), appears in
+//!    directory (`applications`, `avatars`, `bin`, `icons`, `pam`, `systemd`), appears in
 //!    `[[file]]` exactly once, matches its declared POSIX mode on disk,
 //!    respects the `.in` template contract (no hardcoded
 //!    `ExecStart=/usr/bin/tessera`, no unexpanded `@var@` placeholders), and

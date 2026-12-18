@@ -476,13 +476,18 @@ impl CompositorRuntime<'_> {
             // woke this iteration must become visible before a pending Interaction Domain or
             // desktop capture can be handed to its requester.
             self.server.dispatch();
+            let wayland_dispatch_elapsed = dispatch_returned_at.elapsed();
             let wayland_done = detail.then(tessera_wayland::monotonic_ns);
+            let prepare_started_at = std::time::Instant::now();
             let preparation = self.prepare_iteration();
+            let prepare_elapsed = prepare_started_at.elapsed();
             if let Some(watchdog) = self.sched_watchdog.as_ref()
                 && let Some(stall) = watchdog.check_execution_stall(dispatch_returned_at.elapsed())
             {
                 log::warn!(
-                    "compositor: iteration preparation took {stall:?} (exceeding {}ms watchdog budget)",
+                    "compositor: iteration preparation took {stall:?} \
+                     (wayland_dispatch={wayland_dispatch_elapsed:?}, prepare={prepare_elapsed:?}, \
+                     exceeding {}ms watchdog budget)",
                     watchdog.budget().as_millis()
                 );
             }
@@ -542,11 +547,10 @@ impl CompositorRuntime<'_> {
                 // when the in-flight flip completes.
                 continue;
             }
+            let Some(mut frame) = self.pending_frame.take() else {
+                continue;
+            };
             self.presentation.begin_redraw();
-            let mut frame = self
-                .pending_frame
-                .take()
-                .expect("queued redraw has accumulated frame state");
             let was_animating = self.animating;
             let refresh_interval = self.presentation_interval();
             let render_at = std::time::Instant::now();

@@ -224,10 +224,12 @@ impl Server {
                 TouchCancel => self.touch_cancel(),
                 Key { code, state } => {
                     let action = if let Some(keys) = prepared_keys.as_mut() {
-                        let prepared = keys
-                            .next()
-                            .expect("every routed physical key must have a prepared snapshot");
-                        if let Some(prepared) = prepared {
+                        let next_prepared = keys.next();
+                        debug_assert!(
+                            next_prepared.is_some(),
+                            "every routed physical key must have a prepared snapshot"
+                        );
+                        if let Some(prepared) = next_prepared.flatten() {
                             debug_assert_eq!(prepared.evdev_code, code);
                             debug_assert_eq!(prepared.state, state);
                             self.deliver_prepared_keyboard_event(prepared, keymap)

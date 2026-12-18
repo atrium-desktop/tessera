@@ -5,16 +5,11 @@ after increasing periods without keyboard, pointer, or touch activity.
 
 ## Lock Immediately
 
-Press `Super+L`. Tessera covers every output and sends keyboard, pointer, and
-touch input only to the lock screen. Enter the current account password and
-press `Enter`, or select the arrow in the password field.
-
-Before the first direct-session lock, follow
-[How to Install and Verify the Lock Screen](lock-screen.md) to validate the
-three sibling binaries and the host PAM service profile.
-
-`Escape` or `Ctrl+U` clears entered text. The password also clears after 30
-seconds without interaction. Rejected attempts use an increasing retry delay.
+Press `Super+L` to lock every output immediately. Before the first
+direct-session lock, follow
+[How to Install and Verify the Lock Screen](lock-screen.md) for PAM setup,
+unlock shortcuts (`Escape`/`Ctrl+U`, timeout clear, retry backoff), recovery,
+and avatar configuration.
 
 ## Configure Automatic Actions
 

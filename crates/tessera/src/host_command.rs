@@ -52,7 +52,9 @@ pub(crate) fn run_host_command(program: &str, args: &[&str]) -> Result<(), Strin
                 // A child stuck in an uninterruptible syscall can outlive a
                 // kill. Reap it separately so the mutation lane can recover.
                 let _ = child.kill();
-                host_command_reaper().reap(child);
+                if let Some(reaper) = host_command_reaper() {
+                    reaper.reap(child);
+                }
                 return Err(match state {
                     Err(error) => format!("failed to check {program}: {error}"),
                     _ => format!("{program} timed out"),
@@ -72,21 +74,27 @@ impl HostCommandReaper {
     }
 }
 
-fn host_command_reaper() -> &'static HostCommandReaper {
-    static REAPER: OnceLock<HostCommandReaper> = OnceLock::new();
-    REAPER.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<Child>();
-        std::thread::Builder::new()
-            .name("tessera-host-cmd-reaper".into())
-            .spawn(move || {
-                crate::runtime::sched::mark_background();
-                while let Ok(mut child) = rx.recv() {
-                    let _ = child.wait();
+fn host_command_reaper() -> Option<&'static HostCommandReaper> {
+    static REAPER: OnceLock<Option<HostCommandReaper>> = OnceLock::new();
+    REAPER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<Child>();
+            match std::thread::Builder::new()
+                .name("tessera-host-cmd-reaper".into())
+                .spawn(move || {
+                    crate::runtime::sched::mark_background();
+                    while let Ok(mut child) = rx.recv() {
+                        let _ = child.wait();
+                    }
+                }) {
+                Ok(_) => Some(HostCommandReaper { tx }),
+                Err(error) => {
+                    log::error!("failed to spawn host-command reaper: {error}");
+                    None
                 }
-            })
-            .expect("spawn host-command reaper");
-        HostCommandReaper { tx }
-    })
+            }
+        })
+        .as_ref()
 }
 
 #[cfg(test)]

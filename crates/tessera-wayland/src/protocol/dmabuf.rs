@@ -370,7 +370,13 @@ unsafe fn send_dmabuf_feedback_for(
             return None;
         }
         let table = format_table_bytes(&pairs);
-        let table_size = u32::try_from(table.len()).expect("dmabuf feedback table fits u32");
+        let Ok(table_size) = u32::try_from(table.len()) else {
+            log::error!(
+                "[dmabuf] feedback format table size {} exceeds u32",
+                table.len()
+            );
+            return None;
+        };
         let table_file = match sealed_format_table_fd(&table) {
             Ok(file) => file,
             Err(error) => {

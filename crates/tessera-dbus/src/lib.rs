@@ -173,6 +173,19 @@ impl Connection {
         Ok(FromArgs::from_args(reply.body)?)
     }
 
+    /// Query whether a well-known bus name currently has an owner
+    /// (`org.freedesktop.DBus.NameHasOwner`).
+    pub fn name_has_owner(&self, name: &str) -> Result<bool> {
+        let reply = self.call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "NameHasOwner",
+            &(name,),
+        )?;
+        Ok(FromArgs::from_args(reply.body)?)
+    }
+
     /// Emit a D-Bus signal.
     pub fn emit_signal<B: ToArgs>(
         &self,

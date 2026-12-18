@@ -757,9 +757,7 @@ impl CompositorRuntime<'_> {
                     break;
                 };
                 let scanout_commit_start = std::time::Instant::now();
-                let scanout_res = self
-                    .host
-                    .present_scanout(candidate, target, damage.area_rects());
+                let scanout_res = self.host.present_scanout(candidate, target);
                 self.active_frame_profile.stages.commit_us =
                     self.active_frame_profile.stages.commit_us.saturating_add(
                         tessera_composite::presentation::duration_to_us(
@@ -839,9 +837,7 @@ impl CompositorRuntime<'_> {
                 .clone()
                 .unwrap_or_default();
             let scanout_commit_start = std::time::Instant::now();
-            let scanout_result =
-                self.host
-                    .present_scanout(candidate, &scanout_target, damage.area_rects());
+            let scanout_result = self.host.present_scanout(candidate, &scanout_target);
             self.active_frame_profile.stages.commit_us =
                 self.active_frame_profile.stages.commit_us.saturating_add(
                     tessera_composite::presentation::duration_to_us(scanout_commit_start.elapsed()),

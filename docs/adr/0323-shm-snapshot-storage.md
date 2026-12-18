@@ -12,6 +12,7 @@ negative_knowledge: true
 
 - Status: Accepted
 - Date: 2026-12-16
+- Amended by: [ADR-0324](0324-page-flip-receipts-over-crtc-out-fences-and-direct-scanout-geometry.md) — pairs retained snapshots with Optics ADR-0209 (`HOST_CACHED` `UploadBuffer` + explicit flush) and adds `>= 16 ms` slow-repair warnings plus split watchdog attribution.
 
 ## Context and Problem Statement
 

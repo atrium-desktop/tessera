@@ -80,7 +80,7 @@ impl FrameState {
 
         dst.cursor = src.cursor;
         dst.display_size = src.display_size;
-        dst.mouse_down.copy_from_slice(&src.mouse_down);
+        dst.mouse_down = src.mouse_down;
         dst.mods = src.mods;
         for (dst, src) in dst.mouse_pressed.iter_mut().zip(&src.mouse_pressed) {
             *dst |= *src;
@@ -96,7 +96,7 @@ impl FrameState {
         dst.ime_delete_after = dst.ime_delete_after.saturating_add(src.ime_delete_after);
         append_c_text(&mut dst.text_utf8, &src.text_utf8);
         if src.preedit_utf8.first().copied().unwrap_or_default() != 0 {
-            dst.preedit_utf8.copy_from_slice(&src.preedit_utf8);
+            dst.preedit_utf8 = src.preedit_utf8;
             dst.preedit_cursor = src.preedit_cursor;
             dst.preedit_sel_lo = src.preedit_sel_lo;
             dst.preedit_sel_hi = src.preedit_sel_hi;
@@ -105,7 +105,12 @@ impl FrameState {
         let dst_keys = (dst.key_count as usize).min(dst.keys.len());
         let src_keys = (src.key_count as usize).min(src.keys.len());
         let copy_keys = src_keys.min(dst.keys.len().saturating_sub(dst_keys));
-        dst.keys[dst_keys..dst_keys + copy_keys].copy_from_slice(&src.keys[..copy_keys]);
+        for (d, s) in dst.keys[dst_keys..dst_keys + copy_keys]
+            .iter_mut()
+            .zip(&src.keys[..copy_keys])
+        {
+            *d = *s;
+        }
         dst.key_count = (dst_keys + copy_keys) as u32;
 
         self.session_locked = newer.session_locked;
@@ -160,7 +165,12 @@ fn append_c_text(dst: &mut [std::os::raw::c_char], src: &[std::os::raw::c_char])
         return;
     }
     let copied = src_len.min(dst.len() - dst_len - 1);
-    dst[dst_len..dst_len + copied].copy_from_slice(&src[..copied]);
+    for (d, s) in dst[dst_len..dst_len + copied]
+        .iter_mut()
+        .zip(&src[..copied])
+    {
+        *d = *s;
+    }
     dst[dst_len + copied] = 0;
 }
 
@@ -1508,7 +1518,9 @@ impl CompositorRuntime<'_> {
                         }
                     }
                 }
-                _ => unreachable!(),
+                _ => tessera_protocol::Effect::Refused {
+                    reason: "unsupported synthetic input command".into(),
+                },
             };
             journal_effect_and_broadcast(&self.journal, &self.ipc, ts, origin, cmd, effect);
         }

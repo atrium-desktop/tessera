@@ -16,7 +16,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.0.119"
+version = "0.0.120"
 edition = "2024"
 # Workspace crates contain MIT-licensed source, including the bundled cursor
 # art under crates/tessera-assets/assets/cursors (original, generated in-tree).
@@ -25,9 +25,6 @@ rust-version = "1.89"
 repository = "https://github.com/atrium-desktop/tessera"
 
 [workspace.dependencies]
-# The compositor package is a dependency only of the root external test suite,
-# which exercises its binary entry points.
-tessera = { path = "crates/tessera" }
 tessera-primitives = { path = "crates/tessera-primitives" }
 tessera-image = { path = "crates/tessera-image" }
 tessera-assets = { path = "crates/tessera-assets" }
@@ -50,21 +47,21 @@ tessera-audit = { path = "crates/tessera-audit" }
 # Tessera's native crates compile their Slang in build.rs through
 # `optics_build::compile_shader` and validate the reflected vertex-input /
 # colour-output contract; the pin is the Optics release that contains both.
-optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.112", features = ["static"] }
-optics-gfx-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.112", features = ["static"] }
+optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.113", features = ["static"] }
+optics-gfx-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.113", features = ["static"] }
 # optics-ui (immediate-mode UI engine) is the Chrome layer above the graphics
 # canvas: layout, widget store, damage tracking, motion primitives, and the
 # accessibility tree. Since Optics v0.0.88 (Optics ADR-0174) it carries no
 # icon pack: Tessera registers its own vector glyphs per UI context
 # (`tessera-design::icons`). Since Optics v0.0.91 (Optics ADR-0177) it also
 # provides the pure Safe Rust motion primitives at `optics_ui::motion`.
-optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.112", features = ["static"] }
-optics-ui-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.112", features = ["static"] }
+optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.113", features = ["static"] }
+optics-ui-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.113", features = ["static"] }
 # optics-build is the shared Optics build-script plumbing (uninstalled-tree
 # discovery, pkg-config probing, link mode, bindgen defaults). Tessera's own
 # native crates (`tessera-material`, `tessera-scene`) use it to find the gfx
 # headers they compile against, exactly as Optics' -sys crates do.
-optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.112" }
+optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.113" }
 # Tessera-owned native graphics built on the Optics gfx public RHI (ADR-0262).
 # Optics v0.0.88 retired its material, scene and SVG libraries (Optics
 # ADR-0174); the frosted/liquid-glass backdrop materials and the glTF/VRM
@@ -104,9 +101,6 @@ input = { version = "0.10", default-features = false, features = [
 udev = "0.9"
 libc = "0.2"
 
-# Shared, effect-free Tessera state and deterministic state rules (ADR-0155).
-# Pure presentation-domain value layer: frame damage verdicts, slot-ring
-# repaint history, and the client-damage generation diff seam.
 # Transport-neutral Actor authority, sessions, and exact resource grants.
 tessera-authority = { path = "crates/tessera-authority" }
 # Shared process environment (observability init, panic hooks, runtime
@@ -119,8 +113,6 @@ tessera-platform = { path = "crates/tessera-platform" }
 tessera-composite = { path = "crates/tessera-composite" }
 # Unified display server and compositing engine (ADR-0156).
 tessera-shell = { path = "crates/tessera-shell", default-features = false }
-# The supervised desktop shell process (ADR-0297).
-tessera-shell-client = { path = "crates/tessera-shell-client" }
 # Product-specific design tokens, themes, and materials shared by chrome.
 tessera-design = { path = "crates/tessera-design" }
 # Locale negotiation and the typed translated message catalog for chrome.
@@ -130,10 +122,6 @@ tessera-i18n = { path = "crates/tessera-i18n" }
 tessera-avatar = { path = "crates/tessera-avatar" }
 # Compositor wallpaper: image, video, 3D, and multi-plane parallax backgrounds.
 tessera-wallpaper = { path = "crates/tessera-wallpaper", default-features = false }
-# First-party session products. The compositor retains the protocol and
-# fail-closed authority; these packages are ordinary Wayland clients.
-tessera-lock = { path = "crates/tessera-lock" }
-tessera-idle = { path = "crates/tessera-idle" }
 # Tessera's Miracast caster (ADR-0192): an out-of-process WFD session, staged.
 # The `tessera-cast` daemon is a ScreenCast portal client and holds no
 # compositor scope; `tessera` links this crate solely for its daemon IPC
@@ -144,11 +132,8 @@ crossbeam-queue = "0.3.12"
 pipewire = { version = "0.10.1", features = ["v0_3_50"] }
 rustix = { version = "1", features = ["time"] }
 # Backend-neutral network vocabulary and the compositor <-> network service
-# protocol (ADR-0242). Pure: no zbus, no system daemon access.
+# protocol (ADR-0242). Pure: no D-Bus, no system daemon access.
 tessera-network = { path = "crates/tessera-network" }
-# The network service: NetworkManager and iwd backends plus `tessera-networkd`.
-# The compositor never links this package.
-tessera-network-system = { path = "crates/tessera-network-system" }
 # Configuration: versioned TOML schema, loader, and live reload (ADR-0026).
 tessera-config = { path = "crates/tessera-config" }
 # Domain-oriented session control and command dispatch used by the `tessera` binary.

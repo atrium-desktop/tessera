@@ -645,7 +645,7 @@ impl Host {
 
     /// Present a coherent group of mode-sized compositor targets in one
     /// atomic commit. All CRTCs in the group flip together; groups remain
-    /// independent of one another. Returns KMS `OUT_FENCE_PTR` when reclaiming
+    /// independent of one another. Returns a KMS flip receipt when reclaiming
     /// a direct-scanned client plane (ADR-0250, ADR-0264, `[INV-ARCH-159]`).
     pub fn present_render_targets(
         &mut self,
@@ -703,13 +703,12 @@ impl Host {
         &mut self,
         candidate: &tessera_primitives::SurfaceDmabuf,
         target: &str,
-        damage: Option<&[tessera_primitives::Rect]>,
     ) -> Result<CompletionFence, HostError> {
         match self {
             Self::Nested(_) | Self::Headless(_) => {
                 Err(HostError::Drm(DrmError::ScanoutUnsupported))
             }
-            Self::Drm(host) => Ok(host.present_scanout(candidate, target, damage)?),
+            Self::Drm(host) => Ok(host.present_scanout(candidate, target)?),
         }
     }
 

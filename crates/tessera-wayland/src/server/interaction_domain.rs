@@ -489,16 +489,36 @@ impl Server {
 
         let global = unsafe { create_seat_global(self.state.as_mut(), bundle.seat) };
         if global.is_null() {
-            self.state
+            if let Err(error) = self
+                .state
                 .authority
                 .revoke_interaction_domain(bundle.interaction_domain, HUMAN_INTERACTION_DOMAIN)
-                .expect("new agent interaction_domain must be revocable");
+            {
+                log::error!(
+                    "[interaction_domain] failed to roll back new agent domain {:?}: {error}",
+                    bundle.interaction_domain
+                );
+                debug_assert!(
+                    false,
+                    "new agent interaction_domain must be revocable: {error}"
+                );
+            }
             self.state.seats.remove(&bundle.seat);
             return Err(InteractionDomainRuntimeError::SeatGlobal);
         }
-        let output = self
-            .interaction_domain_output(bundle.interaction_domain)
-            .expect("new agent interaction_domain must have a virtual output");
+        let Some(output) = self.interaction_domain_output(bundle.interaction_domain) else {
+            log::error!(
+                "[interaction_domain] new agent domain {:?} missing virtual output",
+                bundle.interaction_domain
+            );
+            debug_assert!(
+                false,
+                "new agent interaction_domain must have a virtual output"
+            );
+            let _ =
+                self.revoke_interaction_domain(bundle.interaction_domain, HUMAN_INTERACTION_DOMAIN);
+            return Err(InteractionDomainRuntimeError::OutputGlobal);
+        };
         if !unsafe {
             create_interaction_domain_output_global(
                 self.state.as_mut(),
@@ -838,7 +858,7 @@ impl Server {
             match result {
                 InteractionDomainMutationResult::Transferred { receipt: transfer } => {
                     self.clear_transferred_focus(transfer.from, &transfer.windows);
-                    let (client, target_seat) = self
+                    if let Some((client, target_seat)) = self
                         .state
                         .authority
                         .interaction_group(transfer.group)
@@ -848,10 +868,18 @@ impl Server {
                                 .and_then(|seats| seats.into_iter().next())
                                 .map(|seat| (group.client, seat))
                         })
-                        .expect("transaction preflight guaranteed a target seat");
-                    unsafe {
-                        self.state
-                            .migrate_compatibility_resources(client, target_seat);
+                    {
+                        unsafe {
+                            self.state
+                                .migrate_compatibility_resources(client, target_seat);
+                        }
+                    } else {
+                        log::error!(
+                            "[interaction_domain] missing target seat after committed transfer of group {:?} to {:?}",
+                            transfer.group,
+                            transfer.to
+                        );
+                        debug_assert!(false, "transaction preflight guaranteed a target seat");
                     }
                     let _ = self.layout_virtual_interaction_domain(transfer.to);
                     if transfer.from != HUMAN_INTERACTION_DOMAIN {
@@ -892,17 +920,33 @@ impl Server {
                     state,
                     ..
                 } => {
-                    let seats = self
-                        .interaction_domain_seat_ids(*interaction_domain)
-                        .expect("committed state mutation references a known interaction_domain");
+                    let seats = match self.interaction_domain_seat_ids(*interaction_domain) {
+                        Ok(seats) => seats,
+                        Err(error) => {
+                            log::error!(
+                                "[interaction_domain] committed state mutation references unknown domain {:?}: {error}",
+                                interaction_domain
+                            );
+                            debug_assert!(
+                                false,
+                                "committed state mutation references a known interaction_domain: {error}"
+                            );
+                            continue;
+                        }
+                    };
                     match state {
                         tessera_authority::interaction_domain::InteractionDomainState::Active => {
                             for seat in &seats {
                                 if let Some(keyboard) = prepared_keyboards.remove(seat) {
-                                    self.state
-                                        .seat_runtime_mut(*seat)
-                                        .expect("authority seat must have runtime")
-                                        .keyboard = Some(keyboard);
+                                    if let Some(runtime) = self.state.seat_runtime_mut(*seat) {
+                                        runtime.keyboard = Some(keyboard);
+                                    } else {
+                                        log::error!(
+                                            "[interaction_domain] authority seat {:?} missing runtime",
+                                            seat
+                                        );
+                                        debug_assert!(false, "authority seat must have runtime");
+                                    }
                                 }
                             }
                             self.state
@@ -914,7 +958,11 @@ impl Server {
                             }
                         }
                         tessera_authority::interaction_domain::InteractionDomainState::Revoked => {
-                            unreachable!("revocation is not a transactional state")
+                            log::error!(
+                                "[interaction_domain] unexpected transactional revocation for {:?}",
+                                interaction_domain
+                            );
+                            debug_assert!(false, "revocation is not a transactional state");
                         }
                     }
                     for seat in seats {

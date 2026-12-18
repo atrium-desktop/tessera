@@ -1114,7 +1114,9 @@ impl Encoder {
                     self.write_value(item)?;
                 }
                 let byte_len = (self.buf.len() - start) as u32;
-                self.buf[len_pos..len_pos + 4].copy_from_slice(&byte_len.to_le_bytes());
+                for (d, b) in self.buf[len_pos..].iter_mut().zip(byte_len.to_le_bytes()) {
+                    *d = b;
+                }
             }
             Value::Struct(fields) => {
                 self.align(8);

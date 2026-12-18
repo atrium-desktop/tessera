@@ -424,53 +424,50 @@ impl CaptureWorker {
                             reply,
                         } => {
                             let generation = capture.security_generation;
-                            let observation_token = context
-                                .observation
-                                .as_ref()
-                                .expect(
-                                    "Interaction Domain capture must issue its observation lease before encoding",
-                                )
-                                .token
-                                .clone();
-                            let encoded = if worker_allowed
-                                .load(std::sync::atomic::Ordering::Acquire)
-                                && generation
-                                    == worker_security_generation
-                                        .load(std::sync::atomic::Ordering::Acquire)
-                            {
-                                encode_capture(capture).map(|(width, height, png)| {
-                                    tessera_ipc::CaptureInteractionDomainPayload {
-                                        capture: tessera_protocol::InteractionDomainCapture {
-                                            interaction_domain: context.interaction_domain,
-                                            width,
-                                            height,
-                                            scale_milli: context.scale_milli,
-                                            region: context.region,
-                                            placements: context.placements,
-                                            observation: context.observation.expect(
-                                                "Interaction Domain capture must issue its observation lease before encoding",
-                                            ),
-                                            png_bytes: png.len() as u64,
-                                            revision: context.revision,
-                                        },
-                                        png,
-                                    }
-                                })
+                            if let Some(observation) = context.observation {
+                                let observation_token = observation.token.clone();
+                                let encoded = if worker_allowed
+                                    .load(std::sync::atomic::Ordering::Acquire)
+                                    && generation
+                                        == worker_security_generation
+                                            .load(std::sync::atomic::Ordering::Acquire)
+                                {
+                                    encode_capture(capture).map(|(width, height, png)| {
+                                        tessera_ipc::CaptureInteractionDomainPayload {
+                                            capture: tessera_protocol::InteractionDomainCapture {
+                                                interaction_domain: context.interaction_domain,
+                                                width,
+                                                height,
+                                                scale_milli: context.scale_milli,
+                                                region: context.region,
+                                                placements: context.placements,
+                                                observation,
+                                                png_bytes: png.len() as u64,
+                                                revision: context.revision,
+                                            },
+                                            png,
+                                        }
+                                    })
+                                } else {
+                                    Err("session locked before Interaction Domain capture completed".into())
+                                };
+                                if !send_completion(
+                                    &completion_tx,
+                                    worker_wake.as_ref(),
+                                    CaptureCompletion::InteractionDomainReply {
+                                        reply,
+                                        security_generation: generation,
+                                        observation_token,
+                                        encoded,
+                                    },
+                                ) {
+                                    worker_busy.store(false, std::sync::atomic::Ordering::Release);
+                                    break;
+                                }
                             } else {
-                                Err("session locked before Interaction Domain capture completed".into())
-                            };
-                            if !send_completion(
-                                &completion_tx,
-                                worker_wake.as_ref(),
-                                CaptureCompletion::InteractionDomainReply {
-                                    reply,
-                                    security_generation: generation,
-                                    observation_token,
-                                    encoded,
-                                },
-                            ) {
-                                worker_busy.store(false, std::sync::atomic::Ordering::Release);
-                                break;
+                                let _ = reply.send(Err(
+                                    "Interaction Domain capture missing observation lease".into(),
+                                ));
                             }
                         }
                         CaptureJob::WindowReply {

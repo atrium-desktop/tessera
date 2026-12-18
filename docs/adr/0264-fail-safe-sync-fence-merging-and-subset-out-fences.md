@@ -20,7 +20,7 @@ negative_knowledge: true
   [ADR-0195](0195-panic-discipline-and-poison-recovery.md)
   (extends the production panic ratchet in `xtask check-panics` to track
   `.copy_from_slice(`)
-- Amended by: [ADR-0265](0265-per-output-scoped-buffer-retirement-and-completion-fences.md) — adds fail-safe wait fallback on `DMA_BUF_IOCTL_IMPORT_SYNC_FILE` errors and synchronizes both KMS and Vulkan on unmerged-fence timeouts.
+- Amended by: [ADR-0265](0265-per-output-scoped-buffer-retirement-and-completion-fences.md) — adds fail-safe wait fallback on `DMA_BUF_IOCTL_IMPORT_SYNC_FILE` errors and synchronizes both KMS and Vulkan on unmerged-fence timeouts; [ADR-0324](0324-page-flip-receipts-over-crtc-out-fences-and-direct-scanout-geometry.md) — replaces `CRTC OUT_FENCE_PTR` export with `PAGE_FLIP_EVENT` receipts (`CompletionFence::Display`) and retires lost flip receipts cleanly.
 
 ---
 

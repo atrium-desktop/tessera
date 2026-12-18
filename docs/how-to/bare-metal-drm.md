@@ -10,7 +10,7 @@ is the bare-metal bring-up and smoke checklist.
   `seat` group. Verify with `seatd-launch true` or `loginctl seat-status`.
 - KMS permissions: your user can open `/dev/dri/cardN` through the seat
   manager (no root needed when the seat manager works).
-- Optics `v0.0.112` native libraries installed and visible to
+- Optics `v0.0.113` native libraries installed and visible to
   `pkg-config`.
 - For hardware GPU preemption (`VK_QUEUE_GLOBAL_PRIORITY_HIGH`/`REALTIME`) and
   bounded CPU realtime (`SCHED_RR`) under 3D or compile load, install the

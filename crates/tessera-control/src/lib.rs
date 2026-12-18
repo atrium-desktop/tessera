@@ -623,20 +623,26 @@ fn dispatch_workspace(
             let workspaces = client.workspaces().map_err(io_err)?;
             Ok(render(&workspaces, json, format_workspaces))
         }
-        WorkspaceCmd::Switch {
-            target: WorkspaceTarget::Id(id),
-        } => {
-            let mut client = owner_client(socket, control_caps()).map_err(connect_err)?;
-            client
-                .switch_workspace_to(tessera_desktop::workspace::WorkspaceId(id))
-                .map_err(io_err)?;
-            Ok(receipt(format!("switched to workspace {id}"), json))
-        }
         WorkspaceCmd::Switch { target } => {
             let mut client = owner_client(socket, control_caps()).map_err(connect_err)?;
-            let direction: tessera_desktop::workspace::Switch = target.into();
-            client.switch_workspace(direction).map_err(io_err)?;
-            Ok(receipt(format!("switched {direction:?}"), json))
+            match target {
+                WorkspaceTarget::Id(id) => {
+                    client
+                        .switch_workspace_to(tessera_desktop::workspace::WorkspaceId(id))
+                        .map_err(io_err)?;
+                    Ok(receipt(format!("switched to workspace {id}"), json))
+                }
+                WorkspaceTarget::Next => {
+                    let direction = tessera_desktop::workspace::Switch::Next;
+                    client.switch_workspace(direction).map_err(io_err)?;
+                    Ok(receipt(format!("switched {direction:?}"), json))
+                }
+                WorkspaceTarget::Previous => {
+                    let direction = tessera_desktop::workspace::Switch::Prev;
+                    client.switch_workspace(direction).map_err(io_err)?;
+                    Ok(receipt(format!("switched {direction:?}"), json))
+                }
+            }
         }
         WorkspaceCmd::MoveWindow { window, workspace } => {
             let mut client = owner_client(socket, control_caps()).map_err(connect_err)?;
@@ -708,29 +714,27 @@ fn dispatch_journal(
 }
 
 fn dispatch_system(socket: &Path, command: SystemCmd, json: bool) -> Result<String, CliError> {
-    if matches!(command, SystemCmd::Status) {
-        let mut client = owner_client(socket, query_caps()).map_err(connect_err)?;
-        let status = client.system_status().map_err(io_err)?;
-        return Ok(render(&status, json, format_system_status));
-    }
-    if let SystemCmd::FrameStats { watch_ms } = command {
-        let mut client = owner_client(socket, query_caps()).map_err(connect_err)?;
-        let mut sampler = sys_metrics::HostMetricsSampler::new();
-        if let Some(interval_ms) = watch_ms {
-            return run_frame_stats_watch(&mut client, &mut sampler, interval_ms, json);
-        }
-        let frame = client.frame_stats().map_err(io_err)?;
-        let host = sampler.sample(frame.compositor_pid);
-        let report = FrameStatsReport {
-            ts_ms: unix_now_ms(),
-            frame,
-            host,
-        };
-        return Ok(render(&report, json, format_frame_stats_report));
-    }
-
     let (action, acknowledgement) = match command {
-        SystemCmd::Status | SystemCmd::FrameStats { .. } => unreachable!("handled above"),
+        SystemCmd::Status => {
+            let mut client = owner_client(socket, query_caps()).map_err(connect_err)?;
+            let status = client.system_status().map_err(io_err)?;
+            return Ok(render(&status, json, format_system_status));
+        }
+        SystemCmd::FrameStats { watch_ms } => {
+            let mut client = owner_client(socket, query_caps()).map_err(connect_err)?;
+            let mut sampler = sys_metrics::HostMetricsSampler::new();
+            if let Some(interval_ms) = watch_ms {
+                return run_frame_stats_watch(&mut client, &mut sampler, interval_ms, json);
+            }
+            let frame = client.frame_stats().map_err(io_err)?;
+            let host = sampler.sample(frame.compositor_pid);
+            let report = FrameStatsReport {
+                ts_ms: unix_now_ms(),
+                frame,
+                host,
+            };
+            return Ok(render(&report, json, format_frame_stats_report));
+        }
         SystemCmd::Mute => (tessera_protocol::SystemAction::ToggleMute, "mute toggled"),
         SystemCmd::StepVolume { delta } => (
             tessera_protocol::SystemAction::StepVolume { delta },

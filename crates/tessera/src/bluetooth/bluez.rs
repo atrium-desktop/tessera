@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tessera_dbus::{Connection, FromArgs, Message, OwnedObjectPath, ToArgs, Value};
+use tessera_dbus::{Connection, FromArgs, OwnedObjectPath, Value};
 use tessera_desktop::system::{BluetoothDevice, BluetoothKind, BluetoothLinkState};
 
 use super::BluetoothBackend;
@@ -29,17 +29,6 @@ const DISCOVERY_WINDOW: Duration = Duration::from_secs(20);
 /// every worker wakeup (every 500 ms), so this gate keeps the D-Bus round
 /// trip off that cadence while discovery is idle.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
-
-fn blocking_call<B: ToArgs>(
-    connection: &Connection,
-    destination: Option<&str>,
-    path: &str,
-    interface: Option<&str>,
-    method: &str,
-    body: &B,
-) -> tessera_dbus::Result<Message> {
-    connection.call_method(destination, path, interface, method, body)
-}
 
 fn get_str<'a>(props: &'a HashMap<String, Value>, key: &str) -> Option<&'a str> {
     props.get(key).and_then(Value::as_str)
@@ -140,15 +129,16 @@ impl BluezBackend {
 
     /// Refresh the cached adapter and device projection from BlueZ.
     pub fn refresh(&self) -> Result<(), String> {
-        let reply = blocking_call(
-            &self.conn,
-            Some(BLUEZ_SERVICE),
-            "/",
-            Some(OBJECT_MANAGER_IFACE),
-            "GetManagedObjects",
-            &(),
-        )
-        .map_err(|e| format!("bluez ObjectManager call failed: {e}"))?;
+        let reply = self
+            .conn
+            .call_method(
+                Some(BLUEZ_SERVICE),
+                "/",
+                Some(OBJECT_MANAGER_IFACE),
+                "GetManagedObjects",
+                &(),
+            )
+            .map_err(|e| format!("bluez ObjectManager call failed: {e}"))?;
 
         type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, Value>>>;
         let objects: ManagedObjects = FromArgs::from_args(reply.body)
@@ -225,15 +215,15 @@ impl BluezBackend {
         name: &str,
         value: Value,
     ) -> Result<(), String> {
-        blocking_call(
-            &self.conn,
-            Some(BLUEZ_SERVICE),
-            path,
-            Some(PROPERTIES_IFACE),
-            "Set",
-            &(iface, name, Value::Variant(Box::new(value))),
-        )
-        .map_err(|e| format!("bluez set {iface}.{name} failed: {e}"))?;
+        self.conn
+            .call_method(
+                Some(BLUEZ_SERVICE),
+                path,
+                Some(PROPERTIES_IFACE),
+                "Set",
+                &(iface, name, Value::Variant(Box::new(value))),
+            )
+            .map_err(|e| format!("bluez set {iface}.{name} failed: {e}"))?;
         Ok(())
     }
 }
@@ -279,15 +269,15 @@ impl BluetoothBackend for BluezBackend {
             return Err("bluetooth adapter is powered off".to_string());
         }
         if !discovering {
-            blocking_call(
-                &self.conn,
-                Some(BLUEZ_SERVICE),
-                adapter.as_str(),
-                Some(ADAPTER_IFACE),
-                "StartDiscovery",
-                &(),
-            )
-            .map_err(|e| format!("bluez StartDiscovery failed: {e}"))?;
+            self.conn
+                .call_method(
+                    Some(BLUEZ_SERVICE),
+                    adapter.as_str(),
+                    Some(ADAPTER_IFACE),
+                    "StartDiscovery",
+                    &(),
+                )
+                .map_err(|e| format!("bluez StartDiscovery failed: {e}"))?;
         }
         // Extend (or arm) the bounded window; a repeated request never leaves
         // discovery running forever.
@@ -301,15 +291,15 @@ impl BluetoothBackend for BluezBackend {
 
     fn pair(&self, address: &str) -> Result<(), String> {
         let path = self.device_path(address)?;
-        blocking_call(
-            &self.conn,
-            Some(BLUEZ_SERVICE),
-            path.as_str(),
-            Some(DEVICE_IFACE),
-            "Pair",
-            &(),
-        )
-        .map_err(|e| format!("bluez Pair failed: {e}"))?;
+        self.conn
+            .call_method(
+                Some(BLUEZ_SERVICE),
+                path.as_str(),
+                Some(DEVICE_IFACE),
+                "Pair",
+                &(),
+            )
+            .map_err(|e| format!("bluez Pair failed: {e}"))?;
         // Pair alone leaves the peer untrusted; trusting it lets BlueZ
         // reconnect on proximity, which is what "connected" means to a user
         // who just paired a headset or keyboard.
@@ -320,46 +310,46 @@ impl BluetoothBackend for BluezBackend {
 
     fn connect(&self, address: &str) -> Result<(), String> {
         let path = self.device_path(address)?;
-        blocking_call(
-            &self.conn,
-            Some(BLUEZ_SERVICE),
-            path.as_str(),
-            Some(DEVICE_IFACE),
-            "Connect",
-            &(),
-        )
-        .map_err(|e| format!("bluez Connect failed: {e}"))?;
+        self.conn
+            .call_method(
+                Some(BLUEZ_SERVICE),
+                path.as_str(),
+                Some(DEVICE_IFACE),
+                "Connect",
+                &(),
+            )
+            .map_err(|e| format!("bluez Connect failed: {e}"))?;
         let _ = self.refresh();
         Ok(())
     }
 
     fn disconnect(&self, address: &str) -> Result<(), String> {
         let path = self.device_path(address)?;
-        blocking_call(
-            &self.conn,
-            Some(BLUEZ_SERVICE),
-            path.as_str(),
-            Some(DEVICE_IFACE),
-            "Disconnect",
-            &(),
-        )
-        .map_err(|e| format!("bluez Disconnect failed: {e}"))?;
+        self.conn
+            .call_method(
+                Some(BLUEZ_SERVICE),
+                path.as_str(),
+                Some(DEVICE_IFACE),
+                "Disconnect",
+                &(),
+            )
+            .map_err(|e| format!("bluez Disconnect failed: {e}"))?;
         let _ = self.refresh();
         Ok(())
     }
 
     fn forget(&self, address: &str) -> Result<(), String> {
         let adapter = self.adapter_path()?;
-        blocking_call(
-            &self.conn,
-            Some(BLUEZ_SERVICE),
-            adapter.as_str(),
-            Some(ADAPTER_IFACE),
-            "RemoveDevice",
-            &(OwnedObjectPath::try_from(self.device_path(address)?)
-                .map_err(|e| format!("invalid device path: {e}"))?,),
-        )
-        .map_err(|e| format!("bluez RemoveDevice failed: {e}"))?;
+        self.conn
+            .call_method(
+                Some(BLUEZ_SERVICE),
+                adapter.as_str(),
+                Some(ADAPTER_IFACE),
+                "RemoveDevice",
+                &(OwnedObjectPath::try_from(self.device_path(address)?)
+                    .map_err(|e| format!("invalid device path: {e}"))?,),
+            )
+            .map_err(|e| format!("bluez RemoveDevice failed: {e}"))?;
         let _ = self.refresh();
         Ok(())
     }
@@ -375,8 +365,7 @@ impl BluetoothBackend for BluezBackend {
                 // The call is bounded and off the render thread; a failure
                 // only means the adapter is gone, and the refresh below
                 // reconciles that anyway.
-                let _ = blocking_call(
-                    &self.conn,
+                let _ = self.conn.call_method(
                     Some(BLUEZ_SERVICE),
                     adapter.as_str(),
                     Some(ADAPTER_IFACE),

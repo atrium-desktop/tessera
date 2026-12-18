@@ -66,10 +66,9 @@ impl DrmBackend {
 
             if let Some(entry) = self.composite_fb_cache.get_mut(&key) {
                 entry.reusable = true;
-                entry.users = entry
-                    .users
-                    .checked_add(1)
-                    .expect("scanout cache user overflow");
+                entry.users = entry.users.checked_add(1).ok_or_else(|| {
+                    DrmError::Io(std::io::Error::other("scanout cache user overflow"))
+                })?;
                 return Ok(PrimaryScanout {
                     framebuffer: entry.framebuffer,
                     gem: entry.gem,
@@ -222,23 +221,6 @@ impl DrmBackend {
         });
         let needs_kms_fence =
             source.needs_kms_completion_fence() || overlay_transition || leaving_direct_client;
-        let out_fence_targets: Vec<(usize, crtc::Handle, property::Handle)> = if needs_kms_fence {
-            targets
-                .iter()
-                .map(|&index| {
-                    let output = &self.displays.outputs[index];
-                    output
-                        .props
-                        .crtc_out_fence_ptr
-                        .map(|prop| (index, output.crtc, prop))
-                })
-                .collect::<Option<Vec<_>>>()
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let use_out_fences = !out_fence_targets.is_empty();
-        let mut out_fence_fds = vec![-1_i32; self.displays.outputs.len()];
         for &output_index in targets {
             let output = &self.displays.outputs[output_index];
             let Some(scanout) = scanouts[output_index].as_ref() else {
@@ -541,7 +523,6 @@ impl DrmBackend {
                 test_flags |= AtomicCommitFlags::ALLOW_MODESET;
             }
             if let Err(error) = self.card().atomic_commit(test_flags, request.clone()) {
-                close_raw_fences(&mut out_fence_fds);
                 for blob in damage_blobs {
                     let _ = self.card().destroy_property_blob(blob);
                 }
@@ -562,17 +543,6 @@ impl DrmBackend {
                 return Err(self.commit_error(error));
             }
         }
-        // OUT_FENCE_PTR is an execution result, not part of mode validation.
-        // Add it only after TEST_ONLY so the preflight never allocates or
-        // mutates sync-file storage.
-        for &(output_index, crtc_handle, prop_handle) in &out_fence_targets {
-            let pointer = (&mut out_fence_fds[output_index] as *mut i32) as usize as u64;
-            request.add_property(
-                crtc_handle,
-                prop_handle,
-                property::Value::UnsignedRange(pointer),
-            );
-        }
         let can_async = allow_async && self.atomic_async_page_flip && !needs_modeset;
         let commit_started = self.card().commit_timestamp();
         let commit_result = if can_async {
@@ -590,7 +560,6 @@ impl DrmBackend {
             self.card().atomic_commit(flags, request)
         };
         if let Err(error) = commit_result {
-            close_raw_fences(&mut out_fence_fds);
             for blob in damage_blobs {
                 let _ = self.card().destroy_property_blob(blob);
             }
@@ -682,29 +651,19 @@ impl DrmBackend {
                 state.written = state.wanted;
             }
         }
-        let fences = out_fence_fds
-            .into_iter()
-            .filter(|fd| *fd >= 0)
-            // SAFETY: OUT_FENCE_PTR writes fresh owned sync_file descriptors.
-            .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) })
-            .collect::<Vec<_>>();
-        if out_fences_complete(use_out_fences, fences.len(), targets.len()) {
-            return Ok(merge_sync_fences(fences));
-        }
+        // Track KMS scanout retirement via `PAGE_FLIP_EVENT` receipts rather
+        // than exporting `CRTC OUT_FENCE_PTR` (`drm_crtc_fence`) sync_files to
+        // clients: every commit already delivers `DRM_EVENT_FLIP_COMPLETE` in
+        // the exact same vblank IRQ handler, avoids per-frame sync_file/syncobj
+        // churn, and never exposes kernel `drm_crtc_fence` objects to client
+        // `SYNC_IOC_FILE_INFO` queries.
         if needs_kms_fence {
-            if use_out_fences {
-                log::debug!(
-                    "drm: incomplete KMS out-fence set ({} of {}); observing page flips",
-                    fences.len(),
-                    targets.len(),
-                );
-            }
             return Ok(CompletionFence::Display {
                 flips: targets
                     .iter()
                     .map(|&index| self.slots[index].track_pending_flip())
                     .collect(),
-                fences,
+                fences: Vec::new(),
             });
         }
         Ok(CompletionFence::Signaled)

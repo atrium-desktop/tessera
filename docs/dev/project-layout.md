@@ -19,9 +19,9 @@ crates/
   tessera-authority       actor identity, credentials, grants, ceilings, capabilities, and observation leases
   tessera-avatar          profile contract, portrait assets, and VRM runtime
   tessera-cast            out-of-process Miracast caster and cast capability probe (ADR-0192)
-  tessera-control         domain-oriented session control and command dispatch library for tessera
   tessera-composite       GPU composition, damage tracking, scanout, streams, and capture encoding
   tessera-config          declarative configuration schema, loader, and live reload
+  tessera-control         domain-oriented session control and command dispatch library for tessera
   tessera-dbus            minimal native D-Bus wire client and server runtime
   tessera-design          product design tokens, themes, and glass materials
   tessera-desktop         pure desktop state, windows, workspaces, layouts, and deterministic rules
@@ -71,7 +71,7 @@ Repository-level tool configuration sits at the root:
 | `.config/nextest.toml` | Test profile, exclusive-resource groups, and the setup script that builds the sibling binaries |
 | `.cargo/optics-local.toml` | The opt-in sibling-Optics `[patch]` and `OPTICS_DYNAMIC=1` template (never the committed configuration) |
 
-`test-support` is not a production package. It owns environment guards, scratch
+`tessera-test-support` is not a production package. It owns environment guards, scratch
 directories, socket names, polling, and workspace/binary lookup shared by
 in-crate tests and the root external suites.
 

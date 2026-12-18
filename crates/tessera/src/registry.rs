@@ -324,21 +324,20 @@ impl PrincipalRegistry {
     /// errors.
     pub fn rename(&mut self, principal: &str, label: Option<&str>) -> Result<(), String> {
         validate_label(label)?;
-        let Some(record) = self
+        let Some((index, record)) = self
             .principals
             .iter_mut()
-            .find(|record| record.id == principal)
+            .enumerate()
+            .find(|(_, record)| record.id == principal)
         else {
             return Err(format!("unknown agent principal {principal}"));
         };
         let previous = record.label.clone();
         record.label = label.map(str::to_owned);
         if let Err(error) = self.save() {
-            self.principals
-                .iter_mut()
-                .find(|record| record.id == principal)
-                .expect("renamed principal disappeared")
-                .label = previous;
+            if let Some(record) = self.principals.get_mut(index) {
+                record.label = previous;
+            }
             return Err(error);
         }
         Ok(())
@@ -794,10 +793,12 @@ pub fn capability_families(requested: &[ActorCapability]) -> Vec<CapabilityFamil
             let members: Vec<CapabilityGroupData> = ops
                 .iter()
                 .filter(|op| requested.contains(op))
-                .map(|op| CapabilityGroupData {
-                    key: op_key(*op),
-                    label: op.label(),
-                    gated: is_runtime_gated(*op),
+                .filter_map(|op| {
+                    Some(CapabilityGroupData {
+                        key: op_key(*op)?,
+                        label: op.label(),
+                        gated: is_runtime_gated(*op),
+                    })
                 })
                 .collect();
             (!members.is_empty()).then_some(CapabilityFamilyData {
@@ -812,50 +813,50 @@ pub fn capability_families(requested: &[ActorCapability]) -> Vec<CapabilityFamil
 /// The stable machine key of one agent-requestable operation: its
 /// `ActorCapability` variant name, which [`ActorCapability::from_name`]
 /// parses back.
-fn op_key(op: ActorCapability) -> &'static str {
+fn op_key(op: ActorCapability) -> Option<&'static str> {
     match op {
-        ActorCapability::ControlDesktop => "ControlDesktop",
-        ActorCapability::ObserveWindows => "ObserveWindows",
-        ActorCapability::ObserveWorkspaces => "ObserveWorkspaces",
-        ActorCapability::ObserveOutputs => "ObserveOutputs",
-        ActorCapability::ObserveNotifications => "ObserveNotifications",
-        ActorCapability::ObserveJournal => "ObserveJournal",
-        ActorCapability::ObserveOwnInteractionDomains => "ObserveOwnInteractionDomains",
-        ActorCapability::ObserveInteractionDomains => "ObserveInteractionDomains",
-        ActorCapability::ObserveSettings => "ObserveSettings",
-        ActorCapability::ObserveSystem => "ObserveSystem",
-        ActorCapability::Focus => "Focus",
-        ActorCapability::Minimize => "Minimize",
-        ActorCapability::Close => "Close",
-        ActorCapability::Move => "Move",
-        ActorCapability::SetWindowGeometry => "SetWindowGeometry",
-        ActorCapability::SetWindowMaximized => "SetWindowMaximized",
-        ActorCapability::SetWindowFullscreen => "SetWindowFullscreen",
-        ActorCapability::SetWindowAlwaysOnTop => "SetWindowAlwaysOnTop",
-        ActorCapability::Cycle => "Cycle",
-        ActorCapability::SwitchWorkspace => "SwitchWorkspace",
-        ActorCapability::MoveToWorkspace => "MoveToWorkspace",
-        ActorCapability::ToggleOverview => "ToggleOverview",
-        ActorCapability::Notify => "Notify",
-        ActorCapability::DismissNotification => "DismissNotification",
-        ActorCapability::ReadFile => "ReadFile",
-        ActorCapability::WriteFile => "WriteFile",
-        ActorCapability::AccessNetworkOrigin => "AccessNetworkOrigin",
-        ActorCapability::PromptSecret => "PromptSecret",
-        ActorCapability::RequestPayment => "RequestPayment",
-        ActorCapability::InjectInteractionDomainInput => "InjectInteractionDomainInput",
-        ActorCapability::CreateInteractionDomain => "CreateInteractionDomain",
-        ActorCapability::SetInteractionDomainState => "SetInteractionDomainState",
-        ActorCapability::TransactInteractionDomain => "TransactInteractionDomain",
-        ActorCapability::RevokeInteractionDomain => "RevokeInteractionDomain",
-        ActorCapability::CaptureInteractionDomain => "CaptureInteractionDomain",
-        ActorCapability::CaptureWindow => "CaptureWindow",
-        ActorCapability::ObserveInteractionDomain => "ObserveInteractionDomain",
-        ActorCapability::LaunchInInteractionDomain => "LaunchInInteractionDomain",
-        ActorCapability::LaunchApp => "LaunchApp",
+        ActorCapability::ControlDesktop => Some("ControlDesktop"),
+        ActorCapability::ObserveWindows => Some("ObserveWindows"),
+        ActorCapability::ObserveWorkspaces => Some("ObserveWorkspaces"),
+        ActorCapability::ObserveOutputs => Some("ObserveOutputs"),
+        ActorCapability::ObserveNotifications => Some("ObserveNotifications"),
+        ActorCapability::ObserveJournal => Some("ObserveJournal"),
+        ActorCapability::ObserveOwnInteractionDomains => Some("ObserveOwnInteractionDomains"),
+        ActorCapability::ObserveInteractionDomains => Some("ObserveInteractionDomains"),
+        ActorCapability::ObserveSettings => Some("ObserveSettings"),
+        ActorCapability::ObserveSystem => Some("ObserveSystem"),
+        ActorCapability::Focus => Some("Focus"),
+        ActorCapability::Minimize => Some("Minimize"),
+        ActorCapability::Close => Some("Close"),
+        ActorCapability::Move => Some("Move"),
+        ActorCapability::SetWindowGeometry => Some("SetWindowGeometry"),
+        ActorCapability::SetWindowMaximized => Some("SetWindowMaximized"),
+        ActorCapability::SetWindowFullscreen => Some("SetWindowFullscreen"),
+        ActorCapability::SetWindowAlwaysOnTop => Some("SetWindowAlwaysOnTop"),
+        ActorCapability::Cycle => Some("Cycle"),
+        ActorCapability::SwitchWorkspace => Some("SwitchWorkspace"),
+        ActorCapability::MoveToWorkspace => Some("MoveToWorkspace"),
+        ActorCapability::ToggleOverview => Some("ToggleOverview"),
+        ActorCapability::Notify => Some("Notify"),
+        ActorCapability::DismissNotification => Some("DismissNotification"),
+        ActorCapability::ReadFile => Some("ReadFile"),
+        ActorCapability::WriteFile => Some("WriteFile"),
+        ActorCapability::AccessNetworkOrigin => Some("AccessNetworkOrigin"),
+        ActorCapability::PromptSecret => Some("PromptSecret"),
+        ActorCapability::RequestPayment => Some("RequestPayment"),
+        ActorCapability::InjectInteractionDomainInput => Some("InjectInteractionDomainInput"),
+        ActorCapability::CreateInteractionDomain => Some("CreateInteractionDomain"),
+        ActorCapability::SetInteractionDomainState => Some("SetInteractionDomainState"),
+        ActorCapability::TransactInteractionDomain => Some("TransactInteractionDomain"),
+        ActorCapability::RevokeInteractionDomain => Some("RevokeInteractionDomain"),
+        ActorCapability::CaptureInteractionDomain => Some("CaptureInteractionDomain"),
+        ActorCapability::CaptureWindow => Some("CaptureWindow"),
+        ActorCapability::ObserveInteractionDomain => Some("ObserveInteractionDomain"),
+        ActorCapability::LaunchInInteractionDomain => Some("LaunchInInteractionDomain"),
+        ActorCapability::LaunchApp => Some("LaunchApp"),
         // Component-only families never reach the pairing checklist:
         // `capability_families` filters them out first.
-        _ => unreachable!("op_key is only called for agent-requestable ops"),
+        _ => None,
     }
 }
 
