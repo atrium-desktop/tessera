@@ -14,7 +14,7 @@ negative_knowledge: true
 - Date: 2026-12-15
 - Deciders: Tessera Maintainers
 - Amends: [ADR-0255](0255-pure-dock-and-transient-glance-hud.md) (the Glance HUD's trigger, content, placement and input contract; the pure Dock stands), [ADR-0214](0214-tiered-system-readings-and-a-barrier-only-at-the-end.md) (the transient reading becomes a Glance HUD moment at the HUD's mount; the tiers and the barrier stand), [ADR-0213](0213-flat-chrome-and-removal-of-the-status-hud.md) (still no persistent status)
-- Amended by: [ADR-0313](0313-privacy-indicator-outranks-every-presentation.md) — recording and the microphone leave the moments and the card for the always-on privacy indicator
+- Amended by: [ADR-0313](0313-privacy-indicator-outranks-every-presentation.md) — recording and the microphone leave the moments and the card for the always-on privacy indicator; [ADR-0327](0327-component-owned-motion-and-skylight-privacy-fusion.md) — Skylight morphs out of the centered privacy capsule and drops redundant battery prose captions
 - Related: [ADR-0254](0254-dual-channel-reachability-and-component-mounted-hot-zones.md), [ADR-0297](0297-shell-client-panel-role-and-supervision.md), [ADR-0308](0308-adaptive-hot-zones-and-notification-placement.md), [ADR-0128](0128-peer-identity-bound-built-in-scopes-and-capture-indicator.md), [ADR-0216](0216-audio-subsystem-owns-both-directions-and-capture-is-a-privacy-reading.md), [ADR-0166](0166-decoupled-native-accessibility-architecture-across-compositor-and-optics.md)
 
 ---

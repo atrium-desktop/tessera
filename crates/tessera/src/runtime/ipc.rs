@@ -233,14 +233,15 @@ fn resource_confirmation(
 }
 
 impl LiveState {
-    fn confirm_with_style(
+    fn confirm_answer_with_style(
         &self,
         conn_id: u64,
         title: String,
         body: String,
         accept_label: Option<String>,
+        remember_label: Option<String>,
         style: tessera_shell::component::ConfirmPickStyle,
-    ) -> Result<Option<u64>, String> {
+    ) -> Result<(tessera_shell::component::ConfirmAnswer, u64), String> {
         let deadline = std::time::Instant::now() + PICK_TIMEOUT;
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         self.confirm_pick_controls
@@ -251,6 +252,7 @@ impl LiveState {
                     title,
                     body,
                     accept_label,
+                    remember_label,
                     style,
                     reply: reply_tx,
                 },
@@ -258,11 +260,9 @@ impl LiveState {
         // The reply parks until the user confirms or cancels, exactly like
         // the other picks; the timeout bounds an abandoned dialog and
         // cancels the chrome so the panel never lingers for a dead
-        // requester. The yes/no style only ever answers Confirmed or
-        // Cancelled; map defensively anyway.
+        // requester.
         match reply_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-            Ok(Ok((tessera_shell::component::ConfirmAnswer::Confirmed, epoch))) => Ok(Some(epoch)),
-            Ok(Ok(_)) => Ok(None),
+            Ok(Ok(answer)) => Ok(answer),
             Ok(Err(message)) => Err(message),
             Err(_) => {
                 self.confirm_pick_controls
@@ -272,6 +272,20 @@ impl LiveState {
                     });
                 Err("confirmation timed out".to_owned())
             }
+        }
+    }
+
+    fn confirm_with_style(
+        &self,
+        conn_id: u64,
+        title: String,
+        body: String,
+        accept_label: Option<String>,
+        style: tessera_shell::component::ConfirmPickStyle,
+    ) -> Result<Option<u64>, String> {
+        match self.confirm_answer_with_style(conn_id, title, body, accept_label, None, style)? {
+            (tessera_shell::component::ConfirmAnswer::Confirmed, epoch) => Ok(Some(epoch)),
+            _ => Ok(None),
         }
     }
 
@@ -1524,7 +1538,7 @@ impl tessera_ipc::Handler for LiveState {
         let conn_id = session_snapshot.connection_id;
         if confirm_exact_resource {
             let (title, body, accept_label) = resource_confirmation(&resource);
-            if self.pick_confirm(conn_id, title, body, accept_label)?
+            if self.pick_confirm(conn_id, title, body, accept_label, None)?
                 != tessera_protocol::ConfirmPickResult::Confirmed
             {
                 return Err("resource grant was not confirmed".into());
@@ -1775,6 +1789,7 @@ impl tessera_ipc::Handler for LiveState {
                     title,
                     body,
                     accept_label: None,
+                    remember_label: None,
                     style: tessera_shell::component::ConfirmPickStyle::Grant,
                     reply: reply_tx,
                 },
@@ -2607,20 +2622,24 @@ impl tessera_ipc::Handler for LiveState {
         title: String,
         body: String,
         accept_label: Option<String>,
+        remember_label: Option<String>,
     ) -> Result<tessera_protocol::ConfirmPickResult, String> {
-        self.confirm_with_style(
+        let (answer, _) = self.confirm_answer_with_style(
             conn_id,
             title,
             body,
             accept_label,
+            remember_label,
             tessera_shell::component::ConfirmPickStyle::YesNo,
-        )
-        .map(|answer| {
-            if answer.is_some() {
+        )?;
+        Ok(match answer {
+            tessera_shell::component::ConfirmAnswer::Confirmed => {
                 tessera_protocol::ConfirmPickResult::Confirmed
-            } else {
-                tessera_protocol::ConfirmPickResult::Cancelled
             }
+            tessera_shell::component::ConfirmAnswer::ConfirmedAndRemember => {
+                tessera_protocol::ConfirmPickResult::ConfirmedAndRemember
+            }
+            _ => tessera_protocol::ConfirmPickResult::Cancelled,
         })
     }
 

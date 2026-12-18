@@ -28,6 +28,7 @@ pub(super) enum ConfirmPickControl {
         title: String,
         body: String,
         accept_label: Option<String>,
+        remember_label: Option<String>,
         style: tessera_shell::component::ConfirmPickStyle,
         reply: ConfirmReply,
     },
@@ -75,6 +76,7 @@ impl CompositorRuntime<'_> {
                     title,
                     body,
                     accept_label,
+                    remember_label,
                     style,
                     reply,
                 } => {
@@ -97,6 +99,7 @@ impl CompositorRuntime<'_> {
                                 title,
                                 body,
                                 accept_label,
+                                remember_label,
                                 style,
                             },
                         );
@@ -154,6 +157,7 @@ impl CompositorRuntime<'_> {
                 title: title.to_owned(),
                 body: body.to_owned(),
                 accept_label: None,
+                remember_label: None,
                 style: tessera_shell::component::ConfirmPickStyle::YesNo,
             });
     }

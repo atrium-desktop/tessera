@@ -1356,12 +1356,25 @@ impl Client {
         body: String,
         accept_label: Option<String>,
     ) -> io::Result<ConfirmPickResult> {
+        self.pick_confirm_with_remember(title, body, accept_label, None)
+    }
+
+    /// Ask the user a yes/no consent question with an optional explicit
+    /// "remember this choice" opt-in checkbox (protocol v46, ADR-0328).
+    pub fn pick_confirm_with_remember(
+        &mut self,
+        title: String,
+        body: String,
+        accept_label: Option<String>,
+        remember_label: Option<String>,
+    ) -> io::Result<ConfirmPickResult> {
         write_msg(
             &mut self.stream,
             &Request::PickConfirm {
                 title,
                 body,
                 accept_label,
+                remember_label,
             },
         )?;
         match read_msg::<_, Response>(&mut self.stream)? {

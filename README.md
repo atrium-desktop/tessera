@@ -18,7 +18,7 @@ security boundaries.
 - Nested Wayland development and direct DRM/KMS presentation
 - Versioned local IPC with a command-line client and desktop portal backend
 - Isolated Agent Interaction Domains with cgroup and capability boundaries,
-  observation-bound actions, scoped physical input mediation, and hash-chained Actor audit
+  observation-bound actions, scoped physical input mediation, and bounded in-memory Actor audit
 
 ## Quick Start
 

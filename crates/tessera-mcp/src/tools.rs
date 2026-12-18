@@ -463,7 +463,6 @@ impl ToolKind {
             }
     }
 
-    #[allow(clippy::too_many_lines)]
     fn definition(self) -> ToolDefinition {
         let empty = || json!({"type": "object", "properties": {}, "additionalProperties": false});
         match self {

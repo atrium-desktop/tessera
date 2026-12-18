@@ -34,9 +34,14 @@ and belongs to the notification model.
 - Do not emit both a toast and notification for the same event unless each
   carries a distinct role.
 - An **output switch** is acknowledged in place: the picker's default marker
-  moves to the row the sound server reports as default, and the transient OSD
-  names where playback went. The marker is the authority; the OSD only says it
+  moves to the row the sound server reports as default, and a Skylight moment
+  names where playback went. The marker is the authority; Skylight only says it
   happened, so keep the two consistent and never move the marker optimistically.
+- Active privacy activity (screen capture, casting, microphone capture, desktop
+  control) is shown by the compositor-owned `PrivacyIndicator` centered on
+  Skylight's mount ([ADR-0313](../../../adr/0313-privacy-indicator-outranks-every-presentation.md),
+  [ADR-0327](../../../adr/0327-component-owned-motion-and-skylight-privacy-fusion.md)),
+  never as a dismissible toast.
 - Coalesce repeated events and preserve the newest authoritative state.
 - Critical security prompts are modal decisions, not notifications styled as
   alerts.

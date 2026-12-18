@@ -167,7 +167,9 @@ use crate::journal::{JournalEntry, JournalSnapshot};
 /// Version 44 adds scoped sound preferences.
 /// Version 45 adds offscreen workspace streaming (`StreamTarget::Workspace`)
 /// and three-tier interactive picking (`PickKind::Workspace`, `PickResult::Workspace`).
-pub const PROTOCOL_VERSION: u32 = 45;
+/// Version 46 (ADR-0328) adds explicit persistence opt-in (`remember_label` and
+/// `ConfirmPickResult::ConfirmedAndRemember`) to `Request::PickConfirm`.
+pub const PROTOCOL_VERSION: u32 = 46;
 pub const WORKSPACE_STREAM_VERSION: u32 = 45;
 pub const SOUND_SETTINGS_VERSION: u32 = 44;
 pub const WORKSPACE_AUTHORITY_VERSION: u32 = 43;
@@ -1549,12 +1551,16 @@ impl Drop for SecretPromptResult {
 }
 
 /// The outcome of a [`Request::PickConfirm`], delivered as
-/// [`Response::ConfirmPicked`]: the user's yes/no decision.
+/// [`Response::ConfirmPicked`]: the user's yes/no decision, plus whether
+/// they opted in to persisting it when `remember_label` was offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type")]
 pub enum ConfirmPickResult {
-    /// The user accepted.
+    /// The user accepted for this request only.
     Confirmed,
+    /// The user accepted and explicitly opted in to remembering the choice
+    /// (only returned when `Request::PickConfirm::remember_label` was set).
+    ConfirmedAndRemember,
     /// The user declined or dismissed the dialog.
     Cancelled,
 }
@@ -2145,6 +2151,8 @@ pub enum Request {
         title: String,
         body: String,
         accept_label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remember_label: Option<String>,
     },
     /// Replace the desktop wallpaper with the image at `path` (the
     /// Wallpaper portal). Decodes on the compositor main loop and swaps

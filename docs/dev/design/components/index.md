@@ -1,9 +1,10 @@
 # Components
 
 Components turn foundations into reusable controls and containers. Optics
-`optics-ui` owns generic widget mechanics. `tessera-ui` owns Tessera-specific
-composition and interaction scaffolding, while the consuming crate retains
-domain state and emits product intents.
+`optics-ui` owns generic widget mechanics. `tessera-design` and shared
+`tessera-shell` / `tessera-settings` widgets own Tessera-specific composition
+and interaction scaffolding, while the consuming crate retains domain state and
+emits product intents.
 
 ## Inventory
 

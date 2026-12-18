@@ -746,6 +746,7 @@ pub trait Handler: Send + Sync {
         _title: String,
         _body: String,
         _accept_label: Option<String>,
+        _remember_label: Option<String>,
     ) -> Result<tessera_protocol::schema::ConfirmPickResult, String> {
         Err("confirmation prompting unsupported".into())
     }

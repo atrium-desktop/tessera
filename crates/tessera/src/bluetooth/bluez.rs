@@ -1,6 +1,6 @@
 //! Native BlueZ (`org.bluez`) backend over the system D-Bus.
 //!
-//! Mirrors the retired iwd bridge's shape: a blocking zbus
+//! Mirrors the retired iwd bridge's shape: a blocking `tessera-dbus`
 //! connection owned by the subsystem's worker thread, a cached projection of
 //! the daemon's managed objects, and one `refresh` that recomputes the whole
 //! cache. Nothing here runs on the render thread, and no BlueZ object path or

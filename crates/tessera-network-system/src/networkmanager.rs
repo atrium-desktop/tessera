@@ -1558,7 +1558,7 @@ mod tests {
     }
 
     #[test]
-    fn object_path_arrays_are_read_without_leaking_zbus_types() {
+    fn object_path_arrays_are_read_without_leaking_dbus_types() {
         let mut properties = HashMap::new();
         let paths = vec![
             Value::ObjectPath(OwnedObjectPath::try_from("/devices/1").expect("path")),

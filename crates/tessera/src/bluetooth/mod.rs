@@ -95,8 +95,10 @@ impl BluetoothSnapshot {
 /// seeds fixture networks — acceptable for a scan list, misleading for a
 /// device list that would look like real hardware.
 #[derive(Debug, Default)]
+#[cfg(any(not(feature = "dbus-system"), test))]
 struct UnavailableBackend;
 
+#[cfg(any(not(feature = "dbus-system"), test))]
 impl BluetoothBackend for UnavailableBackend {
     fn set_enabled(&self, _enabled: bool) -> Result<(), String> {
         Err("no bluetooth service available".into())
@@ -136,14 +138,65 @@ pub struct BluetoothHandle {
     revision: Arc<std::sync::atomic::AtomicU64>,
 }
 
+type BackendOpener = fn() -> Result<Box<dyn BluetoothBackend>, String>;
+
 impl BluetoothHandle {
     /// Spawn the Bluetooth worker with an explicit backend.
     pub fn spawn_with_backend<B: BluetoothBackend + 'static>(backend: B) -> Self {
+        Self::spawn_worker(Some(Box::new(backend)), None)
+    }
+
+    /// Try spawning with the native BlueZ backend, falling back to an inert
+    /// unavailable backend when the host has no Bluetooth service or when
+    /// the compositor is built without D-Bus system services.
+    ///
+    /// When built with `dbus-system`, a transient startup miss (for example,
+    /// `bluetoothd` still starting or a USB adapter not yet enumerated) is
+    /// retried on the single unified background worker rather than latching
+    /// unavailable for the entire session.
+    pub fn spawn_auto() -> Self {
+        #[cfg(feature = "dbus-system")]
+        {
+            let initial: Option<Box<dyn BluetoothBackend>> = match BluezBackend::open() {
+                Ok(backend) => {
+                    log::info!("bluetooth subsystem: initialized native BlueZ backend");
+                    Some(Box::new(backend))
+                }
+                Err(err) => {
+                    log::info!(
+                        "bluetooth subsystem: BlueZ not ready at startup ({err}); \
+                         will retry in background"
+                    );
+                    None
+                }
+            };
+            fn open_bluez() -> Result<Box<dyn BluetoothBackend>, String> {
+                BluezBackend::open().map(|b| Box::new(b) as Box<dyn BluetoothBackend>)
+            }
+            Self::spawn_worker(initial, Some(open_bluez))
+        }
+        #[cfg(not(feature = "dbus-system"))]
+        {
+            log::info!(
+                "bluetooth subsystem: built without `dbus-system` feature; \
+                 adapter reported unavailable"
+            );
+            Self::spawn_with_backend(UnavailableBackend)
+        }
+    }
+
+    fn spawn_worker(
+        initial: Option<Box<dyn BluetoothBackend>>,
+        reopen: Option<BackendOpener>,
+    ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<BluetoothCommand>();
-        let snapshot = Arc::new(Mutex::new(BluetoothSnapshot {
-            enabled: backend.enabled(),
-            state: backend.state(),
-            devices: backend.devices(),
+        let snapshot = Arc::new(Mutex::new(match initial.as_deref() {
+            Some(backend) => BluetoothSnapshot {
+                enabled: backend.enabled(),
+                state: backend.state(),
+                devices: backend.devices(),
+            },
+            None => BluetoothSnapshot::default(),
         }));
         let revision = Arc::new(std::sync::atomic::AtomicU64::new(1));
 
@@ -154,49 +207,81 @@ impl BluetoothHandle {
             .spawn(move || {
                 // Background bluetooth bridge: de-prioritized off the frame CPU.
                 crate::runtime::sched::mark_background();
-                let backend = Box::new(backend) as Box<dyn BluetoothBackend>;
+                let mut backend = initial;
+                let mut probe_backoff = Duration::from_secs(5);
+                let mut next_probe = std::time::Instant::now() + probe_backoff;
                 loop {
                     // Drain one pending command, or wait on the first.
                     match cmd_rx.recv_timeout(Duration::from_millis(500)) {
-                        Ok(cmd) => match cmd {
-                            BluetoothCommand::SetEnabled(enabled) => {
-                                let _ = backend.set_enabled(enabled);
+                        Ok(cmd) => {
+                            if backend.is_none()
+                                && let Some(open) = reopen
+                            {
+                                probe_backoff = Duration::from_secs(5);
+                                if let Ok(live) = open() {
+                                    log::info!(
+                                        "bluetooth subsystem: connected to native BlueZ backend"
+                                    );
+                                    backend = Some(live);
+                                } else {
+                                    next_probe = std::time::Instant::now() + probe_backoff;
+                                }
                             }
-                            BluetoothCommand::Scan => {
-                                let _ = backend.scan();
+                            if let Some(active) = backend.as_deref() {
+                                let result = match cmd {
+                                    BluetoothCommand::SetEnabled(enabled) => {
+                                        active.set_enabled(enabled)
+                                    }
+                                    BluetoothCommand::Scan => active.scan(),
+                                    BluetoothCommand::Pair { address } => active.pair(&address),
+                                    BluetoothCommand::Connect { address } => {
+                                        active.connect(&address)
+                                    }
+                                    BluetoothCommand::Disconnect { address } => {
+                                        active.disconnect(&address)
+                                    }
+                                    BluetoothCommand::Forget { address } => active.forget(&address),
+                                };
+                                if let Err(err) = result {
+                                    log::debug!("bluetooth command failed: {err}");
+                                }
                             }
-                            BluetoothCommand::Pair { address } => {
-                                let _ = backend.pair(&address);
-                            }
-                            BluetoothCommand::Connect { address } => {
-                                let _ = backend.connect(&address);
-                            }
-                            BluetoothCommand::Disconnect { address } => {
-                                let _ = backend.disconnect(&address);
-                            }
-                            BluetoothCommand::Forget { address } => {
-                                let _ = backend.forget(&address);
-                            }
-                        },
+                        }
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
 
+                    if backend.is_none()
+                        && let Some(open) = reopen
+                        && std::time::Instant::now() >= next_probe
+                    {
+                        if let Ok(live) = open() {
+                            log::info!("bluetooth subsystem: connected to native BlueZ backend");
+                            backend = Some(live);
+                            probe_backoff = Duration::from_secs(5);
+                        } else {
+                            probe_backoff = (probe_backoff * 2).min(Duration::from_secs(60));
+                            next_probe = std::time::Instant::now() + probe_backoff;
+                        }
+                    }
+
                     // Asynchronous state also moves without a command (a peer
                     // arriving, a link dropping), so poll before publishing.
-                    backend.poll();
-                    let next_enabled = backend.enabled();
-                    let next_state = backend.state();
-                    let next_devices = backend.devices();
-                    if let Ok(mut snap) = worker_snapshot.lock()
-                        && (snap.enabled != next_enabled
-                            || snap.state != next_state
-                            || snap.devices != next_devices)
-                    {
-                        snap.enabled = next_enabled;
-                        snap.state = next_state;
-                        snap.devices = next_devices;
-                        worker_revision.fetch_add(1, std::sync::atomic::Ordering::Release);
+                    if let Some(active) = backend.as_deref() {
+                        active.poll();
+                        let next_enabled = active.enabled();
+                        let next_state = active.state();
+                        let next_devices = active.devices();
+                        if let Ok(mut snap) = worker_snapshot.lock()
+                            && (snap.enabled != next_enabled
+                                || snap.state != next_state
+                                || snap.devices != next_devices)
+                        {
+                            snap.enabled = next_enabled;
+                            snap.state = next_state;
+                            snap.devices = next_devices;
+                            worker_revision.fetch_add(1, std::sync::atomic::Ordering::Release);
+                        }
                     }
                 }
             })
@@ -216,21 +301,6 @@ impl BluetoothHandle {
             snapshot,
             revision,
         }
-    }
-
-    /// Try spawning with the native BlueZ backend, falling back to an inert
-    /// unavailable backend when the host has no Bluetooth service or when
-    /// the compositor is built without D-Bus system services.
-    pub fn spawn_auto() -> Self {
-        #[cfg(feature = "dbus-system")]
-        {
-            if let Ok(backend) = BluezBackend::open() {
-                log::info!("bluetooth subsystem: initialized native BlueZ backend");
-                return Self::spawn_with_backend(backend);
-            }
-        }
-        log::info!("bluetooth subsystem: BlueZ not available, adapter reported unavailable");
-        Self::spawn_with_backend(UnavailableBackend)
     }
 
     /// Dispatch an asynchronous adapter power change.

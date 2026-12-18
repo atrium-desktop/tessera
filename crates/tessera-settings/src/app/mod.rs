@@ -8,6 +8,7 @@ mod frame;
 pub mod gpu;
 mod illustration;
 mod panels;
+pub(crate) mod privacy;
 mod seat;
 mod selection;
 mod window;
@@ -216,7 +217,11 @@ fn run_with_device(
     };
 
     let mut host = SettingsHost::with_modules(
-        crate::catalog::with_local_data(local, accounts::local()),
+        crate::catalog::with_local_data(
+            local,
+            accounts::local(),
+            crate::modules::PrivacyModule::live(),
+        ),
         options.target.as_deref(),
     );
     host.preview_only = preview_only;

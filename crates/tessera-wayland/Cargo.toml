@@ -32,7 +32,6 @@ wayland-client.workspace = true
 wayland-protocols.workspace = true
 wayland-scanner.workspace = true
 tempfile.workspace = true
-tessera-test-support.workspace = true
 
 [package.metadata.cargo-machete]
 ignored = ["pkg-config"]

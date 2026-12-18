@@ -4,7 +4,6 @@
 //! property mirroring into the snapshot, pixmap conversion, and `Activate`
 //! delivery back to the item — completely isolated from the host session bus.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -172,20 +171,6 @@ fn watcher_registers_item_and_delivers_activate() {
         "registration waited for item properties"
     );
 
-    let stop = Arc::new(AtomicBool::new(false));
-    let worker_conn = client.clone();
-    let worker_stop = Arc::clone(&stop);
-    let worker = std::thread::spawn(move || {
-        while !worker_stop.load(Ordering::Acquire) {
-            if worker_conn
-                .process_once(Some(Duration::from_millis(20)))
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
-
     // The item shows up in the snapshot, mirrored from the fake properties.
     let key = "org.example.FakeItem/StatusNotifierItem";
     assert!(wait_for(|| {
@@ -299,8 +284,6 @@ fn watcher_registers_item_and_delivers_activate() {
 
     // When the item's connection drops, the watcher forgets it. The proxy
     // holds a connection clone, so it must go first.
-    stop.store(true, Ordering::Release);
-    worker.join().unwrap();
     drop(watcher);
     drop(client);
     assert!(wait_for(|| !tray

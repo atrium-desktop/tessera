@@ -807,6 +807,7 @@ impl Handler for TestHandler {
         title: String,
         _body: String,
         _accept_label: Option<String>,
+        _remember_label: Option<String>,
     ) -> Result<tessera_protocol::ConfirmPickResult, String> {
         self.confirms.lock().unwrap().push((conn_id, title));
         Ok(tessera_protocol::ConfirmPickResult::Confirmed)

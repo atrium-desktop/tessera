@@ -10,8 +10,8 @@ the CLI and MCP, and persistent settings live in the Settings application
 ([ADR-0238](../../adr/0238-settings-is-a-standalone-application-behind-its-own-scope.md)).
 Every proposed control justifies itself against this scope.
 
-Sheet placement follows the configured edge
-([ADR-0308](../../adr/0308-adaptive-hot-zones-and-notification-placement.md)).
+Sheet placement follows the configured Hot Zone
+([ADR-0326](../../adr/0326-flexible-hot-zone-placement-and-overview-preview.md)).
 
 ## Composition
 
@@ -33,7 +33,7 @@ uses no space and has no hit targets.
   percentage above it. The audio reading and chevron open the same picker.
 - Now playing follows available sliders. Only the centered tray stays pinned
   below the scroll area, with app names on hover and paging on overflow.
-- Right-click the top edge's right-of-center (`after`) slot for Notifications.
+- Right-click the top edge's right-side (`at = 0.85`) zone for Notifications.
   Left-click opens Control Center. Hovering reveals both actions.
 - Popups and history share the same card, spring and edge alignment.
   The newest five messages fit on a large output. Shorter outputs show
@@ -83,6 +83,8 @@ chrome symbols in `tessera_design::icons` so every sheet uses the same geometry.
 
 ## Motion
 
+- Control Center owns its placement-aware reveal by reading `HotZonePolicy`
+  via `ChromeUpdate::HotZones` ([ADR-0327](../../adr/0327-component-owned-motion-and-skylight-privacy-fusion.md)).
 - The reveal is a critically damped spring (no overshoot) driving opacity
   and a 24 px slide inward from the bound edge. Reduced motion snaps it.
 - Keyboard steps cross-fade their highlight along the indicator spring.

@@ -23,9 +23,10 @@ snap during rendering, but the solved logical geometry remains stable.
 ## Current shared metrics
 
 `tessera-design::materials::surface_layout` preserves a 4 px child gap and a
-6 px surface pad where that legacy surface contract applies. `tessera-ui`
-centralizes repeated menu, dialog, picker, chip, and settings metrics. Other
-screen and surface layouts remain with their owning components.
+6 px surface pad where that legacy surface contract applies. `tessera-shell`
+and `tessera-settings` centralize repeated menu, dialog, picker, chip, and
+settings metrics. Other screen and surface layouts remain with their owning
+components.
 
 These values do not yet constitute a universal spacing scale. A metric is a
 system token only when its name describes a reusable relationship, such as

@@ -32,6 +32,7 @@ and `Ctrl+V` pastes from any other client.
 | `hot-zones` | Personalization | Explicit Apply button | Tessera [hot zone bindings](config.md#hot-zones) |
 | `accessibility` | Personalization | Instant | Tessera accessibility preferences |
 | `users` | System | Current user only | Local accounts and Tessera portrait |
+| `privacy` | System | Instant (local portal) | Persisted ScreenCast permissions (`org.atrium.Portal.ScreenCastPermissions`) |
 | `about` | System | Read-only | Local device, processor, memory, operating system and kernel |
 
 The `about` page reads local device information and remains available while
@@ -82,28 +83,40 @@ available, with the built-in picture as a fallback for dynamic backgrounds.
 ## Hot Zones
 
 Open **Settings → Hot Zones** or run `tessera-settings hot-zones`.
-The diagram follows the primary display's proportions. Hover over a marker
-to see its actions. A yellow dot indicates a right-click action. Select a
-marker to edit it, or use the edge and position menus. The blue marker shows
-the selected location. Set **Main action** to
-**Unassigned** to let clicks pass through and disable hover at that spot.
-A click binding can have a different **Right-click action**. Hover
-bindings perform one action after a dwell.
+The interactive mini-desktop Overview follows the primary display's proportions
+and shows every active binding directly on the perimeter. Drag any edge marker
+along an edge or into a corner, fine-tune an edge offset with the `0%–100%`
+position slider, or click a marker to edit its **Main action** and optional
+**Right-click action** (for click triggers). Set **Main action** to
+**Unassigned** to let clicks pass through and disable hover at that spot. Hover
+bindings perform one action after a dwell. Selecting a marker previews its
+trigger directly in the Overview canvas.
 
-The default **Top → End** and **Top right** bindings open Control Center
-on left-click and Notifications on right-click. To move Notifications
+The default top-edge end (`at = 0.85`) and top-right bindings open Control
+Center on left-click and Notifications on right-click. To move Notifications
 and its popups together, assign Notifications as the main action at the
 desired position. The first main assignment determines placement, followed
 by the first right-click assignment and finally the top end. Clear earlier
 main assignments if needed. The Dock can have one trigger. Clear it before
 moving it to another edge.
 
-The available positions follow the primary display's logical size. An
-inactive saved position stays editable and resumes working when it fits.
-Choose **Apply** to save all edits together or **Revert** to discard them.
+Edge bindings use continuous normalized offsets (`0.0..=1.0`) and shrink
+symmetrically to fit narrow displays rather than going dormant. Choose
+**Apply** to save all edits together or **Revert** to discard them.
 **Restore defaults** followed by **Apply** returns to the built-in layout
 that follows the Dock. Clearing every assignment instead disables all
 perimeter triggers. Keyboard shortcuts remain available in either case.
+
+## Privacy
+
+Open **Settings → Privacy** or run `tessera-settings privacy` to audit and
+revoke persisted ScreenCast permissions granted through
+`xdg-desktop-portal-atrium` ([ADR-0328](../adr/0328-tiered-screencast-persistence-and-revocation.md)).
+Each row shows the application identifier, target label, and whether any capture
+session is currently live. **Revoke** deletes a single grant and immediately
+terminates any active ScreenCast session backed by it; **Revoke all** clears
+every persisted grant and closes all corresponding live sessions. Raw restore
+tokens are never exposed by the portal management interface.
 
 ## Settings Transactions
 
@@ -153,4 +166,7 @@ schema is in [live system controls](ipc.md#live-system-controls).
 [ADR-0238](../adr/0238-settings-is-a-standalone-application-behind-its-own-scope.md)
 records the move to a standalone application and the Settings scope;
 [ADR-0239](../adr/0239-the-control-center-is-a-right-anchored-sheet.md)
-records the Control Center sheet. [ADR-0308](../adr/0308-adaptive-hot-zones-and-notification-placement.md) describes shared edge bindings.
+records the Control Center sheet; [ADR-0326](../adr/0326-flexible-hot-zone-placement-and-overview-preview.md)
+describes flexible perimeter hot-zone placement and Overview previews;
+[ADR-0328](../adr/0328-tiered-screencast-persistence-and-revocation.md)
+describes ScreenCast permission auditing and revocation.

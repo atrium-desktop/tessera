@@ -22,6 +22,9 @@ application does not also receive the shortcut.
 | `Super+Shift+T` | Keep the focused toplevel above ordinary windows, or release it |
 | `Super+L` | Lock the session |
 | `Print` | Open the interactive screenshot region selector |
+| `Super+Shift+A` | Toggle the screen annotation overlay |
+| `Super+Shift+Backspace` | Clear all strokes from the screen annotation overlay |
+| `Super+Ctrl+Shift+A` | Close and destroy the screen annotation overlay |
 | `Super+Ctrl+Q` | Gracefully quit the current Tessera instance |
 | `Super+Shift+Return` | Gracefully quit the current Tessera instance |
 | `Ctrl+Alt+Escape` | Force every open modal dialog (consent prompts, the low-battery alert) to its cancel/deny exit |
@@ -110,12 +113,12 @@ the bottom, the defaults are:
 | Bottom edge center | Rest the pointer | Reveal a hidden Dock |
 | Top edge center | Click | Show Skylight |
 | Top-left corner | Click | Open or close Vista |
-| Top edge right-of-center (`after`) | Left-click | Open Control Center |
-| Top edge right-of-center (`after`) | Right-click | Open Notifications |
+| Top edge right side (`at = 0.85`) | Left-click | Open Control Center |
+| Top edge right side (`at = 0.85`) | Right-click | Open Notifications |
 | Bottom-right corner | Click | Show the desktop |
 
-On displays narrower than 1200 logical pixels, use the keyboard shortcuts or
-rebind a slot that fits the display. The defaults follow `[dock] position`. Every zone is silent while a
+Edge zones use continuous normalized offsets (`0.0..=1.0`) and shrink
+symmetrically to fit narrow displays. The defaults follow `[dock] position`. Every zone is silent while a
 fullscreen window owns the output. Rebind or remove zones in
 [Settings → Hot Zones](settings.md#hot-zones) or with [`[hot_zones]`](config.md#hot-zones).
 

@@ -14,6 +14,37 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.123] - 2026-12-18
+
+### Added
+- Protocol 46 adds explicit ScreenCast persistence opt-in (`remember_label` and
+  `ConfirmPickResult::ConfirmedAndRemember`) to `Request::PickConfirm`, with
+  confirm-prompt UI support and a new **Privacy** module in `tessera-settings`
+  for auditing and revoking remembered ScreenCast grants
+  ([ADR-0328](docs/adr/0328-tiered-screencast-persistence-and-revocation.md)).
+
+### Changed
+- Center the privacy indicator on Skylight's Hot Zone mount as its non-collapsed
+  resting state, morph Skylight out of the capsule with a dedicated slot while
+  preserving `ChromeLayer::Privacy` isolation, formalize component-owned
+  position-aware motion, and remove redundant second-row battery text captions
+  in Skylight ([ADR-0327](docs/adr/0327-component-owned-motion-and-skylight-privacy-fusion.md)).
+- Refactor Control Center Wi-Fi, Bluetooth, Audio, and Cast subpages onto a
+  shared detail-page presentation with expandable Wi-Fi and Bluetooth device
+  rows.
+- Split `tessera-dbus` transport into dedicated reader and writer halves and
+  streamline BlueZ, NetworkManager, and StatusNotifierWatcher clients.
+- Remove unused dev-dependencies (`tempfile` in `tessera-control` and
+  `tessera-network`, `tessera-test-support` in `tessera-wayland`), update
+  `xtask/dependency-policy.toml`, refresh documentation, and regenerate the
+  canonical `Cargo.lock` against Optics `v0.0.114`.
+
+### Fixed
+- Add bounded exponential backoff (`1 ms` up to one refresh interval) for
+  consecutive untracked backend `EBUSY` retries in `PresentationScheduler` so
+  transient post-flip rejections recover within the same vblank without
+  degrading into a wakeup storm.
+
 ## [0.0.122] - 2026-12-18
 
 ### Added

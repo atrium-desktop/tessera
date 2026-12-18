@@ -43,7 +43,7 @@ layer boundaries are prohibited.
 │    `tessera-network`                                            │
 │  - Authority: `tessera-authority`                               │
 │  - Wire protocol: `tessera-protocol`, `tessera-ipc`             │
-│  - Durable storage: `tessera-audit`                             │
+│  - In-memory audit ring: `tessera-audit`                        │
 ├─────────────────────────────────────────────────────────────────┤
 │  Layer 1: Axiomatic Primitives                                  │
 │  - Physical values: `tessera-primitives`                        │

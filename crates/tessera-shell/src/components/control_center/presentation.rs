@@ -13,6 +13,7 @@ mod battery;
 mod bluetooth;
 mod cast;
 pub(super) mod controls;
+mod detail;
 mod header;
 mod media;
 mod tray_panel;

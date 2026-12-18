@@ -798,7 +798,6 @@ pub(in crate::drm) fn diff_sticky_output_props(
 
 /// Whether a single-output commit satisfies Linux DRM's strict contract for a
 /// minimal `DRM_MODE_PAGE_FLIP_ASYNC` (`FB_ID`-only) atomic commit.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::drm) fn can_attempt_atomic_async_flip(
     allow_async: bool,
     cap_supported: bool,

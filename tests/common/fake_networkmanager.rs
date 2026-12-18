@@ -4,10 +4,7 @@
 //! `tessera_cast::radio::networkmanager::NmRadio` uses.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
-use std::time::Duration;
 
 use tessera_dbus::{
     Connection, FromValue, Message, ObjectHandler, OwnedObjectPath, ToValue, Value,
@@ -52,19 +49,8 @@ pub type Shared = Arc<Mutex<FakeState>>;
 /// A running fake: its bus, its connection, and its state.
 pub struct FakeNetworkManager {
     pub state: Shared,
-    stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
     _connection: Connection,
     bus: PrivateBus,
-}
-
-impl Drop for FakeNetworkManager {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
 }
 
 impl FakeNetworkManager {
@@ -136,27 +122,8 @@ impl FakeNetworkManager {
             .request_name("org.freedesktop.NetworkManager")
             .expect("request NetworkManager name");
 
-        let stop = Arc::new(AtomicBool::new(false));
-        let worker_conn = connection.clone();
-        let worker_stop = Arc::clone(&stop);
-        let worker = std::thread::Builder::new()
-            .name("fake-nm-dbus".into())
-            .spawn(move || {
-                while !worker_stop.load(Ordering::Acquire) {
-                    if worker_conn
-                        .process_once(Some(Duration::from_millis(20)))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .expect("spawn fake-nm-dbus");
-
         Some(Self {
             state,
-            stop,
-            worker: Some(worker),
             _connection: connection,
             bus,
         })

@@ -49,8 +49,8 @@ tessera-primitives.workspace = true
 tessera-protocol.workspace = true
 tessera-test-support.workspace = true
 
-# Casting suites: a fake NetworkManager on a private bus (zbus) drives the
-# caster's radio; gated with `native` alongside the other zbus suites.
+# Casting suites: a fake NetworkManager on a private bus (`tessera-dbus`)
+# drives the caster's radio; gated with `native` alongside the other D-Bus suites.
 tessera-cast = { workspace = true, optional = true }
 tessera-composite = { workspace = true, optional = true }
 tessera-image = { workspace = true, optional = true }

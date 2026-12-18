@@ -14,6 +14,7 @@ negative_knowledge: true
 - Date: 2026-12-15
 - Deciders: Tessera Maintainers
 - Amends: [ADR-0128](0128-peer-identity-bound-built-in-scopes-and-capture-indicator.md) (§4's recording pill becomes a dot in the privacy indicator, without a count), [ADR-0216](0216-audio-subsystem-owns-both-directions-and-capture-is-a-privacy-reading.md) (`microphone_active` gains an always-on indicator beside the Control Center banner), [ADR-0312](0312-glance-hud-moments-and-a-clicked-card.md) (recording and the microphone leave the Glance HUD's moments and card)
+- Amended by: [ADR-0327](0327-component-owned-motion-and-skylight-privacy-fusion.md) — the privacy capsule sits centered on Skylight's Hot Zone mount as its non-collapsed resting state and fuses with expanded Skylight forms
 - Related: [ADR-0235](0235-overlay-offload-is-a-topmost-opaque-single-surface-candidate.md), [ADR-0237](0237-a-direct-scanned-primary-excludes-overlay-offload.md), [ADR-0227](0227-a-timed-chrome-strip-owns-a-retirement-window.md)
 
 ---

@@ -741,17 +741,15 @@ impl CompositorRuntime<'_> {
                     // A backend-owned rejection (`KMS` still owns the
                     // previous batch) is gated on that batch retiring via
                     // `reconcile_backend`, so exactly one fresh render follows
-                    // each real flip. Bounding the fallback deadline to the
-                    // watchdog while a flip is pending stops input wakeups from
-                    // spinning the loop during vblank.
+                    // each real flip. When no flip is tracked as pending (e.g.
+                    // a post-flip kernel `EBUSY` while `i915` finishes commit
+                    // cleanup), `PresentationScheduler::retry` downgrades to a
+                    // bounded exponential-backoff deadline so the realtime
+                    // frame thread yields instead of busy-looping on
+                    // `reconcile_backend(false)`.
                     let presentation_pending = self.backend_presentation_pending();
-                    let at = PresentationScheduler::retry_deadline(
-                        wait,
-                        presentation_pending,
-                        now,
-                        refresh_interval,
-                    );
-                    self.presentation.retry_at(at, wait)
+                    self.presentation
+                        .retry(wait, presentation_pending, now, refresh_interval);
                 }
                 PresentationOutcome::RetryAt { at } => {
                     self.presentation.retry_at(at, RetryWait::Deadline);

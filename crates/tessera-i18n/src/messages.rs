@@ -461,11 +461,21 @@ pub enum Message {
     SoundNotifications,
     SoundScreenshots,
     SoundWorkspaces,
+    Privacy,
+    PrivacyDescription,
+    PrivacyScreencastSection,
+    PrivacyScreencastHint,
+    PrivacyScreencastEmpty,
+    PrivacyScreencastUnavailable,
+    PrivacyScreencastActive,
+    PrivacyRevoke,
+    PrivacyRevokeAll,
+    PrivacyRefresh,
 }
 
 impl Message {
     /// Every message, in catalog order.
-    pub const ALL: [Message; 435] = [
+    pub const ALL: [Message; 445] = [
         Message::Applications,
         Message::Untitled,
         Message::UntitledWindow,
@@ -901,6 +911,16 @@ impl Message {
         Message::SoundNotifications,
         Message::SoundScreenshots,
         Message::SoundWorkspaces,
+        Message::Privacy,
+        Message::PrivacyDescription,
+        Message::PrivacyScreencastSection,
+        Message::PrivacyScreencastHint,
+        Message::PrivacyScreencastEmpty,
+        Message::PrivacyScreencastUnavailable,
+        Message::PrivacyScreencastActive,
+        Message::PrivacyRevoke,
+        Message::PrivacyRevokeAll,
+        Message::PrivacyRefresh,
     ];
 
     /// The catalog key this message reads, which is also its TOML name.
@@ -1342,6 +1362,16 @@ impl Message {
             Message::SoundNotifications => "sound_notifications",
             Message::SoundScreenshots => "sound_screenshots",
             Message::SoundWorkspaces => "sound_workspaces",
+            Message::Privacy => "privacy",
+            Message::PrivacyDescription => "privacy_description",
+            Message::PrivacyScreencastSection => "privacy_screencast_section",
+            Message::PrivacyScreencastHint => "privacy_screencast_hint",
+            Message::PrivacyScreencastEmpty => "privacy_screencast_empty",
+            Message::PrivacyScreencastUnavailable => "privacy_screencast_unavailable",
+            Message::PrivacyScreencastActive => "privacy_screencast_active",
+            Message::PrivacyRevoke => "privacy_revoke",
+            Message::PrivacyRevokeAll => "privacy_revoke_all",
+            Message::PrivacyRefresh => "privacy_refresh",
         }
     }
 }
@@ -1787,6 +1817,16 @@ pub(crate) fn english(message: Message) -> &'static str {
         Message::SoundNotifications => "New notifications",
         Message::SoundScreenshots => "Saved screenshots",
         Message::SoundWorkspaces => "Workspace animations",
+        Message::Privacy => "Privacy",
+        Message::PrivacyDescription => "Review and revoke remembered screen sharing permissions.",
+        Message::PrivacyScreencastSection => "Screen Sharing Permissions",
+        Message::PrivacyScreencastHint => "Applications remember only the specific display or workspace you opted into. Single-window captures are never stored across restarts.",
+        Message::PrivacyScreencastEmpty => "No remembered screen sharing permissions.",
+        Message::PrivacyScreencastUnavailable => "Portal service is not running.",
+        Message::PrivacyScreencastActive => "Recording now",
+        Message::PrivacyRevoke => "Revoke",
+        Message::PrivacyRevokeAll => "Revoke All",
+        Message::PrivacyRefresh => "Refresh",
     }
 }
 
@@ -2231,5 +2271,15 @@ pub(crate) fn simplified_chinese(message: Message) -> &'static str {
         Message::SoundNotifications => "收到新通知",
         Message::SoundScreenshots => "截图保存成功",
         Message::SoundWorkspaces => "工作区切换动画",
+        Message::Privacy => "隐私与权限",
+        Message::PrivacyDescription => "查看并撤销已记住的录屏授权。",
+        Message::PrivacyScreencastSection => "录屏权限",
+        Message::PrivacyScreencastHint => "应用仅能记住你明确勾选的显示器或工作区授权；单窗口录制绝不跨重启持久化。",
+        Message::PrivacyScreencastEmpty => "暂无已记住的录屏授权。",
+        Message::PrivacyScreencastUnavailable => "Portal 服务未运行。",
+        Message::PrivacyScreencastActive => "正在录制",
+        Message::PrivacyRevoke => "撤销",
+        Message::PrivacyRevokeAll => "全部撤销",
+        Message::PrivacyRefresh => "刷新",
     }
 }

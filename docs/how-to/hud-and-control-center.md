@@ -48,11 +48,9 @@ shows:
 - icons only for readings that are not normal: Wi-Fi (dimmed when off or not
   connected), a connected Bluetooth device (headphones for audio), muted
   sound, Do Not Disturb;
-- the battery: its fill is the level, green with a bolt while charging, with
-  what the level means in time: "2 h 15 min left", "Full in 40 min",
-  "Charged" or "Plugged in". Right after you plug in or unplug it reads
-  "Calculating…" for about half a minute while the draw settles. On a laptop
-  with two batteries the reading covers both.
+- the battery: an icon-only gauge (green fill with a charging bolt while
+  charging) and percentage on the first row ([ADR-0327](../adr/0327-component-owned-motion-and-skylight-privacy-fusion.md)).
+  On a laptop with two batteries the reading covers both.
 
 The card behaves like a menu: it stays open until you click anywhere outside
 it, click the Hot Zone again, or tap `Super` twice. Opening Pivot, the Control
@@ -64,22 +62,29 @@ has its control.
 If something changes while the card is open, such as a volume key, the
 reading appears at the bottom of the card for a moment instead of closing it.
 
-### See when something is recording or listening
+### See when something is recording, listening, or controlling the desktop
 
-While the screen is recorded or cast, or an application captures audio, a
-small capsule with a dot sits beside where Skylight opens:
+While the screen is recorded or cast, an application captures audio, or an
+agent holds ephemeral desktop control, a small capsule sits **centered on
+Skylight's Hot Zone mount** as Skylight's non-collapsed resting state
+([ADR-0313](../adr/0313-privacy-indicator-outranks-every-presentation.md),
+[ADR-0327](../adr/0327-component-owned-motion-and-skylight-privacy-fusion.md)):
 
-| Dot | Meaning |
-|-----|---------|
-| Red | The screen is being recorded or cast. |
-| Orange | An application is using the microphone. |
+| Indicator | Meaning |
+|-----------|---------|
+| Red dot | The screen is being recorded or cast. |
+| Orange dot | An application is using the microphone. |
+| `AI • Esc` | Ephemeral desktop control is active (press `Escape` to pause). |
 
-It stays for as long as the capture lasts and goes away when it ends. It
-shows over fullscreen windows and prompts, cannot be clicked
-or dismissed, and appears in screenshots and recordings. To stop it, stop the
-capture: the Control Center's audio page names the microphone that is live.
-A microphone opened between status probes can take up to 30 seconds to
-appear (ADR-0313, ADR-0216).
+When Skylight opens (as a moment or card), it morphs smoothly out of the
+resting privacy capsule and reserves a mount-aligned slot so the capsule stays
+unoccluded inside the expanded body. The capsule stays for as long as the
+activity lasts and goes away when it ends. It shows over fullscreen windows and
+prompts, cannot be clicked or dismissed, and appears in screenshots and
+recordings. To stop it, stop the capture (or revoke a persisted ScreenCast
+grant in **Settings → Privacy**); the Control Center's audio page names the
+microphone that is live. A microphone opened between status probes can take up
+to 30 seconds to appear (ADR-0313, ADR-0216).
 
 ### Low battery
 
@@ -94,7 +99,7 @@ With the default `warn_at = [20, 5]` you get a moment at 20% and a barrier at
 
 ## Read Notification Popups
 
-New messages appear under the top edge's right-of-center (`after`) slot by default, newest first. Move
+New messages appear under the top edge's right-side (`at = 0.85`) zone by default, newest first. Move
 Notifications to another edge in [Settings → Hot Zones](../reference/settings.md#hot-zones)
 and popups follow it. A bottom-edge stack grows upward. Each popup stays for
 three seconds and lets clicks pass through. Popups and notification history
@@ -105,7 +110,7 @@ while history is open or Do Not Disturb is enabled go straight to history.
 ## Switch between Control Center and Notifications
 
 Press `Super+S` for Control Center or `Super+N` for Notifications. You can
-also use the top edge's right-of-center (`after`) slot. Left-click
+also use the top edge's right-side (`at = 0.85`) zone. Left-click
 for Control Center and right-click for Notifications. Rest the pointer
 there to see a reminder.
 
@@ -219,9 +224,9 @@ apply the same changes.
 The Wi-Fi tile's chevron opens the network page (ADR-0162, ADR-0167):
 
 - **Expand Details**: Click the chevron (`>`) on the Wi-Fi tile to reveal the inline network list. Discovered access points sort by signal strength with normalized signal indicators and radio band badges (`2.4 GHz` or `5 GHz`).
-- **Scan**: Click the refresh button (`↻`) in the header row to trigger an active channel scan through the host wireless daemon (`iwd`).
-- **Connect**: Click an open or saved network to associate immediately. Clicking an unconfigured secured network opens an inline passphrase field; typing the passphrase and pressing `Enter` or clicking **Connect** delivers credentials through the native D-Bus agent.
-- **Forget Saved Profile**: Saved networks display an inline **Forget** button. Activating it purges credentials and profiles from `/var/lib/iwd/`. If actively connected, the link disconnects immediately.
+- **Scan**: Click the refresh button (`↻`) in the header row to trigger an active channel scan through `tessera-networkd` (which bridges to Kestrel, NetworkManager, or `iwd`; [ADR-0242](../adr/0242-networkmanager-owns-station-networking-behind-a-neutral-service.md)).
+- **Connect**: Click an open or saved network to associate immediately. Clicking an unconfigured secured network opens an inline passphrase field; typing the passphrase and pressing `Enter` or clicking **Connect** delivers credentials through `tessera-networkd`.
+- **Forget Saved Profile**: Saved networks display an inline **Forget** button. Activating it removes the saved network profile through the active network backend. If actively connected, the link disconnects immediately.
 - **Auto-Connect Toggle**: Saved profiles provide an **Auto** toggle pill. Disabling it prevents the daemon from automatically connecting when in range (useful for metered mobile hotspots).
 - **Radio Power**: The header switch enables or disables the wireless radio interface without discarding configured networks.
 
@@ -240,8 +245,8 @@ One detail page shows at a time, below the header. **Back** or `Escape` returns 
 
 ## Edit Persistent Settings
 
-Persistent settings — displays, input, power, appearance, the Dock,
-hot zones and accessibility — live in the **Settings** application. Open it from the
+Persistent settings — displays, input, power, appearance, sound, the Dock,
+hot zones, accessibility, users, and privacy — live in the **Settings** application. Open it from the
 header's ⚙ button, the launcher, or a terminal (`tessera-settings display`).
 See the [Settings Reference](../reference/settings.md).
 

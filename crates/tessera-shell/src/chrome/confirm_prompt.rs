@@ -37,6 +37,9 @@ const PANEL_W: f32 = DEFAULT_MODAL_WIDTH;
 const PANEL_PAD: f32 = DEFAULT_MODAL_PAD;
 const TITLE_H: f32 = DEFAULT_TITLE_HEIGHT;
 const BODY_LINE_H: f32 = 18.0;
+const REMEMBER_GAP: f32 = 8.0;
+const REMEMBER_H: f32 = 28.0;
+const REMEMBER_BOX: f32 = 16.0;
 const BUTTON_H: f32 = DEFAULT_BUTTON_HEIGHT;
 const BUTTON_W: f32 = DEFAULT_BUTTON_WIDTH;
 const GRANT_ANSWERS: [ConfirmAnswer; 4] = [
@@ -52,13 +55,19 @@ struct PromptLayout {
     panel: Rect,
     title: Rect,
     body: Rect,
+    remember: Option<Rect>,
     cancel: Rect,
     accept: Rect,
     grant: [Rect; 4],
 }
 
 impl PromptLayout {
-    fn for_display(display: (f32, f32), reserved: Reserved, body_lines: usize) -> PromptLayout {
+    fn for_display(
+        display: (f32, f32),
+        reserved: Reserved,
+        body_lines: usize,
+        has_remember: bool,
+    ) -> PromptLayout {
         let left = reserved.left.max(0) as f32;
         let top = reserved.top.max(0) as f32;
         let usable_w = (display.0 - left - reserved.right.max(0) as f32).max(1.0);
@@ -66,7 +75,13 @@ impl PromptLayout {
 
         let panel_w = PANEL_W.min((usable_w - 32.0).max(240.0));
         let body_h = body_lines.max(1) as f32 * BODY_LINE_H;
-        let panel_h = PANEL_PAD + TITLE_H + 4.0 + body_h + 10.0 + BUTTON_H + PANEL_PAD;
+        let remember_extra = if has_remember {
+            REMEMBER_GAP + REMEMBER_H
+        } else {
+            0.0
+        };
+        let panel_h =
+            PANEL_PAD + TITLE_H + 4.0 + body_h + remember_extra + 10.0 + BUTTON_H + PANEL_PAD;
         let panel = Rect {
             x: left + ((usable_w - panel_w) * 0.5).max(0.0),
             y: top + ((usable_h - panel_h) * 0.5).max(0.0),
@@ -88,6 +103,12 @@ impl PromptLayout {
             w: inner_w,
             h: body_h,
         };
+        let remember = has_remember.then_some(Rect {
+            x: inner_x,
+            y: body.y + body.h + REMEMBER_GAP,
+            w: inner_w,
+            h: REMEMBER_H,
+        });
         let buttons_y = panel.y + panel.h - PANEL_PAD - BUTTON_H;
         let accept = Rect {
             x: panel.x + panel.w - PANEL_PAD - BUTTON_W,
@@ -112,6 +133,7 @@ impl PromptLayout {
             panel,
             title,
             body,
+            remember,
             cancel,
             accept,
             grant,
@@ -128,6 +150,8 @@ pub struct ConfirmPrompt {
     title: String,
     body: String,
     accept_label: String,
+    remember_label: Option<String>,
+    remember_checked: bool,
     style: ConfirmPickStyle,
     modal_reserved: Reserved,
     /// The design snapshot the prompt paints from, from
@@ -146,6 +170,8 @@ impl ConfirmPrompt {
             title: String::new(),
             body: String::new(),
             accept_label: "OK".to_string(),
+            remember_label: None,
+            remember_checked: false,
             style: ConfirmPickStyle::YesNo,
             modal_reserved: Reserved::default(),
             design: Design::dark(),
@@ -158,10 +184,22 @@ impl ConfirmPrompt {
         self.active = false;
     }
 
+    fn yes_no_accept_answer(&self) -> ConfirmAnswer {
+        if self.remember_label.is_some() && self.remember_checked {
+            ConfirmAnswer::ConfirmedAndRemember
+        } else {
+            ConfirmAnswer::Confirmed
+        }
+    }
+
     fn start_confirm_pick(&mut self, params: ConfirmPickParams) {
         self.title = params.title;
         self.body = params.body;
         self.accept_label = params.accept_label.unwrap_or_else(|| "OK".to_string());
+        self.remember_label = (params.style == ConfirmPickStyle::YesNo)
+            .then_some(params.remember_label)
+            .flatten();
+        self.remember_checked = false;
         self.style = params.style;
         self.desktop_display = None;
         self.desktop_armed = false;
@@ -175,7 +213,12 @@ impl ConfirmPrompt {
     }
 
     fn layout(&self, display: (f32, f32)) -> PromptLayout {
-        PromptLayout::for_display(display, self.modal_reserved, self.body_lines().len())
+        PromptLayout::for_display(
+            display,
+            self.modal_reserved,
+            self.body_lines().len(),
+            self.remember_label.is_some(),
+        )
     }
 
     fn pointer_frame(
@@ -222,13 +265,18 @@ impl ConfirmPrompt {
         }
         match self.style {
             ConfirmPickStyle::YesNo | ConfirmPickStyle::Desktop => {
-                if contains(layout.cancel, x, y) {
+                if self.style == ConfirmPickStyle::YesNo
+                    && layout.remember.is_some_and(|rect| contains(rect, x, y))
+                {
+                    self.remember_checked = !self.remember_checked;
+                    out.scene_changed = true;
+                } else if contains(layout.cancel, x, y) {
                     self.answer(ConfirmAnswer::Cancelled, out);
                 } else if contains(layout.accept, x, y) {
                     if self.style == ConfirmPickStyle::Desktop {
                         self.desktop_armed = true;
                     } else {
-                        self.answer(ConfirmAnswer::Confirmed, out);
+                        self.answer(self.yes_no_accept_answer(), out);
                     }
                 }
             }
@@ -338,6 +386,88 @@ impl Chrome for ConfirmPrompt {
             );
         }
 
+        if let (Some(remember_label), Some(remember_rect)) =
+            (self.remember_label.as_deref(), layout.remember)
+        {
+            let hovered = contains(remember_rect, cursor.0, cursor.1);
+            let row_bg = if hovered {
+                design.colors.application_surface_hover
+            } else {
+                optics_ui::Color::rgba(0, 0, 0, 0)
+            };
+            frame.place(
+                "tessera-confirm-prompt-remember",
+                &materials::chrome_place(
+                    remember_rect,
+                    optics_ui::LayoutOpts {
+                        bg: row_bg,
+                        corner_radii: optics_ui::CornerRadii::uniform(design.radii.control),
+                        padding: optics_ui::Insets::ZERO,
+                        ..materials::surface_layout()
+                    },
+                ),
+                |_| {},
+            );
+            let box_rect = Rect {
+                x: remember_rect.x + 4.0,
+                y: remember_rect.y + (remember_rect.h - REMEMBER_BOX) * 0.5,
+                w: REMEMBER_BOX,
+                h: REMEMBER_BOX,
+            };
+            let box_bg = if self.remember_checked {
+                design.colors.application_accent
+            } else {
+                design.colors.card_surface
+            };
+            frame.place(
+                "tessera-confirm-prompt-remember-box",
+                &materials::chrome_place(
+                    box_rect,
+                    optics_ui::LayoutOpts {
+                        bg: box_bg,
+                        corner_radii: optics_ui::CornerRadii::uniform(4.0),
+                        padding: optics_ui::Insets::ZERO,
+                        ..materials::surface_layout()
+                    },
+                ),
+                |frame| {
+                    if self.remember_checked {
+                        frame.centered(box_rect.w, box_rect.h, |frame| {
+                            frame.label_with(
+                                "✓",
+                                &optics_ui::LabelOpts {
+                                    size: design.typography.label,
+                                    ..Default::default()
+                                },
+                            );
+                        });
+                    }
+                },
+            );
+            let label_rect = Rect {
+                x: box_rect.x + box_rect.w + 8.0,
+                y: remember_rect.y,
+                w: (remember_rect.w - (box_rect.w + 16.0)).max(1.0),
+                h: remember_rect.h,
+            };
+            let label = ellipsize(frame, remember_label, design.typography.label, label_rect.w);
+            frame.place(
+                "tessera-confirm-prompt-remember-label",
+                &materials::chrome_place(label_rect, materials::transparent()),
+                |frame| {
+                    frame.row().with_opts(&stretch(label_rect)).show(|frame| {
+                        frame.label_with(
+                            &label,
+                            &optics_ui::LabelOpts {
+                                size: design.typography.label,
+                                ..Default::default()
+                            },
+                        );
+                    });
+                },
+            );
+        }
+
         match self.style {
             ConfirmPickStyle::YesNo | ConfirmPickStyle::Desktop => {
                 let cancel_hovered = contains(layout.cancel, cursor.0, cursor.1);
@@ -431,11 +561,18 @@ impl Chrome for ConfirmPrompt {
         match key_action(key.keysym, key.ch) {
             KeyAction::Enter => match self.style {
                 ConfirmPickStyle::Desktop => {}
-                ConfirmPickStyle::YesNo => self.answer(ConfirmAnswer::Confirmed, out),
+                ConfirmPickStyle::YesNo => self.answer(self.yes_no_accept_answer(), out),
                 // The least persistent affirmative is the keyboard default.
                 ConfirmPickStyle::Grant => self.answer(ConfirmAnswer::AllowOnce, out),
             },
             KeyAction::Escape => self.answer(ConfirmAnswer::Cancelled, out),
+            _ if key.ch == Some(' ')
+                && self.style == ConfirmPickStyle::YesNo
+                && self.remember_label.is_some() =>
+            {
+                self.remember_checked = !self.remember_checked;
+                out.scene_changed = true;
+            }
             _ => {}
         }
     }
@@ -465,6 +602,7 @@ mod tests {
             title: "Share personal information?".to_string(),
             body: "The application 'mail' wants your name and avatar.".to_string(),
             accept_label: Some("Share".to_string()),
+            remember_label: None,
             style: ConfirmPickStyle::YesNo,
         }
     }
@@ -474,6 +612,7 @@ mod tests {
             title: "Allow Codex to borrow a sensitive capability?".to_string(),
             body: "Close windows".to_string(),
             accept_label: None,
+            remember_label: None,
             style: ConfirmPickStyle::Grant,
         }
     }
@@ -570,6 +709,7 @@ mod tests {
             title: "t".to_string(),
             body: "b".to_string(),
             accept_label: None,
+            remember_label: None,
             style: ConfirmPickStyle::YesNo,
         });
         assert_eq!(prompt.accept_label, "OK");
@@ -674,5 +814,67 @@ mod tests {
         assert!(veil.bg.components().3 > 0);
         let layout = chrome.layout(display);
         assert!(layout.panel.w > 0.0 && layout.panel.h > 0.0);
+    }
+
+    #[test]
+    fn remember_checkbox_defaults_unchecked_and_toggles_explicitly() {
+        let mut prompt = ConfirmPrompt::new();
+        let display = (1280.0, 800.0);
+        prompt.start_confirm_pick(ConfirmPickParams {
+            remember_label: Some("Remember this choice".to_string()),
+            ..params()
+        });
+        let layout = prompt.layout(display);
+        let remember = layout.remember.expect("remember row laid out");
+
+        // Confirming without toggling yields Confirmed (not ConfirmedAndRemember).
+        let mut out = ChromeEvents::default();
+        prompt.key_char(&enter(), &mut out);
+        assert_eq!(out.confirm_pick_answered, Some(ConfirmAnswer::Confirmed));
+
+        // Reopen: clicking the checkbox row opts in, then clicking Accept returns ConfirmedAndRemember.
+        prompt.start_confirm_pick(ConfirmPickParams {
+            remember_label: Some("Remember this choice".to_string()),
+            ..params()
+        });
+        let mut out = ChromeEvents::default();
+        prompt.press_at(
+            remember.x + 12.0,
+            remember.y + remember.h * 0.5,
+            display,
+            &mut out,
+        );
+        assert_eq!(out.confirm_pick_answered, None);
+        assert!(prompt.confirm_pick_active());
+        prompt.press_at(
+            layout.accept.x + layout.accept.w * 0.5,
+            layout.accept.y + layout.accept.h * 0.5,
+            display,
+            &mut out,
+        );
+        assert_eq!(
+            out.confirm_pick_answered,
+            Some(ConfirmAnswer::ConfirmedAndRemember)
+        );
+
+        // Space toggles the checkbox via keyboard.
+        prompt.start_confirm_pick(ConfirmPickParams {
+            remember_label: Some("Remember this choice".to_string()),
+            ..params()
+        });
+        let mut out = ChromeEvents::default();
+        prompt.key_char(
+            &KeyChar {
+                keysym: 0x0020,
+                ch: Some(' '),
+                mods: tessera_primitives::input::Mods::NONE,
+            },
+            &mut out,
+        );
+        prompt.key_char(&enter(), &mut out);
+        assert_eq!(
+            out.confirm_pick_answered,
+            Some(ConfirmAnswer::ConfirmedAndRemember)
+        );
     }
 }

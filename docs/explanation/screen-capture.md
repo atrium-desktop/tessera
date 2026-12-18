@@ -25,12 +25,12 @@ The difference is the client side: a scoped tessera IPC connection instead of
 `wlr-screencopy-unstable-v1` or `ext-image-copy-capture-v1`.
 
 ```text
-[consumer] --D-Bus--> [xdg-desktop-portal] --(backend API)--> [portal-tessera]
+[consumer] --D-Bus--> [xdg-desktop-portal] --(backend API)--> [xdg-desktop-portal-atrium]
      |                                                            |  scoped IPC
-     |                     PipeWire (distribution bus only)      |
-     +------------------------- frames <-------------------------+----------+
-                                                                |
-                                                    [tessera compositor]
+     |                     PipeWire (distribution bus only)       |
+     +------------------------- frames <--------------------------+----------+
+                                                                  |
+                                                      [tessera compositor]
 ```
 
 ## Frame Source and Pacing
@@ -94,7 +94,15 @@ Capture is a scoped capability, not a bindable global
   allowlists; built-in scopes are bound to the claiming peer's identity
   ([ADR-0128](../adr/0128-peer-identity-bound-built-in-scopes-and-capture-indicator.md)).
 - Each stream holds a lease with a TTL, renewed at half-life.
-- A capture indicator is exposed while any stream is live.
+- A compositor-owned `PrivacyIndicator` sits centered on Skylight's mount
+  while any stream is live ([ADR-0313](../adr/0313-privacy-indicator-outranks-every-presentation.md),
+  [ADR-0327](../adr/0327-component-owned-motion-and-skylight-privacy-fusion.md)).
+- Tiered ScreenCast `restore_token` persistence (`persist_mode = 1` in-memory
+  application lifetime; `persist_mode = 2` on-disk for monitors and workspaces,
+  never windows) requires explicit opt-in via the `PickConfirm` checkbox and
+  can be audited or revoked immediately in **Settings → Privacy** over
+  `org.atrium.Portal.ScreenCastPermissions`
+  ([ADR-0328](../adr/0328-tiered-screencast-persistence-and-revocation.md)).
 - A locked or inactive session produces no frames; the stream survives and
   resumes.
 
@@ -104,7 +112,8 @@ consent onto it means hand-rolling bind gates in the compositor.
 
 ## Geometry and Lifecycle
 
-Streams are addressed to the whole desktop, one connector, or one window. A
+Streams are addressed to the whole desktop, one connector, one workspace
+(`StreamTarget::Workspace`, protocol 45), or one window. A
 geometry change — hotplug, mode change, window resize — freezes the stream
 with `StreamGeometryChanged` carrying the new size instead of delivering
 mismatched frames or tearing the session down; the client restarts the

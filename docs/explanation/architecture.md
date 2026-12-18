@@ -62,14 +62,25 @@ orchestration, configuration application, shell registration, IPC handler
 implementation, security decisions, and process supervision.
 
 `tessera-shell` owns the optics-ui host and built-in UI chrome components (`dock`,
-`hud`, `pivot`, `control_center`, `notifications`, compositor-owned overlays and
-prompts, and shared `widgets`). Ordinary chrome runs in the supervised
-`tessera-shell-client` process, while Settings ships as the standalone
-`tessera-settings` Wayland application ([ADR-0238](../adr/0238-settings-is-a-standalone-application-behind-its-own-scope.md)). Components
-declare an explicit [`ChromeLayer`] stacking band (`WindowGuard < AmbientFeedback
-< Decoration < Annotation < Modal < Exclusive < Privacy`, [ADR-0314](../adr/0314-aux-plane-roles-and-explicit-chrome-layering.md))
+`skylight`, `pivot`, `control_center`, `notifications`, compositor-owned overlays
+such as `PrivacyIndicator` and modal prompts, and shared `widgets`). Ordinary chrome
+runs in the supervised `tessera-shell-client` process, while Settings ships as the
+standalone `tessera-settings` Wayland application
+([ADR-0238](../adr/0238-settings-is-a-standalone-application-behind-its-own-scope.md)).
+Each component owns its placement-aware open, morph, and close motion by reading
+`HotZonePolicy` ([ADR-0327](../adr/0327-component-owned-motion-and-skylight-privacy-fusion.md));
+`PrivacyIndicator` remains compositor-owned in `ChromeLayer::Privacy`
+([ADR-0313](../adr/0313-privacy-indicator-outranks-every-presentation.md)) and acts as
+Skylight's centered resting capsule while screen capture, casting, microphone
+capture, or desktop control is live. Components declare an explicit [`ChromeLayer`]
+stacking band (`WindowGuard < AmbientFeedback < Decoration < Annotation < Modal <
+Exclusive < Privacy`, [ADR-0314](../adr/0314-aux-plane-roles-and-explicit-chrome-layering.md))
 and emit typed events. The compositor decides whether an event is authorized and
-applies the corresponding desktop mutation.
+applies the corresponding desktop mutation. Persisted ScreenCast `restore_token`
+grants are owned by `xdg-desktop-portal-atrium` after explicit `PickConfirm` opt-in
+and audited or revoked from `tessera-settings`'s `Privacy` module over
+`org.atrium.Portal.ScreenCastPermissions`
+([ADR-0328](../adr/0328-tiered-screencast-persistence-and-revocation.md)).
 
 ## Domain boundaries
 
@@ -83,7 +94,7 @@ The external compatibility boundary is `tessera-protocol`. It contains
 versioned wire DTOs and audit vocabulary, and does not contain sockets,
 threads, filesystem persistence, or GPU types. Unix framing, socket paths,
 client connectivity, and the server dispatch loop live in `tessera-ipc`.
-Durable integrity-checked event storage lives in `tessera-audit`.
+Bounded in-memory event ring storage lives in `tessera-audit` ([ADR-0260](../adr/0260-unified-in-memory-observability-event-bus.md)).
 
 ## Platform and presentation
 

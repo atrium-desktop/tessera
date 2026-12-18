@@ -115,6 +115,12 @@ impl RenderTiming {
 #[derive(Debug)]
 pub struct PresentationScheduler {
     state: PresentationState,
+    /// Consecutive `RetryWait::BackendEvent` retries observed while the backend
+    /// tracked no pending flip (`backend_pending == false`). Drives bounded
+    /// exponential backoff (`1 ms -> 2 ms -> 4 ms -> ... -> refresh_interval`)
+    /// so a single post-flip `i915` `EBUSY` recovers inside the same vblank
+    /// while a persistent rejection never devolves into a 1 kHz wakeup storm.
+    untracked_retry_streak: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +159,7 @@ impl PresentationScheduler {
             // The first frame is compositor-owned work and must not wait for
             // an input event to make the desktop visible.
             state: PresentationState::Queued(None),
+            untracked_retry_streak: 0,
         }
     }
 
@@ -160,10 +167,13 @@ impl PresentationScheduler {
         if availability == PresentationAvailability::Available {
             if matches!(self.state, PresentationState::Suspended(_)) {
                 self.state = PresentationState::Queued(None);
+                self.untracked_retry_streak = 0;
                 return ActivationChange::Resumed;
             }
             return ActivationChange::None;
         }
+
+        self.untracked_retry_streak = 0;
 
         if let PresentationState::Suspended(previous) = self.state {
             self.state = PresentationState::Suspended(availability);
@@ -324,6 +334,7 @@ impl PresentationScheduler {
         let PresentationState::Rendering(timing) = self.state else {
             panic!("submission completed outside a render transaction");
         };
+        self.untracked_retry_streak = 0;
         self.state = if presentation_pending {
             PresentationState::WaitingForVblank {
                 redraw_queued: redraw_after_present,
@@ -349,6 +360,7 @@ impl PresentationScheduler {
         let PresentationState::Rendering(timing) = self.state else {
             panic!("no-damage outcome completed outside a render transaction");
         };
+        self.untracked_retry_streak = 0;
         if let RenderTiming::BeforeCallback(deadline) = timing {
             // A redraw queued during the closed callback cycle found no new
             // output damage. Keep the original deadline; replacing it would
@@ -392,6 +404,13 @@ impl PresentationScheduler {
     /// event is declared lost and scanout ownership is reclaimed.
     const RECOVERY_TIMEOUT: Duration = Duration::from_secs(3);
 
+    /// Bounded sleep before retrying a backend rejection (`EBUSY`) when no
+    /// page-flip event is currently tracked as pending. Sleeping yields the
+    /// realtime frame thread so the kernel's post-flip commit workqueue
+    /// finishes without being starved, while still landing inside the same
+    /// 120 Hz+ vblank interval.
+    const UNTRACKED_BACKEND_RETRY_BACKOFF: Duration = Duration::from_millis(1);
+
     pub fn retry_at(&mut self, not_before: Instant, wait: RetryWait) {
         assert!(
             matches!(self.state, PresentationState::Rendering(_)),
@@ -400,27 +419,49 @@ impl PresentationScheduler {
         self.state = PresentationState::Retrying { not_before, wait };
     }
 
-    /// Compute the fallback deadline for a retry outcome.
+    /// Park a failed render transaction using the backend's current pending
+    /// state and bounded exponential backoff.
     ///
-    /// When a backend flip is genuinely in flight (`RetryWait::BackendEvent`
-    /// with `backend_pending == true`), `reconcile_backend(false)` wakes the
-    /// scheduler the exact instant the page-flip event arrives. Bounding the
-    /// timer fallback to `PRESENTATION_WATCHDOG` (instead of a 1 ms floor)
-    /// stops input/Wayland wakeups during vblank from prematurely promoting
-    /// `Retrying` to `Queued` and spinning the render path while KMS still owns
-    /// scanout. When no flip is in flight (or for `RetryWait::Deadline`), pace
-    /// to one refresh interval so transient rejections recover cleanly without
-    /// busy-looping.
-    #[must_use]
-    pub fn retry_deadline(
+    /// - When a backend flip is genuinely in flight (`RetryWait::BackendEvent`
+    ///   with `backend_pending == true`), `reconcile_backend(false)` wakes the
+    ///   scheduler the exact instant the page-flip event arrives; the timer
+    ///   fallback stays at `PRESENTATION_WATCHDOG`.
+    /// - When `backend_pending == false`, no backend flip event is coming (for
+    ///   example, a transient kernel `EBUSY` right after `DRM_EVENT_FLIP_COMPLETE`
+    ///   while `i915` finishes its prior commit cleanup). Keeping
+    ///   `RetryWait::BackendEvent` would let the very next
+    ///   `reconcile_backend(false)` promote immediately to `Queued` with
+    ///   `Duration::ZERO`, spinning the realtime frame thread and starving the
+    ///   kernel commit workqueue for hundreds of milliseconds. Downgrade to
+    ///   `RetryWait::Deadline` with bounded exponential backoff
+    ///   (`1 ms -> 2 ms -> 4 ms -> ... -> refresh_interval`) so a transient
+    ///   `EBUSY` recovers inside the same vblank while a persistent rejection
+    ///   converges to once-per-refresh pacing.
+    /// - `RetryWait::Deadline` paces directly to `refresh_interval`.
+    pub fn retry(
+        &mut self,
         wait: RetryWait,
         backend_pending: bool,
         now: Instant,
         refresh_interval: Duration,
-    ) -> Instant {
+    ) {
         match wait {
-            RetryWait::BackendEvent if backend_pending => now + PRESENTATION_WATCHDOG,
-            RetryWait::BackendEvent | RetryWait::Deadline => now + refresh_interval,
+            RetryWait::BackendEvent if backend_pending => {
+                self.untracked_retry_streak = 0;
+                self.retry_at(now + PRESENTATION_WATCHDOG, RetryWait::BackendEvent);
+            }
+            RetryWait::BackendEvent => {
+                let shift = u32::from(self.untracked_retry_streak.min(6));
+                let backoff = Self::UNTRACKED_BACKEND_RETRY_BACKOFF
+                    .saturating_mul(1u32 << shift)
+                    .min(refresh_interval);
+                self.untracked_retry_streak = self.untracked_retry_streak.saturating_add(1);
+                self.retry_at(now + backoff, RetryWait::Deadline);
+            }
+            RetryWait::Deadline => {
+                self.untracked_retry_streak = 0;
+                self.retry_at(now + refresh_interval, RetryWait::Deadline);
+            }
         }
     }
 
@@ -930,9 +971,7 @@ mod tests {
         let now = Instant::now();
         let mut state = PresentationScheduler::new();
         state.begin_redraw();
-        let deadline =
-            PresentationScheduler::retry_deadline(RetryWait::BackendEvent, true, now, FRAME);
-        state.retry_at(deadline, RetryWait::BackendEvent);
+        state.retry(RetryWait::BackendEvent, true, now, FRAME);
 
         // Input or Wayland events arriving 1 ms, 5 ms, or 50 ms later while a
         // DRM flip (or initial modeset) is still in flight must NOT promote
@@ -949,6 +988,49 @@ mod tests {
         // The exact instant KMS retires the flip, reconcile_backend wakes it.
         state.reconcile_backend(false);
         assert!(state.can_redraw());
+    }
+
+    #[test]
+    fn backend_event_retry_without_pending_flip_backs_off_and_resets_after_progress() {
+        let now = Instant::now();
+        let refresh = Duration::from_millis(16);
+        let mut state = PresentationScheduler::new();
+
+        // Consecutive untracked EBUSY retries must downgrade to Deadline (never
+        // promoted by reconcile_backend(false)) and back off exponentially up
+        // to `refresh`: 1 ms -> 2 ms -> 4 ms -> 8 ms -> 16 ms -> 16 ms.
+        let mut cursor = now;
+        for expected_ms in [1, 2, 4, 8, 16, 16] {
+            state.begin_redraw();
+            state.retry(RetryWait::BackendEvent, false, cursor, refresh);
+
+            // Next iteration's `reconcile_backend(false)` must NOT spin.
+            state.reconcile_backend(false);
+            assert!(!state.can_redraw());
+
+            let expected = Duration::from_millis(expected_ms);
+            assert_eq!(
+                state.wait_timeout(Duration::from_secs(30), cursor),
+                expected
+            );
+            assert!(!state.tick(cursor + expected - Duration::from_nanos(1)));
+            assert!(!state.can_redraw());
+            state.tick(cursor + expected);
+            assert!(state.can_redraw());
+            cursor += expected;
+        }
+
+        // Once a frame succeeds, the backoff streak resets back to 1 ms.
+        state.begin_redraw();
+        state.submitted(true, false, cursor, refresh);
+        state.reconcile_backend(false);
+        state.queue_redraw();
+        state.begin_redraw();
+        state.retry(RetryWait::BackendEvent, false, cursor, refresh);
+        assert_eq!(
+            state.wait_timeout(Duration::from_secs(30), cursor),
+            Duration::from_millis(1)
+        );
     }
 
     #[test]

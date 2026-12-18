@@ -1,6 +1,6 @@
 # IPC Reference
 
-The tessera IPC is protocol version 44, carried as length-framed JSON over the
+The tessera IPC is protocol version 46, carried as length-framed JSON over the
 owner-only Unix socket at `$XDG_RUNTIME_DIR/tessera.sock`, or at
 `$TESSERA_IPC_SOCKET` when that is set (see [Socket Path](#socket-path)). Every connection starts
 with `Hello`; commands are accepted only after capability and scope checks.
@@ -902,15 +902,17 @@ the live scene and capture no screen content.
 
 | Request | Reply | Scope op | Purpose |
 |---------|-------|----------|---------|
-| `PickTarget { kind }` | `Picked { result }` | `PickTarget` | Region, pixel, window, or output picking for Screenshot and ScreenCast ([ADR-0054](../adr/0054-interactive-target-picking.md)) |
+| `PickTarget { kind }` | `Picked { result }` | `PickTarget` | Region, pixel, window, workspace (protocol 45), or output picking for Screenshot and ScreenCast ([ADR-0054](../adr/0054-interactive-target-picking.md)) |
 | `PickApp { choices, subject, last_choice }` | `AppPicked { result }` | `PickApp` | AppChooser portal: one application out of the candidates (protocol 14) |
 | `PromptSecret { title, reason }` | `SecretPrompted { result }` | `PromptSecret` | Reserved masked credential prompt; both ends zeroize their copies. The portal's vault unlock is Portal-owned and does not use it ([ADR-0112](../adr/0112-native-portal-secret-with-portal-owned-prompts.md)) (protocol 15) |
-| `PickConfirm { title, body, accept_label }` | `ConfirmPicked { result }` | `PickConfirm` | Yes/no consent dialogs (Account, DynamicLauncher, Wallpaper, future Access) (protocol 16) |
+| `PickConfirm { title, body, accept_label, remember_label }` | `ConfirmPicked { result }` | `PickConfirm` | Yes/no consent dialogs (Account, DynamicLauncher, Wallpaper, ScreenCast persistence). Optional `remember_label` (protocol 46, [ADR-0328](../adr/0328-tiered-screencast-persistence-and-revocation.md)) renders an unchecked-by-default opt-in checkbox that yields `ConfirmPickResult::ConfirmedAndRemember` when checked |
 
 `PickTarget` kinds and results: `Region` answers the dragged rectangle,
-`Pixel` the clicked point and its colour, and `Window` the clicked
-toplevel — or, on Enter or a click on empty desktop, the whole output as
-the bare `Output` result (no connector). `Output` (protocol 29,
+`Pixel` the clicked point and its colour, `Window` the clicked toplevel — or,
+on Enter or a click on empty desktop, the whole output as the bare `Output`
+result (no connector) — and `Workspace` (protocol 45) selects a workspace and
+answers `Workspace { workspace }` for offscreen `StreamTarget::Workspace`
+streaming. `Output` (protocol 29,
 [ADR-0128](../adr/0128-peer-identity-bound-built-in-scopes-and-capture-indicator.md))
 highlights the output under the cursor and answers
 `Output { connector }` with the clicked connector; Escape cancels every

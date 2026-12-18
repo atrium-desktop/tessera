@@ -251,6 +251,8 @@ pub struct ControlCenter {
     display: (f32, f32),
     pub(super) wifi_input_ssid: Option<String>,
     pub(super) wifi_input_passphrase: String,
+    pub(super) wifi_expanded_ssid: Option<String>,
+    pub(super) bluetooth_expanded_address: Option<String>,
     pub(super) cast_scanning: bool,
     /// Test-only tray contents standing in for a session bus.
     #[cfg(test)]
@@ -369,6 +371,8 @@ impl ControlCenter {
             display: (0.0, 0.0),
             wifi_input_ssid: None,
             wifi_input_passphrase: String::new(),
+            wifi_expanded_ssid: None,
+            bluetooth_expanded_address: None,
             cast_scanning: false,
             #[cfg(test)]
             test_cells: Vec::new(),
@@ -471,8 +475,12 @@ impl ControlCenter {
             Page::Wifi => {
                 self.wifi_input_ssid = None;
                 self.wifi_input_passphrase.clear();
+                self.wifi_expanded_ssid = None;
             }
-            Page::Main | Page::Bluetooth | Page::Sound => {}
+            Page::Bluetooth => {
+                self.bluetooth_expanded_address = None;
+            }
+            Page::Main | Page::Sound => {}
         }
         match page {
             Page::Wifi => out.system_actions.push(SystemAction::ScanWifi),

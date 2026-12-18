@@ -207,7 +207,7 @@ the same fixed-refresh diagnostic pass run the following commands with
 the frame TID in `FRAME_TID` and the matching compositor log in `LOG`.
 
 ```sh
-python3 scripts/overview_i915.py /sys/class/drm/card1/gt/gt0 "$FRAME_TID" \
+python3 scripts/vista_i915.py /sys/class/drm/card1/gt/gt0 "$FRAME_TID" \
     --mode all --seconds 15 --period-us 3000 > gt.jsonl
 python3 scripts/vista_pacing.py "$LOG" eDP-1 --require-completion --i915 gt.jsonl
 ```

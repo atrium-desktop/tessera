@@ -2815,6 +2815,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                 title,
                 body,
                 accept_label,
+                remember_label,
             } => {
                 // Fail-closed exactly like the other picks: `control`, a
                 // live lease, an explicit PickConfirm op (never
@@ -2830,6 +2831,9 @@ pub(super) fn drive_read_loop<H: Handler>(
                 let prompt_valid = bounded_text(&title, 256, false)
                     && bounded_text(&body, 4_096, false)
                     && accept_label
+                        .as_deref()
+                        .is_none_or(|value| bounded_text(value, 128, false))
+                    && remember_label
                         .as_deref()
                         .is_none_or(|value| bounded_text(value, 128, false));
                 let response = if !granted.control {
@@ -2853,7 +2857,7 @@ pub(super) fn drive_read_loop<H: Handler>(
                         message: "session is locked or inactive".into(),
                     }
                 } else {
-                    match handler.pick_confirm(conn_id, title, body, accept_label) {
+                    match handler.pick_confirm(conn_id, title, body, accept_label, remember_label) {
                         Ok(result) => {
                             let scope_still_allows =
                                 live_scope.resolve(handler).is_some_and(|scope| {

@@ -17,7 +17,7 @@ a scheme-tuned analytic elevation shadow. Components consume roles through
 | `Tooltip` | A one-line name bubble anchored to an owner |
 | `Dock` | The Dock bar and its collapsed capsule |
 | `Chip` | Compact floating status pills |
-| `Tile` | A cell on a panel canvas, or a reading inside the Dock body |
+| `Tile` | A cell on a panel canvas |
 
 Do not improvise new bodies per component. If none of the rows fits, extend
 `tessera-design` with a semantic role and document it here.
@@ -67,7 +67,7 @@ is deeper in dark appearance so dark solid surfaces float cleanly off dark windo
 
 | Role | Dark alpha | Light alpha | Blur | Y offset | Use |
 |------|------------|-------------|------|----------|-----|
-| `Chip` | 0.28 | 0.16 | 6 px | 3 px | Transient system readings, OSD, Skylight, loupe |
+| `Chip` | 0.28 | 0.16 | 6 px | 3 px | Skylight moments and card, `PrivacyIndicator` capsule, loupe |
 | `Tooltip` | 0.26 | 0.16 | 10 px | 5 px | Dock and Control Center hover labels |
 | `Menu` | 0.36 | 0.20 | 18 px | 8 px | Text-bearing transient surfaces: context menus, tray popovers |
 | `FloatingPanel` | 0.36 | 0.20 | 18 px | 8 px | Control Center cards, Dock live previews, window switcher |
@@ -86,10 +86,9 @@ The current role-to-component mapping:
 |-----------|------|
 | App context menu | `Menu` |
 | Dock bar and collapsed capsule | `Dock` |
-| Dock workspace pager | `Tile` (inside the Dock body) |
 | Dock hover surface | `Tooltip`, or `FloatingPanel` when it hosts live previews |
 | Window switcher | `FloatingPanel` |
-| Transient system reading | `Chip` |
+| Skylight (moments & card) and `PrivacyIndicator` | `Chip` |
 | Modal prompts and app picker | `ProminentPanel` |
 | Pivot | `ProminentPanel` |
 

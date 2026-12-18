@@ -249,8 +249,8 @@ existing decoration-aware Wayland windows as well as newly created windows.
 ## Input
 
 The `[input]` section carries the seat's device policy in three tables:
-`[input.keyboard]`, `[input.mouse]`, and `[input.touchpad]`. The command
-panel's Input tab submits the complete profile to the compositor, which
+`[input.keyboard]`, `[input.mouse]`, and `[input.touchpad]`.
+[Settings → Input](settings.md) submits the complete profile to the compositor, which
 persists it without replacing comments or unrelated sections. In a nested
 session the outer compositor owns the physical devices, so changes are saved
 for the next direct session.
@@ -901,22 +901,15 @@ generic application glyph.
 Use [Settings → Hot Zones](settings.md#hot-zones) to edit the bindings.
 Applying changes leaves the proximity and dwell values below intact.
 
-The `[hot_zones]` table binds actions to positions along all four edges and
-to individual corners ([ADR-0308](../adr/0308-adaptive-hot-zones-and-notification-placement.md)).
-Each edge adapts to its own length in logical pixels after display scaling.
-Positions run left to right across horizontal edges and top to bottom along
-vertical edges.
+The `[hot_zones]` table binds actions to continuous normalized positions along
+all four edges and to individual corners
+([ADR-0326](../adr/0326-flexible-hot-zone-placement-and-overview-preview.md)).
+Edge offsets run left to right across horizontal edges (`0.0` = start, `0.5` =
+center, `1.0` = end) and top to bottom along vertical edges, and shrink
+symmetrically to fit narrow displays without going dormant.
 
-| Edge length | Available positions in order |
-|-------------|------------------------------|
-| Below 800 | `center` |
-| 800 to 1199 | `start`, `center`, `end` |
-| 1200 to 1799 | `start`, `before`, `center`, `after`, `end` |
-| 1800 and above | `start`, `near-start`, `before`, `center`, `after`, `near-end`, `end` |
-
-A position that no longer fits stays dormant until the edge grows again.
-An unbound slot is inert and never draws. Moving the pointer within
-`proximity_px` of a bound slot fades in a thin affordance flush with the
+An unbound area is inert and never draws. Moving the pointer within
+`proximity_px` of a bound zone fades in a thin affordance flush with the
 screen edge. Only a narrow strip against the edge itself triggers, so window
 controls near a screen edge stay clickable. Every zone is silent while a
 fullscreen window owns the output or Pivot is open. A Dock zone also stands
@@ -925,24 +918,26 @@ reload.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `proximity_px` | float | `48.0` | Pointer distance in logical pixels at which a bound slot's affordance begins to appear. Must be between `12.0` and `240.0`. |
-| `hover_dwell_ms` | integer | `140` | Continuous time in milliseconds the pointer must rest in a `hover` slot's trigger strip before it fires. Must be between `20` and `2000`. |
-| `[[hot_zones.binding]]` | array of tables | see below | Explicit slot bindings. When present, the list **replaces** the default mapping entirely. |
+| `proximity_px` | float | `48.0` | Pointer distance in logical pixels at which a bound zone's affordance begins to appear. Must be between `12.0` and `240.0`. |
+| `hover_dwell_ms` | integer | `140` | Continuous time in milliseconds the pointer must rest in a `hover` zone's trigger strip before it fires. Must be between `20` and `2000`. |
+| `[[hot_zones.binding]]` | array of tables | see below | Explicit zone bindings. When present, the list **replaces** the default mapping entirely. |
 
-Each `[[hot_zones.binding]]` entry has these fields:
+Each `[[hot_zones.binding]]` entry specifies **either** `edge` (with optional
+`at`) **or** `corner`, plus a target:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `slot` | string | required | `top`, `bottom`, `left`, `right`, `top-left`, `top-right`, `bottom-left`, or `bottom-right`. |
-| `position` | string | `center` | A named position along an edge. Omit for corners. |
+| `edge` | string | omitted | `top`, `bottom`, `left`, or `right`. Mutually exclusive with `corner`. |
+| `at` | float | `0.5` | Normalized offset along `edge` in `0.0..=1.0`. Only valid with `edge`. |
+| `corner` | string | omitted | `top-left`, `top-right`, `bottom-left`, or `bottom-right`. Mutually exclusive with `edge`. |
 | `target` | string | required | The primary action. |
 | `secondary` | string | omitted | A different action for right-click. Requires a click trigger. |
 | `trigger` | string | the target's default | `hover` fires after `hover_dwell_ms`; `click` fires on a press and release inside the trigger strip without dragging. |
 
-| Target | Allowed slots | Default trigger | Effect |
-|--------|---------------|-----------------|--------|
-| `dock` | edges only | `hover` | Reveals the Dock on the slot's edge. |
-| `skylight` | any | `click` | Mounts Skylight: its moments appear beside the slot, and a click opens or closes its card (time, workspace, readings). |
+| Target | Allowed places | Default trigger | Effect |
+|--------|----------------|-----------------|--------|
+| `dock` | edges only | `hover` | Reveals the Dock on the zone's edge. |
+| `skylight` | any | `click` | Mounts Skylight: its moments appear at the mount, and a click opens or closes its card (time, workspace, battery). |
 | `vista` | any | `click` | Toggles the Vista (window and workspace view). |
 | `control-center` | any | `click` | Opens Control Center. |
 | `notifications` | any | `click` | Opens notification history. |
@@ -950,39 +945,41 @@ Each `[[hot_zones.binding]]` entry has these fields:
 | `pivot` | any | `click` | Toggles Pivot. |
 
 Without explicit bindings, the defaults follow `[dock] position`. The Dock
-takes its own edge, and Skylight takes `top`, or `bottom` when the dock
-is on top. Overview takes `top-left` and Show Desktop takes `bottom-right`.
-The `after` position on the top edge (right-of-center, 2/3 along 1200–1799 px
-edges) hosts the shared mapping. Left-click opens Control Center and right-click
-opens Notifications. Resting the pointer on the trigger for 450 ms reveals a hint.
+takes its own edge at `0.5`, and Skylight takes `top` at `0.5` (or `bottom`
+when the dock is on top). Vista takes `top-left` and Show Desktop takes
+`bottom-right`. The top edge at `at = 0.85` hosts the shared mapping:
+left-click opens Control Center and right-click opens Notifications. Resting
+the pointer on the trigger for 450 ms reveals a hint.
 
 Each sheet follows its first primary binding, then its first secondary
-binding, with the top `after` slot as the fallback. Edge slots center the sheet
-on their trigger tab and clamp it within reserved bounds; corner slots hug the
+binding, with the top-end fallback. Edge zones center the sheet on their
+trigger tab and clamp it within reserved bounds; corner zones hug the
 corner. This placement applies to keyboard shortcuts too. Banners always follow
 Notifications. To separate the sheets, give each a primary binding on the desired edge.
 
-Validation rejects duplicate positions on the same edge, duplicate corners,
-multiple Dock bindings and unsupported targets. A Dock binding on another
-edge moves the Dock there when summoned. Omitting the Dock leaves an
-autohidden Dock without a pointer trigger. Set `binding = []` under
-`[hot_zones]` to disable all perimeter triggers.
+Validation rejects entries that set both or neither of `edge`/`corner`,
+out-of-range `at` values, duplicate corners, multiple Dock bindings, and
+unsupported targets. A Dock binding on another edge moves the Dock there when
+summoned. Omitting the Dock leaves an autohidden Dock without a pointer
+trigger. Set `binding = []` under `[hot_zones]` to disable all perimeter
+triggers.
 
 This example keeps the bottom Dock and places both sheets at the top right.
 
 ```toml
 [[hot_zones.binding]]
-slot = "bottom"
+edge = "bottom"
+at = 0.5
 target = "dock"
 
 [[hot_zones.binding]]
-slot = "top"
-position = "end"
+edge = "top"
+at = 0.85
 target = "control-center"
 secondary = "notifications"
 
 [[hot_zones.binding]]
-slot = "top-right"
+corner = "top-right"
 target = "control-center"
 secondary = "notifications"
 ```
@@ -990,14 +987,19 @@ secondary = "notifications"
 ## Status readings
 
 The display-only status HUD was removed (ADR-0213): the top of the screen
-belongs to windows. Its readings now live where the question is asked.
+belongs to windows. Its readings now live in **Skylight** ([ADR-0312](../adr/0312-glance-hud-moments-and-a-clicked-card.md),
+[ADR-0327](../adr/0327-component-owned-motion-and-skylight-privacy-fusion.md))
+and the Control Center:
 
-- **Workspace position** is the Dock's leading reading cell. It appears with the
-  Dock itself, so it answers "which desktop am I on" at the moment a user reaches
-  for the Dock instead of occupying a band above every window all day.
-- **Charge, link state, and device state** are transient system readings
-  (ADR-0214): a small surface above the Dock, shown for a couple of seconds when
-  a value changes. It captures no pointer and no keyboard and keeps no history.
+- **Skylight** mounts at its configured Hot Zone (top-center by default). It
+  shows brief, non-interactive moments when volume, brightness, workspace,
+  battery, or media state changes, and opens a compact card (time, date,
+  workspace dots, icon-only battery gauge and percentage) on click or
+  double-tap `Super`.
+- **Privacy indicator** ([ADR-0313](../adr/0313-privacy-indicator-outranks-every-presentation.md),
+  [ADR-0327](../adr/0327-component-owned-motion-and-skylight-privacy-fusion.md))
+  sits centered on Skylight's mount as its non-collapsed resting state whenever
+  screen capture, casting, microphone capture, or desktop control is live.
 - **Notification history** opens with `Super+N`. The tray and quick settings
   live in Control Center (`Super+S` or a four-finger touchpad swipe down).
   See [Key Bindings](#key-bindings) and [System Shortcuts](keyboard-shortcuts.md).
@@ -1215,6 +1217,7 @@ Letters (`a`–`z`, lowercased), digits (`0`–`9`), and the common controls:
 | `home`, `end` | Home, End |
 | `pageup`, `pgup`, `pagedown`, `pgdn` | Page Up / Down |
 | `delete`, `del` | Delete |
+| `print`, `prtsc`, `snapshot` | Print Screen |
 | `f1` … `f12` | Function keys |
 
 ### Action Names
@@ -1222,7 +1225,8 @@ Letters (`a`–`z`, lowercased), digits (`0`–`9`), and the common controls:
 | Name | Aliases | Effect |
 |------|---------|--------|
 | `pivot` | `togglepivot`, `prism`, `toggleprism`, `spotlight`, `launcher`, `togglelauncher`, `apps` | Open or close the Pivot system intent surface (ADR-0151) |
-| `vista` | `toggleoverview` | Open or close the Vista (window and workspace view) |
+| `skylight` | `toggleskylight`, `show_skylight` | Show or toggle Skylight |
+| `vista` | `togglevista` | Open or close the Vista (window and workspace view) |
 | `control_center` | `controlcenter` | Open or close the Control Center (quick controls, detail pages, tray) |
 | `notifications` | — | Open or close notification history |
 | `close` | `closefocused` | Close the focused toplevel |
@@ -1233,6 +1237,9 @@ Letters (`a`–`z`, lowercased), digits (`0`–`9`), and the common controls:
 | `fullscreen` | `toggle_fullscreen`, `togglefullscreen` | Toggle the focused toplevel between fullscreen and its prior state |
 | `always_on_top` | `alwaysontop`, `toggle_always_on_top`, `pin_window` | Keep the focused toplevel above ordinary windows, or release it |
 | `screenshot` | `snapshot`, `prtsc` | Open the interactive screenshot region selector |
+| `annotation` | `annotate`, `toggle_annotation` | Toggle the screen annotation overlay |
+| `clear_annotation` | `annotation_clear` | Clear all strokes from the screen annotation overlay |
+| `destroy_annotation` | `annotation_destroy`, `close_annotation` | Close and destroy the screen annotation overlay |
 | `lock` | `lockscreen`, `lock_screen` | Secure the session with the first-party lock screen |
 | `quit` | `exit` | Quit the compositor |
 
@@ -1259,6 +1266,9 @@ configured:
 | `Super+Shift+T` | `always_on_top` |
 | `Super+L` | `lock` |
 | `Print` | `screenshot` |
+| `Super+Shift+A` | `annotation` |
+| `Super+Shift+Backspace` | `clear_annotation` |
+| `Super+Ctrl+Shift+A` | `destroy_annotation` |
 | `Super+Ctrl+Q` | `quit` |
 | `Super+Shift+Return` | `quit` |
 
@@ -1324,7 +1334,7 @@ swipe's dominant direction selects the direction inside the action.
 | `workspace_switch` | `workspaces`, `workspace` | Horizontal: swipe left switches to the next workspace, right to the previous one |
 | `window_cycle` | `cycle_windows`, `windows`, `switcher` | Vertical: swipe up focuses the next toplevel on the current workspace, down the previous one; the live switcher stays open until the gesture ends |
 | `control_center` | `controlcenter` | Vertical: swipe down opens the Control Center, up closes it; fires once per gesture |
-| `vista` | `window_overview`, `picker` | Vertical swipes move Vista with your fingers. Swipe up to open or down to close. Reversing before halfway or cancelling restores the initial state. |
+| `vista` | `window_vista`, `picker` | Vertical swipes move Vista with your fingers. Swipe up to open or down to close. Reversing before halfway or cancelling restores the initial state. |
 | `none` | `unbind`, `disabled` | Consume the swipe without acting; shadows the built-in default on this axis |
 
 ### Default Gesture Bindings
@@ -1345,7 +1355,7 @@ ADR-0119. Re-add that binding (shadowing the Control Center default) with:
 [[gesture]]
 fingers = 4
 axis = "vertical"
-action = "overview"
+action = "vista"
 ```
 
 ## Input Method

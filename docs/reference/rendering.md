@@ -88,15 +88,15 @@ Every condition in this table must hold for the direct plan.
 |------|--------------------|
 | Scene | Exactly one client dma-buf surface is visible and it is the single toplevel surface |
 | Other buffers | No SHM client surface, popup, subsurface, protocol overlay, or second dma-buf surface is visible |
-| Coverage | Buffer dimensions exactly match the physical presentation domain and its origin is `(0, 0)` |
+| Coverage | Buffer dimensions match the physical presentation domain (mode-sized direct scanout geometry, [ADR-0324](../adr/0324-page-flip-receipts-over-crtc-out-fences-and-direct-scanout-geometry.md)) and its origin is `(0, 0)` |
 | Geometry | Buffer transform is normal. An active `wp_viewport` is allowed only as an identity mapping: its source covers the complete physical buffer at `(0, 0)` and its destination equals the complete logical output |
 | Opacity | The format has no alpha channel, or the declared opaque region covers the complete logical surface. The logical surface is the viewport destination where one is set, otherwise the viewport source size, otherwise the buffer dimensions divided by the buffer scale |
-| Shell | No visible shell pixels, overview, window switcher, or transition requires composition. Chrome stands down when a client owns the output (ADR-0183), so a window that fills the output does not block itself. |
+| Shell | No visible shell pixels, `PrivacyIndicator` ([ADR-0313](../adr/0313-privacy-indicator-outranks-every-presentation.md)), `WorkspaceGlowFilter` ([ADR-0315](../adr/0315-minimalist-cool-white-workspace-edge-glow.md)), `ScreenAnnotation` ([ADR-0316](../adr/0316-live-screen-annotation-glass.md)), overview, window switcher, or transition requires composition. Ordinary chrome stands down when a client owns the output (ADR-0183), so a window that fills the output does not block itself. |
 | Capture | No frame capture, screenshot freeze, or Interaction Domain capture is pending |
 | Session | The session is unlocked and the presentation target is active |
 | Cursor | The cursor is hidden or every active output has a compatible hardware cursor plane |
 | KMS format | Every active primary plane accepts the client format and modifier |
-| Synchronization | An explicit acquire fence is present only when every active primary plane supports `IN_FENCE_FD` |
+| Synchronization | Explicit acquire fences use `IN_FENCE_FD` when supported; page-flip completion receipts use CRTC `OUT_FENCE_PTR` ([ADR-0324](../adr/0324-page-flip-receipts-over-crtc-out-fences-and-direct-scanout-geometry.md)) with two-slot staged DMA-BUF pacing and minimal `FB_ID`-only atomic async flips ([ADR-0325](../adr/0325-two-slot-staged-dmabuf-and-minimal-atomic-async-scanout.md)) |
 | Atomic commit | The kernel accepts the complete atomic plane request |
 
 Client damage does not by itself block direct scanout. Damage regions are

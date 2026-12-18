@@ -52,7 +52,7 @@ dev = []
 [tessera-control]
 normal = ["serde", "serde_json", "tessera-authority", "tessera-config", "tessera-desktop", "tessera-env", "tessera-i18n", "tessera-ipc", "tessera-launch-services", "tessera-primitives", "tessera-protocol", "zeroize"]
 build = []
-dev = ["tempfile"]
+dev = []
 
 [tessera-config]
 normal = ["libc", "serde", "tessera-desktop", "tessera-network", "tessera-primitives", "toml", "toml_edit"]
@@ -91,7 +91,7 @@ dev = []
 [tessera-network]
 normal = ["libc", "serde", "serde_json", "tessera-desktop", "zeroize"]
 build = []
-dev = ["tempfile"]
+dev = []
 
 # The system-side network service. The compositor never depends on this package;
 # `check-boundaries` enforces that only the daemon and its tests see it.
@@ -160,7 +160,7 @@ dev = ["tessera-composite"]
 # the subscriber (ADR-0079, ADR-0230, ADR-0232).
 normal = ["libc", "log", "serde", "serde_json", "tessera-authority", "tessera-desktop", "tessera-primitives", "tessera-wayland-protocols", "xkbcommon"]
 build = ["pkg-config"]
-dev = ["proptest", "tempfile", "tessera-test-support", "wayland-client", "wayland-protocols", "wayland-scanner"]
+dev = ["proptest", "tempfile", "wayland-client", "wayland-protocols", "wayland-scanner"]
 
 # Tessera-owned native graphics on the Optics gfx public RHI (ADR-0262).
 [tessera-material]

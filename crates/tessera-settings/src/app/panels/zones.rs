@@ -482,7 +482,6 @@ impl Editor {
         false
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn paint(
         &mut self,
         c: &CanvasCommands<'_>,
@@ -789,7 +788,6 @@ fn mini_sheet_rect(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn paint_vista_scene(
     c: &CanvasCommands<'_>,
     s: Rect,

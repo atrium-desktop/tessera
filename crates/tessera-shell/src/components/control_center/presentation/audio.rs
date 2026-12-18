@@ -24,6 +24,10 @@
 //! graph, so it is true for a browser tab or an agent session alike — chrome
 //! never infers it from its own bookkeeping.
 
+use super::detail::{
+    DETAIL_BADGE_SIZE, DETAIL_ROW_H, DetailHeaderOpts, render_detail_header, render_leading_badge,
+    render_section_heading,
+};
 use super::*;
 use tessera_design::icons::Glyph;
 use tessera_desktop::system::{AudioInputKind, AudioOutputKind};
@@ -84,30 +88,54 @@ impl ControlCenter {
                                     self.render_microphone_fader(
                                         f, area, i18n, &hud, type_scale, &status, out,
                                     );
-                                    render_section(
+                                    render_section_heading(
                                         f,
                                         area.w,
                                         i18n.text(Message::Output),
-                                        type_scale,
                                         &hud,
+                                        type_scale,
                                     );
-                                    render_output_rows(
-                                        f, area, i18n, &hud, type_scale, &status, out,
+                                    render_audio_device_rows(
+                                        f,
+                                        area,
+                                        i18n,
+                                        &hud,
+                                        type_scale,
+                                        &status.audio_outputs,
+                                        "tessera-audio-output",
+                                        |d| d.name.as_str(),
+                                        |d| d.description.as_str(),
+                                        |d| d.is_default,
+                                        |d| audio_output_icon(d.kind),
+                                        ControlCenter::audio_output_intent,
+                                        out,
                                     );
                                     // The input list is only worth a heading of
                                     // its own when there is a choice to make;
                                     // with one microphone the fader above
                                     // already names it.
                                     if status.has_audio_input_choice() {
-                                        render_section(
+                                        render_section_heading(
                                             f,
                                             area.w,
                                             i18n.text(Message::Inputs),
-                                            type_scale,
                                             &hud,
+                                            type_scale,
                                         );
-                                        render_input_rows(
-                                            f, area, i18n, &hud, type_scale, &status, out,
+                                        render_audio_device_rows(
+                                            f,
+                                            area,
+                                            i18n,
+                                            &hud,
+                                            type_scale,
+                                            &status.audio_inputs,
+                                            "tessera-audio-input",
+                                            |d| d.name.as_str(),
+                                            |d| d.description.as_str(),
+                                            |d| d.is_default,
+                                            |d| audio_input_icon(d.kind),
+                                            ControlCenter::audio_input_intent,
+                                            out,
                                         );
                                     }
                                 });
@@ -127,40 +155,22 @@ impl ControlCenter {
         type_scale: TypeScale,
         out: &mut ChromeEvents,
     ) {
-        let hud = *hud;
-        // Header row: [< Back] Title
-        f.row()
-            .with_opts(&LayoutOpts {
-                width: area.w,
-                height: 36.0,
-                cross: Align::Center,
-                gap: 8.0,
-                ..Default::default()
-            })
-            .show(|f| {
-                let (back_resp, _) = f
-                    .row()
-                    .with_opts(&LayoutOpts {
-                        width: 80.0,
-                        height: 36.0,
-                        corner_radii: optics_ui::CornerRadii::uniform(10.0),
-                        padding: optics_ui::Insets::all(6.0),
-                        gap: 4.0,
-                        bg: hud.surface_recessed,
-                        cross: Align::Center,
-                        ..Default::default()
-                    })
-                    .id_label("tessera-audio-back-btn", i18n.text(Message::Back))
-                    .show(|f| {
-                        f.icon(Icon::ChevronLeft, 16.0);
-                        display_label(f, i18n.text(Message::Back), type_scale.body);
-                    });
-                if back_resp.clicked {
-                    self.show_page(Page::Main, out);
-                }
-                f.spacer(4.0);
-                display_label(f, i18n.text(Message::Sound), type_scale.headline);
-            });
+        let header = render_detail_header(
+            f,
+            area.w,
+            DetailHeaderOpts {
+                back_id: "tessera-audio-back-btn",
+                back_label: i18n.text(Message::Back),
+                title: i18n.text(Message::Sound),
+                refresh: None,
+                power: None,
+            },
+            hud,
+            type_scale,
+        );
+        if header.back_clicked {
+            self.show_page(Page::Main, out);
+        }
     }
 
     /// The capture fader: level, mute, and the microphone currently in use.
@@ -186,7 +196,7 @@ impl ControlCenter {
         }
         if let Some(input) = status.default_audio_input() {
             let name = ellipsize(f, &input.description, type_scale.footnote, area.w);
-            render_section(f, area.w, &name, type_scale, hud);
+            render_section_heading(f, area.w, &name, hud, type_scale);
         }
         let microphone = render_horizontal_fader(
             f,
@@ -259,41 +269,26 @@ fn render_capture_banner(
         });
 }
 
-/// One section heading inside the Sound page.
-fn render_section(
-    f: &mut Frame,
-    width: f32,
-    title: &str,
-    type_scale: TypeScale,
-    hud: &ControlCenterColors,
-) {
-    f.set_theme(themes::hud(hud).with_fg(hud.text_muted));
-    f.row()
-        .with_opts(&LayoutOpts {
-            width,
-            height: 20.0,
-            cross: Align::Center,
-            ..Default::default()
-        })
-        .show(|f| {
-            display_label(f, title, type_scale.footnote);
-        });
-}
-
-/// The playback-device rows (ADR-0215).
-fn render_output_rows(
+/// Render a playback-device (ADR-0215) or capture-device (ADR-0216) list.
+fn render_audio_device_rows<T>(
     f: &mut Frame,
     area: Rect,
     i18n: &Localizer,
     hud: &ControlCenterColors,
     type_scale: TypeScale,
-    status: &SystemStatus,
+    devices: &[T],
+    id_prefix: &str,
+    key_of: impl Fn(&T) -> &str,
+    description_of: impl Fn(&T) -> &str,
+    is_default_of: impl Fn(&T) -> bool,
+    icon_of: impl Fn(&T) -> optics_ui::IconId,
+    intent_of: impl Fn(&T) -> Option<SystemAction>,
     out: &mut ChromeEvents,
 ) {
-    if status.audio_outputs.is_empty() {
+    if devices.is_empty() {
         // No inventory is not "no hardware": it means no sound server answered.
         // Saying so keeps the empty page honest instead of implying the machine
-        // has no speakers.
+        // has no speakers or microphones.
         render_empty_note(f, area, i18n, hud, type_scale);
         return;
     }
@@ -306,35 +301,42 @@ fn render_output_rows(
         })
         .show(|f| {
             f.for_each(
-                &status.audio_outputs,
-                |output| output.name.as_str(),
-                |f, output| {
-                    let is_default = output.is_default;
+                devices,
+                |d| key_of(d),
+                |f, device| {
+                    let is_default = is_default_of(device);
+                    let description = description_of(device);
                     let (border, border_width) = hud.tile_border(is_default);
                     let (row, _) = f
                         .row()
                         .with_opts(&LayoutOpts {
                             width: area.w,
-                            height: 44.0,
-                            padding: optics_ui::Insets::all(8.0),
+                            height: DETAIL_ROW_H,
+                            padding: optics_ui::Insets::xy(10.0, 7.0),
                             corner_radii: optics_ui::CornerRadii::uniform(12.0),
-                            bg: hud.surface_recessed,
+                            bg: if is_default {
+                                hud.selection_surface
+                            } else {
+                                hud.surface_recessed
+                            },
                             border,
                             border_width,
                             cross: Align::Center,
-                            gap: 8.0,
+                            gap: 10.0,
                             ..Default::default()
                         })
-                        .id_label("tessera-audio-output", &output.description)
+                        .id_label(id_prefix, description)
                         .show(|f| {
-                            f.set_theme(themes::hud(hud).with_fg(if is_default {
-                                hud.accent
-                            } else {
-                                hud.text
-                            }));
-                            f.icon(audio_output_icon(output.kind), 18.0);
+                            render_leading_badge(f, icon_of(device), is_default, hud);
                             f.set_theme(themes::hud(hud).with_fg(hud.text));
-                            display_label(f, &output.description, type_scale.body);
+                            let label_w = (area.w
+                                - 20.0
+                                - DETAIL_BADGE_SIZE
+                                - 10.0
+                                - if is_default { 26.0 } else { 0.0 })
+                            .max(48.0);
+                            let desc = ellipsize(f, description, type_scale.body, label_w);
+                            display_label(f, &desc, type_scale.body);
                             f.flex(1.0);
                             f.spacer(0.0);
                             if is_default {
@@ -345,76 +347,7 @@ fn render_output_rows(
                             }
                         });
                     if row.clicked
-                        && let Some(action) = ControlCenter::audio_output_intent(output)
-                    {
-                        out.system_actions.push(action);
-                    }
-                },
-            );
-        });
-}
-
-/// The capture-device rows (ADR-0216).
-fn render_input_rows(
-    f: &mut Frame,
-    area: Rect,
-    i18n: &Localizer,
-    hud: &ControlCenterColors,
-    type_scale: TypeScale,
-    status: &SystemStatus,
-    out: &mut ChromeEvents,
-) {
-    if status.audio_inputs.is_empty() {
-        render_empty_note(f, area, i18n, hud, type_scale);
-        return;
-    }
-    f.column()
-        .with_opts(&LayoutOpts {
-            width: area.w,
-            gap: 8.0,
-            cross: Align::Stretch,
-            ..Default::default()
-        })
-        .show(|f| {
-            f.for_each(
-                &status.audio_inputs,
-                |input| input.name.as_str(),
-                |f, input| {
-                    let is_default = input.is_default;
-                    let (border, border_width) = hud.tile_border(is_default);
-                    let (row, _) = f
-                        .row()
-                        .with_opts(&LayoutOpts {
-                            width: area.w,
-                            height: 44.0,
-                            padding: optics_ui::Insets::all(8.0),
-                            corner_radii: optics_ui::CornerRadii::uniform(12.0),
-                            bg: hud.surface_recessed,
-                            border,
-                            border_width,
-                            cross: Align::Center,
-                            gap: 8.0,
-                            ..Default::default()
-                        })
-                        .id_label("tessera-audio-input", &input.description)
-                        .show(|f| {
-                            f.set_theme(themes::hud(hud).with_fg(if is_default {
-                                hud.accent
-                            } else {
-                                hud.text
-                            }));
-                            f.icon(audio_input_icon(input.kind), 18.0);
-                            f.set_theme(themes::hud(hud).with_fg(hud.text));
-                            display_label(f, &input.description, type_scale.body);
-                            f.flex(1.0);
-                            f.spacer(0.0);
-                            if is_default {
-                                f.set_theme(themes::hud(hud).with_fg(hud.accent));
-                                f.icon(optics_ui::Icon::Check, 16.0);
-                            }
-                        });
-                    if row.clicked
-                        && let Some(action) = ControlCenter::audio_input_intent(input)
+                        && let Some(action) = intent_of(device)
                     {
                         out.system_actions.push(action);
                     }

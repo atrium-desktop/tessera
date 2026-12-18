@@ -3,7 +3,7 @@
 Status: **Partial**.
 
 Current tests in `tessera-design` enforce exact token values and relationships,
-and `tessera-ui` tests shared geometry, state calculations, and motion math.
+and `tessera-shell` / `optics-ui` test shared geometry, state calculations, and motion math.
 There is no complete design lint, automated WCAG suite, component visual
 catalog, or token-coverage report.
 
@@ -12,7 +12,7 @@ catalog, or token-coverage report.
 | Gate | Purpose | Current status |
 |-----|---------|----------------|
 | Token invariant tests | Preserve role values and cross-appearance relationships | Adopted in `tessera-design` |
-| Component behavior tests | Preserve geometry, motion, and interaction calculations | Partial across `tessera-ui` and consumers |
+| Component behavior tests | Preserve geometry, motion, and interaction calculations | Partial across `tessera-shell`, `tessera-settings`, and `optics-ui` |
 | Design lint | Reject literals or variants that bypass an adopted role | Not implemented |
 | Accessibility tests | Check semantics, keyboard paths, focus, targets, and contrast | Partial and mostly manual |
 | Visual regression | Compare deterministic component and material scenarios | Material-specific harnesses only |

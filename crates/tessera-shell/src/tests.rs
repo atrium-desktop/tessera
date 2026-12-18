@@ -1864,6 +1864,7 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
             title: "Confirm".into(),
             body: "Proceed?".into(),
             accept_label: None,
+            remember_label: None,
             style: crate::component::ConfirmPickStyle::YesNo,
         });
         shell.prepare_frame(&input_at(display, dt, center));

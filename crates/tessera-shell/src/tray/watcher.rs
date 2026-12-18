@@ -410,13 +410,7 @@ pub(super) fn spawn(wake: Box<dyn Fn() + Send + Sync>) -> Option<TrayHandle> {
 
     let (tx, rx) = mpsc::sync_channel::<TrayCommand>(64);
 
-    // MessageStream::next blocks while holding the connection's transport
-    // lock. Commands need their own transport even when no signals arrive.
-    let command_conn = Connection::session()
-        .map_err(|error| {
-            log::warn!("tray: cannot connect the command worker: {error}");
-        })
-        .ok()?;
+    let command_conn = conn.clone();
     let signal_shared = Arc::clone(&shared);
     let spawned_signals = thread::Builder::new()
         .name("sni-tray-signals".to_string())

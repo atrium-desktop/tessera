@@ -11,7 +11,7 @@ D-Bus as needed.
 | Item | Value |
 |------|-------|
 | Source repository | `https://github.com/atrium-desktop/xdg-desktop-portal-atrium` |
-| Release compatibility | Portal speaks Tessera IPC protocol 45 and negotiates down to 24. The [Portal compatibility reference](https://github.com/atrium-desktop/xdg-desktop-portal-atrium/blob/main/docs/reference/compatibility.md) lists the exact Tessera releases each Portal line serves and is authoritative |
+| Release compatibility | Portal speaks Tessera IPC protocol 46 and negotiates down to 24. The [Portal compatibility reference](https://github.com/atrium-desktop/xdg-desktop-portal-atrium/blob/main/docs/reference/compatibility.md) lists the exact Tessera releases each Portal line serves and is authoritative |
 | Distribution package | `xdg-desktop-portal-atrium` |
 | Backend executable | `/usr/libexec/xdg-desktop-portal-atrium` by default; distributions may configure `libexecdir` |
 | FileChooser prompter | `/usr/libexec/atrium-portal-prompter` by default; distributions may configure `libexecdir` |
@@ -24,6 +24,8 @@ D-Bus as needed.
 | D-Bus activation | `/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.atrium.service` |
 | Screenshot cache | `$XDG_CACHE_HOME/xdg-desktop-portal-atrium/`, falling back to `$XDG_RUNTIME_DIR/xdg-desktop-portal-atrium/` |
 | Secret vault | `$XDG_DATA_HOME/tessera/secrets/` |
+| ScreenCast restore store | `$XDG_DATA_HOME/atrium-portal/screencast-restore.json` (schema v2, `0600`) |
+| ScreenCast management interface | `org.atrium.Portal.ScreenCastPermissions` at `/org/atrium/Portal/ScreenCastPermissions` (`List`, `Revoke`, `RevokeAll`) |
 
 Per-user discovery paths are
 `$XDG_DATA_HOME/xdg-desktop-portal/portals/`,
@@ -53,7 +55,7 @@ full-stack backend: all advertised interfaces are served natively by
 |-------------------|---------|----------------------------|
 | `org.freedesktop.impl.portal.Settings` | 1 | Exposes standardized appearance keys and a curated `org.gnome.desktop.interface` projection from the compositor's effective settings snapshot. The public frontend supplies Settings v2 and `ReadOne`. |
 | `org.freedesktop.impl.portal.Screenshot` | 3 | Supports area selection, color picking, and consent-checked legacy output capture. |
-| `org.freedesktop.impl.portal.ScreenCast` | 6 | Supports one monitor stream, hidden cursor mode, and stable `pipewire-serial` values. The compositor exposes the session-scoped virtual-extend-output primitives (`CreateVirtualOutput`/`ResizeVirtualOutput`/`DestroyVirtualOutput`) and output streams ([ADR-0186](../adr/0186-session-scoped-virtual-extend-outputs-and-offscreen-output-streaming.md)) that a `SourceType::VIRTUAL` request builds on; the backend must adopt them before it advertises virtual sources. Device discovery (mDNS/DNS-SD or Wi-Fi Direct P2P), signalling, and video encoding are the backend's responsibility, never the compositor's ([ADR-0188](../adr/0188-out-of-process-casting-and-discovery-service.md)). |
+| `org.freedesktop.impl.portal.ScreenCast` | 6 | Supports monitor, workspace (protocol 45), and window streams, hidden cursor mode, stable `pipewire-serial` values, and tiered `restore_token` persistence ([ADR-0328](../adr/0328-tiered-screencast-persistence-and-revocation.md)): `persist_mode = 1` (in-memory application lifetime for monitor, workspace, or exact live `WindowId`) and `persist_mode = 2` (on-disk revocable for monitor and workspace after explicit `PickConfirm` checkbox opt-in; windows never persist to disk). Persisted grants are audited and revoked over `org.atrium.Portal.ScreenCastPermissions` (`Settings → Privacy`), which never exposes raw tokens and immediately closes live sessions backed by a revoked grant. The compositor also exposes session-scoped virtual-extend-output primitives ([ADR-0186](../adr/0186-session-scoped-virtual-extend-outputs-and-offscreen-output-streaming.md)). Device discovery, signalling, and video encoding remain outside the compositor ([ADR-0188](../adr/0188-out-of-process-casting-and-discovery-service.md)). |
 | `org.freedesktop.impl.portal.Secret` | 1 | Returns an HKDF-derived application secret from the encrypted Tessera vault. The raw vault master key does not cross D-Bus. |
 | `org.freedesktop.impl.portal.Lockdown` | current seven-property ABI | Exposes all seven read-write, process-resident properties. |
 | `org.freedesktop.impl.portal.FileChooser` | current backend ABI | Handles open, save, directory, and multiple-file flows in a supervised one-shot GTK4 process. No path crosses compositor IPC. |

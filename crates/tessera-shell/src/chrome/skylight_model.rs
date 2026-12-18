@@ -1,23 +1,20 @@
-//! What the Skylight HUD reads and how it draws it (ADR-0312).
+//! What the Skylight HUD reads and how it draws it (ADR-0312, ADR-0327).
 //!
 //! The HUD has one body at its Hot Zone mount that appears in two forms: a
 //! **moment**, a single reading raised by a change (the old system OSD, a
 //! workspace switch), and the **card**, a summary opened on demand. This
 //! module holds the model both forms read, the geometry that places them
-//! against the mount, and the marks they draw. Privacy state is not here: it
-//! belongs to the always-on [`super::PrivacyIndicator`] (ADR-0313), which sits
-//! beside the HUD's largest form.
+//! against the mount, the shared resting privacy capsule geometry (ADR-0327),
+//! and the marks they draw.
 
 use optics_ui::{Align, Color, CornerRadii, Frame, LabelOpts, LayoutOpts, Rect};
 use tessera_design::icons::Glyph;
 use tessera_design::{Design, SettingsColors, materials};
 use tessera_desktop::dock::DockPosition;
 use tessera_desktop::hot_zone::{Corner, HotZoneBinding, HotZonePlace, edge_center_for_offset};
-use tessera_desktop::system::{
-    BatteryTime, BluetoothKind, NetworkState, SystemStatus, WifiLinkState,
-};
+use tessera_desktop::system::{BluetoothKind, NetworkState, SystemStatus, WifiLinkState};
 use tessera_desktop::workspace::{OutputSnapshot, WorkspaceSnapshot};
-use tessera_i18n::{Localizer, Message};
+use tessera_i18n::Localizer;
 
 use crate::component::{OsdKind, OsdParams};
 
@@ -51,8 +48,141 @@ pub(super) const DOT_GAP: f32 = 6.0;
 /// More workspaces than this read as `3/9` instead of dots.
 pub(super) const MAX_DOTS: usize = 9;
 
-/// A held battery at or above this level reads as charged, not plugged in.
-const CHARGED_BATTERY: u8 = 95;
+/// Shared geometry for the always-on privacy capsule (ADR-0313, ADR-0327).
+pub(super) const PRIVACY_DOT: f32 = 8.0;
+pub(super) const PRIVACY_DOT_GAP: f32 = 5.0;
+pub(super) const PRIVACY_PAD: f32 = 5.0;
+pub(super) const PRIVACY_HEIGHT: f32 = PRIVACY_DOT + PRIVACY_PAD * 2.0;
+pub(super) const PRIVACY_CONTROL_WIDTH: f32 = 102.0;
+/// Breathing clearance between the fused privacy capsule and Skylight content.
+const PRIVACY_SLOT_CLEARANCE: f32 = 4.0;
+
+/// Live privacy state shared by [`super::PrivacyIndicator`] and
+/// [`super::Skylight`] so both resolve the exact same resting capsule box.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct PrivacyState {
+    pub(super) screen: bool,
+    pub(super) microphone: bool,
+    pub(super) desktop_control: bool,
+}
+
+impl PrivacyState {
+    pub(super) fn from_status(status: &SystemStatus, desktop_control: bool) -> Self {
+        Self {
+            screen: status.capture_streams > 0 || status.cast_streams > 0,
+            microphone: status.microphone_active,
+            desktop_control,
+        }
+    }
+
+    pub(super) fn dot_count(self) -> usize {
+        usize::from(self.screen) + usize::from(self.microphone)
+    }
+
+    pub(super) fn is_active(self) -> bool {
+        self.desktop_control || self.dot_count() > 0
+    }
+
+    /// The dots to draw, screen first.
+    pub(super) fn tones(self) -> impl Iterator<Item = Tone> {
+        [
+            self.screen.then_some(Tone::Critical),
+            self.microphone.then_some(Tone::Warning),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    pub(super) fn capsule_size(self, display: (f32, f32)) -> Option<(f32, f32)> {
+        if !self.is_active() || display.0 <= 0.0 || display.1 <= 0.0 {
+            return None;
+        }
+        let n = self.dot_count() as f32;
+        let w = (PRIVACY_PAD * 2.0
+            + n * PRIVACY_DOT
+            + (n - 1.0).max(0.0) * PRIVACY_DOT_GAP
+            + if self.desktop_control {
+                PRIVACY_CONTROL_WIDTH
+            } else {
+                0.0
+            })
+        .min(display.0);
+        Some((w, PRIVACY_HEIGHT))
+    }
+
+    /// The resting privacy capsule box, centered on Skylight's Hot Zone mount.
+    pub(super) fn capsule_rect(
+        self,
+        mount: Option<HotZoneBinding>,
+        display: (f32, f32),
+    ) -> Option<Rect> {
+        let size = self.capsule_size(display)?;
+        Some(Anchor::resolve(mount, display).place(size, display))
+    }
+}
+
+/// Extra `(top, right, bottom, left)` padding reserved inside an expanded
+/// Skylight form so the centered privacy capsule sits cleanly without
+/// overlapping text or icons.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct SlotInsets {
+    pub(super) top: f32,
+    pub(super) right: f32,
+    pub(super) bottom: f32,
+    pub(super) left: f32,
+}
+
+impl SlotInsets {
+    pub(super) fn for_capsule(anchor: Anchor, capsule: Option<Rect>, base_pad: f32) -> Self {
+        let Some(capsule) = capsule else {
+            return Self::default();
+        };
+        match anchor.place_kind() {
+            HotZonePlace::Edge {
+                edge: DockPosition::Top,
+                ..
+            }
+            | HotZonePlace::Corner {
+                corner: Corner::TopLeft | Corner::TopRight,
+            } => Self {
+                top: (capsule.h + PRIVACY_SLOT_CLEARANCE - base_pad).max(0.0),
+                ..Self::default()
+            },
+            HotZonePlace::Edge {
+                edge: DockPosition::Bottom,
+                ..
+            }
+            | HotZonePlace::Corner {
+                corner: Corner::BottomLeft | Corner::BottomRight,
+            } => Self {
+                bottom: (capsule.h + PRIVACY_SLOT_CLEARANCE - base_pad).max(0.0),
+                ..Self::default()
+            },
+            HotZonePlace::Edge {
+                edge: DockPosition::Left,
+                ..
+            } => Self {
+                left: (capsule.w + PRIVACY_SLOT_CLEARANCE - base_pad).max(0.0),
+                ..Self::default()
+            },
+            HotZonePlace::Edge {
+                edge: DockPosition::Right,
+                ..
+            } => Self {
+                right: (capsule.w + PRIVACY_SLOT_CLEARANCE - base_pad).max(0.0),
+                ..Self::default()
+            },
+        }
+    }
+
+    pub(super) fn width_delta(self) -> f32 {
+        self.left + self.right
+    }
+
+    pub(super) fn height_delta(self) -> f32 {
+        self.top + self.bottom
+    }
+}
 
 /// The semantic color of one reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +212,7 @@ impl Tone {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Mark(pub(super) Glyph, pub(super) Tone);
 
-/// The battery as the card reads it.
+/// The battery as the card reads it: gauge and percentage only (ADR-0327).
 ///
 /// Whether a level is *low* is the `[battery] warn_at` policy, which the
 /// compositor owns and reports as a moment (or the barrier); the card never
@@ -92,8 +222,6 @@ pub(super) struct BatteryReading {
     pub(super) percent: u8,
     pub(super) charging: bool,
     pub(super) tone: Tone,
-    /// What the level means: time left, time to full, charged, plugged in.
-    pub(super) caption: String,
 }
 
 /// Everything the card draws, derived from the host snapshots.
@@ -136,11 +264,7 @@ pub(super) fn chrome_output<'a>(
 }
 
 impl Readings {
-    pub(super) fn derive(
-        status: &SystemStatus,
-        workspaces: &WorkspaceSnapshot,
-        i18n: &Localizer,
-    ) -> Self {
+    pub(super) fn derive(status: &SystemStatus, workspaces: &WorkspaceSnapshot) -> Self {
         let workspace = chrome_output(status, workspaces).map_or((1, 1), |output| {
             let total = output.workspaces.len().max(1);
             let current = output
@@ -150,29 +274,14 @@ impl Readings {
             (current, total)
         });
 
-        let battery = status.battery.map(|battery| {
-            let plugged = battery.charging || !status.power.on_battery;
-            let caption = match (battery.charging, plugged, battery.time) {
-                (_, _, BatteryTime::Estimating) => i18n.text(Message::BatteryEstimating).to_owned(),
-                (true, _, BatteryTime::Minutes(minutes)) => i18n.battery_time_to_full(minutes),
-                (true, _, BatteryTime::Unknown) => i18n.text(Message::Charging).to_owned(),
-                (false, true, _) if battery.percent >= CHARGED_BATTERY => {
-                    i18n.text(Message::BatteryCharged).to_owned()
-                }
-                (false, true, _) => i18n.text(Message::BatteryPluggedIn).to_owned(),
-                (false, false, BatteryTime::Minutes(minutes)) => i18n.battery_time_left(minutes),
-                (false, false, BatteryTime::Unknown) => i18n.text(Message::Battery).to_owned(),
-            };
-            BatteryReading {
-                percent: battery.percent,
-                charging: battery.charging,
-                tone: if battery.charging {
-                    Tone::Success
-                } else {
-                    Tone::Normal
-                },
-                caption,
-            }
+        let battery = status.battery.map(|battery| BatteryReading {
+            percent: battery.percent,
+            charging: battery.charging,
+            tone: if battery.charging {
+                Tone::Success
+            } else {
+                Tone::Normal
+            },
         });
 
         let mut icons = Vec::new();
@@ -414,8 +523,8 @@ impl Anchor {
 }
 
 /// The box of the HUD's largest form at `mount`: the card with its workspace
-/// row and a reading with a detail line and a bar inside it. Whatever sits
-/// beside the HUD clears this box.
+/// row and a reading with a detail line and a bar inside it.
+#[cfg(test)]
 pub(super) fn largest_rect(mount: Option<HotZoneBinding>, display: (f32, f32)) -> Rect {
     let card = CARD_PAD * 2.0 + CARD_TIME_H + 2.0 + CARD_LINE_H + CARD_DOTS_H;
     let reading =
@@ -625,7 +734,7 @@ pub(super) fn gauge_at(frame: &mut Frame, rect: Rect, battery: &BatteryReading, 
 mod tests {
     use super::*;
     use tessera_desktop::hot_zone::{EdgeOffset, HotZoneTarget};
-    use tessera_desktop::system::{BatteryStatus, BluetoothDevice, PowerState};
+    use tessera_desktop::system::{BatteryStatus, BatteryTime, BluetoothDevice, PowerState};
 
     const DISPLAY: (f32, f32) = (1920.0, 1080.0);
 
@@ -731,14 +840,14 @@ mod tests {
     }
 
     #[test]
-    fn the_battery_reads_as_time_and_keeps_no_low_policy_of_its_own() {
-        let en = Localizer::new("en-US");
+    fn the_battery_reading_uses_icon_tone_and_keeps_no_low_policy_of_its_own() {
         let ws = no_workspaces();
-        let read = |status: SystemStatus| Readings::derive(&status, &ws, &en);
+        let read = |status: SystemStatus| Readings::derive(&status, &ws);
 
         let draining = read(status_with_battery(64, false, true, Some(160)));
         let battery = draining.battery.unwrap();
-        assert_eq!(battery.caption, en.battery_time_left(160));
+        assert_eq!(battery.percent, 64);
+        assert!(!battery.charging);
         assert_eq!(battery.tone, Tone::Normal);
 
         // Low is `[battery] warn_at`'s call, reported as a moment.
@@ -747,24 +856,13 @@ mod tests {
 
         let charging = read(status_with_battery(18, true, false, Some(50)));
         let battery = charging.battery.unwrap();
+        assert_eq!(battery.percent, 18);
+        assert!(battery.charging);
         assert_eq!(battery.tone, Tone::Success);
-        assert_eq!(battery.caption, en.battery_time_to_full(50));
-
-        let held = read(status_with_battery(100, false, false, None));
-        assert_eq!(
-            held.battery.unwrap().caption,
-            en.text(Message::BatteryCharged)
-        );
-        let limited = read(status_with_battery(80, false, false, None));
-        assert_eq!(
-            limited.battery.unwrap().caption,
-            en.text(Message::BatteryPluggedIn)
-        );
     }
 
     #[test]
     fn only_exceptions_reach_the_card_icons() {
-        let en = Localizer::new("en-US");
         let ws = no_workspaces();
         let mut status = SystemStatus {
             wifi_enabled: Some(true),
@@ -773,7 +871,7 @@ mod tests {
             volume: Some(40),
             ..SystemStatus::default()
         };
-        let quiet = Readings::derive(&status, &ws, &en);
+        let quiet = Readings::derive(&status, &ws);
         assert_eq!(quiet.icons, vec![Mark(Glyph::Wifi, Tone::Normal)]);
 
         status.wifi_state = WifiLinkState::Disconnected;
@@ -787,7 +885,7 @@ mod tests {
             kind: BluetoothKind::Audio,
             ..BluetoothDevice::default()
         }];
-        let busy = Readings::derive(&status, &ws, &en);
+        let busy = Readings::derive(&status, &ws);
         assert_eq!(
             busy.icons,
             vec![
@@ -907,30 +1005,18 @@ mod tests {
             vrr: Default::default(),
             scanout_device: Default::default(),
         }];
-        let en = Localizer::new("en-US");
-        assert_eq!(
-            Readings::derive(&status, &workspaces, &en).workspace,
-            (2, 2)
-        );
+        assert_eq!(Readings::derive(&status, &workspaces).workspace, (2, 2));
         status.display.outputs.clear();
         assert_eq!(
-            Readings::derive(&status, &workspaces, &en).workspace,
+            Readings::derive(&status, &workspaces).workspace,
             (2, 3),
             "before the outputs are known, the model's first stands in"
         );
     }
 
     #[test]
-    fn captions_are_localized_in_every_catalog_language() {
+    fn workspace_moment_title_is_localized() {
         let zh = Localizer::new("zh-CN");
-        let ws = no_workspaces();
-        let readings = Readings::derive(&status_with_battery(40, false, true, Some(95)), &ws, &zh);
-        let caption = readings.battery.unwrap().caption;
-        assert_eq!(caption, zh.battery_time_left(95));
-        assert!(
-            !caption.contains("left") && !caption.contains(" h "),
-            "{caption}"
-        );
         assert_eq!(
             MomentBody::Workspace.title(&Readings::default(), &zh),
             zh.skylight_workspace_position(1, 1)

@@ -164,7 +164,7 @@ seed surface (ADR-0027): versioned length-framed JSON over
 `control`/`session` commands (`Focus`/`Close`/`Move`/`Cycle`/
 `SwitchWorkspace[To]`/`MoveToWorkspace`/`ToggleTiling`/`Quit`) applied on the
 main loop, and `WindowsChanged`/`WorkspaceChanged`/`Notified` event streams.
-The IPC protocol (currently version 44) extends the same boundary with
+The IPC protocol (currently version 46) extends the same boundary with
 revisioned persistent settings snapshots, confirmed display/input transactions,
 settings journal entries for the standalone modular System Settings
 application, and scoped agent/computer-use operations.
@@ -203,7 +203,7 @@ current workspace position whenever you switch, and the Overview rail lists
 every workspace and switches on click (ADR-0255). The tiling policy is
 implemented end to end: a pure `tessera-desktop::layout` module (`LayoutRole`,
 `LayoutParams`, the `Layout` trait, a `MasterStack` policy), a `layout_role`
-field on `Window`, and server application — `Super+T` or the IPC
+field on `Window`, and server application — the IPC
 `ToggleTiling` command flips the current workspace to tiled, the master-stack
 policy runs over the workspace's windows each frame, and clients are
 reconfigured only when their target rect moves (steady state sends no
@@ -242,14 +242,13 @@ gestures (`zwp_pointer_gestures_v1`) and tablet tools
 (`zwp_tablet_manager_v2`, full axis routing with pointer-emulation fallback)
 land with the libinput backend.
 
-**Remaining for M7.** Color management landed (ADR-0129):
+**Remaining for M7.** Color management landed (ADR-0129, ADR-0274):
 `wp_color_management_v1` (v1) tags client content, the DRM backend
-negotiates the framebuffer encoding (SDR 8-bit, deep-color 10-bit,
-BT.2020 PQ HDR when every output opts in and proves ST 2084), per-output
+negotiates per-output framebuffer encodings (SDR 8-bit, deep-color 10-bit,
+BT.2020 PQ HDR when an output opts in and proves ST 2084), per-output
 EDID capabilities are reported, display ICC profiles can drive the
 framebuffer space, and `[night_light]` programs CRTC gamma tables on a
-schedule. Mixed HDR/SDR multi-output awaits per-output presentation
-surfaces. Multi-monitor rendering correctness and gesture/tablet
+schedule. Multi-monitor rendering correctness and gesture/tablet
 feel need real hardware to verify. The per-output display policy landed as
 `[[output]]` config entries: scale, live DRM mode selection, position,
 primary, and the extend-or-mirror role are in effect and editable on the
@@ -312,8 +311,10 @@ Wallpaper) with `default=atrium` routing and no GTK fallback; see
 [Portals](../reference/portal.md). Compositor-owned operations use scoped IPC
 ([ADR-0075](../adr/0075-independent-portal-package-and-backend-contract.md),
 [ADR-0099](../adr/0099-resource-authority-and-out-of-process-file-chooser.md)).
-Screenshot region selection, color picking, and monitor/window ScreenCast
-selection use one compositor-owned interactive picker.
+Screenshot region selection, color picking, and monitor/workspace/window
+ScreenCast selection use one compositor-owned interactive picker, with tiered
+`restore_token` persistence, explicit opt-in, and central revocation in
+Settings → Privacy ([ADR-0328](../adr/0328-tiered-screencast-persistence-and-revocation.md)).
 ScreenCast republishes the scoped output-frame stream
 ([ADR-0052](../adr/0052-scoped-output-frame-streaming.md)) as a PipeWire
 producer; consumers that negotiate it get the zero-copy dmabuf slot-ring

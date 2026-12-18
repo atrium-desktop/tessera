@@ -557,9 +557,164 @@ fn wifi_passphrase_typing_connects_and_leaving_the_page_drops_it() {
 
     panel.wifi_input_ssid = Some("Other".into());
     panel.wifi_input_passphrase = "half".into();
+    panel.wifi_expanded_ssid = Some("Other".into());
     panel.show_page(Page::Main, &mut out);
     assert_eq!(panel.wifi_input_ssid, None);
+    assert_eq!(panel.wifi_expanded_ssid, None);
     assert!(panel.wifi_input_passphrase.is_empty());
+}
+
+#[test]
+fn wifi_detail_page_toggles_power_and_expands_connected_network_actions() {
+    use tessera_desktop::system::{WifiLinkState, WifiNetwork, WifiSecurity};
+
+    let mut panel = ControlCenter::presented_for_test();
+    panel.status.wifi_enabled = Some(true);
+    panel.status.wifi_state = WifiLinkState::Connected;
+    panel.status.wifi_ssid = Some("杭创营OPC（东区）".into());
+    panel.status.wifi_networks = vec![
+        WifiNetwork {
+            ssid: "杭创营OPC（东区）".into(),
+            signal_bars: 4,
+            security: WifiSecurity::WpaPsk,
+            is_connected: true,
+            is_saved: true,
+            auto_connect: true,
+            frequency_mhz: Some(5745),
+        },
+        WifiNetwork {
+            ssid: "Office-5G".into(),
+            signal_bars: 3,
+            security: WifiSecurity::WpaPsk,
+            is_connected: false,
+            is_saved: true,
+            auto_connect: false,
+            frequency_mhz: Some(5180),
+        },
+        WifiNetwork {
+            ssid: "Guest-Open".into(),
+            signal_bars: 2,
+            security: WifiSecurity::Open,
+            is_connected: false,
+            is_saved: false,
+            auto_connect: false,
+            frequency_mhz: Some(2437),
+        },
+    ];
+
+    let mut out = ChromeEvents::default();
+    panel.show_page(Page::Wifi, &mut out);
+    out.system_actions.clear();
+
+    let card = resolved(&mut panel).card;
+    let mut ui = optics_ui::Ui::headless().unwrap();
+
+    // Body starts below the profile header + section gap.
+    let body_top = card.y + layout::CARD_PAD + HEADER_H + layout::SECTION_GAP;
+    // Header right-most control is the 44px power switch.
+    let switch_at = (card.x + card.w - layout::CARD_PAD - 22.0, body_top + 18.0);
+    click(&mut panel, &mut ui, switch_at, &mut out);
+    assert_eq!(
+        out.system_actions,
+        vec![SystemAction::SetWifi { enabled: false }]
+    );
+    out.system_actions.clear();
+
+    // First row below header (36px + 10px gap) is the connected network.
+    let first_row_y = body_top + 36.0 + 10.0 + 27.0;
+    click(
+        &mut panel,
+        &mut ui,
+        (card.x + layout::CARD_PAD + 80.0, first_row_y),
+        &mut out,
+    );
+    assert_eq!(
+        panel.wifi_expanded_ssid.as_deref(),
+        Some("杭创营OPC（东区）")
+    );
+    assert!(out.system_actions.is_empty());
+
+    // Inline action drawer sits immediately below the 54px row (+ 6px gap);
+    // first pill on the left is Disconnect.
+    let drawer_y = body_top + 36.0 + 10.0 + 54.0 + 6.0 + 19.0;
+    click(
+        &mut panel,
+        &mut ui,
+        (card.x + layout::CARD_PAD + 40.0, drawer_y),
+        &mut out,
+    );
+    assert_eq!(out.system_actions, vec![SystemAction::DisconnectWifi]);
+    assert_eq!(panel.wifi_expanded_ssid, None);
+}
+
+#[test]
+fn bluetooth_detail_page_disconnect_does_not_click_through_to_connect() {
+    use tessera_desktop::system::{BluetoothDevice, BluetoothKind, BluetoothLinkState};
+
+    let mut panel = ControlCenter::presented_for_test();
+    panel.status.bluetooth_enabled = Some(true);
+    panel.status.bluetooth_state = BluetoothLinkState::Idle;
+    panel.status.bluetooth_devices = vec![
+        BluetoothDevice {
+            address: "AA:BB:CC:DD:EE:01".into(),
+            name: "Sony WH-1000XM5".into(),
+            kind: BluetoothKind::Audio,
+            connected: true,
+            paired: true,
+            trusted: true,
+        },
+        BluetoothDevice {
+            address: "AA:BB:CC:DD:EE:02".into(),
+            name: "MX Master 3S".into(),
+            kind: BluetoothKind::Input,
+            connected: false,
+            paired: true,
+            trusted: true,
+        },
+    ];
+
+    let mut out = ChromeEvents::default();
+    panel.show_page(Page::Bluetooth, &mut out);
+    out.system_actions.clear();
+
+    let card = resolved(&mut panel).card;
+    let mut ui = optics_ui::Ui::headless().unwrap();
+
+    let body_top = card.y + layout::CARD_PAD + HEADER_H + layout::SECTION_GAP;
+    // Click connected device row -> expands inline action drawer (no connect emitted).
+    let first_row_y = body_top + 36.0 + 10.0 + 27.0;
+    click(
+        &mut panel,
+        &mut ui,
+        (card.x + layout::CARD_PAD + 80.0, first_row_y),
+        &mut out,
+    );
+    assert_eq!(
+        panel.bluetooth_expanded_address.as_deref(),
+        Some("AA:BB:CC:DD:EE:01")
+    );
+    assert!(out.system_actions.is_empty());
+
+    // Click Disconnect in drawer -> emits ONLY DisconnectBluetooth, never ConnectBluetooth.
+    let drawer_y = body_top + 36.0 + 10.0 + 54.0 + 6.0 + 19.0;
+    click(
+        &mut panel,
+        &mut ui,
+        (card.x + layout::CARD_PAD + 40.0, drawer_y),
+        &mut out,
+    );
+    assert_eq!(
+        out.system_actions,
+        vec![SystemAction::DisconnectBluetooth {
+            address: "AA:BB:CC:DD:EE:01".into(),
+        }]
+    );
+    assert_eq!(panel.bluetooth_expanded_address, None);
+
+    // Leaving Page::Bluetooth clears expanded state.
+    panel.bluetooth_expanded_address = Some("AA:BB:CC:DD:EE:02".into());
+    panel.show_page(Page::Main, &mut out);
+    assert_eq!(panel.bluetooth_expanded_address, None);
 }
 
 #[test]
@@ -1441,6 +1596,7 @@ fn bluetooth_tile_subtitle_prioritizes_the_connected_device() {
             name: "Sony WH-1000XM5".to_string(),
             connected: true,
             paired: true,
+            trusted: true,
             ..Default::default()
         }],
         ..SystemStatus::default()

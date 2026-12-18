@@ -201,6 +201,20 @@ missing it must not prevent PAM from unlocking the session. Follow
 [How to Install and Verify the Lock Screen](lock-screen.md) before changing a
 PAM stack.
 
+## Manage Persisted ScreenCast Permissions
+
+Applications that request `persist_mode = 1` or `2` over
+`org.freedesktop.portal.ScreenCast` (such as OBS Studio or conferencing tools)
+receive a restore token only when you explicitly check the opt-in box in the
+compositor confirmation prompt ([ADR-0328](../adr/0328-tiered-screencast-persistence-and-revocation.md)).
+Monitor and workspace targets can persist across restarts (`persist_mode = 2`);
+window targets persist only in memory for the current application run and
+never write to disk.
+
+To audit or revoke remembered grants, open **Settings → Privacy** (or run
+`tessera-settings privacy`). Revoking a grant deletes the stored token and
+immediately terminates any active capture session started from it.
+
 ## Troubleshoot Activation
 
 Inspect both the frontend and compositor journals:

@@ -101,8 +101,3 @@ impl CompositorRuntime<'_> {
         self.shell.cancel_app_pick();
     }
 }
-
-#[cfg(test)]
-mod tests {
-    // Behavior is covered by the shell-side component tests and IPC gates.
-}

@@ -15,7 +15,7 @@ crates/
   tessera                 composition root binary, display resource lifecycle, and session orchestration
   tessera-assets          theme asset decoding: vector sources and premultiplied-BGRA rasters (ADR-0233)
   tessera-audio           bounded short-form native PipeWire audio playback (ADR-0318)
-  tessera-audit           bounded, integrity-checked durable event storage
+  tessera-audit           bounded in-memory Actor audit event ring buffer (ADR-0260)
   tessera-authority       actor identity, credentials, grants, ceilings, capabilities, and observation leases
   tessera-avatar          profile contract, portrait assets, and VRM runtime
   tessera-cast            out-of-process Miracast caster and cast capability probe (ADR-0192)
@@ -90,8 +90,8 @@ they do not mutate the server or write configuration directly.
 
 Wire protocol types live in `tessera-protocol` with zero network, filesystem,
 or serialization dependencies. Unix framing, socket paths, and client/server
-abstractions live in `tessera-ipc`. Durable event storage lives in
-`tessera-audit`.
+abstractions live in `tessera-ipc`. Bounded in-memory event ring storage lives in
+`tessera-audit` (ADR-0260).
 
 Application discovery, icon lookup, process launching, and intent search live
 in `tessera-launch-services` (ADR-0164). Theme asset bytes and pixels — SVG/SVGZ

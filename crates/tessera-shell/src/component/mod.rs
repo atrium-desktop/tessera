@@ -290,12 +290,16 @@ pub enum ConfirmPickStyle {
 }
 
 /// The answer the user gave at the confirmation dialog. The yes/no style
-/// only ever yields `Confirmed`/`Cancelled`; the grant style yields
+/// yields `Confirmed`, `ConfirmedAndRemember` (when `remember_label` was
+/// offered and checked), or `Cancelled`; the grant style yields
 /// `Cancelled` or one of the three persistence levels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfirmAnswer {
-    /// Yes/no style: the affirmative button (or Enter).
+    /// Yes/no style: the affirmative button (or Enter) without remembering.
     Confirmed,
+    /// Yes/no style: the affirmative button (or Enter) with the optional
+    /// remember checkbox explicitly checked.
+    ConfirmedAndRemember,
     /// Either style: Deny/Cancel, `Escape`, or the compositor panic chord.
     Cancelled,
     /// Grant style: allow this one operation only; nothing is recorded.
@@ -317,6 +321,9 @@ pub struct ConfirmPickParams {
     /// Affirmative button label override ("Allow", "Share", …); the
     /// default is "OK". Only used by the yes/no style.
     pub accept_label: Option<String>,
+    /// Optional explicit opt-in checkbox label (e.g. "Remember this choice").
+    /// Unchecked by default; only used by the yes/no style.
+    pub remember_label: Option<String>,
     /// Dialog style; the default is the plain yes/no consent.
     pub style: ConfirmPickStyle,
 }

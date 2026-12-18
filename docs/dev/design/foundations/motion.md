@@ -8,7 +8,7 @@ Optics owns any mechanism that touches pixels or GPU work.
 
 ## Shared vocabulary
 
-`tessera-ui::motion` provides frame-rate-independent interpolation, cubic
+`optics_ui::motion` provides frame-rate-independent interpolation, cubic
 easing, smoothstep, stagger, exponential approach and decay, and an analytic
 damped spring. Components retain their own clocks and animation state.
 
@@ -25,6 +25,21 @@ Window transitions have adopted durations: 180 ms for ordinary geometry,
 200 ms for open, 180 ms for close, and 200/240/360 ms for scale, suck, and
 genie minimize styles. These are window-policy values, not a universal
 duration scale for every component.
+
+## Component-owned, position-aware motion
+
+Animation is a **component responsibility**, never a Hot Zone responsibility:
+
+- **Hot Zones trigger only**: `HotZones` animates its own proximity affordance
+  and dispatches triggers. It must not own, choreograph, or prescribe open/close
+  animations for target components.
+- **Components sense their own placement**: Each chrome component receives the
+  live `HotZonePolicy` via `ChromeUpdate::HotZones` and resolves its own mount
+  edge, offset, or corner.
+- **Placement drives motion strategy**: A component chooses entry, morph, and
+  exit trajectories that match its mounted side or corner (for example, sliding
+  or fading toward the right edge when mounted on the right, folding into the
+  mounted edge, or expanding out of a resting capsule at that mount).
 
 ## Choreography rules
 
@@ -57,4 +72,5 @@ See [ADR-0029](../../../adr/0029-animation-and-effect-policy.md),
 [ADR-0139](../../../adr/0139-animation-effect-placement.md),
 [ADR-0179](../../../adr/0179-zero-redundancy-presentation-pipeline-substepped-motion-and-render-target-bucketing.md),
 [ADR-0180](../../../adr/0180-single-pass-chrome-fades-backdrop-allocation-decoupling-and-dock-prepass-coherence.md),
+[ADR-0327](../../../adr/0327-component-owned-motion-and-skylight-privacy-fusion.md),
 and [Chrome Animation and Frame-Clock Triage](../../triage/chrome-animation-and-backdrop-coherence.md).

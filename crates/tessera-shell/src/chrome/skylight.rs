@@ -40,8 +40,8 @@ use std::time::{Duration, Instant};
 use super::skylight_model::{
     Anchor, CARD_DOTS_H, CARD_ICON, CARD_ICON_GAP, CARD_LINE_H, CARD_PAD, CARD_TIME_H, GAUGE_H,
     GAUGE_SPAN, GAUGE_W, MAX_DOTS, MOMENT_BAR_GAP, MOMENT_BAR_H, MOMENT_DETAIL_H, MOMENT_GLYPH,
-    MOMENT_PAD, MOMENT_TITLE_H, MomentBody, Readings, card_size, chrome_output, dots_at, fill_at,
-    gauge_at, mark_at, moment_size, text_at,
+    MOMENT_PAD, MOMENT_TITLE_H, MomentBody, PrivacyState, Readings, SlotInsets, card_size,
+    chrome_output, dots_at, fill_at, gauge_at, mark_at, moment_size, text_at,
 };
 use crate::clock::clock_strings;
 use crate::component::{Chrome, ChromeCommand, ChromeEvents, ChromeUpdate, full_output_region};
@@ -127,6 +127,7 @@ pub struct Skylight {
     retire_frames: u8,
     mount: Option<HotZoneBinding>,
     system_status: SystemStatus,
+    desktop_control: bool,
     /// The HUD's output and the workspace it showed, so a switch there raises
     /// the workspace moment. A different output is a hotplug, not a switch.
     workspace_seen: Option<(String, WorkspaceId)>,
@@ -156,6 +157,7 @@ impl Skylight {
             retire_frames: 0,
             mount: None,
             system_status: SystemStatus::default(),
+            desktop_control: false,
             workspace_seen: None,
             immersive: false,
             reduced_motion: false,
@@ -222,19 +224,47 @@ impl Skylight {
         Anchor::resolve(self.mount, self.display)
     }
 
+    fn privacy_state(&self) -> PrivacyState {
+        PrivacyState::from_status(&self.system_status, self.desktop_control)
+    }
+
+    /// The centered privacy capsule at this mount when privacy activity is live.
+    fn privacy_capsule(&self) -> Option<Rect> {
+        self.privacy_state().capsule_rect(self.mount, self.display)
+    }
+
+    fn slot_insets(&self, base_pad: f32) -> SlotInsets {
+        SlotInsets::for_capsule(self.anchor(), self.privacy_capsule(), base_pad)
+    }
+
     /// The card's own height, without an inline reading.
     fn card_height(&self) -> f32 {
-        card_size(&self.readings).1
+        let insets = self.slot_insets(CARD_PAD);
+        card_size(&self.readings).1 + insets.height_delta()
     }
 
     fn size(&self, form: &Form) -> (f32, f32) {
         match form {
-            Form::Moment(moment) => moment_size(moment, &self.readings),
-            Form::Card(None) => card_size(&self.readings),
+            Form::Moment(moment) => {
+                let (w, h) = moment_size(moment, &self.readings);
+                let insets = self.slot_insets(MOMENT_PAD);
+                (w + insets.width_delta(), h + insets.height_delta())
+            }
+            Form::Card(None) => {
+                let (w, h) = card_size(&self.readings);
+                let insets = self.slot_insets(CARD_PAD);
+                (w + insets.width_delta(), h + insets.height_delta())
+            }
             // The reading continues the card below its content.
             Form::Card(Some(inline)) => {
                 let (w, h) = card_size(&self.readings);
-                (w, h + moment_size(inline, &self.readings).1 - CARD_PAD)
+                let card_insets = self.slot_insets(CARD_PAD);
+                let moment_insets = self.slot_insets(MOMENT_PAD);
+                (
+                    w + card_insets.width_delta(),
+                    h + card_insets.top + moment_size(inline, &self.readings).1 - CARD_PAD
+                        + moment_insets.bottom,
+                )
             }
         }
     }
@@ -245,9 +275,13 @@ impl Skylight {
         Some(self.anchor().place(self.size(form), self.display))
     }
 
-    /// The point the body grows from and folds into: the middle of the
-    /// mounted edge of the form it shows, or showed last.
+    /// The box the body grows from and folds back into: the centered privacy
+    /// capsule when privacy activity is live (ADR-0327), otherwise a zero-size
+    /// point on the mounted edge.
     fn origin(&self) -> Rect {
+        if let Some(capsule) = self.privacy_capsule() {
+            return capsule;
+        }
         let size = self
             .form
             .as_ref()
@@ -287,6 +321,7 @@ impl Skylight {
         &self,
         frame: &mut Frame,
         rect: Rect,
+        insets: SlotInsets,
         moment: &MomentBody,
         opacity: f32,
         i18n: &Localizer,
@@ -295,10 +330,10 @@ impl Skylight {
         let base = frame.opacity();
         frame.set_opacity(base * opacity);
         let inner = Rect {
-            x: rect.x + MOMENT_PAD,
-            y: rect.y + MOMENT_PAD,
-            w: rect.w - MOMENT_PAD * 2.0,
-            h: rect.h - MOMENT_PAD * 2.0,
+            x: rect.x + MOMENT_PAD + insets.left,
+            y: rect.y + MOMENT_PAD + insets.top,
+            w: (rect.w - MOMENT_PAD * 2.0 - insets.width_delta()).max(0.0),
+            h: (rect.h - MOMENT_PAD * 2.0 - insets.height_delta()).max(0.0),
         };
         let head = Rect {
             h: MOMENT_TITLE_H,
@@ -398,17 +433,24 @@ impl Skylight {
         frame.set_opacity(base);
     }
 
-    fn render_card(&self, frame: &mut Frame, rect: Rect, opacity: f32, i18n: &Localizer) {
+    fn render_card(
+        &self,
+        frame: &mut Frame,
+        rect: Rect,
+        insets: SlotInsets,
+        opacity: f32,
+        i18n: &Localizer,
+    ) {
         let design = &self.design;
         let readings = &self.readings;
         let base = frame.opacity();
         frame.set_opacity(base * opacity);
         let (time, date) = clock_strings();
         let inner = Rect {
-            x: rect.x + CARD_PAD,
-            y: rect.y + CARD_PAD,
-            w: rect.w - CARD_PAD * 2.0,
-            h: rect.h - CARD_PAD * 2.0,
+            x: rect.x + CARD_PAD + insets.left,
+            y: rect.y + CARD_PAD + insets.top,
+            w: (rect.w - CARD_PAD * 2.0 - insets.width_delta()).max(0.0),
+            h: (rect.h - CARD_PAD * 2.0 - insets.height_delta()).max(0.0),
         };
         let secondary = design.colors.menu_text.with_alpha(160);
 
@@ -478,39 +520,22 @@ impl Skylight {
             right -= CARD_ICON_GAP;
         }
 
-        // Row two: the date, then what the battery level means.
+        // Row two: the date (battery status is already carried by the gauge and percentage).
         let line = Rect {
             y: top.y + top.h + 2.0,
             h: CARD_LINE_H,
             ..inner
         };
-        let half = inner.w * 0.5;
         text_at(
             frame,
             "tessera-skylight-date",
-            Rect { w: half, ..line },
+            line,
             &date,
             design.typography.footnote,
             0.0,
             secondary,
             Align::Start,
         );
-        if let Some(battery) = &readings.battery {
-            text_at(
-                frame,
-                "tessera-skylight-battery-caption",
-                Rect {
-                    x: line.x + half,
-                    w: half,
-                    ..line
-                },
-                &battery.caption,
-                design.typography.footnote,
-                0.0,
-                secondary,
-                Align::End,
-            );
-        }
 
         // Row three: where you are among the workspaces.
         let (current, total) = readings.workspace;
@@ -568,6 +593,7 @@ impl Chrome for Skylight {
 
     fn update(&mut self, update: ChromeUpdate<'_>) {
         match update {
+            ChromeUpdate::DesktopControl(active) => self.desktop_control = active,
             ChromeUpdate::SystemStatus(status) => self.system_status = status.clone(),
             ChromeUpdate::ReducedMotion(reduced) => self.reduced_motion = reduced,
             ChromeUpdate::Appearance(design) => self.design = *design,
@@ -629,7 +655,7 @@ impl Chrome for Skylight {
         out: &mut ChromeEvents,
     ) {
         self.display = input.display_size();
-        self.readings = Readings::derive(&self.system_status, workspaces, i18n);
+        self.readings = Readings::derive(&self.system_status, workspaces);
 
         // The open card is a popup: a press on it goes where every reading
         // has a control, a press anywhere else dismisses it.
@@ -653,11 +679,16 @@ impl Chrome for Skylight {
         let design = self.design;
         let mut style = materials::surface(&design, SurfaceRole::Chip);
         style.corner_radii = CornerRadii::uniform(design.radii.card.min(body.h * 0.5).max(0.0));
-        // Growing from a point, the body also fades in with its size.
+        // When morphing out of the live privacy capsule, stay solid so the
+        // shell seamlessly expands from the resting pill; otherwise fade with size.
         let full = self.target().unwrap_or(body);
-        let presence = ((body.w * body.h) / (full.w * full.h).max(1.0))
-            .sqrt()
-            .clamp(0.0, 1.0);
+        let presence = if self.privacy_capsule().is_some() {
+            1.0
+        } else {
+            ((body.w * body.h) / (full.w * full.h).max(1.0))
+                .sqrt()
+                .clamp(0.0, 1.0)
+        };
         let base = frame.opacity();
         frame.set_opacity(base * presence);
         materials::place_floating(
@@ -682,22 +713,41 @@ impl Chrome for Skylight {
         }
         match self.form.clone() {
             Some(Form::Card(inline)) => {
+                let card_insets = self.slot_insets(CARD_PAD);
+                let top_card_insets = if inline.is_some() {
+                    SlotInsets {
+                        bottom: 0.0,
+                        ..card_insets
+                    }
+                } else {
+                    card_insets
+                };
+                let card_h = if inline.is_some() {
+                    card_size(&self.readings).1 + top_card_insets.top
+                } else {
+                    self.card_height()
+                };
                 let card = Rect {
-                    h: self.card_height(),
+                    h: card_h,
                     ..target
                 };
-                self.render_card(frame, card, content, i18n);
+                self.render_card(frame, card, top_card_insets, content, i18n);
                 if let Some(inline) = inline {
+                    let moment_insets = SlotInsets {
+                        top: 0.0,
+                        ..self.slot_insets(MOMENT_PAD)
+                    };
                     let reading = Rect {
                         y: card.y + card.h - CARD_PAD,
                         h: target.h - card.h + CARD_PAD,
                         ..target
                     };
-                    self.render_moment(frame, reading, &inline, content, i18n);
+                    self.render_moment(frame, reading, moment_insets, &inline, content, i18n);
                 }
             }
             Some(Form::Moment(moment)) => {
-                self.render_moment(frame, target, &moment, content, i18n);
+                let insets = self.slot_insets(MOMENT_PAD);
+                self.render_moment(frame, target, insets, &moment, content, i18n);
             }
             None => {}
         }
@@ -980,6 +1030,37 @@ mod tests {
         moved.outputs[0].current = Some(WorkspaceId(1));
         hud.observe_workspace(&moved, now);
         assert_eq!(hud.form, Some(Form::Card(None)));
+    }
+
+    #[test]
+    fn privacy_activity_anchors_the_morph_origin_and_reserves_a_fused_slot() {
+        let mut hud = mounted();
+        hud.open();
+        let plain = hud.target().unwrap();
+        assert_eq!((hud.origin().w, hud.origin().h), (0.0, 0.0));
+
+        hud.update(ChromeUpdate::SystemStatus(&SystemStatus {
+            capture_streams: 1,
+            microphone_active: true,
+            ..SystemStatus::default()
+        }));
+        let capsule = hud.privacy_capsule().expect("privacy capsule active");
+        assert_eq!(hud.origin(), capsule);
+        let fused = hud.target().unwrap();
+        assert!(
+            fused.h > plain.h,
+            "card reserves a slot for the fused capsule"
+        );
+        assert!(
+            capsule.x >= fused.x
+                && capsule.x + capsule.w <= fused.x + fused.w
+                && capsule.y >= fused.y
+                && capsule.y + capsule.h <= fused.y + fused.h,
+            "capsule {capsule:?} must sit inside fused card {fused:?}"
+        );
+        // Content starts below the capsule on a top mount.
+        let content_top = fused.y + CARD_PAD + hud.slot_insets(CARD_PAD).top;
+        assert!(content_top > capsule.y + capsule.h);
     }
 
     #[test]

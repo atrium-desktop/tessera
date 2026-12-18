@@ -1,15 +1,17 @@
 //! The privacy indicator: an always-on mark while the screen or the
-//! microphone is being captured (ADR-0313, restating ADR-0128 §4 and
-//! ADR-0216).
+//! microphone is being captured (ADR-0313, amended by ADR-0327, restating
+//! ADR-0128 §4 and ADR-0216).
 //!
 //! A small capsule holds one dot per live capture: red while the screen is
 //! recorded or cast (`capture_streams`/`cast_streams`), orange while an
 //! application captures audio (`microphone_active`). It exists only while one
 //! of them is live and is otherwise absent.
 //!
-//! It sits beside the Skylight HUD's largest form at the HUD's Hot Zone mount,
-//! so the place a user looks for status also answers "is anything listening"
-//! and the HUD never covers it.
+//! It sits centered on Skylight's Hot Zone mount (top center by default) as
+//! Skylight's non-collapsed resting state (ADR-0327). When Skylight expands
+//! into a moment or card, Skylight morphs out of this exact capsule rectangle
+//! and reserves a matching slot along its mounted side so the privacy dots
+//! fuse seamlessly into the expanded body.
 //!
 //! The compositor draws it, above every other chrome, in every presentation:
 //! over fullscreen windows, modal prompts, the window switcher, the Vista
@@ -27,134 +29,23 @@
 
 use optics_ui::{CornerRadii, Frame, Input, Rect};
 use tessera_design::{Design, SurfaceRole, materials};
-use tessera_desktop::dock::DockPosition;
-use tessera_desktop::hot_zone::{Corner, HotZoneBinding, HotZonePlace, HotZoneTarget};
-use tessera_desktop::system::SystemStatus;
+use tessera_desktop::hot_zone::{HotZoneBinding, HotZoneTarget};
 use tessera_desktop::window::Window;
 use tessera_desktop::workspace::WorkspaceSnapshot;
 use tessera_i18n::Localizer;
 
-use super::skylight_model::{Anchor, EDGE_INSET, Tone, fill_at, largest_rect};
+use super::skylight_model::{
+    PRIVACY_CONTROL_WIDTH, PRIVACY_DOT, PRIVACY_DOT_GAP, PRIVACY_HEIGHT, PRIVACY_PAD, PrivacyState,
+    fill_at,
+};
 use crate::component::{Chrome, ChromeEvents, ChromeUpdate};
 
-const DOT: f32 = 8.0;
-const DOT_GAP: f32 = 5.0;
-const PAD: f32 = 5.0;
-const HEIGHT: f32 = DOT + PAD * 2.0;
-/// Distance kept from the HUD's largest form (logical px).
-const HUD_GAP: f32 = 8.0;
 /// Retirement drain frames after the capsule leaves a region (ADR-0227).
 const RETIRE_DRAIN_FRAMES: u8 = 4;
 
-/// What is being captured.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Captures {
-    screen: bool,
-    microphone: bool,
-}
-
-impl Captures {
-    fn of(status: &SystemStatus) -> Self {
-        Captures {
-            screen: status.capture_streams > 0 || status.cast_streams > 0,
-            microphone: status.microphone_active,
-        }
-    }
-
-    /// The dots to draw, screen first.
-    fn tones(self) -> impl Iterator<Item = Tone> {
-        [
-            self.screen.then_some(Tone::Critical),
-            self.microphone.then_some(Tone::Warning),
-        ]
-        .into_iter()
-        .flatten()
-    }
-
-    fn count(self) -> usize {
-        usize::from(self.screen) + usize::from(self.microphone)
-    }
-}
-
-/// The capsule's box: beside the HUD's largest form, toward the output's
-/// interior, or on the other side when there is no room.
-const CONTROL_WIDTH: f32 = 102.;
-fn placement(
-    mount: Option<HotZoneBinding>,
-    captures: Captures,
-    display: (f32, f32),
-    control: bool,
-) -> Rect {
-    let n = captures.count() as f32;
-    let w = (PAD * 2.0
-        + n * DOT
-        + (n - 1.0).max(0.0) * DOT_GAP
-        + if control { CONTROL_WIDTH } else { 0. })
-    .min(display.0);
-    let (dw, dh) = display;
-    let hud = largest_rect(mount, display);
-    let fits_x = |x: f32| x >= EDGE_INSET && x + w <= dw - EDGE_INSET;
-    let fits_y = |y: f32| y >= EDGE_INSET && y + HEIGHT <= dh - EDGE_INSET;
-    let after_x = hud.x + hud.w + HUD_GAP;
-    let before_x = hud.x - HUD_GAP - w;
-    let below_y = hud.y + hud.h + HUD_GAP;
-    let above_y = hud.y - HUD_GAP - HEIGHT;
-    let (x, y) = match Anchor::resolve(mount, display).place_kind() {
-        // Along a horizontal edge, level with the HUD's first row.
-        HotZonePlace::Edge {
-            edge: DockPosition::Top,
-            ..
-        }
-        | HotZonePlace::Corner {
-            corner: Corner::TopLeft,
-        } => (if fits_x(after_x) { after_x } else { before_x }, EDGE_INSET),
-        HotZonePlace::Corner {
-            corner: Corner::TopRight,
-        } => (
-            if fits_x(before_x) { before_x } else { after_x },
-            EDGE_INSET,
-        ),
-        HotZonePlace::Edge {
-            edge: DockPosition::Bottom,
-            ..
-        }
-        | HotZonePlace::Corner {
-            corner: Corner::BottomLeft,
-        } => (
-            if fits_x(after_x) { after_x } else { before_x },
-            dh - EDGE_INSET - HEIGHT,
-        ),
-        HotZonePlace::Corner {
-            corner: Corner::BottomRight,
-        } => (
-            if fits_x(before_x) { before_x } else { after_x },
-            dh - EDGE_INSET - HEIGHT,
-        ),
-        // Along a vertical edge, under the HUD.
-        HotZonePlace::Edge {
-            edge: DockPosition::Left,
-            ..
-        } => (EDGE_INSET, if fits_y(below_y) { below_y } else { above_y }),
-        HotZonePlace::Edge {
-            edge: DockPosition::Right,
-            ..
-        } => (
-            dw - EDGE_INSET - w,
-            if fits_y(below_y) { below_y } else { above_y },
-        ),
-    };
-    Rect {
-        x: x.clamp(0.0, (dw - w).max(0.0)),
-        y: y.clamp(0.0, (dh - HEIGHT).max(0.0)),
-        w,
-        h: HEIGHT,
-    }
-}
-
 /// The compositor-drawn privacy indicator.
 pub struct PrivacyIndicator {
-    desktop_control: bool,
-    captures: Captures,
+    privacy: PrivacyState,
     mount: Option<HotZoneBinding>,
     design: Design,
     display: (f32, f32),
@@ -175,8 +66,7 @@ impl PrivacyIndicator {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            desktop_control: false,
-            captures: Captures::default(),
+            privacy: PrivacyState::default(),
             mount: None,
             design: Design::dark(),
             display: (0.0, 0.0),
@@ -187,17 +77,7 @@ impl PrivacyIndicator {
     }
 
     fn rect(&self) -> Option<Rect> {
-        ((self.desktop_control || self.captures.count() > 0)
-            && self.display.0 > 0.0
-            && self.display.1 > 0.0)
-            .then(|| {
-                placement(
-                    self.mount,
-                    self.captures,
-                    self.display,
-                    self.desktop_control,
-                )
-            })
+        self.privacy.capsule_rect(self.mount, self.display)
     }
 
     fn halo(&self, rect: Rect) -> Rect {
@@ -220,8 +100,10 @@ impl Chrome for PrivacyIndicator {
 
     fn update(&mut self, update: ChromeUpdate<'_>) {
         match update {
-            ChromeUpdate::DesktopControl(active) => self.desktop_control = active,
-            ChromeUpdate::SystemStatus(status) => self.captures = Captures::of(status),
+            ChromeUpdate::DesktopControl(active) => self.privacy.desktop_control = active,
+            ChromeUpdate::SystemStatus(status) => {
+                self.privacy = PrivacyState::from_status(status, self.privacy.desktop_control);
+            }
             ChromeUpdate::Appearance(design) => self.design = *design,
             ChromeUpdate::HotZones(policy) => {
                 self.mount = policy.mount_of(HotZoneTarget::Skylight);
@@ -268,7 +150,7 @@ impl Chrome for PrivacyIndicator {
         };
         let design = self.design;
         let mut body = materials::surface(&design, SurfaceRole::Chip);
-        body.corner_radii = CornerRadii::uniform(HEIGHT * 0.5);
+        body.corner_radii = CornerRadii::uniform(PRIVACY_HEIGHT * 0.5);
         materials::place_floating(
             frame,
             "tessera-privacy-indicator",
@@ -278,8 +160,8 @@ impl Chrome for PrivacyIndicator {
             1.0,
             body,
             |f| {
-                if self.desktop_control {
-                    f.centered(104., HEIGHT, |f| {
+                if self.privacy.desktop_control {
+                    f.centered(PRIVACY_CONTROL_WIDTH, PRIVACY_HEIGHT, |f| {
                         f.label_with(
                             "AI  •  Esc",
                             &optics_ui::LabelOpts {
@@ -292,27 +174,27 @@ impl Chrome for PrivacyIndicator {
             },
         );
         let mut x = rect.x
-            + PAD
-            + if self.desktop_control {
-                CONTROL_WIDTH
+            + PRIVACY_PAD
+            + if self.privacy.desktop_control {
+                PRIVACY_CONTROL_WIDTH
             } else {
                 0.
             };
-        for (i, tone) in self.captures.tones().enumerate() {
+        for (i, tone) in self.privacy.tones().enumerate() {
             let dot = Rect {
                 x,
-                y: rect.y + PAD,
-                w: DOT,
-                h: DOT,
+                y: rect.y + PRIVACY_PAD,
+                w: PRIVACY_DOT,
+                h: PRIVACY_DOT,
             };
             fill_at(
                 frame,
                 &format!("tessera-privacy-indicator-dot-{i}"),
                 dot,
                 tone.color(&design),
-                DOT * 0.5,
+                PRIVACY_DOT * 0.5,
             );
-            x += DOT + DOT_GAP;
+            x += PRIVACY_DOT + PRIVACY_DOT_GAP;
         }
     }
 
@@ -322,10 +204,7 @@ impl Chrome for PrivacyIndicator {
 
     fn requires_composition(&self) -> bool {
         // A live capture claims the output before the first frame places it.
-        self.desktop_control
-            || self.captures.count() > 0
-            || self.painted.is_some()
-            || self.retire_frames > 0
+        self.privacy.is_active() || self.painted.is_some() || self.retire_frames > 0
     }
 
     fn damage_regions(&self, _windows: &[Window], display: (f32, f32)) -> Option<Vec<Rect>> {
@@ -358,8 +237,11 @@ impl Chrome for PrivacyIndicator {
 
 #[cfg(test)]
 mod tests {
+    use super::super::skylight_model::{EDGE_INSET, Tone, largest_rect};
     use super::*;
-    use tessera_desktop::hot_zone::{EdgeOffset, HotZonePolicy};
+    use tessera_desktop::dock::DockPosition;
+    use tessera_desktop::hot_zone::{Corner, EdgeOffset, HotZonePlace, HotZonePolicy};
+    use tessera_desktop::system::SystemStatus;
 
     const DISPLAY: (f32, f32) = (1920.0, 1080.0);
 
@@ -384,7 +266,7 @@ mod tests {
         let mut chip = indicator(&SystemStatus::default());
         chip.update(ChromeUpdate::DesktopControl(true));
         assert!(chip.requires_composition());
-        assert!(chip.rect().unwrap().w >= CONTROL_WIDTH);
+        assert!(chip.rect().unwrap().w >= PRIVACY_CONTROL_WIDTH);
         chip.update(ChromeUpdate::DesktopControl(false));
         assert!(chip.rect().is_none());
     }
@@ -400,17 +282,14 @@ mod tests {
 
         let mic = indicator(&live(true, 0));
         assert!(mic.requires_composition());
-        assert_eq!(
-            mic.captures.tones().collect::<Vec<_>>(),
-            vec![Tone::Warning]
-        );
+        assert_eq!(mic.privacy.tones().collect::<Vec<_>>(), vec![Tone::Warning]);
 
         let both = indicator(&SystemStatus {
             cast_streams: 1,
             ..live(true, 0)
         });
         assert_eq!(
-            both.captures.tones().collect::<Vec<_>>(),
+            both.privacy.tones().collect::<Vec<_>>(),
             vec![Tone::Critical, Tone::Warning],
             "the screen first, then the microphone"
         );
@@ -448,10 +327,11 @@ mod tests {
     }
 
     #[test]
-    fn it_sits_beside_the_hud_and_clears_it_on_every_mount() {
-        let captures = Captures {
+    fn it_sits_centered_on_skylights_mount_as_resting_state() {
+        let privacy = PrivacyState {
             screen: true,
             microphone: true,
+            desktop_control: false,
         };
         for place in [
             HotZonePlace::edge(DockPosition::Top, EdgeOffset::CENTER),
@@ -464,19 +344,21 @@ mod tests {
             HotZonePlace::corner(Corner::BottomRight),
         ] {
             let mount = Some(HotZoneBinding::new(place, HotZoneTarget::Skylight));
-            let rect = placement(mount, captures, DISPLAY, false);
+            let rect = privacy.capsule_rect(mount, DISPLAY).unwrap();
             let hud = largest_rect(mount, DISPLAY);
-            let overlaps = rect.x < hud.x + hud.w
-                && rect.x + rect.w > hud.x
-                && rect.y < hud.y + hud.h
-                && rect.y + rect.h > hud.y;
-            assert!(!overlaps, "{place:?}: {rect:?} under {hud:?}");
+            assert!(
+                rect.x >= hud.x
+                    && rect.x + rect.w <= hud.x + hud.w
+                    && rect.y >= hud.y
+                    && rect.y + rect.h <= hud.y + hud.h,
+                "{place:?}: {rect:?} must fuse inside {hud:?}"
+            );
             assert!(rect.x >= 0.0 && rect.x + rect.w <= DISPLAY.0, "{place:?}");
             assert!(rect.y >= 0.0 && rect.y + rect.h <= DISPLAY.1, "{place:?}");
         }
-        // Unmounted, it sits beside where the HUD opens: top centre.
-        let rect = placement(None, captures, DISPLAY, false);
+        // Unmounted, it sits centered at the top edge.
+        let rect = privacy.capsule_rect(None, DISPLAY).unwrap();
         assert_eq!(rect.y, EDGE_INSET);
-        assert!(rect.x > DISPLAY.0 * 0.5);
+        assert!(((rect.x + rect.w * 0.5) - DISPLAY.0 * 0.5).abs() < 0.01);
     }
 }

@@ -27,8 +27,8 @@ human drives is the model the agent reads and acts on.
 ## Product Target
 
 The near-term target is feature parity with a mainstream Linux shell at the
-level that affects daily use: a coherent panel and dock, a launcher and
-overview, dynamic per-output workspaces, floating with optional tiling,
+level that affects daily use: a coherent dock, Skylight and Control Center, a
+launcher and overview, dynamic per-output workspaces, floating with optional tiling,
 multi-monitor with mixed DPI, configuration with live reload, animations
 that do not fight the user, and broad Wayland application compatibility.
 The reference point is GNOME Shell's reach; the constraint is that
@@ -90,8 +90,8 @@ The following are in scope for the desktop phase:
   ([ADR-0002](../adr/0002-hand-rolled-wayland-server.md)).
 - A DRM/KMS backend for bare-TTY operation alongside the nested backend
   ([ADR-0003](../adr/0003-nested-first-bring-up.md)).
-- A coherent first-party shell: panel, dock, launcher, overview,
-  notifications, and wallpaper as `Chrome` components, with borderless
+- A coherent first-party shell: dock, Skylight, Control Center, launcher,
+  overview, notifications, and wallpaper as `Chrome` components, with borderless
   window controls owned by the compositor.
 - Dynamic per-output workspaces
   ([ADR-0025](../adr/0025-workspace-model.md)) and a floating-first layout

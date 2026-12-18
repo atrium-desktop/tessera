@@ -11,7 +11,7 @@ surfaces need the same contract.
 
 | Primitive | Current state | Shared owner |
 |-----------|---------------|--------------|
-| Button | Generic widget exists; dialog action-button composition is shared | `optics-ui`, then `tessera-ui::dialog` |
+| Button | Generic widget exists; dialog action-button composition is shared | `optics-ui`, then `tessera-shell::widgets` |
 | Text input | Generic widget and bounded product buffers exist; product variants are not cataloged | `optics-ui`, then the owning flow |
 | Checkbox and switch | Generic widgets are used in settings; state matrix is not yet documented centrally | `optics-ui` |
 | Slider | Shared theme roles exist; labeling and validation remain flow-owned | `optics-ui` and `tessera-design` |

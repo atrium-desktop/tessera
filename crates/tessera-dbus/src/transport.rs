@@ -127,30 +127,12 @@ pub fn authenticate(stream: &mut UnixStream) -> io::Result<bool> {
     Ok(unix_fd_agreed)
 }
 
-pub struct Transport {
+pub struct TransportReader {
     stream: UnixStream,
     recv_fds: VecDeque<OwnedFd>,
 }
 
-impl Transport {
-    pub fn new(stream: UnixStream) -> Self {
-        Self {
-            stream,
-            recv_fds: VecDeque::new(),
-        }
-    }
-
-    pub fn raw_fd(&self) -> RawFd {
-        self.stream.as_raw_fd()
-    }
-
-    pub fn send_message(&mut self, msg: &Message) -> Result<(), TransportError> {
-        let (bytes, fds) = msg.encode()?;
-        let raw_fds: Vec<RawFd> = fds.iter().map(|f| f.as_raw_fd()).collect();
-        self.send_all_with_fds(&bytes, &raw_fds)?;
-        Ok(())
-    }
-
+impl TransportReader {
     pub fn read_message(&mut self) -> Result<Message, TransportError> {
         let mut prefix = [0u8; 16];
         self.read_exact_with_fds(&mut prefix)?;
@@ -168,6 +150,43 @@ impl Transport {
         }
         let fds: Vec<OwnedFd> = self.recv_fds.drain(..).collect();
         Ok(Message::decode(&buf, fds)?)
+    }
+
+    fn read_exact_with_fds(&mut self, mut dst: &mut [u8]) -> io::Result<()> {
+        while !dst.is_empty() {
+            match recv_with_fds(self.stream.as_raw_fd(), dst, &mut self.recv_fds) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "D-Bus socket closed on read",
+                    ));
+                }
+                Ok(n) => {
+                    let tmp = dst;
+                    dst = &mut tmp[n..];
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct TransportWriter {
+    stream: UnixStream,
+}
+
+impl TransportWriter {
+    pub fn send_message(&mut self, msg: &Message) -> Result<(), TransportError> {
+        let (bytes, fds) = msg.encode()?;
+        let raw_fds: Vec<RawFd> = fds.iter().map(|f| f.as_raw_fd()).collect();
+        self.send_all_with_fds(&bytes, &raw_fds)?;
+        Ok(())
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 
     fn send_all_with_fds(&mut self, mut data: &[u8], fds: &[RawFd]) -> io::Result<()> {
@@ -193,25 +212,30 @@ impl Transport {
         }
         Ok(())
     }
+}
 
-    fn read_exact_with_fds(&mut self, mut dst: &mut [u8]) -> io::Result<()> {
-        while !dst.is_empty() {
-            match recv_with_fds(self.stream.as_raw_fd(), dst, &mut self.recv_fds) {
-                Ok(0) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "D-Bus socket closed on read",
-                    ));
-                }
-                Ok(n) => {
-                    let tmp = dst;
-                    dst = &mut tmp[n..];
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
+pub struct Transport {
+    stream: UnixStream,
+}
+
+impl Transport {
+    pub fn new(stream: UnixStream) -> Self {
+        Self { stream }
+    }
+
+    /// Split into independent reader and writer halves backed by the same
+    /// Unix socket so blocking reads never contend with outgoing writes.
+    pub fn split(self) -> io::Result<(TransportReader, TransportWriter)> {
+        let write_stream = self.stream.try_clone()?;
+        Ok((
+            TransportReader {
+                stream: self.stream,
+                recv_fds: VecDeque::new(),
+            },
+            TransportWriter {
+                stream: write_stream,
+            },
+        ))
     }
 }
 
