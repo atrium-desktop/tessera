@@ -14,6 +14,30 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.126] - 2026-12-19
+
+### Added
+- Program KMS `COLOR_ENCODING` / `COLOR_RANGE` from `wp_color_representation`
+  commitments (`yuv_color`) on direct-scanout, overlay, and underlay planes for
+  YUV dma-bufs ([ADR-0275](docs/adr/0275-yuv-overlay-offload-requires-a-sampleable-composition-fallback.md),
+  [ADR-0277](docs/adr/0277-subsurface-video-underlay-with-primary-hole-punching.md)),
+  failing closed to composition for untagged YUV buffers and reusing
+  primary-plane scanout formats for multi-GPU secondary outputs.
+- Add cumulative plane bypass rejection telemetry (`PlaneRejectionStats`) to
+  `FrameStatsSnapshot`, reported by `tessera-control` frame-stats output.
+
+### Changed
+- Decompose the compositor runtime and IPC dispatch into per-concern modules:
+  `tessera-ipc` dispatch into authority, capture_stream, commands, handshake,
+  interaction, and queries files; compositor runtime into bootstrap, input
+  (capture_queue, cursor, events, synthetic), iteration (actions, capture,
+  domains, probes), output_target_render (group_pass, union_present), and
+  presentation (bypass, cursor_plane, single_surface) files.
+- Harden capture crop and picked-pixel arithmetic with checked integer math and
+  per-output damage invalidation, and refresh crate READMEs and documentation.
+- Confirm Optics pins remain at the latest published `v0.0.114` release
+  (`219701c2d4eba4`) and regenerate the canonical `Cargo.lock`.
+
 ## [0.0.125] - 2026-12-19
 
 ### Added
