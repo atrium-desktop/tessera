@@ -1,0 +1,19 @@
+[package]
+name = "tessera-cast-capture"
+description = "Zero-copy PipeWire DMA-BUF to VA-API H.264 capture helper for tessera-cast"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "tessera-cast-capture"
+path = "src/main.rs"
+
+[build-dependencies]
+cc.workspace = true
+pkg-config.workspace = true
+
+[lints]
+workspace = true

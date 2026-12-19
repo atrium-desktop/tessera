@@ -75,10 +75,10 @@ a group formed for the session is deactivated instead of being left on the sink.
 tessera-cast probe
 tessera-cast discover [--settle <seconds>] [--port <port>]
 tessera-cast doctor [--settle <seconds>] [--port <port>]
-tessera-cast cast --video-formats <value> [options]
-tessera-cast record [options]
+tessera-cast cast|serve --video-formats <value> [options]
+tessera-cast record [-o|--output <path>] [--fps <fps>] [--virtual|--mirror] [-d|--duration <seconds>]
 tessera-cast handshake --video-formats <value> [options]
-tessera-cast sink [--connect <addr>] [--rtp-port <port>] [--play]
+tessera-cast sink [--connect <addr>] [--rtp-port <port>] [--profile <generic|redmi-a75>] [--play] [--duration <secs>] [--max-packets <count>] [--dump-ts <path>] [--expect-audio]
 tessera-cast formats "<value>"
 tessera-cast help
 ```
@@ -233,8 +233,11 @@ cargo run -p tessera-cast -- cast --video-formats <value> \
     [--peer <needle>] [--bind 0.0.0.0] [--port 7236] [--rtp-port 19000] \
     [--source desktop|pattern] [--opening sink|source] [--fps 30] \
     [--audio] [--audio-source system|microphone] [--audio-bitrate 128] \
-    [--duration SECONDS] [--max-frames COUNT] [--timeout 60]
+    [--no-radio] [--duration SECONDS] [--max-frames COUNT] [--timeout 60]
 ```
+
+`serve` is accepted as an alias for `cast`. `--no-radio` skips P2P radio
+control for loopback or pre-established network testing.
 
 Serves a WFD session and streams live H.264. It binds the control port **before**
 discovery, registers itself with that port, forms the P2P group with `--peer`,
@@ -246,8 +249,11 @@ RTP (RFC 2250, payload type 33) to the sink's negotiated port.
 `--source` selects the video source:
 - `desktop` (default): Requests a monitor capture session from `org.freedesktop.portal.ScreenCast`,
   normalizes high-DPI desktop resolution to standard 1080p, and hardware-encodes frames via
-  VA-API (`/dev/dri/renderD128`, Intel iHD `VAEntrypointEncSlice`). If portal consent is denied or
-  fails, falls back cleanly to the test pattern.
+  VA-API (`/dev/dri/renderD128`, Intel iHD `VAEntrypointEncSlice`). Prefers the sibling
+  `tessera-cast-capture` helper (zero-copy PipeWire DMA-BUF → VA-API VPP → `h264_vaapi`), falling
+  back transparently to `gst-launch-1.0` + `ffmpeg h264_vaapi` SHM capture when the helper is absent
+  or DMA-BUF import is unavailable. If portal consent is denied or fails, falls back cleanly to the
+  test pattern.
 - `pattern`: Directly streams the self-contained 1280x720 30fps SMPTE color bars H.264 test pattern
   with zero desktop or portal dependency.
 
@@ -290,16 +296,38 @@ against the built-in one, not as a product media source. `TESSERA_CAST_DUMP_TS`
 and `TESSERA_CAST_DUMP_AUDIO` write the live TS/AAC for one session; they are
 bring-up diagnostics, not stable configuration.
 
+## `record`
+
+```bash
+cargo run -p tessera-cast -- record [-o|--output <path>] [--fps <fps>] \
+    [--virtual|--mirror] [-d|--duration <seconds>]
+```
+
+Records a ScreenCast portal session to a local video file. Prefers the
+zero-copy `tessera-cast-capture` DMA-BUF helper (remuxing its Annex-B H.264
+output with `ffmpeg -c:v copy`) and falls back to `gst-launch-1.0` + `ffmpeg`
+SHM encoding when unavailable. `--virtual` requests a virtual extend output;
+`--mirror` captures an existing monitor.
+
 ## `sink`
 
 ```bash
-cargo run -p tessera-cast -- sink [--connect <addr>] [--rtp-port <port>] [--play]
+cargo run -p tessera-cast -- sink [--connect <addr>] [--rtp-port <port>] \
+    [--profile <generic|redmi-a75>] [--play] \
+    [--duration <secs>] [--max-packets <count>] [--dump-ts <path>] [--expect-audio]
 ```
 
 A scripted **sink client**, for exercising a source with no television: it
 connects to `--connect` (default `127.0.0.1:7236`), sends `OPTIONS` first, asks
 for the source's parameters, requests a session, and with `--play` continues
 through `SETUP`/`PLAY` and optionally receives RTP.
+
+With `--profile redmi-a75`, the sink models the observed quirks of the
+Stagefright/Android 10 sink (source-driven M1–M6, interleaved M2 `OPTIONS`,
+strict M3/M4/M5 checks) and runs the media-plane verifier over received
+RTP/MPEG-2 TS packets: `--duration` and `--max-packets` bound capture,
+`--dump-ts` saves the raw `.ts` stream for offline inspection, and
+`--expect-audio` fails if no AAC ADTS frames arrive.
 
 ## `formats`
 

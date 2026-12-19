@@ -86,6 +86,11 @@ normal = ["libc", "log", "serde", "serde_json", "tessera-dbus", "tessera-desktop
 build = []
 dev = []
 
+[tessera-cast-capture]
+normal = []
+build = ["cc", "pkg-config"]
+dev = []
+
 # Backend-neutral network vocabulary and the compositor <-> service protocol
 # (ADR-0242). Pure: D-Bus and system daemon access are deliberately absent.
 [tessera-network]

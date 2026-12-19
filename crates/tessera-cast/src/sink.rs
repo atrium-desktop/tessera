@@ -15,6 +15,12 @@
 //! ([ADR-0192](../docs/adr/0192-first-party-miracast-caster.md) §8), which is why
 //! it reports what it received instead of asserting the values are correct.
 
+pub mod profile;
+pub mod verify;
+
+pub use profile::{ProfiledSinkOptions, ProfiledSinkReport, SinkProfile, run_profiled_sink};
+pub use verify::{MediaReport, MediaVerifier};
+
 use std::io::{Read, Write};
 
 use crate::wfd::rtsp::{Method, RtspMessage, StartLine};
@@ -638,5 +644,267 @@ mod tests {
         let advertised: std::collections::BTreeMap<_, _> =
             report.source_parameters.iter().cloned().collect();
         assert_eq!(advertised["wfd_video_formats"], "00 00 02 10");
+    }
+
+    #[test]
+    fn redmi_a75_full_initiator_handshake_and_media_stream() {
+        use crate::cast::handshake_as_initiator;
+        use crate::media::{
+            AudioFrame, AudioFrameSource, StreamConfig, TestPatternSource, UdpMediaSender, stream,
+        };
+        use std::net::UdpSocket;
+
+        struct FakeAacSource(u32);
+        impl AudioFrameSource for FakeAacSource {
+            fn try_next(&mut self) -> Option<AudioFrame> {
+                if self.0 >= 10 {
+                    return None;
+                }
+                let pts_90k = u64::from(self.0) * 1920; // 1024 samples @ 48 kHz
+                self.0 += 1;
+                // Minimal valid 12-byte ADTS frame header + payload (sync 0xFFF, len=12).
+                let data = vec![
+                    0xff, 0xf1, 0x4c, 0x80, 0x01, 0x9f, 0xfc, 0xde, 0x04, 0x00, 0x00, 0x1c,
+                ];
+                Some(AudioFrame { data, pts_90k })
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind source listener");
+        let address = listener.local_addr().expect("listener address");
+        let sink_udp = UdpSocket::bind("127.0.0.1:0").expect("bind sink udp");
+        let sink_udp_addr = sink_udp.local_addr().expect("sink udp addr");
+
+        let sink_thread = std::thread::spawn(move || {
+            let tcp = TcpStream::connect(address).expect("sink connects");
+            tcp.set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("read timeout");
+            tcp.set_write_timeout(Some(Duration::from_secs(5)))
+                .expect("write timeout");
+            let opts = ProfiledSinkOptions {
+                rtp_socket: Some(sink_udp),
+                expect_setup_play: true,
+                max_rtp_packets: Some(15),
+                media_duration: Some(Duration::from_secs(2)),
+                dump_ts: None,
+                expect_audio: true,
+                source_host: "127.0.0.1".to_owned(),
+            };
+            run_profiled_sink(RtspTransport::new(tcp), &SinkProfile::redmi_a75(), &opts)
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let tcp = accept(&listener, deadline).expect("accept sink");
+        tcp.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        tcp.set_write_timeout(Some(Duration::from_secs(5)))
+            .expect("write timeout");
+
+        // Deliberately start with legacy 720p30 (0x20) — source must negotiate
+        // down/across to a mode supported by Redmi A75 (e.g. 1080p30 0x80).
+        let mut session = WfdSourceSession::new(
+            SourceParameters::new(
+                "00 00 02 02 00000020 00000000 00000000 00 0000 0000 00 none none",
+            )
+            .with_presentation_url("rtsp://127.0.0.1/wfd1.0/streamid=0"),
+        );
+        session.enable_audio();
+
+        let (outcome, mut transport) = handshake_as_initiator(
+            RtspTransport::new(tcp),
+            &mut session,
+            deadline,
+            64,
+            Drain::None,
+        )
+        .expect("initiator handshake");
+        assert!(outcome.is_streaming(), "{outcome:?}");
+        assert_eq!(session.sink_rtp_port(), Some(sink_udp_addr.port()));
+
+        // Wait for the sink's M7 PLAY before starting media.
+        let play = transport
+            .read_message()
+            .expect("read play")
+            .expect("play message");
+        let (replies, _) = session.on_message(&play);
+        for reply in &replies {
+            transport.send(reply).expect("send play reply");
+        }
+
+        let _ = transport
+            .stream()
+            .set_read_timeout(Some(Duration::from_millis(5)));
+        let sender = UdpMediaSender::bind_ephemeral(sink_udp_addr).expect("bind sender");
+        let config = StreamConfig {
+            fps: 30,
+            max_frames: Some(15),
+            max_duration: None,
+            ssrc: 0x00a7_5001,
+            stop: None,
+        };
+        let (stats, _) = stream(
+            transport,
+            &mut session,
+            sender,
+            TestPatternSource::new(30),
+            Some(Box::new(FakeAacSource(0))),
+            None,
+            config,
+        );
+        assert!(stats.frames_sent >= 1);
+
+        let report = sink_thread
+            .join()
+            .expect("sink thread")
+            .expect("redmi a75 report");
+        assert!(
+            report.interleaved_m2_answered,
+            "M2 OPTIONS must be answered"
+        );
+        assert!(
+            report.setup_sent && report.play_sent,
+            "must reach M7 PLAY: {report:?}"
+        );
+        assert_eq!(
+            report.m4_video_format.as_deref(),
+            Some("00 00 02 02 00000080 00000000 00000000 00 0000 0000 00 none none"),
+            "must negotiate 1080p30 supported by Redmi A75"
+        );
+        assert_eq!(
+            report.m4_audio_codec.as_deref(),
+            Some("AAC 00000001 00"),
+            "must select AAC from comma-separated list"
+        );
+        let issues = report.issues(true);
+        assert!(
+            issues.is_empty(),
+            "expected clean Redmi A75 session, got: {issues:?}"
+        );
+        let media = report.media.expect("media report");
+        assert!(media.h264_sps > 0 && media.h264_pps > 0 && media.h264_idr > 0);
+        assert!(media.aac_adts_frames > 0);
+    }
+
+    #[test]
+    fn redmi_a75_rejects_incompatible_720p30_and_merged_m4_m5() {
+        let (source_side, sink_side) = pair();
+        let profile = SinkProfile::redmi_a75();
+        let sink_thread = std::thread::spawn(move || {
+            let opts = ProfiledSinkOptions {
+                expect_setup_play: true,
+                ..ProfiledSinkOptions::default()
+            };
+            run_profiled_sink(RtspTransport::new(sink_side), &profile, &opts)
+        });
+
+        let mut src = RtspTransport::new(source_side);
+        // M1 OPTIONS
+        src.send(&RtspMessage::request(Method::Options, "*", 1, Vec::new()))
+            .unwrap();
+        let _ = src.read_message().unwrap();
+
+        // M3 GET_PARAMETER (non-empty)
+        src.send(&RtspMessage::request(
+            Method::GetParameter,
+            "rtsp://localhost/wfd1.0",
+            2,
+            b"wfd_video_formats\r\nwfd_client_rtp_ports\r\n".to_vec(),
+        ))
+        .unwrap();
+        // Answer interleaved M2 OPTIONS
+        let m2 = src.read_message().unwrap().unwrap();
+        src.send(&RtspMessage::status(
+            200,
+            "OK",
+            m2.header("cseq").unwrap().parse().unwrap(),
+            Vec::new(),
+        ))
+        .unwrap();
+        let _m3_ok = src.read_message().unwrap();
+
+        // Buggy merged M4+M5 with unsupported 720p30 (0x20) and no echoed rtp ports.
+        src.send(&RtspMessage::request(
+            Method::SetParameter,
+            "rtsp://localhost/wfd1.0",
+            3,
+            b"wfd_video_formats: 00 00 02 02 00000020 00000000 00000000 00 0000 0000 00 none none\r\nwfd_trigger_method: SETUP\r\n".to_vec(),
+        ))
+        .unwrap();
+        let _m4_ok = src.read_message().unwrap();
+
+        // Answer M6 SETUP; real A75 must NOT send M7 PLAY afterwards.
+        let setup = src.read_message().unwrap().unwrap();
+        let mut ok = RtspMessage::status(
+            200,
+            "OK",
+            setup.header("cseq").unwrap().parse().unwrap(),
+            Vec::new(),
+        );
+        ok.headers.push(("session".to_owned(), "1".to_owned()));
+        ok.headers.push((
+            "transport".to_owned(),
+            "RTP/AVP/UDP;unicast;client_port=15550-15551;server_port=19002-19003".to_owned(),
+        ));
+        src.send(&ok).unwrap();
+
+        let report = sink_thread.join().unwrap().unwrap();
+        assert!(report.setup_sent);
+        assert!(
+            !report.play_sent,
+            "strict A75 must drop after SETUP without PLAY"
+        );
+        assert!(
+            report
+                .stagefright_violations
+                .iter()
+                .any(|v| v.contains("merged")),
+            "{:?}",
+            report.stagefright_violations
+        );
+        assert!(
+            report
+                .stagefright_violations
+                .iter()
+                .any(|v| v.contains("not compatible")),
+            "{:?}",
+            report.stagefright_violations
+        );
+        assert!(
+            report
+                .stagefright_violations
+                .iter()
+                .any(|v| v.contains("wfd_client_rtp_ports")),
+            "{:?}",
+            report.stagefright_violations
+        );
+    }
+
+    #[test]
+    fn media_verifier_catches_rtp_loss_and_ts_discontinuity() {
+        use crate::wfd::rtp::RtpPacketizer;
+        use crate::wfd::ts::{TsLayout, TsMuxer};
+
+        let mut muxer = TsMuxer::new(TsLayout::default());
+        let mut pkt = RtpPacketizer::new(0x1234_5678);
+        let mut ts = muxer.pat();
+        ts.extend_from_slice(&muxer.pmt());
+        ts.extend_from_slice(&muxer.video_access_unit(crate::media::TEST_PATTERN_720P, 90_000));
+        let mut rtp_packets = pkt.packetize_ts(&ts, 90_000);
+        // Also generate a second frame so we can drop the middle packet safely.
+        let ts2 = muxer.video_access_unit(crate::media::TEST_PATTERN_720P, 93_000);
+        rtp_packets.extend(pkt.packetize_ts(&ts2, 93_000));
+        assert!(rtp_packets.len() >= 3);
+
+        let mut verifier = MediaVerifier::new();
+        verifier.push_datagram(&rtp_packets[0]);
+        // Drop packet 1 to inject both RTP sequence gap and TS continuity error.
+        for p in &rtp_packets[2..] {
+            verifier.push_datagram(p);
+        }
+        let report = verifier.finish();
+        assert_eq!(report.rtp_sequence_gaps, 1);
+        assert_eq!(report.rtp_packets_lost, 1);
+        assert!(report.ts_cc_errors >= 1, "expected CC error: {report:?}");
+        assert!(!report.issues(false).is_empty());
     }
 }

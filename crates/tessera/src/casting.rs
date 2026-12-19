@@ -82,8 +82,10 @@ impl CastHandle {
         if let Err(err) = std::thread::Builder::new()
             .name("tessera-cast".into())
             .spawn(move || {
-                // Background cast client: de-prioritized off the frame CPU.
-                crate::runtime::sched::mark_background();
+                // Keep `nice 0` (not `mark_background`'s `+10`) so the
+                // spawned `tessera-castd` and its GStreamer/ffmpeg media
+                // pipeline are never CPU-starved during live casting.
+                crate::runtime::sched::mark_session_spawner();
                 run_client(socket, options, thread_snapshot, command_rx)
             })
         {

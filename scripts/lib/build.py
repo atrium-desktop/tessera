@@ -20,6 +20,7 @@ PACKAGES = {
     "tessera-shell-client": "tessera-shell",
     "tessera-network-system": "tessera-networkd",
     "tessera-cast": "tessera-cast",
+    "tessera-cast-capture": "tessera-cast-capture",
     "tessera-mcp": "tessera-mcp",
 }
 # The casting package ships both a CLI and a daemon.

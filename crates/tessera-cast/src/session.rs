@@ -222,17 +222,10 @@ pub fn run_with_radio(
     };
     if let Some(radio) = radio {
         events(SessionEvent::RadioAuthority(radio.authority().to_owned()));
-        let report = crate::discover::discover(radio, options.control_port, options.settle)
-            .map_err(|error| {
-                format!(
-                    "discovery failed: {error}; \
-                     if the sink can reach this host without P2P (a local harness or an \
-                     infrastructure link), rerun with --no-radio"
-                )
-            })?;
+        let peers = resolve_peers(radio, options)?;
 
         if let Some(needle) = &options.peer {
-            match crate::endpoint::match_peer(&report.peers, needle) {
+            match crate::endpoint::match_peer(&peers, needle) {
                 crate::endpoint::PeerMatch::ExactlyOne(peer) => {
                     if !peer.connected {
                         // WPS/P2P group formation is asynchronous and the sink's
@@ -456,7 +449,7 @@ pub fn run_with_radio(
 
     let _ = transport
         .stream()
-        .set_read_timeout(Some(Duration::from_millis(5)));
+        .set_read_timeout(Some(Duration::from_millis(1)));
     let config = StreamConfig {
         fps: options.fps,
         max_frames: options.max_frames,
@@ -560,6 +553,51 @@ pub fn run_with_radio(
     group.release();
     events(SessionEvent::Stopped(stats.termination.to_string()));
     Ok(())
+}
+
+/// Resolve P2P peers for session setup.
+///
+/// When a specific `--peer` is requested (for example after Control Center
+/// discovery already found it), check the radio's cached peer table first so
+/// we skip a redundant `P2P.Find` + `settle` sleep (typically 4 s). If the peer
+/// is not cached yet, fall back to a full discovery pass.
+fn resolve_peers(
+    radio: &dyn P2pRadio,
+    options: &SessionOptions,
+) -> Result<Vec<crate::radio::DiscoveredPeer>, String> {
+    if let Some(needle) = &options.peer {
+        let advertisement = crate::radio::DisplayCapabilities::source_only(options.control_port);
+        radio
+            .enable_p2p()
+            .and_then(|()| radio.register_source(advertisement))
+            .map_err(|error| {
+                format!(
+                    "discovery failed: {error}; \
+                     if the sink can reach this host without P2P (a local harness or an \
+                     infrastructure link), rerun with --no-radio"
+                )
+            })?;
+        if let Ok(mut cached) = radio.peers() {
+            crate::radio::sort_peers(&mut cached);
+            if matches!(
+                crate::endpoint::match_peer(&cached, needle),
+                crate::endpoint::PeerMatch::ExactlyOne(_)
+            ) {
+                log::info!("cast: peer '{needle}' already in P2P cache; skipping settle scan");
+                return Ok(cached);
+            }
+        }
+    }
+    let report = crate::discover::discover(radio, options.control_port, options.settle).map_err(
+        |error| {
+            format!(
+                "discovery failed: {error}; \
+                 if the sink can reach this host without P2P (a local harness or an \
+                 infrastructure link), rerun with --no-radio"
+            )
+        },
+    )?;
+    Ok(report.peers)
 }
 
 #[cfg(test)]

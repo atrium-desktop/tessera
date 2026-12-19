@@ -194,7 +194,6 @@ fn a_group_formed_for_the_session_is_torn_down_after_it() {
         vec![
             "enable",
             "register",
-            "discover",
             "peers",
             "form /peer/tv",
             "disconnect /peer/tv"
@@ -335,4 +334,33 @@ fn a_peer_without_a_radio_is_refused() {
     });
     assert!(result.unwrap_err().contains("--peer needs the P2P radio"));
     assert!(events.is_empty(), "nothing is bound before the refusal");
+}
+
+#[test]
+fn a_cached_peer_skips_redundant_discovery_scan() {
+    let radio = ScriptedRadio::new(vec![tv(false)]);
+    let (result, _events) = run_session(&options(Duration::from_secs(5)), &radio, Sink::Negotiate);
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        radio.count("discover"),
+        0,
+        "cached peer must skip P2P.Find + settle: {:?}",
+        radio.calls()
+    );
+    assert_eq!(radio.count("form "), 1);
+}
+
+#[test]
+fn a_missing_peer_falls_back_to_full_discovery_scan() {
+    let radio = ScriptedRadio::new(vec![tv(false)]);
+    let mut opts = options(Duration::from_secs(1));
+    opts.peer = Some("Bravia".to_owned());
+    let (result, _events) = run_session(&opts, &radio, Sink::Absent);
+    assert_eq!(result, Err("no peer matched 'Bravia'".to_owned()));
+    assert_eq!(
+        radio.count("discover"),
+        1,
+        "uncached peer must fall back to full discovery: {:?}",
+        radio.calls()
+    );
 }

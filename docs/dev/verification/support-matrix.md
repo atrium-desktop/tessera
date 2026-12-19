@@ -37,7 +37,7 @@ Verified only when its procedure has passed on a recorded environment.
 
 | Area | Status | Last result | Environment | Procedure | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| DRM/KMS single-output desktop | Unrecorded | — | — | [VT/DRM Verification](vt-drm-verification.md#try-the-desktop) | Roadmap M4 is in progress pending hardware verification. |
+| DRM/KMS single-output desktop | Unrecorded | — | — | [VT/DRM Verification](vt-drm-verification.md#try-the-desktop) | Implemented in M4; physical hardware gate record still pending. |
 | Presentation loop and direct scanout | Unrecorded | — | — | [VT/DRM Verification](vt-drm-verification.md#try-the-desktop) | |
 | Client GPU acceleration | Unrecorded | — | — | [VT/DRM Verification](vt-drm-verification.md#verify-client-gpu-acceleration) | |
 | Multi-output, mirror, absolute input | Unrecorded | — | — | [Multi-Output Acceptance](multi-output-acceptance.md) | Requires two outputs on one DRM card. |

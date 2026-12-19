@@ -84,9 +84,11 @@ as unavailable. See the [Configuration Reference](config.md#network).
 | `--help` | — | Print local usage. |
 
 The compositor starts and supervises the service; chrome never opens a radio,
-spawns a caster, or kills a process by name. See the
-[tessera-cast reference](tessera-cast.md#tessera-castd) for the wire protocol
-and hardware validation.
+spawns a caster, or kills a process by name. `tessera-cast` spawns the sibling
+`tessera-cast-capture` helper out-of-process for zero-copy PipeWire DMA-BUF →
+VA-API H.264 capture, falling back to `gst-launch-1.0` + `ffmpeg` if absent or
+unavailable. See the [tessera-cast reference](tessera-cast.md#tessera-castd) for
+the wire protocol and hardware validation.
 
 ## Desktop Shell
 

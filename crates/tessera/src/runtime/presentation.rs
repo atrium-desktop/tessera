@@ -1456,7 +1456,11 @@ impl CompositorRuntime<'_> {
                             if shell_requires_composition {
                                 let _uploads = self.device.uploads_begin();
                                 let shell_submit_start = std::time::Instant::now();
-                                let _ = unsafe { self.shell.submit(s2.as_raw() as *mut _) };
+                                if let Err(error) =
+                                    unsafe { self.shell.submit(s2.as_raw() as *mut _) }
+                                {
+                                    log::warn!("compositor: shell chrome render failed: {error}");
+                                }
                                 single_surface_shell_us = single_surface_shell_us.saturating_add(
                                     tessera_composite::presentation::duration_to_us(
                                         shell_submit_start.elapsed(),

@@ -34,8 +34,8 @@ layer boundaries are prohibited.
 │    `tessera-wl-client`, `tessera-dbus`                          │
 │  - Services & management: `tessera-launch-services`,            │
 │    `tessera-assets`, `tessera-audio`, `tessera-cast`,           │
-│    `tessera-control`, `tessera-mcp`, `tessera-idle`,            │
-│    `tessera-network-system`, `tessera-config`,                  │
+│    `tessera-cast-capture`, `tessera-control`, `tessera-mcp`,    │
+│    `tessera-idle`, `tessera-network-system`, `tessera-config`,  │
 │    `tessera-design`, `tessera-env`                              │
 ├─────────────────────────────────────────────────────────────────┤
 │  Layer 2: Domain Contracts & Wire                               │

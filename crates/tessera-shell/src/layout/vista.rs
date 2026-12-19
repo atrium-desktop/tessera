@@ -391,7 +391,7 @@ fn partition_rows(order: &[usize], ratios: &[f32], row_count: usize) -> Vec<Vec<
 }
 
 /// The thumbnail rect during the reveal fly-in when the target rect is already
-/// aspect-fitted (e.g. from [`mission_control_layout`]): the window's real
+/// aspect-fitted (e.g. from `mission_control_layout`): the window's real
 /// geometry at `t = 0`, `target` at `t = 1`, linearly interpolated between.
 pub fn animated_target(target: Rect, window: Rect, t: f32) -> Rect {
     if t >= 1.0 {

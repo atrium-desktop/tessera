@@ -91,8 +91,13 @@ fn print_usage() {
          --port <PORT>          RTSP control port to advertise (default 7236)\n\n\
          SINK OPTIONS:\n    \
          --connect <ADDR>       Source RTSP address (default 127.0.0.1:7236)\n    \
+         --profile <NAME>       'generic' (default) or 'redmi-a75' (strict A75 model)\n    \
          --rtp-port <PORT>      Bind this UDP port for RTP and advertise it in SETUP\n    \
-         --play                 Continue through SETUP and PLAY\n\n\
+         --play                 Continue through SETUP and PLAY\n    \
+         --duration <SECONDS>   Stop media verification after this duration\n    \
+         --max-packets <COUNT>  Stop media verification after this many RTP packets\n    \
+         --dump-ts <PATH>       Write received MPEG-2 TS bytes to a file for ffprobe\n    \
+         --expect-audio         Fail media verification if no AAC ADTS frames arrive\n\n\
          EXIT CODES:\n    \
          0  probe: both halves present; discover: at least one sink; cast: completed stream\n    \
          1  a half is definitively absent, a firewall blocks the sink, or the run failed\n    \
@@ -396,6 +401,11 @@ fn run_sink(args: &[String]) -> ExitCode {
     let mut connect = "127.0.0.1:7236".to_owned();
     let mut rtp_port: Option<u16> = None;
     let mut play = false;
+    let mut profile_name = "generic".to_owned();
+    let mut duration: Option<Duration> = None;
+    let mut max_packets: Option<usize> = None;
+    let mut dump_ts: Option<std::path::PathBuf> = None;
+    let mut expect_audio = false;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -421,6 +431,50 @@ fn run_sink(args: &[String]) -> ExitCode {
                 }
                 index += 2;
             }
+            "--profile" => {
+                let Some(value) = args.get(index + 1) else {
+                    eprintln!("tessera-cast: --profile needs 'generic' or 'redmi-a75'");
+                    return ExitCode::from(EXIT_BLOCKED);
+                };
+                profile_name = value.clone();
+                index += 2;
+            }
+            "--duration" => {
+                let Some(secs) = args
+                    .get(index + 1)
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .filter(|&v| v > 0)
+                else {
+                    eprintln!("tessera-cast: --duration needs a positive number of seconds");
+                    return ExitCode::from(EXIT_BLOCKED);
+                };
+                duration = Some(Duration::from_secs(secs));
+                index += 2;
+            }
+            "--max-packets" => {
+                let Some(count) = args
+                    .get(index + 1)
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|&v| v > 0)
+                else {
+                    eprintln!("tessera-cast: --max-packets needs a positive packet count");
+                    return ExitCode::from(EXIT_BLOCKED);
+                };
+                max_packets = Some(count);
+                index += 2;
+            }
+            "--dump-ts" => {
+                let Some(value) = args.get(index + 1) else {
+                    eprintln!("tessera-cast: --dump-ts needs a file path");
+                    return ExitCode::from(EXIT_BLOCKED);
+                };
+                dump_ts = Some(std::path::PathBuf::from(value));
+                index += 2;
+            }
+            "--expect-audio" => {
+                expect_audio = true;
+                index += 1;
+            }
             "--play" => {
                 play = true;
                 index += 1;
@@ -430,6 +484,26 @@ fn run_sink(args: &[String]) -> ExitCode {
                 return ExitCode::from(EXIT_BLOCKED);
             }
         }
+    }
+
+    let profile = match profile_name.as_str() {
+        "generic" => None,
+        "redmi-a75" => Some(tessera_cast::sink::SinkProfile::redmi_a75()),
+        other => {
+            eprintln!(
+                "tessera-cast: unknown sink profile '{other}' (expected 'generic' or 'redmi-a75')"
+            );
+            return ExitCode::from(EXIT_BLOCKED);
+        }
+    };
+
+    if profile.is_none()
+        && (duration.is_some() || max_packets.is_some() || dump_ts.is_some() || expect_audio)
+    {
+        eprintln!(
+            "tessera-cast: --duration, --max-packets, --dump-ts, and --expect-audio require --profile redmi-a75"
+        );
+        return ExitCode::from(EXIT_BLOCKED);
     }
 
     let stream = match TcpStream::connect(&connect) {
@@ -443,7 +517,12 @@ fn run_sink(args: &[String]) -> ExitCode {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
 
-    let rtp_socket = match rtp_port {
+    let effective_port = if play {
+        rtp_port.or_else(|| profile.as_ref().map(|p| p.default_rtp_port))
+    } else {
+        rtp_port
+    };
+    let rtp_socket = match effective_port {
         Some(port) => match UdpSocket::bind(("0.0.0.0", port)) {
             Ok(socket) => Some(socket),
             Err(error) => {
@@ -453,6 +532,84 @@ fn run_sink(args: &[String]) -> ExitCode {
         },
         None => None,
     };
+
+    if let Some(profile) = profile {
+        let source_host = if let Ok(addr) = connect.parse::<std::net::SocketAddr>() {
+            addr.ip().to_string()
+        } else if let Some(rest) = connect.strip_prefix('[') {
+            rest.split(']').next().unwrap_or("127.0.0.1").to_owned()
+        } else {
+            connect
+                .rsplit_once(':')
+                .map_or(connect.as_str(), |(host, _)| host)
+                .to_owned()
+        };
+        let options = tessera_cast::sink::ProfiledSinkOptions {
+            rtp_socket,
+            expect_setup_play: play,
+            max_rtp_packets: max_packets,
+            media_duration: duration,
+            dump_ts,
+            expect_audio,
+            source_host,
+        };
+        return match tessera_cast::sink::run_profiled_sink(
+            RtspTransport::new(stream),
+            &profile,
+            &options,
+        ) {
+            Ok(report) => {
+                println!("profiled sink completed: {}", profile.name);
+                println!("  user-agent: {}", profile.user_agent);
+                println!("  cseq matched: {}", report.sink.cseq_matched);
+                println!(
+                    "  interleaved M2 OPTIONS answered: {}",
+                    report.interleaved_m2_answered
+                );
+                println!(
+                    "  SETUP sent: {}, PLAY sent: {}",
+                    report.setup_sent, report.play_sent
+                );
+                if let Some(fmt) = &report.m4_video_format {
+                    println!("  negotiated video: {fmt}");
+                }
+                if let Some(audio) = &report.m4_audio_codec {
+                    println!("  negotiated audio: {audio}");
+                }
+                if let Some(media) = &report.media {
+                    println!(
+                        "  media: {} RTP ({} bytes, lost={}), {} TS (sync_err={}, cc_err={}), H.264 SPS={} PPS={} IDR={} P={}, AAC={}",
+                        media.rtp_packets,
+                        media.rtp_bytes,
+                        media.rtp_packets_lost,
+                        media.ts_packets,
+                        media.ts_sync_errors,
+                        media.ts_cc_errors,
+                        media.h264_sps,
+                        media.h264_pps,
+                        media.h264_idr,
+                        media.h264_non_idr,
+                        media.aac_adts_frames
+                    );
+                }
+                let issues = report.issues(expect_audio);
+                if !issues.is_empty() {
+                    eprintln!("\nFAIL ({} issue(s)):", issues.len());
+                    for issue in &issues {
+                        eprintln!("  - {issue}");
+                    }
+                    ExitCode::from(EXIT_BLOCKED)
+                } else {
+                    println!("\nPASS: no protocol or media issues");
+                    ExitCode::from(EXIT_READY)
+                }
+            }
+            Err(error) => {
+                eprintln!("tessera-cast: {error}");
+                ExitCode::from(EXIT_BLOCKED)
+            }
+        };
+    }
 
     let script = tessera_cast::sink::SinkScript {
         expect_setup_play: play,

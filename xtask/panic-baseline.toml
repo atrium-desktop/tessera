@@ -10,6 +10,7 @@ tessera-audit = 0
 tessera-authority = 6
 tessera-avatar = 0
 tessera-cast = 0
+tessera-cast-capture = 0
 tessera-composite = 5
 tessera-config = 0
 tessera-control = 0

@@ -15,7 +15,8 @@ How to build and run tessera for development.
 | Vulkan 1.3 runtime and loader | gfx is Vulkan-first |
 | Wayland client and protocols | `wayland-client`, `wayland-protocols`, and `wayland-scanner` for the nested backend |
 | libxkbcommon | Server compiles the default keymap at startup for `wl_keyboard` |
-| PipeWire 0.3.50+ (`libpipewire-0.3-dev`) | Required by `tessera-audio` for short-form native playback |
+| PipeWire 0.3.50+ (`libpipewire-0.3-dev`) | Required by `tessera-audio` for short-form native playback and by `tessera-cast-capture` |
+| VA-API / DRM / FFmpeg dev headers (`libva-dev`, `libdrm-dev`, `libavcodec-dev`, `libavutil-dev`) | Required to build `tessera-cast-capture` (zero-copy DMA-BUF → VA-API H.264 capture helper) |
 | A running Wayland session | `$WAYLAND_DISPLAY` must be set to run the nested backend |
 | bubblewrap + systemd user manager | Required for real Interaction Domain application sandbox tests |
 

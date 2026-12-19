@@ -1,6 +1,6 @@
 [package]
 name = "tessera-authority"
-description = "Transport-neutral Actor authority and integrity-checked audit mechanisms for Tessera"
+description = "Transport-neutral Actor authority, sessions, and exact resource grants for Tessera"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true

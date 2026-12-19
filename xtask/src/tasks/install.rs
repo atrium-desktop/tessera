@@ -462,7 +462,7 @@ mod tests {
         let root = workspace::root();
         let destdir = tempfile::tempdir().unwrap();
         let fake_bins = tempfile::tempdir().unwrap();
-        for name in ["tessera-cast", "tessera-castd"] {
+        for name in ["tessera-cast", "tessera-castd", "tessera-cast-capture"] {
             fs::write(fake_bins.path().join(name), b"#!/bin/sh\n").unwrap();
         }
         let args = Args {
@@ -475,6 +475,12 @@ mod tests {
 
         assert!(destdir.path().join("usr/bin/tessera-cast").is_file());
         assert!(destdir.path().join("usr/bin/tessera-castd").is_file());
+        assert!(
+            destdir
+                .path()
+                .join("usr/bin/tessera-cast-capture")
+                .is_file()
+        );
         assert!(!destdir.path().join("usr/bin/tessera").exists());
         assert!(!destdir.path().join("etc/pam.d/tessera-lock").exists());
     }

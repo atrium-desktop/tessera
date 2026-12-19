@@ -14,7 +14,8 @@ Run every command below from the Tessera repository root.
 | Linux with a Vulkan 1.3 runtime and loader | The compositor renders through Optics `optics-gfx` |
 | Rust 1.89 or newer | The workspace uses edition 2024; `rust-toolchain.toml` pins the exact compiler, so `rustup` selects it for you |
 | Meson, Ninja, `pkg-config`, a C23 compiler, libclang, `slangc` (Slang 2026.17+), and `spirv-val` (SPIRV-Tools) | Meson builds Optics when no package is available; the shader tools are also required by Tessera's native shader crates (`build.rs` compiles them) |
-| PipeWire 0.3.50+ development headers (libpipewire-0.3-dev) | Native system sound playback. The session can run without a sound server. |
+| PipeWire 0.3.50+ development headers (libpipewire-0.3-dev) | Native system sound playback and the `tessera-cast-capture` DMA-BUF capture helper. The session can run without a sound server. |
+| `libva-dev`, `libdrm-dev`, `libavcodec-dev`, `libavutil-dev` | Required to build `tessera-cast-capture` (zero-copy DMA-BUF → VA-API H.264 capture helper) |
 | Wayland client libraries, xkbcommon, libinput, libseat | Nested-host and input integration |
 | XKB keyboard layouts and X11 locale Compose tables | Dead keys and Compose sequences in the Wayland shell and settings client |
 | `libpng16`, `libturbojpeg`, `libwebp`, `librsvg-2.0` (>= 2.48), `cairo` development files | Screenshot encoding, wallpaper, theme assets, and cursors |
@@ -111,7 +112,7 @@ never replaces a `release-fast` sibling in `target/release-fast`.
 | `tessera-idle` | `tessera-idle` | `cargo build --locked --profile release-fast -p tessera-idle` |
 | `tessera-lock` | `tessera-lock` | `cargo build --locked --profile release-fast -p tessera-lock` |
 | `tessera-networkd` | `tessera-network-system` | `cargo build --locked --profile release-fast -p tessera-network-system` |
-| `tessera-cast` / `tessera-castd` | `tessera-cast` | `cargo build --locked --profile release-fast -p tessera-cast` |
+| `tessera-cast` / `tessera-castd` / `tessera-cast-capture` | `tessera-cast`, `tessera-cast-capture` | `cargo build --locked --profile release-fast -p tessera-cast -p tessera-cast-capture` |
 | `tessera-settings` | `tessera-settings` | `cargo build --locked --profile release-fast -p tessera-settings` |
 | `tessera-mcp` | `tessera-mcp` | `cargo build --locked --profile release-fast -p tessera-mcp` |
 
@@ -197,7 +198,7 @@ archives statically by default (pass `OPTICS_DYNAMIC=1` when packaging against
 shared system Optics libraries) and ship stripped binaries.
 
 Upgrade or roll back `tessera` and `tessera-shell` together while the desktop
-session is stopped. Panel protocol version 4 preserves earlier request
+session is stopped. Panel protocol version 5 preserves earlier request
 numbers. An older peer uses simple rounded backdrops and lacks the
 notification history command. The compositor ignores the retired live
 preview request. If you install `tessera-mcp`, include it in the same upgrade. [Computer use](../reference/tessera-mcp.md)
@@ -230,6 +231,7 @@ never write directly into `/` or `~/.local`. Pass `make install-data DESTDIR=...
 | `target/release/tessera-networkd` | `/usr/bin/tessera-networkd` | core |
 | `target/release/tessera-cast` | `/usr/bin/tessera-cast` | casting |
 | `target/release/tessera-castd` | `/usr/bin/tessera-castd` | casting |
+| `target/release/tessera-cast-capture` | `/usr/bin/tessera-cast-capture` | casting |
 | `data/bin/tessera-session` | `/usr/bin/tessera-session` | core |
 | `data/systemd/user/tessera.service.in` | `/usr/lib/systemd/user/tessera.service` | core |
 | `data/systemd/user/tessera-shutdown.target` | `/usr/lib/systemd/user/tessera-shutdown.target` | core |

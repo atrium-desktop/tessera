@@ -71,7 +71,7 @@ not written back to TOML.
 | `TESSERA_WALLPAPER_MODEL` | configured model, then unset | Process-start 3D-model override. Set to `builtin` for the procedural knot or to a `.glb` path. Ignored when `TESSERA_WALLPAPER` is a `.glb` or the configured mode is parallax. |
 | `TESSERA_BACKEND` | `auto` | Presentation backend target: `auto`, `drm`, `nested`, or `headless`. When `auto`, automatically selects `nested` if `$WAYLAND_DISPLAY` is present, or `drm` on bare-metal virtual terminals. `headless` runs an offscreen virtual output (`VIRTUAL-headless`) with full Vulkan rendering and IPC capture for automated testing and CI. |
 | `TESSERA_HEADLESS_OUTPUT` | `1280x720@60@1.0` | Virtual output geometry, refresh rate, and scale (`WxH[@Hz[@scale]]`) when `TESSERA_BACKEND=headless`. |
-| `TESSERA_IPC_SOCKET` | `$XDG_RUNTIME_DIR/tessera.sock` | Session IPC socket path. The compositor binds it, and `tessera-idle`, the `tessera` CLI, `tessera-settings` and `tessera-mcp` connect to it when no `--socket` flag is given. It must be an absolute path: the compositor refuses to start on an empty or relative value, and clients refuse to connect. It selects only the endpoint: scope executable checks and lock-screen refusal still apply. The compositor passes it on to the applications it launches. See [IPC](ipc.md). |
+| `TESSERA_IPC_SOCKET` | `$XDG_RUNTIME_DIR/tessera.sock` | Session IPC socket path. The compositor binds it, and `tessera-shell`, `tessera-idle`, the `tessera` CLI, `tessera-settings` and `tessera-mcp` connect to it when no `--socket` flag is given. It must be an absolute path: the compositor refuses to start on an empty or relative value, and clients refuse to connect. It selects only the endpoint: scope executable checks and lock-screen refusal still apply. The compositor passes it on to the applications it launches. See [IPC](ipc.md). |
 | `TESSERA_PREVIEW` | unset | Direct component preview routing: `pivot`, `control-center` (or `control_center`), `skylight`, `vista`, or `switcher`. Opens directly into the requested surface on startup and isolates state in a temporary disposable sandbox directory. |
 | `TESSERA_PRESENTATION_MODE` | `auto` | Unified hardware presentation bypass policy (ADR-0291): `auto` (default, enables Direct Scanout -> Overlay -> Underlay with atomic `TEST_ONLY` proof and fail-closed GPU composition) or `composite` (forces GPU composition on Primary for diagnostics). Replaces the legacy `TESSERA_OVERLAY_OFFLOAD` and `TESSERA_UNDERLAY_OFFLOAD` gates. |
 | `TESSERA_COLOR_SCHEME` | `[appearance] color_scheme`, then `system` | Process-start appearance scheme override: `dark`, `light`, or `system`. Overrides persistent configuration for the session and exports to toolkit portals without mutating configuration. Also accepts `TESSERA_THEME` as an alias. |
@@ -196,6 +196,7 @@ live on reload.
 | `gaps` | integer | `8` | Gap in logical pixels between tiles and around the work-area edge. |
 | `master_ratio` | float | `0.5` | Fraction of the work-area width (0.0–1.0) for the master column. |
 | `default_tiled` | boolean | `false` | Whether newly created workspaces start in tiled mode. |
+| `remember_window_positions` | boolean | `true` | Whether window positions, sizes, and workspaces are persisted across restarts. Window rules can override for specific apps. |
 
 ```toml
 [layout]
@@ -818,6 +819,7 @@ never engage for them.
 | `deep_color` | boolean | `false` | Allow a 10-bit deep-color (RGB10A2-class) framebuffer in SDR for reduced banding. Each output resolves its own pipeline (ADR-0274); an extended output that no mirror copies runs it on its own target when its primary plane scans 10-bit, even if other outputs stay SDR. |
 | `vrr` | `"off"`, `"on"`, or `"auto"` | `"off"` | Adaptive sync (variable refresh rate) on connectors that report `vrr_capable`. `auto` engages it only while a fullscreen window owns the output (games, video; not a fullscreen still image), so the ordinary desktop keeps a fixed rate. Ignored on connectors without VRR support (ADR-0272). |
 | `icc_profile` | string | unset | Path to this output's ICC display profile (matrix+TRC profiles). The framebuffer is then written in the display's actual color space — exact for a single-output session, an approximation across mixed displays. LUT-only profiles and HDR mode are ignored with a log warning. |
+| `sdr_white_nits` | float | `203.0` | Target SDR white luminance in cd/m² (nits) in HDR mode (ITU-R BT.2408). Valid range is `80.0` through `500.0`. |
 
 ```toml
 [[output]]
@@ -1159,7 +1161,8 @@ naming the scope resolves only when the peer's canonicalized
 | `tessera-owner-admin` | `tessera` in `/usr/bin`, `/usr/local/bin` |
 | `tessera-agent-admin` | `tessera` in `/usr/bin`, `/usr/local/bin` |
 | `tessera-interaction-domain-admin` | `tessera` in `/usr/bin`, `/usr/local/bin` |
-| `tessera-settings` | `tessera-settings` in `/usr/bin`, `/usr/local/bin`; in debug builds also the sibling of the running `tessera` binary |
+| `tessera-settings` | `tessera-settings` in `/usr/bin`, `/usr/local/bin`, plus the trusted sibling of the running `tessera` binary |
+| `tessera-shell` | `tessera-shell` in `/usr/bin`, `/usr/libexec`, `/usr/local/bin`, plus the trusted sibling of the running `tessera` binary |
 | `tessera-idle` | `tessera-idle` in `/usr/bin`, `/usr/libexec`, `/usr/local/bin`, plus the trusted sibling of the running `tessera` binary that the compositor spawns. Grants only `IdleInhibit` (ADR-0271) |
 
 The `[ipc.scope_executables]` sub-table replaces the compiled-in allowlist

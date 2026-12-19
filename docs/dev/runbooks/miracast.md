@@ -520,8 +520,8 @@ iw list | sed -n '/valid interface combinations/,/^$/p'
 iw dev
 ```
 
-There is no `iw` on the reference shell; install it before claiming a
-concurrency diagnosis. A second Wi-Fi adapter or Ethernet is the robust fix.
+Install `iw` if absent before claiming a concurrency diagnosis. A second
+Wi-Fi adapter or Ethernet is the robust fix.
 
 ### Capturing a known-good phone source
 
@@ -568,9 +568,9 @@ concurrency diagnosis. A second Wi-Fi adapter or Ethernet is the robust fix.
 2. **Control Center audio.** The code/config supports it (`[cast] audio = true`),
    but the default is off and the reference sink was muted during one test.
    Confirm the UI path and show `CastSession.audio`.
-3. **STA + P2P concurrency.** The host's driver combinations are not yet
-   recorded because `iw` is absent. Confirm `managed` + `P2P` and `#channels`;
-   decide between Ethernet, a second adapter, or an adapter-selection config.
+3. **STA + P2P concurrency.** Confirm `managed` + `P2P` and `#channels` on
+   target hardware with `iw list`; decide between Ethernet, a second adapter,
+   or an adapter-selection config.
 4. **Frame rate.** Recent diagnostics used `--fps 10`; the default is 30.
    Measure the desktop at 30 fps separately from the pattern test.
 5. **SDT.** The reference TS has one; our first SDT worsened the sink. Revisit

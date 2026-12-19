@@ -14,6 +14,31 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.125] - 2026-12-19
+
+### Added
+- Add the `tessera-cast-capture` zero-copy PipeWire DMA-BUF to VA-API capture
+  helper crate (with install manifest, CI system dependencies,
+  `xtask/dependency-policy.toml`, `xtask/panic-baseline.toml`, and build
+  script wiring) for live casting and `record`, falling back transparently to
+  `gst-launch-1.0` + `ffmpeg h264_vaapi` SHM capture when unavailable.
+- Add `--profile redmi-a75` and media-plane verification flags (`--duration`,
+  `--max-packets`, `--dump-ts`, `--expect-audio`) to `tessera-cast sink`,
+  modeling observed Stagefright/Android 10 quirks and verifying received
+  MPEG-2 TS and AAC ADTS frames.
+- Add `serve` alias for `tessera-cast cast` and `--no-radio` for loopback or
+  pre-established network testing.
+
+### Changed
+- Mark the `tessera-cast` spawner thread at normal priority (`mark_session_spawner`)
+  instead of background priority to avoid starving media capture/encoding, and
+  log shell chrome render errors in compositor presentation.
+- Remove the obsolete `crates/tessera-cast/examples/mux_ref.rs` example, update
+  `typos.toml` for C `spa_buffer` fields, refine crate/module docstrings, and
+  sync architecture, setup, reference, and Miracast runbook documentation.
+- Confirm Optics pins remain at the latest published `v0.0.114` release
+  (`219701c2d4eba4`) and regenerate the canonical `Cargo.lock`.
+
 ## [0.0.124] - 2026-12-19
 
 ### Added

@@ -348,7 +348,10 @@ fn handle_client(
 
 fn start_discovery(state: &Arc<Mutex<DaemonState>>, options: &DaemonOptions) {
     let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.discovery_stop.is_some() {
+    if let Some(stop) = &guard.discovery_stop {
+        // Clear any pending stop flag so a StopDiscovery -> StartDiscovery race
+        // during teardown resumes scanning instead of letting the thread exit.
+        stop.store(false, Ordering::Relaxed);
         guard.status.discovery = CastDiscovery::Scanning;
         broadcast(&mut guard);
         return;
@@ -362,55 +365,106 @@ fn start_discovery(state: &Arc<Mutex<DaemonState>>, options: &DaemonOptions) {
 
     let state = state.clone();
     let control_port = options.control_port;
-    let settle = options.settle;
     thread::spawn(move || {
-        while !stop.load(Ordering::Relaxed) {
-            let result = discover_sinks(control_port, settle);
-            {
+        // Keep one P2P radio open for the duration of discovery instead of
+        // tearing down `P2P.Find` and sleeping 8 s every cycle. Polling the
+        // live peer table surfaces newly found TVs in < 0.5 s and lets
+        // `Connect` release the radio in < 100 ms.
+        const POLL_INTERVAL: Duration = Duration::from_millis(400);
+        const STOP_SLICE: Duration = Duration::from_millis(100);
+        const REFIND_INTERVAL: Duration = Duration::from_secs(25);
+        const RETRY_DELAY: Duration = Duration::from_secs(2);
+
+        loop {
+            if stop.load(Ordering::Relaxed) {
                 let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                match result {
-                    Ok(sinks) => {
-                        guard.status.sinks = sinks;
-                        guard.status.discovery = CastDiscovery::Scanning;
-                    }
-                    Err(error) => {
-                        guard.status.discovery = CastDiscovery::Failed;
-                        guard.status.last_error = Some(error);
-                    }
-                }
-                broadcast(&mut guard);
-            }
-            for _ in 0..80 {
                 if stop.load(Ordering::Relaxed) {
+                    guard.discovery_stop = None;
+                    guard.status.discovery = CastDiscovery::Idle;
+                    broadcast(&mut guard);
                     break;
                 }
-                thread::sleep(Duration::from_millis(100));
             }
+            let radio = match crate::radio::open_system() {
+                Ok(radio) => radio,
+                Err(error) => {
+                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.status.discovery = CastDiscovery::Failed;
+                    guard.status.last_error = Some(error.to_string());
+                    broadcast(&mut guard);
+                    drop(guard);
+                    sleep_interruptible(&stop, RETRY_DELAY, STOP_SLICE);
+                    continue;
+                }
+            };
+            let advertisement = crate::radio::DisplayCapabilities::source_only(control_port);
+            if let Err(error) = radio
+                .enable_p2p()
+                .and_then(|()| radio.register_source(advertisement))
+                .and_then(|()| radio.request_discovery())
+            {
+                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.status.discovery = CastDiscovery::Failed;
+                guard.status.last_error = Some(error.to_string());
+                broadcast(&mut guard);
+                drop(guard);
+                drop(radio);
+                sleep_interruptible(&stop, RETRY_DELAY, STOP_SLICE);
+                continue;
+            }
+
+            let mut last_find = std::time::Instant::now();
+            let mut last_sinks: Option<Vec<CastSink>> = None;
+            while !stop.load(Ordering::Relaxed) {
+                if last_find.elapsed() >= REFIND_INTERVAL {
+                    if let Err(error) = radio.request_discovery() {
+                        log::warn!("castd: re-arming P2P discovery failed: {error}");
+                        break;
+                    }
+                    last_find = std::time::Instant::now();
+                }
+                match radio.peers() {
+                    Ok(mut peers) => {
+                        crate::radio::sort_peers(&mut peers);
+                        let sinks = peers_to_sinks(peers);
+                        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                        let cleared_error = guard.status.last_error.take().is_some();
+                        let changed = last_sinks.as_ref() != Some(&sinks);
+                        if changed || cleared_error {
+                            last_sinks = Some(sinks.clone());
+                            guard.status.sinks = sinks;
+                            guard.status.discovery = CastDiscovery::Scanning;
+                            broadcast(&mut guard);
+                        }
+                    }
+                    Err(error) => {
+                        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.status.discovery = CastDiscovery::Failed;
+                        guard.status.last_error = Some(error.to_string());
+                        broadcast(&mut guard);
+                        break;
+                    }
+                }
+                sleep_interruptible(&stop, POLL_INTERVAL, STOP_SLICE);
+            }
+            drop(radio);
         }
-        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.discovery_stop = None;
-        guard.status.discovery = CastDiscovery::Idle;
-        broadcast(&mut guard);
     });
 }
 
-fn stop_discovery(state: &Arc<Mutex<DaemonState>>) {
-    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-    // Keep the handle until the loop observes the flag and clears it: a session
-    // that starts before the radio is released would race the discovery pass.
-    if let Some(stop) = &guard.discovery_stop {
-        stop.store(true, Ordering::Relaxed);
+fn sleep_interruptible(stop: &AtomicBool, total: Duration, slice: Duration) {
+    let deadline = std::time::Instant::now() + total;
+    while !stop.load(Ordering::Relaxed) {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        thread::sleep(remaining.min(slice));
     }
-    guard.status.discovery = CastDiscovery::Idle;
-    broadcast(&mut guard);
 }
 
-fn discover_sinks(control_port: u16, settle: Duration) -> Result<Vec<CastSink>, String> {
-    let radio = crate::radio::open_system().map_err(|error| error.to_string())?;
-    let report = crate::discover::discover(radio.as_ref(), control_port, settle)
-        .map_err(|error| error.to_string())?;
-    Ok(report
-        .peers
+fn peers_to_sinks(peers: Vec<crate::radio::DiscoveredPeer>) -> Vec<CastSink> {
+    peers
         .into_iter()
         .map(|peer| {
             let display = peer.display;
@@ -432,7 +486,18 @@ fn discover_sinks(control_port: u16, settle: Duration) -> Result<Vec<CastSink>, 
                 blocker: peer.cast_blocker().map(str::to_owned),
             }
         })
-        .collect())
+        .collect()
+}
+
+fn stop_discovery(state: &Arc<Mutex<DaemonState>>) {
+    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+    // Keep the handle until the loop observes the flag and clears it: a session
+    // that starts before the radio is released would race the discovery pass.
+    if let Some(stop) = &guard.discovery_stop {
+        stop.store(true, Ordering::Relaxed);
+    }
+    guard.status.discovery = CastDiscovery::Idle;
+    broadcast(&mut guard);
 }
 
 fn connect(
@@ -596,10 +661,8 @@ fn connect(
                 session.state = CastSessionState::Failed;
                 session.failure = failure;
             }
-        } else if let Some(session) = guard.status.sessions.iter_mut().find(|s| s.id == id)
-            && session.state != CastSessionState::Failed
-        {
-            session.state = CastSessionState::Stopping;
+        } else {
+            guard.status.sessions.retain(|s| s.id != id);
         }
         broadcast(&mut guard);
     });

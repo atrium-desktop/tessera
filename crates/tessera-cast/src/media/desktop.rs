@@ -37,6 +37,11 @@ impl From<PortalError> for DesktopCaptureError {
 }
 
 /// Live desktop frame source backed by `ScreenCast` portal and VA-API H.264 encoding.
+///
+/// Prefers the zero-copy `tessera-cast-capture` helper (PipeWire DMA-BUF ->
+/// VA-API VPP -> `h264_vaapi`) so tiled compositor frames never hit CPU memory.
+/// Falls back explicitly to `gst-launch-1.0` + `ffmpeg h264_vaapi` SHM readback
+/// when the helper is absent or DMA-BUF negotiation/import is unavailable.
 pub struct DesktopCaptureSource {
     _session: ScreenCastSession,
     reader: H264AccessUnitReader<std::process::ChildStdout>,
@@ -44,13 +49,178 @@ pub struct DesktopCaptureSource {
     _encode_child: Child,
     resolution: (u32, u32),
     fps: u32,
+    pending_au: Option<Vec<u8>>,
     latest_au: Option<Vec<u8>>,
+}
+
+pub(crate) fn dmabuf_helper_candidates() -> Vec<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("tessera-cast-capture"));
+    }
+    candidates.push(std::path::PathBuf::from("tessera-cast-capture"));
+    candidates
+}
+
+pub(crate) fn spawn_dmabuf_helper(
+    node_id: u32,
+    target_width: u32,
+    target_height: u32,
+    fps: u32,
+    bitrate: Option<u32>,
+) -> Option<(Child, std::path::PathBuf)> {
+    let mut last_err = None;
+    for candidate in dmabuf_helper_candidates() {
+        let mut cmd = Command::new(&candidate);
+        cmd.arg("--node")
+            .arg(node_id.to_string())
+            .arg("--width")
+            .arg(target_width.to_string())
+            .arg("--height")
+            .arg(target_height.to_string())
+            .arg("--fps")
+            .arg(fps.to_string());
+        if let Some(bps) = bitrate {
+            cmd.arg("--bitrate").arg(bps.to_string());
+        }
+        match cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+        {
+            Ok(child) => return Some((child, candidate)),
+            Err(err) => {
+                if err.kind() != io::ErrorKind::NotFound {
+                    last_err = Some(format!("{}: {err}", candidate.display()));
+                }
+            }
+        }
+    }
+    if let Some(err) = last_err {
+        log::warn!("zero-copy DMA-BUF helper unavailable ({err}); falling back to SHM pipeline");
+    } else {
+        log::info!(
+            "tessera-cast-capture helper not found; using gst-launch-1.0 SHM capture fallback"
+        );
+    }
+    None
+}
+
+fn try_open_dmabuf_helper(
+    node_id: u32,
+    target_width: u32,
+    target_height: u32,
+    fps: u32,
+) -> Option<(
+    Child,
+    H264AccessUnitReader<std::process::ChildStdout>,
+    Vec<u8>,
+)> {
+    let (mut child, candidate) =
+        spawn_dmabuf_helper(node_id, target_width, target_height, fps, None)?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        log::warn!(
+            "zero-copy DMA-BUF helper ({}): could not capture stdout; falling back to SHM pipeline",
+            candidate.display()
+        );
+        return None;
+    };
+
+    let mut reader = H264AccessUnitReader::new(stdout);
+    match reader.next_access_unit() {
+        Ok(Some(first_au)) => {
+            log::info!(
+                "using zero-copy DMA-BUF capture helper ({})",
+                candidate.display()
+            );
+            Some((child, reader, first_au))
+        }
+        Ok(None) => {
+            let status = child.wait().ok();
+            log::warn!(
+                "zero-copy DMA-BUF helper ({}) exited before first frame ({status:?}); falling back to SHM pipeline",
+                candidate.display()
+            );
+            None
+        }
+        Err(err) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            log::warn!(
+                "zero-copy DMA-BUF helper ({}) read failed before first frame ({err}); falling back to SHM pipeline",
+                candidate.display()
+            );
+            None
+        }
+    }
+}
+
+pub(crate) fn spawn_gst_shm_capture(
+    node_id: u32,
+    width: u32,
+    height: u32,
+    fps: u32,
+) -> io::Result<Child> {
+    // Wayland ScreenCast is damage-driven (idle screens emit ~1-2 fps) and
+    // may burst up to 60 fps during animation, so:
+    //   1. `keepalive-time` re-emits the last frame on static desktops.
+    //   2. `queue leaky=downstream max-size-buffers=2` drops stale frames
+    //      instead of piling up latency or stalling PipeWire.
+    //   3. `videorate drop-only=true skip-to-first=true max-rate={fps}`
+    //      caps 60/120 fps bursts down to target fps before CPU scaling.
+    //   4. `videoscale` + `videoconvert` run multi-threaded to target NV12.
+    //   5. A trailing `videorate skip-to-first=true` locks a steady
+    //      `{fps}/1` cadence for ffmpeg and the WFD PCR clock.
+    let keepalive_ms = (1000u32 / fps.max(1)).max(1);
+    Command::new("gst-launch-1.0")
+        .arg("-q")
+        .arg("pipewiresrc")
+        .arg(format!("path={node_id}"))
+        .arg("do-timestamp=true")
+        .arg(format!("keepalive-time={keepalive_ms}"))
+        .arg("!")
+        .arg("queue")
+        .arg("leaky=downstream")
+        .arg("max-size-buffers=2")
+        .arg("!")
+        .arg("videorate")
+        .arg("drop-only=true")
+        .arg("skip-to-first=true")
+        .arg(format!("max-rate={fps}"))
+        .arg("!")
+        .arg("videoscale")
+        .arg("method=1")
+        .arg("n-threads=4")
+        .arg("!")
+        .arg("videoconvert")
+        .arg("n-threads=4")
+        .arg("!")
+        .arg(format!(
+            "video/x-raw,width={width},height={height},format=NV12"
+        ))
+        .arg("!")
+        .arg("videorate")
+        .arg("skip-to-first=true")
+        .arg("!")
+        .arg(format!("video/x-raw,framerate={fps}/1"))
+        .arg("!")
+        .arg("fdsink")
+        .arg("fd=1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
 }
 
 impl DesktopCaptureSource {
     /// Open a live desktop capture session.
     pub fn open(fps: u32, virtual_source: bool) -> Result<Self, DesktopCaptureError> {
-        eprintln!(
+        log::info!(
             "requesting desktop screen capture permission via portal (mode: {})...",
             if virtual_source {
                 "virtual extend output"
@@ -79,55 +249,42 @@ impl DesktopCaptureSource {
             (width, height)
         };
 
-        // Spawn GStreamer pipewiresrc to capture raw NV12 frames from PipeWire.
-        // Wayland ScreenCast is damage-driven (idle screens emit ~1-2 fps), so:
-        //   1. `videorate drop-only=true max-rate={fps}` caps bursts before scaling.
-        //   2. `videoscale` + `videoconvert` run multi-threaded to 1080p NV12.
-        //   3. A trailing `videorate` duplicates the already-scaled NV12 frame
-        //      at a steady `{fps}/1` cadence so ffmpeg and the WFD PCR clock
-        //      stay locked at target fps even when the desktop is static.
-        let mut capture_child = Command::new("gst-launch-1.0")
-            .arg("-q")
-            .arg("pipewiresrc")
-            .arg(format!("path={node_id}"))
-            .arg("do-timestamp=true")
-            .arg("!")
-            .arg("videorate")
-            .arg("drop-only=true")
-            .arg(format!("max-rate={fps}"))
-            .arg("!")
-            .arg("videoscale")
-            .arg("method=1")
-            .arg("n-threads=4")
-            .arg("!")
-            .arg("videoconvert")
-            .arg("n-threads=4")
-            .arg("!")
-            .arg(format!(
-                "video/x-raw,width={target_width},height={target_height},format=NV12"
-            ))
-            .arg("!")
-            .arg("videorate")
-            .arg("!")
-            .arg(format!("video/x-raw,framerate={fps}/1"))
-            .arg("!")
-            .arg("fdsink")
-            .arg("fd=1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
+        // Prefer zero-copy DMA-BUF -> VA-API VPP -> h264_vaapi helper when available.
+        if let Some((encode_child, reader, first_au)) =
+            try_open_dmabuf_helper(node_id, target_width, target_height, fps)
+        {
+            return Ok(Self {
+                _session: session,
+                reader,
+                _capture_child: None,
+                _encode_child: encode_child,
+                resolution: (target_width, target_height),
+                fps,
+                pending_au: Some(first_au),
+                latest_au: None,
+            });
+        }
+
+        // Fallback: spawn GStreamer pipewiresrc to capture raw NV12 frames from PipeWire.
+        let mut capture_child = spawn_gst_shm_capture(node_id, target_width, target_height, fps)
             .map_err(|err| {
                 DesktopCaptureError::Pipeline(format!(
                     "could not spawn gst-launch-1.0 pipewiresrc: {err}"
                 ))
             })?;
 
-        let capture_stdout = capture_child.stdout.take().ok_or_else(|| {
-            DesktopCaptureError::Pipeline("could not capture pipewiresrc stdout".into())
-        })?;
+        let Some(capture_stdout) = capture_child.stdout.take() else {
+            let _ = capture_child.kill();
+            let _ = capture_child.wait();
+            return Err(DesktopCaptureError::Pipeline(
+                "could not capture pipewiresrc stdout".into(),
+            ));
+        };
 
-        // Spawn FFmpeg with VA-API hardware encoder (or fallback to libx264 if VA-API device fails)
+        // Spawn FFmpeg with VA-API hardware encoder tuned for low-latency
+        // Miracast over 2.4 GHz P2P: single-depth async queue, 4 Mbit/s CBR to
+        // prevent IDR bursts from saturating the wireless link, 1 s GOP, no
+        // B-frame reordering delay, Main profile for broad TV decoder support.
         let vaapi_res = Command::new("ffmpeg")
             .arg("-y")
             .arg("-hide_banner")
@@ -149,18 +306,28 @@ impl DesktopCaptureSource {
             .arg("hwupload")
             .arg("-c:v")
             .arg("h264_vaapi")
+            .arg("-async_depth")
+            .arg("1")
+            .arg("-rc_mode")
+            .arg("CBR")
+            .arg("-b:v")
+            .arg("4M")
+            .arg("-maxrate")
+            .arg("4M")
+            .arg("-bufsize")
+            .arg("1M")
+            .arg("-profile:v")
+            .arg("main")
             .arg("-g")
             .arg(fps.to_string())
             .arg("-bf")
             .arg("0")
-            .arg("-b:v")
-            .arg("6M")
             .arg("-f")
             .arg("h264")
             .arg("-")
             .stdin(Stdio::from(capture_stdout))
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::inherit())
             .spawn();
 
         let encode_child = match vaapi_res {
@@ -194,6 +361,7 @@ impl DesktopCaptureSource {
             _encode_child: encode_child,
             resolution: (target_width, target_height),
             fps,
+            pending_au: None,
             latest_au: None,
         })
     }
@@ -211,6 +379,10 @@ impl DesktopCaptureSource {
 
 impl FrameSource for DesktopCaptureSource {
     fn next_access_unit(&mut self) -> Option<&[u8]> {
+        if let Some(au) = self.pending_au.take() {
+            self.latest_au = Some(au);
+            return self.latest_au.as_deref();
+        }
         match self.reader.next_access_unit() {
             Ok(Some(au)) => {
                 self.latest_au = Some(au);
@@ -243,5 +415,39 @@ impl Drop for DesktopCaptureSource {
             let _ = child.wait();
         }
         let _ = self._encode_child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires live ScreenCast portal and VA-API render node"]
+    fn live_desktop_capture_produces_h264_access_units() {
+        let mut src = DesktopCaptureSource::open(30, false).expect("open desktop capture");
+        let start = std::time::Instant::now();
+        let mut count = 0usize;
+        let mut bytes = 0usize;
+        let mut dump = std::env::var_os("TESSERA_CAST_TEST_DUMP")
+            .map(|p| std::fs::File::create(p).expect("create dump file"));
+        while count < 60 && start.elapsed() < std::time::Duration::from_secs(5) {
+            let Some(au) = src.next_access_unit() else {
+                break;
+            };
+            if let Some(f) = dump.as_mut() {
+                use std::io::Write;
+                f.write_all(au).expect("write au");
+            }
+            count += 1;
+            bytes += au.len();
+        }
+        eprintln!(
+            "captured {count} AUs ({bytes} bytes) in {:.2}s (res={:?}, fps={})",
+            start.elapsed().as_secs_f64(),
+            src.resolution(),
+            src.fps()
+        );
+        assert!(count >= 30, "expected >= 30 access units, got {count}");
     }
 }

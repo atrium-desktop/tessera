@@ -101,8 +101,8 @@ direct scanout (`[INV-ARCH-76]`).
 | Command | Result |
 |---------|--------|
 | `tessera journal` | List all retained mutation-journal entries. |
-| `tessera journal list [--since <sequence>]` | List entries with a sequence greater than the supplied value. |
-| `tessera journal follow` | Stream detailed mutation-journal events. |
+| `tessera journal list [--since <sequence>] [--topic <TOPIC>]` | List entries with a sequence greater than the supplied value, optionally filtered by topic (`window`, `workspace`, `interaction-domain`, `settings`, `authority`, `system`, `mcp`, `custom`). |
+| `tessera journal follow [--topic <TOPIC>]` | Stream detailed mutation-journal events, optionally filtered by topic. |
 | `tessera events` | Stream coarse window, display, workspace, notification, settings, live-system, and Interaction Domain events. |
 
 ## Live System Commands
@@ -127,6 +127,9 @@ persistent compositor settings.
 | `tessera system bluetooth <on\|off>` | Enable or disable the Bluetooth adapter (ADR-0175). |
 | `tessera system do-not-disturb <on\|off>` | Enable or disable notification suppression. |
 | `tessera system power-mode <balanced\|awake\|secure>` | Select the session power mode (ADR-0140): which idle stages stay armed. Session-scoped; not persisted. |
+| `tessera system suspend` | Suspend the system through logind. |
+| `tessera system reboot` | Reboot the system through logind. |
+| `tessera system power-off` | Power off the system through logind. |
 
 Control acknowledgments mean the action was queued. Run
 `tessera system status` or `tessera events` to observe reconciled service state.

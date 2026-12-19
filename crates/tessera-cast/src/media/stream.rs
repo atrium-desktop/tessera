@@ -271,7 +271,7 @@ pub fn stream<S: Read + Write, F: FrameSource>(
         }
         if let Some(sender) = rtcp.as_ref() {
             while let Some(report) = sender.poll() {
-                eprintln!(
+                log::debug!(
                     "rtcp rr: ssrc={:#010x} fraction_lost={} cumulative_lost={} highest_seq={} jitter={}",
                     report.source_ssrc,
                     report.fraction_lost,

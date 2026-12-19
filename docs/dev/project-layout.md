@@ -19,6 +19,7 @@ crates/
   tessera-authority       actor identity, credentials, grants, ceilings, capabilities, and observation leases
   tessera-avatar          profile contract, portrait assets, and VRM runtime
   tessera-cast            out-of-process Miracast caster and cast capability probe (ADR-0192)
+  tessera-cast-capture    zero-copy PipeWire DMA-BUF to VA-API H.264 capture helper binary
   tessera-composite       GPU composition, damage tracking, scanout, streams, and capture encoding
   tessera-config          declarative configuration schema, loader, and live reload
   tessera-control         domain-oriented session control and command dispatch library for tessera
@@ -56,10 +57,10 @@ Makefile                  standard GNU/DESTDIR packaging wrapper over `xtask ins
 ```
 
 Embedded binary assets live inside the crate that owns them
-(`crates/tessera-assets/assets/cursors/`, `crates/tessera-shell/assets/icons/`,
-`crates/tessera-wallpaper/assets/`, `crates/tessera-avatar/assets/debug/`);
-example and test media live under `docs/examples/` and `tests/fixtures/`
-(ADR-0311).
+(`crates/tessera-assets/assets/cursors/`, `crates/tessera-cast/assets/pattern_720p.h264`,
+`crates/tessera-shell/assets/icons/`, `crates/tessera-wallpaper/assets/`,
+`crates/tessera-avatar/assets/debug/`); example and test media live under
+`docs/examples/` and `tests/fixtures/` (ADR-0311).
 
 Repository-level tool configuration sits at the root:
 
@@ -89,8 +90,8 @@ strict drop order, executes desktop use cases, applies configuration, and
 supervises child adapters. Shell components in `tessera-shell` emit typed events;
 they do not mutate the server or write configuration directly.
 
-Wire protocol types live in `tessera-protocol` with zero network, filesystem,
-or serialization dependencies. Unix framing, socket paths, and client/server
+Wire protocol types live in `tessera-protocol` with zero socket, filesystem,
+or GPU dependencies. Unix framing, socket paths, and client/server
 abstractions live in `tessera-ipc`. Bounded in-memory event ring storage lives in
 `tessera-audit` (ADR-0260).
 

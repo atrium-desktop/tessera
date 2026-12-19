@@ -102,7 +102,7 @@ pub fn record_screen(
         std::fs::create_dir_all(parent)?;
     }
 
-    eprintln!(
+    log::info!(
         "tessera-cast: requesting desktop capture permission via portal (mode: {})...",
         if options.virtual_source {
             "virtual extend output (ADR-0186)"
@@ -126,53 +126,53 @@ pub fn record_screen(
     let height = stream_info.height.unwrap_or(1080);
     let node_id = stream_info.node_id;
 
-    eprintln!(
+    log::info!(
         "tessera-cast: portal session active on PipeWire node {node_id} ({width}x{height} @ {}fps)",
         options.fps
     );
 
-    // 2. Spawn GStreamer pipewiresrc to capture raw NV12 frames from PipeWire
-    let mut capture_child = Command::new("gst-launch-1.0")
-        .arg("-q")
-        .arg("pipewiresrc")
-        .arg(format!("path={node_id}"))
-        .arg("do-timestamp=true")
-        .arg("!")
-        .arg("videoconvert")
-        .arg("!")
-        .arg("videoscale")
-        .arg("!")
-        .arg(format!(
-            "video/x-raw,width={width},height={height},format=NV12"
-        ))
-        .arg("!")
-        .arg("fdsink")
-        .arg("fd=1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|err| {
-            RecordError::Pipeline(format!("could not spawn gst-launch-1.0 pipewiresrc: {err}"))
-        })?;
-
-    let capture_stdout = capture_child
-        .stdout
-        .take()
-        .ok_or_else(|| RecordError::Pipeline("could not capture pipewiresrc stdout".into()))?;
-
-    // 3. Spawn FFmpeg encoding directly to the output file (VA-API hardware encoder with libx264 fallback)
+    // 2. Prefer zero-copy DMA-BUF -> VA-API VPP -> h264_vaapi helper when available,
+    //    remuxing its Annex-B H.264 stream with `-c:v copy` (zero CPU frame copies).
     let start_time = Instant::now();
-    let mut encode_child = spawn_ffmpeg_encoder(
-        capture_stdout.into(),
-        width,
-        height,
-        options.fps,
-        &options.output_path,
-        options.duration,
-    )?;
+    let (mut capture_child, mut encode_child, pump_thread) = if let Some((helper, candidate)) =
+        super::desktop::spawn_dmabuf_helper(node_id, width, height, options.fps, Some(8_000_000))
+    {
+        match spawn_dmabuf_remuxer(helper, options.fps, &options.output_path, options.duration) {
+            Ok((helper, muxer, pump)) => {
+                log::info!(
+                    "recording with zero-copy DMA-BUF capture helper ({})",
+                    candidate.display()
+                );
+                (helper, muxer, Some(pump))
+            }
+            Err(reason) => {
+                log::warn!(
+                    "zero-copy DMA-BUF recording unavailable ({reason}); falling back to SHM pipeline"
+                );
+                let (cap, enc) = spawn_shm_recording_pipeline(
+                    node_id,
+                    width,
+                    height,
+                    options.fps,
+                    &options.output_path,
+                    options.duration,
+                )?;
+                (cap, enc, None)
+            }
+        }
+    } else {
+        let (cap, enc) = spawn_shm_recording_pipeline(
+            node_id,
+            width,
+            height,
+            options.fps,
+            &options.output_path,
+            options.duration,
+        )?;
+        (cap, enc, None)
+    };
 
-    // 4. Wait for recording to complete, either by duration, stop signal, or child exit
+    // 3. Wait for recording to complete, either by duration, stop signal, or child exit
     let mut stopped_manually = false;
     let poll_interval = Duration::from_millis(100);
 
@@ -180,7 +180,7 @@ pub fn record_screen(
         // Check if child exited on its own
         if let Ok(Some(status)) = encode_child.try_wait() {
             if !status.success() {
-                eprintln!("tessera-cast: encoder process exited with: {status}");
+                log::warn!("tessera-cast: encoder process exited with: {status}");
             }
             break;
         }
@@ -205,11 +205,16 @@ pub fn record_screen(
     }
 
     if stopped_manually {
-        // Kill the capture child to close ffmpeg's stdin pipe,
-        // signaling EOF so it flushes and cleanly writes the container trailer.
-        let _ = capture_child.kill();
+        // Ask the capture helper to flush and exit cleanly via SIGTERM first
+        // (tessera-cast-capture drains buffered H.264 packets on SIGTERM),
+        // falling back to SIGKILL after a short grace period. Closing its stdout
+        // pipe signals EOF so ffmpeg cleanly writes the container trailer.
+        stop_child_gracefully(&mut capture_child, Duration::from_secs(2));
+        if let Some(handle) = pump_thread {
+            let _ = handle.join();
+        }
 
-        // Wait up to 5 seconds for encoder to finalize
+        // Wait up to 5 seconds for encoder/muxer to finalize
         let finalize_deadline = Instant::now() + Duration::from_secs(5);
         let mut exited = false;
         while Instant::now() < finalize_deadline {
@@ -222,9 +227,13 @@ pub fn record_screen(
 
         if !exited {
             let _ = encode_child.kill();
+            let _ = encode_child.wait();
         }
     } else {
-        let _ = capture_child.kill();
+        stop_child_gracefully(&mut capture_child, Duration::from_secs(1));
+        if let Some(handle) = pump_thread {
+            let _ = handle.join();
+        }
         let _ = encode_child.wait();
     }
 
@@ -235,7 +244,7 @@ pub fn record_screen(
         .map(|m| m.len())
         .unwrap_or(0);
 
-    eprintln!(
+    log::info!(
         "tessera-cast: recording completed: {} ({bytes_written} bytes, {:.1}s)",
         options.output_path.display(),
         elapsed.as_secs_f64()
@@ -251,6 +260,154 @@ pub fn record_screen(
         duration: elapsed,
         bytes_written,
     })
+}
+
+fn stop_child_gracefully(child: &mut Child, grace: Duration) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    // `tessera-cast` forbids unsafe code, so send SIGTERM via `kill` to let
+    // `tessera-cast-capture` flush buffered packets before falling back to SIGKILL.
+    let _ = Command::new("kill")
+        .arg("-TERM")
+        .arg(child.id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let deadline = Instant::now() + grace;
+    while Instant::now() < deadline {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn spawn_dmabuf_remuxer(
+    mut helper: Child,
+    fps: u32,
+    output_path: &Path,
+    duration: Option<Duration>,
+) -> Result<(Child, Child, std::thread::JoinHandle<()>), String> {
+    let Some(stdout) = helper.stdout.take() else {
+        let _ = helper.kill();
+        let _ = helper.wait();
+        return Err("could not capture tessera-cast-capture stdout".to_owned());
+    };
+
+    // Wait for the first access unit so a negotiation/VA-API fallback (exit 2)
+    // transparently switches to the SHM recording pipeline instead of writing
+    // an empty file.
+    let mut reader = super::h264::H264AccessUnitReader::new(stdout);
+    let first_au = match reader.next_access_unit() {
+        Ok(Some(au)) => au,
+        Ok(None) => {
+            let status = helper.wait().ok();
+            return Err(format!(
+                "tessera-cast-capture exited before first frame ({status:?})"
+            ));
+        }
+        Err(err) => {
+            let _ = helper.kill();
+            let _ = helper.wait();
+            return Err(format!("reading first frame from helper failed: {err}"));
+        }
+    };
+
+    let mut cmd = Command::new("ffmpeg");
+    cmd.arg("-y")
+        .arg("-hide_banner")
+        .arg("-loglevel")
+        .arg("warning")
+        .arg("-fflags")
+        .arg("+genpts")
+        .arg("-r")
+        .arg(fps.to_string())
+        .arg("-f")
+        .arg("h264")
+        .arg("-i")
+        .arg("-")
+        .arg("-c:v")
+        .arg("copy");
+    if let Some(duration) = duration {
+        cmd.arg("-t").arg(format!("{:.3}", duration.as_secs_f64()));
+    }
+    cmd.arg(output_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+
+    let mut muxer = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            let _ = helper.kill();
+            let _ = helper.wait();
+            return Err(format!("could not spawn ffmpeg remuxer: {err}"));
+        }
+    };
+    let Some(mut mux_stdin) = muxer.stdin.take() else {
+        let _ = muxer.kill();
+        let _ = muxer.wait();
+        let _ = helper.kill();
+        let _ = helper.wait();
+        return Err("could not open ffmpeg remuxer stdin".to_owned());
+    };
+
+    let pump = std::thread::spawn(move || {
+        use std::io::Write;
+        if mux_stdin.write_all(&first_au).is_err() {
+            return;
+        }
+        while let Ok(Some(au)) = reader.next_access_unit() {
+            if mux_stdin.write_all(&au).is_err() {
+                break;
+            }
+        }
+        let _ = mux_stdin.flush();
+    });
+
+    Ok((helper, muxer, pump))
+}
+
+fn spawn_shm_recording_pipeline(
+    node_id: u32,
+    width: u32,
+    height: u32,
+    fps: u32,
+    output_path: &Path,
+    duration: Option<Duration>,
+) -> Result<(Child, Child), RecordError> {
+    let mut capture_child = super::desktop::spawn_gst_shm_capture(node_id, width, height, fps)
+        .map_err(|err| {
+            RecordError::Pipeline(format!("could not spawn gst-launch-1.0 pipewiresrc: {err}"))
+        })?;
+
+    let Some(capture_stdout) = capture_child.stdout.take() else {
+        let _ = capture_child.kill();
+        let _ = capture_child.wait();
+        return Err(RecordError::Pipeline(
+            "could not capture pipewiresrc stdout".into(),
+        ));
+    };
+
+    match spawn_ffmpeg_encoder(
+        capture_stdout.into(),
+        width,
+        height,
+        fps,
+        output_path,
+        duration,
+    ) {
+        Ok(encode_child) => Ok((capture_child, encode_child)),
+        Err(err) => {
+            let _ = capture_child.kill();
+            let _ = capture_child.wait();
+            Err(err)
+        }
+    }
 }
 
 fn spawn_ffmpeg_encoder(

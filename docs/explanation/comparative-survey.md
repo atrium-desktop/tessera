@@ -203,13 +203,13 @@ Chrome is where tessera is most explicit about borrowing.
 
 | Chrome surface | tessera borrows from | Notes |
 |----------------|------------------|-------|
-| Top bar / panel | GNOME, macOS | A single status area, not a forest of panels |
+| Skylight | GNOME, macOS | Transient single-strip system surface replacing the retired top bar/HUD (ADR-0213) |
 | Dock | macOS, GNOME Dash | Bottom-center overlay, already shipped ([ADR-0019](../adr/0019-dock-as-bottom-center-overlay.md)) |
 | Application launcher | GNOME, KDE KRunner, macOS Spotlight | Centered list with search, already shipped ([ADR-0022](../adr/0022-application-launcher.md)) |
-| Overview | GNOME, niri | A unified window-and-workspace picker; planned, not shipped |
+| Overview (Vista) | GNOME, niri | Unified window-and-workspace picker, already shipped |
 | Borderless window controls | sway, macOS | Compositor-owned gestures, invisible resize borders, and shell controls; users may opt into client-drawn frames ([ADR-0063](../adr/0063-compositor-owned-borderless-decoration-policy.md)) |
 | Window list | Xfce, KDE | A fallback chrome component; already shipped |
-| Notifications | freedesktop.org spec | Planned, served by the same `Chrome` trait |
+| Notifications | freedesktop.org spec | Already shipped as part of the shell |
 | Wallpaper | sway (`swaybg`), Xfce | Already shipped as its own crate ([ADR-0018](../adr/0018-wallpaper-crate.md)) |
 
 tessera rejects GNOME's tight binding between the shell and the compositor: the
@@ -245,11 +245,12 @@ HiDPI and fractional scale are output-model concerns
 tablet support arrive with the libinput backend in the DRM/KMS milestone.
 
 Tessera adopts the redraw-lifecycle kernel without copying Niri's state
-granularity. One current Tessera atomic commit spans every active CRTC, so the
-state belongs to that complete presentation domain. Input and protocol
-dispatch remain live while the batch is owned by KMS, no-damage callbacks use
-an estimated boundary, and only a real page flip from every owned CRTC retires
-the batch. The localized decision is recorded in
+granularity. Disjoint presentation groups pace independently across
+mixed-refresh monitors, while spanning windows and mirrors commit atomically
+([ADR-0249](../adr/0249-presentation-groups-and-per-output-pacing.md)).
+Input and protocol dispatch remain live while the batch is owned by KMS,
+no-damage callbacks use an estimated boundary, and only a real page flip from
+every owned CRTC retires the batch. The localized decision is recorded in
 [ADR-0077](../adr/0077-presentation-domain-redraw-state-machine.md).
 
 ## Session Lock and Idle Policy

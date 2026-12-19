@@ -57,6 +57,11 @@ name = "tessera-castd"
 dest = "@bindir@/tessera-castd"
 component = "casting"
 
+[[binary]]
+name = "tessera-cast-capture"
+dest = "@bindir@/tessera-cast-capture"
+component = "casting"
+
 [[file]]
 source = "data/bin/tessera-session"
 dest = "@bindir@/tessera-session"

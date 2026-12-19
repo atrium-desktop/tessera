@@ -1,4 +1,4 @@
-//! List pickers, candidate selection, and scroll-window calculations.
+//! Shared layout and interaction constants for list pickers.
 
 use std::time::Duration;
 
