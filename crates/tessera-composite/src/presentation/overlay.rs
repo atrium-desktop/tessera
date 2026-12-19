@@ -16,6 +16,7 @@
 //! Auto presentation offers eligible candidates to the DRM backend. The
 //! composite-only diagnostic policy skips plane promotion (ADR-0291).
 
+use super::geometry::{rect_is_positive, rect_within};
 use super::scanout::plane_color_matches;
 use tessera_desktop::output::ColorPipeline;
 use tessera_desktop::window::WindowId;
@@ -53,7 +54,7 @@ pub enum OverlayRejectReason {
 }
 
 impl OverlayRejectReason {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::SessionLocked => "session-locked",
             Self::CapturePending => "capture-pending",
@@ -375,19 +376,6 @@ impl AuxPlaneState {
     }
 }
 
-fn rect_is_positive(rect: Rect) -> bool {
-    rect.size.w > 0 && rect.size.h > 0
-}
-
-fn rect_within(rect: Rect, output: Rect) -> bool {
-    rect.origin.x >= output.origin.x
-        && rect.origin.y >= output.origin.y
-        && rect.origin.x.saturating_add(rect.size.w)
-            <= output.origin.x.saturating_add(output.size.w)
-        && rect.origin.y.saturating_add(rect.size.h)
-            <= output.origin.y.saturating_add(output.size.h)
-}
-
 fn rects_intersect(first: Rect, second: Rect) -> bool {
     first.origin.x < second.origin.x.saturating_add(second.size.w)
         && second.origin.x < first.origin.x.saturating_add(first.size.w)
@@ -483,7 +471,7 @@ pub fn plan_overlay(
             plausible_candidate,
         );
     }
-    if !rect_is_positive(surface.target) || !rect_within(surface.target, scene.output) {
+    if !rect_within(surface.target, scene.output) {
         return OverlayPlan::composite(OverlayRejectReason::OutsideOutput, plausible_candidate);
     }
     if !plane.available {
@@ -498,11 +486,12 @@ pub fn plan_overlay(
     OverlayPlan::candidate(candidate, surface, plane)
 }
 
-/// Everything the kernel's verdict on one overlay candidate depends on: the
-/// buffer layout, the sampled source, and the placement. A `TEST_ONLY` or
-/// commit rejection is remembered under this key, so the same configuration
-/// is not retried every frame. Any change (a resize, a new viewport crop, a
-/// different format, another output) gets one fresh attempt.
+/// Everything the kernel's verdict on one overlay/underlay candidate depends
+/// on: the buffer layout, the sampled source, placement, plane role, and
+/// Primary `zpos` override. A `TEST_ONLY` or commit rejection is remembered
+/// under this key, so the same configuration is not retried every frame. Any
+/// change (a resize, a new viewport crop, a different format, another output,
+/// or switching between overlay and underlay) gets one fresh attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlayProofKey {
     pub window: WindowId,
@@ -513,6 +502,12 @@ pub struct OverlayProofKey {
     pub source: Option<ScanoutSource>,
     pub target: Rect,
     pub zpos: Option<u32>,
+    pub role: AuxPlaneRole,
+    pub primary_zpos: Option<u32>,
+    pub yuv_color: Option<(
+        tessera_primitives::color::YuvCoefficients,
+        tessera_primitives::color::ColorRange,
+    )>,
 }
 
 impl OverlayProofKey {
@@ -522,6 +517,8 @@ impl OverlayProofKey {
         output: &str,
         target: Rect,
         zpos: Option<u32>,
+        role: AuxPlaneRole,
+        primary_zpos: Option<u32>,
     ) -> Self {
         Self {
             window,
@@ -534,37 +531,10 @@ impl OverlayProofKey {
                 .scanout_source(surface.width, surface.height),
             target,
             zpos,
+            role,
+            primary_zpos,
+            yuv_color: surface.yuv_color,
         }
-    }
-}
-
-/// Per-output memo of the most recent overlay/underlay configuration the kernel
-/// rejected (ADR-0270, ADR-0291). Keyed by output connector so multi-output
-/// rejections never evict one another and thrash `TEST_ONLY`.
-#[derive(Debug, Default)]
-pub struct OverlayRejectionMemo {
-    rejected: std::collections::BTreeMap<String, OverlayProofKey>,
-}
-
-impl OverlayRejectionMemo {
-    pub fn record(&mut self, key: OverlayProofKey) {
-        self.rejected.insert(key.output.clone(), key);
-    }
-
-    pub fn is_rejected(&self, key: &OverlayProofKey) -> bool {
-        self.rejected.get(&key.output) == Some(key)
-    }
-
-    /// Forget the rejection for one output, or all outputs when `clear` is called
-    /// after an output reconfiguration.
-    pub fn clear_output(&mut self, output: &str) {
-        self.rejected.remove(output);
-    }
-
-    /// Forget all rejections, e.g. after an output reconfiguration that can
-    /// change the driver's answer for the same key.
-    pub fn clear(&mut self) {
-        self.rejected.clear();
     }
 }
 
@@ -599,6 +569,7 @@ const OVERLAY_TELEMETRY_INTERVAL: std::time::Duration = std::time::Duration::fro
 #[derive(Debug, Default)]
 pub struct OverlayTelemetry {
     interval_counts: std::collections::BTreeMap<OverlayRejectReason, u64>,
+    totals_by_reason: std::collections::BTreeMap<OverlayRejectReason, u64>,
     last_report: Option<std::time::Instant>,
     last_accepted_window: Option<WindowId>,
 }
@@ -606,6 +577,11 @@ pub struct OverlayTelemetry {
 impl OverlayTelemetry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Cumulative rejection counts by reason since compositor startup.
+    pub fn total_rejections(&self) -> &std::collections::BTreeMap<OverlayRejectReason, u64> {
+        &self.totals_by_reason
     }
 
     pub fn record(&mut self, host: &str, plan: &OverlayPlan) {
@@ -631,6 +607,7 @@ impl OverlayTelemetry {
         plausible_candidate: bool,
     ) {
         *self.interval_counts.entry(reason).or_default() += 1;
+        *self.totals_by_reason.entry(reason).or_default() += 1;
         let now = std::time::Instant::now();
         if self
             .last_report
@@ -702,6 +679,7 @@ mod tests {
             geometry: tessera_primitives::SurfaceGeometry::default(),
             opaque_region: None,
             color: None,
+            yuv_color: None,
             presentation_hint: tessera_primitives::PresentationHint::Vsync,
         }
     }
@@ -1085,15 +1063,24 @@ mod tests {
 
     #[test]
     fn test_inv_arch_164_kernel_rejected_configuration_is_not_retried() {
+        use super::super::{PlaneProofCache, PlaneProofKey};
         let target = rect(100, 100, 640, 480);
-        let key = OverlayProofKey::new(WindowId(7), &candidate(), "DP-1", target, Some(2));
-        let mut memo = OverlayRejectionMemo::default();
-        assert!(!memo.is_rejected(&key));
-        memo.record(key.clone());
-        assert!(memo.is_rejected(&key));
+        let key = PlaneProofKey::Aux(OverlayProofKey::new(
+            WindowId(7),
+            &candidate(),
+            "DP-1",
+            target,
+            Some(2),
+            AuxPlaneRole::AbovePrimary,
+            None,
+        ));
+        let mut cache = PlaneProofCache::default();
+        assert!(!cache.is_rejected(&key));
+        cache.record(key.clone());
+        assert!(cache.is_rejected(&key));
 
         let mut planes = plane();
-        planes.kms_rejected = memo.is_rejected(&key);
+        planes.kms_rejected = cache.is_rejected(&key);
         let plan = plan_overlay(scene(), Some(surface()), Some(&candidate()), planes);
         assert_eq!(
             plan.rejection().map(|rejection| rejection.reason),
@@ -1104,21 +1091,68 @@ mod tests {
         let mut resized = candidate();
         resized.width = 1280;
         resized.height = 720;
-        let resized = OverlayProofKey::new(WindowId(7), &resized, "DP-1", target, Some(2));
-        assert!(!memo.is_rejected(&resized));
-        let moved = OverlayProofKey::new(
+        let resized = PlaneProofKey::Aux(OverlayProofKey::new(
+            WindowId(7),
+            &resized,
+            "DP-1",
+            target,
+            Some(2),
+            AuxPlaneRole::AbovePrimary,
+            None,
+        ));
+        assert!(!cache.is_rejected(&resized));
+        let moved = PlaneProofKey::Aux(OverlayProofKey::new(
             WindowId(7),
             &candidate(),
             "DP-1",
             rect(0, 0, 640, 480),
             Some(2),
-        );
-        assert!(!memo.is_rejected(&moved));
-        let elsewhere =
-            OverlayProofKey::new(WindowId(7), &candidate(), "HDMI-A-1", target, Some(2));
-        assert!(!memo.is_rejected(&elsewhere));
-        memo.clear();
-        assert!(!memo.is_rejected(&key));
+            AuxPlaneRole::AbovePrimary,
+            None,
+        ));
+        assert!(!cache.is_rejected(&moved));
+        let elsewhere = PlaneProofKey::Aux(OverlayProofKey::new(
+            WindowId(7),
+            &candidate(),
+            "HDMI-A-1",
+            target,
+            Some(2),
+            AuxPlaneRole::AbovePrimary,
+            None,
+        ));
+        assert!(!cache.is_rejected(&elsewhere));
+        let underlay = PlaneProofKey::Aux(OverlayProofKey::new(
+            WindowId(7),
+            &candidate(),
+            "DP-1",
+            target,
+            Some(2),
+            AuxPlaneRole::BelowPrimary,
+            Some(3),
+        ));
+        assert!(!cache.is_rejected(&underlay));
+
+        // Recording a second rejected key on the same output must NOT evict
+        // the first key (prevents two-candidate TEST_ONLY thrashing).
+        cache.record(underlay.clone());
+        assert!(cache.is_rejected(&key));
+        assert!(cache.is_rejected(&underlay));
+
+        // Different primary_zpos earns one fresh attempt.
+        let other_primary_zpos = PlaneProofKey::Aux(OverlayProofKey::new(
+            WindowId(7),
+            &candidate(),
+            "DP-1",
+            target,
+            Some(2),
+            AuxPlaneRole::BelowPrimary,
+            Some(4),
+        ));
+        assert!(!cache.is_rejected(&other_primary_zpos));
+
+        cache.bump_epoch();
+        assert!(!cache.is_rejected(&key));
+        assert!(!cache.is_rejected(&underlay));
     }
 
     #[test]

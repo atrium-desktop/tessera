@@ -19,16 +19,19 @@ pub use damage::{
     FrameDamage, SplitClientDamage, SurfaceDamageFrame, SurfacePlacement, frame_damage_scope,
     logical_rects_to_frame, logical_to_physical, offscreen_damage_to_target, union_frame_damage,
 };
+pub(crate) use geometry::try_crop_rgba;
 pub use geometry::{clamp_logical_region, crop_rgba, logical_rect_to_physical};
 pub use overlay::{
     AuxPlaneChange, AuxPlaneFacts, AuxPlanePlacement, AuxPlaneRole, AuxPlaneState, OverlayPlan,
-    OverlayProofKey, OverlayRejectReason, OverlayRejection, OverlayRejectionMemo,
-    OverlaySceneFacts, OverlaySurfaceFacts, OverlayTelemetry, aux_plane_transition_damage,
-    intersects_any, plan_overlay,
+    OverlayProofKey, OverlayRejectReason, OverlayRejection, OverlaySceneFacts, OverlaySurfaceFacts,
+    OverlayTelemetry, aux_plane_transition_damage, intersects_any, plan_overlay,
 };
-pub use plan::{OutputPlaneAssignment, OutputSceneBlockers, PerOutputPlaneState};
+pub use plan::{
+    BypassPriority, CommittedOutputPlane, OutputPlaneAssignment, OutputPlaneTransition,
+    OutputSceneBlockers, PerOutputPlaneState, PlaneProofCache, PlaneProofKey,
+};
 pub use scanout::{
-    PrimaryPlanePlan, PrimaryPlaneState, SCANOUT_SUSTAINED_BLOCK_WARNING, ScanoutLogEvent,
+    DirectScanoutProofKey, PrimaryPlanePlan, SCANOUT_SUSTAINED_BLOCK_WARNING, ScanoutLogEvent,
     ScanoutRejectReason, ScanoutRejection, ScanoutSceneFacts, ScanoutTelemetry, ScanoutTotals,
     evaluate_scene, evaluate_surface, is_yuv_fourcc, overlay_plan_permitted, plan_scanout,
 };

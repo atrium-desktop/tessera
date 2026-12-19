@@ -26,6 +26,7 @@ nested instance, use the same name for startup and socket discovery.
 | `TESSERA_DEV_IPC_SOCKET` | Override the launcher socket path. The session receives the result as `TESSERA_IPC_SOCKET`. |
 | `TESSERA_DEV_BUILD_ONLY=1`, `TESSERA_DEV_NO_BUILD=1` | Select one of the mutually exclusive launcher actions. |
 | `TESSERA_DEV_DBUS_RUN_SESSION=0` | Keep the host D-Bus session on DRM. |
+| `TESSERA_DEV_LOGIND_SESSION` | Override logind session selection when running the DRM launcher. |
 
 ---
 
@@ -47,7 +48,7 @@ nested instance, use the same name for startup and socket discovery.
 
 | Variable | Values | Purpose |
 |----------|--------|---------|
-| `TESSERA_PREVIEW` | `control-center`, `skylight`, `vista`, `pivot`, `switcher` | **Opens the named surface at startup** and isolates dock state in a temporary sandbox. Bypasses `Super+S` and other keystrokes the host compositor captures in nested sessions. Presentation only. |
+| `TESSERA_PREVIEW` | `control-center` (`control_center`), `skylight`, `vista`, `pivot`, `switcher` | **Opens the named surface at startup** and isolates dock state in a temporary directory. Bypasses `Super+S` and other keystrokes the host compositor captures in nested sessions. Presentation only. |
 | `TESSERA_SETTINGS_TRACE_FRAMES` | `1` | Emits per-frame redraw and timing diagnostics from `tessera-settings`. |
 
 > [!NOTE]
@@ -110,6 +111,7 @@ instance inside a live desktop session), these variables isolate volatile state:
 | `TESSERA_LOG_FORMAT` | `text`, `json` | `text` | Switches logger output between human-readable text and structured JSON. |
 | `TESSERA_CAST_DUMP_AUDIO` | File path | Unset | Dumps raw captured audio from `tessera-castd` to disk for Miracast audio debugging. |
 | `TESSERA_CAST_DUMP_TS` | File path | Unset | Dumps the muxed MPEG-TS stream from `tessera-castd` to disk for Miracast transport debugging. |
+| `TESSERA_CAST_TEST_DUMP` | File path | Unset | Writes a test frame dump from the desktop capture source in `tessera-cast`. |
 
 ---
 
@@ -118,6 +120,12 @@ instance inside a live desktop session), these variables isolate volatile state:
 | Variable | Values | Default | Purpose |
 |----------|--------|---------|---------|
 | `TESSERA_AUTOMATION_BACKEND` | `headless`, `nested` | `headless` | The [explicit overview profile](verification/overview-pacing.md) also accepts `nested-private` and `drm`. Ordinary automation never selects DRM. |
+
+Tool-specific variables documented with their owning subsystem:
+
+- `TESSERA_MCP_TRACE` — see the [tessera-mcp Bridge Reference](../reference/tessera-mcp.md).
+- `TESSERA_TARGET_DIR` — see [Overview Pacing](verification/overview-pacing.md).
+- `TESSERA_WAYLAND_ARCHIVES` — see [Testing Standards](standards/testing.md).
 | `TESSERA_AUTOMATION_TRACE_DIR` | Directory | Unset | Retain one log per compositor and the post-warmup overview sample. |
 | `TESSERA_PROFILE_CLIENTS` | 6, 33, 64 | 6 | Number of mapped overview windows. |
 | `TESSERA_PROFILE_ACTIVE` | 0 through client count | All | Number of full-frame producers. Zero selects the static control. |

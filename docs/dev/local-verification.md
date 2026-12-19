@@ -68,7 +68,7 @@ when locating a session from another terminal.
 ```
 
 Nested sessions open the Control Center by default. Set `TESSERA_PREVIEW=`
-to disable it, or to `glance`, `pivot`, `vista` or `switcher` to open that
+to disable it, or to `skylight`, `pivot`, `vista` or `switcher` to open that
 surface instead. DRM uses a private D-Bus session when `dbus-run-session`
 is available. Set `TESSERA_DEV_DBUS_RUN_SESSION=0` to keep the host bus.
 
@@ -425,8 +425,8 @@ XDG_DATA_HOME=/tmp/tessera-dev/data \
   cargo run --locked --profile release-fast -p tessera
 ```
 
-`TESSERA_PREVIEW` accepts `control-center`, `vista`, `pivot`, and
-`switcher`. For repeated overlay work, add a non-`Super` binding to the
+`TESSERA_PREVIEW` accepts `control-center` (or `control_center`), `skylight`,
+`vista`, `pivot`, and `switcher`. For repeated overlay work, add a non-`Super` binding to the
 development `config.toml`:
 
 ```toml

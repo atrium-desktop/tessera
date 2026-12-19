@@ -563,14 +563,18 @@ pub(crate) unsafe fn session_lock_outputs_changed(state: *mut State) {
             if already_configured {
                 continue;
             }
+            const MAX_PENDING_CONFIGURES: usize = 256;
             let serial = ffi::wl_display_next_serial((*state).display);
+            if (**candidate).pending_configures.len() >= MAX_PENDING_CONFIGURES {
+                (**candidate).pending_configures.remove(0);
+            }
             (**candidate).pending_configures.push((serial, size));
             ffi::wl_resource_post_event(
                 (**candidate).resource,
                 ffi::EXT_SESSION_LOCK_SURFACE_V1_CONFIGURE,
                 serial,
-                size.w as u32,
-                size.h as u32,
+                size.w.max(1) as u32,
+                size.h.max(1) as u32,
             );
         }
     }

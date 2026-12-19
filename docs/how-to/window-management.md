@@ -70,14 +70,14 @@ without restarting. Restore the default borderless policy with
 
 Right-click the application's Dock icon or launcher cell and choose the
 required window action. Follow [How to Use the Dock and
-Launcher](dock-and-launcher.md#use-the-application-menu) for multi-window and
+Pivot](dock-and-launcher.md#use-the-application-menu) for multi-window and
 restore behavior.
 
 ## Choose the Minimize Animation
 
 1. Run `tessera-settings dock`, or open Settings from the Control Center's
    ⚙ button and select **Dock**.
-3. Set `Minimize animation` to `Genie`, `Scale`, or `Suck`.
+2. Set `Minimize animation` to `Genie`, `Scale`, or `Suck`.
 
 The change applies immediately and persists as `minimize_animation` in the
 `[dock]` table. Windows fly into their Dock tile with the selected effect;
@@ -112,8 +112,8 @@ tessera window fullscreen 42 off
 ## Keep a Window on Top
 
 1. Focus the window to keep above the others.
-2. Right-click the application's Dock icon.
-3. Select `Always on Top`. Select `Not Always on Top` later to release it.
+2. Right-click the application's Dock icon and open the `Options ▸` submenu.
+3. Toggle `Always on Top` (a checkmark indicates it is enabled).
 
 An always-on-top window stacks above every normal window and stays there
 when other windows are raised, but remains below compositor chrome such as
@@ -168,8 +168,8 @@ dismisses it.
    preview strip.
 4. Release `Super` on the required window.
 
-The selected window receives focus on each step. The preview strip closes
-when `Super` is released.
+The highlighted window is selected in the live preview strip and receives
+focus when `Super` is released and the strip closes.
 
 ## Control a Window from the Command Line
 

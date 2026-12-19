@@ -70,6 +70,30 @@ pub fn is_format_opaque(fourcc: u32) -> bool {
     )
 }
 
+/// Whether a DRM fourcc is a YUV / YCbCr video format requiring
+/// `COLOR_ENCODING` and `COLOR_RANGE` programming on KMS scanout planes
+/// (ADR-0275, ADR-0277).
+pub fn is_yuv_fourcc(fourcc: u32) -> bool {
+    // Little-endian DRM fourcc codes: NV12, NV21, NV16, P010, P012, P016,
+    // YUYV, UYVY, YUV420, YVU420, YUV422, YUV444, XYUV8888.
+    matches!(
+        fourcc,
+        DRM_FORMAT_NV12
+            | 0x3132_564E // NV21
+            | 0x3631_564E // NV16
+            | DRM_FORMAT_P010
+            | 0x3231_3050 // P012
+            | 0x3631_3050 // P016
+            | 0x5659_5559 // YUYV
+            | 0x5956_5955 // UYVY
+            | 0x3231_5559 // YU12 / YUV420
+            | 0x3231_5659 // YV12 / YVU420
+            | 0x3631_5559 // YU16 / YUV422
+            | 0x3432_5559 // YU24 / YUV444
+            | 0x5655_5958 // XVYU / XYUV8888
+    )
+}
+
 /// Whether a Wayland SHM format code has an undefined (padding) alpha byte that
 /// must be forced opaque at ingest time. SHM format codes are a separate
 /// namespace from DRM fourccs (see [`WL_SHM_FORMAT_XRGB8888`]).

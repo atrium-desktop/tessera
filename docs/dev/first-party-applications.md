@@ -77,9 +77,11 @@ PATH="$stage/usr/bin:$PATH" XDG_DATA_DIRS="$stage/usr/share:$XDG_DATA_DIRS" \
   TESSERA_BACKEND=nested cargo run -p tessera
 ```
 
-A staged binary is not at an allowlisted path, so add it to the nested
-session's `[ipc.scope_executables]` (`tessera-settings = ["<prefix>/bin/tessera-settings"]`)
-or Settings opens read-only.
+A staged binary outside the running compositor's directory and standard system
+prefixes is not at an allowlisted path, so add it to the nested session's
+`[ipc.scope_executables]` (`tessera-settings = ["<prefix>/bin/tessera-settings"]`)
+or Settings opens read-only. (The sibling `tessera-settings` next to the
+running `tessera` binary is admitted automatically.)
 
 The desktop entry's `Exec` resolves through `PATH` and its `Icon` through
 `XDG_DATA_DIRS`, so the launcher follows the same lookup path as a packaged

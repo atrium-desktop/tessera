@@ -473,10 +473,14 @@ unsafe extern "C" fn shell_get_panel(
 
 /// Send a configure for the primary output's current logical size.
 unsafe fn send_configure(record: *mut ShellPanelRec) {
+    const MAX_PENDING_CONFIGURES: usize = 256;
     unsafe {
         let state = (*record).state;
         let size = (*state).output_geometry.logical_size();
         let serial = ffi::wl_display_next_serial((*state).display);
+        if (*record).pending_configures.len() >= MAX_PENDING_CONFIGURES {
+            (*record).pending_configures.remove(0);
+        }
         (*record).pending_configures.push((serial, size));
         ffi::wl_resource_post_event(
             (*record).resource,

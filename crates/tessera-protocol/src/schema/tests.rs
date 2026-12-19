@@ -2460,6 +2460,12 @@ fn frame_stats_request_and_response_roundtrip() {
         retry_frames: 4,
         max_retry_streak: 1,
         last_path: "overlay".into(),
+        plane_rejections: PlaneRejectionStats {
+            direct_current_block: Some("color-mismatch".into()),
+            direct: [("color-mismatch".into(), 12)].into_iter().collect(),
+            overlay: [("no-overlay-plane".into(), 5)].into_iter().collect(),
+            underlay: [("not-video-active".into(), 3)].into_iter().collect(),
+        },
         path_counts_total: FramePathCounts {
             composited: 100,
             direct_scanout: 300,

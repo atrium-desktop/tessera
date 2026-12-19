@@ -188,8 +188,11 @@ avatar and honors `[ui] reduced_motion` by freezing the counter.
 
 ## Layout
 
-The `[layout]` table tunes the master-stack tiling policy (ADR-0024). Applied
-live on reload.
+The `[layout]` table stores layout preferences and master-stack tiling
+parameters (ADR-0024). Applied live on reload. Note that the current runtime
+keeps windows floating (`LayoutRole::Floating`); `default_tiled`, `gaps`, and
+`master_ratio` are validated and persisted for the `tessera-desktop::layout`
+model rather than driving an active tiling sweep.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1158,9 +1161,9 @@ naming the scope resolves only when the peer's canonicalized
 | Scope | Executables |
 |-------|-------------|
 | `atrium-portal` | `xdg-desktop-portal-atrium` in `/usr/bin`, `/usr/libexec`, `/usr/lib`, `/usr/local/bin` |
-| `tessera-owner-admin` | `tessera` in `/usr/bin`, `/usr/local/bin` |
-| `tessera-agent-admin` | `tessera` in `/usr/bin`, `/usr/local/bin` |
-| `tessera-interaction-domain-admin` | `tessera` in `/usr/bin`, `/usr/local/bin` |
+| `tessera-owner-admin` | `tessera` in `/usr/bin`, `/usr/local/bin`, plus the running `tessera` executable |
+| `tessera-agent-admin` | `tessera` in `/usr/bin`, `/usr/local/bin`, plus the running `tessera` executable |
+| `tessera-interaction-domain-admin` | `tessera` in `/usr/bin`, `/usr/local/bin`, plus the running `tessera` executable |
 | `tessera-settings` | `tessera-settings` in `/usr/bin`, `/usr/local/bin`, plus the trusted sibling of the running `tessera` binary |
 | `tessera-shell` | `tessera-shell` in `/usr/bin`, `/usr/libexec`, `/usr/local/bin`, plus the trusted sibling of the running `tessera` binary |
 | `tessera-idle` | `tessera-idle` in `/usr/bin`, `/usr/libexec`, `/usr/local/bin`, plus the trusted sibling of the running `tessera` binary that the compositor spawns. Grants only `IdleInhibit` (ADR-0271) |

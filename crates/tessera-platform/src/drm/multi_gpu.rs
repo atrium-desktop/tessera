@@ -27,7 +27,7 @@ use tessera_primitives::completion::FlipSignal;
 use crate::sync::CompletionFence;
 
 use super::device::{PrimaryScanoutGeometry, targets_need_modeset};
-use super::output::{plane_modifiers, select_outputs};
+use super::output::select_outputs;
 use super::*;
 
 /// Hardware facts gathered for one candidate `/dev/dri/card*` during startup
@@ -934,6 +934,7 @@ impl SecondaryScanoutCard {
             acquire_fence: None,
             ownership: PrimaryScanoutOwnership::Cached(CompositeFbKey::staging_sentinel()),
             lease: None,
+            yuv_color: None,
         };
         match self.commit_single_output(index, scanout, frame.gpu_sample) {
             Ok(_fence) => {
@@ -978,25 +979,57 @@ impl SecondaryScanoutCard {
             .outputs
             .iter()
             .find(|output| output.name == connector)?;
-        let formats = [
-            DrmFourcc::Xrgb8888,
-            DrmFourcc::Argb8888,
-            DrmFourcc::Xbgr8888,
-            DrmFourcc::Abgr8888,
-            DrmFourcc::Xbgr2101010,
-            DrmFourcc::Abgr2101010,
-        ]
-        .into_iter()
-        .filter_map(|fourcc| {
-            let modifiers =
-                plane_modifiers(&self.card, output.planes.primary.handle, fourcc).ok()?;
-            (!modifiers.is_empty()).then_some(tessera_primitives::dmabuf::DmabufFormat {
-                fourcc: fourcc as u32,
-                modifiers,
-            })
-        })
-        .collect::<Vec<_>>();
+        let mut formats = output
+            .planes
+            .primary
+            .scanout_formats
+            .iter()
+            .map(
+                |(&fourcc, modifiers)| tessera_primitives::dmabuf::DmabufFormat {
+                    fourcc,
+                    modifiers: modifiers.clone(),
+                },
+            )
+            .collect::<Vec<_>>();
+        formats.sort_by_key(|format| format.fourcc);
         Some((self.dev_id, formats))
+    }
+
+    /// Whether a foreign output's own primary plane supports `(fourcc, modifier, yuv_color)`,
+    /// including exact `COLOR_ENCODING` / `COLOR_RANGE` values for YUV buffers.
+    pub(crate) fn output_supports_scanout(
+        &self,
+        connector: &str,
+        fourcc: u32,
+        modifier: u64,
+        yuv_color: Option<(
+            tessera_primitives::color::YuvCoefficients,
+            tessera_primitives::color::ColorRange,
+        )>,
+    ) -> bool {
+        let Some(output) = self
+            .displays
+            .outputs
+            .iter()
+            .find(|output| output.name == connector)
+        else {
+            return false;
+        };
+        if !output.planes.primary.supports_scanout(fourcc, modifier) {
+            return false;
+        }
+        if tessera_primitives::dmabuf::is_yuv_fourcc(fourcc) {
+            let Some((coeff, range)) = yuv_color else {
+                return false;
+            };
+            return output
+                .planes
+                .primary
+                .yuv_color
+                .as_ref()
+                .is_some_and(|yuv| yuv.supports(coeff, range));
+        }
+        true
     }
 
     /// Modifiers usable for a render target that will be presented on this
@@ -1062,6 +1095,7 @@ impl SecondaryScanoutCard {
                         acquire_fence: target.dmabuf.acquire_fence.take(),
                         ownership: PrimaryScanoutOwnership::TransientCompositor,
                         lease: Some(target.lease),
+                        yuv_color: None,
                     };
                     match self.commit_single_output(index, scanout, target.gpu_sample) {
                         Ok(fence) => {
@@ -1221,82 +1255,82 @@ impl SecondaryScanoutCard {
         let Some(index) = self.slot_index_for(connector) else {
             return Err(DrmError::ScanoutUnsupported);
         };
-        if self.slots[index].pending || surface.fd < 0 {
+        if self.slots[index].pending {
             return Err(DrmError::Busy);
+        }
+        if surface.fd < 0 {
+            return Err(DrmError::ScanoutUnsupported);
         }
         // Match primary `present_scanout`: never pass an unsignaled client
         // acquire fence into `atomic_commit(NONBLOCK)`; omit `IN_FENCE_FD`
         // once already signaled.
         if surface.acquire_fence >= 0 && !crate::sync::sync_file_is_signaled(surface.acquire_fence)
         {
+            log::debug!(
+                "drm(secondary): direct scanout on {connector} skipped (unsignaled client acquire fence)"
+            );
             return Err(DrmError::ScanoutUnsupported);
         }
-        let acquire_fence = None;
         let format =
             DrmFourcc::try_from(surface.drm_format).map_err(|_| DrmError::ScanoutUnsupported)?;
+        let yuv_color = if tessera_primitives::dmabuf::is_yuv_fourcc(surface.drm_format) {
+            let Some((coeff, range)) = surface.yuv_color else {
+                log::debug!(
+                    "drm(secondary): direct scanout on {connector} rejected: YUV {format:?} missing color metadata"
+                );
+                return Err(DrmError::ScanoutUnsupported);
+            };
+            let Some(yuv_props) = self.displays.outputs[index]
+                .planes
+                .primary
+                .yuv_color
+                .as_ref()
+            else {
+                log::debug!(
+                    "drm(secondary): direct scanout on {connector} rejected: primary plane lacks YUV color props for {format:?}"
+                );
+                return Err(DrmError::ScanoutUnsupported);
+            };
+            let Some(values) = yuv_props.values_for(coeff, range) else {
+                log::debug!(
+                    "drm(secondary): direct scanout on {connector} rejected: primary plane cannot represent {coeff:?}/{range:?}"
+                );
+                return Err(DrmError::ScanoutUnsupported);
+            };
+            Some(values)
+        } else {
+            None
+        };
+        let acquire_fence = None;
         let modifier = DrmModifier::from(surface.modifier);
+        let desc = ClientScanoutDesc {
+            width: surface.width.max(1) as u32,
+            height: surface.height.max(1) as u32,
+            stride: surface.stride,
+            offset: surface.offset,
+            extra_planes: surface.extra_planes,
+            format,
+            modifier,
+        };
         // SAFETY: `surface.fd` is a live borrowed dma-buf fd from the server.
         let borrowed = unsafe { BorrowedFd::borrow_raw(surface.fd) };
-        let gem = self
-            .card
-            .prime_fd_to_buffer(borrowed)
-            .map_err(|_| DrmError::ScanoutUnsupported)?;
-        let mut extra_planes: [Option<(BufferHandle, u32, u32)>; 3] = [None; 3];
-        let mut extra_gems: [Option<BufferHandle>; 3] = [None; 3];
-        for (i, plane) in surface.extra_planes.iter().enumerate() {
-            if let Some(p) = plane {
-                let plane_fd = unsafe { BorrowedFd::borrow_raw(p.fd) };
-                let plane_gem = match self.card.prime_fd_to_buffer(plane_fd) {
-                    Ok(h) => h,
-                    Err(_) => {
-                        let _ = self.card.close_buffer(gem);
-                        for h in extra_gems.into_iter().flatten() {
-                            let _ = self.card.close_buffer(h);
-                        }
-                        return Err(DrmError::ScanoutUnsupported);
-                    }
-                };
-                extra_planes[i] = Some((plane_gem, p.stride, p.offset));
-                let already_tracked = plane_gem == gem
-                    || extra_gems.iter().take(i).flatten().any(|&h| h == plane_gem);
-                if !already_tracked {
-                    extra_gems[i] = Some(plane_gem);
-                }
-            }
-        }
-        let imported = ImportedBuffer {
-            size: (surface.width.max(1) as u32, surface.height.max(1) as u32),
-            stride: surface.stride,
-            modifier,
-            format,
-            offset: surface.offset,
-            gem,
-            extra_planes,
-        };
-        let fb_flags = if modifier == DrmModifier::Invalid {
-            FbCmd2Flags::empty()
-        } else {
-            FbCmd2Flags::MODIFIERS
-        };
-        let framebuffer = match self.card.add_planar_framebuffer(&imported, fb_flags) {
-            Ok(fb) => fb,
-            Err(_) => {
-                let _ = self.card.close_buffer(gem);
-                for h in extra_gems.into_iter().flatten() {
-                    let _ = self.card.close_buffer(h);
-                }
-                return Err(DrmError::ScanoutUnsupported);
-            }
-        };
+        let (framebuffer, gem, extra_gems) =
+            import_planar_dmabuf(&self.card, borrowed, &desc).map_err(|error| {
+                log::debug!(
+                    "drm(secondary): direct scanout import on {connector} failed for {format:?}/{modifier:?}: {error}"
+                );
+                DrmError::ScanoutUnsupported
+            })?;
         let scanout = PrimaryScanout {
             framebuffer,
             gem,
             extra_gems,
             slot: 0,
-            layout: (format, modifier, imported.size),
+            layout: (format, modifier, (desc.width, desc.height)),
             acquire_fence,
             ownership: PrimaryScanoutOwnership::TransientClient,
             lease: None,
+            yuv_color,
         };
         let fence = self.commit_single_output(index, scanout, None)?;
         self.discard_ready_staged(connector);
@@ -1396,6 +1430,24 @@ impl SecondaryScanoutCard {
                 .map_or(-1_i64, |f| i64::from(f.as_raw_fd()));
             request.add_property(primary.handle, in_fence, property::Value::SignedRange(fd));
         }
+        if let (Some((enc_val, rng_val)), Some(yuv)) =
+            (scanout.yuv_color, primary.yuv_color.as_ref())
+        {
+            if let Some(encoding_handle) = yuv.encoding_handle {
+                request.add_property(
+                    primary.handle,
+                    encoding_handle,
+                    property::Value::UnsignedRange(enc_val),
+                );
+            }
+            if let Some(range_handle) = yuv.range_handle {
+                request.add_property(
+                    primary.handle,
+                    range_handle,
+                    property::Value::UnsignedRange(rng_val),
+                );
+            }
+        }
         add_cursor_plane_to_commit(
             &mut request,
             output,
@@ -1403,14 +1455,39 @@ impl SecondaryScanoutCard {
             &self.cursor_buffers,
         );
 
-        if needs_modeset {
-            let test_flags = AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET;
+        let yuv_transition = scanout.yuv_color.is_some()
+            && self.slots[index]
+                .current
+                .as_ref()
+                .is_none_or(|cur| cur.yuv_color != scanout.yuv_color);
+        if needs_modeset || yuv_transition {
+            let mut test_flags = AtomicCommitFlags::TEST_ONLY;
+            if needs_modeset {
+                test_flags |= AtomicCommitFlags::ALLOW_MODESET;
+            }
             if let Err(error) = self.card.atomic_commit(test_flags, request.clone()) {
+                log::debug!(
+                    "drm(secondary): TEST_ONLY commit rejected on {} (modeset={needs_modeset}, yuv_transition={yuv_transition}): {error}",
+                    self.displays.outputs[index].name
+                );
                 Self::release_one_shot(&self.card, scanout);
                 // A secondary card owns no session state of its own: the backend
                 // that drives it records the master loss and suspends on its next
                 // commit, so classification stays pure here (ADR-0281).
-                return Err(commit_error(error));
+                let mapped = commit_error(error);
+                return Err(
+                    if yuv_transition
+                        && !needs_modeset
+                        && !matches!(
+                            mapped,
+                            DrmError::Busy | DrmError::Inactive | DrmError::FlipTimeout
+                        )
+                    {
+                        DrmError::ScanoutUnsupported
+                    } else {
+                        mapped
+                    },
+                );
             }
         }
 

@@ -56,6 +56,8 @@ The `tessera-wayland-protocols` package is a generated C ABI table owned by the
 `tessera-wayland` boundary, not an independent layer. `tessera-i18n`'s message
 tables are generated from its locale catalogs by `xtask i18n` (ADR-0283), but it
 remains an ordinary typed crate with no build script and no dependencies.
+`tessera-test-support` is test-only shared infrastructure and is never linked by
+production binaries.
 
 ---
 

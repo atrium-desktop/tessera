@@ -577,6 +577,9 @@ struct PrimaryScanout {
     /// The ring slot becomes reusable only when the last slot referencing the
     /// image retires and drops its lease (ADR-0185).
     lease: Option<std::rc::Rc<optics_gfx::DmabufLease>>,
+    /// Raw KMS `(COLOR_ENCODING, COLOR_RANGE)` enum values to program for a
+    /// YUV client buffer (`wp_color_representation_v1`, ADR-0275).
+    yuv_color: Option<(u64, u64)>,
 }
 
 /// Sticky CRTC/connector properties last accepted by KMS on one output slot.
@@ -937,6 +940,9 @@ struct OverlayScanout {
     /// (ADR-0277).
     underlay: bool,
     primary_zpos: Option<u32>,
+    /// Resolved raw KMS `(COLOR_ENCODING, COLOR_RANGE)` enum values for YUV
+    /// overlay/underlay buffers (ADR-0275, ADR-0277).
+    yuv_color: Option<(u64, u64)>,
 }
 
 /// Semantic source selected for the primary plane in this atomic commit.
@@ -1153,6 +1159,68 @@ struct ClientScanoutDesc {
     extra_planes: [Option<tessera_primitives::dmabuf::DmabufPlane>; 3],
     format: DrmFourcc,
     modifier: DrmModifier,
+}
+
+/// Import a planar client dma-buf into `card`, deduplicating shared GEM handles
+/// so each kernel object is closed exactly once on rollback or release.
+fn import_planar_dmabuf(
+    card: &Card,
+    fd: std::os::fd::BorrowedFd<'_>,
+    desc: &ClientScanoutDesc,
+) -> std::io::Result<(
+    control::framebuffer::Handle,
+    BufferHandle,
+    [Option<BufferHandle>; 3],
+)> {
+    let gem = card.prime_fd_to_buffer(fd)?;
+    let mut extra_planes: [Option<(BufferHandle, u32, u32)>; 3] = [None; 3];
+    let mut extra_gems: [Option<BufferHandle>; 3] = [None; 3];
+    for (i, plane) in desc.extra_planes.iter().enumerate() {
+        if let Some(p) = plane {
+            // SAFETY: callers pass live borrowed dma-buf fds from the server.
+            let plane_fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(p.fd) };
+            let plane_gem = match card.prime_fd_to_buffer(plane_fd) {
+                Ok(h) => h,
+                Err(error) => {
+                    let _ = card.close_buffer(gem);
+                    for h in extra_gems.into_iter().flatten() {
+                        let _ = card.close_buffer(h);
+                    }
+                    return Err(error);
+                }
+            };
+            extra_planes[i] = Some((plane_gem, p.stride, p.offset));
+            let already_tracked =
+                plane_gem == gem || extra_gems.iter().take(i).flatten().any(|&h| h == plane_gem);
+            if !already_tracked {
+                extra_gems[i] = Some(plane_gem);
+            }
+        }
+    }
+    let buffer = ImportedBuffer {
+        size: (desc.width, desc.height),
+        stride: desc.stride,
+        modifier: desc.modifier,
+        format: desc.format,
+        offset: desc.offset,
+        gem,
+        extra_planes,
+    };
+    let flags = if desc.modifier == DrmModifier::Invalid {
+        FbCmd2Flags::empty()
+    } else {
+        FbCmd2Flags::MODIFIERS
+    };
+    match card.add_planar_framebuffer(&buffer, flags) {
+        Ok(framebuffer) => Ok((framebuffer, gem, extra_gems)),
+        Err(error) => {
+            let _ = card.close_buffer(gem);
+            for h in extra_gems.into_iter().flatten() {
+                let _ = card.close_buffer(h);
+            }
+            Err(error)
+        }
+    }
 }
 
 impl PlanarBuffer for ImportedBuffer {
@@ -1460,6 +1528,14 @@ impl DrmBackend {
                         underlay_zpos: underlay.map(|(z, _)| z),
                         primary_zpos_for_underlay: underlay.and_then(|(_, p)| p),
                         primary_alpha_formats: &output.planes.primary.alpha_formats,
+                        yuv_color_encodings: plane
+                            .yuv_color
+                            .as_ref()
+                            .map_or(&[], |yuv| yuv.encodings.as_slice()),
+                        yuv_color_ranges: plane
+                            .yuv_color
+                            .as_ref()
+                            .map_or(&[], |yuv| yuv.ranges.as_slice()),
                     }
                 })
             })
@@ -1468,17 +1544,27 @@ impl DrmBackend {
     /// Per-output `(scanout_dev_id, primary_plane_formats)` across every
     /// active KMS card (render card + secondary scanout cards), feeding
     /// per-surface `linux-dmabuf` v4 feedback `target_device` tranches
-    /// (ADR-0276).
+    /// (ADR-0276). Each output advertises its own primary plane's real
+    /// format/modifier set rather than the cross-output intersection.
     pub fn output_dmabuf_scanout(
         &self,
     ) -> HashMap<String, (u64, Vec<tessera_primitives::dmabuf::DmabufFormat>)> {
         let mut map = HashMap::new();
-        let local_formats = self.dmabuf_scanout_formats();
         for output in &self.displays.outputs {
-            map.insert(
-                output.name.clone(),
-                (self.render_dev_id, local_formats.clone()),
-            );
+            let mut formats = output
+                .planes
+                .primary
+                .scanout_formats
+                .iter()
+                .map(
+                    |(&fourcc, modifiers)| tessera_primitives::dmabuf::DmabufFormat {
+                        fourcc,
+                        modifiers: modifiers.clone(),
+                    },
+                )
+                .collect::<Vec<_>>();
+            formats.sort_by_key(|format| format.fourcc);
+            map.insert(output.name.clone(), (self.render_dev_id, formats));
         }
         for secondary in &self.secondary_cards {
             for output in &secondary.displays.outputs {

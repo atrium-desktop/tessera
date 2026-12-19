@@ -293,6 +293,8 @@ pub(super) struct AuxPlaneRequest {
     pub(super) alpha: Option<u64>,
     pub(super) zpos: Option<u64>,
     pub(super) in_fence_fd: Option<i32>,
+    /// Optional raw `(COLOR_ENCODING, COLOR_RANGE)` enum values for YUV buffers.
+    pub(super) yuv_color: Option<(u64, u64)>,
 }
 
 pub(super) fn overlay_plane_request_supported(
@@ -319,6 +321,7 @@ pub(super) fn overlay_plane_request(
     target: tessera_primitives::Rect,
     zpos: Option<u32>,
     acquire_fence: Option<&OwnedFd>,
+    yuv_color: Option<(u64, u64)>,
 ) -> AuxPlaneRequest {
     let props = &plane.props;
     debug_assert!(
@@ -340,14 +343,15 @@ pub(super) fn overlay_plane_request(
         alpha: props.alpha.map(|_| 0xffff),
         zpos: props.zpos.and(zpos).map(u64::from),
         in_fence_fd: props.in_fence_fd.and(acquire_fence.map(AsRawFd::as_raw_fd)),
+        yuv_color,
     }
 }
 
 /// Program one overlay plane in a complete-set request.
 ///
 /// The caller has already selected a plane that supports the candidate's
-/// format/modifier and zpos. This helper only expresses the KMS properties;
-/// it does not allocate, import, or present anything.
+/// format/modifier, zpos, and (for YUV) color encoding/range. This helper only
+/// expresses the KMS properties; it does not allocate, import, or present anything.
 pub(super) fn add_overlay_plane_to_commit(
     request: &mut atomic::AtomicModeReq,
     output: &Output,
@@ -357,6 +361,7 @@ pub(super) fn add_overlay_plane_to_commit(
     source: tessera_primitives::ScanoutSource,
     target: tessera_primitives::Rect,
     zpos: Option<u32>,
+    yuv_color: Option<(u64, u64)>,
 ) {
     let values = overlay_plane_request(
         plane,
@@ -366,6 +371,7 @@ pub(super) fn add_overlay_plane_to_commit(
         target,
         zpos,
         acquire_fence,
+        yuv_color,
     );
     let props = &plane.props;
     request.add_property(
@@ -438,6 +444,9 @@ pub(super) fn add_overlay_plane_to_commit(
             in_fence,
             property::Value::SignedRange(i64::from(fd)),
         );
+    }
+    if let (Some(yuv_color), Some(yuv)) = (values.yuv_color, plane.yuv_color.as_ref()) {
+        yuv.add_to_commit(request, plane.handle, yuv_color);
     }
     if let Some(damage_clips) = props.fb_damage_clips {
         // The probe gives no damage information; the kernel treats a NULL

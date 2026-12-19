@@ -300,6 +300,7 @@ impl Server {
                 extra_planes: dmabuf.extra_planes,
                 acquire_fence: dmabuf.resolved_acquire_fence(),
                 geometry,
+                yuv_color: surface.color_representation.coefficients,
                 presentation_hint: surface.presentation_hint,
             });
         }
@@ -609,6 +610,7 @@ impl Server {
                     output_clip,
                     ..Default::default()
                 },
+                yuv_color: s.color_representation.coefficients,
                 presentation_hint: s.presentation_hint,
             });
         }

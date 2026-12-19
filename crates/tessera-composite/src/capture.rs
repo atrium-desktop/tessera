@@ -1,4 +1,4 @@
-use crate::presentation::crop_rgba;
+use crate::presentation::try_crop_rgba;
 
 /// Immutable GPU readback staging detached from the presentation surface and
 /// handed to the capture worker. Region captures already contain only their
@@ -266,9 +266,11 @@ pub fn encode_rgba_capture(
 ) -> Result<(u32, u32, Vec<u8>), String> {
     let (width, height, mut rgba) = match crop {
         Some(crop) => (
-            crop.size.w as u32,
-            crop.size.h as u32,
-            crop_rgba(&full_rgba, full_width, full_height, crop),
+            u32::try_from(crop.size.w)
+                .map_err(|_| format!("crop width {} must be non-negative", crop.size.w))?,
+            u32::try_from(crop.size.h)
+                .map_err(|_| format!("crop height {} must be non-negative", crop.size.h))?,
+            try_crop_rgba(&full_rgba, full_width, full_height, crop)?,
         ),
         None => (full_width, full_height, full_rgba),
     };
@@ -303,9 +305,22 @@ pub fn read_picked_pixel(capture: CapturedPixels) -> Result<[u8; 3], String> {
         cursor: _,
         security_generation: _,
     } = capture;
+    if width == 0 || height == 0 {
+        return Err(format!("picked-pixel capture is empty ({width}x{height})"));
+    }
+    let width_usize = usize::try_from(width)
+        .map_err(|_| format!("picked-pixel width {width} overflows address space"))?;
+    let height_usize = usize::try_from(height)
+        .map_err(|_| format!("picked-pixel height {height} overflows address space"))?;
+    let expected = width_usize
+        .checked_mul(height_usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| {
+            format!("picked-pixel dimensions {width}x{height} overflow address space")
+        })?;
     let mut full_rgba = match pixels {
         CapturedPixelsSource::Readback(readback) => {
-            let mut full_rgba = vec![0u8; width as usize * height as usize * 4];
+            let mut full_rgba = vec![0u8; expected];
             readback
                 .read_pixels(&mut full_rgba)
                 .map_err(|error| format!("picked-pixel copy: {error}"))?;
@@ -313,18 +328,29 @@ pub fn read_picked_pixel(capture: CapturedPixels) -> Result<[u8; 3], String> {
         }
         CapturedPixelsSource::Rgba(full_rgba) => full_rgba,
     };
+    if full_rgba.len() < expected {
+        return Err(format!(
+            "picked-pixel buffer truncated: got {} bytes, expected at least {expected}",
+            full_rgba.len()
+        ));
+    }
     // Region readback already rebases the picked rectangle to (0, 0). Keep
     // accepting a legacy CPU crop for full-frame/Interaction Domain sources during the
     // transition to region-capable targets.
     let (x, y) = crop.map_or((0, 0), |crop| {
+        let max_x = i64::from(width) - 1;
+        let max_y = i64::from(height) - 1;
         (
-            crop.origin.x.clamp(0, width as i32 - 1) as usize,
-            crop.origin.y.clamp(0, height as i32 - 1) as usize,
+            i64::from(crop.origin.x).clamp(0, max_x) as usize,
+            i64::from(crop.origin.y).clamp(0, max_y) as usize,
         )
     });
-    let at = (y * width as usize + x) * 4;
-    unpremultiply(&mut full_rgba[at..at + 4]);
-    Ok([full_rgba[at], full_rgba[at + 1], full_rgba[at + 2]])
+    let at = (y * width_usize + x) * 4;
+    let pixel = full_rgba
+        .get_mut(at..at + 4)
+        .ok_or_else(|| format!("picked-pixel offset {at} out of bounds"))?;
+    unpremultiply(pixel);
+    Ok([pixel[0], pixel[1], pixel[2]])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

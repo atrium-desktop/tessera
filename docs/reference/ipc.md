@@ -355,7 +355,6 @@ chrome and external IPC clients:
 | `DisconnectBluetooth` | `address` | Tear down the link to a peripheral (ADR-0175). |
 | `ForgetBluetooth` | `address` | Remove host-side pairing keys for a peripheral (ADR-0175). |
 | `SetDoNotDisturb` | `enabled` | Change notification suppression. |
-| `SetTiling` | `enabled` | Set the current workspace layout mode. |
 | `SetOutputPower` | `powered` | Power all physical outputs on or off. Power-off is accepted only after a secure lock frame is confirmed; wake is always safe. Used by `tessera-idle`. |
 | `SetIdleInhibit` | `inhibit` | Legacy single-bit shape (ADR-0140): maps onto the session power mode — `true` selects `awake`, `false` selects `balanced`. |
 | `SetPowerMode` | `mode` | Select the session power mode (`balanced`, `awake`, `secure`; ADR-0140): which idle stages stay armed. Session runtime state, not persisted; manual locking and lock-before-sleep are unaffected. |

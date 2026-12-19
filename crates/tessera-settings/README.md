@@ -85,8 +85,8 @@ into a refresh, so edits made elsewhere reach the open window. Both reconnect
 with bounded backoff.
 
 The compositor grants the scope to `/usr/bin/tessera-settings`,
-`/usr/local/bin/tessera-settings`, and — in a debug build — the
-`tessera-settings` binary beside the running compositor;
+`/usr/local/bin/tessera-settings`, and the trusted sibling `tessera-settings`
+binary beside the running compositor;
 `[ipc.scope_executables]` replaces that list. The scope permits settings
 transactions and focuses only a Settings-owned window, which is how a second
 invocation raises the running one. A build the compositor refuses opens

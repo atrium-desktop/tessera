@@ -1738,6 +1738,39 @@ fn format_frame_stats_report(report: &FrameStatsReport) -> String {
         }
     }
 
+    let rej = &stats.plane_rejections;
+    if rej.direct_current_block.is_some()
+        || !rej.direct.is_empty()
+        || !rej.overlay.is_empty()
+        || !rej.underlay.is_empty()
+    {
+        use std::fmt::Write as _;
+        let fmt_top = |map: &std::collections::BTreeMap<String, u64>| -> String {
+            if map.is_empty() {
+                return "none".into();
+            }
+            let mut items: Vec<_> = map.iter().collect();
+            items.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+            items
+                .into_iter()
+                .take(5)
+                .map(|(reason, count)| format!("{reason}={count}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = write!(out, "\nplane rejections (total):");
+        if let Some(block) = &rej.direct_current_block {
+            let _ = write!(out, " direct-block={block} |");
+        }
+        let _ = write!(
+            out,
+            " direct [{}] | overlay [{}] | underlay [{}]",
+            fmt_top(&rej.direct),
+            fmt_top(&rej.overlay),
+            fmt_top(&rej.underlay),
+        );
+    }
+
     if !stats.recent_slow_frames.is_empty() {
         out.push_str("\nrecent slow frames:");
         for entry in &stats.recent_slow_frames {
@@ -2365,6 +2398,14 @@ mod tests {
             retry_frames: 0,
             max_retry_streak: 0,
             last_path: "direct_scanout".into(),
+            plane_rejections: tessera_protocol::PlaneRejectionStats {
+                direct_current_block: Some("color-mismatch".into()),
+                direct: [("color-mismatch".into(), 9), ("kms-rejected".into(), 2)]
+                    .into_iter()
+                    .collect(),
+                overlay: [("plane-format".into(), 4)].into_iter().collect(),
+                underlay: std::collections::BTreeMap::new(),
+            },
             path_counts_total: tessera_protocol::FramePathCounts {
                 direct_scanout: 80,
                 overlay: 10,
@@ -2441,6 +2482,9 @@ mod tests {
         assert!(rendered.contains("frames: 100 (window: 100) | last_path: direct_scanout"));
         assert!(rendered.contains("missed: 5, 5.00%"));
         assert!(rendered.contains("direct 80% (80)"));
+        assert!(rendered.contains(
+            "plane rejections (total): direct-block=color-mismatch | direct [color-mismatch=9, kms-rejected=2] | overlay [plane-format=4] | underlay [none]"
+        ));
         assert!(rendered.contains("GPU targets (window): damage 12.5% | repaint 25.0%"));
         assert!(rendered.contains("gpu 800/2350 MHz (compositor render 12.5%)"));
         assert!(rendered.contains("recent slow frames:"));

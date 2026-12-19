@@ -37,8 +37,9 @@ TESSERA_BACKEND=drm RUST_LOG=info target/release/tessera
 ```
 
 `TESSERA_DRM_DEVICE=/dev/dri/card1` selects the KMS GPU when there is more than
-one. The Vulkan renderer is strictly bound to the same physical GPU; Tessera
-does not silently select another render device. The log shows both DRM
+one. By default the Vulkan renderer uses the same physical GPU; set
+`TESSERA_RENDER_DEVICE` to drive rendering on a separate GPU with explicit
+cross-device copies for multi-GPU scanout (ADR-0276). The log shows the DRM
 identities along with the seat, connector, and modifier choices. Prebuilding
 keeps compiler latency and failures outside the hardware session.
 

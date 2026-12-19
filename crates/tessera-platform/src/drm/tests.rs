@@ -15,6 +15,7 @@ fn fake_overlay_plane(
         alpha,
         in_fence_fd,
         fb_damage_clips: damage_clips,
+        yuv_color: None,
         props: AuxPlaneProperties {
             fb_id: property::Handle::from(raw(31)),
             crtc_id: property::Handle::from(raw(32)),
@@ -48,6 +49,7 @@ fn overlay_plane_request_carries_full_geometry_and_optional_properties() {
         tessera_primitives::Rect::new(100, 50, 640, 480),
         Some(2),
         Some(&fence),
+        None,
     );
     assert_eq!(values.framebuffer, framebuffer);
     assert_eq!(values.crtc, crtc);
@@ -111,6 +113,7 @@ fn test_inv_arch_163_overlay_request_programs_cropped_source_onto_scaled_target(
         crtc::Handle::from(raw(21)),
         source,
         tessera_primitives::Rect::new(40, 30, 640, 360),
+        None,
         None,
         None,
     );
@@ -1602,4 +1605,37 @@ fn sticky_output_props_diff_emits_only_changed_groups_after_modeset() {
     let vrr_diff = device::diff_sticky_output_props(true, Some(base), vrr);
     assert!(!vrr_diff.write_color && !vrr_diff.write_content_type && vrr_diff.write_vrr);
     assert!(!vrr_diff.all_unchanged);
+}
+
+#[test]
+fn yuv_color_props_resolves_only_advertised_encoding_and_range() {
+    use tessera_primitives::color::{ColorRange, YuvCoefficients};
+    let raw = |v| std::num::NonZeroU32::new(v).unwrap();
+    let props = planes::YuvColorProps {
+        encoding_handle: Some(property::Handle::from(raw(10))),
+        encodings: vec![(YuvCoefficients::Bt601, 0), (YuvCoefficients::Bt709, 1)],
+        range_handle: None,
+        ranges: vec![(ColorRange::Limited, 0)],
+    };
+    assert_eq!(
+        props.values_for(YuvCoefficients::Bt709, ColorRange::Limited),
+        Some((1, 0))
+    );
+    assert!(props.supports(YuvCoefficients::Bt601, ColorRange::Limited));
+    assert_eq!(
+        props.values_for(YuvCoefficients::Bt2020, ColorRange::Limited),
+        None
+    );
+    assert_eq!(
+        props.values_for(YuvCoefficients::Bt709, ColorRange::Full),
+        None
+    );
+    assert!(props.encoding_handle.is_some());
+    assert!(props.range_handle.is_none());
+}
+
+#[test]
+fn direct_scanout_fourccs_include_nv12_and_p010() {
+    assert!(output::DIRECT_SCANOUT_FOURCCS.contains(&DrmFourcc::Nv12));
+    assert!(output::DIRECT_SCANOUT_FOURCCS.contains(&DrmFourcc::P010));
 }

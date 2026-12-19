@@ -222,9 +222,16 @@ unsafe extern "C" fn color_repr_set_coefficients_and_range(
             );
             return;
         };
-        (*(*surf_rec).surface)
-            .pending_color_representation
-            .coefficients = Some(decoded);
+        let pending = &mut (*(*surf_rec).surface).pending_color_representation;
+        if pending.coefficients != Some(decoded) {
+            log::debug!(
+                "wp_color_representation_v1: surface={:p} coefficients={:?} range={:?}",
+                (*surf_rec).surface,
+                decoded.0,
+                decoded.1
+            );
+        }
+        pending.coefficients = Some(decoded);
     }
 }
 

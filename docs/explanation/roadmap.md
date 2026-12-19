@@ -68,8 +68,9 @@ tracking are all in place.
 [ADR-0014](../adr/0014-buffer-transform-and-viewport-crop.md),
 [ADR-0015](../adr/0015-damage-tracking.md), and
 [ADR-0020](../adr/0020-buffer-scale-applied-at-composite.md). Explicit-sync
-buffer release landed with `zwp_linux_explicit_synchronization_v1` (acquire
-fences through gfx import and KMS `IN_FENCE_FD`; deferred `wl_buffer.release`).
+buffer release landed with `wp_linux_drm_syncobj_v1` (ADR-0266; acquire
+fences through gfx import and KMS `IN_FENCE_FD`; deferred `wl_buffer.release`),
+superseding the deprecated `zwp_linux_explicit_synchronization_v1` protocol.
 Nested subsurfaces are walked recursively for both rendering and input: a
 subsurface's own subsurfaces anchor in its buffer space, stack relative to
 it, and receive pointer input directly when topmost.
@@ -159,7 +160,7 @@ seed surface (ADR-0027): versioned length-framed JSON over
 `$XDG_RUNTIME_DIR/tessera.sock`, capability-gated handshake, `query`
 (`GetWindows`, `GetWorkspaces`, `GetOutputs`, `GetNotifications`),
 `control`/`session` commands (`Focus`/`Close`/`Move`/`Cycle`/
-`SwitchWorkspace[To]`/`MoveToWorkspace`/`ToggleTiling`/`Quit`) applied on the
+`SwitchWorkspace[To]`/`MoveToWorkspace`/`Quit`) applied on the
 main loop, and `WindowsChanged`/`WorkspaceChanged`/`Notified` event streams.
 The IPC protocol (currently version 47) extends the same boundary with
 revisioned persistent settings snapshots, confirmed display/input transactions,
@@ -197,22 +198,20 @@ window, and removal reaps the emptied workspace. The IPC exposes
 `GetWorkspaces`, `SwitchWorkspace`/`SwitchWorkspaceTo`, and a
 `WorkspaceChanged` event (ADR-0027). The transient Skylight shows the
 current workspace position whenever you switch, and the Overview rail lists
-every workspace and switches on click (ADR-0255). The tiling policy is
-implemented end to end: a pure `tessera-desktop::layout` module (`LayoutRole`,
-`LayoutParams`, the `Layout` trait, a `MasterStack` policy), a `layout_role`
-field on `Window`, and server application — the IPC
-`ToggleTiling` command flips the current workspace to tiled, the master-stack
-policy runs over the workspace's windows each frame, and clients are
-reconfigured only when their target rect moves (steady state sends no
-configures). Replug-restore (ADR-0025) is implemented in the model: each
+every workspace and switches on click (ADR-0255). The pure layout model landed in `tessera-desktop::layout` (`LayoutRole`,
+`LayoutParams`, the `Layout` trait, and a unit-tested `MasterStack` policy)
+alongside a `layout_role` field on `Window`, while the runtime currently wires
+windows as floating (`LayoutRole::Floating`). Replug-restore (ADR-0025) is
+implemented in the model: each
 workspace remembers its birth connector, survives an output unplug relocated
 to a survivor, and returns home when the same connector is re-added —
 unit-tested. See [ADR-0024](../adr/0024-layout-model.md) and
 [ADR-0025](../adr/0025-workspace-model.md).
 
-**M6 status: complete.** Server-side output hotplug ships with the DRM/KMS
-backend (M4), including replug-restore against real connectors; the
-per-workspace tiling default is configurable (`[layout] default_tiled`);
+**M6 status: complete (floating runtime; tiling model-only).** Server-side
+output hotplug ships with the DRM/KMS backend (M4), including replug-restore
+against real connectors; `[layout]` options are parsed and stored in config
+while runtime placement stays floating;
 transient dialogs are floating-role exceptions, both at map time and during
 the tiling sweep.
 

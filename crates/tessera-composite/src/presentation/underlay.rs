@@ -15,6 +15,7 @@ use tessera_desktop::output::ColorPipeline;
 use tessera_desktop::window::WindowId;
 use tessera_primitives::{ContentType, Rect, ScanoutSource, SurfaceDmabuf};
 
+use super::geometry::rect_within;
 use super::overlay::{AuxPlanePlacement, AuxPlaneRole};
 use super::scanout::{is_yuv_fourcc, plane_color_matches};
 
@@ -307,17 +308,6 @@ impl UnderlayPlan {
     }
 }
 
-fn rect_within(rect: Rect, output: Rect) -> bool {
-    rect.size.w > 0
-        && rect.size.h > 0
-        && rect.origin.x >= output.origin.x
-        && rect.origin.y >= output.origin.y
-        && rect.origin.x.saturating_add(rect.size.w)
-            <= output.origin.x.saturating_add(output.size.w)
-        && rect.origin.y.saturating_add(rect.size.h)
-            <= output.origin.y.saturating_add(output.size.h)
-}
-
 /// Evaluate whether one opaque dma-buf subsurface qualifies for KMS underlay
 /// offload with Primary hole-punching (ADR-0277, `[INV-ARCH-172]`).
 pub fn plan_underlay(
@@ -414,6 +404,7 @@ const UNDERLAY_TELEMETRY_INTERVAL: Duration = Duration::from_secs(10);
 #[derive(Debug, Default)]
 pub struct UnderlayTelemetry {
     interval_counts: std::collections::BTreeMap<UnderlayRejectReason, u64>,
+    totals_by_reason: std::collections::BTreeMap<UnderlayRejectReason, u64>,
     last_report: Option<Instant>,
     last_accepted_surface: Option<usize>,
 }
@@ -421,6 +412,11 @@ pub struct UnderlayTelemetry {
 impl UnderlayTelemetry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Cumulative rejection counts by reason since compositor startup.
+    pub fn total_rejections(&self) -> &std::collections::BTreeMap<UnderlayRejectReason, u64> {
+        &self.totals_by_reason
     }
 
     pub fn record(&mut self, host: &str, plan: &UnderlayPlan) {
@@ -439,6 +435,7 @@ impl UnderlayTelemetry {
             return;
         };
         *self.interval_counts.entry(rejection).or_default() += 1;
+        *self.totals_by_reason.entry(rejection).or_default() += 1;
         let now = Instant::now();
         if self
             .last_report
@@ -494,6 +491,7 @@ mod tests {
             geometry: SurfaceGeometry::default(),
             opaque_region: None,
             color: None,
+            yuv_color: None,
             presentation_hint: PresentationHint::default(),
         }
     }

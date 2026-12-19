@@ -73,6 +73,7 @@ fn video_surface(window: WindowId, format: u32) -> SurfaceDmabuf {
         geometry: SurfaceGeometry::default(),
         opaque_region: None,
         color: None,
+        yuv_color: None,
         presentation_hint: tessera_primitives::PresentationHint::Vsync,
     }
 }

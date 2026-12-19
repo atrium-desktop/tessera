@@ -20,9 +20,9 @@ the hosting loop.
   the window switcher.
 - Provide the shared modal-application layout and material primitive used by
   compositor-owned application components.
-- Own `persona::Profile`, the lightweight personalized-profile convention.
-  The optional `persona` feature adds the shared still/VRM portrait, motion,
-  and transactional-reload runtime used by the lock and Control Center.
+- Re-export the optional `persona` feature wrapping `tessera-avatar`, which
+  owns `persona::Profile` and the shared still/VRM portrait, motion, and
+  transactional-reload runtime used by the lock screen and Control Center.
 - Draw the launcher, notification toasts, Vista, the Interaction Domain transfer shelf,
   and trusted Agent operation feedback.
 - Answer each component's input region (`Chrome::input_region`) for a host
@@ -50,7 +50,7 @@ geometry, fallback style, and motion triggers. See the
 
 Each shell frame draws overlays above client content, reports edge reservations
 for tiled work areas, and tells the event loop whether chrome captures input or
-has an animation in flight. The launcher and Prism request backdrop blur; the
+has an animation in flight. The launcher and Pivot request backdrop blur; the
 executable captures a live quarter-resolution desktop and applies a fixed-cost
 multi-resolution filter while the shell renders the catalog surfaces above it.
 Modal chrome suppresses covered components; the launcher opts in as modal and
@@ -76,11 +76,11 @@ shell.
 ## Related Documentation
 
 - [Architecture](../../docs/explanation/architecture.md)
-- [Dock, launcher, and Prism operations](../../docs/how-to/dock-and-launcher.md)
+- [Dock and Pivot operations](../../docs/how-to/dock-and-launcher.md)
 - [Borderless window operations](../../docs/how-to/window-management.md)
 - [Agent Workspace operations](../../docs/how-to/ai-workspaces.md)
 - [Chrome component decision](../../docs/adr/0021-chrome-component-trait.md)
-- [Status bar system controls](../../docs/adr/0060-statusbar-system-controls-and-live-system-ipc.md)
+- [Status bar system controls (historical; replaced by Skylight)](../../docs/adr/0060-statusbar-system-controls-and-live-system-ipc.md)
 - [Design system decision](../../docs/adr/0046-design-system-crate.md)
 - [Agent operation feedback decision](../../docs/adr/0048-compositor-owned-agent-operation-feedback.md)
 - [Persona module decision](../../docs/adr/0111-persona-as-shell-domain-with-feature-gated-portrait-runtime.md)

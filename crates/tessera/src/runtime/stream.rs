@@ -1281,7 +1281,7 @@ impl CompositorRuntime<'_> {
     pub(super) fn handle_output_geometry_change(&mut self) {
         // A topology or modeset change invalidates any direct client scanout;
         // the next frame must reclaim every CRTC with the composite.
-        self.bypass.direct_outputs.clear();
+        self.bypass.plane_state.invalidate_all();
         let Some(ipc) = self.ipc.as_ref() else {
             return;
         };

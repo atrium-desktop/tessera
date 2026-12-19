@@ -72,7 +72,9 @@ For development, visual inspection, and verification without input gestures or k
 TESSERA_PREVIEW=pivot cargo run -p tessera
 ```
 
-This runs a fully mocked, zero-side-effect component sandbox that boots directly into the Pivot search surface on startup and isolates state in a disposable temporary directory.
+This launches the real compositor and `tessera-shell` process directly into the
+Pivot search surface on startup while isolating dock state in a temporary
+directory.
 
 ## Start or Focus an Application
 

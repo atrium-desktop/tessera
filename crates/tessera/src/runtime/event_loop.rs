@@ -33,7 +33,7 @@ impl CompositorRuntime<'_> {
                 self.secure_presentation.flips.clear();
                 self.secure_presentation.nested = None;
                 self.refuse_suspended_frame();
-                self.bypass.primary_plane_state.invalidate();
+                self.bypass.reset_for_new_epoch();
                 self.vblank_wait_groups.clear();
                 // The hardware cursor plane is blanked when outputs go away;
                 // drop the sprite baseline so the next commit reprograms it.
@@ -50,7 +50,7 @@ impl CompositorRuntime<'_> {
                 self.secure_presentation.flips.clear();
                 self.secure_presentation.nested = None;
                 self.refuse_suspended_frame();
-                self.bypass.primary_plane_state.invalidate();
+                self.bypass.reset_for_new_epoch();
                 self.vblank_wait_groups.clear();
                 self.damage.reset_cursor_baseline();
                 self.invalidate_input_epoch();
@@ -62,6 +62,7 @@ impl CompositorRuntime<'_> {
                 // timing baseline. The hardware cursor plane was blanked at
                 // suspend, so its presentation-side sprite baseline is void
                 // and the first cursor commit must not be skipped.
+                self.bypass.reset_for_new_epoch();
                 self.damage.force_full_redraw = true;
                 self.vblank_wait_groups.clear();
                 // The display content did not survive the VT round-trip. gfx
@@ -87,7 +88,7 @@ impl CompositorRuntime<'_> {
                     self.host.name()
                 );
                 self.host.recover_lost_presentation();
-                self.bypass.direct_outputs.clear();
+                self.bypass.reset_for_new_epoch();
                 self.vblank_wait_groups.clear();
                 self.damage.force_full_redraw = true;
                 self.invalidate_all_surface_damage();
@@ -709,7 +710,11 @@ impl CompositorRuntime<'_> {
                     .frame_telemetry
                     .summary(refresh_budget_us, watchdog_budget_us);
                 self.live
-                    .try_set_frame_stats(frame_stats_snapshot_from_summary(&summary, self.host));
+                    .try_set_frame_stats(frame_stats_snapshot_from_summary(
+                        &summary,
+                        self.host,
+                        &self.bypass,
+                    ));
             }
 
             // Observe execution time and active animation pacing stalls under
@@ -889,7 +894,32 @@ fn flip_window_to_wire(
 fn frame_stats_snapshot_from_summary(
     summary: &tessera_composite::presentation::FrameTelemetrySummary,
     host: &Host,
+    bypass: &super::state::BypassState,
 ) -> tessera_protocol::FrameStatsSnapshot {
+    let plane_rejections = tessera_protocol::PlaneRejectionStats {
+        direct_current_block: bypass
+            .scanout_telemetry
+            .current_block()
+            .map(|rejection| rejection.to_string()),
+        direct: bypass
+            .scanout_telemetry
+            .total_rejections()
+            .iter()
+            .map(|(reason, &count)| (reason.label().to_owned(), count))
+            .collect(),
+        overlay: bypass
+            .overlay_telemetry
+            .total_rejections()
+            .iter()
+            .map(|(reason, &count)| (reason.label().to_owned(), count))
+            .collect(),
+        underlay: bypass
+            .underlay_telemetry
+            .total_rejections()
+            .iter()
+            .map(|(reason, &count)| (reason.label().to_owned(), count))
+            .collect(),
+    };
     tessera_protocol::FrameStatsSnapshot {
         compositor_pid: std::process::id(),
         total_frames: summary.total_frames,
@@ -903,6 +933,7 @@ fn frame_stats_snapshot_from_summary(
         last_path: summary.last_path.as_str().to_owned(),
         path_counts_total: frame_path_counts_to_wire(summary.path_counts_total),
         path_counts_window: frame_path_counts_to_wire(summary.path_counts_window),
+        plane_rejections,
         damage_px_window: summary.pixels_window.damage,
         repaint_px_window: summary.pixels_window.repaint,
         target_px_window: summary.pixels_window.target,

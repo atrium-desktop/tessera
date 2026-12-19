@@ -143,8 +143,8 @@ An anonymous IPC connection holds no observation or command capability
 (fail-closed, [ADR-0304](../adr/0304-fail-closed-authorization-reaches-every-first-party-client.md)).
 Every Settings connection claims the built-in `tessera-settings` scope, which the compositor
 grants to `/usr/bin/tessera-settings`, `/usr/local/bin/tessera-settings`, and
-— in a debug build — the `tessera-settings` binary beside the running
-`tessera` executable (see `[ipc.scope_executables]` in the
+the trusted sibling `tessera-settings` binary beside the running `tessera`
+executable (see `[ipc.scope_executables]` in the
 [Configuration Reference](config.md)). The scope observes settings, windows,
 outputs and system status, permits settings transactions, and focuses only a
 window Settings owns, so a later invocation can raise the running window.

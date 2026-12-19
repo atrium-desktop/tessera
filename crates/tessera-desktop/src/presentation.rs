@@ -163,6 +163,7 @@ mod tests {
             },
             opaque_region: None,
             color: None,
+            yuv_color: None,
             presentation_hint: tessera_primitives::PresentationHint::Vsync,
         }
     }

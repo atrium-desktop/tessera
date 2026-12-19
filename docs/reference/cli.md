@@ -85,7 +85,6 @@ direct scanout (`[INV-ARCH-76]`).
 | `tessera workspace list` | List workspace state explicitly. |
 | `tessera workspace switch <next\|prev\|previous\|id>` | Switch to an adjacent workspace or a concrete workspace id. |
 | `tessera workspace move-window <window> <workspace>` | Move a window to a workspace id. |
-| `tessera workspace layout <toggle\|tiled\|floating>` | Toggle or set the current workspace layout. |
 
 ## Notification Commands
 

@@ -1,55 +1,46 @@
 //! Direct-scanout (primary-plane) policy: scene eligibility, candidate
-//! surface evaluation, plane-ownership state, and rejection telemetry.
+//! surface evaluation, proof keys, and rejection telemetry.
 //! Everything here is a pure evaluation over `tessera-desktop` surface values
 //! and declarative facts the composition root gathers from the live scene.
+//! Per-output ownership lives in [`super::PerOutputPlaneState`].
 
-/// Content most recently committed successfully to the KMS primary plane.
-///
-/// This is presentation state, not an intent bit: a failed direct-scanout or
-/// composited commit must leave it unchanged because the previous framebuffer
-/// still owns the physical plane. Nested presentation uses the composited
-/// variant as well, which keeps the runtime policy backend-independent.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum PrimaryPlaneState {
-    #[default]
-    Unassigned,
-    Composited,
-    DirectScanout {
-        surface_id: usize,
-    },
+/// Everything the kernel's verdict on one direct-scanout candidate depends on,
+/// intentionally excluding `generation` and `buffer_id` so a steady 60/120 fps
+/// client does not retry a permanently rejected configuration every frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectScanoutProofKey {
+    pub output: String,
+    pub surface_id: usize,
+    pub drm_format: u32,
+    pub modifier: u64,
+    pub width: i32,
+    pub height: i32,
+    pub yuv_color: Option<(
+        tessera_primitives::color::YuvCoefficients,
+        tessera_primitives::color::ColorRange,
+    )>,
+    pub output_transform: tessera_primitives::Transform,
+    pub output_pipeline: tessera_desktop::output::ColorPipeline,
 }
 
-impl PrimaryPlaneState {
-    pub fn is_direct(self) -> bool {
-        matches!(self, Self::DirectScanout { .. })
-    }
-
-    /// Forget framebuffer ownership when output power, target topology, or the
-    /// backend device epoch disappears. No future transition may be inferred
-    /// from a framebuffer that the kernel has already retired.
-    pub fn invalidate(&mut self) {
-        *self = Self::Unassigned;
-    }
-
-    /// Record a successful client-buffer commit and report whether this starts
-    /// a new direct-scanout ownership session.
-    pub fn commit_direct(&mut self, surface_id: usize) -> bool {
-        let entered = !matches!(
-            *self,
-            Self::DirectScanout {
-                surface_id: current
-            } if current == surface_id
-        );
-        *self = Self::DirectScanout { surface_id };
-        entered
-    }
-
-    /// Record a successful compositor-framebuffer commit and report whether
-    /// it reclaimed the primary plane from a directly scanned-out client.
-    pub fn commit_composited(&mut self) -> bool {
-        let left_direct = self.is_direct();
-        *self = Self::Composited;
-        left_direct
+impl DirectScanoutProofKey {
+    pub fn new(
+        output: &str,
+        surface: &tessera_primitives::SurfaceDmabuf,
+        output_transform: tessera_primitives::Transform,
+        output_pipeline: tessera_desktop::output::ColorPipeline,
+    ) -> Self {
+        Self {
+            output: output.to_owned(),
+            surface_id: surface.id,
+            drm_format: surface.drm_format,
+            modifier: surface.modifier,
+            width: surface.width,
+            height: surface.height,
+            yuv_color: surface.yuv_color,
+            output_transform,
+            output_pipeline,
+        }
     }
 }
 
@@ -75,6 +66,15 @@ impl PrimaryPlanePlan {
             direct: None,
             rejection: Some(rejection),
         }
+    }
+
+    /// Build a composite plan rejected because the kernel previously refused
+    /// this exact direct-scanout configuration on the target output.
+    pub fn kms_rejected() -> Self {
+        Self::composite(ScanoutRejection::new(
+            ScanoutRejectReason::KmsRejected,
+            true,
+        ))
     }
 
     pub fn direct_candidate(&self) -> Option<&tessera_primitives::SurfaceDmabuf> {
@@ -150,7 +150,7 @@ impl std::fmt::Display for ScanoutRejection {
 }
 
 impl ScanoutRejectReason {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::SessionLocked => "session-locked",
             Self::CapturePending => "capture-pending",
@@ -293,37 +293,27 @@ fn surface_is_fully_opaque(surface: &tessera_primitives::SurfaceDmabuf) -> bool 
     tessera_desktop::presentation::SurfacePresentation::from_dmabuf(surface).is_opaque()
 }
 
-/// Whether a DRM fourcc is a YUV video format (ADR-0275, ADR-0277 fast path).
-pub fn is_yuv_fourcc(fourcc: u32) -> bool {
-    // Little-endian DRM fourcc codes: NV12, NV21, NV16, P010, P012, P016,
-    // YUYV, UYVY, YUV420, YVU420, YUV422, YUV444, XYUV8888.
-    matches!(
-        fourcc,
-        0x3231_564E // NV12
-            | 0x3132_564E // NV21
-            | 0x3631_564E // NV16
-            | 0x3031_3050 // P010
-            | 0x3231_3050 // P012
-            | 0x3631_3050 // P016
-            | 0x5659_5559 // YUYV
-            | 0x5956_5955 // UYVY
-            | 0x3231_5559 // YU12 / YUV420
-            | 0x3231_5659 // YV12 / YVU420
-            | 0x3631_5559 // YU16 / YUV422
-            | 0x3432_5559 // YU24 / YUV444
-            | 0x5655_5958 // XVYU / XYUV8888
-    )
-}
+/// Re-exported single source of truth for YUV / YCbCr DRM fourccs
+/// (ADR-0275, ADR-0277).
+pub use tessera_primitives::dmabuf::is_yuv_fourcc;
 
-/// Every plane must reproduce the renderer's color conversion. Even matching
-/// RGB primaries and transfer do not prove a YUV matrix or quantization range.
-/// Until KMS programs COLOR_ENCODING and COLOR_RANGE, keep YUV in composition
-/// (ADR-0275).
+/// Every plane must reproduce the renderer's color conversion. YUV buffers
+/// require explicit non-identity `wp_color_representation_v1` coefficients and
+/// quantization range so KMS programs matching `COLOR_ENCODING` and
+/// `COLOR_RANGE`; untagged YUV fails closed to composition (ADR-0275).
 pub(super) fn plane_color_matches(
     surface: &tessera_primitives::SurfaceDmabuf,
     pipeline: tessera_desktop::output::ColorPipeline,
 ) -> bool {
-    !is_yuv_fourcc(surface.drm_format) && scanout_color_matches(surface.color.as_ref(), pipeline)
+    if is_yuv_fourcc(surface.drm_format) {
+        let Some((coeff, _range)) = surface.yuv_color else {
+            return false;
+        };
+        if coeff == tessera_primitives::color::YuvCoefficients::Identity {
+            return false;
+        }
+    }
+    scanout_color_matches(surface.color.as_ref(), pipeline)
 }
 
 /// Whether a buffer tagged `color` (untagged means sRGB) is already in the
@@ -526,6 +516,7 @@ pub struct ScanoutTotals {
 ///   `SCANOUT_SUMMARY_INTERVAL`, for `RUST_LOG=tessera_composite=debug`.
 pub struct ScanoutTelemetry {
     interval_counts: std::collections::BTreeMap<ScanoutRejectReason, u64>,
+    totals_by_reason: std::collections::BTreeMap<ScanoutRejectReason, u64>,
     last_summary: Option<std::time::Instant>,
     episode: Option<BlockEpisode>,
     totals: ScanoutTotals,
@@ -541,6 +532,7 @@ impl ScanoutTelemetry {
     pub fn new() -> Self {
         Self {
             interval_counts: std::collections::BTreeMap::new(),
+            totals_by_reason: std::collections::BTreeMap::new(),
             last_summary: None,
             episode: None,
             totals: ScanoutTotals::default(),
@@ -549,6 +541,11 @@ impl ScanoutTelemetry {
 
     pub fn totals(&self) -> ScanoutTotals {
         self.totals
+    }
+
+    /// Cumulative rejection counts by reason since compositor startup.
+    pub fn total_rejections(&self) -> &std::collections::BTreeMap<ScanoutRejectReason, u64> {
+        &self.totals_by_reason
     }
 
     /// The rejection currently holding a plausible candidate off the primary
@@ -578,6 +575,7 @@ impl ScanoutTelemetry {
     ) -> Vec<ScanoutLogEvent> {
         let mut events = Vec::new();
         *self.interval_counts.entry(rejection.reason).or_default() += 1;
+        *self.totals_by_reason.entry(rejection.reason).or_default() += 1;
         if rejection.plausible_candidate {
             self.totals.blocked_candidate_frames += 1;
             match &mut self.episode {
@@ -706,6 +704,7 @@ mod tests {
             },
             opaque_region: None,
             color: None,
+            yuv_color: None,
             presentation_hint: tessera_primitives::PresentationHint::Vsync,
         }
     }
@@ -970,27 +969,6 @@ mod tests {
             evaluate_scene(facts),
             Err(ScanoutRejectReason::WindowSwitcher)
         );
-
-        let mut state = PrimaryPlaneState::default();
-        assert!(state.commit_direct(7));
-        assert!(state.is_direct());
-        // Planning a composite does not lie about physical ownership. The
-        // state changes only after that compositor framebuffer really lands.
-        assert!(state.commit_composited());
-        assert_eq!(state, PrimaryPlaneState::Composited);
-    }
-
-    #[test]
-    fn primary_plane_state_tracks_successful_owner_changes() {
-        let mut state = PrimaryPlaneState::default();
-        assert!(state.commit_direct(7));
-        assert!(!state.commit_direct(7));
-        assert!(state.commit_direct(9));
-        assert_eq!(state, PrimaryPlaneState::DirectScanout { surface_id: 9 });
-        assert!(state.commit_composited());
-        assert!(!state.commit_composited());
-        state.invalidate();
-        assert_eq!(state, PrimaryPlaneState::Unassigned);
     }
 
     fn blocked(reason: ScanoutRejectReason, detail: Option<&'static str>) -> ScanoutRejection {
@@ -1288,6 +1266,52 @@ mod tests {
                 ColorPipeline::Sdr,
             ),
             Err(ScanoutRejectReason::ColorMismatch)
+        );
+    }
+
+    #[test]
+    fn yuv_plane_color_requires_explicit_non_identity_coefficients() {
+        use tessera_desktop::output::ColorPipeline;
+        use tessera_primitives::color::{ColorRange, ContentColor, YuvCoefficients};
+        let mut nv12 = candidate(tessera_primitives::dmabuf::DRM_FORMAT_NV12);
+        // Untagged YUV fails closed to composition.
+        assert!(!plane_color_matches(&nv12, ColorPipeline::Sdr));
+        // Identity matrix is invalid for YCbCr scanout.
+        nv12.yuv_color = Some((YuvCoefficients::Identity, ColorRange::Full));
+        assert!(!plane_color_matches(&nv12, ColorPipeline::Sdr));
+        // Explicit BT.709 limited-range NV12 matches SDR.
+        nv12.yuv_color = Some((YuvCoefficients::Bt709, ColorRange::Limited));
+        assert!(plane_color_matches(&nv12, ColorPipeline::Sdr));
+        assert!(!plane_color_matches(&nv12, ColorPipeline::Hdr));
+        // PQ BT.2020 P010 matches HDR only.
+        let mut p010 = candidate(tessera_primitives::dmabuf::DRM_FORMAT_P010);
+        p010.color = Some(ContentColor::Parametric(ColorPipeline::Hdr.output_color()));
+        p010.yuv_color = Some((YuvCoefficients::Bt2020, ColorRange::Limited));
+        assert!(plane_color_matches(&p010, ColorPipeline::Hdr));
+        assert!(!plane_color_matches(&p010, ColorPipeline::Sdr));
+    }
+
+    #[test]
+    fn direct_scanout_proof_key_ignores_generation_and_buffer_id() {
+        use tessera_desktop::output::ColorPipeline;
+        use tessera_primitives::Transform;
+        let mut s1 = candidate(tessera_primitives::dmabuf::DRM_FORMAT_XRGB8888);
+        s1.id = 1;
+        s1.width = 1920;
+        let mut s2 = s1.clone();
+        s2.generation = 99;
+        s2.buffer_id = 42;
+        assert_eq!(
+            DirectScanoutProofKey::new("DP-1", &s1, Transform::Normal, ColorPipeline::Sdr),
+            DirectScanoutProofKey::new("DP-1", &s2, Transform::Normal, ColorPipeline::Sdr)
+        );
+        assert_ne!(
+            DirectScanoutProofKey::new("DP-1", &s1, Transform::Normal, ColorPipeline::Sdr),
+            DirectScanoutProofKey::new("DP-2", &s1, Transform::Normal, ColorPipeline::Sdr)
+        );
+        assert_ne!(
+            DirectScanoutProofKey::new("DP-1", &s1, Transform::Normal, ColorPipeline::Sdr),
+            DirectScanoutProofKey::new("DP-1", &s1, Transform::Rotate90, ColorPipeline::Sdr)
         );
     }
 }

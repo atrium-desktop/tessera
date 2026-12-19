@@ -2,8 +2,8 @@
 
 `tessera-mcp` is the Tessera platform's MCP bridge: the standard access point
 for any agent operating the desktop. It exposes scoped desktop and Agent
-Interaction Domain tools over stateless stdio MCP `2026-07-28` for tessera-agent and any
-other current MCP client, owns one subject-bound Agent Interaction Domain per connector
+Interaction Domain tools over stateless stdio MCP `2026-07-28` for any current MCP
+client, owns one subject-bound Agent Interaction Domain per connector
 instance, and depends only on the public Tessera model, catalog, IPC, and
 rich client library (`tessera-ipc`) crates.
 The compositor never links it and remains model-free.
@@ -18,7 +18,7 @@ TESSERA_MCP_MODE=desktop target/release/tessera-mcp smoke          # live, rever
 
 Choose the scope in the MCP client environment before pairing.
 
-- `TESSERA_MCP_MODE=workspace` is the default and requires native IPC 41 or later. Use `apps_list`
+- `TESSERA_MCP_MODE=workspace` is the default and requires native IPC 43 or later. Use `apps_list`
   and `interaction_domain_launch_app` to run several sandboxed apps in a
   shared private workspace. Observe before launch and wait for
   `window_opened` using the saved view cursor.

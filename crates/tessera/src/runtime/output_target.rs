@@ -354,7 +354,7 @@ impl CompositorRuntime<'_> {
         if self.host.name() != "drm" {
             self.output_targets.clear();
             self.output_target_failures.clear();
-            self.bypass.plane_state.deactivate_all();
+            self.bypass.plane_state.deactivate_aux_all();
             return;
         }
         let outputs = self.server.output_infos();

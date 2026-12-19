@@ -2651,6 +2651,20 @@ pub struct OutputVblankGap {
     pub flip_mono_us: Option<u64>,
 }
 
+/// Cumulative plane bypass rejection counts by reason since compositor startup.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlaneRejectionStats {
+    /// Active blocker holding a plausible fullscreen candidate off DirectScanout, if any.
+    #[serde(default)]
+    pub direct_current_block: Option<String>,
+    #[serde(default)]
+    pub direct: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
+    pub overlay: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
+    pub underlay: std::collections::BTreeMap<String, u64>,
+}
+
 /// Point-in-time rolling compositor frame-timing telemetry snapshot.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FrameStatsSnapshot {
@@ -2680,6 +2694,9 @@ pub struct FrameStatsSnapshot {
     pub path_counts_total: FramePathCounts,
     #[serde(default)]
     pub path_counts_window: FramePathCounts,
+    /// Cumulative plane bypass rejection breakdown. Absent on older compositors.
+    #[serde(default)]
+    pub plane_rejections: PlaneRejectionStats,
     /// Rolling sums across acquired GPU targets. Absent on older compositors.
     #[serde(default)]
     pub damage_px_window: u64,

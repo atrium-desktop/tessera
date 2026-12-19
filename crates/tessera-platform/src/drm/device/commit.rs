@@ -78,6 +78,7 @@ impl DrmBackend {
                     acquire_fence: dmabuf.acquire_fence,
                     ownership: PrimaryScanoutOwnership::Cached(key),
                     lease: None,
+                    yuv_color: None,
                 });
             }
 
@@ -107,6 +108,7 @@ impl DrmBackend {
                 acquire_fence: dmabuf.acquire_fence,
                 ownership: PrimaryScanoutOwnership::Cached(key),
                 lease: None,
+                yuv_color: None,
             })
         } else {
             let (framebuffer, gem) = self.import_composite_framebuffer(
@@ -126,6 +128,7 @@ impl DrmBackend {
                 acquire_fence: dmabuf.acquire_fence,
                 ownership: PrimaryScanoutOwnership::TransientCompositor,
                 lease: None,
+                yuv_color: None,
             })
         }
     }
@@ -427,6 +430,9 @@ impl DrmBackend {
                     property::Value::SignedRange(acquire_fd as i64),
                 );
             }
+            if let (Some(yuv_color), Some(yuv)) = (scanout.yuv_color, primary.yuv_color.as_ref()) {
+                yuv.add_to_commit(&mut request, primary.handle, yuv_color);
+            }
             let output_underlay = overlay_scanouts[output_index]
                 .as_ref()
                 .filter(|overlay| overlay.underlay);
@@ -523,6 +529,7 @@ impl DrmBackend {
                             overlay.source,
                             overlay.target,
                             overlay.zpos,
+                            overlay.yuv_color,
                         );
                     } else {
                         request.add_property(
@@ -600,7 +607,9 @@ impl DrmBackend {
                     .current
                     .as_ref()
                     .zip(scanouts[index].as_ref())
-                    .is_some_and(|(cur, next)| cur.layout == next.layout);
+                    .is_some_and(|(cur, next)| {
+                        cur.layout == next.layout && cur.yuv_color == next.yuv_color
+                    });
             can_attempt_atomic_async_flip(
                 allow_async,
                 self.atomic_async_page_flip,

@@ -55,6 +55,7 @@ fn candidate() -> SurfaceDmabuf {
         geometry: tessera_primitives::SurfaceGeometry::default(),
         opaque_region: None,
         color: None,
+        yuv_color: None,
         presentation_hint: tessera_primitives::PresentationHint::Vsync,
     }
 }
@@ -235,32 +236,40 @@ fn unified_presentation_policy_and_per_output_plane_state_contract() {
     assert_eq!(ids, vec![11, 42]);
 
     // Per-output rejection memoization: rejecting DP-2 never evicts DP-1's memo.
-    let mut memo = tessera_composite::presentation::OverlayRejectionMemo::default();
+    let mut cache = tessera_composite::presentation::PlaneProofCache::default();
     let surf_dp1 = candidate();
     let mut surf_dp2 = candidate();
     surf_dp2.id = 42;
     surf_dp2.window = Some(WindowId(9));
-    let key_dp1 = tessera_composite::presentation::OverlayProofKey::new(
-        WindowId(7),
-        &surf_dp1,
-        "DP-1",
-        target,
-        Some(2),
+    let key_dp1 = tessera_composite::presentation::PlaneProofKey::Aux(
+        tessera_composite::presentation::OverlayProofKey::new(
+            WindowId(7),
+            &surf_dp1,
+            "DP-1",
+            target,
+            Some(2),
+            tessera_composite::presentation::AuxPlaneRole::AbovePrimary,
+            None,
+        ),
     );
-    let key_dp2 = tessera_composite::presentation::OverlayProofKey::new(
-        WindowId(9),
-        &surf_dp2,
-        "DP-2",
-        rect(1920, 0, 1280, 720),
-        Some(0),
+    let key_dp2 = tessera_composite::presentation::PlaneProofKey::Aux(
+        tessera_composite::presentation::OverlayProofKey::new(
+            WindowId(9),
+            &surf_dp2,
+            "DP-2",
+            rect(1920, 0, 1280, 720),
+            Some(0),
+            tessera_composite::presentation::AuxPlaneRole::BelowPrimary,
+            Some(1),
+        ),
     );
-    memo.record(key_dp1.clone());
-    memo.record(key_dp2.clone());
-    assert!(memo.is_rejected(&key_dp1));
-    assert!(memo.is_rejected(&key_dp2));
-    memo.clear_output("DP-1");
-    assert!(!memo.is_rejected(&key_dp1));
-    assert!(memo.is_rejected(&key_dp2));
+    cache.record(key_dp1.clone());
+    cache.record(key_dp2.clone());
+    assert!(cache.is_rejected(&key_dp1));
+    assert!(cache.is_rejected(&key_dp2));
+    cache.clear_output("DP-1");
+    assert!(!cache.is_rejected(&key_dp1));
+    assert!(cache.is_rejected(&key_dp2));
 }
 
 #[test]

@@ -710,6 +710,7 @@ impl Server {
                     },
                     opaque_region,
                     color: s.image_description.clone(),
+                    yuv_color: s.color_representation.coefficients,
                     presentation_hint: s.presentation_hint,
                 })
             })
@@ -1308,6 +1309,7 @@ impl Server {
                     },
                     opaque_region: surface.opaque_region.clone(),
                     color: surface.image_description.clone(),
+                    yuv_color: surface.color_representation.coefficients,
                     presentation_hint: surface.presentation_hint,
                 })
             })
@@ -1516,6 +1518,7 @@ impl Server {
                         root,
                         interaction_domain,
                     )?,
+                    yuv_color: surface.color_representation.coefficients,
                     presentation_hint: surface.presentation_hint,
                 })
             })
@@ -1683,6 +1686,7 @@ impl Server {
                         viewport_dst: surface.viewport_dst,
                         ..Default::default()
                     },
+                    yuv_color: None,
                     presentation_hint: tessera_primitives::PresentationHint::Vsync,
                 })
             })
@@ -1729,6 +1733,7 @@ impl Server {
                             viewport_dst: surface.viewport_dst,
                             ..Default::default()
                         },
+                        yuv_color: None,
                         presentation_hint: tessera_primitives::PresentationHint::Vsync,
                     });
                 }
@@ -1920,6 +1925,7 @@ impl Server {
                         viewport_dst: surface.viewport_dst,
                         ..Default::default()
                     },
+                    yuv_color: surface.color_representation.coefficients,
                     presentation_hint: surface.presentation_hint,
                 })
             })
@@ -2000,6 +2006,7 @@ pub(crate) fn surface_dmabuf_at(
             viewport_dst: surface.viewport_dst,
             ..Default::default()
         },
+        yuv_color: None,
         presentation_hint: tessera_primitives::PresentationHint::Vsync,
     })
 }

@@ -198,71 +198,12 @@ The change applies the next time `tessera-lock` starts.
 
 ## Set a Lock-Screen Avatar
 
-Avatars are loaded only by the `centered` presentation. The `cinematic` and
-`bsod` presentations deliberately remain typographic.
-
-Place a still image in the Tessera data namespace. The first decodable file in
-this order is used:
-
-- `$XDG_DATA_HOME/tessera/avatars/face.png`
-- `$XDG_DATA_HOME/tessera/avatars/face.jpg`
-- `$XDG_DATA_HOME/tessera/avatars/face.webp`
-- `$XDG_DATA_HOME/tessera/avatars/face`
-- `~/.face`
-- `~/.face.icon`
-
-PNG, JPEG, WebP, GIF, BMP, ICO, TIFF, TGA, QOI, and PNM images are accepted.
-The image is cover-fit and circle-masked. An invalid or absent image falls
-back to a flat, scheme-aware persona disc with centered initials.
-
-A VRM 0.x or 1.0 model can instead be placed at:
-
-- `$XDG_DATA_HOME/tessera/avatars/avatar.vrm`
-
-To add multiple VRM Animation 1.0 clips, create these directories:
-
-- `$XDG_DATA_HOME/tessera/avatars/motions/idle/`
-- `$XDG_DATA_HOME/tessera/avatars/motions/actions/`
-
-Use lowercase ASCII file stems beginning with a letter, such as
-`idle/breathe.vrma` and `actions/greeting.vrma`. Tessera plays every idle clip
-once in shuffled order before reshuffling, without repeating across the
-shuffle boundary. Named actions play once and then return to the idle pool or
-the rest pose. Opening the Control Center requests a random action; the lock
-screen requests `greeting` and falls back to a random action when that name is
-absent.
-
-For compatibility, a single
-`$XDG_DATA_HOME/tessera/avatars/avatar.vrma` remains a looping idle clip when
-both motion-library directories contain no clips. The motion library takes
-precedence when both layouts exist.
-
-The shared persona portrait contract gives still images precedence over a
-VRM model. Both the lock screen and Control Center use the same ordered
-configuration for initial loading and live reload. The internal VRM backend
-receives only an explicitly selected model and the camera owned by that
-presentation; it does not choose a source or surrounding chrome.
-
-Tessera retargets each VRMA motion onto VRM 0.x or 1.0 bones. Without any
-motion clip, the VRM remains in its rest pose. Embedded PNG/JPEG base-color
-textures retain authored skin, hair, eye, and clothing colors. UV0
-transforms, unlit materials, glTF sampler state, OPAQUE/MASK/BLEND alpha,
-alpha cutoff, and double-sided primitives are supported. Referenced external
-images and additional texture-coordinate sets are rejected instead of
-rendering an incomplete white model.
-
-Avatar sources and motion libraries reload live in both the lock screen and
-Control Center. Save or atomically replace a still image, VRM, or VRMA file and
-allow about one second for an idle surface to observe it, plus a short debounce
-while writes settle. A complete replacement is decoded and uploaded before it
-becomes visible. If a save temporarily leaves malformed data, Tessera keeps the
-last-known-good avatar and retries; deleting all avatar sources deliberately
-switches to the flat initial fallback. A reload keeps the current named motion
-when that motion still exists in the replacement library.
-
-See the [Persona Reference](../reference/persona.md) for
-the exact source order, motion layout, caller-owned VRM camera parameters, and
-transactional reload contract.
+Avatars are loaded only by the `centered` presentation; `cinematic` and `bsod`
+remain typographic. Still images (`face.*` in
+`$XDG_DATA_HOME/tessera/avatars/` or `~/.face`), VRM models (`avatar.vrm`),
+VRMA motion libraries (`motions/idle/` and `motions/actions/`), and live
+transactional reload follow the single shared persona contract documented in
+the [Persona Reference](../reference/persona.md).
 
 See [How to Configure Locking and Idle](lock-and-idle.md) for automatic
 timeouts and the [Session Service Commands](../reference/session-services.md)

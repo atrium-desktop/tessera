@@ -86,7 +86,7 @@ D-Bus before starting `tessera.service`.
 
 | Action | Shortcut or command |
 |--------|---------------------|
-| Open Applications | Click Applications or press `Super` |
+| Open Applications | Click Applications or press `Super+Space` |
 | Open Settings | Press `Super+S`, then ⚙, or run `tessera-settings` |
 | Lock the session | Press `Super+L` |
 | Inspect compositor state | Run `tessera window` |

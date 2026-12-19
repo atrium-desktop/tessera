@@ -332,8 +332,8 @@ impl CompositorRuntime<'_> {
             self.server
                 .set_output_dmabuf_scanout(self.host.output_dmabuf_scanout());
             // A mode, scale, or topology change can change the kernel's
-            // answer for an identical overlay key (ADR-0270).
-            self.bypass.overlay_rejections.clear();
+            // answer for any plane key (ADR-0270).
+            self.bypass.proof_cache.bump_epoch();
             // Rebuilt outputs start from "No Data" and VRR off; resend all.
             self.output_content_types.clear();
             self.output_vrr.clear();

@@ -898,6 +898,11 @@ pub struct SurfaceDmabuf {
     /// The buffer's color-space tag (`wp_color_management_v1`); `None` is
     /// the protocol default sRGB. Read when the texture is (re)created.
     pub color: Option<crate::color::ContentColor>,
+    /// Committed YCbCr matrix coefficients and quantization range
+    /// (`wp_color_representation_v1`) used to program KMS `COLOR_ENCODING` and
+    /// `COLOR_RANGE` on direct-scanout, overlay, and underlay planes. `None`
+    /// means untagged; YUV scanout fails closed to composition.
+    pub yuv_color: Option<(crate::color::YuvCoefficients, crate::color::ColorRange)>,
     /// Presentation hint requested by the client (`wp_tearing_control_v1`).
     /// `Async` permits asynchronous page flips (tearing) if and only if
     /// the frame qualifies for direct scanout and hardware supports it.

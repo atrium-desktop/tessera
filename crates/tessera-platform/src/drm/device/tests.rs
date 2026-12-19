@@ -126,6 +126,20 @@ mod scanout_cache_tests {
         assert!(scanout_acquire_fence_supported(true, true));
         assert!(!scanout_acquire_fence_supported(true, false));
     }
+
+    #[test]
+    fn direct_client_scanout_allows_empty_overlay_list_for_atomic_teardown() {
+        assert!(overlays_commit_allowed(
+            PrimaryPlaneSource::DirectClient,
+            &[],
+            &[0]
+        ));
+        assert!(!overlays_commit_allowed(
+            PrimaryPlaneSource::DirectClient,
+            &[0],
+            &[0]
+        ));
+    }
 }
 
 mod target_cache_tests {

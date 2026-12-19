@@ -239,12 +239,27 @@ pub struct AuxPlaneInfo<'a> {
     /// Alpha formats (`ARGB8888`/`ABGR2101010` class) and modifiers supported
     /// by this output's Primary plane for hole-punched underlay commits.
     pub primary_alpha_formats: &'a [AuxPlaneFormatInfo],
+    /// KMS `COLOR_ENCODING` enum values supported by this auxiliary plane.
+    pub yuv_color_encodings: &'a [(tessera_primitives::color::YuvCoefficients, u64)],
+    /// KMS `COLOR_RANGE` enum values supported by this auxiliary plane.
+    pub yuv_color_ranges: &'a [(tessera_primitives::color::ColorRange, u64)],
 }
 
 impl AuxPlaneInfo<'_> {
     /// A single plane must satisfy all constraints simultaneously.
     pub fn accepts_buffer(&self, fourcc: u32, modifier: u64, needs_fence: bool) -> bool {
         (!needs_fence || self.in_fence_fd) && self.supports(fourcc, modifier)
+    }
+
+    /// Whether this auxiliary plane can program the exact `(COLOR_ENCODING, COLOR_RANGE)`
+    /// pair required for a YUV dma-buf.
+    pub fn supports_yuv(
+        &self,
+        coeff: tessera_primitives::color::YuvCoefficients,
+        range: tessera_primitives::color::ColorRange,
+    ) -> bool {
+        self.yuv_color_encodings.iter().any(|&(c, _)| c == coeff)
+            && self.yuv_color_ranges.iter().any(|&(r, _)| r == range)
     }
 
     pub fn supports(&self, fourcc: u32, modifier: u64) -> bool {
@@ -848,6 +863,25 @@ impl Host {
         }
     }
 
+    /// Whether a client dma-buf `(fourcc, modifier, yuv_color)` can be scanned
+    /// out directly on `output`'s primary plane, including `COLOR_ENCODING`
+    /// and `COLOR_RANGE` support for YUV fourccs.
+    pub fn supports_scanout_on(
+        &self,
+        output: &str,
+        fourcc: u32,
+        modifier: u64,
+        yuv_color: Option<(
+            tessera_primitives::color::YuvCoefficients,
+            tessera_primitives::color::ColorRange,
+        )>,
+    ) -> bool {
+        match self {
+            Self::Nested(_) | Self::Headless(_) => false,
+            Self::Drm(host) => host.supports_scanout_on(output, fourcc, modifier, yuv_color),
+        }
+    }
+
     /// Set the unified hardware presentation bypass policy (ADR-0291).
     /// Nested presentation owns no KMS planes and ignores the setting.
     pub fn set_presentation_policy(&mut self, policy: tessera_primitives::PresentationPolicy) {
@@ -1269,6 +1303,8 @@ mod tests {
             underlay_zpos: None,
             primary_zpos_for_underlay: None,
             primary_alpha_formats: &[],
+            yuv_color_encodings: &[],
+            yuv_color_ranges: &[],
         };
         assert!(plane.supports(0x34325258, 0));
         assert!(plane.supports(0x34325258, 7));

@@ -51,6 +51,148 @@ pub(super) struct AuxPlaneProperties {
     pub(super) fb_damage_clips: Option<property::Handle>,
 }
 
+/// KMS `COLOR_ENCODING` and `COLOR_RANGE` enum handles and supported values
+/// harvested from one plane (ADR-0275, ADR-0277).
+///
+/// An `encoding_handle` or `range_handle` is `None` when the driver exposes
+/// the property as immutable; in that case `encodings` / `ranges` holds only
+/// the fixed current value so commits validate against it without issuing an
+/// illegal property write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct YuvColorProps {
+    pub(super) encoding_handle: Option<property::Handle>,
+    pub(super) encodings: Vec<(tessera_primitives::color::YuvCoefficients, u64)>,
+    pub(super) range_handle: Option<property::Handle>,
+    pub(super) ranges: Vec<(tessera_primitives::color::ColorRange, u64)>,
+}
+
+impl YuvColorProps {
+    /// Resolve the raw KMS enum values for `(coeff, range)`, returning `None`
+    /// when either property lacks the requested value.
+    pub(super) fn values_for(
+        &self,
+        coeff: tessera_primitives::color::YuvCoefficients,
+        range: tessera_primitives::color::ColorRange,
+    ) -> Option<(u64, u64)> {
+        let enc = self.encodings.iter().find(|&&(c, _)| c == coeff)?.1;
+        let rng = self.ranges.iter().find(|&&(r, _)| r == range)?.1;
+        Some((enc, rng))
+    }
+
+    pub(super) fn supports(
+        &self,
+        coeff: tessera_primitives::color::YuvCoefficients,
+        range: tessera_primitives::color::ColorRange,
+    ) -> bool {
+        self.values_for(coeff, range).is_some()
+    }
+
+    /// Program mutable `COLOR_ENCODING` and `COLOR_RANGE` enum values onto
+    /// `plane` in an atomic request. Immutable properties have `None` handles
+    /// and were validated during capability lookup.
+    pub(super) fn add_to_commit(
+        &self,
+        request: &mut atomic::AtomicModeReq,
+        plane: plane::Handle,
+        (enc_val, rng_val): (u64, u64),
+    ) {
+        if let Some(encoding_handle) = self.encoding_handle {
+            request.add_property(
+                plane,
+                encoding_handle,
+                property::Value::UnsignedRange(enc_val),
+            );
+        }
+        if let Some(range_handle) = self.range_handle {
+            request.add_property(plane, range_handle, property::Value::UnsignedRange(rng_val));
+        }
+    }
+}
+
+/// Harvest a plane's `COLOR_ENCODING` and `COLOR_RANGE` enum properties.
+/// Returns `None` unless both properties exist and expose at least one known
+/// YCbCr matrix and quantization range (or match the plane's fixed immutable
+/// value).
+pub(super) fn yuv_color_props(
+    card: &Card,
+    plane: plane::Handle,
+    props: &HashMap<String, property::Info>,
+) -> Option<YuvColorProps> {
+    use tessera_primitives::color::{ColorRange, YuvCoefficients};
+    let enc_info = props.get("COLOR_ENCODING")?;
+    let rng_info = props.get("COLOR_RANGE")?;
+    let raw_props = if !enc_info.mutable() || !rng_info.mutable() {
+        card.get_properties(plane).ok()
+    } else {
+        None
+    };
+    let current_value = |handle: property::Handle| -> Option<u64> {
+        raw_props
+            .as_ref()?
+            .iter()
+            .find(|&(&id, _)| id == handle)
+            .map(|(_, &value)| value)
+    };
+
+    let property::ValueType::Enum(enc_values) = enc_info.value_type() else {
+        return None;
+    };
+    let (_, enc_variants) = enc_values.values();
+    let enc_mutable = enc_info.mutable();
+    let enc_current = (!enc_mutable)
+        .then(|| current_value(enc_info.handle()))
+        .flatten();
+    let encodings: Vec<(YuvCoefficients, u64)> = [
+        (c"ITU-R BT.601 YCbCr", YuvCoefficients::Bt601),
+        (c"ITU-R BT.709 YCbCr", YuvCoefficients::Bt709),
+        (c"ITU-R BT.2020 YCbCr", YuvCoefficients::Bt2020),
+    ]
+    .into_iter()
+    .filter_map(|(name, coeff)| {
+        enc_variants
+            .iter()
+            .find(|variant| variant.name() == name)
+            .filter(|variant| enc_mutable || enc_current == Some(variant.value()))
+            .map(|variant| (coeff, variant.value()))
+    })
+    .collect();
+    if encodings.is_empty() {
+        return None;
+    }
+
+    let property::ValueType::Enum(rng_values) = rng_info.value_type() else {
+        return None;
+    };
+    let (_, rng_variants) = rng_values.values();
+    let rng_mutable = rng_info.mutable();
+    let rng_current = (!rng_mutable)
+        .then(|| current_value(rng_info.handle()))
+        .flatten();
+    let ranges: Vec<(ColorRange, u64)> = [
+        (c"YCbCr limited range", ColorRange::Limited),
+        (c"YCbCr full range", ColorRange::Full),
+    ]
+    .into_iter()
+    .filter_map(|(name, range)| {
+        rng_variants
+            .iter()
+            .find(|variant| variant.name() == name)
+            .filter(|variant| rng_mutable || rng_current == Some(variant.value()))
+            .map(|variant| (range, variant.value()))
+    })
+    .collect();
+    if ranges.is_empty() {
+        return None;
+    }
+
+    Some(YuvColorProps {
+        encoding_handle: enc_mutable.then(|| enc_info.handle()),
+        encodings,
+        range_handle: rng_mutable.then(|| rng_info.handle()),
+        ranges,
+    })
+}
+
 /// Capabilities the overlay planner needs from one KMS overlay plane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct AuxPlaneCapabilities {
@@ -63,6 +205,9 @@ pub(super) struct AuxPlaneCapabilities {
     pub(super) alpha: bool,
     pub(super) in_fence_fd: bool,
     pub(super) fb_damage_clips: bool,
+    /// Optional `COLOR_ENCODING` / `COLOR_RANGE` enum properties for YUV
+    /// offload (ADR-0275, ADR-0277).
+    pub(super) yuv_color: Option<YuvColorProps>,
     pub(super) props: AuxPlaneProperties,
 }
 
@@ -203,6 +348,12 @@ pub(super) struct PrimaryPlane {
     /// and modifiers accepted by Primary for hole-punched underlay commits
     /// (ADR-0277).
     pub(super) alpha_formats: Vec<AuxPlaneFormatInfo>,
+    /// Optional `COLOR_ENCODING` / `COLOR_RANGE` enum properties for YUV
+    /// direct scanout (ADR-0275).
+    pub(super) yuv_color: Option<YuvColorProps>,
+    /// Per-output `(fourcc -> modifiers)` accepted by this primary plane for
+    /// direct scanout, including YUV formats (`NV12`, `P010`).
+    pub(super) scanout_formats: HashMap<u32, Vec<u64>>,
 }
 
 impl PrimaryPlane {
@@ -210,6 +361,12 @@ impl PrimaryPlane {
         self.alpha_formats
             .iter()
             .any(|format| format.fourcc == fourcc && format.modifiers.contains(&modifier))
+    }
+
+    pub(super) fn supports_scanout(&self, fourcc: u32, modifier: u64) -> bool {
+        self.scanout_formats
+            .get(&fourcc)
+            .is_some_and(|modifiers| modifiers.contains(&modifier))
     }
 }
 
@@ -367,6 +524,7 @@ fn overlay_capabilities(
         alpha: properties.contains_key("alpha"),
         in_fence_fd: properties.contains_key("IN_FENCE_FD"),
         fb_damage_clips: properties.contains_key("FB_DAMAGE_CLIPS"),
+        yuv_color: yuv_color_props(card, handle, &properties),
         props: AuxPlaneProperties {
             fb_id: required_prop(&properties, "FB_ID").ok()?,
             crtc_id: required_prop(&properties, "CRTC_ID").ok()?,
@@ -532,6 +690,7 @@ mod tests {
             alpha: true,
             in_fence_fd: true,
             fb_damage_clips: true,
+            yuv_color: None,
             props: AuxPlaneProperties {
                 fb_id: property::Handle::from(std::num::NonZeroU32::new(4).unwrap()),
                 crtc_id: property::Handle::from(std::num::NonZeroU32::new(5).unwrap()),
@@ -575,6 +734,7 @@ mod tests {
             alpha: true,
             in_fence_fd: true,
             fb_damage_clips: true,
+            yuv_color: None,
             props: AuxPlaneProperties {
                 fb_id: property::Handle::from(std::num::NonZeroU32::new(4).unwrap()),
                 crtc_id: property::Handle::from(std::num::NonZeroU32::new(5).unwrap()),

@@ -1193,15 +1193,7 @@ pub(super) fn select_outputs(
             .collect();
         output.planes.overlay = AuxPlaneAllocation::disabled(discovered);
     }
-    let scanout_formats = match scanout_format_intersection(card, &outputs) {
-        Ok(formats) => formats,
-        Err(error) => {
-            for output in &outputs {
-                destroy_output_blobs(card, output);
-            }
-            return Err(error);
-        }
-    };
+    let scanout_formats = scanout_format_intersection(&outputs);
     Ok(DisplaySet {
         outputs,
         size: (desktop_width, desktop_height),
@@ -1250,32 +1242,53 @@ pub(super) fn intersect_modifier_sets(sets: &[Vec<u64>]) -> Vec<u64> {
     shared
 }
 
-fn scanout_format_intersection(
+/// Formats queried for per-output primary-plane direct scanout, including
+/// semi-planar YUV video formats (gated by `COLOR_ENCODING` / `COLOR_RANGE`).
+pub(super) const DIRECT_SCANOUT_FOURCCS: [DrmFourcc; 8] = [
+    DrmFourcc::Argb8888,
+    DrmFourcc::Xrgb8888,
+    DrmFourcc::Abgr8888,
+    DrmFourcc::Xbgr8888,
+    DrmFourcc::Abgr2101010,
+    DrmFourcc::Xbgr2101010,
+    DrmFourcc::Nv12,
+    DrmFourcc::P010,
+];
+
+fn primary_scanout_formats(
     card: &Card,
-    outputs: &[Output],
+    plane: plane::Handle,
 ) -> Result<HashMap<u32, Vec<u64>>, DrmError> {
+    let info = card.get_plane(plane)?;
+    let supported = info.formats();
     let mut result = HashMap::new();
-    for format in [
-        DrmFourcc::Argb8888,
-        DrmFourcc::Xrgb8888,
-        DrmFourcc::Abgr8888,
-        DrmFourcc::Xbgr8888,
-        DrmFourcc::Abgr2101010,
-        DrmFourcc::Xbgr2101010,
-    ] {
+    for format in DIRECT_SCANOUT_FOURCCS {
+        if !supported.contains(&(format as u32)) {
+            continue;
+        }
+        let modifiers = plane_modifiers(card, plane, format)?;
+        if !modifiers.is_empty() {
+            result.insert(format as u32, modifiers);
+        }
+    }
+    Ok(result)
+}
+
+fn scanout_format_intersection(outputs: &[Output]) -> HashMap<u32, Vec<u64>> {
+    let mut result = HashMap::new();
+    for format in DIRECT_SCANOUT_FOURCCS {
         let mut per_output = Vec::with_capacity(outputs.len());
         for output in outputs {
-            let info = card.get_plane(output.planes.primary.handle)?;
-            if !info.formats().contains(&(format as u32)) {
+            let Some(modifiers) = output.planes.primary.scanout_formats.get(&(format as u32))
+            else {
                 per_output.clear();
                 break;
-            }
-            let modifiers = plane_modifiers(card, output.planes.primary.handle, format)?;
+            };
             if modifiers.is_empty() {
                 per_output.clear();
                 break;
             }
-            per_output.push(modifiers);
+            per_output.push(modifiers.clone());
         }
         if per_output.len() != outputs.len() {
             continue;
@@ -1285,7 +1298,7 @@ fn scanout_format_intersection(
             result.insert(format as u32, shared);
         }
     }
-    Ok(result)
+    result
 }
 
 fn apply_candidate_roles(
@@ -1636,6 +1649,8 @@ pub(super) fn build_output(
                 default_zpos: primary_zpos.and_then(|info| info.current),
                 zpos_mutable: primary_zpos.is_some_and(|info| info.mutable),
                 alpha_formats: primary_alpha_formats,
+                yuv_color: planes::yuv_color_props(card, choice.plane, &plane_props),
+                scanout_formats: primary_scanout_formats(card, choice.plane)?,
             },
             cursor: None,
             disabled_cursor: None,

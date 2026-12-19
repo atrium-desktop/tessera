@@ -283,19 +283,33 @@ pub(super) struct PromptState {
     pub(super) pending_capability_pick: Option<PendingCapabilityPick>,
 }
 
-/// Hardware presentation bypass state: direct scanout, KMS overlay/underlay, and VRR throttling.
+/// Hardware presentation bypass state: unified per-output plane ownership,
+/// unified bounded proof cache, telemetry, and VRR throttling.
 pub(super) struct BypassState {
-    pub(super) primary_plane_state: PrimaryPlaneState,
-    pub(super) direct_outputs: std::collections::BTreeSet<String>,
     pub(super) scanout_telemetry: ScanoutTelemetry,
     pub(super) overlay_telemetry: tessera_composite::presentation::OverlayTelemetry,
     pub(super) presentation_policy: tessera_primitives::PresentationPolicy,
+    /// Single authoritative per-output ownership table for DirectScanout,
+    /// Overlay, Underlay, and Composited primary planes.
     pub(super) plane_state: tessera_composite::presentation::PerOutputPlaneState,
-    pub(super) overlay_rejections: tessera_composite::presentation::OverlayRejectionMemo,
+    /// Single bounded per-output LRU rejection cache across all bypass tiers,
+    /// invalidated atomically via `bump_epoch()`.
+    pub(super) proof_cache: tessera_composite::presentation::PlaneProofCache,
     pub(super) underlay_activity: tessera_composite::presentation::UnderlayActivityTracker,
     pub(super) underlay_telemetry: tessera_composite::presentation::UnderlayTelemetry,
     pub(super) vrr_cursor_throttle: tessera_composite::presentation::VrrCursorThrottle,
     pub(super) last_submission_was_cursor_only: bool,
+}
+
+impl BypassState {
+    /// Reset all physical-plane ownership and rejection caches across a
+    /// presentation epoch boundary (VT switch, DPMS off/on, or lost page-flip
+    /// recovery). Policy configuration and VRR pacing state survive.
+    pub(super) fn reset_for_new_epoch(&mut self) {
+        self.plane_state.invalidate_all();
+        self.proof_cache.bump_epoch();
+        self.underlay_activity.clear();
+    }
 }
 
 /// Background host-service handles, status probes, night-light cadence, and async host mutations.

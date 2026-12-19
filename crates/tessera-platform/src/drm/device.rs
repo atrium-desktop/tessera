@@ -824,6 +824,46 @@ impl DrmBackend {
         scanout_formats_support(&self.displays.scanout_formats, fourcc, modifier)
     }
 
+    /// Whether a client dma-buf `(fourcc, modifier, yuv_color)` can be scanned
+    /// out directly on `output`'s own primary plane (not the cross-output
+    /// intersection), including exact KMS `COLOR_ENCODING` / `COLOR_RANGE`
+    /// support for YUV formats (ADR-0275).
+    pub fn supports_scanout_on(
+        &self,
+        output: &str,
+        fourcc: u32,
+        modifier: u64,
+        yuv_color: Option<(
+            tessera_primitives::color::YuvCoefficients,
+            tessera_primitives::color::ColorRange,
+        )>,
+    ) -> bool {
+        let is_yuv = tessera_primitives::dmabuf::is_yuv_fourcc(fourcc);
+        if let Some(out) = self.displays.outputs.iter().find(|o| o.name == output) {
+            if !out.planes.primary.supports_scanout(fourcc, modifier) {
+                return false;
+            }
+            if is_yuv {
+                let Some((coeff, range)) = yuv_color else {
+                    return false;
+                };
+                return out
+                    .planes
+                    .primary
+                    .yuv_color
+                    .as_ref()
+                    .is_some_and(|yuv| yuv.supports(coeff, range));
+            }
+            return true;
+        }
+        // Foreign output on a secondary scanout card: check that card's own
+        // primary plane formats and YUV COLOR_ENCODING/COLOR_RANGE support.
+        self.secondary_cards
+            .iter()
+            .find(|card| card.slot_index_for(output).is_some())
+            .is_some_and(|card| card.output_supports_scanout(output, fourcc, modifier, yuv_color))
+    }
+
     /// Import a client dma-buf as a DRM framebuffer for direct scanout, reusing
     /// a bounded LRU cache keyed by `(DmabufIdentity, ClientScanoutDesc)` so
     /// steady-state swapchain rotations avoid per-frame `PRIME_FD_TO_HANDLE` +
@@ -870,109 +910,62 @@ impl DrmBackend {
                 acquire_fence,
                 ownership: PrimaryScanoutOwnership::CachedClient(key),
                 lease: None,
+                yuv_color: None,
             });
         }
 
         let card = self.try_card()?;
-        let gem = card.prime_fd_to_buffer(fd)?;
-        let mut extra_planes: [Option<(BufferHandle, u32, u32)>; 3] = [None; 3];
-        let mut extra_gems: [Option<BufferHandle>; 3] = [None; 3];
-        for (i, plane) in desc.extra_planes.iter().enumerate() {
-            if let Some(p) = plane {
-                let plane_fd = unsafe { BorrowedFd::borrow_raw(p.fd) };
-                let plane_gem = match card.prime_fd_to_buffer(plane_fd) {
-                    Ok(h) => h,
-                    Err(error) => {
-                        let _ = card.close_buffer(gem);
-                        for h in extra_gems.into_iter().flatten() {
-                            let _ = card.close_buffer(h);
-                        }
-                        return Err(error.into());
-                    }
-                };
-                extra_planes[i] = Some((plane_gem, p.stride, p.offset));
-                // Only track distinct GEM handles for closing: planes sharing
-                // one BO return the same GEM handle and must be closed once.
-                let already_tracked = plane_gem == gem
-                    || extra_gems.iter().take(i).flatten().any(|&h| h == plane_gem);
-                if !already_tracked {
-                    extra_gems[i] = Some(plane_gem);
+        let (framebuffer, gem, extra_gems) = import_planar_dmabuf(card, fd, &desc)?;
+        if let Some(key) = key {
+            if self.client_fb_cache.len() >= MAX_CLIENT_SCANOUT_FBS {
+                if let Some(evict_key) = self
+                    .client_fb_cache
+                    .iter()
+                    .filter(|(_, entry)| entry.users == 0 && entry.reusable)
+                    .min_by_key(|(_, entry)| entry.last_used)
+                    .map(|(candidate, _)| *candidate)
+                    && let Some(entry) = self.client_fb_cache.get_mut(&evict_key)
+                {
+                    entry.reusable = false;
                 }
+                self.reap_client_fb_cache();
             }
-        }
-        let buffer = ImportedBuffer {
-            size: (desc.width, desc.height),
-            stride: desc.stride,
-            modifier: desc.modifier,
-            format: desc.format,
-            offset: desc.offset,
-            gem,
-            extra_planes,
-        };
-        let flags = if desc.modifier == DrmModifier::Invalid {
-            FbCmd2Flags::empty()
-        } else {
-            FbCmd2Flags::MODIFIERS
-        };
-        match card.add_planar_framebuffer(&buffer, flags) {
-            Ok(framebuffer) => {
-                if let Some(key) = key {
-                    if self.client_fb_cache.len() >= MAX_CLIENT_SCANOUT_FBS {
-                        if let Some(evict_key) = self
-                            .client_fb_cache
-                            .iter()
-                            .filter(|(_, entry)| entry.users == 0 && entry.reusable)
-                            .min_by_key(|(_, entry)| entry.last_used)
-                            .map(|(candidate, _)| *candidate)
-                            && let Some(entry) = self.client_fb_cache.get_mut(&evict_key)
-                        {
-                            entry.reusable = false;
-                        }
-                        self.reap_client_fb_cache();
-                    }
-                    if self.client_fb_cache.len() < MAX_CLIENT_SCANOUT_FBS {
-                        self.client_fb_cache.insert(
-                            key,
-                            CachedClientFb {
-                                framebuffer,
-                                gem,
-                                extra_gems,
-                                users: 1,
-                                reusable: true,
-                                last_used: clock,
-                            },
-                        );
-                        return Ok(PrimaryScanout {
-                            framebuffer,
-                            gem,
-                            extra_gems,
-                            slot: 0,
-                            layout: (desc.format, desc.modifier, (desc.width, desc.height)),
-                            acquire_fence,
-                            ownership: PrimaryScanoutOwnership::CachedClient(key),
-                            lease: None,
-                        });
-                    }
-                }
-                Ok(PrimaryScanout {
+            if self.client_fb_cache.len() < MAX_CLIENT_SCANOUT_FBS {
+                self.client_fb_cache.insert(
+                    key,
+                    CachedClientFb {
+                        framebuffer,
+                        gem,
+                        extra_gems,
+                        users: 1,
+                        reusable: true,
+                        last_used: clock,
+                    },
+                );
+                return Ok(PrimaryScanout {
                     framebuffer,
                     gem,
                     extra_gems,
                     slot: 0,
                     layout: (desc.format, desc.modifier, (desc.width, desc.height)),
                     acquire_fence,
-                    ownership: PrimaryScanoutOwnership::TransientClient,
+                    ownership: PrimaryScanoutOwnership::CachedClient(key),
                     lease: None,
-                })
-            }
-            Err(error) => {
-                let _ = card.close_buffer(gem);
-                for h in extra_gems.into_iter().flatten() {
-                    let _ = card.close_buffer(h);
-                }
-                Err(error.into())
+                    yuv_color: None,
+                });
             }
         }
+        Ok(PrimaryScanout {
+            framebuffer,
+            gem,
+            extra_gems,
+            slot: 0,
+            layout: (desc.format, desc.modifier, (desc.width, desc.height)),
+            acquire_fence,
+            ownership: PrimaryScanoutOwnership::TransientClient,
+            lease: None,
+            yuv_color: None,
+        })
     }
 
     pub fn present(
@@ -1477,6 +1470,7 @@ impl DrmBackend {
             overlay_scanout.source,
             overlay_scanout.target,
             overlay_scanout.zpos,
+            overlay_scanout.yuv_color,
         );
 
         // Complete-plane preflight (`[INV-ARCH-125]`): reject before touching
@@ -1489,6 +1483,11 @@ impl DrmBackend {
             }
         };
         if let Err(error) = card.atomic_commit(AtomicCommitFlags::TEST_ONLY, request.clone()) {
+            log::debug!(
+                "drm: overlay-only TEST_ONLY rejected on {} (plane {:?}): {error}",
+                output.name,
+                overlay_plane.handle
+            );
             self.release_overlay_scanout(overlay_scanout);
             let mapped = self.commit_error(error);
             return Err(match mapped {
@@ -1589,13 +1588,13 @@ impl DrmBackend {
             // rejects this plan, but the backend is the final boundary.
             return Err(DrmError::ScanoutUnsupported);
         }
-        if let Some(target_index) = self.slot_index_for_connector(target)
-            && self.slots[target_index].current_overlay.is_some()
-        {
-            // Let the runtime composite once on this CRTC to clear its active
-            // overlay plane cleanly before entering direct primary scanout.
-            return Err(DrmError::ScanoutUnsupported);
-        }
+        // Any active overlay/underlay plane on `target` is disabled atomically
+        // inside `commit_scanout` (which marks `overlay_transition = true`,
+        // disables all overlay planes, restores Primary blend/zpos, and runs
+        // `TEST_ONLY` before committing). This allows zero-frame transitions
+        // from Overlay/Underlay straight into fullscreen DirectScanout without
+        // a wasted composite detour.
+        //
         // Direct client scanout on a foreign output imports directly on that
         // secondary scanout card (zero-copy dGPU game on dGPU external monitor,
         // ADR-0276).
@@ -1639,9 +1638,37 @@ impl DrmBackend {
             );
             return Err(DrmError::ScanoutUnsupported);
         }
+        let yuv_color = if tessera_primitives::dmabuf::is_yuv_fourcc(client.drm_format) {
+            let Some((coeff, range)) = client.yuv_color else {
+                log::debug!(
+                    "drm: direct scanout on {target} rejected: YUV {format:?} missing color metadata"
+                );
+                return Err(DrmError::ScanoutUnsupported);
+            };
+            let Some(yuv_props) = self.displays.outputs[target_index]
+                .planes
+                .primary
+                .yuv_color
+                .as_ref()
+            else {
+                log::debug!(
+                    "drm: direct scanout on {target} rejected: primary plane lacks YUV color props for {format:?}"
+                );
+                return Err(DrmError::ScanoutUnsupported);
+            };
+            let Some(values) = yuv_props.values_for(coeff, range) else {
+                log::debug!(
+                    "drm: direct scanout on {target} rejected: primary plane cannot represent {coeff:?}/{range:?}"
+                );
+                return Err(DrmError::ScanoutUnsupported);
+            };
+            Some(values)
+        } else {
+            None
+        };
         let borrowed_fd = unsafe { BorrowedFd::borrow_raw(client.fd) };
         let dup_fence = None;
-        let scanout = self.import_scanout_client(
+        let mut scanout = self.import_scanout_client(
             borrowed_fd,
             ClientScanoutDesc {
                 width: client.width as u32,
@@ -1654,6 +1681,7 @@ impl DrmBackend {
             },
             dup_fence,
         )?;
+        scanout.yuv_color = yuv_color;
         let allow_async = client.presentation_hint.is_async();
         let mut scanouts = (0..self.displays.outputs.len())
             .map(|_| None)
