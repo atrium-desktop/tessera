@@ -875,14 +875,8 @@ impl Client {
         expected_revision: Option<u64>,
         action: SettingsAction,
     ) -> io::Result<SettingsReceipt> {
-        if matches!(action, SettingsAction::SetSounds { .. })
-            && self.protocol_version() < tessera_protocol::SOUND_SETTINGS_VERSION
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Sound settings require protocol version 44",
-            ));
-        }
+        tessera_protocol::check_settings_version(&action, self.protocol_version())
+            .map_err(|message| io::Error::new(io::ErrorKind::Unsupported, message))?;
         write_msg(
             &mut self.stream,
             &Request::Settings {

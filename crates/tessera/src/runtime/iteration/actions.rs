@@ -399,6 +399,7 @@ impl CompositorRuntime<'_> {
                     &self.probes.network,
                     &self.probes.bluetooth,
                     &self.probes.casting,
+                    self.config.as_ref().map(|c| &c.cast.video),
                     action,
                 )
             };
@@ -501,6 +502,7 @@ impl CompositorRuntime<'_> {
                     &self.probes.network,
                     &self.probes.bluetooth,
                     &self.probes.casting,
+                    self.config.as_ref().map(|c| &c.cast.video),
                     action.clone(),
                 ) {
                     Ok(()) => {

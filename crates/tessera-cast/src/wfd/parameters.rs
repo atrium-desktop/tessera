@@ -1,19 +1,8 @@
 //! WFD session parameters and their wire validation.
 //!
-//! # What this module deliberately does *not* do
-//!
-//! It does not encode `wfd_video_formats`' bitfields. That layout packs native
-//! and preferred-display resolutions, micro-steps, latency, slice settings and
-//! profile/level codes into a long hex string; getting one bit wrong makes a
-//! sink reject the session with no diagnostic that distinguishes it from a radio
-//! failure. Without a real sink trace to check against, inventing those bits
-//! would be fabrication, not implementation ([ADR-0192](../../../docs/adr/0192-first-party-miracast-caster.md) §7).
-//!
-//! So each parameter is a **caller-supplied string** whose *surface form* is
-//! validated here. The one validation that is not cosmetic is injection
-//! defence: the body is line-based, so a `\r`, `\n` or `NUL` inside a value
-//! would let it forge a further parameter and impersonate the peer's own
-//! negotiation. That is rejected unconditionally.
+//! This layer validates printable ASCII, length and line boundaries before
+//! serializing parameters. Video descriptor parsing and mode selection live in
+//! [`super::video`]. Reject CR, LF and NUL to prevent parameter injection.
 
 use std::collections::BTreeMap;
 
@@ -25,20 +14,32 @@ pub const MAX_VALUE_LEN: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParameterError {
+    NoCommonVideoMode,
     /// The `wfd_video_formats` value is empty. Sending it would advertise no
     /// format at all; a sink treats that as a malformed session, not a refusal.
     EmptyVideoFormats,
     /// The value contains a byte that would break the line-based body.
-    InjectedByte { name: &'static str, byte: u8 },
+    InjectedByte {
+        name: &'static str,
+        byte: u8,
+    },
     /// The value is not printable ASCII (the media type is `text/parameters`).
-    NotAscii { name: &'static str },
+    NotAscii {
+        name: &'static str,
+    },
     /// The value is longer than [`MAX_VALUE_LEN`].
-    TooLong { name: &'static str, len: usize },
+    TooLong {
+        name: &'static str,
+        len: usize,
+    },
 }
 
 impl std::fmt::Display for ParameterError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::NoCommonVideoMode => {
+                formatter.write_str("no supported progressive H.264 mode in receiver capabilities")
+            }
             Self::EmptyVideoFormats => formatter.write_str(
                 "wfd_video_formats is empty; a source must advertise at least one format",
             ),
@@ -59,10 +60,8 @@ impl std::error::Error for ParameterError {}
 /// The parameters a WFD **source** advertises in M4, plus the presentation
 /// identity a sink uses for `SETUP`.
 ///
-/// Defaults describe a source that sends H.264 video only, with no content
-/// protection, no UIBC, and no audio — the non-goals recorded in ADR-0192. The
-/// video format list has no default: it cannot be invented, so the caller must
-/// supply it (from configuration, or from a captured sink negotiation).
+/// The caller supplies a fallback descriptor. The session replaces it
+/// after negotiation and enables AAC only when explicitly requested.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceParameters {
     /// e.g. `rtsp://192.168.49.1/wfd1.0/streamid=0`. Empty until the radio
@@ -70,8 +69,7 @@ pub struct SourceParameters {
     pub presentation_url: String,
     /// The `wfd_video_formats` value. Required; never defaulted.
     pub video_formats: String,
-    /// The `wfd_audio_codecs` value. Defaults to `none`; a sink that insists on
-    /// audio can be tested with its own value, but this source sends no audio.
+    /// The `wfd_audio_codecs` value. Defaults to `none`.
     pub audio_codecs: String,
 }
 

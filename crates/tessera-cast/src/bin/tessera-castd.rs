@@ -2,7 +2,6 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use tessera_cast::daemon::{self, DaemonOptions};
-use tessera_cast::session::MediaSource;
 
 fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
@@ -29,6 +28,23 @@ fn main() -> ExitCode {
             options.audio = true;
             index += 1;
             continue;
+        }
+        if matches!(args[index].as_str(), "help" | "--help" | "-h") {
+            println!(
+                "tessera-castd: the out-of-process Miracast cast service (ADR-0188, ADR-0192)\n\n\
+                     USAGE:\n    \
+                     tessera-castd [--socket PATH] [--video-formats FMT] [--port 7236]\n\
+                     \x20              [--rtp-port 19000] [--settle 4] [--timeout 60]\n\
+                     \x20              [--fps 30] [--source desktop|pattern]\n\
+                     \x20              [--opening sink|source] [--audio]\n\
+                     \x20              [--audio-source system|microphone] [--audio-bitrate 128]\n\n\
+                     The service listens on a per-user Unix socket (default\n\
+                     $XDG_RUNTIME_DIR/tessera-castd.sock), owns discovery and sessions,\n\
+                     and never dials a sink: Miracast's source is the RTSP server.\n\
+                     --audio is opt-in and shares the selected PipeWire node.\n\
+                     --video-formats defaults to the validated 720p30 fallback."
+            );
+            return ExitCode::SUCCESS;
         }
         let Some(value) = args.get(index + 1) else {
             eprintln!("tessera-castd: {} needs a value", args[index]);
@@ -87,24 +103,19 @@ fn main() -> ExitCode {
                 }
             },
             "--fps" => match value.parse() {
-                Ok(fps) => options.fps = fps,
-                Err(error) => {
-                    eprintln!("tessera-castd: --fps {value}: {error}");
+                Ok(fps @ 1..=120) => options.fps = fps,
+                _ => {
+                    eprintln!("tessera-castd: --fps {value}: expected 1..=120");
                     return ExitCode::from(1);
                 }
             },
-            "--source" => {
-                options.source = match value.as_str() {
-                    "pattern" => MediaSource::Pattern,
-                    "desktop" => MediaSource::Desktop,
-                    other => {
-                        eprintln!(
-                            "tessera-castd: --source {other}: expected 'desktop' or 'pattern'"
-                        );
-                        return ExitCode::from(1);
-                    }
+            "--source" => match value.parse() {
+                Ok(source) => options.source = source,
+                Err(error) => {
+                    eprintln!("tessera-castd: --source {value}: {error}");
+                    return ExitCode::from(1);
                 }
-            }
+            },
             "--opening" => {
                 options.opening = match value.as_str() {
                     "sink" => tessera_cast::cast::Opening::Sink,
@@ -114,23 +125,6 @@ fn main() -> ExitCode {
                         return ExitCode::from(1);
                     }
                 }
-            }
-            "help" | "--help" | "-h" => {
-                println!(
-                    "tessera-castd: the out-of-process Miracast cast service (ADR-0188, ADR-0192)\n\n\
-                     USAGE:\n    \
-                     tessera-castd [--socket PATH] [--video-formats FMT] [--port 7236]\n\
-                     \x20              [--rtp-port 19000] [--settle 4] [--timeout 60]\n\
-                     \x20              [--fps 30] [--source desktop|pattern]\n\
-                     \x20              [--opening sink|source] [--audio]\n\
-                     \x20              [--audio-source system|microphone] [--audio-bitrate 128]\n\n\
-                     The service listens on a per-user Unix socket (default\n\
-                     $XDG_RUNTIME_DIR/tessera-castd.sock), owns discovery and sessions,\n\
-                     and never dials a sink: Miracast's source is the RTSP server.\n\
-                     --audio is opt-in and shares the selected PipeWire node.\n\
-                     --video-formats defaults to the validated 720p30 value."
-                );
-                return ExitCode::SUCCESS;
             }
             other => {
                 eprintln!("tessera-castd: unknown option '{other}'");

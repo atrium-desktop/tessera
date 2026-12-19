@@ -11,21 +11,19 @@ mediation, and it holds **no compositor IPC scope**.
 Every command runs straight from the source tree:
 
 ```bash
-cargo run -p tessera-cast -- <command>
+cargo run -p tessera-cast --bin tessera-cast -- <command>
 ```
 
-There is no package to install, no systemd unit, no D-Bus activation, and no
-reboot. The Wi-Fi authority it talks to (iwd) is a service that is already
-running, and the P2P state it changes is restored on exit. A fix therefore costs
-a compile, not a machine cycle.
+For wireless sessions, the caster uses the running system Wi-Fi authority.
+For a local check, `--no-radio` skips discovery and group formation.
 
 The whole session can be exercised **without any sink device** with the scripted
 sink client in the same binary:
 
 ```bash
-cargo run -p tessera-cast -- cast --source pattern \
-    --video-formats "00 00 02 10" --max-frames 30            # in one shell
-cargo run -p tessera-cast -- sink --connect 127.0.0.1:7236 --play  # in another
+cargo run -p tessera-cast --bin tessera-cast -- cast --no-radio --bind 127.0.0.1 --source pattern \
+    --max-frames 30            # in one shell
+cargo run -p tessera-cast --bin tessera-cast -- sink --connect 127.0.0.1:7236 --play  # in another
 ```
 
 The source listens; the sink connects and sends `OPTIONS` first. That prints the
@@ -75,9 +73,9 @@ a group formed for the session is deactivated instead of being left on the sink.
 tessera-cast probe
 tessera-cast discover [--settle <seconds>] [--port <port>]
 tessera-cast doctor [--settle <seconds>] [--port <port>]
-tessera-cast cast|serve --video-formats <value> [options]
+tessera-cast cast|serve [--video-formats <value>] [options]
 tessera-cast record [-o|--output <path>] [--fps <fps>] [--virtual|--mirror] [-d|--duration <seconds>]
-tessera-cast handshake --video-formats <value> [options]
+tessera-cast handshake [--video-formats <value>] [options]
 tessera-cast sink [--connect <addr>] [--rtp-port <port>] [--profile <generic|redmi-a75>] [--play] [--duration <secs>] [--max-packets <count>] [--dump-ts <path>] [--expect-audio]
 tessera-cast formats "<value>"
 tessera-cast help
@@ -164,7 +162,7 @@ and the daemon's shape differ:
 ## `doctor`
 
 ```bash
-cargo run -p tessera-cast -- doctor [--settle 8] [--port 7236]
+cargo run -p tessera-cast --bin tessera-cast -- doctor [--settle 8] [--port 7236]
 ```
 
 One evidence report for a hardware session: the probe's half-by-half verdict,
@@ -179,7 +177,7 @@ text.
 ## `handshake`
 
 ```bash
-cargo run -p tessera-cast -- handshake --video-formats <value> \
+cargo run -p tessera-cast --bin tessera-cast -- handshake [--video-formats <value>] \
     [--peer <needle>] [--bind 0.0.0.0] [--port 7236] [--settle 4] [--timeout 60]
 ```
 
@@ -188,13 +186,13 @@ source with iwd, optionally forms a P2P group with `--peer`, waits for the sink
 to connect, completes the WFD exchange (M1–M6, with the `SETUP` trigger in M5 on
 the source-driven path), and prints the full traced exchange. **No media is
 sent**, so a sink will not show frames — this proves the negotiation only. The
-sink is the RTSP client and sends the first `OPTIONS`; the source must not
-pre-empt it.
+sink connects as the RTSP client. The CLI waits for its `OPTIONS` by default.
+Use `--opening source` to send the first `OPTIONS` after accepting the connection.
 
-`--video-formats` is required on the CLI and never invented. The value is a packed bitfield
-(resolutions, micro-steps, profile/level), and a wrong one makes a sink reject the
-session indistinguishably from a radio failure. Take it from a working caster's
-exchange.
+With no override the source selects one progressive timing from the
+receiver’s reported H.264 descriptors. The validated 720p30 value is the
+fallback when capabilities are absent. A different `--video-formats` value
+can prefer a compatible descriptor in automatic mode.
 
 `--peer` targets a discovered peer by substring matching its name, MAC address,
 or D-Bus path. If the peer is not yet connected, `handshake` triggers P2P group
@@ -229,9 +227,10 @@ exists to prevent.
 ## `cast`
 
 ```bash
-cargo run -p tessera-cast -- cast --video-formats <value> \
+cargo run -p tessera-cast --bin tessera-cast -- cast [--video-formats <value>] \
     [--peer <needle>] [--bind 0.0.0.0] [--port 7236] [--rtp-port 19000] \
     [--source desktop|pattern] [--opening sink|source] [--fps 30] \
+    [--video-policy auto|quality|motion|low-latency] [--video-peak MBPS] \
     [--audio] [--audio-source system|microphone] [--audio-bitrate 128] \
     [--no-radio] [--duration SECONDS] [--max-frames COUNT] [--timeout 60]
 ```
@@ -246,9 +245,22 @@ path puts the `SETUP` trigger in M5), answers the sink's `SETUP` with a
 `Transport` header, and on `PLAY` delivers MPEG-2 Transport Stream packets over
 RTP (RFC 2250, payload type 33) to the sink's negotiated port.
 
+Use `--video-policy auto|quality|motion|low-latency` and optionally
+`--video-peak 1..20` (Mbit/s) for desktop sessions. For example,
+
+```bash
+tessera-cast cast --peer "RS 10 Ultra" --source desktop --video-policy low-latency --duration 24
+```
+
+The CLI and daemon accept `--fps` from 1 through 120 for casting.
+
 `--source` selects the video source:
 - `desktop` (default): Requests a monitor capture session from `org.freedesktop.portal.ScreenCast`,
-  normalizes high-DPI desktop resolution to standard 1080p, and hardware-encodes frames via
+  scales the desktop to the selected progressive CEA, VESA or HH resolution and uses its frame rate
+  for encoding and RTP pacing. For example, 720p30 overrides the desktop size and `--fps`.
+  Both capture paths use Constrained Baseline for WFD profile 01 and High for 02.
+  If a custom format has no unique supported mode or profile, capture uses Main, `--fps` and the desktop
+  size, falling back to 1920×1080 when either dimension exceeds that limit. Frames are encoded via
   VA-API (`/dev/dri/renderD128`, Intel iHD `VAEntrypointEncSlice`). Prefers the sibling
   `tessera-cast-capture` helper (zero-copy PipeWire DMA-BUF → VA-API VPP → `h264_vaapi`), falling
   back transparently to `gst-launch-1.0` + `ffmpeg h264_vaapi` SHM capture when the helper is absent
@@ -299,7 +311,7 @@ bring-up diagnostics, not stable configuration.
 ## `record`
 
 ```bash
-cargo run -p tessera-cast -- record [-o|--output <path>] [--fps <fps>] \
+cargo run -p tessera-cast --bin tessera-cast -- record [-o|--output <path>] [--fps <fps>] \
     [--virtual|--mirror] [-d|--duration <seconds>]
 ```
 
@@ -312,7 +324,7 @@ SHM encoding when unavailable. `--virtual` requests a virtual extend output;
 ## `sink`
 
 ```bash
-cargo run -p tessera-cast -- sink [--connect <addr>] [--rtp-port <port>] \
+cargo run -p tessera-cast --bin tessera-cast -- sink [--connect <addr>] [--rtp-port <port>] \
     [--profile <generic|redmi-a75>] [--play] \
     [--duration <secs>] [--max-packets <count>] [--dump-ts <path>] [--expect-audio]
 ```
@@ -332,27 +344,13 @@ RTP/MPEG-2 TS packets: `--duration` and `--max-packets` bound capture,
 ## `formats`
 
 ```bash
-cargo run -p tessera-cast -- formats "<wfd_video_formats value>"
+cargo run -p tessera-cast --bin tessera-cast -- formats "<wfd_video_formats value>"
 ```
 
-Decodes a value into its tokens with offset, hex and bit listings, and prints the
-field name this build **assumes** at each position — marked `declared
-(unverified)`.
-
-It is a check, not a constructor:
-
-- the value round-trips byte-exactly (lower-cased, single-spaced); the tool never
-  rewrites what it was given;
-- a token whose width disagrees with the declared field is reported as *"does not
-  match the assumed layout"* rather than given that field's name;
-- a token past the end of the schema is reported as an *unrecognised position*
-  rather than borrowing a name;
-- a `none` token is a literal, and is reported as such — not as a width mismatch;
-- declared fields with no token in this value are counted at the end.
-
-This is how a real sink's advertisement gets checked in one place instead of
-guessed in several: paste it, and any place where the assumed layout is wrong
-shows up immediately. `FIELD_SCHEMA` is the single table to correct.
+Prints the recommended M4 descriptor and compatible progressive timings
+for a supported advertisement. Comma-separated codec descriptors are
+evaluated independently. A single descriptor also gets a diagnostic token
+listing with offsets, field widths and bits.
 
 ## `tessera-castd`
 
@@ -376,10 +374,16 @@ tessera-castd [--socket PATH] [--video-formats FMT] [--port 7236] \
 - Discovery runs only while a surface asked for it. Starting a session stops
   discovery first and waits for the radio to be released, so two iwd clients do
   not fight over P2P.
-- Wire format: a 4-byte big-endian length followed by JSON, versioned in the
-  protocol. Requests: `Hello`, `Subscribe`, `StartDiscovery`, `StopDiscovery`,
-  `Connect { sink }`, `Disconnect { session }`, `Shutdown`. Events:
-  `HelloAck`, `Status { status }`, `Error { message }`.
+- Each frame carries a four-byte big-endian length followed by JSON.
+  Send `Hello { version: 2 }` once and check the version in `HelloAck` before
+  sending commands. A version mismatch closes the connection.
+- `Subscribe` sends the current status and subsequent snapshots once per
+  connection. Slow readers can be disconnected when the 16-event queue
+  fills or a write times out. Reconnect and subscribe to resume.
+- Commands include `StartDiscovery`, `StopDiscovery`, `Connect { sink, video }`,
+  `Disconnect { session }` and `Shutdown`. The compositor resolves the receiver
+  policy on each connection. The service reports `Status { status }` and
+  `Error { message }`.
 
 The compositor passes the `[cast]` configuration (`video_formats`, `source`,
 `opening`, `audio`, `audio_source`, `audio_bitrate_kbps`, `fps`, ports, settle,

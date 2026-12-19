@@ -16,10 +16,13 @@ use crate::wfd::session::{Effect, WfdSourceSession};
 use crate::wfd::transport::{RtspTransport, TransportError};
 use crate::wfd::ts::{TsLayout, TsMuxer};
 
-/// Start the media timeline with a lead, matching ffmpeg's mpegtsmux output.
-/// Some Android audio decoders stutter for the first second when the first PTS
-/// is zero; a 1.5 s lead gives them a buffer before presentation starts.
-const MEDIA_START_PTS: u64 = 135_000;
+// Keep presentation ahead of transmission, including the time to collect
+// eight 48 kHz AAC frames (~171 ms). PCR and RTP use the transmission clock.
+const MEDIA_START_PTS: u64 = 22_500; // 250 ms at 90 kHz
+
+fn ticks(elapsed: Duration) -> u64 {
+    (elapsed.as_nanos() * u128::from(H264_CLOCK_RATE) / 1_000_000_000) as u64
+}
 
 /// Configuration for a streaming run.
 #[derive(Debug, Clone)]
@@ -87,6 +90,10 @@ impl std::fmt::Display for StreamTermination {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamStats {
     pub frames_sent: u64,
+    /// Frames with more than one frame period spent inside UDP transmission.
+    pub slow_sends: u64,
+    /// Cumulative UDP time exceeding the send budget, in whole frame periods.
+    pub excess_periods: u64,
     pub audio_frames_sent: u64,
     pub rtp_packets_sent: u64,
     pub bytes_sent: u64,
@@ -127,10 +134,9 @@ pub fn stream<S: Read + Write, F: FrameSource>(
     };
     let mut rtp_packetizer = RtpPacketizer::new(config.ssrc);
 
-    let fps = config.fps.max(1);
+    let fps = config.fps.clamp(1, 120);
     let pat_interval = (fps / 10).max(1) as u64;
     let frame_interval = Duration::from_nanos(1_000_000_000 / fps as u64);
-    let pts_step = (H264_CLOCK_RATE / fps) as u64;
 
     let start_time = Instant::now();
     let mut frames_sent = 0u64;
@@ -142,7 +148,11 @@ pub fn stream<S: Read + Write, F: FrameSource>(
     let mut audio_group_frames = 0usize;
     let mut audio_pts_base: Option<u64> = None;
     let mut next_sr = Instant::now();
-    let mut pts_90k = MEDIA_START_PTS;
+    let mut deadline = start_time;
+    let mut late_frames = 0u64;
+    let mut slow_sends = 0u64;
+    let mut excess = Duration::ZERO;
+    let mut previous_picture = start_time;
     let mut ts_dump =
         std::env::var_os("TESSERA_CAST_DUMP_TS").and_then(|path| std::fs::File::create(path).ok());
 
@@ -208,7 +218,17 @@ pub fn stream<S: Read + Write, F: FrameSource>(
             ts_data.extend_from_slice(&muxer.pat());
             ts_data.extend_from_slice(&muxer.pmt());
         }
-        let video_pcr = frames_sent.is_multiple_of(pat_interval).then_some(pts_90k);
+        let now = Instant::now();
+        let picture_interval = now.duration_since(previous_picture);
+        previous_picture = now;
+        let clock = ticks(now.duration_since(start_time));
+        let pts_90k = clock + MEDIA_START_PTS;
+        let video_pcr = Some(clock);
+        deadline += frame_interval;
+        if deadline <= now {
+            // Recover from a stalled capture without a burst of overdue frames.
+            deadline = now + frame_interval;
+        }
         let video_ts = muxer.video_access_unit_with_pcr(access_unit, pts_90k, video_pcr);
         ts_data.extend_from_slice(&video_ts);
 
@@ -262,7 +282,8 @@ pub fn stream<S: Read + Write, F: FrameSource>(
         {
             let packets = media_sender.packets_sent().min(u64::from(u32::MAX)) as u32;
             let octets = media_sender.bytes_sent().min(u64::from(u32::MAX)) as u32;
-            if let Err(error) = sender.send_sr(pts_90k as u32, packets, octets) {
+            if let Err(error) = sender.send_sr(ticks(start_time.elapsed()) as u32, packets, octets)
+            {
                 rtcp_failure = Some(format!("RTCP sender report failed: {error}"));
                 next_sr = Instant::now() + Duration::from_secs(1);
             } else {
@@ -286,28 +307,35 @@ pub fn stream<S: Read + Write, F: FrameSource>(
         if let Some(file) = ts_dump.as_mut() {
             let _ = file.write_all(&ts_data);
         }
-        let rtp_packets = rtp_packetizer.packetize_ts(&ts_data, pts_90k as u32);
-        let packet_count = rtp_packets.len();
-        // Spread RTP datagrams across only the remaining budget of this frame
-        // interval so live capture/encode time plus packet pacing never exceeds
-        // one frame period and halves the effective frame rate.
-        let remaining_budget = frame_interval.saturating_sub(frame_start.elapsed());
-        let packet_interval =
-            Duration::from_nanos(remaining_budget.as_nanos() as u64 / packet_count.max(1) as u64);
-        for (index, rtp) in rtp_packets.iter().enumerate() {
-            if let Err(err) = media_sender.send_rtp_packet(rtp) {
+        // Absolute deadlines prevent the overhead of each sleep from
+        // accumulating over a large IDR frame.
+        let chunks = ts_data.chunks(DEFAULT_TS_RTP_PAYLOAD);
+        let send_start = Instant::now();
+        // Reserve time for the timed RTSP read and scheduler wakeup before
+        // the next capture tick, even when a large picture has many packets.
+        let control_budget = Duration::from_millis(4).min(frame_interval / 4);
+        let spacing = deadline
+            .saturating_duration_since(send_start)
+            .saturating_sub(control_budget)
+            / chunks.len().max(1) as u32;
+        let mut send_time = Duration::ZERO;
+        for (index, chunk) in chunks.enumerate() {
+            let due = send_start + spacing * index as u32;
+            if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+            let before_send = Instant::now();
+            let rtp = rtp_packetizer.ts_datagram(chunk, ticks(start_time.elapsed()) as u32);
+            if let Err(err) = media_sender.send_rtp_packet(&rtp) {
                 termination = StreamTermination::Error(format!("UDP send failed: {err}"));
                 break 'stream_loop;
             }
-            if index + 1 < packet_count && !packet_interval.is_zero() {
-                std::thread::sleep(packet_interval);
-            }
+            send_time += before_send.elapsed();
         }
+        slow_sends += u64::from(send_time > frame_interval);
+        excess += send_time.saturating_sub(frame_interval);
         frames_sent += 1;
-        let elapsed_90k =
-            (start_time.elapsed().as_nanos() * u128::from(H264_CLOCK_RATE) / 1_000_000_000) as u64;
-        let wall_pts = MEDIA_START_PTS + elapsed_90k;
-        pts_90k = (pts_90k + pts_step).max(wall_pts);
+        let control_start = Instant::now();
 
         // 3. Service any pending RTSP control messages without blocking.
         loop {
@@ -348,23 +376,46 @@ pub fn stream<S: Read + Write, F: FrameSource>(
             }
         }
 
+        // Report sustained jitter without logging every frame or counting
+        // intentional packet spacing as socket blocking.
+        if picture_interval > frame_interval + frame_interval / 2 {
+            late_frames += 1;
+            if late_frames <= 5 || late_frames.is_multiple_of(30) {
+                log::info!(
+                    "cast: late picture {frames_sent}, interval={picture_interval:?}, source_wait={:?}",
+                    now.duration_since(frame_start)
+                );
+            }
+        }
+        if send_time > frame_interval / 2 || control_start.elapsed() > frame_interval / 2 {
+            log::debug!(
+                "cast: slow output {frames_sent}, udp={send_time:?}, rtsp={:?}",
+                control_start.elapsed()
+            );
+        }
+
         // 4. Pacing: maintain frame rate.
-        let frame_duration = frame_start.elapsed();
-        if frame_duration < frame_interval {
-            std::thread::sleep(frame_interval - frame_duration);
+        if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+            std::thread::sleep(wait);
         }
     }
+
+    log::info!(
+        "cast: {late_frames} picture intervals over 1.5 frame periods in {frames_sent} frames"
+    );
 
     // Flush the last partial audio group so a short stream still carries it.
     if audio_group_frames > 0
         && let Some(ts_data) = muxer.audio_access_unit(&audio_group, audio_group_pts)
     {
-        for rtp in rtp_packetizer.packetize_ts(&ts_data, pts_90k as u32) {
+        for rtp in rtp_packetizer.packetize_ts(&ts_data, ticks(start_time.elapsed()) as u32) {
             let _ = media_sender.send_rtp_packet(&rtp);
         }
     }
 
     let stats = StreamStats {
+        slow_sends,
+        excess_periods: (excess.as_nanos() / frame_interval.as_nanos()) as u64,
         frames_sent,
         audio_frames_sent,
         rtp_packets_sent: media_sender.packets_sent(),
@@ -439,7 +490,7 @@ pub fn stream_ts_file<S: Read + Write>(
         };
         chunk.truncate(read);
         sent_bytes += read as u64;
-        let timestamp = (start_time.elapsed().as_secs_f64() * 90_000.0) as u32;
+        let timestamp = ticks(start_time.elapsed()) as u32;
         for rtp in rtp_packetizer.packetize_ts(&chunk, timestamp) {
             if let Err(error) = media_sender.send_rtp_packet(&rtp) {
                 termination = StreamTermination::Error(format!("UDP send failed: {error}"));
@@ -488,6 +539,8 @@ pub fn stream_ts_file<S: Read + Write>(
     }
 
     let stats = StreamStats {
+        slow_sends: 0,
+        excess_periods: 0,
         frames_sent: 0,
         audio_frames_sent: 0,
         rtp_packets_sent: media_sender.packets_sent(),
@@ -607,6 +660,22 @@ mod tests {
         // First byte of MPEG-2 TS packet must be sync byte 0x47
         assert_eq!(parsed.payload[0], 0x47);
         assert_eq!(parsed.payload.len() % TS_PACKET_LEN, 0);
+        assert!(!parsed.marker);
+
+        // The first datagram starts with PAT, PMT, then a video PES.
+        let video = &parsed.payload[2 * TS_PACKET_LEN..3 * TS_PACKET_LEN];
+        assert_ne!(video[5] & 0x10, 0, "missing PCR");
+        let pcr = video[6..11]
+            .iter()
+            .fold(0u64, |n, &b| (n << 8) | u64::from(b))
+            >> 7;
+        let pes = &video[5 + usize::from(video[4])..];
+        assert_eq!(&pes[..4], &[0, 0, 1, 0xe0]);
+        let pts = (u64::from((pes[9] >> 1) & 7) << 30)
+            | (u64::from(u16::from_be_bytes([pes[10], pes[11]]) >> 1) << 15)
+            | u64::from(u16::from_be_bytes([pes[12], pes[13]]) >> 1);
+        assert_eq!(pts - pcr, 22_500, "keep a 250 ms decode buffer");
+        assert_eq!(&pes[14..19], &[0, 0, 0, 1, 9], "expected an AVC delimiter");
     }
 
     struct TestAudio {

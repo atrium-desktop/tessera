@@ -8,7 +8,7 @@ the evidence required to qualify that workflow.
 
 ## Starting point
 
-Since native IPC 40 (current workspace protocol is 47), the [MCP bridge](../reference/tessera-mcp.md) implements
+Since native IPC 40, the [MCP bridge](../reference/tessera-mcp.md) implements
 paired sessions, reviewed group handoff, a separate agent seat and virtual
 output, a read-only human mirror, sandboxed launch, capture-pixel and
 window-local input, committed text, recoverable receipts and bounded waits.

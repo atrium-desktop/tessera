@@ -2,8 +2,8 @@
 
 use crate::module::ModuleRegistry;
 use crate::modules::{
-    AccessibilityModule, AppearanceModule, DisplayModule, DockModule, HotZonesModule, InputModule,
-    PowerModule, PrivacyModule, SoundModule, UsersModule,
+    AccessibilityModule, AppearanceModule, CastModule, DisplayModule, DockModule, HotZonesModule,
+    InputModule, PowerModule, PrivacyModule, SoundModule, UsersModule,
 };
 
 /// Construct the built-in module set in stable navigation order.
@@ -26,6 +26,7 @@ pub(crate) fn with_local_data(
 ) -> ModuleRegistry {
     let mut modules = ModuleRegistry::default();
     modules.register(DisplayModule::new());
+    modules.register(CastModule::default());
     modules.register(InputModule::new());
     modules.register(PowerModule::new());
     modules.register(AppearanceModule::new());
@@ -56,6 +57,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 "display",
+                "cast",
                 "input",
                 "power",
                 "appearance",
@@ -77,7 +79,7 @@ mod tests {
         let modules = builtin_modules();
         let ids: HashSet<_> = modules.metadata().map(|module| module.id).collect();
         assert_eq!(ids.len(), modules.len());
-        assert_eq!(modules.len(), 11);
+        assert_eq!(modules.len(), 12);
     }
 
     #[test]

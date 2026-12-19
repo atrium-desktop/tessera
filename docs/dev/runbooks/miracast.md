@@ -368,11 +368,12 @@ experiment is uninterpretable.
 ### L-024 — Low frame rate: measure the layer before tuning
 
 - **Symptom:** eye-visible low FPS while casting.
-- **First checks:** actual source FPS = `frames_sent / duration`; the running
-  `[cast] fps` / `--fps` (the diagnostics used 10; the default is 30); restart
-  the daemon after a config change. Test the **pattern** at 30 and the
-  **desktop** separately; if the pattern is 30 and the desktop is not, the
-  bottleneck is desktop capture/VA-API, not the radio.
+- Measure source FPS as `frames_sent / duration`. Read the actual desktop
+  mode from the `Miracast desktop` log. A selected progressive CEA mode takes
+  precedence over `--fps`. Compare the pattern and desktop at the same rate.
+- Set `RUST_LOG=info,tessera_cast::media::stream=debug` and compare the UDP
+  and RTSP timings for a slow frame with the next picture's source wait.
+  A blocked UDP send can delay the next picture even when capture is ready.
 - **Radio:** the station and P2P share airtime even with two channels. Move the
   station to **Ethernet** or a second adapter; this also removes the ~6 s
   formation outage. Check the P2P channel/link (`iw dev`, `station dump`): 2.4
@@ -450,7 +451,7 @@ cargo nextest run -p tessera-tests -E 'test(sigterm_after_group_formation)'
 
 # real source ↔ scripted sink over a socketpair/loopback
 # (the test suite does this; for a manual run use two shells)
-./target/debug/tessera-cast cast --source pattern --video-formats "<value>"
+./target/debug/tessera-cast cast --no-radio --bind 127.0.0.1 --source pattern --max-frames 30
 ./target/debug/tessera-cast sink --connect 127.0.0.1:7236 --play
 
 # inspect a TS/AAC
@@ -594,3 +595,19 @@ Wi-Fi adapter or Ethernet is the robust fix.
 - [GNOME Network Displays](https://gitlab.gnome.org/GNOME/gnome-network-displays)
 - [gst-rtsp-server-wfd](https://github.com/albfan/gst-rtsp-server-wfd)
 - [miraclecast](https://github.com/albfan/miraclecast)
+
+### RS 10 Ultra baseline (2026-12-19)
+
+The 24 s desktop run on the existing 2.4 GHz group negotiated 1280×720
+at 60 Hz, hardware H.264, 3 Mbit/s peak, audio off. The observer reported
+visible stutter. The sender emitted 1,265 frames (52.7/s) with 24 intervals
+over 1.5 periods. Twelve over-budget UDP send batches took 3.275 s in
+aggregate, including 3.075 s beyond their budgets. The longest took
+481.5 ms. This accounts for substantial delay before decoding. Receiver
+frame drops and actual air loss remain unknown.
+
+For a paired comparison, keep the scene and manual peak fixed, record
+the P2P group frequency separately from the station, and compare sender
+frame count, excess periods, RTCP reports if available, and visible stalls.
+Verify a fresh Kestrel-managed interface per Kestrel ADR 0013. Treat a
+successful M4 or a 5 GHz station association as insufficient evidence.

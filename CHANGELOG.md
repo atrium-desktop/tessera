@@ -14,6 +14,22 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.127] - 2026-12-19
+
+### Added
+- Choose a default Miracast video priority, resolution, frame rate and peak
+  bitrate in `tessera-settings cast`. Save separate preferences for each
+  receiver. Changes take effect on the next connection.
+
+### Changed
+- Negotiate video modes against the receiver’s current capabilities. If a
+  saved mode is unavailable, the sender follows the selected priority.
+  Automatic bitrate uses previous sessions with that receiver to adjust the
+  next stream ([ADR-0330](docs/adr/0330-miracast-video-policy.md)).
+- The new `SetCastVideo` action requires IPC protocol 48 and display settings
+  write access. Update the compositor and `tessera-castd` together for cast
+  daemon protocol 2.
+
 ## [0.0.126] - 2026-12-19
 
 ### Added

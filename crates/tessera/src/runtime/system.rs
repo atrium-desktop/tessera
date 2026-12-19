@@ -450,6 +450,7 @@ pub(super) fn apply_system_action(
     network: &crate::network::NetworkHandle,
     bluetooth: &crate::bluetooth::BluetoothHandle,
     casting: &crate::casting::CastHandle,
+    cast_video: Option<&tessera_desktop::cast::CastPreferences>,
     action: tessera_desktop::system::SystemAction,
 ) -> Result<(), String> {
     use tessera_desktop::system::SystemAction;
@@ -552,7 +553,8 @@ pub(super) fn apply_system_action(
             casting.stop_discovery();
         }
         SystemAction::ConnectCast { sink } => {
-            casting.connect(sink);
+            let policy = cast_video.map(|v| v.policy(&sink)).unwrap_or_default();
+            casting.connect(sink, policy);
         }
         SystemAction::DisconnectCast { session } => {
             casting.disconnect(session);

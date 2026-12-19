@@ -111,6 +111,7 @@ fn options(timeout: Duration) -> SessionOptions {
         peer: Some("创维".to_owned()),
         radio: Radio::System,
         settle: Duration::ZERO,
+        video: Default::default(),
         video_formats: "00 00 02 10".to_owned(),
         rtp_port: 19_000,
         timeout,

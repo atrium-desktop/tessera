@@ -494,13 +494,13 @@ pub(super) fn wire_scope(mut scope: Scope, version: u32) -> Scope {
 pub(super) fn journal_decodable(entry: &JournalEntry, version: u32) -> bool {
     use ActorCapability::WriteSettingsSounds;
     use tessera_protocol::journal::AgentAuthAction;
+    if let JournalMutation::Settings { action, .. } = &entry.mutation {
+        return tessera_protocol::check_settings_version(action, version).is_ok();
+    }
     version >= tessera_protocol::SOUND_SETTINGS_VERSION
         || !matches!(
             &entry.mutation,
-            JournalMutation::Settings {
-                action: tessera_protocol::SettingsAction::SetSounds { .. },
-                ..
-            } | JournalMutation::AgentAuth {
+            JournalMutation::AgentAuth {
                 action: AgentAuthAction::Granted {
                     op: WriteSettingsSounds,
                     ..

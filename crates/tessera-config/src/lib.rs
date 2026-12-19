@@ -253,7 +253,7 @@ pub struct NetworkConfig {
 /// The source format validated end-to-end against the reference Skyworth A3F
 /// sink: CEA 720p30 (`00000020`) with the sink's native/preferred fields. It is
 /// a subset of that sink's `f9cf94a0` bitmap and a safe baseline for other
-/// sinks; override `[cast] video_formats` when a sink does not offer 720p30.
+/// sinks when the receiver omits video capabilities.
 pub const DEFAULT_CAST_VIDEO_FORMATS: &str =
     "38 00 01 01 00000020 00000000 00000000 00 0000 0000 00 none none";
 
@@ -261,6 +261,8 @@ pub const DEFAULT_CAST_VIDEO_FORMATS: &str =
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CastConfig {
+    #[serde(default)]
+    pub video: tessera_desktop::cast::CastPreferences,
     /// The `wfd_video_formats` value the source advertises. Defaults to the
     /// hardware-validated 720p30 subset; empty refuses to start a session.
     #[serde(default = "default_cast_video_formats")]
@@ -391,6 +393,7 @@ fn default_cast_session_timeout_seconds() -> u64 {
 impl Default for CastConfig {
     fn default() -> Self {
         Self {
+            video: Default::default(),
             video_formats: default_cast_video_formats(),
             source: CastSource::Desktop,
             opening: CastOpening::Source,
@@ -409,6 +412,9 @@ impl Default for CastConfig {
 impl CastConfig {
     fn validate(&self) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
+        if let Err(error) = self.video.validate() {
+            diagnostics.push(Diagnostic::new(Some("cast.video".into()), error));
+        }
         if !(1..=120).contains(&self.fps) {
             diagnostics.push(Diagnostic::new(
                 Some("cast.fps".into()),

@@ -20,7 +20,7 @@ toml = { workspace = true }
 # Preserving edits to the user-editable TOML file (e.g. dock pins). Kept on
 # the same 0.25 line as the rest of the workspace TOML stack (toml 1.x) so
 # only one parser copy is compiled.
-toml_edit.workspace = true
+toml_edit = { workspace = true, features = ["serde"] }
 libc.workspace = true
 
 [dev-dependencies]

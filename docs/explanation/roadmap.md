@@ -162,7 +162,7 @@ seed surface (ADR-0027): versioned length-framed JSON over
 `control`/`session` commands (`Focus`/`Close`/`Move`/`Cycle`/
 `SwitchWorkspace[To]`/`MoveToWorkspace`/`Quit`) applied on the
 main loop, and `WindowsChanged`/`WorkspaceChanged`/`Notified` event streams.
-The IPC protocol (currently version 47) extends the same boundary with
+The [IPC protocol](../reference/ipc.md) extends the same boundary with
 revisioned persistent settings snapshots, confirmed display/input transactions,
 settings journal entries for the standalone modular System Settings
 application, and scoped agent/computer-use operations.

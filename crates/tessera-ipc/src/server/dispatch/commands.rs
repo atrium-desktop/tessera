@@ -24,19 +24,9 @@ pub(super) fn settings<H: Handler>(
     expected_revision: Option<u64>,
     action: SettingsAction,
 ) -> Response {
-    if ctx.negotiated_version < tessera_protocol::SOUND_SETTINGS_VERSION
-        && matches!(action, tessera_protocol::SettingsAction::SetSounds { .. })
+    if let Err(message) = tessera_protocol::check_settings_version(&action, ctx.negotiated_version)
     {
-        return Response::Error {
-            message: "Sound settings require protocol version 44".into(),
-        };
-    }
-    if ctx.negotiated_version < 39
-        && matches!(action, tessera_protocol::SettingsAction::SetHotZones { .. })
-    {
-        return Response::Error {
-            message: "Hot zone settings require protocol version 39".into(),
-        };
+        return Response::Error { message };
     }
     {
         let before_revision = ctx.handler.settings().revision;

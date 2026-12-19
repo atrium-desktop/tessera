@@ -1,6 +1,6 @@
 # IPC Reference
 
-The tessera IPC is protocol version 47, carried as length-framed JSON over the
+The tessera IPC is protocol version 48, carried as length-framed JSON over the
 owner-only Unix socket at `$XDG_RUNTIME_DIR/tessera.sock`, or at
 `$TESSERA_IPC_SOCKET` when that is set (see [Socket Path](#socket-path)). Every connection starts
 with `Hello`; commands are accepted only after capability and scope checks.
@@ -420,6 +420,7 @@ Nonzero stage times must be strictly increasing in the order shown.
 | `SetDisplayTopology` | `auto`, `extend`, or `mirror` | Persist `[display] topology` and re-resolve connectors without an explicit role. |
 | `SetDesktopPreferences` | complete `DesktopPreferences` | Validate, atomically persist the `[appearance]` and preference-related `[ui]` fields, apply chrome and cursor policy, and refresh application icons. |
 | `SetIdle` | complete `IdleSettings` | Validate and atomically persist `[idle]`, then replace the supervised idle policy client. |
+| `SetCastVideo` | `preferences` containing [cast video policies](config.md#cast) | Requires protocol 48 and `WriteSettingsDisplay`. Takes effect on reconnect. |
 | `SetSounds` | `settings` containing the complete [sound preferences](config.md#system-sounds) | Requires protocol 44 and `WriteSettingsSounds`. Applies the session feedback policy independently of device volume. |
 | `SetHotZones` | `bindings` as an ordered array of `HotZoneBinding` or null | Requires protocol 39 and `WriteSettingsHotZones`. Validate and persist only the [binding list](config.md#hot-zones), then refresh active slots and sheet placement. |
 | `SetDock` | complete `DockSettings` | Validate, atomically persist the `[dock]` presentation fields, and apply the minimize flight style to the compositor. |

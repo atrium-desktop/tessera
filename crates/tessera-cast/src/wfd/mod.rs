@@ -36,3 +36,4 @@ pub mod session;
 pub mod trace;
 pub mod transport;
 pub mod ts;
+pub mod video;

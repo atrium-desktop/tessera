@@ -463,6 +463,25 @@ fn sound_preferences_are_scoped_validated_and_revisioned() {
 
 #[test]
 fn sound_mutation_requires_protocol_44() {
+    check_settings_gate(
+        44,
+        SettingsAction::SetSounds {
+            settings: Default::default(),
+        },
+    );
+}
+
+#[test]
+fn cast_video_mutation_requires_protocol_48() {
+    check_settings_gate(
+        48,
+        SettingsAction::SetCastVideo {
+            preferences: Default::default(),
+        },
+    );
+}
+
+fn check_settings_gate(required: u32, action: SettingsAction) {
     use tessera_ipc::codec::{read_msg, write_msg};
     use tessera_protocol::{Request, Response};
     let path = scratch();
@@ -472,7 +491,7 @@ fn sound_mutation_requires_protocol_44() {
     write_msg(
         &mut stream,
         &Request::Hello {
-            version: 43,
+            version: required - 1,
             caps: ConnectionCapabilities {
                 session: true,
                 ..ConnectionCapabilities::QUERY
@@ -486,21 +505,19 @@ fn sound_mutation_requires_protocol_44() {
     .unwrap();
     assert!(matches!(
         read_msg(&mut stream).unwrap(),
-        Response::Hello { scope,.. } if !scope.pregrants(ActorCapability::WriteSettingsSounds)
+        Response::Hello { scope,.. } if required != 44 || !scope.pregrants(ActorCapability::WriteSettingsSounds)
     ));
     write_msg(
         &mut stream,
         &Request::Settings {
             expected_revision: Some(7),
-            action: SettingsAction::SetSounds {
-                settings: Default::default(),
-            },
+            action: action.clone(),
         },
     )
     .unwrap();
     let response: Response = read_msg(&mut stream).unwrap();
     assert!(
-        matches!(&response, Response::Error { message } if message.contains("protocol version 44")),
+        matches!(&response, Response::Error { message } if message.contains(&format!("protocol version {required}"))),
         "{response:?}"
     );
     assert!(handler.settings_actions.lock().unwrap().is_empty());
@@ -515,12 +532,7 @@ fn sound_mutation_requires_protocol_44() {
         Response::Subscribed
     ));
     for (seq, action) in [
-        (
-            1,
-            SettingsAction::SetSounds {
-                settings: Default::default(),
-            },
-        ),
+        (1, action),
         (
             2,
             SettingsAction::SetDock {

@@ -1,13 +1,6 @@
 //! MPEG2 transport stream muxing (ISO/IEC 13818-1): PAT, PMT, PES, PCR.
 //!
-//! A WFD source sends H.264 in a transport stream whose single program carries
-//! one video elementary stream. This module owns exactly that shape — no audio,
-//! no multiple programs — so the tables are generated rather than edited.
-//!
-//! Fixed choices, all recorded here rather than discovered by a sink:
-//! transport stream id `1`, program number `1`, PMT PID `0x1000`, video PID
-//! `0x1011`, `stream_type` `0x1B` (H.264), and a 90 kHz PCR that advances with
-//! the presentation timestamps.
+//! One H.264 program with optional AAC audio. The video PID carries PCR.
 
 /// Transport packet size, bytes.
 pub const TS_PACKET_LEN: usize = 188;
@@ -261,13 +254,23 @@ impl TsMuxer {
 
     fn pes_with_pts(&self, stream_id: u8, payload: &[u8], pts_90k: u64, pes_len: u16) -> Vec<u8> {
         let header_data_len = 5u8;
-        let mut pes = Vec::with_capacity(payload.len() + 14);
+        let mut pes = Vec::with_capacity(payload.len() + 20);
         pes.extend_from_slice(&[0x00, 0x00, 0x01, stream_id]);
         pes.extend_from_slice(&pes_len.to_be_bytes());
         pes.push(0x80); // marker bits, no scrambling
         pes.push(0x80); // PTS present
         pes.push(header_data_len);
         pes.extend_from_slice(&encode_pts(pts_90k, 0b0010));
+        // MPEG-TS AVC access units start with an access unit delimiter.
+        // primary_pic_type 7 permits every slice type. Preserve an existing AUD.
+        if stream_id == PES_STREAM_ID_VIDEO
+            && let Some(nal) = payload
+                .strip_prefix(&[0, 0, 0, 1])
+                .or_else(|| payload.strip_prefix(&[0, 0, 1]))
+            && nal.first().is_some_and(|header| header & 31 != 9)
+        {
+            pes.extend_from_slice(&[0, 0, 0, 1, 9, 0xf0]);
+        }
         pes.extend_from_slice(payload);
         pes
     }
@@ -465,6 +468,19 @@ mod tests {
         assert_eq!(es[0], STREAM_TYPE_H264);
         let es_pid = (u16::from(es[1] & 0x1f) << 8) | u16::from(es[2]);
         assert_eq!(es_pid, muxer.layout().video_pid);
+    }
+
+    #[test]
+    fn video_pes_has_exactly_one_access_unit_delimiter() {
+        let mux = TsMuxer::default();
+        let picture = [0, 0, 0, 1, 0x65, 0x80];
+        let pes = mux.pes_with_pts(PES_STREAM_ID_VIDEO, &picture, 0, 0);
+        assert_eq!(&pes[14..20], &[0, 0, 0, 1, 9, 0xf0]);
+        assert_eq!(&pes[20..], &picture);
+        for prefix in [&[0, 0, 1, 9, 0x10][..], &[0, 0, 0, 1, 9, 0xf0]] {
+            let au = [prefix, &picture].concat();
+            assert_eq!(&mux.pes_with_pts(PES_STREAM_ID_VIDEO, &au, 0, 0)[14..], &au);
+        }
     }
 
     #[test]

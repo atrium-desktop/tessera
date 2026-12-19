@@ -215,6 +215,8 @@ pub struct CastSession {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CastStatus {
     #[cfg_attr(feature = "serde", serde(default))]
+    pub receivers: Vec<crate::cast::ReceiverModes>,
+    #[cfg_attr(feature = "serde", serde(default))]
     pub service: CastServiceState,
     #[cfg_attr(feature = "serde", serde(default))]
     pub discovery: CastDiscovery,

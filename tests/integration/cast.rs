@@ -182,6 +182,7 @@ fn a_refused_profile_is_an_authorization_failure() {
 
 fn session_options() -> SessionOptions {
     SessionOptions {
+        video: Default::default(),
         bind: "127.0.0.1".to_owned(),
         control_port: 0,
         peer: Some("创维".to_owned()),

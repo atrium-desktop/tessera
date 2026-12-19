@@ -75,12 +75,12 @@ as unavailable. See the [Configuration Reference](config.md#network).
 |-------------------|---------|--------|
 | `tessera-castd` | — | Run the out-of-process Miracast service (ADR-0188, ADR-0192). |
 | `--socket PATH` | `$XDG_RUNTIME_DIR/tessera-castd.sock` | Owner-only control socket; a non-socket path is never replaced. |
-| `--video-formats FMT` | the hardware-validated 720p30 value | Advertised `wfd_video_formats`; an empty value refuses `Connect` with a named reason. |
+| `--video-formats FMT` | the hardware-validated 720p30 value | Fallback when the receiver omits capabilities. An empty value disables sessions. |
 | `--port`, `--rtp-port` | `7236`, `19000` | RTSP control port and RTP base port. |
 | `--source desktop\|pattern` | from `[cast] source` | Capture source for a session. |
 | `--opening sink\|source` | from `[cast] opening` | Which side opens the WFD exchange. |
 | `--audio`, `--audio-source system\|microphone`, `--audio-bitrate KBPS` | from `[cast]` | Opt-in AAC-LC audio path. |
-| `--fps`, `--settle`, `--timeout` | from `[cast]` | Session cadence and timeouts. |
+| `--fps`, `--settle`, `--timeout` | from `[cast]` | Pattern or fallback cadence and session timeouts. Negotiated desktop timing takes precedence. |
 | `--help` | — | Print local usage. |
 
 The compositor starts and supervises the service; chrome never opens a radio,

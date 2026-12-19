@@ -588,6 +588,8 @@ pub(super) fn init_ipc_and_ingress(
             .unwrap_or_default(),
     );
     let settings_snapshot = tessera_protocol::SettingsSnapshot {
+        cast: config.map(|c| c.cast.video.clone()).unwrap_or_default(),
+        receivers: system_status.cast.receivers.clone(),
         sounds: config.map(|c| c.sounds).unwrap_or_default(),
         hot_zones: settings::hot_zone_settings(config, shell),
         revision: settings_revision,

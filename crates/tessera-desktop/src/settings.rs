@@ -655,6 +655,10 @@ impl SoundConfig {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SettingsSnapshot {
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub cast: crate::cast::CastPreferences,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub receivers: Vec<crate::cast::ReceiverModes>,
     /// The perimeter mapping used by Settings, sheet shortcuts and banners.
     #[cfg_attr(feature = "serde", serde(default))]
     pub hot_zones: crate::hot_zone::HotZoneSettings,
@@ -679,6 +683,9 @@ pub struct SettingsSnapshot {
 #[cfg_attr(feature = "serde", serde(tag = "type"))]
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingsAction {
+    SetCastVideo {
+        preferences: crate::cast::CastPreferences,
+    },
     SetInput {
         config: tessera_primitives::input::InputConfig,
     },
@@ -754,6 +761,7 @@ impl SettingsAction {
             Self::SetDisplayTopology { .. } | Self::ConfirmDisplay => Ok(()),
             Self::SetDesktopPreferences { preferences } => preferences.validate(),
             Self::SetSounds { settings } => settings.validate(),
+            Self::SetCastVideo { preferences } => preferences.validate(),
             Self::SetIdle { settings } => settings.validate(),
             Self::SetHotZones {
                 bindings: Some(bindings),

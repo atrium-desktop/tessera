@@ -170,8 +170,8 @@ impl RtpPacketizer {
     /// `ts_stream` contains one or more 188-byte TS packets.
     /// Packets are grouped into chunks of up to `TS_PACKETS_PER_RTP` (7 * 188 = 1316 bytes).
     /// Each chunk is wrapped with an RTP header with payload type `MP2T_PAYLOAD_TYPE` (33)
-    /// and the access unit's 90 kHz `timestamp`.
-    /// `marker` is set on the last RTP packet of the access unit.
+    /// and a 90 kHz transmission timestamp. RFC 2250 section 2 reserves the
+    /// marker for clock discontinuities, not access unit boundaries.
     pub fn packetize_ts(&mut self, ts_stream: &[u8], timestamp: u32) -> Vec<Vec<u8>> {
         let mut packets = Vec::new();
         if ts_stream.is_empty() {
@@ -181,25 +181,28 @@ impl RtpPacketizer {
         // Align chunk size to 188-byte TS packet boundaries
         let aligned_chunk = (chunk_size / TS_PACKET_LEN).max(1) * TS_PACKET_LEN;
 
-        let mut offset = 0;
-        while offset < ts_stream.len() {
-            let end = (offset + aligned_chunk).min(ts_stream.len());
-            let is_last = end == ts_stream.len();
-            let mut packet = Vec::with_capacity(RTP_HEADER_LEN + (end - offset));
-            let header = RtpHeader {
-                payload_type: MP2T_PAYLOAD_TYPE,
-                marker: is_last,
-                sequence: self.sequence,
-                timestamp,
-                ssrc: self.ssrc,
-            };
-            header.write(&mut packet);
-            packet.extend_from_slice(&ts_stream[offset..end]);
-            self.sequence = self.sequence.wrapping_add(1);
-            packets.push(packet);
-            offset = end;
-        }
+        packets.extend(
+            ts_stream
+                .chunks(aligned_chunk)
+                .map(|chunk| self.ts_datagram(chunk, timestamp)),
+        );
         packets
+    }
+
+    /// Build a single, already sized TS datagram at its scheduled send time.
+    pub(crate) fn ts_datagram(&mut self, chunk: &[u8], timestamp: u32) -> Vec<u8> {
+        let mut packet = Vec::with_capacity(RTP_HEADER_LEN + chunk.len());
+        RtpHeader {
+            payload_type: MP2T_PAYLOAD_TYPE,
+            marker: false,
+            sequence: self.sequence,
+            timestamp,
+            ssrc: self.ssrc,
+        }
+        .write(&mut packet);
+        packet.extend_from_slice(chunk);
+        self.sequence = self.sequence.wrapping_add(1);
+        packet
     }
 }
 
@@ -499,7 +502,7 @@ mod tests {
         assert_eq!(parsed.payload_type, MP2T_PAYLOAD_TYPE);
         assert_eq!(parsed.timestamp, 90_000);
         assert_eq!(parsed.ssrc, 0x1234_5678);
-        assert!(parsed.marker, "last packet of AU has marker set");
+        assert!(!parsed.marker, "continuous MP2T clock");
         assert_eq!(parsed.payload.len(), 188);
 
         let depacketizer = RtpDepacketizer::default();
@@ -527,7 +530,7 @@ mod tests {
 
         let p3 = RtpPacket::parse(&packets[2]).unwrap();
         assert_eq!(p3.sequence, 2);
-        assert!(p3.marker, "tail packet has marker");
+        assert!(!p3.marker, "end of a frame is not a clock discontinuity");
         assert_eq!(p3.payload.len(), TS_PACKET_LEN);
 
         let depacketizer = RtpDepacketizer::default();

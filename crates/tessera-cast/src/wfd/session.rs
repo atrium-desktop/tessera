@@ -23,6 +23,10 @@
 use super::parameters::{SourceParameters, TriggerMethod};
 use super::rtsp::{Method, RtspMessage, StartLine};
 use super::trace::{Direction, Trace, describe_inbound};
+#[cfg(test)]
+use super::video::H264Profile;
+use super::video::{self, VideoMode};
+use tessera_desktop::cast::{Timing, VideoPolicy};
 
 /// The source RTP port named in the SETUP response. The media sender binds this
 /// exact port and the local address of the RTSP connection, because a sink may
@@ -68,11 +72,17 @@ pub struct WfdSourceSession {
     sink_client_rtp_ports: Option<String>,
     sink_audio_codecs: Option<String>,
     audio_enabled: bool,
+    pub(crate) policy: VideoPolicy,
+    pub(crate) timings: Vec<Timing>,
+    preferred_video: Option<String>,
+    incompatible: bool,
 }
 
 impl WfdSourceSession {
     pub fn new(parameters: SourceParameters) -> Self {
         Self {
+            preferred_video: (parameters.video_formats != crate::session::VALIDATED_VIDEO_FORMATS)
+                .then(|| parameters.video_formats.clone()),
             parameters,
             phase: Phase::AwaitingOptions,
             trace: Trace::new(),
@@ -80,6 +90,9 @@ impl WfdSourceSession {
             sink_client_rtp_ports: None,
             sink_audio_codecs: None,
             audio_enabled: false,
+            policy: Default::default(),
+            timings: Vec::new(),
+            incompatible: false,
         }
     }
 
@@ -106,10 +119,19 @@ impl WfdSourceSession {
                 self.sink_rtp_port = Some(port);
             }
         }
-        if let Some(video) = parameters.get("wfd_video_formats")
-            && let Some(selected) = negotiate_video_formats(video, &self.parameters.video_formats)
+        if let Some(caps) = parameters.get("wfd_video_formats")
+            && matches!(self.phase, Phase::AwaitingOptions | Phase::Negotiating)
         {
-            self.parameters.video_formats = selected;
+            // Repeated capability reports must always use the original preference.
+            if let Some(selection) =
+                video::negotiate(caps, self.preferred_video.as_deref(), self.policy)
+            {
+                self.parameters.video_formats = selection.wire;
+                self.timings = selection.timings;
+                self.incompatible = false;
+            } else {
+                self.incompatible = true;
+            }
         }
         if let Some(codec) = parameters.get("wfd_audio_codecs") {
             self.sink_audio_codecs = Some(codec.clone());
@@ -119,6 +141,11 @@ impl WfdSourceSession {
                 self.parameters.audio_codecs = aac;
             }
         }
+    }
+
+    /// Resolve the selected format, never a mode guessed from a sink capability mask.
+    pub(crate) fn video_mode(&self) -> Option<VideoMode> {
+        video::selected(&self.parameters.video_formats)
     }
 
     pub fn phase(&self) -> Phase {
@@ -137,6 +164,9 @@ impl WfdSourceSession {
     /// The M4 body: the source parameters, echoing `wfd_client_rtp_ports` if the
     /// sink advertised one in M3.
     pub fn parameters_body(&self) -> Result<Vec<u8>, super::parameters::ParameterError> {
+        if self.incompatible {
+            return Err(super::parameters::ParameterError::NoCommonVideoMode);
+        }
         let mut map = self.parameters.to_map()?;
         if let Some(ports) = &self.sink_client_rtp_ports {
             map.insert("wfd_client_rtp_ports".to_owned(), ports.clone());
@@ -146,6 +176,9 @@ impl WfdSourceSession {
 
     /// The M5 body: the source parameters plus the SETUP trigger.
     pub fn parameters_trigger_body(&self) -> Result<Vec<u8>, super::parameters::ParameterError> {
+        if self.incompatible {
+            return Err(super::parameters::ParameterError::NoCommonVideoMode);
+        }
         self.parameters.to_trigger_body()
     }
 
@@ -182,6 +215,22 @@ impl WfdSourceSession {
             return (outbound, effects);
         };
 
+        let parsed = match method {
+            Method::SetParameter => message.parameters().inspect(|parameters| {
+                self.absorb_parameters(parameters);
+            }),
+            _ => Ok(Default::default()),
+        };
+        if self.incompatible {
+            self.phase = Phase::Terminated;
+            let response = reply_with_reason(cseq, 406, "Not Acceptable", Vec::new());
+            self.trace.record(
+                Direction::SourceToSink,
+                response.clone(),
+                vec!["no common video mode".into()],
+            );
+            return (vec![response], vec![Effect::Terminate]);
+        }
         match method {
             Method::Options => {
                 self.phase = if self.phase == Phase::AwaitingOptions {
@@ -215,11 +264,9 @@ impl WfdSourceSession {
                 }
             }
             Method::SetParameter => {
-                let parsed = message.parameters();
                 outbound.push(reply(cseq, Vec::new(), Vec::new()));
                 match parsed {
                     Ok(parameters) => {
-                        self.absorb_parameters(&parameters);
                         if let Some(trigger) = parameters.get("wfd_trigger_method") {
                             match TriggerMethod::parse(trigger) {
                                 Some(TriggerMethod::Setup) => {
@@ -401,73 +448,6 @@ fn status_reply(
             message
         }
     }
-}
-
-/// Select a mutually supported `wfd_video_formats` string from the sink's M3
-/// advertisement.
-///
-/// If the caller's configured `preferred` format already intersects the sink's
-/// advertised H.264 profile, level, and CEA resolution bitmap, it is kept as-is.
-/// Otherwise, a single profile, level, and CEA resolution bit (preferring
-/// 1080p30, then 720p30, 1080p60, 720p60, ...) supported by the sink is chosen.
-fn negotiate_video_formats(sink_value: &str, preferred: &str) -> Option<String> {
-    let (sink_profile, sink_level, sink_cea) = parse_h264_caps(sink_value)?;
-    if sink_profile == 0 || sink_level == 0 || sink_cea == 0 {
-        return None;
-    }
-    if let Some((pref_profile, pref_level, pref_cea)) = parse_h264_caps(preferred)
-        && (pref_profile & sink_profile) != 0
-        && (pref_level & sink_level) != 0
-        && (pref_cea & sink_cea) != 0
-    {
-        return None;
-    }
-
-    let profile = pick_bit_u8(sink_profile, &[0x01, 0x02])?;
-    let level = pick_bit_u8(sink_level, &[0x02, 0x04, 0x01, 0x08, 0x10])?;
-    let cea = pick_bit_u32(
-        sink_cea,
-        &[
-            0x0000_0080, // 1920x1080p30
-            0x0000_0020, // 1280x720p30
-            0x0000_0100, // 1920x1080p60
-            0x0000_0040, // 1280x720p60
-            0x0000_4000, // 1920x1080p25
-            0x0000_1000, // 1280x720p25
-            0x0000_2000, // 1280x720p50
-            0x0000_0001, // 640x480p60
-        ],
-    )?;
-    Some(format!(
-        "00 00 {profile:02x} {level:02x} {cea:08x} 00000000 00000000 00 0000 0000 00 none none"
-    ))
-}
-
-fn parse_h264_caps(value: &str) -> Option<(u8, u8, u32)> {
-    let tokens: Vec<&str> = value.split_whitespace().collect();
-    if tokens.len() < 7 || tokens[0].eq_ignore_ascii_case("none") {
-        return None;
-    }
-    let profile = u8::from_str_radix(tokens[2], 16).ok()?;
-    let level = u8::from_str_radix(tokens[3], 16).ok()?;
-    let cea = u32::from_str_radix(tokens[4], 16).ok()?;
-    Some((profile, level, cea))
-}
-
-fn pick_bit_u8(mask: u8, preference: &[u8]) -> Option<u8> {
-    preference
-        .iter()
-        .copied()
-        .find(|bit| (mask & bit) != 0)
-        .or_else(|| (mask != 0).then(|| mask & mask.wrapping_neg()))
-}
-
-fn pick_bit_u32(mask: u32, preference: &[u32]) -> Option<u32> {
-    preference
-        .iter()
-        .copied()
-        .find(|bit| (mask & bit) != 0)
-        .or_else(|| (mask != 0).then(|| mask & mask.wrapping_neg()))
 }
 
 /// Extract the `AAC ...` codec descriptor from a comma-separated
@@ -872,16 +852,93 @@ mod tests {
     }
 
     #[test]
+    fn desktop_mode_tracks_the_format_sent_in_m4() {
+        let mut session = WfdSourceSession::new(SourceParameters::new(
+            crate::session::VALIDATED_VIDEO_FORMATS,
+        ));
+        assert_eq!(
+            session.video_mode(),
+            Some(VideoMode {
+                size: (1280, 720),
+                fps: 30,
+                profile: H264Profile::ConstrainedBaseline
+            })
+        );
+        for (mask, selected, size, fps) in [
+            ("00017380", "00000080", (1920, 1080), 30),
+            ("00004400", "00000400", (1280, 720), 25),
+            ("00001000", "00001000", (1920, 1080), 25),
+            ("00008000", "00008000", (1280, 720), 24),
+            ("00002000", "00002000", (1920, 1080), 50),
+        ] {
+            session.absorb_parameters(&std::collections::BTreeMap::from([(
+                "wfd_video_formats".into(),
+                format!("00 00 02 10 {mask} 00000000 00000000 00 0000 0000 11 none none"),
+            )]));
+            let body = String::from_utf8(session.parameters_body().unwrap()).unwrap();
+            assert!(body.contains(&format!("wfd_video_formats: 00 00 02 10 {selected} ")));
+            let mode = session.video_mode().unwrap();
+            assert_eq!((mode.size, mode.fps), (size, fps));
+            assert_eq!(mode.profile, H264Profile::High);
+        }
+    }
+
+    #[test]
+    fn a_previous_selection_is_not_a_user_preference() {
+        let mut session = WfdSourceSession::new(SourceParameters::new(
+            crate::session::VALIDATED_VIDEO_FORMATS,
+        ));
+        for (mask, width) in [("00000020", 1280), ("000000a0", 1920)] {
+            session.absorb_parameters(&std::collections::BTreeMap::from([(
+                "wfd_video_formats".into(),
+                format!("38 00 02 10 {mask} 00000000 00000000 00 0000 0000 00 none none"),
+            )]));
+            assert_eq!(session.video_mode().unwrap().size.0, width);
+        }
+    }
+
+    #[test]
+    fn incompatible_trigger_cannot_start_streaming() {
+        let mut session = session();
+        let body = b"wfd_video_formats: none\r\nwfd_trigger_method: SETUP\r\n";
+        let (_, effects) = session.on_message(&request(Method::SetParameter, 1, body.to_vec()));
+        assert!(matches!(effects.as_slice(), [Effect::Terminate]));
+        assert!(session.parameters_body().is_err());
+        assert!(session.parameters_trigger_body().is_err());
+    }
+
+    #[test]
+    fn ambiguous_or_unsupported_formats_have_no_desktop_mode() {
+        for format in [
+            "none",
+            "38 00 01 01 000000a0 00000000 00000000",
+            "38 00 01 01 00000020 00000001 00000000",
+            "38 00 01 01 00004000 00000000 00000000",
+            "38 00 01 01 80000000 00000000 00000000",
+        ] {
+            let session = WfdSourceSession::new(SourceParameters::new(format));
+            assert_eq!(session.video_mode(), None);
+        }
+    }
+
+    #[test]
     fn video_formats_negotiates_sink_supported_mode_when_preferred_is_unsupported() {
         // Redmi Smart TV A75 advertises CHP/3.2 with 1080p30 (0x80) and no 720p30 (0x20).
         let sink_caps = "00 00 02 02 00017380 00000000 00000000 00 0000 0000 11 none none";
         let default_720p = "38 00 01 01 00000020 00000000 00000000 00 0000 0000 00 none none";
         assert_eq!(
-            negotiate_video_formats(sink_caps, default_720p).as_deref(),
+            video::negotiate(sink_caps, Some(default_720p), VideoPolicy::default())
+                .map(|s| s.wire)
+                .as_deref(),
             Some("00 00 02 02 00000080 00000000 00000000 00 0000 0000 00 none none")
         );
         // When the preferred format already intersects the sink's advertisement, keep it.
         let skyworth_caps = "38 00 01 01 f9cf94a0 00000000 00000000 00 0000 0000 00 none none";
-        assert_eq!(negotiate_video_formats(skyworth_caps, default_720p), None);
+        assert!(
+            video::negotiate(skyworth_caps, Some(default_720p), VideoPolicy::default())
+                .unwrap()
+                .wire
+                .contains(" 00000020 ")
+        );
     }
 }

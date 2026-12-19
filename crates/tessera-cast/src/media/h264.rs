@@ -81,7 +81,15 @@ impl<R: Read> H264AccessUnitReader<R> {
                     let nal_type = self.buffer[nal_header_idx] & 0x1f;
                     let is_vcl = (1..=5).contains(&nal_type);
 
-                    if has_vcl && (nal_type == 7 || nal_type == 9 || is_vcl) {
+                    // A prefix SEI belongs to the following picture. For the
+                    // progressive VA-API slices, first_mb_in_slice uses unsigned Exp-Golomb coding.
+                    // Zero starts with a one bit. Later slices start with zero.
+                    let first_slice = matches!(nal_type, 1 | 2 | 5)
+                        && self
+                            .buffer
+                            .get(nal_header_idx + 1)
+                            .is_some_and(|b| b & 0x80 != 0);
+                    if has_vcl && (matches!(nal_type, 6..=9 | 14..=18) || first_slice) {
                         return Some(idx);
                     }
 
@@ -102,6 +110,16 @@ impl<R: Read> H264AccessUnitReader<R> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn prefix_sei_starts_the_next_picture_and_secondary_slices_stay_together() {
+        let first = [0, 0, 1, 0x65, 0x80, 0, 0, 1, 0x65, 0x40];
+        let second = [0, 0, 0, 1, 6, 0x80, 0, 0, 1, 0x41, 0x80];
+        let mut reader = H264AccessUnitReader::new(Cursor::new([&first[..], &second].concat()));
+        assert_eq!(reader.next_access_unit().unwrap().unwrap(), first);
+        assert_eq!(reader.next_access_unit().unwrap().unwrap(), second);
+        assert!(reader.next_access_unit().unwrap().is_none());
+    }
 
     #[test]
     fn reader_splits_annex_b_stream_into_access_units() {

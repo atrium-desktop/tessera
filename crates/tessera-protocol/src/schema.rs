@@ -169,7 +169,10 @@ use crate::journal::{JournalEntry, JournalSnapshot};
 /// and three-tier interactive picking (`PickKind::Workspace`, `PickResult::Workspace`).
 /// Version 46 (ADR-0328) adds explicit persistence opt-in (`remember_label` and
 /// `ConfirmPickResult::ConfirmedAndRemember`) to `Request::PickConfirm`.
-pub const PROTOCOL_VERSION: u32 = 47;
+/// Version 47 (ADR-0329) adds the flight recorder.
+/// Version 48 (ADR-0330) adds receiver-aware video settings.
+pub const PROTOCOL_VERSION: u32 = 48;
+pub const CAST_VIDEO_SETTINGS_VERSION: u32 = 48;
 pub const WORKSPACE_STREAM_VERSION: u32 = 45;
 pub const SOUND_SETTINGS_VERSION: u32 = 44;
 pub const WORKSPACE_AUTHORITY_VERSION: u32 = 43;
@@ -914,11 +917,28 @@ pub fn system_action_capability(action: &SystemAction) -> ActorCapability {
     }
 }
 
+/// Keep request admission and journal delivery on the same wire boundary.
+pub fn check_settings_version(action: &SettingsAction, version: u32) -> Result<(), String> {
+    let (name, required) = match action {
+        SettingsAction::SetHotZones { .. } => ("Hot zone", 39),
+        SettingsAction::SetSounds { .. } => ("Sound", SOUND_SETTINGS_VERSION),
+        SettingsAction::SetCastVideo { .. } => ("Cast video", CAST_VIDEO_SETTINGS_VERSION),
+        _ => return Ok(()),
+    };
+    if version < required {
+        return Err(format!(
+            "{name} settings require protocol version {required}"
+        ));
+    }
+    Ok(())
+}
+
 /// Map a [`SettingsAction`] onto its exact orthogonal [`ActorCapability`].
 pub fn settings_action_capability(action: &SettingsAction) -> ActorCapability {
     match action {
         SettingsAction::SetInput { .. } => ActorCapability::WriteSettingsInput,
-        SettingsAction::SetDisplay { .. }
+        SettingsAction::SetCastVideo { .. }
+        | SettingsAction::SetDisplay { .. }
         | SettingsAction::SetDisplayTopology { .. }
         | SettingsAction::ConfirmDisplay => ActorCapability::WriteSettingsDisplay,
         SettingsAction::SetDesktopPreferences { .. } => ActorCapability::WriteSettingsPreferences,

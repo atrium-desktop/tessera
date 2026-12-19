@@ -49,6 +49,9 @@ struct capture_state {
     uint32_t dst_h;
     uint32_t fps;
     int64_t bitrate;
+    int profile;
+    bool framed;
+    bool vbr;
     const char *vaapi_device;
 
     struct pw_main_loop *loop;
@@ -222,10 +225,12 @@ static int init_vaapi_and_encoder(struct capture_state *st) {
     st->enc_ctx->framerate = (AVRational){(int)st->fps, 1};
     st->enc_ctx->pix_fmt = AV_PIX_FMT_VAAPI;
     st->enc_ctx->hw_frames_ctx = av_buffer_ref(st->hw_frames_ctx);
-    st->enc_ctx->profile = AV_PROFILE_H264_MAIN;
+    st->enc_ctx->profile = st->profile;
     st->enc_ctx->gop_size = (int)st->fps;
     st->enc_ctx->max_b_frames = 0;
-    st->enc_ctx->bit_rate = st->bitrate;
+    /* Keep the peak budget for motion, without padding mostly static
+     * desktop frames to the peak and blocking the PipeWire loop on stdout. */
+    st->enc_ctx->bit_rate = st->vbr ? st->bitrate * 5 / 8 : st->bitrate;
     st->enc_ctx->rc_max_rate = st->bitrate;
     st->enc_ctx->rc_buffer_size = (int)(st->bitrate / 4);
     st->enc_ctx->colorspace = AVCOL_SPC_BT709;
@@ -234,8 +239,9 @@ static int init_vaapi_and_encoder(struct capture_state *st) {
     st->enc_ctx->color_range = AVCOL_RANGE_MPEG;
     /* Do NOT set AV_CODEC_FLAG_GLOBAL_HEADER so SPS/PPS are emitted inline in Annex-B. */
 
-    if (av_opt_set(st->enc_ctx->priv_data, "rc_mode", "CBR", 0) < 0) {
-        fprintf(stderr, "tessera-cast-capture: warning: failed to set h264_vaapi rc_mode=CBR\n");
+    const char *rc_mode = st->vbr ? "VBR" : "CBR";
+    if (av_opt_set(st->enc_ctx->priv_data, "rc_mode", rc_mode, 0) < 0) {
+        fprintf(stderr, "tessera-cast-capture: warning: failed to set h264_vaapi rc_mode=%s\n", rc_mode);
     }
     if (av_opt_set(st->enc_ctx->priv_data, "async_depth", "1", 0) < 0) {
         fprintf(stderr, "tessera-cast-capture: warning: failed to set h264_vaapi async_depth=1\n");
@@ -439,7 +445,12 @@ static bool drain_encoded_packets(struct capture_state *st) {
             fprintf(stderr, "tessera-cast-capture: avcodec_receive_packet failed: %s\n", errbuf);
             return false;
         }
-        bool ok = write_all(STDOUT_FILENO, st->pkt->data, (size_t)st->pkt->size);
+        /* Preserve AVPacket boundaries for live casting. A raw Annex-B
+         * consumer has to wait for the next picture to find the end. */
+        uint32_t len = (uint32_t)st->pkt->size;
+        uint8_t prefix[4] = {len >> 24, len >> 16, len >> 8, len};
+        bool ok = (!st->framed || write_all(STDOUT_FILENO, prefix, sizeof(prefix))) &&
+                  write_all(STDOUT_FILENO, st->pkt->data, len);
         av_packet_unref(st->pkt);
         if (!ok) {
             /* Downstream closed stdout pipe: clean shutdown. */
@@ -860,6 +871,7 @@ int tessera_cast_capture_main(int argc, const char *const *argv) {
     st.vpp_ctx = VA_INVALID_ID;
     st.vaapi_device = "/dev/dri/renderD128";
     st.bitrate = 4000000;
+    st.profile = AV_PROFILE_H264_MAIN;
     st.fps = 30;
     st.dst_w = 1920;
     st.dst_h = 1080;
@@ -887,6 +899,19 @@ int tessera_cast_capture_main(int argc, const char *const *argv) {
                 fprintf(stderr, "tessera-cast-capture: invalid or missing --fps value (1..120)\n");
                 return 1;
             }
+        } else if (strcmp(argv[i], "--vbr") == 0) {
+            st.vbr = true;
+        } else if (strcmp(argv[i], "--framed") == 0) {
+            st.framed = true;
+        } else if (strcmp(argv[i], "--profile") == 0) {
+            if (++i < argc && strcmp(argv[i], "constrained_baseline") == 0) {
+                st.profile = AV_PROFILE_H264_CONSTRAINED_BASELINE;
+            } else if (i < argc && strcmp(argv[i], "high") == 0) {
+                st.profile = AV_PROFILE_H264_HIGH;
+            } else {
+                fprintf(stderr, "tessera-cast-capture: expected --profile constrained_baseline|high\n");
+                return 1;
+            }
         } else if (strcmp(argv[i], "--device") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "tessera-cast-capture: missing --device value\n");
@@ -909,7 +934,7 @@ int tessera_cast_capture_main(int argc, const char *const *argv) {
     if (!has_node) {
         fprintf(stderr,
                 "usage: tessera-cast-capture --node <id> [--width <w>] [--height <h>] "
-                "[--fps <fps>] [--device <drm-node>] [--bitrate <bps>]\n");
+                "[--fps <fps>] [--framed] [--vbr] [--profile constrained_baseline|high] [--device <drm-node>] [--bitrate <bps>]\n");
         return 1;
     }
 

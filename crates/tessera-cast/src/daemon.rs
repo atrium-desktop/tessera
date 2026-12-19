@@ -14,7 +14,7 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -29,18 +29,25 @@ use tessera_desktop::system::{
 use crate::session::{self, MediaSource, Radio, SessionEvent, SessionOptions};
 
 /// Bumped whenever [`Request`] or [`Event`] changes shape.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// A command from a client.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Request {
-    Hello { version: u32 },
+    Hello {
+        version: u32,
+    },
     Subscribe,
     StartDiscovery,
     StopDiscovery,
-    Connect { sink: String },
-    Disconnect { session: u64 },
+    Connect {
+        sink: String,
+        video: tessera_desktop::cast::VideoPolicy,
+    },
+    Disconnect {
+        session: u64,
+    },
     Shutdown,
 }
 
@@ -148,11 +155,36 @@ struct SessionHandle {
     stop: Arc<AtomicBool>,
 }
 
+struct Subscriber {
+    socket: UnixStream,
+    events: mpsc::SyncSender<Event>,
+}
+
+impl Subscriber {
+    // Never wait for a slow reader while holding the daemon state lock.
+    // A disconnected client can resubscribe for a fresh snapshot.
+    fn publish(&self, status: &CastStatus) -> bool {
+        if self
+            .events
+            .try_send(Event::Status {
+                status: status.clone(),
+            })
+            .is_err()
+        {
+            let _ = self.socket.shutdown(std::net::Shutdown::Both);
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Default)]
 struct DaemonState {
     status: CastStatus,
-    subscribers: Vec<Sender<Event>>,
+    subscribers: Vec<Arc<Subscriber>>,
     discovery_stop: Option<Arc<AtomicBool>>,
     session: Option<SessionHandle>,
+    rates: std::collections::BTreeMap<String, (tessera_desktop::cast::Priority, u8)>,
     next_session: u64,
 }
 
@@ -190,10 +222,7 @@ pub fn run(options: DaemonOptions) -> Result<(), String> {
 
     let state = Arc::new(Mutex::new(DaemonState {
         status,
-        subscribers: Vec::new(),
-        discovery_stop: None,
-        session: None,
-        next_session: 0,
+        ..Default::default()
     }));
     let options = Arc::new(options);
 
@@ -262,19 +291,33 @@ fn handle_client(
     let Ok(mut writer) = stream.try_clone() else {
         return;
     };
-    let (tx, rx) = mpsc::channel::<Event>();
+    if writer
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .is_err()
+    {
+        return;
+    }
+    let (tx, rx) = mpsc::sync_channel::<Event>(16);
     let writer_thread = thread::spawn(move || {
         for event in rx {
             if write_frame(&mut writer, &event).is_err() {
+                let _ = writer.shutdown(std::net::Shutdown::Both);
                 break;
             }
         }
     });
 
-    let mut reader = stream;
+    let client = Arc::new(Subscriber {
+        socket: stream,
+        events: tx,
+    });
+    let tx = &client.events;
+    let mut reader = &client.socket;
+    let mut ready = false;
+    let mut subscribed = false;
     while let Ok(Some(request)) = read_frame::<_, Request>(&mut reader) {
         match request {
-            Request::Hello { version } => {
+            Request::Hello { version } if !ready => {
                 let _ = tx.send(Event::HelloAck {
                     version: PROTOCOL_VERSION,
                     video_formats_configured: !options.video_formats.trim().is_empty(),
@@ -285,28 +328,31 @@ fn handle_client(
                             "protocol version {version} does not match this service ({PROTOCOL_VERSION})"
                         ),
                     });
+                    break;
                 }
+                ready = true;
+            }
+            Request::Hello { .. } => break,
+            _ if !ready => {
+                let _ = tx.send(Event::Error {
+                    message: "expected Hello before commands".into(),
+                });
+                break;
             }
             Request::Subscribe => {
-                let status = {
+                if !subscribed {
                     let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-                    let status = state.status.clone();
-                    state.subscribers.retain(|subscriber| {
-                        subscriber
-                            .send(Event::Status {
-                                status: status.clone(),
-                            })
-                            .is_ok()
-                    });
-                    state.subscribers.push(tx.clone());
-                    status
-                };
-                let _ = tx.send(Event::Status { status });
+                    if !client.publish(&state.status) {
+                        break;
+                    }
+                    state.subscribers.push(client.clone());
+                    subscribed = true;
+                }
             }
             Request::StartDiscovery => start_discovery(&state, &options),
             Request::StopDiscovery => stop_discovery(&state),
-            Request::Connect { sink } => {
-                if let Err(message) = connect(&state, &options, sink) {
+            Request::Connect { sink, video } => {
+                if let Err(message) = connect(&state, &options, sink, video) {
                     let _ = tx.send(Event::Error { message });
                 }
             }
@@ -329,20 +375,14 @@ fn handle_client(
         }
     }
 
-    // Drop this connection's subscription; the writer ends when the channel
-    // closes.
-    {
-        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-        let status = state.status.clone();
-        state.subscribers.retain(|subscriber| {
-            subscriber
-                .send(Event::Status {
-                    status: status.clone(),
-                })
-                .is_ok()
-        });
+    if subscribed {
+        state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .subscribers
+            .retain(|subscriber| !Arc::ptr_eq(subscriber, &client));
     }
-    drop(tx);
+    drop(client);
     let _ = writer_thread.join();
 }
 
@@ -500,11 +540,29 @@ fn stop_discovery(state: &Arc<Mutex<DaemonState>>) {
     broadcast(&mut guard);
 }
 
+// VA-API streams keep a stable rate contract until the next handshake.
+// Ignore short samples. Back off at 1% blocked frames and recover gradually.
+fn next_peak(peak: u8, frames: u64, slow_sends: u64, excess_periods: u64) -> u8 {
+    let blocked = slow_sends.max(excess_periods);
+    if frames < 300 {
+        peak
+    } else if blocked.saturating_mul(100) >= frames {
+        (peak * 3 / 4).max(2)
+    } else if blocked == 0 {
+        (peak + 1).min(8)
+    } else {
+        peak
+    }
+}
+
 fn connect(
     state: &Arc<Mutex<DaemonState>>,
     options: &DaemonOptions,
     sink_id: String,
+    mut video: tessera_desktop::cast::VideoPolicy,
 ) -> Result<(), String> {
+    video.validate()?;
+    let automatic_rate = video.peak_mbps.is_none();
     if options.video_formats.trim().is_empty() {
         return Err(
             "no wfd_video_formats is configured for the cast service; start \
@@ -572,10 +630,20 @@ fn connect(
         (id, sink, stop)
     };
 
+    if automatic_rate {
+        let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((priority, peak)) = guard.rates.get(&sink.id)
+            && *priority == video.priority
+        {
+            video.peak_mbps = Some(*peak);
+        }
+    }
+    let mut current_peak = None;
     let session_options = SessionOptions {
+        video,
         bind: "0.0.0.0".to_owned(),
         control_port: options.control_port,
-        peer: Some(sink.id),
+        peer: Some(sink.id.clone()),
         radio: Radio::System,
         settle: options.settle,
         video_formats: options.video_formats.clone(),
@@ -615,8 +683,41 @@ fn connect(
                         // firewall note must not read as a blocker beside it.
                         guard.status.last_error = None;
                     }
-                    SessionEvent::Stats { frames_sent, .. } => {
+                    SessionEvent::Video {
+                        timings,
+                        selected,
+                        peak_mbps,
+                    } => {
+                        current_peak = Some(peak_mbps);
+                        let receivers = &mut guard.status.receivers;
+                        receivers.retain(|r| r.id != sink.id);
+                        let evicted = if receivers.len() >= 32 {
+                            Some(receivers.remove(0).id)
+                        } else {
+                            None
+                        };
+                        receivers.push(tessera_desktop::cast::ReceiverModes {
+                            id: sink.id.clone(),
+                            name: sink.name.clone(),
+                            timings,
+                            selected,
+                            peak_mbps,
+                        });
+                        if let Some(id) = evicted {
+                            guard.rates.remove(&id);
+                        }
+                    }
+                    SessionEvent::Stats {
+                        frames_sent,
+                        slow_sends,
+                        excess_periods,
+                        ..
+                    } => {
                         session.frames_sent = frames_sent;
+                        if automatic_rate && let Some(peak) = current_peak {
+                            let next = next_peak(peak, frames_sent, slow_sends, excess_periods);
+                            guard.rates.insert(sink.id.clone(), (video.priority, next));
+                        }
                     }
                     SessionEvent::Stopped(_) => {
                         session.state = CastSessionState::Stopping;
@@ -688,14 +789,9 @@ fn disconnect(state: &Arc<Mutex<DaemonState>>, session_id: u64) {
 }
 
 fn broadcast(state: &mut DaemonState) {
-    let status = state.status.clone();
-    state.subscribers.retain(|subscriber| {
-        subscriber
-            .send(Event::Status {
-                status: status.clone(),
-            })
-            .is_ok()
-    });
+    state
+        .subscribers
+        .retain(|subscriber| subscriber.publish(&state.status));
 }
 
 fn bind_socket(path: &Path) -> io::Result<UnixListener> {
@@ -724,9 +820,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn subscriptions_are_unique_and_end_on_eof() {
+        let state = Arc::new(Mutex::new(DaemonState::default()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let connect_client = || {
+            let (client, server) = UnixStream::pair().unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let state = state.clone();
+            let shutdown = shutdown.clone();
+            let worker =
+                thread::spawn(move || handle_client(server, state, Arc::default(), shutdown));
+            (client, worker)
+        };
+        let (mut client, worker) = connect_client();
+        write_frame(&mut client, &Request::Shutdown).unwrap();
+        assert!(matches!(
+            read_frame(&mut client).unwrap(),
+            Some(Event::Error { .. })
+        ));
+        worker.join().unwrap();
+        assert!(!shutdown.load(Ordering::Relaxed));
+
+        let (mut client, worker) = connect_client();
+        for request in [
+            Request::Hello {
+                version: PROTOCOL_VERSION,
+            },
+            Request::Subscribe,
+            Request::Subscribe,
+        ] {
+            write_frame(&mut client, &request).unwrap();
+        }
+        assert!(matches!(
+            read_frame(&mut client).unwrap(),
+            Some(Event::HelloAck { .. })
+        ));
+        assert!(matches!(
+            read_frame(&mut client).unwrap(),
+            Some(Event::Status { .. })
+        ));
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(read_frame::<_, Event>(&mut client).unwrap().is_none());
+        worker.join().unwrap();
+        assert!(state.lock().unwrap().subscribers.is_empty());
+    }
+
+    #[test]
+    fn automatic_rate_accounts_for_long_stalls_and_sample_size() {
+        assert_eq!(next_peak(3, 1265, 12, 22), 2);
+        assert_eq!(next_peak(4, 299, 10, 80), 4);
+        assert_eq!(next_peak(4, 300, 3, 0), 3);
+        assert_eq!(next_peak(2, 300, 4, 8), 2);
+        assert_eq!(next_peak(4, 300, 1, 0), 4);
+        assert_eq!(next_peak(4, 300, 0, 0), 5);
+        assert_eq!(next_peak(8, 300, 0, 0), 8);
+    }
+
+    #[test]
     fn frames_round_trip_and_a_clean_eof_is_none() {
         let mut buffer = Vec::new();
         let request = Request::Connect {
+            video: Default::default(),
             sink: "peer-1".to_owned(),
         };
         write_frame(&mut buffer, &request).expect("write frame");
@@ -735,7 +891,7 @@ mod tests {
         let decoded: Option<Request> = read_frame(&mut cursor).expect("read frame");
         assert!(matches!(
             decoded,
-            Some(Request::Connect { sink }) if sink == "peer-1"
+            Some(Request::Connect { sink, .. }) if sink == "peer-1"
         ));
         assert!(
             read_frame::<_, Request>(&mut cursor)

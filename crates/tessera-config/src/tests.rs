@@ -2577,3 +2577,48 @@ fn sound_edit_round_trips_every_gate_and_invalid_gain_never_commits() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn cast_video_edit_is_atomic_scoped_and_round_trips_device_keys() {
+    use tessera_desktop::cast::{CastPreferences, Priority, Timing, VideoPolicy};
+    let path = temp_config_path("cast-video");
+    let mut preferences = CastPreferences::default();
+    let id = "00:11:22:33:44:55";
+    preferences.devices.insert(
+        id.into(),
+        VideoPolicy {
+            priority: Priority::Motion,
+            timing: Some(Timing {
+                width: 1280,
+                height: 720,
+                fps: 60,
+            }),
+            peak_mbps: Some(5),
+        },
+    );
+    let store = ConfigStore::new(&path);
+    for input in ["", "[cast]\naudio = true\n", "cast = { audio = true }\n"] {
+        std::fs::write(&path, format!("schema_version = 2\n# preserved\n{input}")).unwrap();
+        store
+            .apply(ConfigEdit::SetCastVideo {
+                preferences: preferences.clone(),
+            })
+            .unwrap();
+        let config = load(&path).unwrap().unwrap();
+        assert_eq!(config.cast.video, preferences);
+        assert_eq!(config.cast.audio, !input.is_empty());
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(before.contains("# preserved"));
+        let mut invalid = preferences.clone();
+        invalid.default.peak_mbps = Some(0);
+        assert!(
+            store
+                .apply(ConfigEdit::SetCastVideo {
+                    preferences: invalid
+                })
+                .is_err()
+        );
+        assert_eq!(before, std::fs::read_to_string(&path).unwrap());
+    }
+    std::fs::remove_file(path).unwrap();
+}

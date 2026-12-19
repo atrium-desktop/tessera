@@ -496,7 +496,7 @@ accept inbound tcp/`control_port` on the P2P interface.
 ```toml
 [cast]
 # Validated end-to-end against the reference Skyworth A3F: CEA 720p30.
-# Override for a sink that does not offer 720p30.
+# Fallback when the receiver omits video capabilities.
 video_formats = "38 00 01 01 00000020 00000000 00000000 00 0000 0000 00 none none"
 # "desktop" (ScreenCast portal + VA-API) or "pattern" (test pattern).
 source = "desktop"
@@ -532,6 +532,22 @@ session_timeout_seconds = 60
 | `rtp_port` | `19000` | 1024..=65535. |
 | `settle_seconds` | `4` | 0..=60. |
 | `session_timeout_seconds` | `60` | 1..=600. |
+
+Open `tessera-settings cast` to set a default or override a receiver after
+connecting. Changes apply to the next connection. Each override replaces the
+whole default policy. Omit `peak_mbps` for automatic rate adjustment, or
+choose 1–20 Mbit/s. Omit `timing` to follow the priority. An unavailable saved
+timing falls back to the priority. See [ADR-0330](../adr/0330-miracast-video-policy.md).
+
+```toml
+[cast.video.default]
+priority = "auto" # auto, quality, motion, low-latency
+
+[cast.video.devices."02:00:00:00:00:01"]
+priority = "low-latency"
+timing = { width = 1280, height = 720, fps = 60 }
+peak_mbps = 3
+```
 
 The source-driven path always includes `wfd_trigger_method: SETUP` in M5 and
 answers the sink's `SETUP` with a `Transport` header; there is no separate

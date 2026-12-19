@@ -135,8 +135,13 @@ pub fn record_screen(
     //    remuxing its Annex-B H.264 stream with `-c:v copy` (zero CPU frame copies).
     let start_time = Instant::now();
     let (mut capture_child, mut encode_child, pump_thread) = if let Some((helper, candidate)) =
-        super::desktop::spawn_dmabuf_helper(node_id, width, height, options.fps, Some(8_000_000))
-    {
+        super::desktop::spawn_dmabuf_helper(
+            node_id,
+            width,
+            height,
+            options.fps,
+            super::desktop::HelperOutput::Recording { bitrate: 8_000_000 },
+        ) {
         match spawn_dmabuf_remuxer(helper, options.fps, &options.output_path, options.duration) {
             Ok((helper, muxer, pump)) => {
                 log::info!(

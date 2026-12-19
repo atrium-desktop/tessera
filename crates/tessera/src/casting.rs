@@ -107,12 +107,40 @@ impl CastHandle {
         let _ = self.commands.try_send(Request::StopDiscovery);
     }
 
-    pub fn connect(&self, sink: String) {
-        let _ = self.commands.try_send(Request::Connect { sink });
+    pub fn connect(&self, sink: String, video: tessera_desktop::cast::VideoPolicy) {
+        let _ = self.commands.try_send(Request::Connect { sink, video });
     }
 
     pub fn disconnect(&self, session: u64) {
         let _ = self.commands.try_send(Request::Disconnect { session });
+    }
+}
+
+/// A per-user daemon can outlive the compositor across an upgrade.
+fn negotiate_service(stream: &mut UnixStream) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    daemon::write_frame(
+        stream,
+        &Request::Hello {
+            version: daemon::PROTOCOL_VERSION,
+        },
+    )?;
+    match daemon::read_frame(stream)? {
+        Some(Event::HelloAck {
+            version: daemon::PROTOCOL_VERSION,
+            ..
+        }) => stream.set_read_timeout(None),
+        Some(Event::HelloAck { version, .. }) => Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            format!(
+                "cast service protocol {version} incompatible with {}",
+                daemon::PROTOCOL_VERSION
+            ),
+        )),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "missing cast service handshake",
+        )),
     }
 }
 
@@ -165,6 +193,18 @@ fn run_client(
             }
         };
 
+        let mut stream = stream;
+        if let Err(error) = negotiate_service(&mut stream) {
+            {
+                let mut status = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                status.service = CastServiceState::Unavailable;
+                status.discovery = CastDiscovery::Idle;
+                status.sessions.clear();
+                status.last_error = Some(error.to_string());
+            }
+            std::thread::sleep(RECONNECT_DELAY);
+            continue;
+        }
         let Ok(mut writer) = stream.try_clone() else {
             continue;
         };
@@ -181,12 +221,6 @@ fn run_client(
                 }
             }
         });
-        let _ = daemon::write_frame(
-            &mut writer,
-            &Request::Hello {
-                version: daemon::PROTOCOL_VERSION,
-            },
-        );
         let _ = daemon::write_frame(&mut writer, &Request::Subscribe);
         {
             let mut status = snapshot.lock().unwrap_or_else(|e| e.into_inner());
@@ -239,6 +273,9 @@ fn spawn_daemon(socket: &Path, options: &CastServiceOptions) -> Option<Child> {
     command
         .arg("--socket")
         .arg(socket)
+        // An explicit empty value disables sessions. Omitting it restores the daemon default.
+        .arg("--video-formats")
+        .arg(&options.video_formats)
         .arg("--source")
         .arg(match options.source {
             MediaSource::Desktop => "desktop",
@@ -265,9 +302,6 @@ fn spawn_daemon(socket: &Path, options: &CastServiceOptions) -> Option<Child> {
         .arg(options.settle.as_secs().to_string())
         .arg("--timeout")
         .arg(options.session_timeout.as_secs().to_string());
-    if !options.video_formats.trim().is_empty() {
-        command.arg("--video-formats").arg(&options.video_formats);
-    }
     if options.audio {
         command.arg("--audio");
     }
@@ -291,6 +325,31 @@ fn apply_event(snapshot: &Arc<Mutex<CastStatus>>, event: Event) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validate_daemon_version_before_sending_any_policy() {
+        for version in [1, daemon::PROTOCOL_VERSION] {
+            let (mut client, mut server) = UnixStream::pair().unwrap();
+            daemon::write_frame(
+                &mut server,
+                &Event::HelloAck {
+                    version,
+                    video_formats_configured: true,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                negotiate_service(&mut client).is_ok(),
+                version == daemon::PROTOCOL_VERSION
+            );
+            assert!(matches!(
+                daemon::read_frame::<_, Request>(&mut server).unwrap(),
+                Some(Request::Hello {
+                    version: daemon::PROTOCOL_VERSION
+                })
+            ));
+        }
+    }
 
     #[test]
     fn a_status_event_replaces_the_snapshot_and_an_error_is_named() {

@@ -272,9 +272,10 @@ the maintainer Miracast runbook (contributor documentation).
 
 ## 6. WFD parameters
 
-The WFD parameters are line-based `text/parameters`. The source **never invents**
-a packed `wfd_video_formats` bitfield; the validated 720p30 value is the default
-in `[cast]`, and a different sink should supply its own value from M4.
+The WFD parameters use line-based `text/parameters`. The source parses each
+receiver descriptor and selects one mode for M4. See
+[ADR-0330](../adr/0330-miracast-video-policy.md) for ranking and fallback.
+The values below show the original reference session.
 
 | Parameter | Source | Validated value / policy |
 |-----------|--------|--------------------------|
@@ -300,10 +301,13 @@ codec the source cannot encode), the session continues video-only with a named
 - **Desktop**: `org.freedesktop.portal.ScreenCast` (v6) → PipeWire → normalized
   720p/1080p path → VA-API H.264 (`VAEntrypointEncSlice` on
   `/dev/dri/renderD128`).
-- The source advertises 720p30 in `wfd_video_formats`; the desktop normalizes
-  the capture to a standard size and the encoder produces Annex-B access units.
-- `--fps` controls the frame pacing. Diagnostic tests often use `--fps 10` to
-  reduce the bitrate; the default and the Control Center use **30 fps**.
+- For a negotiated progressive CEA, VESA or HH mode,
+  the selected M4 format determines desktop size, frame rate and H.264 profile.
+  `--fps` controls pattern pacing and the desktop fallback for custom formats.
+- For live DMA-BUF capture the helper prefixes each encoded packet with its
+  four-byte big-endian length. The reader strips this header before muxing,
+  so it can send each access unit without waiting for the next picture.
+  Recording and the shared-memory path still use raw Annex B.
 - The pattern's single-IDR repetition has a much higher bitrate than a normal
   P-frame sequence and can expose sink decoder/audio behaviour that the desktop
   path does not. Use the desktop path for the final judgement.
@@ -314,7 +318,7 @@ codec the source cannot encode), the session continues video-only with a named
 |-----|---------|---------|
 | `0x0000` | PAT | every 100 ms and on the first frame |
 | `0x1000` | PMT | every 100 ms and on the first frame |
-| `0x0100` | H.264 video PES + PCR | every video access unit; PCR every 100 ms |
+| `0x0100` | H.264 video PES + PCR | every video access unit |
 | `0x0101` | AAC ADTS audio PES | groups of 8 AAC frames |
 | `0x0011` | SDT | present in the ffmpeg reference; **not emitted in production** (the reference TV reacted badly to our first SDT implementation; revisit only with a capture) |
 
@@ -322,22 +326,23 @@ The metadata choices are deliberate:
 
 - PAT/PMT every **100 ms** (matching the ffmpeg reference), not every second.
 - Video/audio PIDs `0x0100`/`0x0101` (matching the reference harness).
-- PCR on the video PID, every **100 ms** (every 3 frames at 30 fps, every frame
-  at 10 fps).
+- Each video PES carries a PCR on its first TS packet. An AVC access unit
+  delimiter precedes the parameter sets, SEI and slices for that picture.
 - PES header flags, PTS, and audio PES length match the ffmpeg reference
   (`0x80`, PTS-only, bounded audio PES).
 - Audio is grouped 8 ADTS frames per PES; one tiny PES per 21 ms frame can
   starve some Android audio decoders.
 - A tail TS packet reserves the adaptation-field bytes before choosing its
   payload; otherwise the stuffing calculation underflows.
-- The source starts the media timeline at **1.5 s** (`MEDIA_START_PTS`) to give
-  the sink decoder a lead; ffmpeg's reference starts around 1.4 s.
+- Video PTS leads PCR by **250 ms** (`MEDIA_START_PTS`). Audio uses the same
+  offset so the sender can group AAC frames before their presentation time.
 
 ### 7.3 RTP
 
 - One RTP flow carries the whole TS: payload type **33** (MPEG2-TS), 7 TS
-  packets (1316 bytes) per datagram, SSRC `0x1900_0000`, 90 kHz timestamps,
-  marker on the last packet of the access-unit group.
+  packets (1316 bytes) per datagram, SSRC `0x1900_0000`, 90 kHz transmission
+  timestamps. The marker stays clear during continuous transmission
+  ([RFC 2250 §2](https://www.rfc-editor.org/rfc/rfc2250#section-2)).
 - The source binds the media socket to the **RTSP local P2P address** and
   **port 19002** (the advertised `server_port`). The sink receives on 19000.
 - RTP packets are paced evenly across the frame interval. Bursting all packets
@@ -387,13 +392,14 @@ The metadata choices are deliberate:
 
 ### 7.6 Frame rate and bitrate
 
-- The default is 30 fps. The diagnostic runs used `--fps 10`; do not judge the
-  final frame rate from those. Measure the source's actual FPS as
-  `frames_sent / duration`, and restart `tessera-castd` after changing
-  `[cast] fps`.
-- Isolate the layer: run the **pattern** at 30 fps and the **desktop** at 30 fps
-  separately. If the pattern is smooth and the desktop is not, the bottleneck is
-  desktop capture/encode (`ScreenCast` portal, PipeWire, VA-API), not the radio.
+- Measure the delivered frame rate as `frames_sent / duration`. The live
+  DMA-BUF helper targets 2.5 Mbit/s with a 4 Mbit/s peak rate setting.
+  Actual traffic also includes the TS and RTP headers.
+- Set `RUST_LOG=info,tessera_cast::media::stream=debug` to check slow UDP
+  sends and RTSP processing. The stream summary counts picture intervals
+  longer than 1.5 frame periods. A long interval with a short source wait
+  can follow a blocked send. Compare the previous frame's timing before
+  attributing a stall to capture or encoding.
 - The station and P2P share airtime even when they use two channels. Moving the
   station to **Ethernet** or a second adapter frees the radio for P2P and also
   removes the ~6 s formation outage; this is the largest single win on the
@@ -411,9 +417,9 @@ The metadata choices are deliberate:
 - `tessera-castd` is a long-lived per-user service on
   `$XDG_RUNTIME_DIR/tessera-castd.sock` (mode `0600`). It owns discovery and
   sessions; it refuses to overwrite a non-socket path.
-- Wire format: 4-byte big-endian length + JSON, versioned. Requests:
-  `Hello`, `Subscribe`, `StartDiscovery`, `StopDiscovery`, `Connect { sink }`,
-  `Disconnect { session }`, `Shutdown`. Events: `HelloAck`, `Status`, `Error`.
+- The compositor negotiates [daemon protocol 2](../reference/tessera-cast.md#tessera-castd)
+  before subscribing. Each `Connect { sink, video }` carries the resolved
+  receiver policy. The daemon retains the last 32 receiver reports in memory.
 - A session stops discovery and waits for the radio before starting. The
   compositor `CastHandle` starts/supervises the daemon, reconnects, and publishes
   `CastStatus` snapshots.
@@ -425,41 +431,18 @@ The metadata choices are deliberate:
 
 ## 9. Configuration and commands
 
-```toml
-[cast]
-# Validated against the reference Skyworth A3F: CEA 720p30.
-video_formats = "38 00 01 01 00000020 00000000 00000000 00 0000 0000 00 none none"
-source = "desktop"       # "desktop" | "pattern"
-opening = "source"       # "source" | "sink"
-audio = false            # explicit opt-in
-audio_source = "system"  # "system" | "microphone"
-audio_bitrate_kbps = 128
-fps = 30
-control_port = 7236
-rtp_port = 19000
-settle_seconds = 4
-session_timeout_seconds = 60
-```
+The [cast configuration reference](../reference/config.md#cast) lists defaults,
+validation limits and examples. Two changes take effect at different times.
 
-| Setting | Default | Meaning |
-|---------|---------|---------|
-| `video_formats` | validated 720p30 | packed WFD value; override from a sink's M4 for another sink |
-| `source` | `desktop` | ScreenCast/VA-API or the test pattern |
-| `opening` | `source` | source-driven exchange (reference TV) or sink-first |
-| `audio` | `false` | opt-in system/microphone audio |
-| `audio_source` | `system` | default sink monitor or default source |
-| `audio_bitrate_kbps` | `128` | AAC bitrate, 32..=512 |
-| `fps` | `30` | 1..=120 |
-| `control_port` | `7236` | RTSP listen/advertised port |
-| `rtp_port` | `19000` | fallback sink RTP port |
+- Video preferences edited in `tessera-settings cast` apply on the next
+  connection. The session rechecks saved timings against the receiver's
+  current capabilities.
+- The compositor passes transport, capture and audio options when it starts
+  the daemon. Restart the service with the updated arguments to change them.
 
-The CLI reference is [`docs/reference/tessera-cast.md`](../reference/tessera-cast.md).
-`tessera-cast doctor` reports the radio/pipeline, inbound-firewall verdict,
-live discovery peers, and the next command.
-
-The compositor launches `tessera-castd` with these values. Edit the config before
-launching, or restart the compositor/cast service after a change: a daemon that
-was already spawned does not pick up new spawn arguments.
+See the [CLI reference](../reference/tessera-cast.md) for diagnostic commands.
+`tessera-cast doctor` reports the radio and pipeline, inbound firewall
+verdict, discovered peers and a suggested command.
 
 ## 10. Validation matrix
 

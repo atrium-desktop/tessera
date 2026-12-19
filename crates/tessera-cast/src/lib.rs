@@ -23,10 +23,8 @@
 //! | [`daemon`] | the long-lived service and its wire protocol | framing fixtures + a live smoke run |
 //! | [`sink`] | the sink side, scripted | used by the tests and as a local harness |
 //!
-//! The direction is not optional: Miracast makes the **source** the RTSP server
-//! and the **sink** the client. The source listens on its control port (7236 by
-//! default), the sink connects, and the sink sends the first `OPTIONS`. An
-//! implementation that dials the sink is implementing a different protocol.
+//! The source listens on TCP 7236 by default. The sink connects in both
+//! opening modes. Either peer may send the first OPTIONS request.
 //!
 //! Two rules govern everything here, and they are not stylistic:
 //!

@@ -338,6 +338,9 @@ impl CompositorRuntime<'_> {
             SettingsAction::SetSounds { settings } => ConfigEdit::SetSounds {
                 settings: *settings,
             },
+            SettingsAction::SetCastVideo { preferences } => ConfigEdit::SetCastVideo {
+                preferences: preferences.clone(),
+            },
             SettingsAction::SetIdle { settings } => ConfigEdit::SetIdle {
                 settings: *settings,
             },
@@ -576,6 +579,8 @@ pub(super) fn publish_settings_parts(
     ipc: &Option<tessera_ipc::Server>,
 ) {
     let snapshot = tessera_protocol::SettingsSnapshot {
+        cast: config.map(|c| c.cast.video.clone()).unwrap_or_default(),
+        receivers: status.cast.receivers.clone(),
         sounds: config.map(|c| c.sounds).unwrap_or_default(),
         hot_zones: hot_zone_settings(config, shell),
         revision,

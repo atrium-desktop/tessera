@@ -21,8 +21,8 @@ use crate::wfd::session::WfdSourceSession;
 use crate::wfd::transport::RtspTransport;
 
 /// The source format validated end-to-end against the reference Skyworth A3F:
-/// CEA 720p30 with that sink's native/preferred fields. Override it when a sink
-/// does not offer 720p30.
+/// CEA 720p30 with that sink's native/preferred fields. Used when the sink
+/// omits video capabilities.
 pub const VALIDATED_VIDEO_FORMATS: &str =
     "38 00 01 01 00000020 00000000 00000000 00 0000 0000 00 none none";
 
@@ -33,6 +33,18 @@ pub enum MediaSource {
     Desktop,
     /// The self-contained H.264 test pattern (no portal, no GPU).
     Pattern,
+}
+
+impl std::str::FromStr for MediaSource {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "desktop" => Ok(Self::Desktop),
+            "pattern" => Ok(Self::Pattern),
+            _ => Err("expected 'desktop' or 'pattern'"),
+        }
+    }
 }
 
 /// Whether this session uses the system's Wi-Fi Display P2P radio.
@@ -63,6 +75,7 @@ pub struct SessionOptions {
     pub radio: Radio,
     pub settle: Duration,
     pub video_formats: String,
+    pub video: tessera_desktop::cast::VideoPolicy,
     pub rtp_port: u16,
     pub timeout: Duration,
     pub fps: u32,
@@ -129,9 +142,16 @@ pub enum SessionEvent {
     },
     /// The full two-directional RTSP trace of the negotiation.
     Trace(String),
+    Video {
+        timings: Vec<tessera_desktop::cast::Timing>,
+        selected: tessera_desktop::cast::Timing,
+        peak_mbps: u8,
+    },
     /// Desktop capture failed and the session fell back to the test pattern.
     MediaFallback(String),
     Stats {
+        slow_sends: u64,
+        excess_periods: u64,
         frames_sent: u64,
         audio_frames_sent: u64,
         bytes_sent: u64,
@@ -365,6 +385,7 @@ pub fn run_with_radio(
         .with_presentation_url(format!("rtsp://{local_ip}/wfd1.0/streamid=0"));
     parameters.to_map().map_err(|error| error.to_string())?;
     let mut session = WfdSourceSession::new(parameters);
+    session.policy = options.video;
     if options.audio || options.ts_file.is_some() {
         session.enable_audio();
     }
@@ -517,9 +538,45 @@ pub fn run_with_radio(
                 config,
             ),
             MediaSource::Desktop => {
-                match DesktopCaptureSource::open(options.fps, options.virtual_source) {
+                let mode = session.video_mode();
+
+                let peak_mbps = options
+                    .video
+                    .peak_mbps
+                    .unwrap_or(match options.video.priority {
+                        tessera_desktop::cast::Priority::Quality => 8,
+                        tessera_desktop::cast::Priority::Motion => 6,
+                        tessera_desktop::cast::Priority::LowLatency => 3,
+                        tessera_desktop::cast::Priority::Auto => 4,
+                    });
+                if let Some(m) = mode {
+                    events(SessionEvent::Video {
+                        timings: session.timings.clone(),
+                        selected: tessera_desktop::cast::Timing {
+                            width: m.size.0,
+                            height: m.size.1,
+                            fps: m.fps,
+                        },
+                        peak_mbps,
+                    });
+                }
+                match DesktopCaptureSource::open_for_mode(
+                    options.fps,
+                    options.virtual_source,
+                    mode,
+                    peak_mbps,
+                ) {
                     Ok(source) => {
-                        stream(transport, &mut session, sender, source, audio, rtcp, config)
+                        let fps = source.fps();
+                        stream(
+                            transport,
+                            &mut session,
+                            sender,
+                            source,
+                            audio,
+                            rtcp,
+                            StreamConfig { fps, ..config },
+                        )
                     }
                     Err(error) => {
                         events(SessionEvent::MediaFallback(error.to_string()));
@@ -540,6 +597,8 @@ pub fn run_with_radio(
     };
 
     events(SessionEvent::Stats {
+        slow_sends: stats.slow_sends,
+        excess_periods: stats.excess_periods,
         frames_sent: stats.frames_sent,
         audio_frames_sent: stats.audio_frames_sent,
         bytes_sent: stats.bytes_sent,

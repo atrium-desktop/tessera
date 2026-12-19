@@ -52,7 +52,7 @@ fn print_usage() {
     println!(
         "tessera-cast: Miracast and desktop recording for the Tessera desktop (ADR-0186, ADR-0192)\n\n\
          Miracast makes the SOURCE the RTSP server: the source listens on the control\n\
-         port (7236 by default), the sink connects to it, and the sink sends the first\n\
+         port (7236 by default). The sink connects. --opening selects who sends the first\n\
          OPTIONS. `cast` and `handshake` therefore listen; they never dial the sink.\n\n\
          USAGE:\n    \
          tessera-cast probe                    Report whether this machine can host a cast\n    \
@@ -73,13 +73,15 @@ fn print_usage() {
          --peer <PEER>          Sink to form a P2P group with (name, MAC, or D-Bus path)\n    \
          --no-radio             Serve a sink that can already reach this host; skip iwd\n    \
          --settle <SECONDS>     Peer-discovery settle time before matching --peer (default 4)\n    \
-         --video-formats FMT    The wfd_video_formats value (required; never defaulted)\n    \
+         --video-formats FMT    Prefer a raw WFD descriptor (default automatic)\n    \
+         --video-policy MODE    auto, quality, motion or low-latency\n    \
+         --video-peak MBPS      Peak in Mbit/s (1..20)\n    \
          --audio                Share audio with the sink (AAC-LC 48 kHz stereo)\n    \
          --audio-source <WHO>   'system' (default sink monitor) or 'microphone' (default system)\n    \
          --audio-bitrate <KBPS> AAC bitrate in kbit/s (default 128)\n    \
          --rtp-port <PORT>      RTP port to use when the sink does not name one (default 19000)\n    \
          --timeout <SECONDS>    How long to wait for the sink to connect, and the session deadline\n    \
-         --fps <FPS>            Frame rate (default 30)\n    \
+         --fps <FPS>            Pattern or fallback frame rate (default 30)\n    \
          --source <SOURCE>      'desktop' (portal + VA-API) or 'pattern' (default desktop)\n    \
          --opening <WHO>        'sink' (default) or 'source' (source drives M1–M6)\n    \
          --duration <SECONDS>   Stop streaming after this duration\n    \
@@ -114,13 +116,14 @@ struct ServeOptions {
     no_radio: bool,
     settle: u64,
     video_formats: Option<String>,
+    video: tessera_desktop::cast::VideoPolicy,
     audio: bool,
     audio_source: String,
     audio_bitrate: u32,
     rtp_port: Option<u16>,
     timeout: u64,
     fps: u32,
-    source: String,
+    source: MediaSource,
     opening: String,
     duration: Option<u64>,
     max_frames: Option<u64>,
@@ -137,13 +140,14 @@ impl Default for ServeOptions {
             no_radio: false,
             settle: DEFAULT_SETTLE_SECS,
             video_formats: None,
+            video: Default::default(),
             audio: false,
             audio_source: "system".to_owned(),
             audio_bitrate: 128,
             rtp_port: None,
             timeout: DEFAULT_ACCEPT_TIMEOUT_SECS,
             fps: 30,
-            source: "desktop".to_owned(),
+            source: MediaSource::Desktop,
             opening: "sink".to_owned(),
             duration: None,
             max_frames: None,
@@ -174,6 +178,26 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, ExitCode> {
         match args[index].as_str() {
             "--bind" => options.bind = value.clone(),
             "--peer" => options.peer = Some(value.clone()),
+            "--video-policy" => {
+                use tessera_desktop::cast::Priority;
+                options.video.priority = match value.as_str() {
+                    "auto" => Priority::Auto,
+                    "quality" => Priority::Quality,
+                    "motion" => Priority::Motion,
+                    "low-latency" => Priority::LowLatency,
+                    _ => {
+                        eprintln!("invalid video policy: {value}");
+                        return Err(ExitCode::from(EXIT_BLOCKED));
+                    }
+                };
+            }
+            "--video-peak" => {
+                let Some(peak) = value.parse::<u8>().ok().filter(|v| (1..=20).contains(v)) else {
+                    eprintln!("invalid video peak: {value}");
+                    return Err(ExitCode::from(EXIT_BLOCKED));
+                };
+                options.video.peak_mbps = Some(peak);
+            }
             "--video-formats" => options.video_formats = Some(value.clone()),
             "--ts-file" => options.ts_file = Some(value.clone()),
             "--ts-seconds" => match value.parse() {
@@ -199,7 +223,13 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, ExitCode> {
                     return Err(ExitCode::from(EXIT_BLOCKED));
                 }
             },
-            "--source" => options.source = value.clone(),
+            "--source" => match value.parse() {
+                Ok(source) => options.source = source,
+                Err(error) => {
+                    eprintln!("tessera-cast: --source {value}: {error}");
+                    return Err(ExitCode::from(EXIT_BLOCKED));
+                }
+            },
             "--opening" => match value.as_str() {
                 "sink" | "source" => options.opening = value.clone(),
                 other => {
@@ -236,9 +266,9 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, ExitCode> {
                 }
             },
             "--fps" => match value.parse() {
-                Ok(parsed) => options.fps = parsed,
-                Err(error) => {
-                    eprintln!("tessera-cast: --fps {value}: {error}");
+                Ok(fps @ 1..=120) => options.fps = fps,
+                _ => {
+                    eprintln!("tessera-cast: --fps {value}: expected 1..=120");
                     return Err(ExitCode::from(EXIT_BLOCKED));
                 }
             },
@@ -271,17 +301,10 @@ fn run_serve_command(args: &[String], media: bool) -> ExitCode {
         Ok(options) => options,
         Err(code) => return code,
     };
-    let Some(video_formats) = options.video_formats.clone() else {
-        eprintln!(
-            "tessera-cast: {} needs --video-formats\n\
-             \n\
-             The wfd_video_formats value is a packed bitfield (resolutions, micro-steps,\n\
-             profile/level). This tool will not invent it: take the value from a working\n\
-             caster's exchange, or from the sink's own M3 GET_PARAMETER trace.",
-            if media { "cast" } else { "handshake" }
-        );
-        return ExitCode::from(EXIT_BLOCKED);
-    };
+    let video_formats = options
+        .video_formats
+        .clone()
+        .unwrap_or_else(|| tessera_cast::session::VALIDATED_VIDEO_FORMATS.into());
     if video_formats.trim().is_empty() {
         eprintln!(
             "tessera-cast: --video-formats is empty\n\
@@ -313,6 +336,7 @@ fn run_serve_command(args: &[String], media: bool) -> ExitCode {
         },
         settle: Duration::from_secs(options.settle),
         video_formats,
+        video: options.video,
         audio: options.audio,
         virtual_source: false,
         audio_source: if options.audio_source == "microphone" {
@@ -324,11 +348,7 @@ fn run_serve_command(args: &[String], media: bool) -> ExitCode {
         rtp_port: options.rtp_port.unwrap_or(DEFAULT_RTP_PORT),
         timeout: Duration::from_secs(options.timeout),
         fps: options.fps,
-        source: if options.source == "pattern" {
-            MediaSource::Pattern
-        } else {
-            MediaSource::Desktop
-        },
+        source: options.source,
         duration: options.duration.map(Duration::from_secs),
         max_frames: options.max_frames,
         stream_media: media,
@@ -369,6 +389,11 @@ fn run_serve_command(args: &[String], media: bool) -> ExitCode {
         SessionEvent::MediaEndpoint { local, target } => {
             println!("media: RTP {local} -> {target}\n");
         }
+        SessionEvent::Video {
+            selected,
+            peak_mbps,
+            ..
+        } => println!("desktop mode {selected}, peak {peak_mbps} Mbit/s"),
         SessionEvent::Trace(trace) => print!("{trace}"),
         SessionEvent::MediaFallback(error) => {
             println!("could not start desktop portal capture: {error}");
@@ -381,8 +406,10 @@ fn run_serve_command(args: &[String], media: bool) -> ExitCode {
             frames_sent,
             audio_frames_sent,
             bytes_sent,
+            slow_sends,
+            excess_periods,
         } => println!(
-            "stream completed: {frames_sent} frames, {audio_frames_sent} audio frames, {bytes_sent} bytes"
+            "stream completed: {frames_sent} frames, {audio_frames_sent} audio frames, {bytes_sent} bytes, {slow_sends} slow sends, {excess_periods} excess frame periods"
         ),
         SessionEvent::Stopped(reason) => println!("session stopped: {reason}"),
         SessionEvent::Failed(_) => {}
@@ -818,6 +845,15 @@ fn run_formats(args: &[String]) -> ExitCode {
         );
         return ExitCode::from(EXIT_BLOCKED);
     };
+    if let Some(sel) = tessera_cast::wfd::video::negotiate(value, None, Default::default()) {
+        println!("Recommended M4: {}", sel.wire);
+        for timing in sel.timings {
+            println!("  {timing}");
+        }
+        if value.contains(',') {
+            return ExitCode::SUCCESS;
+        }
+    }
     match tessera_cast::wfd::formats::VideoFormats::parse(value) {
         Ok(formats) => {
             println!("wire form: {}\n", formats.to_wire());

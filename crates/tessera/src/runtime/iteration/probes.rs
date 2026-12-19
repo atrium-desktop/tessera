@@ -77,7 +77,12 @@ impl CompositorRuntime<'_> {
                 };
                 let power_moved = self.probes.system_status.power != detected.power
                     || level(&self.probes.system_status) != level(&detected);
+                let receivers_changed =
+                    self.probes.system_status.cast.receivers != detected.cast.receivers;
                 self.probes.system_status = detected;
+                if receivers_changed {
+                    self.publish_settings();
+                }
                 publish_system_status_parts(
                     &self.probes.system_status,
                     &mut self.shell,

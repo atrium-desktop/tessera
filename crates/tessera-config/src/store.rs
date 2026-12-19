@@ -8,6 +8,9 @@ use super::*;
 /// representation without exposing it to the System Settings application.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConfigEdit {
+    SetCastVideo {
+        preferences: tessera_desktop::cast::CastPreferences,
+    },
     /// Change the perimeter mapping without changing trigger timing.
     SetHotZones {
         bindings: Option<Vec<tessera_desktop::hot_zone::HotZoneBinding>>,
@@ -138,6 +141,28 @@ impl ConfigStore {
         };
         let mut document = editable_document(&self.path)?;
         match edit {
+            ConfigEdit::SetCastVideo { preferences } => {
+                validate(&document.to_string())?;
+                let encoded = toml_edit::ser::to_document(&preferences).map_err(|error| {
+                    LoadError::Invalid {
+                        path: self.path.clone(),
+                        diagnostics: vec![Diagnostic::new(
+                            Some("cast.video".into()),
+                            error.to_string(),
+                        )],
+                    }
+                })?;
+                let mut table = encoded.into_table();
+                if document
+                    .get("cast")
+                    .is_some_and(toml_edit::Item::is_inline_table)
+                {
+                    document["cast"]["video"] = toml_edit::value(table.into_inline_table());
+                } else {
+                    table.set_implicit(true);
+                    document["cast"]["video"] = toml_edit::Item::Table(table);
+                }
+            }
             ConfigEdit::SetHotZones { bindings } => {
                 // Replacing the list could silently erase invalid bindings
                 // from a manual edit that the live reload rejected.
