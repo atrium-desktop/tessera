@@ -2514,6 +2514,19 @@ impl tessera_ipc::Handler for LiveState {
         receipt.wait("stream start")
     }
 
+    fn stream_output_pace(&self, conn_id: u64, stream_id: u64, max_fps: u32) -> Result<(), String> {
+        let (reply, receipt) = mutation_receipt(std::time::Instant::now() + FRAME_REQUEST_TIMEOUT);
+        self.stream_controls.submit(StreamControlRequest {
+            conn_id,
+            action: StreamControl::Pace {
+                stream_id,
+                max_fps,
+                reply,
+            },
+        })?;
+        receipt.wait("stream pacing")
+    }
+
     fn stream_output_renegotiate(
         &self,
         conn_id: u64,

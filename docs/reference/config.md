@@ -44,7 +44,7 @@ untouched.
 | `[battery]` | table | warn at 20% and 5% | Low-battery warning thresholds. See [Battery](#battery). |
 | `[night_light]` | table | disabled, 3400 K, 21:00–07:00 | Scheduled or manual warm color-temperature shift. See [Night Light](#night-light). |
 | `[cast]` | table | validated 720p30 formats, desktop source, source opening, audio off, 30 fps, ports 7236/19000 | Out-of-process Miracast service: formats, source, pacing, ports, audio, and timeouts. See [Cast](#cast). |
-| `[network]` | table | `backend = "auto"` | Station-network service backend: prefer Kestrel, then NetworkManager, then iwd when running. See [Network](#network). |
+| `[network]` | table | `backend = "auto"` | Station-network service backend: prefer Kestrel, then NetworkManager when running. See [Network](#network). |
 | `[[output]]` | array of tables | none | Per-connector display policy: extend or mirror, source, mode, scale, position, transform, primary. See [Outputs](#outputs). |
 | `[[gesture]]` | array of tables | built-in three/four-finger defaults | Touchpad gesture bindings. See [Touchpad Gestures](#touchpad-gestures). |
 | `[accessibility]` | table | no zoom, no inversion, no high contrast, no sticky/slow/bounce keys, accessibility bus off | Visual, keyboard, and screen-reader assistance. See [Accessibility](#accessibility). |
@@ -567,21 +567,19 @@ capture, grouping, pre-roll, and validation details.
 The station-network service (ADR-0242). The compositor supervises
 `tessera-networkd`, which owns the system D-Bus connection, and renders the
 service's backend-neutral snapshot. The compositor itself never opens
-NetworkManager or iwd.
+Kestrel or NetworkManager.
 
 ```toml
 [network]
-# "auto" prefers Kestrel, then NetworkManager, and falls back to iwd only when
-# higher-priority services are not running. None of these daemons are
-# D-Bus-activated: a stopped service is reported as unavailable. "kestrel",
-# "networkmanager", and "iwd" are absolute: a missing service is reported as
-# unavailable, never silently replaced by another.
+# Auto tries NetworkManager only if Kestrel is absent.
+# Explicit choices require the named service to be running.
+# The network service never starts a manager.
 backend = "auto"
 ```
 
 | Field | Default | Validation |
 |-------|---------|------------|
-| `backend` | `"auto"` | `"auto"`, `"kestrel"`, `"networkmanager"`, or `"iwd"`. `mock` is not a configuration value; it is reachable only through the explicit preview path. |
+| `backend` | `"auto"` | `"auto"`, `"kestrel"` or `"networkmanager"`. The mock backend is reserved for preview and tests. |
 
 `auto` never starts a radio manager: a stopped or broken higher-priority
 manager is reported as unavailable with a reason, and the service does not fall

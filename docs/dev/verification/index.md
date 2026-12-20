@@ -36,7 +36,7 @@ debugging, and hot reload.
 | [`vt-drm-verification.md`](vt-drm-verification.md) | Procedure | 4 | Bare-metal DRM/KMS session: desktop pass, presentation loop, planes and direct scanout, client GPU acceleration. |
 | [`automated-isolated-vt-drm.md`](automated-isolated-vt-drm.md) | Procedure | 4 | Automated isolated-VT DRM/KMS harness: `logind` VT switching, environment and scheduler isolation, telemetry phases, and safe host recovery. |
 | [`multi-output-acceptance.md`](multi-output-acceptance.md) | Acceptance gate | 4 | Output roles, mirror letterbox, absolute input, simultaneous direct scanout, tentative display revert, per-output targets. |
-| [`network-hardware-acceptance.md`](network-hardware-acceptance.md) | Acceptance gate | 4 | Live NetworkManager/iwd checks, station operations on an isolated AP, Miracast group formation (ADR-0242). |
+| [`network-hardware-acceptance.md`](network-hardware-acceptance.md) | Acceptance gate | 4 | Live Kestrel/NetworkManager checks, station operations on an isolated AP, Miracast group formation (ADR-0242). |
 
 Related procedures outside this directory:
 

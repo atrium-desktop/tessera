@@ -91,8 +91,8 @@ pub struct StreamFrame {
 
 /// A message arriving on a streaming connection after
 /// [`Client::start_output_stream`]. Responses to write-only requests the
-/// client issued itself (lease renewal) are surfaced as
-/// [`StreamMessage::LeaseRenewed`].
+/// client issued itself are surfaced as [`StreamMessage::LeaseRenewed`]
+/// or [`StreamMessage::Paced`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamMessage {
     Frame(StreamFrame),
@@ -110,6 +110,8 @@ pub enum StreamMessage {
         height: u32,
     },
     LeaseRenewed,
+    /// Acknowledges a pace request even while capture is paused.
+    Paced,
 }
 
 /// A connected IPC client. The handshake is complete on construction; the
@@ -1460,6 +1462,21 @@ impl Client {
         }
     }
 
+    /// Request an in-place rate change. Read its reply via next_stream_message
+    /// so interleaved frame headers and descriptors stay paired.
+    pub fn pace_output_stream(&mut self, stream_id: u64, max_fps: u32) -> io::Result<()> {
+        if self.protocol_version < 49 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "stream pacing requires protocol 49",
+            ));
+        }
+        write_msg(
+            &mut self.stream,
+            &Request::StreamOutputPace { stream_id, max_fps },
+        )
+    }
+
     /// Stop a stream owned by this connection.
     pub fn stop_output_stream(&mut self, stream_id: u64) -> io::Result<()> {
         write_msg(&mut self.stream, &Request::StreamOutputStop { stream_id })?;
@@ -1723,6 +1740,7 @@ impl Client {
                         )
                     })?;
                     match response {
+                        Response::Ok => return Ok(StreamMessage::Paced),
                         Response::LeaseRenewed { lease } => {
                             self.lease = Some(lease);
                             return Ok(StreamMessage::LeaseRenewed);

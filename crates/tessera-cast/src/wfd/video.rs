@@ -1,4 +1,4 @@
-//! WFD 2.1 tables 34–39. Keep each codec descriptor independent: a mode
+//! WFD 2.1 tables 34–41. Keep each codec descriptor independent: a mode
 //! from one descriptor cannot borrow the level or profile of another.
 use tessera_desktop::cast::{Priority, Timing, VideoPolicy};
 
@@ -23,6 +23,49 @@ struct Format {
     profile: u8,
     level: u8,
     native: bool,
+    feedback: ReceiverLimits,
+}
+
+/// M3 capabilities belong to one codec descriptor. M4 stays fixed-rate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReceiverLimits {
+    pub decoder_latency_ms: Option<u16>,
+    /// None disallows deliberate skipping. Some(0) means no advertised limit.
+    pub skip_interval_ms: Option<u16>,
+    pub automatic_rate_change: bool,
+}
+
+impl std::fmt::Display for ReceiverLimits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.decoder_latency_ms {
+            Some(ms) => write!(f, "decoder latency {ms} ms")?,
+            None => write!(f, "decoder latency unknown")?,
+        }
+        match self.skip_interval_ms {
+            None => write!(f, ", frame skipping unsupported")?,
+            Some(0) => write!(f, ", frame skipping permitted without a specified limit")?,
+            Some(ms) => write!(f, ", maximum frame gap {ms} ms")?,
+        }
+        write!(
+            f,
+            ", automatic refresh change {}",
+            if self.automatic_rate_change {
+                "supported"
+            } else {
+                "unsupported"
+            }
+        )
+    }
+}
+
+impl ReceiverLimits {
+    fn decode(latency: u16, control: u16) -> Self {
+        Self {
+            decoder_latency_ms: (latency != 0).then_some(latency * 5),
+            skip_interval_ms: (control & 1 != 0).then_some(((control >> 1) & 7) * 500),
+            automatic_rate_change: control & 16 != 0,
+        }
+    }
 }
 
 // Only progressive modes can be produced by this encoder.
@@ -151,9 +194,10 @@ fn parse(value: &str, single: bool) -> Option<Vec<Format>> {
             hex(fields.next()?, 8)?,
             hex(fields.next()?, 8)?,
         ];
-        for width in [2, 4, 4, 2] {
-            hex(fields.next()?, width)?;
-        }
+        let latency = hex(fields.next()?, 2)? as u16;
+        hex(fields.next()?, 4)?;
+        hex(fields.next()?, 4)?;
+        let feedback = ReceiverLimits::decode(latency, hex(fields.next()?, 2)? as u16);
         for _ in 0..2 {
             let size = fields.next()?;
             if size != "none" {
@@ -203,6 +247,7 @@ fn parse(value: &str, single: bool) -> Option<Vec<Format>> {
                             timing: t,
                             profile: bit,
                             level,
+                            feedback,
                             native: native == (index << 3) | table as u8,
                         });
                     }
@@ -233,6 +278,7 @@ pub(crate) fn selected(value: &str) -> Option<VideoMode> {
 pub struct Selection {
     pub wire: String,
     pub timings: Vec<Timing>,
+    pub limits: ReceiverLimits,
 }
 
 pub fn negotiate(value: &str, preferred: Option<&str>, policy: VideoPolicy) -> Option<Selection> {
@@ -253,6 +299,7 @@ pub fn negotiate(value: &str, preferred: Option<&str>, policy: VideoPolicy) -> O
     timings.dedup();
     Some(Selection {
         wire: best.wire(),
+        limits: best.feedback,
         timings,
     })
 }
@@ -261,6 +308,27 @@ pub fn negotiate(value: &str, preferred: Option<&str>, policy: VideoPolicy) -> O
 mod tests {
     use super::*;
     const RS: &str = "40 00 02 08 0001DEFF 157C7FFF 00000FFF 00 0000 0000 00 none none,01 08 0001DEFF 157C7FFF 00000FFF 00 0000 0000 00 none none";
+
+    #[test]
+    fn feedback_stays_with_selected_codec_and_is_not_echoed_as_a_promise() {
+        let caps = "00 00 01 08 00000020 00000000 00000000 00 0000 0000 01 none none,02 08 00000080 00000000 00000000 05 0000 0000 15 none none";
+        let selected = negotiate(caps, None, VideoPolicy::default()).unwrap();
+        assert_eq!(
+            selected.limits,
+            ReceiverLimits {
+                decoder_latency_ms: Some(25),
+                skip_interval_ms: Some(1000),
+                automatic_rate_change: true,
+            }
+        );
+        assert!(selected.wire.ends_with("00 0000 0000 00 none none"));
+        assert_eq!(ReceiverLimits::decode(0, 1).skip_interval_ms, Some(0));
+        assert_eq!(ReceiverLimits::decode(0, 0x0e).skip_interval_ms, None);
+        assert_eq!(
+            negotiate(RS, None, VideoPolicy::default()).unwrap().limits,
+            ReceiverLimits::decode(0, 0)
+        );
+    }
 
     #[test]
     fn native_must_be_advertised_and_level_must_cover_motion() {

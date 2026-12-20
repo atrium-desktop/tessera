@@ -67,7 +67,7 @@ pub(super) fn audio_node_observed<T: tessera_desktop::system::AudioNode>(
 /// The service is authoritative for Wi-Fi and for the primary link while it
 /// answers. When it does not, only the wireless fields are cleared: the host's
 /// sysfs probe remains the coarse fallback for `network`/`network_interface`
-/// so a machine without NetworkManager or iwd still shows a wired link.
+/// so a machine without Kestrel or NetworkManager still shows a wired link.
 pub(super) fn apply_network_snapshot(
     status: &mut tessera_desktop::system::SystemStatus,
     snapshot: &tessera_network::NetworkSnapshot,
@@ -546,7 +546,7 @@ pub(super) fn apply_system_action(
         }
         SystemAction::ScanCast => {
             // The service owns discovery; chrome renders the snapshot it pushes
-            // (merged in `iteration.rs`). No iwd read and no state mutation here.
+            // (merged in `iteration.rs`). No D-Bus read and no state mutation here.
             casting.start_discovery();
         }
         SystemAction::StopCastDiscovery => {
@@ -921,16 +921,16 @@ mod tests {
         assert_eq!(status.network_interface, "wlan0");
         assert_eq!(status.wifi_ssid.as_deref(), Some("Home-WiFi-5G"));
 
-        // iwd owns only the station role: its Wi-Fi fields apply, but the
+        // kestrel owns only the station role: its Wi-Fi fields apply, but the
         // wired primary link remains the sysfs probe's answer.
         let mut status = SystemStatus {
             network: NetworkState::Wired,
             network_interface: "enp3s0".into(),
             ..SystemStatus::default()
         };
-        let iwd = NetworkSnapshot {
+        let kestrel = NetworkSnapshot {
             available: true,
-            backend: BackendKind::Iwd,
+            backend: BackendKind::Kestrel,
             network: NetworkState::Offline,
             network_authoritative: false,
             network_interface: "wlan0".into(),
@@ -938,7 +938,7 @@ mod tests {
             wifi_state: WifiLinkState::Disconnected,
             ..NetworkSnapshot::default()
         };
-        apply_network_snapshot(&mut status, &iwd);
+        apply_network_snapshot(&mut status, &kestrel);
         assert_eq!(status.network, NetworkState::Wired);
         assert_eq!(status.network_interface, "enp3s0");
         assert_eq!(status.wifi_enabled, Some(true));

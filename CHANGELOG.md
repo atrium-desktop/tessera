@@ -14,6 +14,25 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.128] - 2026-12-20
+
+### Changed
+- Desktop Miracast adapts capture cadence and VA-API budgets for both
+  DMA-BUF and SHM. IPC 49 supports in-place pacing with Atrium. Update
+  the caster and capture helper together. A failed desktop request now
+  reports the error and stops. Use `--source pattern` to send color bars.
+
+### Fixed
+- Headless and nested monitor capture selects shared memory when the host
+  cannot export a presented frame, avoiding a first-frame timeout.
+  Casting and recording offer DMA-BUF and shared memory together so a
+  shared-memory producer can accept the first PipeWire link.
+
+### Removed
+- Direct iwd support for station networking and Miracast. Choose `auto`,
+  `kestrel` or `networkmanager` under `[network]`. Update the compositor
+  and `tessera-networkd` together for network protocol version 2.
+
 ## [0.0.127] - 2026-12-19
 
 ### Added

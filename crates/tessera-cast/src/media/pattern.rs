@@ -14,6 +14,12 @@ pub const TEST_PATTERN_720P: &[u8] = include_bytes!("../../assets/pattern_720p.h
 
 /// A source of H.264 video access units for streaming.
 pub trait FrameSource: Send {
+    /// Pull encoders apply this decision before producing a reference picture.
+    fn grant(&mut self, _grant: super::adaptation::Grant) {}
+    fn capture_feedback(&self) -> Option<super::adaptation::CaptureFeedback> {
+        None
+    }
+
     /// Returns the next access unit (Annex-B H.264 byte stream) to present.
     fn next_access_unit(&mut self) -> Option<&[u8]>;
 

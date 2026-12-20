@@ -1,8 +1,8 @@
 //! Kestrel (`com.hihusky.Kestrel`) backend over the system D-Bus.
 //!
 //! Kestrel is an out-of-process wireless control-plane orchestrator that drives
-//! `wpa_supplicant` or `iwd` alongside `systemd-networkd`. Like the `iwd`
-//! backend, Kestrel owns wireless links only; wired link detection remains
+//! `wpa_supplicant` alongside `systemd-networkd`. Kestrel owns wireless
+//! links only. Wired link detection remains
 //! with the compositor's sysfs probe (`network_authoritative = false`).
 
 use std::collections::HashMap;
@@ -339,7 +339,8 @@ impl KestrelBackend {
     /// Kestrel must already own its bus name. Selection never D-Bus-activates
     /// it: a stopped service is an operator decision.
     pub fn open() -> Result<Self, NetworkError> {
-        let connection = Connection::system().map_err(|_| NetworkError::Unavailable)?;
+        let connection = Connection::system()
+            .map_err(|error| NetworkError::Service(format!("system bus unavailable: {error}")))?;
         if !connection
             .name_has_owner(KESTREL_SERVICE)
             .map_err(|error| NetworkError::Service(format!("NameHasOwner failed: {error}")))?
@@ -351,7 +352,7 @@ impl KestrelBackend {
         });
         // Once Kestrel owns the bus name, any failure to answer GetManagedObjects
         // is "present but unusable", never "absent": falling back to NetworkManager
-        // or iwd while Kestrel is running would contend for the same adapter.
+        // would contend for the same adapter.
         let objects = api
             .managed_objects()
             .map_err(|error| NetworkError::Service(format!("Kestrel did not answer: {error}")))?;

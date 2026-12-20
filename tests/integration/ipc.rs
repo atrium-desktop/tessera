@@ -664,6 +664,15 @@ impl Handler for TestHandler {
     fn capture_security_active(&self) -> bool {
         self.capture_security_active.load(Ordering::Acquire)
     }
+    fn stream_output_pace(
+        &self,
+        _conn_id: u64,
+        _stream_id: u64,
+        _max_fps: u32,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     fn stream_output_start(
         &self,
         _conn_id: u64,

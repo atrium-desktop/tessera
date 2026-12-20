@@ -54,7 +54,9 @@ fn detached_child_outlives_parent() {
         icon: None,
         wd: Some(dir.path().to_path_buf()),
     };
-    let payload = format!("sleep 0.1; echo det > {}", marker.display());
+    // Publish only after the shell has closed the file. Redirection alone
+    // creates an empty marker before echo writes its contents.
+    let payload = "sleep 0.1 && echo det > out.tmp && mv out.tmp out.txt".to_owned();
     let opts = LaunchOpts {
         files: vec![payload],
         ..Default::default()
@@ -97,7 +99,7 @@ fn detached_child_inherits_display_env() {
         icon: None,
         wd: Some(dir.path().to_path_buf()),
     };
-    let payload = format!("echo \"$PATH\" > {}", marker.display());
+    let payload = r#"echo "$PATH" > env.tmp && mv env.tmp env.txt"#.to_owned();
     let opts = LaunchOpts {
         files: vec![payload],
         ..Default::default()

@@ -131,29 +131,27 @@ pub fn record_screen(
         options.fps
     );
 
-    // 2. Prefer zero-copy DMA-BUF -> VA-API VPP -> h264_vaapi helper when available,
-    //    remuxing its Annex-B H.264 stream with `-c:v copy` (zero CPU frame copies).
+    // 2. The helper negotiates DMA-BUF or mapped RGB and emits Annex-B
+    //    H.264. Remux either path with `-c:v copy`.
     let start_time = Instant::now();
     let (mut capture_child, mut encode_child, pump_thread) = if let Some((helper, candidate)) =
-        super::desktop::spawn_dmabuf_helper(
+        super::desktop::spawn_capture_helper(
             node_id,
             width,
             height,
             options.fps,
             super::desktop::HelperOutput::Recording { bitrate: 8_000_000 },
         ) {
-        match spawn_dmabuf_remuxer(helper, options.fps, &options.output_path, options.duration) {
+        match spawn_h264_remuxer(helper, options.fps, &options.output_path, options.duration) {
             Ok((helper, muxer, pump)) => {
                 log::info!(
-                    "recording with zero-copy DMA-BUF capture helper ({})",
+                    "recording with VA-API capture helper ({})",
                     candidate.display()
                 );
                 (helper, muxer, Some(pump))
             }
             Err(reason) => {
-                log::warn!(
-                    "zero-copy DMA-BUF recording unavailable ({reason}); falling back to SHM pipeline"
-                );
+                log::warn!("VA-API recording unavailable ({reason}); falling back to SHM pipeline");
                 let (cap, enc) = spawn_shm_recording_pipeline(
                     node_id,
                     width,
@@ -291,7 +289,7 @@ fn stop_child_gracefully(child: &mut Child, grace: Duration) {
     let _ = child.wait();
 }
 
-fn spawn_dmabuf_remuxer(
+fn spawn_h264_remuxer(
     mut helper: Child,
     fps: u32,
     output_path: &Path,
@@ -377,6 +375,63 @@ fn spawn_dmabuf_remuxer(
     Ok((helper, muxer, pump))
 }
 
+fn spawn_gst_shm_capture(
+    node_id: u32,
+    width: u32,
+    height: u32,
+    fps: u32,
+) -> std::io::Result<Child> {
+    // Wayland ScreenCast is damage-driven (idle screens emit ~1-2 fps) and
+    // may burst up to 60 fps during animation, so:
+    //   1. `keepalive-time` re-emits the last frame on static desktops.
+    //   2. `queue leaky=downstream max-size-buffers=2` drops stale frames
+    //      instead of piling up latency or stalling PipeWire.
+    //   3. `videorate drop-only=true skip-to-first=true max-rate={fps}`
+    //      caps 60/120 fps bursts down to target fps before CPU scaling.
+    //   4. `videoscale` + `videoconvert` run multi-threaded to target NV12.
+    //   5. A trailing `videorate skip-to-first=true` locks a steady
+    //      `{fps}/1` cadence for the recording muxer.
+    let keepalive_ms = (1000u32 / fps.max(1)).max(1);
+    Command::new("gst-launch-1.0")
+        .arg("-q")
+        .arg("pipewiresrc")
+        .arg(format!("path={node_id}"))
+        .arg("do-timestamp=true")
+        .arg(format!("keepalive-time={keepalive_ms}"))
+        .arg("!")
+        .arg("queue")
+        .arg("leaky=downstream")
+        .arg("max-size-buffers=2")
+        .arg("!")
+        .arg("videorate")
+        .arg("drop-only=true")
+        .arg("skip-to-first=true")
+        .arg(format!("max-rate={fps}"))
+        .arg("!")
+        .arg("videoscale")
+        .arg("method=1")
+        .arg("n-threads=4")
+        .arg("!")
+        .arg("videoconvert")
+        .arg("n-threads=4")
+        .arg("!")
+        .arg(format!(
+            "video/x-raw,width={width},height={height},format=NV12"
+        ))
+        .arg("!")
+        .arg("videorate")
+        .arg("skip-to-first=true")
+        .arg("!")
+        .arg(format!("video/x-raw,framerate={fps}/1"))
+        .arg("!")
+        .arg("fdsink")
+        .arg("fd=1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
 fn spawn_shm_recording_pipeline(
     node_id: u32,
     width: u32,
@@ -385,10 +440,9 @@ fn spawn_shm_recording_pipeline(
     output_path: &Path,
     duration: Option<Duration>,
 ) -> Result<(Child, Child), RecordError> {
-    let mut capture_child = super::desktop::spawn_gst_shm_capture(node_id, width, height, fps)
-        .map_err(|err| {
-            RecordError::Pipeline(format!("could not spawn gst-launch-1.0 pipewiresrc: {err}"))
-        })?;
+    let mut capture_child = spawn_gst_shm_capture(node_id, width, height, fps).map_err(|err| {
+        RecordError::Pipeline(format!("could not spawn gst-launch-1.0 pipewiresrc: {err}"))
+    })?;
 
     let Some(capture_stdout) = capture_child.stdout.take() else {
         let _ = capture_child.kill();

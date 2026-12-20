@@ -1,7 +1,8 @@
 # tessera-cast-capture
 
-Zero-copy PipeWire DMA-BUF to VA-API H.264 capture helper binary for
-`tessera-cast`.
+PipeWire to VA-API H.264 capture helper for `tessera-cast`. Live capture
+and recording offer zero-copy DMA-BUF and mapped RGB in the same negotiation.
+Both modes share the encoder and use independent frame clocks.
 
 `src/main.rs` is a thin Rust entry point that forwards CLI arguments into the
 C11 capture pipeline (`src/capture.c`). It is built as a standalone companion

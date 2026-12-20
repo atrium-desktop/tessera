@@ -5,13 +5,14 @@
 //! pipes frames through the GPU's hardware H.264 encoder, and yields Access Units
 //! to the WFD media streamer.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::process::{Child, Command, Stdio};
 
-use super::h264::H264AccessUnitReader;
+use super::adaptation::{CaptureFeedback, Grant};
 use super::pattern::FrameSource;
 use super::portal::{PortalError, ScreenCastSession};
 use crate::wfd::video::{H264Profile, VideoMode};
+use std::time::{Duration, Instant};
 
 /// An error opening or driving desktop capture.
 #[derive(Debug)]
@@ -39,22 +40,21 @@ impl From<PortalError> for DesktopCaptureError {
 
 /// Live desktop frame source backed by `ScreenCast` portal and VA-API H.264 encoding.
 ///
-/// Prefers the zero-copy `tessera-cast-capture` helper (PipeWire DMA-BUF ->
-/// VA-API VPP -> `h264_vaapi`) so tiled compositor frames never hit CPU memory.
-/// Falls back explicitly to `gst-launch-1.0` + `ffmpeg h264_vaapi` SHM readback
-/// when the helper is absent or DMA-BUF negotiation/import is unavailable.
+/// DMA-BUF and mapped RGB differ only in the helper's import stage.
+/// Both obey the same grants and return complete reference pictures.
 pub struct DesktopCaptureSource {
     _session: ScreenCastSession,
-    reader: DesktopReader<std::process::ChildStdout>,
-    _capture_child: Option<Child>,
-    _encode_child: Child,
+    reader: DeadlinePipe,
+    grant: Grant,
+    feedback: CaptureFeedback,
+    encode_child: Child,
     resolution: (u32, u32),
     fps: u32,
     pending_au: Option<Vec<u8>>,
     latest_au: Option<Vec<u8>>,
 }
 
-pub(crate) fn dmabuf_helper_candidates() -> Vec<std::path::PathBuf> {
+pub(crate) fn helper_candidates() -> Vec<std::path::PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
@@ -70,50 +70,83 @@ pub(crate) enum HelperOutput<'a> {
         bitrate: u32,
     },
     Live {
+        shm: bool,
         profile: Option<&'a str>,
         bitrate: u32,
     },
 }
 
-enum DesktopReader<R> {
-    Framed(R),
-    AnnexB(H264AccessUnitReader<R>),
+/// A missing AU or truncated payload must not park the entire RTSP
+/// session forever. Use one absolute deadline including partial reads.
+struct DeadlinePipe {
+    pipe: std::process::ChildStdout,
+    deadline: Instant,
 }
 
-impl<R: Read> DesktopReader<R> {
-    fn next_access_unit(&mut self) -> io::Result<Option<Vec<u8>>> {
-        let input = match self {
-            Self::AnnexB(reader) => return reader.next_access_unit(),
-            Self::Framed(input) => input,
+impl Read for DeadlinePipe {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        let timeout = Timespec {
+            tv_sec: remaining.as_secs() as _,
+            tv_nsec: remaining.subsec_nanos().into(),
         };
-        let mut prefix = [0u8; 4];
-        // Only EOF between packets is clean. A partial header or payload
-        // means the helper stopped in the middle of a picture.
-        loop {
-            match input.read(&mut prefix) {
-                Ok(0) => return Ok(None),
-                Ok(n) => {
-                    input.read_exact(&mut prefix[n..])?;
-                    break;
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        let len = u32::from_be_bytes(prefix) as usize;
-        if !(1..=16 * 1024 * 1024).contains(&len) {
+        let mut fds = [PollFd::new(&self.pipe, PollFlags::IN)];
+        if remaining.is_zero() || poll(&mut fds, Some(&timeout))? == 0 {
             return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid capture packet length",
+                io::ErrorKind::TimedOut,
+                "capture grant timed out",
             ));
         }
-        let mut picture = vec![0; len];
-        input.read_exact(&mut picture)?;
-        Ok(Some(picture))
+        self.pipe.read(dst)
     }
 }
 
-pub(crate) fn spawn_dmabuf_helper(
+fn read_picture(
+    input: &mut impl Read,
+    grant: Grant,
+    previous: u8,
+) -> io::Result<(CaptureFeedback, Vec<u8>)> {
+    let mut header = [0u8; 25];
+    input.read_exact(&mut header)?;
+    let applied = header[0] & 0x7f;
+    if applied != previous && applied != grant.peak {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unrequested capture peak",
+        ));
+    }
+    let invalid_header = || io::Error::new(io::ErrorKind::InvalidData, "invalid capture header");
+    let (queued_at, fields) = header[1..]
+        .split_first_chunk::<8>()
+        .ok_or_else(invalid_header)?;
+    let ([age, import, encode, length], []) = fields.as_chunks::<4>() else {
+        return Err(invalid_header());
+    };
+    let len = u32::from_be_bytes(*length) as usize;
+    if !(1..=16 * 1024 * 1024).contains(&len) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid capture packet length",
+        ));
+    }
+    let mut picture = vec![0; len];
+    input.read_exact(&mut picture)?;
+    let duration = |value| Duration::from_micros(u32::from_be_bytes(value).into());
+    Ok((
+        CaptureFeedback {
+            applied,
+            repeated: header[0] & 128 != 0,
+            queued_at: Duration::from_micros(u64::from_be_bytes(*queued_at)),
+            age: duration(*age),
+            import: duration(*import),
+            encode: duration(*encode),
+        },
+        picture,
+    ))
+}
+
+pub(crate) fn spawn_capture_helper(
     node_id: u32,
     target_width: u32,
     target_height: u32,
@@ -121,7 +154,7 @@ pub(crate) fn spawn_dmabuf_helper(
     output: HelperOutput<'_>,
 ) -> Option<(Child, std::path::PathBuf)> {
     let mut last_err = None;
-    for candidate in dmabuf_helper_candidates() {
+    for candidate in helper_candidates() {
         let mut cmd = Command::new(&candidate);
         cmd.arg("--node")
             .arg(node_id.to_string())
@@ -132,23 +165,28 @@ pub(crate) fn spawn_dmabuf_helper(
             .arg("--fps")
             .arg(fps.to_string());
         match output {
-            HelperOutput::Live { profile, bitrate } => {
-                cmd.args(["--framed", "--vbr", "--bitrate"])
+            HelperOutput::Live {
+                profile,
+                bitrate,
+                shm,
+            } => {
+                if shm {
+                    cmd.arg("--shm");
+                }
+                cmd.stdin(Stdio::piped())
+                    .args(["--live-v2", "--vbr", "--bitrate"])
                     .arg(bitrate.to_string());
                 if let Some(profile) = profile {
                     cmd.arg("--profile").arg(profile);
                 }
             }
             HelperOutput::Recording { bitrate } => {
-                cmd.arg("--bitrate").arg(bitrate.to_string());
+                cmd.stdin(Stdio::null())
+                    .arg("--bitrate")
+                    .arg(bitrate.to_string());
             }
         }
-        match cmd
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-        {
+        match cmd.stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn() {
             Ok(child) => return Some((child, candidate)),
             Err(err) => {
                 if err.kind() != io::ErrorKind::NotFound {
@@ -157,125 +195,13 @@ pub(crate) fn spawn_dmabuf_helper(
             }
         }
     }
-    if let Some(err) = last_err {
-        log::warn!("zero-copy DMA-BUF helper unavailable ({err}); falling back to SHM pipeline");
-    } else {
-        log::info!(
-            "tessera-cast-capture helper not found; using gst-launch-1.0 SHM capture fallback"
-        );
-    }
+    log::warn!(
+        "capture helper unavailable: {}",
+        last_err
+            .as_deref()
+            .unwrap_or("tessera-cast-capture not found")
+    );
     None
-}
-
-fn try_open_dmabuf_helper(
-    node_id: u32,
-    target_width: u32,
-    target_height: u32,
-    fps: u32,
-    profile: Option<&str>,
-    bitrate: u32,
-) -> Option<(Child, DesktopReader<std::process::ChildStdout>, Vec<u8>)> {
-    let (mut child, candidate) = spawn_dmabuf_helper(
-        node_id,
-        target_width,
-        target_height,
-        fps,
-        HelperOutput::Live { profile, bitrate },
-    )?;
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        log::warn!(
-            "zero-copy DMA-BUF helper ({}): could not capture stdout; falling back to SHM pipeline",
-            candidate.display()
-        );
-        return None;
-    };
-
-    let mut reader = DesktopReader::Framed(stdout);
-    match reader.next_access_unit() {
-        Ok(Some(first_au)) => {
-            log::info!(
-                "using zero-copy DMA-BUF capture helper ({})",
-                candidate.display()
-            );
-            Some((child, reader, first_au))
-        }
-        Ok(None) => {
-            let status = child.wait().ok();
-            log::warn!(
-                "zero-copy DMA-BUF helper ({}) exited before first frame ({status:?}); falling back to SHM pipeline",
-                candidate.display()
-            );
-            None
-        }
-        Err(err) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            log::warn!(
-                "zero-copy DMA-BUF helper ({}) read failed before first frame ({err}); falling back to SHM pipeline",
-                candidate.display()
-            );
-            None
-        }
-    }
-}
-
-pub(crate) fn spawn_gst_shm_capture(
-    node_id: u32,
-    width: u32,
-    height: u32,
-    fps: u32,
-) -> io::Result<Child> {
-    // Wayland ScreenCast is damage-driven (idle screens emit ~1-2 fps) and
-    // may burst up to 60 fps during animation, so:
-    //   1. `keepalive-time` re-emits the last frame on static desktops.
-    //   2. `queue leaky=downstream max-size-buffers=2` drops stale frames
-    //      instead of piling up latency or stalling PipeWire.
-    //   3. `videorate drop-only=true skip-to-first=true max-rate={fps}`
-    //      caps 60/120 fps bursts down to target fps before CPU scaling.
-    //   4. `videoscale` + `videoconvert` run multi-threaded to target NV12.
-    //   5. A trailing `videorate skip-to-first=true` locks a steady
-    //      `{fps}/1` cadence for ffmpeg and the WFD PCR clock.
-    let keepalive_ms = (1000u32 / fps.max(1)).max(1);
-    Command::new("gst-launch-1.0")
-        .arg("-q")
-        .arg("pipewiresrc")
-        .arg(format!("path={node_id}"))
-        .arg("do-timestamp=true")
-        .arg(format!("keepalive-time={keepalive_ms}"))
-        .arg("!")
-        .arg("queue")
-        .arg("leaky=downstream")
-        .arg("max-size-buffers=2")
-        .arg("!")
-        .arg("videorate")
-        .arg("drop-only=true")
-        .arg("skip-to-first=true")
-        .arg(format!("max-rate={fps}"))
-        .arg("!")
-        .arg("videoscale")
-        .arg("method=1")
-        .arg("n-threads=4")
-        .arg("!")
-        .arg("videoconvert")
-        .arg("n-threads=4")
-        .arg("!")
-        .arg(format!(
-            "video/x-raw,width={width},height={height},format=NV12"
-        ))
-        .arg("!")
-        .arg("videorate")
-        .arg("skip-to-first=true")
-        .arg("!")
-        .arg(format!("video/x-raw,framerate={fps}/1"))
-        .arg("!")
-        .arg("fdsink")
-        .arg("fd=1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
 }
 
 fn capture_size(width: u32, height: u32, video_size: Option<(u32, u32)>) -> (u32, u32) {
@@ -331,122 +257,58 @@ impl DesktopCaptureSource {
             profile.unwrap_or("main")
         );
 
-        let bitrate = u32::from(peak_mbps) * 1_000_000;
-        // Prefer zero-copy DMA-BUF -> VA-API VPP -> h264_vaapi helper when available.
-        if let Some((encode_child, reader, first_au)) =
-            try_open_dmabuf_helper(node_id, target_width, target_height, fps, profile, bitrate)
-        {
-            return Ok(Self {
-                _session: session,
-                reader,
-                _capture_child: None,
-                _encode_child: encode_child,
-                resolution: (target_width, target_height),
-                fps,
-                pending_au: Some(first_au),
-                latest_au: None,
-            });
-        }
-
-        // Fallback: spawn GStreamer pipewiresrc to capture raw NV12 frames from PipeWire.
-        let mut capture_child = spawn_gst_shm_capture(node_id, target_width, target_height, fps)
-            .map_err(|err| {
-                DesktopCaptureError::Pipeline(format!(
-                    "could not spawn gst-launch-1.0 pipewiresrc: {err}"
-                ))
-            })?;
-
-        let Some(capture_stdout) = capture_child.stdout.take() else {
-            let _ = capture_child.kill();
-            let _ = capture_child.wait();
-            return Err(DesktopCaptureError::Pipeline(
-                "could not capture pipewiresrc stdout".into(),
-            ));
+        let grant = Grant {
+            peak: peak_mbps,
+            stride: 1,
         };
-
-        // Spawn FFmpeg with VA-API hardware encoder tuned for low-latency
-        // Miracast over 2.4 GHz P2P: single-depth async queue, bounded CBR to
-        // prevent IDR bursts from saturating the wireless link, 1 s GOP, no
-        // B-frame reordering delay, and the selected H.264 profile.
-        let vaapi_res = Command::new("ffmpeg")
-            .arg("-y")
-            .arg("-hide_banner")
-            .arg("-loglevel")
-            .arg("error")
-            .arg("-vaapi_device")
-            .arg("/dev/dri/renderD128")
-            .arg("-f")
-            .arg("rawvideo")
-            .arg("-pix_fmt")
-            .arg("nv12")
-            .arg("-s")
-            .arg(format!("{target_width}x{target_height}"))
-            .arg("-r")
-            .arg(fps.to_string())
-            .arg("-i")
-            .arg("-")
-            .arg("-vf")
-            .arg("hwupload")
-            .arg("-c:v")
-            .arg("h264_vaapi")
-            .arg("-async_depth")
-            .arg("1")
-            .arg("-rc_mode")
-            .arg("CBR")
-            .arg("-b:v")
-            .arg(bitrate.to_string())
-            .arg("-maxrate")
-            .arg(bitrate.to_string())
-            .arg("-bufsize")
-            .arg((bitrate / 4).to_string())
-            .arg("-profile:v")
-            .arg(profile.unwrap_or("main"))
-            .arg("-g")
-            .arg(fps.to_string())
-            .arg("-bf")
-            .arg("0")
-            .arg("-f")
-            .arg("h264")
-            .arg("-")
-            .stdin(Stdio::from(capture_stdout))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn();
-
-        let encode_child = match vaapi_res {
-            Ok(child) => child,
-            Err(err) => {
-                let _ = capture_child.kill();
-                let _ = capture_child.wait();
-                return Err(DesktopCaptureError::Pipeline(format!(
-                    "VA-API hardware encoder error: {err}"
-                )));
+        for shm in [false, true] {
+            let output = HelperOutput::Live {
+                profile,
+                bitrate: u32::from(peak_mbps) * 1_000_000,
+                shm,
+            };
+            let (mut child, path) =
+                spawn_capture_helper(node_id, target_width, target_height, fps, output)
+                    .ok_or_else(|| {
+                        DesktopCaptureError::Pipeline("missing tessera-cast-capture".into())
+                    })?;
+            let Some(pipe) = child.stdout.take() else {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(DesktopCaptureError::Pipeline(
+                    "missing capture output pipe".into(),
+                ));
+            };
+            let mut reader = DeadlinePipe {
+                pipe,
+                deadline: Instant::now() + Duration::from_secs(7),
+            };
+            let transport = if shm { "SHM" } else { "auto" };
+            match read_picture(&mut reader, grant, peak_mbps) {
+                Ok((feedback, first)) => {
+                    log::info!("cast: {transport} input via {}", path.display());
+                    return Ok(Self {
+                        _session: session,
+                        reader,
+                        grant,
+                        feedback,
+                        encode_child: child,
+                        resolution: (target_width, target_height),
+                        fps,
+                        pending_au: Some(first),
+                        latest_au: None,
+                    });
+                }
+                Err(error) => {
+                    let _ = child.kill();
+                    let status = child.wait().ok();
+                    log::warn!("cast: {transport} startup failed ({status:?}): {error}");
+                }
             }
-        };
-
-        let mut encode_child = encode_child;
-        let Some(encode_stdout) = encode_child.stdout.take() else {
-            let _ = encode_child.kill();
-            let _ = encode_child.wait();
-            let _ = capture_child.kill();
-            let _ = capture_child.wait();
-            return Err(DesktopCaptureError::Pipeline(
-                "could not capture encoder stdout".into(),
-            ));
-        };
-
-        let reader = DesktopReader::AnnexB(H264AccessUnitReader::new(encode_stdout));
-
-        Ok(Self {
-            _session: session,
-            reader,
-            _capture_child: Some(capture_child),
-            _encode_child: encode_child,
-            resolution: (target_width, target_height),
-            fps,
-            pending_au: None,
-            latest_au: None,
-        })
+        }
+        Err(DesktopCaptureError::Pipeline(
+            "neither DMA-BUF nor SHM produced a picture".into(),
+        ))
     }
 
     /// Video resolution in pixels.
@@ -461,24 +323,35 @@ impl DesktopCaptureSource {
 }
 
 impl FrameSource for DesktopCaptureSource {
+    fn grant(&mut self, grant: Grant) {
+        self.grant = grant;
+    }
+
+    fn capture_feedback(&self) -> Option<CaptureFeedback> {
+        Some(self.feedback)
+    }
+
     fn next_access_unit(&mut self) -> Option<&[u8]> {
         if let Some(au) = self.pending_au.take() {
             self.latest_au = Some(au);
-            return self.latest_au.as_deref();
-        }
-        match self.reader.next_access_unit() {
-            Ok(Some(au)) => {
-                self.latest_au = Some(au);
-                self.latest_au.as_deref()
-            }
-            Ok(None) => None,
-            Err(err) => {
-                if err.kind() != io::ErrorKind::Interrupted {
-                    log::warn!("error reading access unit from encoder stdout: {err}");
+        } else {
+            let requests = self.encode_child.stdin.as_mut()?;
+            self.reader.deadline = Instant::now() + Duration::from_secs(1);
+            let picture = requests
+                .write_all(&[self.grant.token()])
+                .and_then(|()| read_picture(&mut self.reader, self.grant, self.feedback.applied));
+            match picture {
+                Ok((feedback, au)) => {
+                    self.feedback = feedback;
+                    self.latest_au = Some(au);
                 }
-                None
+                Err(error) => {
+                    log::warn!("live capture failed: {error}");
+                    return None;
+                }
             }
         }
+        self.latest_au.as_deref()
     }
 
     fn resolution(&self) -> (u32, u32) {
@@ -492,12 +365,8 @@ impl FrameSource for DesktopCaptureSource {
 
 impl Drop for DesktopCaptureSource {
     fn drop(&mut self) {
-        let _ = self._encode_child.kill();
-        if let Some(mut child) = self._capture_child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        let _ = self._encode_child.wait();
+        let _ = self.encode_child.kill();
+        let _ = self.encode_child.wait();
     }
 }
 
@@ -507,12 +376,35 @@ mod tests {
 
     #[test]
     fn framed_capture_returns_complete_pictures_without_lookahead() {
-        let mut reader = DesktopReader::Framed(&[0u8, 0, 0, 2, 1, 2, 0, 0, 0, 1, 3][..]);
-        assert_eq!(reader.next_access_unit().unwrap(), Some(vec![1, 2]));
-        assert_eq!(reader.next_access_unit().unwrap(), Some(vec![3]));
-        assert!(reader.next_access_unit().unwrap().is_none());
-        for input in [&[0u8, 0][..], &[0, 0, 0, 3, 1], &[0, 0, 0, 0], &[255; 4]] {
-            assert!(DesktopReader::Framed(input).next_access_unit().is_err());
+        let grant = Grant { peak: 3, stride: 2 };
+        assert_eq!(grant.token(), 35);
+        let mut frame = vec![0x83];
+        frame.extend(12345678901u64.to_be_bytes());
+        for word in [123u32, 50, 300, 2] {
+            frame.extend(word.to_be_bytes());
+        }
+        frame.extend([1, 2]);
+        let (feedback, bytes) = read_picture(&mut frame.as_slice(), grant, 4).unwrap();
+        assert_eq!(bytes, [1, 2]);
+        assert!(feedback.repeated);
+        assert_eq!(feedback.queued_at, Duration::from_micros(12345678901));
+        assert_eq!(feedback.encode, Duration::from_micros(300));
+        for n in 0..frame.len() {
+            assert!(read_picture(&mut &frame[..n], grant, 4).is_err());
+        }
+        frame[0] = 20;
+        assert!(read_picture(&mut frame.as_slice(), grant, 4).is_err());
+        frame[0] = 4;
+        assert_eq!(
+            read_picture(&mut frame.as_slice(), grant, 4)
+                .unwrap()
+                .0
+                .applied,
+            4
+        );
+        for invalid in [0u32, u32::MAX] {
+            frame[21..25].copy_from_slice(&invalid.to_be_bytes());
+            assert!(read_picture(&mut frame.as_slice(), grant, 4).is_err());
         }
     }
 

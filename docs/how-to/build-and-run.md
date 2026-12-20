@@ -15,7 +15,7 @@ Run every command below from the Tessera repository root.
 | Rust 1.89 or newer | The workspace uses edition 2024; `rust-toolchain.toml` pins the exact compiler, so `rustup` selects it for you |
 | Meson, Ninja, `pkg-config`, a C23 compiler, libclang, `slangc` (Slang 2026.17+), and `spirv-val` (SPIRV-Tools) | Meson builds Optics when no package is available; the shader tools are also required by Tessera's native shader crates (`build.rs` compiles them) |
 | PipeWire 0.3.50+ development headers (libpipewire-0.3-dev) | Native system sound playback and the `tessera-cast-capture` DMA-BUF capture helper. The session can run without a sound server. |
-| `libva-dev`, `libdrm-dev`, `libavcodec-dev`, `libavutil-dev` | Required to build `tessera-cast-capture` (zero-copy DMA-BUF → VA-API H.264 capture helper) |
+| `libva-dev`, `libdrm-dev`, `libavcodec-dev`, `libavutil-dev`, `libswscale-dev` | Required to build `tessera-cast-capture` (DMA-BUF or mapped RGB to VA-API H.264) |
 | Wayland client libraries, xkbcommon, libinput, libseat | Nested-host and input integration |
 | XKB keyboard layouts and X11 locale Compose tables | Dead keys and Compose sequences in the Wayland shell and settings client |
 | `libpng16`, `libturbojpeg`, `libwebp`, `librsvg-2.0` (>= 2.48), `cairo` development files | Screenshot encoding, wallpaper, theme assets, and cursors |

@@ -7,6 +7,7 @@ fn main() {
         "libdrm",
         "libavcodec",
         "libavutil",
+        "libswscale",
     ];
 
     let mut build = cc::Build::new();

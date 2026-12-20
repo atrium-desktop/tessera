@@ -60,51 +60,22 @@ impl<T: fmt::Display> fmt::Display for Verdict<T> {
 pub struct RadioReport {
     /// Kestrel's `com.hihusky.Kestrel.P2P` on at least one device.
     pub kestrel_p2p: Verdict<()>,
-    /// iwd's `net.connman.iwd.p2p.ServiceManager`, the WFD registration point.
-    pub wfd_registration: Verdict<()>,
-    /// iwd's `net.connman.iwd.p2p.Device` on at least one adapter.
-    pub p2p_device: Verdict<P2pDeviceFacts>,
     /// NetworkManager's `wifi-p2p` device, ready (state ≥ disconnected). The
     /// P2P authority on hosts where NetworkManager drives wpa_supplicant.
     pub networkmanager_p2p: Verdict<()>,
 }
 
 impl RadioReport {
-    /// The iwd half alone: observed only when both its facts are.
-    fn iwd(&self) -> Verdict<()> {
-        if self.wfd_registration.is_absent() || self.p2p_device.is_absent() {
-            Verdict::Absent
-        } else if let (Verdict::Unverified(reason), _) | (_, Verdict::Unverified(reason)) =
-            (&self.wfd_registration, &self.p2p_device)
-        {
-            Verdict::Unverified(reason.clone())
-        } else {
-            Verdict::Observed(())
-        }
-    }
-
-    /// Any authority suffices; the radio is absent only when all are.
+    /// Only a conclusive absence from both services rules out P2P.
     pub fn authority(&self) -> Verdict<()> {
-        match (&self.kestrel_p2p, &self.iwd(), &self.networkmanager_p2p) {
-            (Verdict::Observed(()), _, _)
-            | (_, Verdict::Observed(()), _)
-            | (_, _, Verdict::Observed(())) => Verdict::Observed(()),
-            (Verdict::Absent, Verdict::Absent, Verdict::Absent) => Verdict::Absent,
-            (Verdict::Unverified(reason), _, _)
-            | (_, Verdict::Unverified(reason), _)
-            | (_, _, Verdict::Unverified(reason)) => Verdict::Unverified(reason.clone()),
+        match (&self.kestrel_p2p, &self.networkmanager_p2p) {
+            (Verdict::Observed(()), _) | (_, Verdict::Observed(())) => Verdict::Observed(()),
+            (Verdict::Absent, Verdict::Absent) => Verdict::Absent,
+            (Verdict::Unverified(reason), _) | (_, Verdict::Unverified(reason)) => {
+                Verdict::Unverified(reason.clone())
+            }
         }
     }
-}
-
-/// Facts read from `net.connman.iwd.p2p.Device`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct P2pDeviceFacts {
-    /// Whether P2P is currently enabled on the adapter.
-    pub enabled: bool,
-    /// Concurrent P2P connections the adapter supports. A caster needs at
-    /// least one while the station link stays up.
-    pub available_connections: u16,
 }
 
 /// The protocol half: the encoder and frame source this crate needs.
@@ -186,23 +157,6 @@ impl CastReport {
         let mut out = String::new();
         out.push_str("radio (Wi-Fi Display P2P authority)\n");
         out.push_str(&format!(
-            "  iwd WFD registration   {}\n",
-            self.radio
-                .wfd_registration
-                .describe("available", "no P2P service manager")
-        ));
-        out.push_str(&format!(
-            "  iwd P2P device         {}\n",
-            match &self.radio.p2p_device {
-                Verdict::Observed(facts) => format!(
-                    "available (enabled: {}, concurrent connections: {})",
-                    facts.enabled, facts.available_connections
-                ),
-                Verdict::Absent => "no P2P device".to_owned(),
-                Verdict::Unverified(reason) => format!("unverified: {reason}"),
-            }
-        ));
-        out.push_str(&format!(
             "  Kestrel P2P            {}\n",
             self.radio
                 .kestrel_p2p
@@ -259,12 +213,7 @@ mod tests {
 
     fn observed_radio() -> RadioReport {
         RadioReport {
-            kestrel_p2p: Verdict::Absent,
-            wfd_registration: Verdict::Observed(()),
-            p2p_device: Verdict::Observed(P2pDeviceFacts {
-                enabled: false,
-                available_connections: 1,
-            }),
+            kestrel_p2p: Verdict::Observed(()),
             networkmanager_p2p: Verdict::Absent,
         }
     }
@@ -315,8 +264,6 @@ mod tests {
         let report = report(
             RadioReport {
                 kestrel_p2p: Verdict::Absent,
-                wfd_registration: Verdict::Absent,
-                p2p_device: Verdict::Absent,
                 networkmanager_p2p: Verdict::Absent,
             },
             observed_pipeline(),
@@ -338,9 +285,7 @@ mod tests {
         // A permission wall on the radio must not read as "can cast".
         let report = report(
             RadioReport {
-                kestrel_p2p: Verdict::Absent,
-                wfd_registration: Verdict::Unverified("insufficient privilege".into()),
-                p2p_device: Verdict::Unverified("insufficient privilege".into()),
+                kestrel_p2p: Verdict::Unverified("insufficient privilege".into()),
                 networkmanager_p2p: Verdict::Absent,
             },
             observed_pipeline(),
@@ -368,8 +313,6 @@ mod tests {
         let report = report(
             RadioReport {
                 kestrel_p2p: Verdict::Absent,
-                wfd_registration: Verdict::Absent,
-                p2p_device: Verdict::Absent,
                 networkmanager_p2p: Verdict::Absent,
             },
             pipeline,
@@ -378,12 +321,10 @@ mod tests {
     }
 
     #[test]
-    fn a_kestrel_or_networkmanager_p2p_device_is_a_radio_without_iwd() {
+    fn either_ready_device_satisfies_the_radio_requirement() {
         let kestrel_report = report(
             RadioReport {
                 kestrel_p2p: Verdict::Observed(()),
-                wfd_registration: Verdict::Absent,
-                p2p_device: Verdict::Absent,
                 networkmanager_p2p: Verdict::Absent,
             },
             observed_pipeline(),
@@ -391,13 +332,9 @@ mod tests {
         assert_eq!(kestrel_report.blocker(), Blocker::None);
         assert!(kestrel_report.render().contains("P2P device ready"));
 
-        // The NetworkManager + wpa_supplicant host this was verified on: no iwd
-        // P2P at all, a ready `p2p-dev-wlan0`.
         let report = report(
             RadioReport {
                 kestrel_p2p: Verdict::Absent,
-                wfd_registration: Verdict::Absent,
-                p2p_device: Verdict::Absent,
                 networkmanager_p2p: Verdict::Observed(()),
             },
             observed_pipeline(),
@@ -407,12 +344,10 @@ mod tests {
     }
 
     #[test]
-    fn an_unverified_networkmanager_keeps_an_absent_iwd_indeterminate() {
+    fn an_unverified_networkmanager_keeps_the_result_indeterminate() {
         let report = report(
             RadioReport {
                 kestrel_p2p: Verdict::Absent,
-                wfd_registration: Verdict::Absent,
-                p2p_device: Verdict::Absent,
                 networkmanager_p2p: Verdict::Unverified("bus refused".into()),
             },
             observed_pipeline(),

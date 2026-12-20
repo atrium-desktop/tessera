@@ -4,14 +4,17 @@
 //! inside RTP datagrams (RFC 2250, payload type 33) transmitted over UDP to the sink's
 //! negotiated RTP port.
 
+pub mod adaptation;
 pub mod audio;
 pub mod desktop;
 pub mod h264;
+pub(crate) mod motion;
 pub mod pattern;
 pub mod portal;
 pub mod record;
 pub mod rtcp;
 pub mod stream;
+mod timing;
 pub mod udp;
 
 pub use audio::{AacCapture, AudioFrame, AudioFrameSource, AudioSourceKind};

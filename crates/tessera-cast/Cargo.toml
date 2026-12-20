@@ -22,6 +22,7 @@ path = "src/bin/tessera-castd.rs"
 
 [dependencies]
 libc.workspace = true
+rustix = { workspace = true, features = ["net", "event", "time"] }
 # Shared runtime-environment resolution (observability init, panic hooks,
 # runtime directories) — ADR-0147.
 tessera-env.workspace = true

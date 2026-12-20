@@ -57,6 +57,7 @@ mod tests {
             has_audio: false,
             has_uibc: false,
             has_content_protection: false,
+            max_throughput_mbps: None,
         })
     }
 
@@ -75,12 +76,12 @@ mod tests {
     #[test]
     fn match_peer_finds_by_name_path_or_mac_case_insensitively() {
         let p1 = peer(
-            "/net/connman/iwd/0/p2p_peers/11_22_33_44_55_66",
+            "/org/freedesktop/NetworkManager/WifiP2PPeer/1",
             "Living Room TV",
             "11:22:33:44:55:66",
         );
         let p2 = peer(
-            "/net/connman/iwd/0/p2p_peers/aa_bb_cc_dd_ee_ff",
+            "/org/freedesktop/NetworkManager/WifiP2PPeer/2",
             "Bedroom Display",
             "aa:bb:cc:dd:ee:ff",
         );
@@ -95,12 +96,12 @@ mod tests {
             PeerMatch::ExactlyOne(&peers[1])
         );
         assert_eq!(
-            match_peer(&peers, "11_22_33"),
+            match_peer(&peers, "wifip2ppeer/1"),
             PeerMatch::ExactlyOne(&peers[0])
         );
         assert_eq!(match_peer(&peers, "kitchen"), PeerMatch::None);
         assert_eq!(
-            match_peer(&peers, "p2p_peers"),
+            match_peer(&peers, "wifip2ppeer"),
             PeerMatch::Ambiguous(vec![&peers[0], &peers[1]])
         );
     }

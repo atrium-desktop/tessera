@@ -35,7 +35,7 @@ fn string(value: Option<Value>) -> Option<String> {
 }
 
 #[test]
-fn networkmanager_is_selected_when_iwd_is_not_running() {
+fn networkmanager_is_selected_when_kestrel_is_absent() {
     let (_fake, _env) = fake(Activation::Activate);
     let radio = radio::open_system().expect("a P2P authority");
     assert_eq!(radio.authority(), "NetworkManager");
@@ -175,13 +175,14 @@ fn a_refused_profile_is_an_authorization_failure() {
     let radio = NmRadio::open().expect("radio");
     let error = radio.form_group(TV_PEER).expect_err("denied");
     assert!(
-        matches!(error, tessera_cast::iwd::IwdError::NotAuthorized(_)),
+        matches!(error, tessera_cast::radio::RadioError::NotAuthorized(_)),
         "{error:?}"
     );
 }
 
 fn session_options() -> SessionOptions {
     SessionOptions {
+        initial_peak_mbps: None,
         video: Default::default(),
         bind: "127.0.0.1".to_owned(),
         control_port: 0,
@@ -193,6 +194,7 @@ fn session_options() -> SessionOptions {
         timeout: Duration::from_secs(10),
         fps: 30,
         source: MediaSource::Pattern,
+        motion_kbps: None,
         virtual_source: false,
         duration: None,
         max_frames: None,
@@ -248,7 +250,7 @@ fn a_session_forms_the_group_negotiates_and_leaves_the_group() {
 }
 
 #[test]
-#[ignore = "requires a running Wi-Fi P2P authority (NetworkManager or iwd)"]
+#[ignore = "requires a running Wi-Fi P2P authority (Kestrel or NetworkManager)"]
 fn live_p2p_discovery_reaches_the_bus() {
     let radio = radio::open_system().expect("a live P2P authority");
     let report = discover::discover(radio.as_ref(), 7236, Duration::from_secs(2))

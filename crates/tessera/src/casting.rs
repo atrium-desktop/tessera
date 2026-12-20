@@ -1,7 +1,7 @@
 //! Client and supervisor for the out-of-process cast service (ADR-0188,
 //! ADR-0192).
 //!
-//! The compositor never opens iwd and never starts a session itself. It owns one
+//! The compositor never opens a P2P device and never starts a session itself. It owns one
 //! supervised `tessera-castd` process, speaks its control protocol over a
 //! per-user Unix socket, and publishes the service's `CastStatus` snapshots.
 //! Chrome therefore renders the service's facts, not a local guess.

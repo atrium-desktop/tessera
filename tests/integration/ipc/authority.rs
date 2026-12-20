@@ -383,6 +383,17 @@ fn stream_frames_flow_and_stop_cleans_up() {
     let mut client = Client::connect_scoped(&path, requested, "stream").expect("connect");
     let started = client.start_output_stream(None).expect("stream starts");
 
+    // A pause receipt must not wait for another frame to make progress.
+    client
+        .set_io_timeout(Some(std::time::Duration::from_secs(3)))
+        .unwrap();
+    for cap in [0, 0, 30] {
+        client.pace_output_stream(started.stream_id, cap).unwrap();
+        assert_eq!(
+            client.next_stream_message().unwrap(),
+            tessera_ipc::StreamMessage::Paced
+        );
+    }
     // A pushed frame arrives as metadata + sealed pixel memfd.
     assert!(server.push_stream_frame(stream_frame(started.stream_id, 1)));
     let message = client.next_stream_message().expect("frame arrives");

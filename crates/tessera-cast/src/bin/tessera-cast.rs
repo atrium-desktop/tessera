@@ -71,10 +71,11 @@ fn print_usage() {
          --bind <ADDR>          Address to listen on (default 0.0.0.0)\n    \
          --port <PORT>          RTSP control port to serve and advertise (default 7236)\n    \
          --peer <PEER>          Sink to form a P2P group with (name, MAC, or D-Bus path)\n    \
-         --no-radio             Serve a sink that can already reach this host; skip iwd\n    \
+         --no-radio             Serve a sink that can already reach this host; skip radio setup\n    \
          --settle <SECONDS>     Peer-discovery settle time before matching --peer (default 4)\n    \
          --video-formats FMT    Prefer a raw WFD descriptor (default automatic)\n    \
          --video-policy MODE    auto, quality, motion or low-latency\n    \
+         --motion-kbps RATE     Synthetic motion only, VA-API peak 250..20000 kbit/s (negotiates by default)\n    \
          --video-peak MBPS      Peak in Mbit/s (1..20)\n    \
          --audio                Share audio with the sink (AAC-LC 48 kHz stereo)\n    \
          --audio-source <WHO>   'system' (default sink monitor) or 'microphone' (default system)\n    \
@@ -93,7 +94,7 @@ fn print_usage() {
          --port <PORT>          RTSP control port to advertise (default 7236)\n\n\
          SINK OPTIONS:\n    \
          --connect <ADDR>       Source RTSP address (default 127.0.0.1:7236)\n    \
-         --profile <NAME>       'generic' (default) or 'redmi-a75' (strict A75 model)\n    \
+         --profile <NAME>       'generic' (default) 'rs10' or 'redmi-a75' (strict A75 model)\n    \
          --rtp-port <PORT>      Bind this UDP port for RTP and advertise it in SETUP\n    \
          --play                 Continue through SETUP and PLAY\n    \
          --duration <SECONDS>   Stop media verification after this duration\n    \
@@ -127,6 +128,7 @@ struct ServeOptions {
     opening: String,
     duration: Option<u64>,
     max_frames: Option<u64>,
+    motion_kbps: Option<u32>,
     ts_file: Option<String>,
     ts_seconds: u64,
 }
@@ -151,6 +153,7 @@ impl Default for ServeOptions {
             opening: "sink".to_owned(),
             duration: None,
             max_frames: None,
+            motion_kbps: None,
             ts_file: None,
             ts_seconds: 30,
         }
@@ -190,6 +193,13 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, ExitCode> {
                         return Err(ExitCode::from(EXIT_BLOCKED));
                     }
                 };
+            }
+            "--motion-kbps" => {
+                let Ok(rate) = value.parse() else {
+                    eprintln!("invalid motion rate: {value}");
+                    return Err(ExitCode::from(EXIT_BLOCKED));
+                };
+                options.motion_kbps = Some(rate);
             }
             "--video-peak" => {
                 let Some(peak) = value.parse::<u8>().ok().filter(|v| (1..=20).contains(v)) else {
@@ -301,6 +311,10 @@ fn run_serve_command(args: &[String], media: bool) -> ExitCode {
         Ok(options) => options,
         Err(code) => return code,
     };
+    if options.motion_kbps.is_some() && (!media || args.iter().any(|arg| arg == "--source")) {
+        eprintln!("--motion-kbps is exclusive to cast and replaces --source");
+        return ExitCode::from(EXIT_BLOCKED);
+    }
     let video_formats = options
         .video_formats
         .clone()
@@ -326,6 +340,7 @@ fn run_serve_command(args: &[String], media: bool) -> ExitCode {
         }
     };
     let session_options = SessionOptions {
+        initial_peak_mbps: None,
         bind: options.bind,
         control_port,
         peer: options.peer,
@@ -352,6 +367,7 @@ fn run_serve_command(args: &[String], media: bool) -> ExitCode {
         duration: options.duration.map(Duration::from_secs),
         max_frames: options.max_frames,
         stream_media: media,
+        motion_kbps: options.motion_kbps,
         ts_file: options.ts_file.map(std::path::PathBuf::from),
         ts_seconds: options.ts_seconds,
         opening: if options.opening == "source" {
@@ -395,22 +411,24 @@ fn run_serve_command(args: &[String], media: bool) -> ExitCode {
             ..
         } => println!("desktop mode {selected}, peak {peak_mbps} Mbit/s"),
         SessionEvent::Trace(trace) => print!("{trace}"),
-        SessionEvent::MediaFallback(error) => {
-            println!("could not start desktop portal capture: {error}");
-            println!("falling back to the 720p H.264 test pattern\n");
-        }
         SessionEvent::AudioActive(codec) => println!("audio: {codec}\n"),
         SessionEvent::AudioUnavailable(reason) => println!("audio unavailable: {reason}\n"),
         SessionEvent::RtcpUnavailable(reason) => println!("rtcp unavailable: {reason}\n"),
         SessionEvent::Stats {
+            final_peak_mbps,
             frames_sent,
             audio_frames_sent,
             bytes_sent,
             slow_sends,
             excess_periods,
-        } => println!(
-            "stream completed: {frames_sent} frames, {audio_frames_sent} audio frames, {bytes_sent} bytes, {slow_sends} slow sends, {excess_periods} excess frame periods"
-        ),
+        } => {
+            if let Some(peak) = final_peak_mbps {
+                println!("final encoder peak {peak} Mbit/s");
+            }
+            println!(
+                "stream completed: {frames_sent} frames, {audio_frames_sent} audio frames, {bytes_sent} bytes, {slow_sends} slow sends, {excess_periods} excess frame periods"
+            );
+        }
         SessionEvent::Stopped(reason) => println!("session stopped: {reason}"),
         SessionEvent::Failed(_) => {}
     });
@@ -460,7 +478,7 @@ fn run_sink(args: &[String]) -> ExitCode {
             }
             "--profile" => {
                 let Some(value) = args.get(index + 1) else {
-                    eprintln!("tessera-cast: --profile needs 'generic' or 'redmi-a75'");
+                    eprintln!("tessera-cast: --profile needs 'generic' 'rs10' or 'redmi-a75'");
                     return ExitCode::from(EXIT_BLOCKED);
                 };
                 profile_name = value.clone();
@@ -515,10 +533,11 @@ fn run_sink(args: &[String]) -> ExitCode {
 
     let profile = match profile_name.as_str() {
         "generic" => None,
+        "rs10" => Some(tessera_cast::sink::SinkProfile::rs10()),
         "redmi-a75" => Some(tessera_cast::sink::SinkProfile::redmi_a75()),
         other => {
             eprintln!(
-                "tessera-cast: unknown sink profile '{other}' (expected 'generic' or 'redmi-a75')"
+                "tessera-cast: unknown sink profile '{other}' (expected 'generic' 'rs10' or 'redmi-a75')"
             );
             return ExitCode::from(EXIT_BLOCKED);
         }
@@ -528,7 +547,7 @@ fn run_sink(args: &[String]) -> ExitCode {
         && (duration.is_some() || max_packets.is_some() || dump_ts.is_some() || expect_audio)
     {
         eprintln!(
-            "tessera-cast: --duration, --max-packets, --dump-ts, and --expect-audio require --profile redmi-a75"
+            "tessera-cast: --duration, --max-packets, --dump-ts, and --expect-audio require --profile redmi-a75 or rs10"
         );
         return ExitCode::from(EXIT_BLOCKED);
     }
@@ -847,6 +866,7 @@ fn run_formats(args: &[String]) -> ExitCode {
     };
     if let Some(sel) = tessera_cast::wfd::video::negotiate(value, None, Default::default()) {
         println!("Recommended M4: {}", sel.wire);
+        println!("Receiver capabilities: {}", sel.limits);
         for timing in sel.timings {
             println!("  {timing}");
         }

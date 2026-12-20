@@ -237,9 +237,9 @@ impl InputMethodConfig {
 /// The `[network]` section: which live network service owns the host's
 /// station networking (ADR-0242).
 ///
-/// `auto` prefers Kestrel, then NetworkManager, and falls through to iwd
-/// **only when higher-priority services are not running**. No service is
-/// D-Bus-activated. An explicit name never falls back. The compositor does not
+/// `auto` prefers Kestrel and tries NetworkManager only when Kestrel is
+/// absent. Selection leaves stopped services alone. Explicit names never
+/// fall back. The compositor does not
 /// open any service: it passes this choice to `tessera-networkd`, which owns
 /// the system D-Bus connection.
 #[derive(Debug, Clone, PartialEq, Default, serde::Deserialize)]

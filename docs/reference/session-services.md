@@ -61,13 +61,13 @@ workflow.
 |-------------------|---------|--------|
 | `tessera-networkd` | — | Run the out-of-process station-network service (ADR-0242). |
 | `--socket PATH` | `$XDG_RUNTIME_DIR/tessera-networkd.sock` | Owner-only control socket. The service refuses a parent it does not own or one that is group/world-writable. |
-| `--backend auto\|kestrel\|networkmanager\|iwd\|mock` | from `[network] backend` | Absolute backend selection; `mock` exists for previews and tests only. |
+| `--backend auto\|kestrel\|networkmanager\|mock` | from `[network] backend` | Absolute backend selection; `mock` exists for previews and tests only. |
 | `--help` | — | Print local usage. |
 
-The compositor never opens NetworkManager, iwd, or Kestrel itself. It speaks
-the versioned service protocol over the socket and renders the snapshot the
+The compositor never opens NetworkManager or Kestrel itself. It speaks
+network protocol version 2 over the socket and renders the snapshot the
 service publishes; without the service the Control Center reports the network
-as unavailable. See the [Configuration Reference](config.md#network).
+as unavailable. Upgrade the compositor and network service together. See the [Configuration Reference](config.md#network).
 
 ## Cast Service
 

@@ -1,6 +1,6 @@
 [package]
 name = "tessera-network-system"
-description = "NetworkManager and iwd backends plus the out-of-process Tessera network service (ADR-0242)"
+description = "Kestrel and NetworkManager backends plus the out-of-process Tessera network service (ADR-0242)"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true
@@ -23,7 +23,6 @@ tessera-dbus.workspace = true
 tessera-desktop.workspace = true
 tessera-env.workspace = true
 tessera-network.workspace = true
-zeroize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

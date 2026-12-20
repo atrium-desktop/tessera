@@ -76,7 +76,6 @@ fn network_backend_defaults_to_auto_and_accepts_explicit_choices() {
         ("auto", BackendChoice::Auto),
         ("kestrel", BackendChoice::Kestrel),
         ("networkmanager", BackendChoice::NetworkManager),
-        ("iwd", BackendChoice::Iwd),
     ] {
         let config = Config::parse(&format!(
             "schema_version = 2\n[network]\nbackend = \"{text}\"\n"

@@ -64,8 +64,6 @@ Host: reference host, NetworkManager with wpa_supplicant.
 - live snapshot: `Wifi`, `wifi_enabled = true`, SSID reported, real signal bars;
 - live P2P discovery: authority `NetworkManager`, no sink in range;
 - `tessera-cast probe`: `wifi-p2p device ready`;
-- a stopped iwd stays `inactive` when the service is explicitly started with
-  `--backend iwd`; it reports unavailable instead of activating it;
 - not run: the profile CRUD live test skipped because the headless session has
   no polkit agent to create a transient profile; run it from a real desktop
   session.

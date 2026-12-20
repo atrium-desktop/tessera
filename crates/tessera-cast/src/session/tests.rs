@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::thread::JoinHandle;
 
 use super::*;
-use crate::iwd::IwdError;
+use crate::radio::RadioError;
 use crate::radio::{DiscoveredPeer, DisplayCapabilities};
 use crate::sink::{self, SinkScript};
 
@@ -16,7 +16,7 @@ struct ScriptedRadio {
     calls: Mutex<Vec<String>>,
     peers: Vec<DiscoveredPeer>,
     /// Answers to successive `form_group` calls; empty means `Ok`.
-    form_results: Mutex<Vec<Result<(), IwdError>>>,
+    form_results: Mutex<Vec<Result<(), RadioError>>>,
 }
 
 impl ScriptedRadio {
@@ -28,7 +28,7 @@ impl ScriptedRadio {
         }
     }
 
-    fn with_form_results(self, results: Vec<Result<(), IwdError>>) -> Self {
+    fn with_form_results(self, results: Vec<Result<(), RadioError>>) -> Self {
         *self.form_results.lock().unwrap() = results;
         self
     }
@@ -50,27 +50,23 @@ impl ScriptedRadio {
 }
 
 impl P2pRadio for ScriptedRadio {
-    fn enable_p2p(&self) -> Result<(), IwdError> {
-        self.record("enable");
-        Ok(())
-    }
-    fn register_source(&self, _advertisement: DisplayCapabilities) -> Result<(), IwdError> {
+    fn register_source(&self, _advertisement: DisplayCapabilities) -> Result<(), RadioError> {
         self.record("register");
         Ok(())
     }
-    fn unregister_source(&self) -> Result<(), IwdError> {
+    fn unregister_source(&self) -> Result<(), RadioError> {
         self.record("unregister");
         Ok(())
     }
-    fn request_discovery(&self) -> Result<(), IwdError> {
+    fn request_discovery(&self) -> Result<(), RadioError> {
         self.record("discover");
         Ok(())
     }
-    fn peers(&self) -> Result<Vec<DiscoveredPeer>, IwdError> {
+    fn peers(&self) -> Result<Vec<DiscoveredPeer>, RadioError> {
         self.record("peers");
         Ok(self.peers.clone())
     }
-    fn form_group(&self, peer_path: &str) -> Result<(), IwdError> {
+    fn form_group(&self, peer_path: &str) -> Result<(), RadioError> {
         self.record(format!("form {peer_path}"));
         let mut results = self.form_results.lock().unwrap();
         if results.is_empty() {
@@ -79,7 +75,7 @@ impl P2pRadio for ScriptedRadio {
             results.remove(0)
         }
     }
-    fn disconnect_peer(&self, peer_path: &str) -> Result<(), IwdError> {
+    fn disconnect_peer(&self, peer_path: &str) -> Result<(), RadioError> {
         self.record(format!("disconnect {peer_path}"));
         Ok(())
     }
@@ -97,6 +93,7 @@ fn tv(connected: bool) -> DiscoveredPeer {
             has_audio: false,
             has_uibc: false,
             has_content_protection: false,
+            max_throughput_mbps: None,
         }),
         connected,
         connected_interface: connected.then(|| "p2p-wlan0-0".to_owned()),
@@ -106,6 +103,7 @@ fn tv(connected: bool) -> DiscoveredPeer {
 
 fn options(timeout: Duration) -> SessionOptions {
     SessionOptions {
+        initial_peak_mbps: None,
         bind: "127.0.0.1".to_owned(),
         control_port: 0,
         peer: Some("创维".to_owned()),
@@ -124,6 +122,7 @@ fn options(timeout: Duration) -> SessionOptions {
         // fixed media ports would collide between concurrent tests.
         stream_media: false,
         ts_file: None,
+        motion_kbps: None,
         ts_seconds: 30,
         opening: Opening::Sink,
         audio: false,
@@ -192,13 +191,7 @@ fn a_group_formed_for_the_session_is_torn_down_after_it() {
     assert_eq!(result, Ok(()));
     assert_eq!(
         radio.calls(),
-        vec![
-            "enable",
-            "register",
-            "peers",
-            "form /peer/tv",
-            "disconnect /peer/tv"
-        ]
+        vec!["register", "peers", "form /peer/tv", "disconnect /peer/tv"]
     );
     assert!(events.contains(&SessionEvent::RadioAuthority("scripted".to_owned())));
     assert!(events.contains(&SessionEvent::GroupFormed("创维电视A3F_99E".to_owned())));
@@ -264,7 +257,7 @@ fn a_precancelled_session_does_not_form_a_group() {
 #[test]
 fn a_transient_group_failure_is_retried() {
     let radio = ScriptedRadio::new(vec![tv(false)])
-        .with_form_results(vec![Err(IwdError::Protocol("WPS timeout".to_owned()))]);
+        .with_form_results(vec![Err(RadioError::Protocol("WPS timeout".to_owned()))]);
     let (result, _events) = run_session(&options(Duration::from_secs(5)), &radio, Sink::Negotiate);
     assert_eq!(result, Ok(()));
     assert_eq!(radio.count("form "), 2);
@@ -273,7 +266,7 @@ fn a_transient_group_failure_is_retried() {
 
 #[test]
 fn exhausted_group_attempts_fail_with_the_operator_action() {
-    let failure = || Err(IwdError::Protocol("WPS timeout".to_owned()));
+    let failure = || Err(RadioError::Protocol("WPS timeout".to_owned()));
     let radio = ScriptedRadio::new(vec![tv(false)]).with_form_results(vec![
         failure(),
         failure(),
@@ -295,7 +288,7 @@ fn exhausted_group_attempts_fail_with_the_operator_action() {
 #[test]
 fn a_missing_privilege_is_not_retried() {
     let radio = ScriptedRadio::new(vec![tv(false)]).with_form_results(vec![Err(
-        IwdError::NotAuthorized("Insufficient privileges".to_owned()),
+        RadioError::NotAuthorized("Insufficient privileges".to_owned()),
     )]);
     let (result, _events) = run_session(&options(Duration::from_secs(5)), &radio, Sink::Absent);
     let error = result.unwrap_err();

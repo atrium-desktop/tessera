@@ -224,7 +224,7 @@ apply the same changes.
 The Wi-Fi tile's chevron opens the network page (ADR-0162, ADR-0167):
 
 - **Expand Details**: Click the chevron (`>`) on the Wi-Fi tile to reveal the inline network list. Discovered access points sort by signal strength with normalized signal indicators and radio band badges (`2.4 GHz` or `5 GHz`).
-- **Scan**: Click the refresh button (`↻`) in the header row to trigger an active channel scan through `tessera-networkd` (which bridges to Kestrel, NetworkManager, or `iwd`; [ADR-0242](../adr/0242-networkmanager-owns-station-networking-behind-a-neutral-service.md)).
+- **Scan**: Click the refresh button (`↻`) in the header row to trigger an active channel scan through `tessera-networkd` (which bridges to Kestrel or NetworkManager; [ADR-0242](../adr/0242-networkmanager-owns-station-networking-behind-a-neutral-service.md)).
 - **Connect**: Click an open or saved network to associate immediately. Clicking an unconfigured secured network opens an inline passphrase field; typing the passphrase and pressing `Enter` or clicking **Connect** delivers credentials through `tessera-networkd`.
 - **Forget Saved Profile**: Saved networks display an inline **Forget** button. Activating it removes the saved network profile through the active network backend. If actively connected, the link disconnects immediately.
 - **Auto-Connect Toggle**: Saved profiles provide an **Auto** toggle pill. Disabling it prevents the daemon from automatically connecting when in range (useful for metered mobile hotspots).

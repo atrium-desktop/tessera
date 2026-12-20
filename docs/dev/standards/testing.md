@@ -177,7 +177,7 @@ architecture rather than collecting tests into one package.
 
 ## 5. Live Tests
 
-Some checks are automated but need a live host service (NetworkManager, iwd,
+Some checks are automated but need a live host service (Kestrel, NetworkManager,
 a Wi-Fi P2P device). They follow one convention:
 
 1. **Ignored by default.** Mark the test `#[ignore]` so CI and the default

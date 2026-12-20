@@ -52,14 +52,14 @@ impl std::str::FromStr for MediaSource {
 /// The radio is what makes a source *discoverable* and what forms the P2P
 /// group. It is not what makes the RTSP server reachable: a sink on the local
 /// machine (the scripted harness) or on the existing station link can connect
-/// directly. [`Radio::Disabled`] exists for those cases, so a machine without an
-/// iwd P2P authority can still exercise and verify the protocol half.
+/// directly. [`Radio::Disabled`] exists for those cases, so a machine without a
+/// P2P authority can still exercise and verify the protocol half.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Radio {
     /// Open the system P2P authority, advertise as a Wi-Fi Display source, and
     /// form a group when a peer was named.
     System,
-    /// Serve a sink that can already reach this host; do not touch iwd.
+    /// Serve a sink that can already reach this host; leave the radio alone.
     /// `--peer` is refused in this mode because group formation needs the radio.
     Disabled,
 }
@@ -71,11 +71,13 @@ pub struct SessionOptions {
     pub control_port: u16,
     pub peer: Option<String>,
     /// Whether to open and drive the system P2P radio. [`Radio::Disabled`] skips
-    /// iwd entirely and is only valid without a `peer`.
+    /// radio setup and is only valid without a `peer`.
     pub radio: Radio,
     pub settle: Duration,
     pub video_formats: String,
     pub video: tessera_desktop::cast::VideoPolicy,
+    /// A previous automatic session's confirmed peak. Never a manual override.
+    pub initial_peak_mbps: Option<u8>,
     pub rtp_port: u16,
     pub timeout: Duration,
     pub fps: u32,
@@ -90,6 +92,8 @@ pub struct SessionOptions {
     pub ts_file: Option<std::path::PathBuf>,
     /// The nominal duration of `ts_file`, used to pace it in real time.
     pub ts_seconds: u64,
+    /// Synthetic VA-API motion test at the negotiated mode, in kbit/s.
+    pub motion_kbps: Option<u32>,
     /// Who opens the RTSP exchange. Miracast's documented direction is
     /// [`Opening::Sink`]; [`Opening::Source`] is a compatibility path for sinks
     /// (observed: Android 9 `stagefright/1.2`) that clear a stale session and
@@ -121,7 +125,7 @@ pub const DEFAULT_GROUP_RETRY_DELAY: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
     Listening(SocketAddr),
-    /// The P2P authority this session drives (`iwd`, `NetworkManager`, …).
+    /// The P2P authority this session drives (`Kestrel` or `NetworkManager`).
     RadioAuthority(String),
     /// The P2P group with the named sink is up (or already was).
     GroupFormed(String),
@@ -147,9 +151,8 @@ pub enum SessionEvent {
         selected: tessera_desktop::cast::Timing,
         peak_mbps: u8,
     },
-    /// Desktop capture failed and the session fell back to the test pattern.
-    MediaFallback(String),
     Stats {
+        final_peak_mbps: Option<u8>,
         slow_sends: u64,
         excess_periods: u64,
         frames_sent: u64,
@@ -212,6 +215,17 @@ pub fn run_with_radio(
     radio: Option<&dyn P2pRadio>,
     events: &mut dyn FnMut(SessionEvent),
 ) -> Result<(), String> {
+    options.video.validate()?;
+    if let Some(rate) = options.motion_kbps
+        && (!(250..=20000).contains(&rate)
+            || options.audio
+            || options.ts_file.is_some()
+            || options.video.peak_mbps.is_some())
+    {
+        return Err(
+            "motion test needs 250..20000 kbit/s without --audio, --ts-file or --video-peak".into(),
+        );
+    }
     if radio.is_none() && options.peer.is_some() {
         return Err(
             "--peer needs the P2P radio to form a group; remove --no-radio or drop --peer"
@@ -236,6 +250,7 @@ pub fn run_with_radio(
         events(SessionEvent::FirewallBlocked(inbound.describe()));
     }
 
+    let mut throughput = None;
     let mut group = GroupGuard {
         radio,
         peer_path: None,
@@ -247,6 +262,8 @@ pub fn run_with_radio(
         if let Some(needle) = &options.peer {
             match crate::endpoint::match_peer(&peers, needle) {
                 crate::endpoint::PeerMatch::ExactlyOne(peer) => {
+                    throughput = peer.display.and_then(|d| d.max_throughput_mbps);
+                    log::info!("WFD receiver: maximum average throughput (Mbit/s)={throughput:?}");
                     if !peer.connected {
                         // WPS/P2P group formation is asynchronous and the sink's
                         // state is not ours: a stale credential on either side can
@@ -271,7 +288,7 @@ pub fn run_with_radio(
                                 }
                                 // A missing privilege does not change between
                                 // attempts, and toggling the sink will not fix it.
-                                Err(crate::iwd::IwdError::NotAuthorized(reason)) => {
+                                Err(crate::radio::RadioError::NotAuthorized(reason)) => {
                                     let reason =
                                         format!("not authorized to form the P2P group: {reason}");
                                     events(SessionEvent::Failed(reason.clone()));
@@ -468,10 +485,13 @@ pub fn run_with_radio(
         }
     };
 
-    let _ = transport
-        .stream()
-        .set_read_timeout(Some(Duration::from_millis(1)));
+    let control = transport.stream();
+    control
+        .set_read_timeout(Some(Duration::from_millis(1)))
+        .and_then(|()| control.set_write_timeout(Some(Duration::from_millis(250))))
+        .map_err(|err| format!("could not set streaming RTSP timeouts: {err}"))?;
     let config = StreamConfig {
+        controller: None,
         fps: options.fps,
         max_frames: options.max_frames,
         max_duration: options.duration,
@@ -479,7 +499,41 @@ pub fn run_with_radio(
         stop: options.stop.clone(),
     };
 
-    let stats = if let Some(path) = &options.ts_file {
+    let stats = if let Some(rate) = options.motion_kbps {
+        let mode = session
+            .video_mode()
+            .ok_or("motion test requires one negotiated video mode")?;
+        if options.video_formats != VALIDATED_VIDEO_FORMATS
+            && crate::wfd::video::selected(&options.video_formats) != Some(mode)
+        {
+            return Err("motion test refused a different negotiated timing or profile".into());
+        }
+        log::info!(
+            "motion test {}x{}@{} peak={} kbit/s",
+            mode.size.0,
+            mode.size.1,
+            mode.fps,
+            rate
+        );
+        if throughput.is_some_and(|limit| rate > u32::from(limit) * 1000) {
+            return Err("motion test peak exceeds advertised receiver throughput".into());
+        }
+        sender.limit_live_queue(rate);
+        let source = crate::media::motion::MotionSource::open(mode, rate)?;
+        let (stats, _) = stream(
+            transport,
+            &mut session,
+            sender,
+            source,
+            None,
+            rtcp,
+            StreamConfig {
+                fps: mode.fps,
+                ..config
+            },
+        );
+        stats
+    } else if let Some(path) = &options.ts_file {
         let file = std::fs::File::open(path)
             .map_err(|error| format!("could not open the TS file {}: {error}", path.display()))?;
         match session.audio_codec() {
@@ -540,15 +594,16 @@ pub fn run_with_radio(
             MediaSource::Desktop => {
                 let mode = session.video_mode();
 
-                let peak_mbps = options
-                    .video
-                    .peak_mbps
-                    .unwrap_or(match options.video.priority {
-                        tessera_desktop::cast::Priority::Quality => 8,
-                        tessera_desktop::cast::Priority::Motion => 6,
-                        tessera_desktop::cast::Priority::LowLatency => 3,
-                        tessera_desktop::cast::Priority::Auto => 4,
-                    });
+                let rate = crate::media::adaptation::MediaController::new(
+                    options.video,
+                    options.initial_peak_mbps,
+                    throughput,
+                    mode.map_or(options.fps, |m| m.fps),
+                    session
+                        .receiver_limits
+                        .and_then(|limits| limits.skip_interval_ms),
+                );
+                let peak_mbps = rate.applied;
                 if let Some(m) = mode {
                     events(SessionEvent::Video {
                         timings: session.timings.clone(),
@@ -560,43 +615,37 @@ pub fn run_with_radio(
                         peak_mbps,
                     });
                 }
-                match DesktopCaptureSource::open_for_mode(
+                // A pattern has its own timing and profile. Only send it when
+                // explicitly selected, never after desktop consent or import fails.
+                let source = DesktopCaptureSource::open_for_mode(
                     options.fps,
                     options.virtual_source,
                     mode,
                     peak_mbps,
-                ) {
-                    Ok(source) => {
-                        let fps = source.fps();
-                        stream(
-                            transport,
-                            &mut session,
-                            sender,
-                            source,
-                            audio,
-                            rtcp,
-                            StreamConfig { fps, ..config },
-                        )
-                    }
-                    Err(error) => {
-                        events(SessionEvent::MediaFallback(error.to_string()));
-                        stream(
-                            transport,
-                            &mut session,
-                            sender,
-                            TestPatternSource::new(options.fps),
-                            audio,
-                            rtcp,
-                            config,
-                        )
-                    }
-                }
+                )
+                .map_err(|error| format!("desktop capture failed: {error}"))?;
+                sender.limit_live_queue(u32::from(peak_mbps) * 1000);
+                let fps = source.fps();
+                stream(
+                    transport,
+                    &mut session,
+                    sender,
+                    source,
+                    audio,
+                    rtcp,
+                    StreamConfig {
+                        fps,
+                        controller: Some(rate),
+                        ..config
+                    },
+                )
             }
         };
         stats
     };
 
     events(SessionEvent::Stats {
+        final_peak_mbps: stats.final_peak_mbps,
         slow_sends: stats.slow_sends,
         excess_periods: stats.excess_periods,
         frames_sent: stats.frames_sent,
@@ -610,6 +659,10 @@ pub fn run_with_radio(
         events(SessionEvent::RtcpUnavailable(reason));
     }
     group.release();
+    if let crate::media::StreamTermination::Error(reason) = stats.termination {
+        events(SessionEvent::Failed(reason.clone()));
+        return Err(reason);
+    }
     events(SessionEvent::Stopped(stats.termination.to_string()));
     Ok(())
 }
@@ -626,16 +679,13 @@ fn resolve_peers(
 ) -> Result<Vec<crate::radio::DiscoveredPeer>, String> {
     if let Some(needle) = &options.peer {
         let advertisement = crate::radio::DisplayCapabilities::source_only(options.control_port);
-        radio
-            .enable_p2p()
-            .and_then(|()| radio.register_source(advertisement))
-            .map_err(|error| {
-                format!(
-                    "discovery failed: {error}; \
+        radio.register_source(advertisement).map_err(|error| {
+            format!(
+                "discovery failed: {error}; \
                      if the sink can reach this host without P2P (a local harness or an \
                      infrastructure link), rerun with --no-radio"
-                )
-            })?;
+            )
+        })?;
         if let Ok(mut cached) = radio.peers() {
             crate::radio::sort_peers(&mut cached);
             if matches!(

@@ -1555,7 +1555,7 @@ fn cast_detail_actions_validate() {
     let mut out = ChromeEvents::default();
     out.system_actions.push(SystemAction::ScanCast);
     out.system_actions.push(SystemAction::ConnectCast {
-        sink: "/net/connman/iwd/0/p2p_peers/peer".to_string(),
+        sink: "/org/freedesktop/NetworkManager/WifiP2PPeer/1".to_string(),
     });
     out.system_actions
         .push(SystemAction::DisconnectCast { session: 7 });

@@ -79,10 +79,8 @@ impl SlotRing {
         }
     }
 
-    /// True while the ring's next submission slot is consumer-owned: every
-    /// due frame drops until a `StreamBufferRelease` arrives. The two older
-    /// slots are necessarily Rendering or Pinned as well, so the ring is
-    /// genuinely full.
+    /// A pinned next slot requires its own release. Out-of-order releases
+    /// of other slots cannot advance the GPU submission order.
     pub fn next_is_pinned(&self) -> bool {
         self.states[self.next] == SlotState::Pinned
     }

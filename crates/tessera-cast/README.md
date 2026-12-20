@@ -12,13 +12,14 @@ ScreenCast portal. Audio requires explicit opt-in.
   resolves [receiver preferences](../../docs/reference/config.md#cast) and
   sends them in `Connect`. The daemon owns recent receiver reports and
   automatic rate estimates. See the [service protocol](../../docs/reference/tessera-cast.md#tessera-castd).
-- The sibling `tessera-cast-capture` helper handles PipeWire DMA-BUF input
-  and VA-API encoding. The fallback uses GStreamer and FFmpeg with VA-API.
+- Live desktop capture requires the matching `tessera-cast-capture`.
+  It imports PipeWire DMA-BUF or mapped RGB for the same VA-API encoder.
+  The GStreamer fallback belongs to local recording.
 
 ## Session flow
 
 1. `session.rs` binds the RTSP listener before discovery. The system Wi-Fi
-   authority handles P2P through Kestrel, NetworkManager or iwd.
+   authority handles P2P through Kestrel or NetworkManager.
 2. The receiver opens TCP to the source. The CLI defaults to waiting for
    the receiver's first `OPTIONS`. The service defaults to sending it.
 3. `wfd/session.rs` handles RTSP messages. `wfd/video.rs` selects one

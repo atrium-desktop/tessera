@@ -63,6 +63,11 @@ pub(super) enum StreamControl {
         cursor: tessera_protocol::StreamCursorMode,
         reply: MutationReply<tessera_primitives::stream::StreamInfo>,
     },
+    Pace {
+        stream_id: u64,
+        max_fps: u32,
+        reply: MutationReply<()>,
+    },
     /// Renegotiate a frozen or live stream in place at its target's current
     /// physical geometry (`[INV-ARCH-77]`, ADR-0186).
     Renegotiate {
@@ -436,7 +441,8 @@ impl CompositorRuntime<'_> {
                                         Ok(region) => {
                                             let size = (region.size.w as u32, region.size.h as u32);
                                             let mut capture = None;
-                                            if allow_dmabuf {
+                                            if allow_dmabuf && self.host.supports_presented_dmabuf()
+                                            {
                                                 match self.create_dmabuf_capture(size.0, size.1) {
                                                     Ok(created) => capture = Some(created),
                                                     Err(reason) => log::warn!(
@@ -516,6 +522,22 @@ impl CompositorRuntime<'_> {
                     }
                     reply.send(result);
                 }
+                StreamControl::Pace {
+                    stream_id,
+                    max_fps,
+                    reply,
+                } => {
+                    let result = if !reply.admit() {
+                        Err("stream request admission expired".into())
+                    } else if self.server.session_locked() || !self.host.is_active() {
+                        Err("session is locked or inactive".into())
+                    } else {
+                        self.capture
+                            .streams
+                            .pace(request.conn_id, stream_id, max_fps)
+                    };
+                    reply.send(result);
+                }
                 StreamControl::Renegotiate {
                     stream_id,
                     max_fps,
@@ -578,7 +600,9 @@ impl CompositorRuntime<'_> {
                             Err(reason) => Err(reason),
                             Ok(size) => {
                                 let mut capture = None;
-                                if allow_dmabuf {
+                                if allow_dmabuf
+                                    && (is_offscreen || self.host.supports_presented_dmabuf())
+                                {
                                     match self.create_dmabuf_capture(size.0, size.1) {
                                         Ok(created) => capture = Some(created),
                                         Err(reason) => log::warn!(
@@ -1182,15 +1206,16 @@ impl CompositorRuntime<'_> {
                 continue;
             };
             let Some(_slot) = dmabuf.ring.next_submission_slot() else {
-                // The consumer still owns the ring's next slot.
+                // A busy slot still consumes this capture opportunity.
                 stream.dropped += 1;
                 if dmabuf.ring.next_is_pinned() && !dmabuf.ring_stalled {
                     dmabuf.ring_stalled = true;
                     log::warn!(
-                        "stream {stream_id}: every capture slot is consumer-owned; \
-                         dropping frames until the consumer releases one"
+                        "stream {stream_id}: the next capture slot is consumer-owned; \
+                         waiting for its release"
                     );
                 }
+                stream.mark_frame_attempt(now);
                 continue;
             };
             let sequence = stream.sequence + 1;
@@ -1226,12 +1251,12 @@ impl CompositorRuntime<'_> {
                             damage: sampled,
                         });
                     stream.sequence += 1;
-                    stream.last_frame = Some(now);
+                    stream.mark_frame_attempt(now);
                 }
                 Err(tessera_composite::presentation::BlitFailure::Retryable(reason)) => {
                     log::warn!("stream {stream_id}: dmabuf capture frame failed: {reason}");
                     stream.dropped += 1;
-                    stream.last_frame = Some(now);
+                    stream.mark_frame_attempt(now);
                 }
                 Err(tessera_composite::presentation::BlitFailure::Submitted(reason)) => {
                     ended.push((stream_id, reason))

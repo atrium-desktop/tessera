@@ -1,14 +1,11 @@
-//! The discovery use case: enable P2P, advertise as a source, look for sinks.
+//! The discovery use case: advertise as a source, look for sinks.
 //!
 //! Split from the radio so the *policy* — what order to do things in, which
 //! peers count as castable, how to report a partial failure — is unit-testable
-//! against a scripted authority. The iwd radio is verified on the reference
-//! machine, including the group formation and session with the reference TV.
+//! against a scripted authority.
 //!
 //! Failure policy, and why each choice is what it is:
 //!
-//! - **Enabling P2P is fatal if it fails.** Nothing downstream can work, and the
-//!   error is almost always authorization, which the operator can fix.
 //! - **Registering the display service is fatal.** Without it this machine is not
 //!   discoverable as a source, so "no peers" would be a misleading success.
 //! - **Requesting discovery is fatal.** A stale peer list is worse than none.
@@ -17,7 +14,7 @@
 
 use std::time::Duration;
 
-use crate::iwd::IwdError;
+use crate::radio::RadioError;
 use crate::radio::{DiscoveredPeer, DisplayCapabilities, P2pRadio, sort_peers};
 
 /// What a discovery run learned.
@@ -64,10 +61,7 @@ impl DiscoveryReport {
                 "no"
             },
         ));
-        out.push_str(
-            "advertising source-only: a dual-role local device is refused by iwd when the \
-             peer is also dual-role\n\n",
-        );
+        out.push_str("advertising source-only\n\n");
         if self.peers.is_empty() {
             out.push_str("peers: none discovered\n");
             out.push_str(
@@ -131,9 +125,8 @@ pub fn discover(
     radio: &dyn P2pRadio,
     port: u16,
     settle: Duration,
-) -> Result<DiscoveryReport, IwdError> {
+) -> Result<DiscoveryReport, RadioError> {
     let advertisement = DisplayCapabilities::source_only(port);
-    radio.enable_p2p()?;
     radio.register_source(advertisement)?;
     radio.request_discovery()?;
     if !settle.is_zero() {
@@ -167,17 +160,15 @@ mod tests {
     /// A scripted authority: records calls, returns prepared answers.
     struct FakeRadio {
         calls: RefCell<Vec<&'static str>>,
-        enable: Result<(), IwdError>,
-        register: Result<(), IwdError>,
-        discovery: Result<(), IwdError>,
-        peers: Result<Vec<DiscoveredPeer>, IwdError>,
+        register: Result<(), RadioError>,
+        discovery: Result<(), RadioError>,
+        peers: Result<Vec<DiscoveredPeer>, RadioError>,
     }
 
     impl FakeRadio {
         fn new() -> Self {
             Self {
                 calls: RefCell::new(Vec::new()),
-                enable: Ok(()),
                 register: Ok(()),
                 discovery: Ok(()),
                 peers: Ok(Vec::new()),
@@ -186,33 +177,29 @@ mod tests {
     }
 
     impl P2pRadio for FakeRadio {
-        fn enable_p2p(&self) -> Result<(), IwdError> {
-            self.calls.borrow_mut().push("enable");
-            self.enable.clone()
-        }
-        fn register_source(&self, advertisement: DisplayCapabilities) -> Result<(), IwdError> {
+        fn register_source(&self, advertisement: DisplayCapabilities) -> Result<(), RadioError> {
             assert!(advertisement.source, "must register as a source");
             assert!(!advertisement.sink, "must not register as dual-role");
             self.calls.borrow_mut().push("register");
             self.register.clone()
         }
-        fn unregister_source(&self) -> Result<(), IwdError> {
+        fn unregister_source(&self) -> Result<(), RadioError> {
             self.calls.borrow_mut().push("unregister");
             Ok(())
         }
-        fn request_discovery(&self) -> Result<(), IwdError> {
+        fn request_discovery(&self) -> Result<(), RadioError> {
             self.calls.borrow_mut().push("discover");
             self.discovery.clone()
         }
-        fn peers(&self) -> Result<Vec<DiscoveredPeer>, IwdError> {
+        fn peers(&self) -> Result<Vec<DiscoveredPeer>, RadioError> {
             self.calls.borrow_mut().push("peers");
             self.peers.clone()
         }
-        fn form_group(&self, _peer_path: &str) -> Result<(), IwdError> {
+        fn form_group(&self, _peer_path: &str) -> Result<(), RadioError> {
             self.calls.borrow_mut().push("form_group");
             Ok(())
         }
-        fn disconnect_peer(&self, _peer_path: &str) -> Result<(), IwdError> {
+        fn disconnect_peer(&self, _peer_path: &str) -> Result<(), RadioError> {
             self.calls.borrow_mut().push("disconnect");
             Ok(())
         }
@@ -230,6 +217,7 @@ mod tests {
                 has_audio: true,
                 has_uibc: false,
                 has_content_protection: false,
+                max_throughput_mbps: None,
             }),
             connected: false,
             connected_interface: None,
@@ -238,63 +226,55 @@ mod tests {
     }
 
     #[test]
-    fn the_run_order_is_enable_then_register_then_discover_then_read() {
+    fn the_run_order_is_register_then_discover_then_read() {
         let radio = FakeRadio {
             peers: Ok(vec![sink_peer("/p/1", "TV")]),
             ..FakeRadio::new()
         };
         let report = discover(&radio, 19_000, Duration::ZERO).expect("discover");
-        assert_eq!(
-            *radio.calls.borrow(),
-            vec!["enable", "register", "discover", "peers"]
-        );
+        assert_eq!(*radio.calls.borrow(), vec!["register", "discover", "peers"]);
         assert_eq!(report.advertisement.port, Some(19_000));
         assert_eq!(report.castable().count(), 1);
     }
 
     #[test]
-    fn a_failed_enable_stops_before_registering() {
+    fn a_refused_registration_stops_before_discovery() {
         let radio = FakeRadio {
-            enable: Err(IwdError::NotAuthorized("polkit denied".into())),
+            register: Err(RadioError::NotAuthorized("polkit denied".into())),
             ..FakeRadio::new()
         };
         let error = discover(&radio, 19_000, Duration::ZERO).expect_err("must fail");
-        assert!(matches!(error, IwdError::NotAuthorized(_)));
-        assert_eq!(
-            *radio.calls.borrow(),
-            vec!["enable"],
-            "nothing may be attempted after P2P cannot be enabled"
-        );
+        assert!(matches!(error, RadioError::NotAuthorized(_)));
+        assert_eq!(*radio.calls.borrow(), vec!["register"]);
     }
 
     #[test]
     fn a_failed_registration_stops_before_discovery() {
         let radio = FakeRadio {
-            register: Err(IwdError::Unsupported("no service manager".into())),
+            register: Err(RadioError::Unsupported(
+                "WFD advertisement unavailable".into(),
+            )),
             ..FakeRadio::new()
         };
         let error = discover(&radio, 19_000, Duration::ZERO).expect_err("must fail");
-        assert!(matches!(error, IwdError::Unsupported(_)));
-        assert_eq!(*radio.calls.borrow(), vec!["enable", "register"]);
+        assert!(matches!(error, RadioError::Unsupported(_)));
+        assert_eq!(*radio.calls.borrow(), vec!["register"]);
     }
 
     #[test]
     fn a_failed_discovery_request_stops_before_reading_peers() {
         let radio = FakeRadio {
-            discovery: Err(IwdError::Protocol("busy".into())),
+            discovery: Err(RadioError::Protocol("busy".into())),
             ..FakeRadio::new()
         };
         assert!(discover(&radio, 19_000, Duration::ZERO).is_err());
-        assert_eq!(
-            *radio.calls.borrow(),
-            vec!["enable", "register", "discover"]
-        );
+        assert_eq!(*radio.calls.borrow(), vec!["register", "discover"]);
     }
 
     #[test]
     fn a_failed_peer_enumeration_is_a_warning_not_a_discarded_run() {
         let radio = FakeRadio {
-            peers: Err(IwdError::Protocol("one peer vanished".into())),
+            peers: Err(RadioError::Protocol("one peer vanished".into())),
             ..FakeRadio::new()
         };
         let report = discover(&radio, 19_000, Duration::ZERO).expect("the run itself worked");
@@ -360,6 +340,7 @@ mod tests {
                     has_audio: true,
                     has_uibc: false,
                     has_content_protection: false,
+                    max_throughput_mbps: None,
                 }),
                 connected: false,
                 connected_interface: None,

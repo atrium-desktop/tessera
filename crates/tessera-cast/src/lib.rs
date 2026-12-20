@@ -5,15 +5,15 @@
 //! one without the other:
 //!
 //! - the **radio** — a Wi-Fi Display P2P authority, from the system's Wi-Fi owner
-//!   (iwd on the reference configuration);
+//!   (Kestrel or NetworkManager),
 //! - the **protocol** — the WFD session, from this crate.
 //!
 //! What lives here, and how each part earns its keep:
 //!
 //! | Module | Role | Evidence |
 //! |--------|------|----------|
-//! | [`probe`] / [`observe`] | read-only capability verdict | live iwd on the reference machine |
-//! | [`radio`] | the P2P port | enable / register / discover verified live |
+//! | [`probe`] / [`observe`] | read-only capability verdict | system bus and media checks |
+//! | [`radio`] | the P2P port | register / discover verified live |
 //! | [`discover`] | the discovery use case | scripted-radio tests |
 //! | [`endpoint`] | peer matching for `--peer` | fixtures |
 //! | [`firewall`] | inbound RTSP reachability | the reference nftables configuration |
@@ -43,7 +43,6 @@ pub mod daemon;
 pub mod discover;
 pub mod endpoint;
 pub mod firewall;
-pub mod iwd;
 pub mod media;
 pub mod observe;
 pub mod probe;

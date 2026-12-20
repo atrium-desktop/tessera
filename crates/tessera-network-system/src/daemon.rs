@@ -27,7 +27,7 @@ const IDLE_CADENCE: Duration = Duration::from_millis(250);
 /// Backoff before re-running backend selection when no service answered.
 const BACKEND_RETRY: Duration = Duration::from_secs(10);
 /// Backoff before asking a live backend that stopped answering to refresh.
-/// A daemon restart (iwd) or a bus reconnect must not need a new session.
+/// Recover from a service restart or a bus reconnect within the same session.
 const LIVENESS_RETRY: Duration = Duration::from_secs(5);
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
 /// How long the service waits for its worker to finish after the stop signal.
@@ -178,7 +178,7 @@ fn spawn_worker(
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
 
-                // A session can start before NetworkManager/iwd or before a
+                // A session can start before either service or before a
                 // USB Wi-Fi adapter appears. Only an inert unavailable
                 // backend is reopened: a live backend owns signal threads and
                 // retries its own reads.
@@ -193,11 +193,8 @@ fn spawn_worker(
                 }
 
                 changed = backend.poll() || changed;
-                // A live backend can outlive the daemon it talks to (iwd
-                // restarts, NetworkManager reconnects). `poll` only reacts to
-                // signals or an in-flight transition; without a liveness
-                // retry an iwd restart would leave the service unavailable
-                // until the next session.
+                // An unavailable backend may have lost its daemon. Retry even
+                // if there are no more signals from the old owner.
                 let available = backend.snapshot().available;
                 if available {
                     refresh_at = None;
@@ -460,7 +457,7 @@ mod tests {
         write_frame(
             &mut stream,
             &Request::Hello {
-                version: PROTOCOL_VERSION + 1,
+                version: PROTOCOL_VERSION - 1,
             },
         )
         .expect("hello");

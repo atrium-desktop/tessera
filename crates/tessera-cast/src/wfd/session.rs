@@ -74,6 +74,7 @@ pub struct WfdSourceSession {
     audio_enabled: bool,
     pub(crate) policy: VideoPolicy,
     pub(crate) timings: Vec<Timing>,
+    pub(crate) receiver_limits: Option<video::ReceiverLimits>,
     preferred_video: Option<String>,
     incompatible: bool,
 }
@@ -92,6 +93,7 @@ impl WfdSourceSession {
             audio_enabled: false,
             policy: Default::default(),
             timings: Vec::new(),
+            receiver_limits: None,
             incompatible: false,
         }
     }
@@ -126,10 +128,17 @@ impl WfdSourceSession {
             if let Some(selection) =
                 video::negotiate(caps, self.preferred_video.as_deref(), self.policy)
             {
+                log::info!(
+                    "WFD receiver: {}, selected={}",
+                    selection.limits,
+                    selection.wire
+                );
                 self.parameters.video_formats = selection.wire;
                 self.timings = selection.timings;
+                self.receiver_limits = Some(selection.limits);
                 self.incompatible = false;
             } else {
+                self.receiver_limits = None;
                 self.incompatible = true;
             }
         }
@@ -879,6 +888,7 @@ mod tests {
             assert!(body.contains(&format!("wfd_video_formats: 00 00 02 10 {selected} ")));
             let mode = session.video_mode().unwrap();
             assert_eq!((mode.size, mode.fps), (size, fps));
+            assert_eq!(session.receiver_limits.unwrap().skip_interval_ms, Some(0));
             assert_eq!(mode.profile, H264Profile::High);
         }
     }
@@ -894,6 +904,7 @@ mod tests {
                 format!("38 00 02 10 {mask} 00000000 00000000 00 0000 0000 00 none none"),
             )]));
             assert_eq!(session.video_mode().unwrap().size.0, width);
+            assert_eq!(session.receiver_limits.unwrap().skip_interval_ms, None);
         }
     }
 

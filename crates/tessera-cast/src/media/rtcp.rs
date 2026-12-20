@@ -34,6 +34,11 @@ impl RtcpSender {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.socket.local_addr()
+    }
+
     /// Send one compound SR + SDES packet.
     pub fn send_sr(&self, rtp_timestamp: u32, packets: u32, octets: u32) -> io::Result<()> {
         let packet = sender_report(self.ssrc, rtp_timestamp, packets, octets, &self.cname);
@@ -44,8 +49,11 @@ impl RtcpSender {
     /// Read one receiver report from the sink, if one is queued.
     pub fn poll(&self) -> Option<RtcpReport> {
         let mut buffer = [0u8; 1500];
-        let (read, _) = self.socket.recv_from(&mut buffer).ok()?;
-        parse_report(&buffer[..read])
+        let (read, from) = self.socket.recv_from(&mut buffer).ok()?;
+        if from.ip() != self.target.ip() {
+            return None;
+        }
+        parse_report(&buffer[..read], self.ssrc)
     }
 }
 
@@ -54,32 +62,50 @@ impl RtcpSender {
 pub struct RtcpReport {
     pub source_ssrc: u32,
     pub fraction_lost: u8,
-    pub cumulative_lost: u32,
+    pub cumulative_lost: i32,
     pub highest_sequence: u32,
     pub jitter: u32,
 }
 
-fn parse_report(packet: &[u8]) -> Option<RtcpReport> {
-    if packet.len() < 8 || packet[0] >> 6 != 2 {
-        return None;
+// RFC 3550 §6.4. The jitter field precedes LSR. Loss is signed 24-bit.
+// A compound packet may carry reports for several different sources.
+fn parse_report(mut packet: &[u8], source: u32) -> Option<RtcpReport> {
+    while packet.len() >= 4 {
+        if packet[0] >> 6 != 2 {
+            return None;
+        }
+        let count = usize::from(packet[0] & 31);
+        let len = (usize::from(u16::from_be_bytes([packet[2], packet[3]])) + 1) * 4;
+        let (mut part, rest) = packet.split_at_checked(len)?;
+        packet = rest;
+        if part[0] & 0x20 != 0 {
+            let padding = usize::from(*part.last()?);
+            if padding == 0 || padding > len - 4 || !rest.is_empty() {
+                return None;
+            }
+            part = &part[..len - padding];
+        }
+        let offset = match part[1] {
+            201 => 8,
+            200 => 28,
+            _ => continue,
+        };
+        for block in part.get(offset..offset + count * 24)?.chunks_exact(24) {
+            let ([ssrc, loss, sequence, jitter, _, _], _) = block.as_chunks::<4>() else {
+                return None;
+            };
+            if u32::from_be_bytes(*ssrc) == source {
+                return Some(RtcpReport {
+                    source_ssrc: source,
+                    fraction_lost: loss[0],
+                    cumulative_lost: (i32::from_be_bytes(*loss) << 8) >> 8,
+                    highest_sequence: u32::from_be_bytes(*sequence),
+                    jitter: u32::from_be_bytes(*jitter),
+                });
+            }
+        }
     }
-    let report_count = usize::from(packet[0] & 0x1f);
-    if report_count == 0 {
-        return None;
-    }
-    let offset = match packet[1] {
-        201 => 8,  // RR: header + sender SSRC
-        200 => 28, // SR: header + sender info
-        _ => return None,
-    };
-    let block = packet.get(offset..offset + 24)?;
-    Some(RtcpReport {
-        source_ssrc: u32::from_be_bytes([block[0], block[1], block[2], block[3]]),
-        fraction_lost: block[4],
-        cumulative_lost: u32::from_be_bytes([0, block[5], block[6], block[7]]),
-        highest_sequence: u32::from_be_bytes([block[8], block[9], block[10], block[11]]),
-        jitter: u32::from_be_bytes([block[16], block[17], block[18], block[19]]),
-    })
+    None
 }
 
 /// Build a compound RTCP SR + SDES(CNAME) packet.
@@ -159,6 +185,21 @@ mod tests {
     }
 
     #[test]
+    fn compound_reports_respect_block_boundaries_and_negative_loss() {
+        let mut packet = vec![0x80, 201, 0, 1, 0, 0, 0, 1, 0x82, 201, 0, 13];
+        packet.resize(64, 0);
+        packet[40..44].copy_from_slice(&33u32.to_be_bytes());
+        packet[45..48].fill(255);
+        assert_eq!(parse_report(&packet, 33).unwrap().cumulative_lost, -1);
+        assert_eq!(parse_report(&packet, 34), None);
+        for len in 0..packet.len() {
+            assert_eq!(parse_report(&packet[..len], 33), None);
+        }
+        packet[11] = 7;
+        assert_eq!(parse_report(&packet, 33), None);
+    }
+
+    #[test]
     fn a_receiver_report_block_is_parsed() {
         let mut packet = vec![0u8; 32];
         packet[0] = 0x81; // V=2, RC=1
@@ -169,8 +210,9 @@ mod tests {
         packet[12] = 5; // fraction lost
         packet[13..16].copy_from_slice(&[0, 0, 10]); // cumulative lost
         packet[16..20].copy_from_slice(&100u32.to_be_bytes()); // highest seq
-        packet[24..28].copy_from_slice(&42u32.to_be_bytes()); // jitter
-        let report = parse_report(&packet).expect("RR");
+        packet[20..24].copy_from_slice(&42u32.to_be_bytes()); // jitter
+        packet[24..28].copy_from_slice(&99u32.to_be_bytes()); // last sender report
+        let report = parse_report(&packet, 0x1900_0000).expect("RR");
         assert_eq!(report.source_ssrc, 0x1900_0000);
         assert_eq!(report.fraction_lost, 5);
         assert_eq!(report.cumulative_lost, 10);

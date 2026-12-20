@@ -906,3 +906,141 @@ fn test_inv_arch_77_stream_renegotiate_rebuilds_target_in_place() {
     assert_eq!(streams.target_of(id).map(|(_, s)| s), Some((2560, 1440)));
     assert!(streams.forcing_due_shm(now));
 }
+
+#[test]
+fn physical_capture_absorbs_jitter_without_replaying_missed_work() {
+    let mut streams = OutputStreams::new();
+    let id = start(&mut streams, 1, Some(60), (100, 100));
+    let t = Instant::now();
+    let period = Duration::from_secs(1) / 60;
+    streams.record_frame(id, t, true);
+    for i in 1..=120 {
+        let due = t + period * i;
+        assert!(streams.forcing_due_shm(due));
+        let sampled = due + Duration::from_millis(2);
+        streams.record_frame(id, sampled, true);
+        assert!(!streams.any_shm_due(sampled));
+    }
+    let resume = t + Duration::from_secs(4);
+    streams.record_frame(id, resume, false);
+    assert_eq!(streams.next_stream_wake_in(resume), Some(period));
+    assert_eq!(streams.sequence_and_dropped(id), Some((122, 1)));
+}
+
+#[test]
+fn mirroring_one_twenty_hz_to_thirty_and_sixty_has_independent_clocks() {
+    let mut streams = OutputStreams::new();
+    let slow = start(&mut streams, 1, Some(30), (100, 100));
+    let fast = start(&mut streams, 2, Some(60), (100, 100));
+    let t = Instant::now();
+    for tick in 0..1200 {
+        let now = t + Duration::from_secs_f64(f64::from(tick) / 120.0);
+        let due = streams.due_shm_ids(now);
+        assert_eq!(due.contains(&fast), tick % 2 == 0);
+        assert_eq!(due.contains(&slow), tick % 4 == 0);
+        for id in due {
+            streams.record_frame(id, now, true);
+        }
+    }
+    assert_eq!(streams.sequence_and_dropped(slow), Some((301, 0)));
+    assert_eq!(streams.sequence_and_dropped(fast), Some((601, 0)));
+}
+
+#[test]
+fn stalled_consumer_stops_forcing_present_until_the_correct_slot_is_released() {
+    use super::super::{STREAM_SLOT_COUNT, enumerate_slot_ring};
+    let Ok(device) = optics_gfx::Device::new_with_options(optics_gfx::DeviceOptions {
+        headless: true,
+        frames_in_flight: STREAM_SLOT_COUNT as u32,
+        required_features: optics_gfx::DeviceFeatures::DMABUF,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    let Ok(capture) = enumerate_slot_ring(&device, 0, 64, 48) else {
+        return;
+    };
+    let mut streams = OutputStreams::new();
+    let id = streams
+        .start_dmabuf(
+            1,
+            Some(60),
+            (64, 48),
+            StreamTarget::Output { output: None },
+            StreamCursorMode::Hidden,
+            capture,
+        )
+        .stream_id;
+    let stream = streams
+        .streams
+        .get_mut(&id)
+        .unwrap()
+        .dmabuf
+        .as_mut()
+        .unwrap();
+    for slot in 0..STREAM_SLOT_COUNT {
+        stream.ring.submitted(slot);
+        stream.ring.fence_signaled(slot, true);
+    }
+    stream.ring_stalled = true;
+    // Neither a pause nor a rate update can free a pinned slot.
+    for cap in [0, 30, 30, 60] {
+        streams.pace(1, id, cap).unwrap();
+        assert!(streams.streams[&id].waiting_for_release());
+    }
+    let now = Instant::now();
+    streams.release_slot(id, 1);
+    assert!(!streams.forcing_due_dmabuf(now));
+    assert!(!streams.any_dmabuf_due(now));
+    assert!(streams.due_dmabuf_ids(now).is_empty());
+    assert_eq!(streams.next_stream_wake_in(now), None);
+    let other = start(&mut streams, 2, Some(30), (64, 48));
+    assert_eq!(streams.due_shm_ids(now), vec![other]);
+    streams.release_slot(id, 0);
+    assert!(streams.forcing_due_dmabuf(now));
+    assert_eq!(streams.due_dmabuf_ids(now), vec![id]);
+}
+
+#[test]
+fn pacing_is_owned_idempotent_and_preserves_timeline_and_geometry_freezes() {
+    let mut streams = OutputStreams::new();
+    let id = start(&mut streams, 1, Some(60), (100, 100));
+    let t = Instant::now();
+    streams.record_frame(id, t, true);
+    let counters = streams.sequence_and_dropped(id);
+    assert!(streams.pace(2, id, 0).is_err());
+    assert!(streams.pace(1, id, 241).is_err());
+    for _ in 0..2 {
+        streams.pace(1, id, 30).unwrap();
+        assert!(!streams.any_shm_due(t + Duration::from_millis(20)));
+        assert!(streams.any_shm_due(t + Duration::from_millis(34)));
+    }
+    streams.pace(1, id, 0).unwrap();
+    assert_eq!(streams.next_stream_wake_in(t), None);
+    assert!(!streams.any_shm_due(t + Duration::from_secs(2)));
+    streams.pace(1, id, 60).unwrap();
+    assert!(streams.any_shm_due(t));
+    streams.freeze(id);
+    streams.pace(1, id, 24).unwrap();
+    assert!(!streams.any_shm_due(t));
+    assert_eq!(counters, streams.sequence_and_dropped(id));
+}
+
+#[test]
+fn fractional_refresh_ratios_keep_phase_over_one_minute() {
+    for fps in [24, 25, 30, 50, 60] {
+        let mut streams = OutputStreams::new();
+        let id = start(&mut streams, 1, Some(fps), (100, 100));
+        let t = Instant::now();
+        let mut count = 0;
+        for tick in 0..7200 {
+            let now = t + Duration::from_secs_f64(f64::from(tick) / 120.0);
+            if streams.due_shm_ids(now).contains(&id) {
+                assert_eq!(tick, (count * 120u32).div_ceil(fps));
+                streams.record_frame(id, now, true);
+                count += 1;
+            }
+        }
+        assert_eq!(count, 60 * fps);
+    }
+}

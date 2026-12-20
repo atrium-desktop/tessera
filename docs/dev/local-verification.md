@@ -306,7 +306,7 @@ private socket directory, so a live session's daemons keep their default paths:
 mkdir -p "$XDG_RUNTIME_DIR/tessera-dev/sockets"
 
 # In-memory backend: exercises the protocol and Control Center projection
-# without touching NetworkManager or iwd.
+# without touching Kestrel or NetworkManager.
 cargo run --locked -p tessera-network-system --bin tessera-networkd -- \
   --backend mock --socket "$XDG_RUNTIME_DIR/tessera-dev/sockets/tessera-networkd.sock"
 

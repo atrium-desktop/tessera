@@ -1,6 +1,6 @@
 # IPC Reference
 
-The tessera IPC is protocol version 48, carried as length-framed JSON over the
+The tessera IPC is protocol version 49, carried as length-framed JSON over the
 owner-only Unix socket at `$XDG_RUNTIME_DIR/tessera.sock`, or at
 `$TESSERA_IPC_SOCKET` when that is set (see [Socket Path](#socket-path)). Every connection starts
 with `Hello`; commands are accepted only after capability and scope checks.
@@ -112,6 +112,7 @@ survive; its execution session cannot.
 | `GetConnectionState` | `ConnectionState` with the connection's own caps, re-resolved scope, lease, and Actor session | always; a paired agent reads its registry ceiling without reconnecting (protocol 28) |
 | `Transact { expected_journal_seq?, expected_interaction_domain_revision?, ops }` | `Transact` with a commit receipt or a precondition conflict | `control`; every op authorized like its `Command` (protocol 28) |
 | `StreamOutputStart { max_fps, target, dmabuf, cursor }` | `StreamOutputStarted` | `control` + `StreamOutput` scope op |
+| `StreamOutputPace { stream_id, max_fps }` | `Ok` | Protocol 49, stream owner with active capture authorization |
 | `StreamOutputStop { stream_id }` | `StreamOutputStopped` | `control` + `StreamOutput` scope op |
 | `SetIdleInhibit { inhibit }` | `IdleInhibitSet { inhibited }` | `control` + `IdleInhibit` scope op (held by the `atrium-portal` and `tessera-idle` built-in scopes; the latter forwards session-bus `org.freedesktop.ScreenSaver` inhibitors, ADR-0271) |
 
@@ -801,7 +802,10 @@ display) the presented frame already contains the cursor, so `hidden`
 cannot subtract it there. A window target may opt
 into the dmabuf transport since protocol 29; the runtime honors it
 wherever an exportable capture surface is available and falls back to SHM
-with a warning otherwise.
+with a warning otherwise. A monitor mirror also requires a host that
+retains the presented source for import. Headless and nested monitors
+negotiate SHM directly. Virtual extend outputs and windows can still use
+DMA-BUF because they render into independent capture surfaces.
 
 Streams pace presentation at their negotiated cadence (ADR-0130): an
 output stream whose `max_fps` interval has elapsed forces a presentation
@@ -828,6 +832,14 @@ intersected the target all report one full-frame rectangle. `dropped`
 is the cumulative count of frames lost to backpressure since the stream
 started: delivery runs over a bounded two-frame lane per stream, and excess
 frames are dropped rather than queued.
+
+`Request::StreamOutputPace { stream_id, max_fps }` (protocol 49,
+[ADR-0334](../adr/0334-capture-stream-demand.md)) sets the production
+ceiling to 1–240 fps or pauses new captures at zero. Read the interleaved
+`Ok` or `Error` before issuing a synchronous request. The stream owner
+needs the original capture permission, control, a live lease and an
+active session. Changing pace preserves geometry freezes, slot ownership,
+sequence and drop counters. Already submitted work may complete.
 
 `Request::StreamOutputStop { stream_id }` ends a stream owned by the calling
 connection and answers `Response::StreamOutputStopped`. The server ends a

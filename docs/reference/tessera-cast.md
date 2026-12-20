@@ -36,7 +36,7 @@ one without the other:
 
 | Half | Provided by |
 |------|-------------|
-| Radio — a Wi-Fi Display P2P authority | the system's Wi-Fi authority: **Kestrel** (`com.hihusky.Kestrel.P2P`), **NetworkManager**'s `wifi-p2p` device, or **iwd** |
+| Radio — Wi-Fi Display P2P | Kestrel (`com.hihusky.Kestrel.P2P`) or NetworkManager (`wifi-p2p`) |
 | Protocol — the WFD session (RTSP M1–M6 + SETUP/PLAY, MPEG2-TS over RTP, H.264) | this crate |
 
 Station networking and casting are separate roles (ADR-0242). The caster
@@ -46,14 +46,10 @@ selects its P2P authority (`radio::open_system`) without touching the station:
 |------|---------------|
 | Kestrel running (`com.hihusky.Kestrel.P2P`) | Kestrel |
 | NetworkManager with **wpa_supplicant** | NetworkManager's `wifi-p2p` device (`p2p-dev-wlan0`) |
-| iwd only, or NetworkManager with its **iwd backend** | iwd (NetworkManager exposes no `wifi-p2p` device) |
 
-Kestrel is chosen first when present; otherwise NetworkManager is chosen whenever
-it exposes a ready `wifi-p2p` device (because then wpa_supplicant owns the adapter
-and iwd cannot enable P2P), falling back to iwd. Neither
-the probe nor the selection **starts** a daemon: Kestrel, iwd, and NetworkManager are
-contacted only when they already own their bus names. D-Bus-activatable daemons
-could otherwise fight the running authority for the adapter.
+The caster tries Kestrel first. It opens NetworkManager only if Kestrel
+cannot supply a ready P2P device. Both providers check bus ownership before
+querying a service, so probing a host leaves stopped services alone.
 
 On NetworkManager, a group is a **volatile, user-owned** `wifi-p2p` profile
 (`connection.permissions = user:<login>`, so only `settings.modify.own` is
@@ -76,7 +72,7 @@ tessera-cast doctor [--settle <seconds>] [--port <port>]
 tessera-cast cast|serve [--video-formats <value>] [options]
 tessera-cast record [-o|--output <path>] [--fps <fps>] [--virtual|--mirror] [-d|--duration <seconds>]
 tessera-cast handshake [--video-formats <value>] [options]
-tessera-cast sink [--connect <addr>] [--rtp-port <port>] [--profile <generic|redmi-a75>] [--play] [--duration <secs>] [--max-packets <count>] [--dump-ts <path>] [--expect-audio]
+tessera-cast sink [--connect <addr>] [--rtp-port <port>] [--profile <generic|rs10|redmi-a75>] [--play] [--duration <secs>] [--max-packets <count>] [--dump-ts <path>] [--expect-audio]
 tessera-cast formats "<value>"
 tessera-cast help
 ```
@@ -103,9 +99,9 @@ Every line is one of three verdicts, and the distinction is load-bearing
 
 What it inspects:
 
-- **Radio:** `net.connman.iwd.p2p.ServiceManager` (the WFD registration point)
-  and `net.connman.iwd.p2p.Device` facts (`Enabled`,
-  `AvailableConnections`) on the first adapter.
+- **Radio** — the readiness of Kestrel and NetworkManager P2P devices.
+  One ready device suffices. When no device is ready, a failed inspection
+  keeps the overall result indeterminate.
 - **Pipeline:** a VA-API H.264 `VAEntrypointEncSlice` entry point (via
   `vainfo`), a PipeWire daemon socket in `XDG_RUNTIME_DIR`, and the session
   bus's `org.freedesktop.portal.Desktop`.
@@ -126,7 +122,7 @@ absence is actionable and an unknown is not.
 
 ## `discover`
 
-An **action**, unlike `probe`: it enables the adapter's P2P role, registers this
+An **action**, unlike `probe`: it registers this
 machine as a Wi-Fi Display **source**, requests discovery, and lists the peers it
 found with the reason each one is or is not castable. It restores the P2P switch
 and unregisters on exit, so a diagnostic leaves the radio as it found it.
@@ -136,8 +132,7 @@ read; discovery is asynchronous, so reading immediately reports the previous
 run's list. `--port` is the **source's RTSP control port** advertised to sinks
 (default 7236), not the RTP port.
 
-Registration is **source-only** on purpose: iwd refuses to connect a dual-role
-local device to a dual-role peer, and most sinks advertise both roles.
+The caster advertises only the source role and listens for the sink on its RTSP port.
 
 | Exit status | Meaning |
 |-------------|---------|
@@ -145,19 +140,12 @@ local device to a dual-role peer, and most sinks advertise both roles.
 | `1` | The run failed; the message names why (for example `not authorized`). |
 | `3` | The run worked but found no castable sink — open the sink's Screen Mirroring mode. |
 
-### Verified D-Bus behaviour
+### Radio requests
 
-Measured against live iwd on the reference machine, because the documented shape
-and the daemon's shape differ:
-
-- `RegisterDisplayService(a{sv})` returns **nothing**.
-- `UnregisterDisplayService` takes **no arguments** — the registration belongs to
-  the connection.
-- Unknown dictionary keys are rejected with `InvalidArguments`: `Source`, `Sink`,
-  `Port`, `HasUIBC`, and `HasContentProtection` are accepted; `HasAudio` is
-  refused whatever its type. The caster therefore attempts the richer
-  advertisement and degrades to `Source`/`Sink`/`Port`, logging the degradation
-  instead of failing.
+Kestrel uses `SetWfdSubelements`, `Find`, then `Connect` on a P2P-capable
+device. NetworkManager uses `StartFind` and supplies the WFD information
+elements when activating a volatile peer profile with
+`AddAndActivateConnection2`.
 
 ## `doctor`
 
@@ -182,7 +170,7 @@ cargo run -p tessera-cast --bin tessera-cast -- handshake [--video-formats <valu
 ```
 
 A **diagnostic**, not a caster: it binds the source's control port, registers the
-source with iwd, optionally forms a P2P group with `--peer`, waits for the sink
+source with the selected provider, optionally forms a P2P group with `--peer`, waits for the sink
 to connect, completes the WFD exchange (M1–M6, with the `SETUP` trigger in M5 on
 the source-driven path), and prints the full traced exchange. **No media is
 sent**, so a sink will not show frames — this proves the negotiation only. The
@@ -196,9 +184,8 @@ can prefer a compatible descriptor in automatic mode.
 
 `--peer` targets a discovered peer by substring matching its name, MAC address,
 or D-Bus path. If the peer is not yet connected, `handshake` triggers P2P group
-formation (`form_group` via iwd's
-`net.connman.iwd.SimpleConfiguration.PushButton`). The sink's IP is not needed:
-it arrives with the accepted connection.
+formation through the selected P2P provider. The sink's IP is optional because
+the source learns it from the accepted connection.
 
 The run is bounded three ways, and each bound reports a different `outcome` line:
 
@@ -229,7 +216,7 @@ exists to prevent.
 ```bash
 cargo run -p tessera-cast --bin tessera-cast -- cast [--video-formats <value>] \
     [--peer <needle>] [--bind 0.0.0.0] [--port 7236] [--rtp-port 19000] \
-    [--source desktop|pattern] [--opening sink|source] [--fps 30] \
+    [--source desktop|pattern | --motion-kbps RATE] [--opening sink|source] [--fps 30] \
     [--video-policy auto|quality|motion|low-latency] [--video-peak MBPS] \
     [--audio] [--audio-source system|microphone] [--audio-bitrate 128] \
     [--no-radio] [--duration SECONDS] [--max-frames COUNT] [--timeout 60]
@@ -252,6 +239,20 @@ Use `--video-policy auto|quality|motion|low-latency` and optionally
 tessera-cast cast --peer "RS 10 Ultra" --source desktop --video-policy low-latency --duration 24
 ```
 
+Leave the peak unset to enable [live adaptation](../adr/0335-live-capture-feedback.md)
+for both DMA-BUF and SHM. A manual peak pins the encoder budget within
+the receiver ceiling. An explicit timing prevents deliberate skipping.
+With automatic timing and advertised skip support, persistent encoder
+overload or network pressure at the bitrate floor can reduce sampling
+to every second, third or fourth picture within the receiver limit.
+The nominal mode stays unchanged. Video-only low-latency mode uses a
+100 ms minimum PTS lead. Grouped audio and other modes retain a 250 ms
+minimum. Decoder hints can raise these floors.
+
+Build and update `tessera-cast-capture` with the caster. With IPC 49
+Atrium changes the compositor cap in place and pauses idle consumers.
+Older portals may continue producing at their original capture cap.
+
 The CLI and daemon accept `--fps` from 1 through 120 for casting.
 
 `--source` selects the video source:
@@ -261,13 +262,30 @@ The CLI and daemon accept `--fps` from 1 through 120 for casting.
   Both capture paths use Constrained Baseline for WFD profile 01 and High for 02.
   If a custom format has no unique supported mode or profile, capture uses Main, `--fps` and the desktop
   size, falling back to 1920×1080 when either dimension exceeds that limit. Frames are encoded via
-  VA-API (`/dev/dri/renderD128`, Intel iHD `VAEntrypointEncSlice`). Prefers the sibling
-  `tessera-cast-capture` helper (zero-copy PipeWire DMA-BUF → VA-API VPP → `h264_vaapi`), falling
-  back transparently to `gst-launch-1.0` + `ffmpeg h264_vaapi` SHM capture when the helper is absent
-  or DMA-BUF import is unavailable. If portal consent is denied or fails, falls back cleanly to the
-  test pattern.
+  VA-API (`/dev/dri/renderD128`, Intel iHD `VAEntrypointEncSlice`). The helper
+  offers DMA-BUF with VA-API VPP first and mapped RGB with libswscale
+  second on the same PipeWire link. A negotiation failure can invalidate
+  the producer node. If startup fails, the caster also tries mapped RGB
+  alone so a missing VPP context need not block capture. Denied consent
+  or failure of both paths ends the request.
 - `pattern`: Directly streams the self-contained 1280x720 30fps SMPTE color bars H.264 test pattern
   with zero desktop or portal dependency.
+
+For a moving synthetic image, use `--motion-kbps 3000` with `cast`.
+The allowed VA-API peak is 250–20000 kbit/s. The diagnostic opens no
+desktop or audio sources and cannot be combined with `--source`, `--audio`,
+`--ts-file` or `--video-peak`. It negotiates the receiver's preferred
+compatible mode by default. A specific non-default `--video-formats`
+descriptor requires its timing and profile to match. The source rejects
+a test rate above the receiver's reported maximum throughput. Desktop
+capture limits the peak to that ceiling when supplied.
+
+To verify locally, run these commands in separate terminals.
+
+```bash
+target/debug/tessera-cast cast --no-radio --bind 127.0.0.1 --opening source --motion-kbps 3000 --duration 6
+target/debug/tessera-cast sink --profile redmi-a75 --play --duration 7
+```
 
 During streaming:
 - Emits PAT and PMT tables every 100 ms (and on the first frame) to maintain
@@ -316,7 +334,7 @@ cargo run -p tessera-cast --bin tessera-cast -- record [-o|--output <path>] [--f
 ```
 
 Records a ScreenCast portal session to a local video file. Prefers the
-zero-copy `tessera-cast-capture` DMA-BUF helper (remuxing its Annex-B H.264
+`tessera-cast-capture` helper with DMA-BUF or mapped RGB (remuxing Annex-B H.264
 output with `ffmpeg -c:v copy`) and falls back to `gst-launch-1.0` + `ffmpeg`
 SHM encoding when unavailable. `--virtual` requests a virtual extend output;
 `--mirror` captures an existing monitor.
@@ -325,7 +343,7 @@ SHM encoding when unavailable. `--virtual` requests a virtual extend output;
 
 ```bash
 cargo run -p tessera-cast --bin tessera-cast -- sink [--connect <addr>] [--rtp-port <port>] \
-    [--profile <generic|redmi-a75>] [--play] \
+    [--profile <generic|rs10|redmi-a75>] [--play] \
     [--duration <secs>] [--max-packets <count>] [--dump-ts <path>] [--expect-audio]
 ```
 
@@ -333,6 +351,9 @@ A scripted **sink client**, for exercising a source with no television: it
 connects to `--connect` (default `127.0.0.1:7236`), sends `OPTIONS` first, asks
 for the source's parameters, requests a session, and with `--play` continues
 through `SETUP`/`PLAY` and optionally receives RTP.
+
+Use `--profile rs10` to replay the RS 10 Ultra video capability list with
+the Stagefright handshake. Neither fixture models physical radio pauses.
 
 With `--profile redmi-a75`, the sink models the observed quirks of the
 Stagefright/Android 10 sink (source-driven M1–M6, interleaved M2 `OPTIONS`,
@@ -347,7 +368,8 @@ RTP/MPEG-2 TS packets: `--duration` and `--max-packets` bound capture,
 cargo run -p tessera-cast --bin tessera-cast -- formats "<wfd_video_formats value>"
 ```
 
-Prints the recommended M4 descriptor and compatible progressive timings
+Prints the recommended M4 descriptor, selected receiver latency and frame
+control capabilities, and compatible progressive timings
 for a supported advertisement. Comma-separated codec descriptors are
 evaluated independently. A single descriptor also gets a diagnostic token
 listing with offsets, field widths and bits.
@@ -356,13 +378,13 @@ listing with offsets, field widths and bits.
 
 The long-lived out-of-process service (ADR-0188, ADR-0192). The compositor
 starts and supervises it; the control center renders the `CastStatus` snapshots
-it pushes. It owns discovery and sessions, so chrome never opens iwd, never
+it pushes. It owns discovery and sessions, so chrome never opens a P2P device, never
 spawns a caster, and never kills a process by name.
 
 ```bash
 tessera-castd [--socket PATH] [--video-formats FMT] [--port 7236] \
     [--rtp-port 19000] [--settle 4] [--timeout 60] [--fps 30] \
-    [--source desktop|pattern] [--opening sink|source] \
+    [--source desktop|pattern | --motion-kbps RATE] [--opening sink|source] \
     [--audio] [--audio-source system|microphone] [--audio-bitrate 128]
 ```
 
@@ -372,8 +394,7 @@ tessera-castd [--socket PATH] [--video-formats FMT] [--port 7236] \
   value makes the service refuse `Connect` with a named reason rather than
   inventing a bitfield.
 - Discovery runs only while a surface asked for it. Starting a session stops
-  discovery first and waits for the radio to be released, so two iwd clients do
-  not fight over P2P.
+  discovery first and waits for exclusive access to the P2P device.
 - Each frame carries a four-byte big-endian length followed by JSON.
   Send `Hello { version: 2 }` once and check the version in `HelloAck` before
   sending commands. A version mismatch closes the connection.

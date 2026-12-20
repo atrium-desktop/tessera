@@ -1520,3 +1520,76 @@ fn place_vista_clients(
 }
 
 mod vista_profile;
+
+/// A headless surface can allocate an exportable destination even though
+/// the host never retains the presented source. Request the Portal's
+/// preferred transport and check actual delivery, including its memfd.
+#[test]
+fn headless_monitor_dmabuf_preference_delivers_a_readable_frame() {
+    use tessera_ipc::codec::{read_msg, write_msg};
+    use tessera_protocol::{ConnectionCapabilities, Request, Response, StreamTarget};
+    let driver = DesktopDriver::spawn(DriverConfig {
+        backend: AutomationBackend::Headless,
+        output_spec: "640x480@60".to_owned(),
+        pace: Duration::ZERO,
+    })
+    .unwrap();
+    let mut stream = std::os::unix::net::UnixStream::connect(driver.ipc_socket()).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write_msg(
+        &mut stream,
+        &Request::Hello {
+            version: tessera_protocol::PROTOCOL_VERSION,
+            caps: ConnectionCapabilities {
+                control: true,
+                ..ConnectionCapabilities::QUERY
+            },
+            scope: Some(tessera_protocol::LOCAL_PORTAL_SCOPE.into()),
+            lease: Some(tessera_protocol::LeaseRequest { ttl_ms: 60_000 }),
+            agent: None,
+            delegated_subject: None,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        read_msg(&mut stream).unwrap(),
+        Response::Hello { .. }
+    ));
+    write_msg(
+        &mut stream,
+        &Request::StreamOutputStart {
+            max_fps: Some(30),
+            target: StreamTarget::Output { output: None },
+            dmabuf: Some(true),
+            cursor: None,
+        },
+    )
+    .unwrap();
+    let Response::StreamOutputStarted {
+        slots: None,
+        stream_id,
+        ..
+    } = read_msg(&mut stream).unwrap()
+    else {
+        panic!("monitor capture must negotiate SHM without an exportable presented frame");
+    };
+    let IpcEvent::StreamFrame {
+        stream_id: owner,
+        slot: None,
+        byte_len,
+        width,
+        height,
+        ..
+    } = read_msg(&mut stream).unwrap()
+    else {
+        panic!("expected a shared-memory frame");
+    };
+    assert_eq!(stream_id, owner);
+    assert_eq!((width, height, byte_len), (640, 480, 640 * 480 * 4));
+    let pixels = tessera_ipc::blob::receive(&stream, byte_len).unwrap();
+    assert!(pixels.iter().any(|&b| b != 0));
+    drop(stream);
+    driver.quit().expect("clean shutdown");
+}

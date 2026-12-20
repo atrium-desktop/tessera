@@ -642,13 +642,11 @@ pub(super) fn stream_output_stop<H: Handler>(ctx: &DispatchCtx<'_, H>, stream_id
     response
 }
 
-pub(super) fn stream_output_renegotiate<H: Handler>(
+fn authorize_stream_change<H: Handler>(
     ctx: &DispatchCtx<'_, H>,
-    state: &mut RequestCtx<'_>,
+    state: &RequestCtx<'_>,
     stream_id: u64,
-    max_fps: Option<u32>,
-    dmabuf: Option<bool>,
-) -> Response {
+) -> Result<(), String> {
     let target = {
         let guard = ctx.streams.lock().unwrap_or_else(|e| e.into_inner());
         guard
@@ -662,26 +660,49 @@ pub(super) fn stream_output_renegotiate<H: Handler>(
             .as_ref()
             .is_some_and(|scope| scope_permits_stream(ctx.handler, scope, target))
     });
-    let response = if !ctx.granted.control {
-        Response::Error {
-            message: "StreamOutputRenegotiate requires the control capability".into(),
-        }
+    if !ctx.granted.control {
+        Err("stream changes require the control capability".into())
     } else if !state.lease_alive {
-        Response::Error {
-            message: "privileged capability lease expired".into(),
-        }
+        Err("privileged capability lease expired".into())
     } else if target.is_none() {
-        Response::Error {
-            message: format!("unknown stream {stream_id}"),
-        }
+        Err(format!("unknown stream {stream_id}"))
     } else if !op_allowed {
-        Response::Error {
-            message: "out of scope".into(),
-        }
+        Err("out of scope".into())
     } else if !ctx.handler.capture_security_active() {
-        Response::Error {
-            message: "session is locked or inactive".into(),
+        Err("session is locked or inactive".into())
+    } else {
+        Ok(())
+    }
+}
+
+pub(super) fn stream_output_pace<H: Handler>(
+    ctx: &DispatchCtx<'_, H>,
+    state: &RequestCtx<'_>,
+    stream_id: u64,
+    max_fps: u32,
+) -> Response {
+    let result = authorize_stream_change(ctx, state, stream_id).and_then(|()| {
+        if ctx.client_version < 49 || max_fps > 240 {
+            return Err("stream pacing requires protocol 49 and 0..=240 fps".into());
         }
+        ctx.handler
+            .stream_output_pace(ctx.conn_id, stream_id, max_fps)
+    });
+    match result {
+        Ok(()) => Response::Ok,
+        Err(message) => Response::Error { message },
+    }
+}
+
+pub(super) fn stream_output_renegotiate<H: Handler>(
+    ctx: &DispatchCtx<'_, H>,
+    state: &mut RequestCtx<'_>,
+    stream_id: u64,
+    max_fps: Option<u32>,
+    dmabuf: Option<bool>,
+) -> Response {
+    let response = if let Err(message) = authorize_stream_change(ctx, state, stream_id) {
+        Response::Error { message }
     } else {
         let allow_dmabuf = dmabuf == Some(true) && ctx.client_version >= 25;
         match ctx

@@ -21,8 +21,6 @@ pub enum BackendKind {
     /// `org.freedesktop.NetworkManager`.
     #[serde(rename = "networkmanager")]
     NetworkManager,
-    /// `net.connman.iwd`.
-    Iwd,
     /// The deterministic preview/test backend. Never a production fallback.
     Mock,
     /// No service answered.
@@ -35,7 +33,6 @@ impl BackendKind {
         match self {
             Self::Kestrel => "kestrel",
             Self::NetworkManager => "networkmanager",
-            Self::Iwd => "iwd",
             Self::Mock => "mock",
             Self::Unavailable => "unavailable",
         }
@@ -52,8 +49,7 @@ impl std::fmt::Display for BackendKind {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BackendChoice {
-    /// Prefer Kestrel, then NetworkManager, then iwd (only when the higher-
-    /// priority daemon is not running).
+    /// Prefer Kestrel and try NetworkManager only when Kestrel is absent.
     ///
     /// A service is used only when it already owns its bus name: selection
     /// never D-Bus-activates any daemon. A stopped service is an operator
@@ -66,8 +62,6 @@ pub enum BackendChoice {
     /// NetworkManager only.
     #[serde(rename = "networkmanager")]
     NetworkManager,
-    /// iwd only.
-    Iwd,
 }
 
 impl BackendChoice {
@@ -76,7 +70,6 @@ impl BackendChoice {
             Self::Auto => "auto",
             Self::Kestrel => "kestrel",
             Self::NetworkManager => "networkmanager",
-            Self::Iwd => "iwd",
         }
     }
 }
@@ -144,7 +137,7 @@ pub struct NetworkSnapshot {
     pub network: NetworkState,
     /// Whether `network`/`network_interface` are authoritative.
     ///
-    /// NetworkManager owns the primary link; the iwd fallback owns only the
+    /// NetworkManager owns the primary link. Kestrel owns only the
     /// station role, so the compositor keeps its sysfs link probe for the
     /// coarse wired/offline answer when this is `false`.
     #[serde(default)]
@@ -181,7 +174,7 @@ impl NetworkSnapshot {
     }
 }
 
-/// The daemon-neutral contract implemented by NetworkManager, iwd, and mocks.
+/// The network contract implemented by Kestrel, NetworkManager and test doubles.
 ///
 /// Methods are synchronous because the service runs them on its own worker
 /// thread; no implementation may block a compositor frame. `poll` is the
@@ -316,7 +309,6 @@ mod tests {
         assert_eq!(BackendChoice::Auto.as_str(), "auto");
         assert_eq!(BackendChoice::Kestrel.as_str(), "kestrel");
         assert_eq!(BackendChoice::NetworkManager.as_str(), "networkmanager");
-        assert_eq!(BackendChoice::Iwd.as_str(), "iwd");
     }
 
     #[test]
@@ -329,9 +321,17 @@ mod tests {
             serde_json::from_str::<BackendChoice>("\"networkmanager\"").unwrap(),
             BackendChoice::NetworkManager
         );
-        assert_eq!(
-            serde_json::to_string(&BackendChoice::Iwd).unwrap(),
-            "\"iwd\""
-        );
+        for choice in [
+            BackendChoice::Auto,
+            BackendChoice::Kestrel,
+            BackendChoice::NetworkManager,
+        ] {
+            let wire = serde_json::to_string(&choice).unwrap();
+            assert_eq!(wire, format!("\"{}\"", choice.as_str()));
+            assert_eq!(
+                serde_json::from_str::<BackendChoice>(&wire).unwrap(),
+                choice
+            );
+        }
     }
 }

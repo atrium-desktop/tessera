@@ -39,7 +39,7 @@ Every claim needs the right evidence:
 | P2P | TV is GO `192.168.49.1`; source is a client `192.168.49.x` |
 | Sink quirk | exits Screen Mirroring after a failed/ended session; re-enable before every test |
 | Sink audio sanity | phone → TV casting **does** play audio |
-| Host Wi-Fi | iwd, no NetworkManager/wpa_supplicant; `iw` is installed and used for the concurrency check. Station networking may be NetworkManager with its **iwd backend** (ADR-0242); NetworkManager with wpa_supplicant has no iwd P2P path |
+| Host Wi-Fi | Record the active P2P provider, driver version, station and group frequencies. Use `iw` to inspect concurrency. |
 
 The reference TV's phone-cast audio is the control experiment that proved the
 sink's audio path itself is functional. Without that, every source-side audio
@@ -67,13 +67,13 @@ experiment is uninterpretable.
 | L-016 | The default sink was muted |
 | L-017 | Pre-roll/first-group flush reduce startup underruns |
 | L-018 | RTCP SR is sync, not audio data |
-| L-019 | iwd P2P can fail on HE interoperability |
+| L-019 | Isolating a P2P group-formation failure |
 | L-020 | P2P/station concurrency is driver-dependent (measured) |
 | L-021 | Do not capture a phone with monitor mode |
 | L-022 | The Control Center must not fabricate state |
 | L-023 | Shell quoting creates fake protocol failures |
 | L-024 | Low frame rate: measure the layer before tuning |
-| L-025 | A read-only probe started iwd |
+| L-025 | Keep capability probes passive |
 | L-026 | The WFD Device Information bits were misread |
 | L-027 | A system-wide P2P profile is refused |
 | L-028 | Failure paths leaked the P2P group |
@@ -296,16 +296,12 @@ experiment is uninterpretable.
   is not proof of no packet loss, and a sink that sends no RR cannot be used as
   a loss meter.
 
-### L-019 — iwd P2P can fail on HE interoperability
+### L-019 — Isolating a P2P group-formation failure
 
-- **Symptom:** `PushButton` failed 3/3;
-  `invalid HE capabilities`, `4-Way handshake failed ... reason: 15`, and
-  `iwd.service: Failed with result 'core-dump'`.
-- **Root cause:** iwd/driver/TV HE interoperability, not WFD.
-- **Fix:** `sudo systemctl restart iwd`; optionally
-  `iwlwifi disable_11ax=1` if it recurs. Retest after the restart.
-- **Guardrail:** do not misattribute a radio failure to the WFD state machine.
-
+Check which provider owns the device with `tessera-cast probe`. Record
+the peer address and negotiation result from the selected service before
+examining RTSP. If the group never forms, inspect radio and driver logs
+alongside the service log. A successful discovery only confirms visibility.
 ### L-020 — P2P/station concurrency is driver-dependent (measured)
 
 - **Symptom:** while casting, normal Wi-Fi/network connectivity appeared lost.
@@ -318,9 +314,8 @@ experiment is uninterpretable.
   was disconnected: AP/internet pings failed and existing TCP sessions could
   stall. After the station reassociated, AP/internet pings succeeded for the
   rest of the session. The teardown transition was not separately measured.
-  This outage is a limitation of the tested **Linux/iwd/driver group-formation
-  path**, not proof that the hardware lacks steady-state concurrency; vendor
-  stacks often hide the transition or use a dedicated P2P radio.
+  Record group formation and steady-state traffic separately. The outage
+  measured on this setup does not establish the behavior of another provider.
 - **Fix:** if a brief, real outage is acceptable, the single radio works in the
   steady state. For uninterrupted networking, use **Ethernet**, a **second Wi-Fi
   adapter** dedicated to P2P, or a second machine. Check `iw list` and the actual
@@ -352,7 +347,7 @@ experiment is uninterpretable.
   truth; Connect only when the service is available and the blocker is `None`;
   Stop uses the service session id; no `pkill`.
 - **Guardrail:** no fake `connected`, no process-name lifecycle, no compositor
-  iwd/P2P ownership.
+  P2P ownership.
 
 ### L-023 — Shell quoting creates fake protocol failures
 
@@ -384,25 +379,15 @@ experiment is uninterpretable.
   tune the caster's `fps` while the source is still on a 10 fps diagnostic, and
   do not blame the TV before the phone baseline.
 
-### L-025 — A read-only probe started iwd
+### L-025 — Keep capability probes passive
 
-- **Symptom:** on a NetworkManager + wpa_supplicant host, `tessera-cast probe`
-  left `iwd.service` running; iwd then auto-connected `wlan0` to saved networks
-  against wpa_supplicant (`SCAN-FAILED ret=-16`, `SME: Authentication request to
-  the driver failed`, ~10 station drops in 15 min) and P2P group formation
-  never authenticated.
-- **Root cause:** iwd ships a D-Bus activation file; the first method call to
-  `net.connman.iwd` starts it.
-- **Fix:** `iwd::system_connection` asks `NameHasOwner` first and reports
-  `ServiceUnavailable` when iwd is not already running.
-- **Recovery:** `sudo systemctl stop iwd` (it was never enabled).
-- **Guardrail:** no diagnostic may call a D-Bus-activatable name it has not
-  confirmed is running.
-
+A D-Bus method call can start a stopped service. This can put two network
+managers in contention for the same adapter. Both radio adapters check
+`NameHasOwner` before querying the service. Compare bus owners before and
+after `probe`. No new service should appear and no scan should start.
 ### L-026 — The WFD Device Information bits were misread
 
-- **Symptom:** none on iwd (iwd decodes peer IEs itself); on NetworkManager the
-  raw `WfdIEs` of the reference TV would have been rejected.
+- The initial decoder rejected the reference TV's raw NetworkManager `WfdIEs`.
 - **Root cause:** `wfd::ie` read subelement lengths little-endian and the device
   role from bits 1–2 of the first octet. The field is a big-endian 16-bit
   bitmap: role in bits 1:0 (`00` source, `01` primary sink, `11` dual-role),
@@ -516,7 +501,6 @@ cargo nextest run -p tessera-tests --run-ignored only \
 
 ```bash
 wpctl status
-systemctl restart iwd         # only when P2P/HE fails; user action
 iw list | sed -n '/valid interface combinations/,/^$/p'
 iw dev
 ```
@@ -555,7 +539,7 @@ Wi-Fi adapter or Ethernet is the robust fix.
 - [ ] Startup tests use a signal that spans the capture start, not a one-shot.
 - [ ] The test pattern's all-IDR video is not used to judge the desktop audio.
 - [ ] Firewall verdicts use the live ruleset; otherwise `unverified`.
-- [ ] No fake `connected`, no `pkill`, no compositor P2P/iwd ownership.
+- [ ] No fake `connected`, no `pkill`, no compositor P2P ownership.
 - [ ] The TV is re-enabled after each failed session.
 - [ ] A/B one variable at a time; keep the exact commands and evidence.
 
@@ -590,7 +574,6 @@ Wi-Fi adapter or Ethernet is the robust fix.
 - [RTP payload types RFC 3551](https://www.rfc-editor.org/rfc/rfc3551)
 - [ITU-T H.222.0 / MPEG2-TS](https://www.itu.int/rec/T-REC-H.222.0)
 - [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264)
-- [iwd](https://iwd.wiki.kernel.org/)
 - [PipeWire](https://docs.pipewire.org/)
 - [GNOME Network Displays](https://gitlab.gnome.org/GNOME/gnome-network-displays)
 - [gst-rtsp-server-wfd](https://github.com/albfan/gst-rtsp-server-wfd)
@@ -611,3 +594,148 @@ the P2P group frequency separately from the station, and compare sender
 frame count, excess periods, RTCP reports if available, and visible stalls.
 Verify a fresh Kestrel-managed interface per Kestrel ADR 0013. Treat a
 successful M4 or a 5 GHz station association as insufficient evidence.
+
+### RS 10 Ultra after reboot (2026-12-19, 18:21 +08)
+
+The installed Kestrel requested automatic frequency. The laptop joined
+as P2P client on channel 48 (5240 MHz, 80 MHz wide) while the station on
+the same PHY stayed on channel 1 (2412 MHz). This confirms 5 GHz support
+for this receiver. The group closed after the duration limit.
+
+At the same 720p60 desktop settings, 3 Mbit/s peak and audio off, the
+24 s run sent 1,385 frames (57.7/s). Six UDP batches exceeded one frame
+period, with 1.103 s total excess and a 289.8 ms maximum batch time.
+The observer still reported visible stutter. Sampled station counters
+showed zero TX retries and failures, which cannot establish end-to-end
+loss. Desktop content varied between trials. To isolate channel sharing,
+repeat with the station and group on the same channel or with the station
+disconnected in a planned offline test. Record both frequencies again.
+
+### RS 10 Ultra transmit queue investigation (2026-12-19)
+
+Both 24 s desktop runs used 720p60, a 3 Mbit/s peak and no audio.
+The station stayed on 2412 MHz and the group on 5240 MHz. Desktop
+content varied. The observer still reported stutter after the change.
+
+| Sender | Frames | Frames over enqueue budget | Longest packet enqueue |
+|---|---:|---:|---:|
+| Blocking, instrumented | 1,375 | 8 | 285.1 ms |
+| Nonblocking with AF41 | 1,384 | 9 | 255.5 ms |
+
+Sampled the RTP socket's transmit memory and sender wait channel every
+5 ms. All eight blocking events showed `sock_alloc_send_pskb` with
+transmit memory reaching the 212,992-byte limit. The second run had
+432 retry attempts and no samples in that kernel wait. A packet can still
+wait in userspace for socket space. No RTCP receiver reports were logged.
+A UDP loopback control using the second run's TS sizes, 1,316-byte
+payload limit and nominal 60 Hz pacing delivered 5,123 synthetic packets
+with zero retries and maximum enqueue time of 0.21 ms. This isolates
+packet sizes and pacing only. It does not reproduce capture or the radio.
+
+Two mDNS queries on the active station returned no matching DNS-SD
+records. [MS-MICE discovery](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-mice/f6b2c820-ff11-4593-8b87-614868401a60)
+uses `_display._tcp.local` with port 7250 and a container identifier.
+Discovery remains inconclusive without a positive announcement or
+receiver capability information. No station disconnection was performed.
+
+### Synthetic motion and Wi-Fi Direct absence periods (2026-12-19)
+
+The RS 10 Ultra was group owner at 5240 MHz. The computer retained its
+2412 MHz station. Each 20 s run used the same moving lavfi scene, VA-API
+VBR, no audio and no desktop capture. The observer saw stutter in all five.
+These measurements precede the admission changes in ADR-0331.
+
+| Mode | Peak Mbit/s | Pictures sent | Complete queue growth episodes ≥140 ms | Peak TX memory (bytes) |
+|---|---:|---:|---:|---:|
+| 720p30 | 3 | 599 | 14 | 208256 |
+| 720p60 | 3 | 1198 | 12 | 208960 |
+| 720p30 | 1.5 | 599 | 14 | 152064 |
+| 720p60 | 1.5 | 1198 | 14 | 132864 |
+| 1080p30 | 3 | 599 | 11 | 206400 |
+
+In the last run, sampling cached beacon IEs with `iw dev <station> scan dump -b`
+for the group's BSSID and frequency found twelve distinct one-shot P2P
+Notice of Absence descriptors. Each announced 346000 µs. Decode P2P
+attribute 0x0c as index and CTWindow bytes followed by descriptors of one
+count byte and three little-endian u32 values (duration, interval, TSF start).
+Deduplicate repeated cache reads. Compare relative start times across clocks.
+
+| Observable | Start times in ms from its own first event |
+|---|---|
+| Announced absences | 0, 678, 1355, 2032, 2707, 3383, 4060, 10002, 10679, 11356, 12034, 12708 |
+| TX memory increases | 0, 694, 1327, 2064, 2734, 3379, 4095, 10033, 10710, 11369, 12063 |
+
+The local series uses 5 ms samples of the matching UDP socket's TX memory
+in `/proc/net/udp`. Count nonzero, nondecreasing runs until a decrease.
+The last increase was still in progress at shutdown. After aligning first
+events the eleven complete starts agree within 35 ms, including the long
+gap. These are cached announcements and local memory samples. Over-the-air
+delivery, the reason for each absence, and receiver presentation were not
+measured. The other four runs lack equivalent beacon evidence.
+
+For another receiver, start with fresh discovery and its own M3. Record
+the actual role and both frequencies, then compare the same motion source
+on loopback and hardware. If discovery is empty, check Kestrel GetPeers
+during Find, supplicant peer events and `iw event -t`. A successful Find
+call alone does not establish that the peer is reachable. Keep the main
+station associated. Avoid active Wi-Fi scans during media measurement.
+
+## Live adaptation acceptance
+
+Build the caster and helper together. Run the following checks before
+using a receiver. The hardware harness requires GBM development headers. It
+alternates synthetic linear DMA-BUF and padded mapped RGB input on
+the local VA-API render node. It opens no display, microphone or radio.
+
+```bash
+cargo build --locked -p tessera-cast -p tessera-cast-capture
+cargo nextest run --locked -p tessera-cast -E 'test(adaptation) | test(timing) | test(loopback_receiver_report)'
+bash crates/tessera-cast-capture/tests/live-rate.sh
+```
+
+The harness must decode 120 pictures each at 720p60 High and 1080p30
+Constrained Baseline through 4 → 2 → 1 → 4 Mbit/s. Verify that every
+transition includes SPS, PPS and IDR. The loopback report should
+reduce a 4 Mbit/s peak to 3. Keep the main station online.
+
+For a release check, use the same build for the compositor, caster and
+helper, plus a Portal that supports IPC 49. In an isolated session, check
+a headless monitor and a virtual output separately. The monitor should
+connect on the first attempt with mapped RGB. On a compatible render
+node, verify that the virtual output keeps DMA-BUF. Change the demand
+from 60 to 30 to 15 and back to 60. Check for stale pixels, failed
+renegotiations, slot leaks and a failed destroy reply on teardown.
+An idle virtual output can repeat the last image. Use moving content
+to measure new frames.
+
+For a repeatable transport check use each sink profile (`rs10` and
+`redmi-a75`) with `--no-radio` on loopback. Set `TESSERA_CAST_DUMP_TS`
+on the sender and `--dump-ts` on the receiver to different paths. Run
+the sender with `--motion-kbps 3000 --max-frames 900` and let the sink
+listen longer than the expected stream. A receiver duration cutoff can
+truncate the last picture. Compare the files byte for byte, decode the
+received file with `ffmpeg -v error -xerror -i received.ts -f null -`,
+and check frame count, RTP loss and TS continuity. Separate first picture
+startup time from subsequent frame intervals. This checks local transport
+and decoding. A physical receiver is still required to measure display
+timing and post-resume Wi-Fi Direct discovery.
+
+With consent for a live desktop run, select automatic peak, scroll a
+moving scene for at least 30 seconds and check the portal's stream cap
+against the selected M4 timing. Check the active helper input and
+`requested peak` transitions. Record the confirmed final peak, observed
+loss, local socket wait and any fallback. Repeat with a fixed peak.
+Expect no intentional skips on a receiver advertising control bitmap 00.
+Compare an independent recording of the displays for actual presentation
+gaps. Packet delivery alone cannot verify that the decoder displayed a
+picture. The fixed synthetic motion diagnostic remains a control run.
+
+At shutdown, inspect `RUST_LOG=info` for p50/p95/p99 in milliseconds
+and exact maxima. Compare pending age and import cost on fresh pictures,
+encode cost, socket waits and gaps between final UDP enqueues. Repeats
+count separately. `enqueue_age` starts at Portal publication or helper
+dequeue when no usable header exists. An age over three sampling periods
+indicates stale local output. The output budget also reserves decoder
+time. Neither measure includes delivery or display. Use the private
+PipeWire test `screencast_fixed_cadence_preserves_the_original_slot_pool`
+in Atrium to check pause and rate changes independently of the radio.

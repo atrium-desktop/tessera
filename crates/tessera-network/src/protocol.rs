@@ -17,7 +17,7 @@ use zeroize::Zeroize;
 use crate::backend::{BackendKind, NetworkSnapshot};
 
 /// Bumped whenever [`Request`] or [`Event`] changes shape.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// A command from the compositor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

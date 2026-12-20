@@ -9,7 +9,7 @@ This is the Layer 4 acceptance gate for the station-network service
 [ADR-0242](../../adr/0242-networkmanager-owns-station-networking-behind-a-neutral-service.md))
 and the Miracast caster. It complements the automated fake-daemon suites:
 those prove protocol and policy, this gate proves the host's real
-NetworkManager/iwd and radio. Sink quirks and diagnostics live in the
+Kestrel/NetworkManager and radio. Sink quirks and diagnostics live in the
 [Miracast Operational Runbook](../runbooks/miracast.md).
 
 ## 1. Automated live checks
@@ -47,9 +47,9 @@ cargo nextest run -p tessera-network-system --run-ignored only \
   -E 'test(live_networkmanager_profile)' --no-capture
 ```
 
-- [ ] `auto` selects a running NetworkManager; `backend = "iwd"` selects a
-      running iwd; a stopped daemon is reported unavailable and is **not**
-      D-Bus-activated.
+- [ ] Auto selects Kestrel first and uses NetworkManager when Kestrel is
+      absent. Explicit selection of a stopped service reports unavailable
+      and leaves it stopped.
 - [ ] Scan lists access points with correct security and signal bars.
 - [ ] Connect to WPA2-PSK, WPA3-SAE, and open networks; disconnect; reconnect.
 - [ ] Forget a saved network; verify the profile is gone from `nmcli`.
@@ -60,13 +60,13 @@ cargo nextest run -p tessera-network-system --run-ignored only \
       success.
 - [ ] On a wired-primary host, verify `NetworkState::Wired` and the physical
       interface name.
-- [ ] Repeat on an iwd-only host with `backend = "iwd"` and `backend = "auto"`.
+- [ ] Repeat on a Kestrel host with `backend = "kestrel"` and `backend = "auto"`.
 - [ ] Unplug/replug a USB Wi-Fi adapter; verify the service adopts the new
       device path without a session restart.
 
 ## 3. Casting group formation (real sink)
 
-- [ ] On iwd-only and NetworkManager + iwd hosts: `probe`, `discover`, form a
+- [ ] On a Kestrel host, use `probe` and `discover`, form a
       group with the reference TV, complete RTSP M1–M6/SETUP/PLAY, and tear
       down cleanly.
 - [ ] On NetworkManager + wpa_supplicant: `probe` reports `wifi-p2p device
@@ -84,5 +84,5 @@ cargo nextest run -p tessera-network-system --run-ignored only \
 A release that changes `tessera-network*`, the cast radio, or the WPA/WFD
 mapping is not production-ready until sections 1 and 2 pass on the target
 distribution, and section 3 passes when Miracast is advertised. Record the
-date, host, distribution, NetworkManager/iwd versions, and TV model in the
+date, host, distribution, Kestrel/NetworkManager versions, and TV model in the
 [Support Matrix](support-matrix.md).

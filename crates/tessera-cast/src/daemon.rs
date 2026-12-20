@@ -439,8 +439,7 @@ fn start_discovery(state: &Arc<Mutex<DaemonState>>, options: &DaemonOptions) {
             };
             let advertisement = crate::radio::DisplayCapabilities::source_only(control_port);
             if let Err(error) = radio
-                .enable_p2p()
-                .and_then(|()| radio.register_source(advertisement))
+                .register_source(advertisement)
                 .and_then(|()| radio.request_discovery())
             {
                 let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -540,26 +539,11 @@ fn stop_discovery(state: &Arc<Mutex<DaemonState>>) {
     broadcast(&mut guard);
 }
 
-// VA-API streams keep a stable rate contract until the next handshake.
-// Ignore short samples. Back off at 1% blocked frames and recover gradually.
-fn next_peak(peak: u8, frames: u64, slow_sends: u64, excess_periods: u64) -> u8 {
-    let blocked = slow_sends.max(excess_periods);
-    if frames < 300 {
-        peak
-    } else if blocked.saturating_mul(100) >= frames {
-        (peak * 3 / 4).max(2)
-    } else if blocked == 0 {
-        (peak + 1).min(8)
-    } else {
-        peak
-    }
-}
-
 fn connect(
     state: &Arc<Mutex<DaemonState>>,
     options: &DaemonOptions,
     sink_id: String,
-    mut video: tessera_desktop::cast::VideoPolicy,
+    video: tessera_desktop::cast::VideoPolicy,
 ) -> Result<(), String> {
     video.validate()?;
     let automatic_rate = video.peak_mbps.is_none();
@@ -630,16 +614,15 @@ fn connect(
         (id, sink, stop)
     };
 
-    if automatic_rate {
-        let guard = state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((priority, peak)) = guard.rates.get(&sink.id)
-            && *priority == video.priority
-        {
-            video.peak_mbps = Some(*peak);
-        }
-    }
-    let mut current_peak = None;
+    let initial_peak_mbps = state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .rates
+        .get(&sink.id)
+        .filter(|(priority, _)| *priority == video.priority)
+        .map(|(_, peak)| *peak);
     let session_options = SessionOptions {
+        initial_peak_mbps,
         video,
         bind: "0.0.0.0".to_owned(),
         control_port: options.control_port,
@@ -656,6 +639,7 @@ fn connect(
         max_frames: None,
         stream_media: true,
         ts_file: None,
+        motion_kbps: None,
         ts_seconds: 30,
         opening: options.opening,
         audio: options.audio,
@@ -688,7 +672,6 @@ fn connect(
                         selected,
                         peak_mbps,
                     } => {
-                        current_peak = Some(peak_mbps);
                         let receivers = &mut guard.status.receivers;
                         receivers.retain(|r| r.id != sink.id);
                         let evicted = if receivers.len() >= 32 {
@@ -709,14 +692,18 @@ fn connect(
                     }
                     SessionEvent::Stats {
                         frames_sent,
-                        slow_sends,
-                        excess_periods,
+                        final_peak_mbps,
                         ..
                     } => {
                         session.frames_sent = frames_sent;
-                        if automatic_rate && let Some(peak) = current_peak {
-                            let next = next_peak(peak, frames_sent, slow_sends, excess_periods);
-                            guard.rates.insert(sink.id.clone(), (video.priority, next));
+                        if let Some(peak) = final_peak_mbps
+                            && let Some(receiver) =
+                                guard.status.receivers.iter_mut().find(|r| r.id == sink.id)
+                        {
+                            receiver.peak_mbps = peak;
+                            if automatic_rate && frames_sent >= 300 {
+                                guard.rates.insert(sink.id.clone(), (video.priority, peak));
+                            }
                         }
                     }
                     SessionEvent::Stopped(_) => {
@@ -738,9 +725,6 @@ fn connect(
                     }
                     SessionEvent::RtcpUnavailable(reason) => {
                         guard.status.last_error = Some(reason);
-                    }
-                    SessionEvent::MediaFallback(error) => {
-                        guard.status.last_error = Some(error);
                     }
                     SessionEvent::MediaEndpoint { .. }
                     | SessionEvent::RadioAuthority(_)
@@ -865,17 +849,6 @@ mod tests {
         assert!(read_frame::<_, Event>(&mut client).unwrap().is_none());
         worker.join().unwrap();
         assert!(state.lock().unwrap().subscribers.is_empty());
-    }
-
-    #[test]
-    fn automatic_rate_accounts_for_long_stalls_and_sample_size() {
-        assert_eq!(next_peak(3, 1265, 12, 22), 2);
-        assert_eq!(next_peak(4, 299, 10, 80), 4);
-        assert_eq!(next_peak(4, 300, 3, 0), 3);
-        assert_eq!(next_peak(2, 300, 4, 8), 2);
-        assert_eq!(next_peak(4, 300, 1, 0), 4);
-        assert_eq!(next_peak(4, 300, 0, 0), 5);
-        assert_eq!(next_peak(8, 300, 0, 0), 8);
     }
 
     #[test]

@@ -322,6 +322,9 @@ fn dispatch_request<H: Handler>(
         } => DispatchFlow::Respond(capture_stream::stream_output_start(
             ctx, state, max_fps, target, dmabuf, cursor,
         )),
+        Request::StreamOutputPace { stream_id, max_fps } => DispatchFlow::Respond(
+            capture_stream::stream_output_pace(ctx, state, stream_id, max_fps),
+        ),
         Request::StreamBufferRelease { stream_id, slot } => {
             DispatchFlow::Respond(capture_stream::stream_buffer_release(ctx, stream_id, slot))
         }

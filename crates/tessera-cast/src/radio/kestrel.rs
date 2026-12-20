@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use tessera_dbus::{Connection, FromArgs, FromValue, OwnedObjectPath, Value};
 
-use super::networkmanager::{display_from_wfd_ies, source_wfd_ies};
+use super::advertisement::{display_from_wfd_ies, source_wfd_ies};
 use super::{DiscoveredPeer, DisplayCapabilities, P2pRadio};
-use crate::iwd::IwdError;
+use crate::radio::RadioError;
 
 pub const KESTREL_SERVICE: &str = "com.hihusky.Kestrel";
 const KESTREL_ROOT: &str = "/com/hihusky/Kestrel";
@@ -36,13 +36,10 @@ type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, V
 /// Never D-Bus-activates `com.hihusky.Kestrel`.
 /// `Ok(false)` covers "Kestrel is not running" and "no P2P-capable device":
 /// both are conclusive absences.
-pub fn observe_p2p_device() -> Result<bool, IwdError> {
+pub fn observe_p2p_device() -> Result<bool, RadioError> {
     match KestrelRadio::open() {
-        Ok(radio) => {
-            radio.enable_p2p()?;
-            Ok(true)
-        }
-        Err(IwdError::ServiceUnavailable | IwdError::Unsupported(_)) => Ok(false),
+        Ok(_) => Ok(true),
+        Err(RadioError::Unsupported(_)) => Ok(false),
         Err(error) => Err(error),
     }
 }
@@ -60,17 +57,25 @@ pub struct KestrelRadio {
 
 impl KestrelRadio {
     /// Open the preferred P2P-capable Kestrel device on an already running service.
-    pub fn open() -> Result<Self, IwdError> {
+    pub fn open() -> Result<Self, RadioError> {
         let connection = open_running_connection()?;
         let manager = manager_properties(&connection)?;
         check_api_version(manager.get("Version").and_then(Value::as_str).unwrap_or(""))?;
+        if ["WirelessEnabled", "WirelessHardwareEnabled"]
+            .iter()
+            .any(|key| manager.get(*key).and_then(Value::as_bool) == Some(false))
+        {
+            return Err(RadioError::Unsupported(
+                "Kestrel wireless is disabled; enable Wi-Fi to cast".into(),
+            ));
+        }
         let default_device = manager
             .get("DefaultDevice")
             .and_then(Value::as_str)
             .unwrap_or("");
         let objects = managed_objects(&connection)?;
         let device = find_p2p_device(&objects, default_device).ok_or_else(|| {
-            IwdError::Unsupported("Kestrel reported no P2P-capable wireless device".to_owned())
+            RadioError::Unsupported("Kestrel reported no P2P-capable wireless device".to_owned())
         })?;
         Ok(Self {
             connection,
@@ -85,7 +90,7 @@ impl KestrelRadio {
         &self.device
     }
 
-    fn close_session(&self, session: &OwnedObjectPath) -> Result<(), IwdError> {
+    fn close_session(&self, session: &OwnedObjectPath) -> Result<(), RadioError> {
         self.connection
             .call_method(
                 Some(KESTREL_SERVICE),
@@ -104,25 +109,7 @@ impl P2pRadio for KestrelRadio {
         "Kestrel"
     }
 
-    fn enable_p2p(&self) -> Result<(), IwdError> {
-        let manager = manager_properties(&self.connection)?;
-        let enabled = manager
-            .get("WirelessEnabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let hw_enabled = manager
-            .get("WirelessHardwareEnabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        if !enabled || !hw_enabled {
-            return Err(IwdError::Unsupported(
-                "Kestrel wireless is disabled; enable Wi-Fi to cast".to_owned(),
-            ));
-        }
-        Ok(())
-    }
-
-    fn register_source(&self, advertisement: DisplayCapabilities) -> Result<(), IwdError> {
+    fn register_source(&self, advertisement: DisplayCapabilities) -> Result<(), RadioError> {
         let ies = source_wfd_ies(&advertisement);
         self.connection
             .call_method(
@@ -136,7 +123,7 @@ impl P2pRadio for KestrelRadio {
             .map_err(|error| classify(error, "P2P.SetWfdSubelements"))
     }
 
-    fn unregister_source(&self) -> Result<(), IwdError> {
+    fn unregister_source(&self) -> Result<(), RadioError> {
         let empty: Vec<u8> = Vec::new();
         self.connection
             .call_method(
@@ -150,7 +137,7 @@ impl P2pRadio for KestrelRadio {
             .map_err(|error| classify(error, "P2P.SetWfdSubelements"))
     }
 
-    fn request_discovery(&self) -> Result<(), IwdError> {
+    fn request_discovery(&self) -> Result<(), RadioError> {
         self.connection
             .call_method(
                 Some(KESTREL_SERVICE),
@@ -165,7 +152,7 @@ impl P2pRadio for KestrelRadio {
         Ok(())
     }
 
-    fn peers(&self) -> Result<Vec<DiscoveredPeer>, IwdError> {
+    fn peers(&self) -> Result<Vec<DiscoveredPeer>, RadioError> {
         let reply = self
             .connection
             .call_method(
@@ -177,7 +164,7 @@ impl P2pRadio for KestrelRadio {
             )
             .map_err(|error| classify(error, "P2P.GetPeers"))?;
         let raw_peers: Vec<Value> = FromArgs::from_args(reply.body)
-            .map_err(|error| IwdError::Protocol(format!("P2P.GetPeers: {error}")))?;
+            .map_err(|error| RadioError::Protocol(format!("P2P.GetPeers: {error}")))?;
 
         let objects = managed_objects(&self.connection).unwrap_or_default();
         let active_sessions = ready_sessions_for_device(&objects, &self.device);
@@ -202,7 +189,7 @@ impl P2pRadio for KestrelRadio {
         Ok(peers)
     }
 
-    fn form_group(&self, peer_path: &str) -> Result<(), IwdError> {
+    fn form_group(&self, peer_path: &str) -> Result<(), RadioError> {
         let reply = self
             .connection
             .call_method(
@@ -214,7 +201,7 @@ impl P2pRadio for KestrelRadio {
             )
             .map_err(|error| classify(error, "P2P.Connect"))?;
         let session = OwnedObjectPath::from_args(reply.body)
-            .map_err(|error| IwdError::Protocol(format!("P2P.Connect: {error}")))?;
+            .map_err(|error| RadioError::Protocol(format!("P2P.Connect: {error}")))?;
 
         let deadline = Instant::now() + self.activation_timeout;
         loop {
@@ -232,13 +219,13 @@ impl P2pRadio for KestrelRadio {
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| "session closed".to_owned());
                     let _ = self.close_session(&session);
-                    return Err(IwdError::Protocol(format!(
+                    return Err(RadioError::Protocol(format!(
                         "Kestrel could not form the P2P group with {peer_path}: {detail}"
                     )));
                 }
                 Ok(_) if Instant::now() >= deadline => {
                     let _ = self.close_session(&session);
-                    return Err(IwdError::Protocol(format!(
+                    return Err(RadioError::Protocol(format!(
                         "Kestrel P2P group with {peer_path} did not become ready within {}s",
                         self.activation_timeout.as_secs()
                     )));
@@ -261,7 +248,7 @@ impl P2pRadio for KestrelRadio {
         Ok(())
     }
 
-    fn disconnect_peer(&self, peer_path: &str) -> Result<(), IwdError> {
+    fn disconnect_peer(&self, peer_path: &str) -> Result<(), RadioError> {
         let session = self
             .sessions
             .lock()
@@ -273,7 +260,7 @@ impl P2pRadio for KestrelRadio {
         };
         match self.close_session(&session) {
             Ok(()) => {}
-            Err(IwdError::Unsupported(_)) => {}
+            Err(RadioError::Unsupported(_)) => {}
             Err(error) => return Err(error),
         }
         self.sessions
@@ -315,24 +302,24 @@ struct SessionLink {
     peer_ip: Option<String>,
 }
 
-fn open_running_connection() -> Result<Connection, IwdError> {
+fn open_running_connection() -> Result<Connection, RadioError> {
     let connection =
-        Connection::system().map_err(|error| IwdError::BusUnavailable(error.to_string()))?;
+        Connection::system().map_err(|error| RadioError::BusUnavailable(error.to_string()))?;
     let running = connection
         .name_has_owner(KESTREL_SERVICE)
         .map_err(|error| match error {
-            tessera_dbus::Error::Wire(err) => IwdError::Protocol(format!("NameHasOwner: {err}")),
-            other => IwdError::BusUnavailable(other.to_string()),
+            tessera_dbus::Error::Wire(err) => RadioError::Protocol(format!("NameHasOwner: {err}")),
+            other => RadioError::BusUnavailable(other.to_string()),
         })?;
     if !running {
-        return Err(IwdError::Unsupported(
+        return Err(RadioError::Unsupported(
             "Kestrel is not running on the system bus".to_owned(),
         ));
     }
     Ok(connection)
 }
 
-fn manager_properties(connection: &Connection) -> Result<HashMap<String, Value>, IwdError> {
+fn manager_properties(connection: &Connection) -> Result<HashMap<String, Value>, RadioError> {
     let reply = connection
         .call_method(
             Some(KESTREL_SERVICE),
@@ -343,20 +330,20 @@ fn manager_properties(connection: &Connection) -> Result<HashMap<String, Value>,
         )
         .map_err(|error| classify(error, "Manager.GetAll"))?;
     FromArgs::from_args(reply.body)
-        .map_err(|error| IwdError::Protocol(format!("Manager.GetAll: {error}")))
+        .map_err(|error| RadioError::Protocol(format!("Manager.GetAll: {error}")))
 }
 
-fn check_api_version(version: &str) -> Result<(), IwdError> {
+fn check_api_version(version: &str) -> Result<(), RadioError> {
     if version == API_VERSION {
         Ok(())
     } else {
-        Err(IwdError::Protocol(format!(
+        Err(RadioError::Protocol(format!(
             "unsupported Kestrel API version '{version}' (expected '{API_VERSION}')"
         )))
     }
 }
 
-fn managed_objects(connection: &Connection) -> Result<ManagedObjects, IwdError> {
+fn managed_objects(connection: &Connection) -> Result<ManagedObjects, RadioError> {
     let reply = connection
         .call_method(
             Some(KESTREL_SERVICE),
@@ -367,7 +354,7 @@ fn managed_objects(connection: &Connection) -> Result<ManagedObjects, IwdError> 
         )
         .map_err(|error| classify(error, "GetManagedObjects"))?;
     FromArgs::from_args(reply.body)
-        .map_err(|error| IwdError::Protocol(format!("GetManagedObjects: {error}")))
+        .map_err(|error| RadioError::Protocol(format!("GetManagedObjects: {error}")))
 }
 
 fn find_p2p_device(objects: &ManagedObjects, default_device: &str) -> Option<String> {
@@ -522,27 +509,27 @@ fn ready_sessions_for_device(
     map
 }
 
-fn decode_peer_tuple(raw: Value) -> Result<(String, String, String, Vec<u8>), IwdError> {
+fn decode_peer_tuple(raw: Value) -> Result<(String, String, String, Vec<u8>), RadioError> {
     let Value::Struct(fields) = raw.unwrap_variant().clone() else {
-        return Err(IwdError::Protocol(
+        return Err(RadioError::Protocol(
             "P2P.GetPeers: expected tuple struct".to_owned(),
         ));
     };
     let [raw_address, raw_name, raw_device_type, raw_wfd]: [Value; 4] =
         fields.try_into().map_err(|fields: Vec<Value>| {
-            IwdError::Protocol(format!(
+            RadioError::Protocol(format!(
                 "P2P.GetPeers: expected 4 fields, got {}",
                 fields.len()
             ))
         })?;
     let address = String::from_value(raw_address)
-        .map_err(|e| IwdError::Protocol(format!("P2P.GetPeers address: {e}")))?;
+        .map_err(|e| RadioError::Protocol(format!("P2P.GetPeers address: {e}")))?;
     let name = String::from_value(raw_name)
-        .map_err(|e| IwdError::Protocol(format!("P2P.GetPeers name: {e}")))?;
+        .map_err(|e| RadioError::Protocol(format!("P2P.GetPeers name: {e}")))?;
     let device_type = String::from_value(raw_device_type)
-        .map_err(|e| IwdError::Protocol(format!("P2P.GetPeers device_type: {e}")))?;
+        .map_err(|e| RadioError::Protocol(format!("P2P.GetPeers device_type: {e}")))?;
     let wfd = Vec::<u8>::from_value(raw_wfd)
-        .map_err(|e| IwdError::Protocol(format!("P2P.GetPeers wfd: {e}")))?;
+        .map_err(|e| RadioError::Protocol(format!("P2P.GetPeers wfd: {e}")))?;
     Ok((address, name, device_type, wfd))
 }
 
@@ -551,7 +538,7 @@ fn get<T: FromValue>(
     path: &str,
     interface: &str,
     name: &str,
-) -> Result<T, IwdError> {
+) -> Result<T, RadioError> {
     let reply = connection
         .call_method(
             Some(KESTREL_SERVICE),
@@ -562,34 +549,37 @@ fn get<T: FromValue>(
         )
         .map_err(|error| classify(error, &format!("{interface}.{name}")))?;
     let value: Value = FromArgs::from_args(reply.body)
-        .map_err(|error| IwdError::Protocol(format!("{interface}.{name}: {error}")))?;
-    T::from_value(value).map_err(|error| IwdError::Protocol(format!("{interface}.{name}: {error}")))
+        .map_err(|error| RadioError::Protocol(format!("{interface}.{name}: {error}")))?;
+    T::from_value(value)
+        .map_err(|error| RadioError::Protocol(format!("{interface}.{name}: {error}")))
 }
 
-fn classify(error: tessera_dbus::Error, operation: &str) -> IwdError {
+fn classify(error: tessera_dbus::Error, operation: &str) -> RadioError {
     if let tessera_dbus::Error::MethodError { name, detail } = &error {
         let text = detail.as_deref().unwrap_or(name.as_str());
         return match name.as_str() {
             "org.freedesktop.DBus.Error.ServiceUnknown"
             | "org.freedesktop.DBus.Error.NameHasNoOwner"
             | "com.hihusky.Kestrel.Error.Stopped" => {
-                IwdError::Unsupported("Kestrel is not running on the system bus".to_owned())
+                RadioError::Unsupported("Kestrel is not running on the system bus".to_owned())
             }
             "org.freedesktop.DBus.Error.AccessDenied"
-            | "com.hihusky.Kestrel.Error.AccessDenied" => IwdError::NotAuthorized(text.to_owned()),
+            | "com.hihusky.Kestrel.Error.AccessDenied" => {
+                RadioError::NotAuthorized(text.to_owned())
+            }
             "com.hihusky.Kestrel.Error.NotSupported"
             | "com.hihusky.Kestrel.Error.NoSuchDevice"
             | "com.hihusky.Kestrel.Error.NoSuchSession"
             | "com.hihusky.Kestrel.Error.WirelessDisabled" => {
-                IwdError::Unsupported(text.to_owned())
+                RadioError::Unsupported(text.to_owned())
             }
             "com.hihusky.Kestrel.Error.InvalidArgument" => {
-                IwdError::InvalidArguments(text.to_owned())
+                RadioError::InvalidArguments(text.to_owned())
             }
-            _ => IwdError::Protocol(format!("{operation}: {error}")),
+            _ => RadioError::Protocol(format!("{operation}: {error}")),
         };
     }
-    IwdError::Protocol(format!("{operation}: {error}"))
+    RadioError::Protocol(format!("{operation}: {error}"))
 }
 
 #[cfg(test)]
@@ -713,7 +703,7 @@ mod tests {
         };
         assert!(matches!(
             classify(error, "P2P.Find"),
-            IwdError::Unsupported(msg) if msg.contains("wireless is disabled")
+            RadioError::Unsupported(msg) if msg.contains("wireless is disabled")
         ));
     }
 
@@ -725,7 +715,7 @@ mod tests {
         };
         assert!(matches!(
             classify(error, "P2P.Connect"),
-            IwdError::NotAuthorized(msg) if msg.contains("polkit refused")
+            RadioError::NotAuthorized(msg) if msg.contains("polkit refused")
         ));
     }
 }

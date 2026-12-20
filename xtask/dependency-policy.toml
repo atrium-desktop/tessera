@@ -82,7 +82,7 @@ build = []
 dev = ["tessera-test-support"]
 
 [tessera-cast]
-normal = ["libc", "log", "serde", "serde_json", "tessera-dbus", "tessera-desktop", "tessera-env"]
+normal = ["libc", "log", "rustix", "serde", "serde_json", "tessera-dbus", "tessera-desktop", "tessera-env"]
 build = []
 dev = []
 
@@ -101,7 +101,7 @@ dev = []
 # The system-side network service. The compositor never depends on this package;
 # `check-boundaries` enforces that only the daemon and its tests see it.
 [tessera-network-system]
-normal = ["libc", "log", "tessera-dbus", "tessera-desktop", "tessera-env", "tessera-network", "zeroize"]
+normal = ["libc", "log", "tessera-dbus", "tessera-desktop", "tessera-env", "tessera-network"]
 build = []
 dev = ["tempfile"]
 

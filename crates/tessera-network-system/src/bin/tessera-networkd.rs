@@ -30,12 +30,12 @@ fn main() -> ExitCode {
             println!(
                 "tessera-networkd: the out-of-process network service (ADR-0242)\n\n\
                  USAGE:\n    \
-                 tessera-networkd [--socket PATH] [--backend auto|kestrel|networkmanager|iwd|mock]\n\n\
+                 tessera-networkd [--socket PATH] [--backend auto|kestrel|networkmanager|mock]\n\n\
                  The service listens on a per-user Unix socket (default\n\
                  $XDG_RUNTIME_DIR/tessera-networkd.sock), owns the system D-Bus\n\
                  connection, and publishes a backend-neutral network snapshot.\n\
-                 `auto` prefers Kestrel, then NetworkManager, and falls back to iwd\n\
-                 only when higher-priority services are not running. No daemon is\n\
+                 `auto` prefers Kestrel and tries NetworkManager\n\
+                 only when Kestrel is absent. No daemon is\n\
                  D-Bus-activated; a stopped service is reported as unavailable. `mock`\n\
                  is for preview and tests."
             );

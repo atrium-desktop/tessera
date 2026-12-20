@@ -1,6 +1,6 @@
 //! Client and supervisor for the out-of-process network service (ADR-0242).
 //!
-//! The compositor never opens NetworkManager or iwd. It owns one supervised
+//! The compositor never opens Kestrel or NetworkManager. It owns one supervised
 //! `tessera-networkd` process, speaks its control protocol over a per-user Unix
 //! socket, and publishes the service's backend-neutral [`NetworkSnapshot`].
 //! Chrome therefore renders the service's facts, not a local guess.
@@ -480,10 +480,6 @@ mod tests {
         assert_eq!(
             NetworkServiceBackend::Config(BackendChoice::NetworkManager).as_str(),
             "networkmanager"
-        );
-        assert_eq!(
-            NetworkServiceBackend::Config(BackendChoice::Iwd).as_str(),
-            "iwd"
         );
         assert_eq!(NetworkServiceBackend::Mock.as_str(), "mock");
     }

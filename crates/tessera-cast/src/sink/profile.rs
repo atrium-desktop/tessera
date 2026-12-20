@@ -51,6 +51,15 @@ pub struct SinkProfile {
 }
 
 impl SinkProfile {
+    /// Replay the RS 10 Ultra capability report with the Stagefright harness.
+    pub const fn rs10() -> Self {
+        Self {
+            name: "RS 10 Ultra",
+            video_formats: "40 00 02 08 0001DEFF 157C7FFF 00000FFF 00 0000 0000 00 none none,01 08 0001DEFF 157C7FFF 00000FFF 00 0000 0000 00 none none",
+            ..Self::redmi_a75()
+        }
+    }
+
     /// Captured hardware model of the living-room **REDMI Smart TV A75**
     /// (`stagefright/1.1 (Linux;Android 10.0)`).
     pub const fn redmi_a75() -> Self {

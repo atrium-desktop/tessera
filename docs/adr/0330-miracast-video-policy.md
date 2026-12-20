@@ -12,6 +12,8 @@ negative_knowledge: true
 
 - Status: Accepted
 - Date: 2026-12-19
+- Extended by: [ADR-0331](0331-miracast-capture-backpressure.md)
+- Amended by: [ADR-0333](0333-live-miracast-output-control.md) — live automatic budgets and confirmed history
 
 ## Context
 

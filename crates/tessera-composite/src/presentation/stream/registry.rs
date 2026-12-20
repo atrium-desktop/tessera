@@ -154,7 +154,9 @@ pub enum GeometryAction {
 
 pub struct OutputStream {
     pub conn_id: u64,
+    pub(super) paused: bool,
     pub frame_interval: Duration,
+    /// Physical output pacing anchor, or last offscreen activity for liveness.
     pub last_frame: Option<Instant>,
     pub sequence: u64,
     pub dropped: u64,
@@ -200,6 +202,40 @@ pub struct OutputStreams {
 }
 
 impl OutputStream {
+    /// Once a missed slot is accounted for, only a release can unblock it.
+    /// Rendering slots still need fence polling. Never park those here.
+    pub(super) fn waiting_for_release(&self) -> bool {
+        self.dmabuf
+            .as_ref()
+            .is_some_and(|d| d.ring_stalled && d.ring.next_is_pinned())
+    }
+
+    fn output_due(&self, now: Instant, dmabuf: bool) -> bool {
+        !self.frozen
+            && !self.paused
+            && !self.is_offscreen()
+            && self.dmabuf.is_some() == dmabuf
+            && !self.waiting_for_release()
+            && self
+                .last_frame
+                .is_none_or(|last| now.duration_since(last) >= self.frame_interval)
+    }
+
+    /// Keep the negotiated cadence through small wakeup delays. Rebase after
+    /// a stall so there is never a burst of overdue captures. Offscreen
+    /// liveness is measured from actual activity.
+    pub fn mark_frame_attempt(&mut self, now: Instant) {
+        let anchor = self
+            .last_frame
+            .map(|last| last + self.frame_interval)
+            .filter(|due| {
+                !self.is_offscreen()
+                    && *due <= now
+                    && now.duration_since(*due) <= self.frame_interval / 2
+            });
+        self.last_frame = Some(anchor.unwrap_or(now));
+    }
+
     /// Whether this stream renders into its own offscreen target
     /// ([`OffscreenStream`]) rather than capturing from the physical union
     /// presentation surface (`[INV-ARCH-76]`).
@@ -267,6 +303,7 @@ impl OutputStreams {
             stream_id,
             OutputStream {
                 conn_id,
+                paused: false,
                 frame_interval: Duration::from_secs(1) / max_fps,
                 last_frame: None,
                 sequence: 0,
@@ -298,6 +335,30 @@ impl OutputStreams {
         if let Some(stream) = self.streams.get_mut(&stream_id) {
             stream.offscreen = Some(offscreen);
         }
+    }
+
+    /// Change only demand. Geometry freezes, damage, fences and slot
+    /// ownership are orthogonal. A resume makes one fresh frame due.
+    pub fn pace(&mut self, conn_id: u64, stream_id: u64, max_fps: u32) -> Result<(), String> {
+        let stream = self
+            .streams
+            .get_mut(&stream_id)
+            .filter(|s| s.conn_id == conn_id)
+            .ok_or_else(|| format!("unknown stream {stream_id}"))?;
+        if max_fps > MAX_MAX_FPS {
+            return Err("invalid capture rate".into());
+        }
+        if max_fps == 0 {
+            stream.paused = true;
+        } else {
+            if stream.paused {
+                stream.last_frame = None;
+                stream.paused = false;
+                stream.damage_since_delivery = FrameDamage::Full;
+            }
+            stream.frame_interval = Duration::from_secs(1) / max_fps;
+        }
+        Ok(())
     }
 
     /// Renegotiate an existing stream in place after a target geometry change
@@ -476,21 +537,13 @@ impl OutputStreams {
     fn due_ids_by_transport(&self, now: Instant, dmabuf: bool) -> Vec<u64> {
         self.streams
             .iter()
-            .filter(|(_, stream)| !stream.frozen)
-            .filter(|(_, stream)| !stream.is_offscreen())
-            .filter(|(_, stream)| stream.dmabuf.is_some() == dmabuf)
-            .filter(|(_, stream)| {
-                stream
-                    .last_frame
-                    .is_none_or(|last| now.duration_since(last) >= stream.frame_interval)
-            })
+            .filter(|(_, stream)| stream.output_due(now, dmabuf))
             .map(|(id, _)| *id)
             .collect()
     }
 
     /// Whether an OUTPUT-target stream is due a frame at its negotiated
-    /// `max_fps` cadence — its first frame, or one full `frame_interval`
-    /// without one — and may therefore *force* a presentation even on a
+    /// `max_fps` cadence and may therefore *force* a presentation even on a
     /// static screen (ADR-0130: an active stream paces the loop, replacing
     /// ADR-0126's opportunistic-only capture whose one-second liveness
     /// floor starved consumers on quiet desktops). Window and virtual-output
@@ -498,14 +551,7 @@ impl OutputStreams {
     fn forcing_due(&self, now: Instant, dmabuf: bool) -> bool {
         self.streams
             .values()
-            .filter(|stream| !stream.frozen)
-            .filter(|stream| !stream.is_offscreen())
-            .filter(|stream| stream.dmabuf.is_some() == dmabuf)
-            .any(|stream| {
-                stream
-                    .last_frame
-                    .is_none_or(|last| now.duration_since(last) >= stream.frame_interval)
-            })
+            .any(|stream| stream.output_due(now, dmabuf))
     }
 
     /// Whether a due SHM stream may force a presentation right now.
@@ -527,7 +573,7 @@ impl OutputStreams {
     pub fn any_output_live(&self) -> bool {
         self.streams
             .values()
-            .any(|stream| !stream.frozen && !stream.is_offscreen())
+            .any(|stream| !stream.frozen && !stream.paused && !stream.is_offscreen())
     }
 
     /// Count of live streams rendering a virtual extend output — the
@@ -559,25 +605,41 @@ impl OutputStreams {
         self.streams
             .values()
             .filter(|stream| !stream.frozen)
-            .map(|stream| {
+            .filter_map(|stream| {
+                if stream.paused
+                    && matches!(
+                        stream.offscreen.as_ref().map(|o| &o.stage),
+                        Some(OffscreenStreamStage::AwaitingReadback { .. })
+                    )
+                {
+                    return Some(Duration::from_millis(1));
+                }
+                if stream.paused || stream.waiting_for_release() {
+                    // Other slots may still have outstanding GPU fences.
+                    return stream
+                        .dmabuf
+                        .as_ref()
+                        .filter(|d| !d.pending.is_empty())
+                        .map(|_| Duration::from_millis(1));
+                }
                 let pacing = stream.last_frame.map_or(Duration::ZERO, |last| {
                     (last + stream.frame_interval).saturating_duration_since(now)
                 });
                 let offscreen = stream.offscreen.as_ref().map(|o| (&o.stage, o.dirty));
                 let Some((stage, dirty)) = offscreen else {
-                    return pacing;
+                    return Some(pacing);
                 };
                 let liveness = stream.last_frame.map_or(Duration::ZERO, |last| {
                     (last + LIVENESS_INTERVAL).saturating_duration_since(now)
                 });
                 if matches!(stage, OffscreenStreamStage::AwaitingReadback { .. }) {
                     // The GPU readback is in flight; poll for it shortly.
-                    return liveness.min(Duration::from_millis(1));
+                    return Some(liveness.min(Duration::from_millis(1)));
                 }
                 if dirty && matches!(stage, OffscreenStreamStage::Idle) {
-                    return liveness.min(pacing);
+                    return Some(liveness.min(pacing));
                 }
-                liveness
+                Some(liveness)
             })
             .min()
     }
@@ -590,16 +652,7 @@ impl OutputStreams {
     /// Whether any SHM stream is due — the per-frame capture-gating hot path
     /// only needs the predicate; this is `due_shm_ids` without the Vec.
     pub fn any_shm_due(&self, now: Instant) -> bool {
-        self.streams
-            .iter()
-            .filter(|(_, stream)| !stream.frozen)
-            .filter(|(_, stream)| !stream.is_offscreen())
-            .filter(|(_, stream)| stream.dmabuf.is_none())
-            .any(|(_, stream)| {
-                stream
-                    .last_frame
-                    .is_none_or(|last| now.duration_since(last) >= stream.frame_interval)
-            })
+        self.forcing_due(now, false)
     }
 
     /// Ids of due dmabuf streams (the post-present slot fan-out).
@@ -609,16 +662,7 @@ impl OutputStreams {
 
     /// Whether any dmabuf stream is due (predicate-only, allocation-free).
     pub fn any_dmabuf_due(&self, now: Instant) -> bool {
-        self.streams
-            .iter()
-            .filter(|(_, stream)| !stream.frozen)
-            .filter(|(_, stream)| !stream.is_offscreen())
-            .filter(|(_, stream)| stream.dmabuf.is_some())
-            .any(|(_, stream)| {
-                stream
-                    .last_frame
-                    .is_none_or(|last| now.duration_since(last) >= stream.frame_interval)
-            })
+        self.forcing_due(now, true)
     }
 
     /// Record that `stream_id` was offered a frame at `now`; `delivered`
@@ -627,7 +671,7 @@ impl OutputStreams {
         let Some(stream) = self.streams.get_mut(&stream_id) else {
             return;
         };
-        stream.last_frame = Some(now);
+        stream.mark_frame_attempt(now);
         if delivered {
             stream.sequence += 1;
         } else {

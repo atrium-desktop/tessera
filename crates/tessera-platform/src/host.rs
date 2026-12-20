@@ -604,10 +604,17 @@ impl Host {
         }
     }
 
+    /// Can this host retain an exportable source after presentation?
+    /// An exportable capture destination alone is insufficient. Offscreen
+    /// streams render directly into their own targets and bypass this check.
+    pub fn supports_presented_dmabuf(&self) -> bool {
+        matches!(self, Self::Drm(_))
+    }
+
     /// Duplicate the descriptor of the composited frame most recently
     /// presented to scanout, so zero-copy stream consumers can import exactly
-    /// what is on screen (IPC protocol 25). `None` on the nested backend
-    /// (its swapchain is never dma-buf exportable) and whenever no composited
+    /// what is on screen (IPC protocol 25). `None` on nested and headless
+    /// hosts and whenever no composited
     /// frame is on screen (startup, direct client scanout).
     pub fn presented_dmabuf(&self) -> Option<PresentedDmabuf> {
         match self {

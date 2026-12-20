@@ -171,7 +171,8 @@ use crate::journal::{JournalEntry, JournalSnapshot};
 /// `ConfirmPickResult::ConfirmedAndRemember`) to `Request::PickConfirm`.
 /// Version 47 (ADR-0329) adds the flight recorder.
 /// Version 48 (ADR-0330) adds receiver-aware video settings.
-pub const PROTOCOL_VERSION: u32 = 48;
+/// Version 49 adds in-place pacing of an owned capture stream.
+pub const PROTOCOL_VERSION: u32 = 49;
 pub const CAST_VIDEO_SETTINGS_VERSION: u32 = 48;
 pub const WORKSPACE_STREAM_VERSION: u32 = 45;
 pub const SOUND_SETTINGS_VERSION: u32 = 44;
@@ -2078,6 +2079,12 @@ pub enum Request {
         /// semantics, including the software-cursor fallback caveat.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<StreamCursorMode>,
+    },
+    /// Set the production ceiling of an existing stream (protocol 49).
+    /// Zero suspends new work. Existing buffers remain consumer-owned.
+    StreamOutputPace {
+        stream_id: u64,
+        max_fps: u32,
     },
     /// Stop a stream owned by this connection.
     StreamOutputStop {

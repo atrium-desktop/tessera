@@ -337,3 +337,8 @@ fit together, see [Architecture](../explanation/architecture.md).
 | [0328](0328-tiered-screencast-persistence-and-revocation.md) | Tiered ScreenCast Persistence, Explicit Consent Opt-In, and Central Revocation | Accepted |
 | [0329](0329-native-flight-recorder-and-intent-first-diagnostics.md) | Native Flight Recorder and Intent-First Live Diagnostics | Accepted |
 | [0330](0330-miracast-video-policy.md) | Receiver-aware Miracast video policy | Accepted |
+| [0331](0331-miracast-capture-backpressure.md) | Backpressure across compositor capture and Miracast delivery | Accepted |
+| [0332](0332-wireless-service-ownership.md) | Kestrel and NetworkManager own wireless operations | Accepted |
+| [0333](0333-live-miracast-output-control.md) | Per-output cadence and live Miracast rate control | Accepted |
+| [0334](0334-capture-stream-demand.md) | In-place demand changes for capture streams | Accepted |
+| [0335](0335-live-capture-feedback.md) | One live encoder contract and measured sender latency | Accepted |

@@ -12,6 +12,7 @@ negative_knowledge: true
 
 - Status: Accepted
 - Date: 2026-10-31
+- Amended by: [ADR-0332](0332-wireless-service-ownership.md) — Kestrel and NetworkManager are the two production wireless providers.
 - Deciders: Tessera Maintainers
 - Amends: [ADR-0188](0188-out-of-process-casting-and-discovery-service.md), [ADR-0191](0191-casting-p2p-belongs-to-the-system-wifi-authority.md)
 

@@ -1,9 +1,8 @@
 //! Native BlueZ (`org.bluez`) backend over the system D-Bus.
 //!
-//! Mirrors the retired iwd bridge's shape: a blocking `tessera-dbus`
-//! connection owned by the subsystem's worker thread, a cached projection of
-//! the daemon's managed objects, and one `refresh` that recomputes the whole
-//! cache. Nothing here runs on the render thread, and no BlueZ object path or
+//! A worker thread owns the blocking `tessera-dbus` connection and a cached
+//! projection of the daemon's managed objects. Each `refresh` recomputes the
+//! cache off the render thread. No BlueZ object path or
 //! interface name escapes the cache ([`INV-NET-DAEMON-NEUTRAL`]).
 
 use std::collections::HashMap;

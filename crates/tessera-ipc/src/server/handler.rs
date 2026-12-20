@@ -676,6 +676,16 @@ pub trait Handler: Send + Sync {
     /// the compositor may reuse it for a later frame. Fire-and-forget, and
     /// only ever sent for a stream the releasing connection owns.
     fn stream_buffer_release(&self, _stream_id: u64, _slot: u32) {}
+
+    /// Adjust the clock without replacing transport resources.
+    fn stream_output_pace(
+        &self,
+        _conn_id: u64,
+        _stream_id: u64,
+        _max_fps: u32,
+    ) -> Result<(), String> {
+        Err("stream pacing is unavailable".into())
+    }
     /// Notification that a connection owning one or more streams
     /// disconnected. The server has already unregistered the delivery lanes;
     /// the main loop drops its stream state.

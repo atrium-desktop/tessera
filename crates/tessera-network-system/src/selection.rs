@@ -2,8 +2,8 @@
 //!
 //! Selection is a policy, not a guess:
 //!
-//! - `auto` prefers Kestrel, then NetworkManager, and falls through to iwd
-//!   **only when the higher-priority services are not running**. None of the
+//! - `auto` prefers Kestrel and tries NetworkManager
+//!   **only when Kestrel is not running**. None of the
 //!   services are D-Bus-activated: a stopped daemon is an operator decision,
 //!   and starting one on a host where another owns the radio would create a
 //!   second radio manager.
@@ -18,7 +18,6 @@ use tessera_network::{
     MockNetworkBackend, NetworkBackend, NetworkError, UnavailableNetworkBackend,
 };
 
-use crate::iwd::IwdBackend;
 use crate::kestrel::KestrelBackend;
 use crate::networkmanager::NetworkManagerBackend;
 
@@ -28,7 +27,6 @@ pub enum DaemonBackend {
     Auto,
     Kestrel,
     NetworkManager,
-    Iwd,
     Mock,
 }
 
@@ -38,7 +36,6 @@ impl DaemonBackend {
             Self::Auto => "auto",
             Self::Kestrel => "kestrel",
             Self::NetworkManager => "networkmanager",
-            Self::Iwd => "iwd",
             Self::Mock => "mock",
         }
     }
@@ -58,10 +55,9 @@ impl FromStr for DaemonBackend {
             "auto" => Ok(Self::Auto),
             "kestrel" => Ok(Self::Kestrel),
             "networkmanager" | "network-manager" => Ok(Self::NetworkManager),
-            "iwd" => Ok(Self::Iwd),
             "mock" => Ok(Self::Mock),
             other => Err(format!(
-                "unknown network backend '{other}'; expected auto, kestrel, networkmanager, iwd, or mock"
+                "unknown network backend '{other}'; expected auto, kestrel, networkmanager, or mock"
             )),
         }
     }
@@ -76,7 +72,6 @@ pub fn open_backend(choice: DaemonBackend) -> Box<dyn NetworkBackend> {
             NetworkManagerBackend::open()
                 .map(|backend| Box::new(backend) as Box<dyn NetworkBackend>)
         },
-        || IwdBackend::open().map(|backend| Box::new(backend) as Box<dyn NetworkBackend>),
     );
     let snapshot = backend.snapshot();
     if snapshot.available {
@@ -103,7 +98,6 @@ fn select_backend(
     choice: DaemonBackend,
     kestrel: impl FnOnce() -> Result<Box<dyn NetworkBackend>, NetworkError>,
     networkmanager: impl FnOnce() -> Result<Box<dyn NetworkBackend>, NetworkError>,
-    iwd: impl FnOnce() -> Result<Box<dyn NetworkBackend>, NetworkError>,
 ) -> Box<dyn NetworkBackend> {
     match choice {
         DaemonBackend::Mock => {
@@ -122,20 +116,13 @@ fn select_backend(
             Ok(backend) => backend,
             Err(error) => unavailable(format!("NetworkManager: {error}")),
         },
-        DaemonBackend::Iwd => match iwd() {
-            Ok(backend) => backend,
-            Err(error) => unavailable(format!("iwd: {error}")),
-        },
         DaemonBackend::Auto => match kestrel() {
             Ok(backend) => backend,
             Err(error) if error.is_unavailable() => match networkmanager() {
                 Ok(backend) => backend,
-                Err(nm_error) if nm_error.is_unavailable() => match iwd() {
-                    Ok(backend) => backend,
-                    Err(iwd_error) => unavailable(format!(
-                        "Kestrel is not running ({error}); NetworkManager is not running ({nm_error}); iwd: {iwd_error}"
-                    )),
-                },
+                Err(nm_error) if nm_error.is_unavailable() => {
+                    unavailable("Neither Kestrel nor NetworkManager is running".into())
+                }
                 Err(nm_error) => unavailable(format!(
                     "NetworkManager is present but unusable: {nm_error}"
                 )),
@@ -168,45 +155,23 @@ mod tests {
 
     #[test]
     fn auto_prefers_kestrel_then_networkmanager_when_it_answers() {
-        let nm_called = std::cell::Cell::new(false);
-        let iwd_called = std::cell::Cell::new(false);
-        let backend = select_backend(
-            DaemonBackend::Auto,
-            mock,
-            || {
-                nm_called.set(true);
-                Err(NetworkError::Unavailable)
-            },
-            || {
-                iwd_called.set(true);
-                Err(NetworkError::Unavailable)
-            },
-        );
-        assert_eq!(backend.kind(), BackendKind::Mock);
-        assert!(
-            !nm_called.get() && !iwd_called.get(),
-            "NetworkManager and iwd must not be probed when Kestrel answers"
-        );
-
-        let iwd_called = std::cell::Cell::new(false);
-        let backend = select_backend(DaemonBackend::Auto, missing, mock, || {
-            iwd_called.set(true);
-            Err(NetworkError::Unavailable)
+        let backend = select_backend(DaemonBackend::Auto, mock, || {
+            panic!("second manager queried")
         });
         assert_eq!(backend.kind(), BackendKind::Mock);
-        assert!(
-            !iwd_called.get(),
-            "iwd must not be probed when NetworkManager answers"
-        );
+        let fallback = select_backend(DaemonBackend::Auto, missing, mock);
+        assert_eq!(fallback.kind(), BackendKind::Mock);
+        assert!(fallback.snapshot().available);
+        let absent = select_backend(DaemonBackend::Auto, missing, missing);
+        assert_eq!(absent.kind(), BackendKind::Unavailable);
+        assert!(!absent.snapshot().available);
     }
 
     #[test]
-    fn auto_falls_through_only_when_higher_priority_daemons_are_not_running() {
-        let fallback = select_backend(DaemonBackend::Auto, missing, missing, mock);
-        assert_eq!(fallback.kind(), BackendKind::Mock);
-        assert!(fallback.snapshot().available);
-
-        let broken_kestrel = select_backend(DaemonBackend::Auto, broken, mock, mock);
+    fn a_present_service_failure_stays_visible() {
+        let broken_kestrel = select_backend(DaemonBackend::Auto, broken, || {
+            panic!("second manager queried")
+        });
         assert_eq!(broken_kestrel.kind(), BackendKind::Unavailable);
         assert!(!broken_kestrel.snapshot().available);
         assert!(
@@ -215,10 +180,10 @@ mod tests {
                 .last_error
                 .as_deref()
                 .is_some_and(|error| error.contains("Kestrel is present but unusable")),
-            "a present-but-broken Kestrel must not fall through to NetworkManager or iwd"
+            "a present-but-broken Kestrel must not fall through to NetworkManager"
         );
 
-        let broken_nm = select_backend(DaemonBackend::Auto, missing, broken, mock);
+        let broken_nm = select_backend(DaemonBackend::Auto, missing, broken);
         assert_eq!(broken_nm.kind(), BackendKind::Unavailable);
         assert!(!broken_nm.snapshot().available);
         assert!(
@@ -233,17 +198,13 @@ mod tests {
 
     #[test]
     fn explicit_backends_never_fall_back() {
-        let kestrel = select_backend(DaemonBackend::Kestrel, missing, mock, mock);
+        let kestrel = select_backend(DaemonBackend::Kestrel, missing, mock);
         assert_eq!(kestrel.kind(), BackendKind::Unavailable);
         assert!(!kestrel.snapshot().available);
 
-        let nm = select_backend(DaemonBackend::NetworkManager, mock, missing, mock);
+        let nm = select_backend(DaemonBackend::NetworkManager, mock, missing);
         assert_eq!(nm.kind(), BackendKind::Unavailable);
         assert!(!nm.snapshot().available);
-
-        let iwd = select_backend(DaemonBackend::Iwd, mock, mock, missing);
-        assert_eq!(iwd.kind(), BackendKind::Unavailable);
-        assert!(!iwd.snapshot().available);
     }
 
     #[test]
@@ -264,7 +225,6 @@ mod tests {
             "network-manager".parse::<DaemonBackend>().unwrap(),
             DaemonBackend::NetworkManager
         );
-        assert_eq!("iwd".parse::<DaemonBackend>().unwrap(), DaemonBackend::Iwd);
         assert_eq!(
             "mock".parse::<DaemonBackend>().unwrap(),
             DaemonBackend::Mock

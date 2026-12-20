@@ -554,6 +554,7 @@ mod tests {
 
         let media_sender = UdpMediaSender::bind_ephemeral(sink_udp_addr).expect("bind sender");
         let config = StreamConfig {
+            controller: None,
             fps: 60,
             max_frames: Some(5),
             max_duration: None,
@@ -736,6 +737,7 @@ mod tests {
             .set_read_timeout(Some(Duration::from_millis(5)));
         let sender = UdpMediaSender::bind_ephemeral(sink_udp_addr).expect("bind sender");
         let config = StreamConfig {
+            controller: None,
             fps: 30,
             max_frames: Some(15),
             max_duration: None,

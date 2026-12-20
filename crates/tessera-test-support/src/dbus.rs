@@ -1,6 +1,6 @@
 //! A private D-Bus daemon for tests that stand in for a system service.
 //!
-//! Tests that fake a system daemon (NetworkManager, iwd, …) must never touch
+//! Tests that fake a system daemon (Kestrel, NetworkManager, …) must never touch
 //! the host's real system bus: a test that talks to the real NetworkManager
 //! can change the machine's networking. [`PrivateBus`] starts a throwaway
 //! `dbus-daemon` with the session configuration and hands out its address,

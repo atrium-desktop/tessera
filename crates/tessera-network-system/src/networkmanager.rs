@@ -167,11 +167,10 @@ pub struct NetworkManagerBackend {
 impl NetworkManagerBackend {
     /// Open NetworkManager, find a Wi-Fi device, and take one live reading.
     ///
-    /// NetworkManager must already own its bus name. Selection never
-    /// D-Bus-activates it: on an iwd host an activation would start a second
-    /// radio manager, and a stopped system service is an operator decision.
+    /// Use only an already running service to avoid activating a second manager.
     pub fn open() -> Result<Self, NetworkError> {
-        let connection = Connection::system().map_err(|_| NetworkError::Unavailable)?;
+        let connection = Connection::system()
+            .map_err(|error| NetworkError::Service(format!("system bus unavailable: {error}")))?;
         if !connection
             .name_has_owner(NM_SERVICE)
             .map_err(|error| NetworkError::Service(format!("NameHasOwner failed: {error}")))?
@@ -181,9 +180,7 @@ impl NetworkManagerBackend {
         let api: Arc<dyn NmApi> = Arc::new(DbusNmApi {
             connection: connection.clone(),
         });
-        // Once NetworkManager owns the name, every failure below is "present
-        // but unusable", never "absent": falling back to iwd here would start
-        // a second radio manager.
+        // A failed query on an owned name is a service error.
         let manager = api.manager().map_err(|error| {
             NetworkError::Service(format!("NetworkManager did not answer: {error}"))
         })?;

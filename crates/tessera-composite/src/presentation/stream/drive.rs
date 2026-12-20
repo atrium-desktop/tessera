@@ -106,6 +106,7 @@ impl OutputStreams {
             let Some(stream) = self.streams.get_mut(&stream_id) else {
                 continue;
             };
+            let waiting_for_release = stream.waiting_for_release();
             let Some(offscreen) = stream.offscreen.as_mut() else {
                 continue;
             };
@@ -164,13 +165,16 @@ impl OutputStreams {
             let live = tree_generations(&target);
             offscreen.dirty = live != offscreen.generations || cursor_draw != offscreen.last_cursor;
             let stage_idle = matches!(offscreen.stage, OffscreenStreamStage::Idle);
-            if !window_stream_render_due(
-                offscreen.dirty,
-                stage_idle,
-                stream.last_frame,
-                stream.frame_interval,
-                now,
-            ) {
+            if stream.paused
+                || waiting_for_release
+                || !window_stream_render_due(
+                    offscreen.dirty,
+                    stage_idle,
+                    stream.last_frame,
+                    stream.frame_interval,
+                    now,
+                )
+            {
                 continue;
             }
 
@@ -245,8 +249,8 @@ impl OutputStreams {
                         if dmabuf.ring.next_is_pinned() && !dmabuf.ring_stalled {
                             dmabuf.ring_stalled = true;
                             log::warn!(
-                                "stream {stream_id}: every capture slot is consumer-owned; \
-                                 dropping frames until the consumer releases one"
+                                "stream {stream_id}: the next capture slot is consumer-owned; \
+                                 waiting for its release"
                             );
                         }
                         continue;

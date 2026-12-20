@@ -394,6 +394,7 @@ fn authenticated_subject_cannot_cross_agent_interaction_domain_ownership() {
 /// "stream" scope, records the dmabuf opt-in gate and slot releases, and
 /// answers a dmabuf start with a real three-slot descriptor table.
 struct StreamHandler {
+    rates: Mutex<Vec<(u64, u32)>>,
     starts: Mutex<Vec<bool>>,
     releases: Mutex<Vec<(u64, u32)>>,
     targets: Mutex<Vec<tessera_protocol::schema::StreamTarget>>,
@@ -403,6 +404,7 @@ struct StreamHandler {
 impl StreamHandler {
     fn new() -> Self {
         Self {
+            rates: Mutex::new(Vec::new()),
             starts: Mutex::new(Vec::new()),
             releases: Mutex::new(Vec::new()),
             targets: Mutex::new(Vec::new()),
@@ -525,6 +527,10 @@ impl Handler for StreamHandler {
             format,
             slots,
         })
+    }
+    fn stream_output_pace(&self, _conn: u64, stream_id: u64, max_fps: u32) -> Result<(), String> {
+        self.rates.lock().unwrap().push((stream_id, max_fps));
+        Ok(())
     }
     fn stream_buffer_release(&self, stream_id: u64, slot: u32) {
         self.releases.lock().unwrap().push((stream_id, slot));
@@ -818,6 +824,53 @@ fn slot_frames_cross_the_wire_without_a_blob() {
     let mut byte = [0u8; 1];
     let error = client_end.read(&mut byte).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+}
+
+#[test]
+fn stream_pacing_requires_a_live_owned_lane_and_v49() {
+    for version in [48, 49] {
+        let handler = StreamHandler::new();
+        let streams = Mutex::new(HashMap::new());
+        std::thread::scope(|scope| {
+            let (mut client, rx) = spawn_connection(scope, &handler, &streams, 1, version);
+            write_msg(
+                &mut client,
+                &Request::StreamOutputStart {
+                    max_fps: None,
+                    target: tessera_protocol::schema::StreamTarget::Output { output: None },
+                    dmabuf: Some(true),
+                    cursor: None,
+                },
+            )
+            .unwrap();
+            assert!(matches!(
+                rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+                Outbound::StreamStarted { .. }
+            ));
+            let (mut other, other_rx) = spawn_connection(scope, &handler, &streams, 2, 49);
+            let pace = Request::StreamOutputPace {
+                stream_id: 1,
+                max_fps: 30,
+            };
+            write_msg(&mut other, &pace).unwrap();
+            assert!(matches!(recv_response(&other_rx), Response::Error { .. }));
+            write_msg(
+                &mut client,
+                &Request::StreamOutputPace {
+                    stream_id: 1,
+                    max_fps: 241,
+                },
+            )
+            .unwrap();
+            assert!(matches!(recv_response(&rx), Response::Error { .. }));
+            write_msg(&mut client, &pace).unwrap();
+            assert_eq!(matches!(recv_response(&rx), Response::Ok), version == 49);
+            assert_eq!(
+                handler.rates.lock().unwrap().len(),
+                usize::from(version == 49)
+            );
+        });
+    }
 }
 
 #[test]

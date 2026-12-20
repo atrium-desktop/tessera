@@ -52,8 +52,8 @@ different protocol and must not be reintroduced.
 
 | Layer | Protocol / mechanism | Implemented in | Notes |
 |-------|----------------------|----------------|-------|
-| Radio / group | Wi-Fi Direct (P2P) through **Kestrel**, **NetworkManager**, or **iwd** | `radio/kestrel.rs`, `radio/networkmanager.rs`, `radio/iwd.rs`, `discover.rs` | Kestrel `P2P`, NM `wifi-p2p`, or iwd `RegisterDisplayService` / `SimpleConfiguration` |
-| Discovery | P2P probe + **WFD IE** | iwd / WFD | **Not mDNS**; see §2.1 |
+| Radio / group | Wi-Fi Direct (P2P) | `radio/kestrel.rs`, `radio/networkmanager.rs` | Kestrel P2P or NetworkManager `wifi-p2p` |
+| Discovery | P2P probe + WFD IE | `discover.rs`, `wfd/ie.rs` | See §2.1 |
 | Control | **RTSP 1.0** (RFC 2326), WFD M1–M6, `SETUP`/`PLAY` | `wfd/rtsp.rs`, `wfd/session.rs`, `cast.rs` | source is the RTSP server on 7236 |
 | Parameters | WFD `text/parameters` (`wfd_video_formats`, `wfd_audio_codecs`, `wfd_client_rtp_ports`, `wfd_presentation_URL`, `wfd_trigger_method`, …) | `wfd/parameters.rs`, `wfd/session.rs` | never invent packed bitfields |
 | Video | H.264 Annex-B (ITU-T H.264) | `media/pattern.rs`, `media/desktop.rs`, `media/h264.rs` | pattern is pre-encoded; desktop uses VA-API |
@@ -63,7 +63,7 @@ different protocol and must not be reintroduced.
 | Audio | PipeWire sink monitor or source → **AAC-LC ADTS** (ffmpeg) | `media/audio.rs` | opt-in; same TS/RTP flow |
 | Screen capture | xdg-desktop-portal **ScreenCast** + PipeWire | `media/portal.rs`, `media/desktop.rs` | portal consent |
 | Video encode | VA-API H.264 slice encoder | `media/desktop.rs`, `media/h264.rs` | `VAEntrypointEncSlice` |
-| Service / UI | `tessera-castd` Unix socket + `CastStatus` | `daemon.rs`, `tessera/src/casting.rs`, Control Center | compositor never owns iwd |
+| Service / UI | `tessera-castd` Unix socket + `CastStatus` | `daemon.rs`, `tessera/src/casting.rs`, Control Center | compositor never owns the radio |
 
 ### 2.1 mDNS is not the Miracast discovery path
 
@@ -74,7 +74,7 @@ mDNS (RFC 6762) and DNS-SD (RFC 6763) are used by AirPlay, Chromecast, DIAL and
 similar application-level discovery. The broader casting service in ADR-0188
 maps those protocols, but this WFD source has **no AirPlay backend**; AirPlay
 mirroring is ruled out by FairPlay. Do not add mDNS to the WFD path to "fix
-discovery"; if no WFD peer is visible, inspect iwd P2P, the WFD IE, the peer's
+discovery"; if no WFD peer is visible, inspect P2P discovery, the WFD IE, the peer's
 Screen Mirroring mode, and the host's P2P state.
 
 ## 3. End-to-end architecture
@@ -87,7 +87,7 @@ Screen Mirroring mode, and the host's P2P state.
 │  tessera::casting::CastHandle ── Unix socket ──► tessera-castd            │
 └───────────────────────────────────────────────────────────────────────────┘
                                                         │
-                                                        │ iwd D-Bus (P2P)
+                                                        │ provider D-Bus (P2P)
                                                         ▼
                                               ┌──────────────────┐
                                               │  Wi-Fi radio      │
@@ -102,7 +102,7 @@ Screen Mirroring mode, and the host's P2P state.
                                         └────────────────────────┘
 
 tessera-castd
-  ├─ radio/{kestrel,networkmanager,iwd}: enable P2P, register WFD source, discovery, group formation
+  ├─ radio/{kestrel,networkmanager}: check P2P readiness, register WFD source, discovery, group formation
   ├─ session: accept the sink on 7236, WFD handshake, media loop
   ├─ media: portal/PipeWire/VA-API or pattern; optional PipeWire audio
   └─ wfd: RTSP, parameters, TS, RTP, RTCP
@@ -129,17 +129,17 @@ tessera-castd
 
 The control plane is the `tessera-castd` Unix socket plus RTSP. The media plane
 is one UDP/RTP flow (MPEG2-TS with H.264 and, when enabled, AAC). The compositor
-only sees `CastStatus`; it never opens iwd, starts a caster, or kills a process.
+only sees `CastStatus`; it never opens a P2P device, starts a caster, or kills a process.
 
 ## 4. Discovery and connection
 
-1. `discover` enables the P2P role and registers this machine as a WFD source
-   with iwd. Discovery is an **action**; `probe` is read-only.
-2. The sink (TV) appears as a peer with a `p2p.Display` interface. A sink does
+1. `discover` registers this machine as a WFD source
+   with the selected provider. Discovery is an **action**; `probe` is read-only.
+2. The sink advertises its role in the peer WFD information elements. It does
    **not** need to advertise a WFD RTSP port: the source is the server and its
    own advertised control port is what matters.
 3. The source binds its control port (default **7236**) **before** discovery,
-   registers it with iwd, and optionally forms the P2P group with `--peer`.
+   registers it with the selected provider, and optionally forms the P2P group with `--peer`.
 4. The source waits for the sink to connect. The sink's IP arrives with the
    accepted TCP connection; no neighbour-table lookup is needed.
 5. The sink sends its first `OPTIONS`. For the reference Android 9 sink the
@@ -191,13 +191,10 @@ formation window**, however, the station was disconnected and AP/internet pings
 failed: this is a real outage, not merely control-plane setup latency. Once the
 station reassociated on channel 6 while the P2P group was on channel 11, both
 worked concurrently. A short session streamed 60 frames while the network
-remained usable. The **~6 s outage is a limitation of the tested Linux/iwd/driver
-group-formation path**, not evidence that the hardware lacks steady-state
-concurrency: vendor stacks often hide the transition or use a dedicated P2P
-radio, while iwd can take the station down to form the group. The caster cannot
-change that. If uninterrupted networking is required, use Ethernet or a second
-Wi-Fi adapter; alternatively test `wpa_supplicant`/GNOME Network Displays as a
-different P2P backend. The teardown transition was not separately measured.
+remained usable. The measured interruption applies to that particular
+driver and group-formation path. Steady-state concurrency alone does not
+guarantee uninterrupted station traffic during negotiation. Measure both
+phases on the target host. The teardown transition was not measured.
 
 Check the actual adapter with `iw list` (look for `managed` + `P2P` in the same
 combination, `#channels`, and the P2P/AP channels); do not generalize this result
@@ -304,10 +301,10 @@ codec the source cannot encode), the session continues video-only with a named
 - For a negotiated progressive CEA, VESA or HH mode,
   the selected M4 format determines desktop size, frame rate and H.264 profile.
   `--fps` controls pattern pacing and the desktop fallback for custom formats.
-- For live DMA-BUF capture the helper prefixes each encoded packet with its
-  four-byte big-endian length. The reader strips this header before muxing,
-  so it can send each access unit without waiting for the next picture.
-  Recording and the shared-memory path still use raw Annex B.
+- Both live import paths use [one encoder contract](../adr/0335-live-capture-feedback.md).
+  After bootstrap the sender requests one complete picture at a time.
+  The helper retains the newest pending raw buffer. Only recording uses
+  raw Annex B without the live feedback header.
 - The pattern's single-IDR repetition has a much higher bitrate than a normal
   P-frame sequence and can expose sink decoder/audio behaviour that the desktop
   path does not. Use the desktop path for the final judgement.
@@ -334,7 +331,7 @@ The metadata choices are deliberate:
   starve some Android audio decoders.
 - A tail TS packet reserves the adaptation-field bytes before choosing its
   payload; otherwise the stuffing calculation underflows.
-- Video PTS leads PCR by **250 ms** (`MEDIA_START_PTS`). Audio uses the same
+- Video PTS leads PCR by at least 250 ms (100 ms for video-only low-latency mode). Audio uses the same
   offset so the sender can group AAC frames before their presentation time.
 
 ### 7.3 RTP
@@ -379,7 +376,7 @@ The metadata choices are deliberate:
   subprocesses.
 - Startup: capture starts before the RTSP handshake to build a pre-roll; the
   first audio group is flushed on the first video frame; the media timeline has
-  a 1.5 s lead.
+  a minimum 250 ms lead.
 - Ownership: `AacCapture` owns the `pw-record` and `ffmpeg` children and kills
   and reaps them on drop. No `pkill`.
 - Negotiation: the source echoes the sink's AAC value in M5. The TV advertises
@@ -392,18 +389,34 @@ The metadata choices are deliberate:
 
 ### 7.6 Frame rate and bitrate
 
-- Measure the delivered frame rate as `frames_sent / duration`. The live
-  DMA-BUF helper targets 2.5 Mbit/s with a 4 Mbit/s peak rate setting.
-  Actual traffic also includes the TS and RTP headers.
-- Set `RUST_LOG=info,tessera_cast::media::stream=debug` to check slow UDP
-  sends and RTSP processing. The stream summary counts picture intervals
-  longer than 1.5 frame periods. A long interval with a short source wait
-  can follow a blocked send. Compare the previous frame's timing before
-  attributing a stall to capture or encoding.
-- The station and P2P share airtime even when they use two channels. Moving the
-  station to **Ethernet** or a second adapter frees the radio for P2P and also
-  removes the ~6 s formation outage; this is the largest single win on the
-  reference host.
+The compositor enforces a ceiling per capture. The helper asks
+PipeWire for the negotiated rate divided by the current sampling stride. The RTP sender owns each
+encode grant, checks local transmit capacity and uses the most recent
+raw picture. [ADR-0335](../adr/0335-live-capture-feedback.md)
+defines automatic rate changes, intentional sampling and recovery.
+
+- Measure sender throughput as `frames_sent / duration`. The live
+  helper targets 5/8 of the selected peak in VBR mode. TS and RTP add
+  overhead. Receiver presentation requires a separate observation.
+- Live IPv4 RTP requests AF41 as a video traffic hint
+  ([RFC 8325](https://www.rfc-editor.org/rfc/rfc8325.html)). A driver or
+  peer may ignore it. Send each datagram with `MSG_DONTWAIT`. On a full
+  socket retain that datagram, service RTSP, check cancellation and retry
+  with at least 1 ms between attempts. Abort on one second of persistent
+  pressure on a single packet. Avoid a second FIFO and preserve picture
+  dependencies. Check socket writability before requesting a new picture.
+  The local wait counts toward the same pressure budget. A successful
+  enqueue gives no evidence of receiver presentation.
+- Set `RUST_LOG=info,tessera_cast::media::stream=debug` for slow frames
+  or use `trace` for all frames. Compare socket admission, source acquisition, preparation,
+  RTP packetization, maximum individual send call, total enqueue time
+  including waits, retries, and the final RTSP pass. Output duration
+  includes deliberate packet spacing. A late picture can follow a slow
+  previous send. Match the socket's Send-Q with `ss -unamp` and compare
+  the group channel with the station channel before attributing a cause.
+- Separate station and P2P channels on one PHY can share radio time.
+  A controlled same-channel or separate-adapter comparison is required
+  to isolate the effect of channel sharing.
 - Check the P2P link and channel (`iw dev`, `station dump`): the reference TV's
   GO is on 2.4 GHz channel 11; a 5 GHz P2P or a dedicated adapter can improve
   the link. On the source side, lower resolution/bitrate only after confirming
@@ -427,7 +440,7 @@ The metadata choices are deliberate:
   carries state, frames, optional audio codec, and failure. The Control Center
   only offers Connect when the service is available and the blocker is `None`.
 - No fabricated `connected` state, no `pkill`, and no compositor ownership of
-  iwd/P2P. Audio is shown as active only when `AudioActive` was emitted.
+  P2P. Audio is shown as active only when `AudioActive` was emitted.
 
 ## 9. Configuration and commands
 
@@ -449,7 +462,7 @@ verdict, discovered peers and a suggested command.
 | Area | Evidence | Remaining |
 |------|----------|-----------|
 | RTSP framing, TS/RTP/H.264 payloads, WFD parameter parsing | byte-level fixtures and round-trips | none |
-| P2P enable/register/discover/group | verified live with iwd against the TV | none |
+| P2P discovery and group formation | Kestrel sessions on RS 10 Ultra and private-bus NetworkManager tests | Verify each target radio and sink |
 | Source-first handshake | M1–M6, SETUP, PLAY; 300/900 frames | none |
 | SETUP transport | 200 with `Session`/`Transport`; one-frame failure without it | none |
 | RTP source port | 19002 bound to the P2P local IP | none |
@@ -503,7 +516,6 @@ verdict, discovered peers and a suggested command.
   transport used in TS)
 - **mDNS**, RFC 6762: <https://www.rfc-editor.org/rfc/rfc6762>; **DNS-SD**,
   RFC 6763: <https://www.rfc-editor.org/rfc/rfc6763> (not WFD discovery)
-- **iwd** documentation: <https://iwd.wiki.kernel.org/>
 - **PipeWire** documentation: <https://docs.pipewire.org/>
 - **VA-API**: <https://github.com/intel/libva>
 - **xdg-desktop-portal ScreenCast**:
