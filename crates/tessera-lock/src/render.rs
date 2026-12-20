@@ -7,10 +7,9 @@ use std::time::Instant;
 
 use ash::vk::{self, Handle};
 use optics_gfx::Image;
-use optics_ui::{Color, Input, Ui};
-use tessera_config::{
-    ColorScheme, LockScreenBackgroundConfig, LockScreenBackgroundMode, LockScreenStyle,
-};
+use optics_ui::{Input, Ui};
+use tessera_config::{LockScreenBackgroundConfig, LockScreenBackgroundMode, LockScreenStyle};
+pub(crate) use tessera_design::colors::LockColors as LockPalette;
 use tessera_design::{Design, themes};
 use wayland_client::{Connection, Proxy, protocol::wl_surface};
 
@@ -144,14 +143,6 @@ impl AvatarResource {
 pub(crate) enum LockBackground {
     Wallpaper(Box<tessera_wallpaper::Wallpaper>),
     Solid([u8; 3]),
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct LockPalette {
-    pub(crate) foreground: Color,
-    pub(crate) muted: Color,
-    pub(crate) avatar_fill: [u8; 3],
-    pub(crate) avatar_foreground: Color,
 }
 
 #[derive(Clone, Copy)]
@@ -623,19 +614,17 @@ fn resolve_lock_appearance(options: GraphicsOptions) -> ResolvedLockAppearance {
         .as_ref()
         .map(tessera_config::Config::desktop_preferences)
         .unwrap_or_default();
-    let palette = lock_palette(
-        preferences.color_scheme,
-        preferences
-            .accent_color
-            .map(|color| [color.red, color.green, color.blue]),
-        lock.background.mode,
+    let design = Design::from_theme(
+        &preferences,
+        config.as_ref().and_then(|c| c.appearance.resolved_theme),
     );
+    let palette = design.lock_colors(lock.background.mode == LockScreenBackgroundMode::Solid);
     ResolvedLockAppearance {
         style: lock.style,
         background: lock.background,
         config_path,
         palette,
-        design: Design::for_scheme(preferences.color_scheme),
+        design,
         reduced_motion: preferences.reduced_motion,
     }
 }
@@ -700,45 +689,6 @@ fn configured_asset_path(config_path: Option<&Path>, source: &str) -> PathBuf {
     }
 }
 
-fn lock_palette(
-    scheme: ColorScheme,
-    accent: Option<[u8; 3]>,
-    background: LockScreenBackgroundMode,
-) -> LockPalette {
-    // Resolve "no preference" through the same fallback the shell design
-    // tokens use, so the lock screen never renders an undecided scheme.
-    let scheme = scheme.or_dark();
-    let light_surface =
-        scheme == ColorScheme::Light && background == LockScreenBackgroundMode::Solid;
-    let avatar_fill = accent.unwrap_or(if scheme == ColorScheme::Light {
-        [216, 222, 232]
-    } else {
-        [37, 49, 70]
-    });
-    let avatar_is_light = u32::from(avatar_fill[0]) * 299
-        + u32::from(avatar_fill[1]) * 587
-        + u32::from(avatar_fill[2]) * 114
-        > 155_000;
-    LockPalette {
-        foreground: if light_surface {
-            Color::rgba(25, 30, 42, 255)
-        } else {
-            Color::rgba(247, 248, 252, 255)
-        },
-        muted: if light_surface {
-            Color::rgba(48, 56, 72, 174)
-        } else {
-            Color::rgba(229, 233, 242, 176)
-        },
-        avatar_fill,
-        avatar_foreground: if avatar_is_light {
-            Color::rgba(26, 31, 43, 255)
-        } else {
-            Color::rgba(250, 251, 254, 255)
-        },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -764,7 +714,7 @@ mod tests {
             let painter = crate::style::painter_for(LockVisual {
                 style,
                 design: Design::dark(),
-                palette: lock_palette(ColorScheme::Dark, None, LockScreenBackgroundMode::Solid),
+                palette: Design::dark().lock_colors(true),
                 dim: 0.0,
                 reduced_motion: false,
             });

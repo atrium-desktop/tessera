@@ -9,7 +9,7 @@
 //! classic page shows its support code.
 
 use optics_gfx::CanvasCommands;
-use optics_ui::{Align, Color, Rect};
+use optics_ui::{Align, Rect};
 
 use crate::profile::clock_strings;
 use crate::render::{LockBackground, LockVisual};
@@ -72,7 +72,11 @@ impl StylePainter for BsodPainter {
     fn paint_identity(&self, ui: &mut optics_ui::Frame, frame: &FramePresentation<'_>) {
         let layout = bsod_layout(frame.logical.0 as f32, frame.logical.1 as f32);
         let alpha = (255.0 * frame.progress) as u8;
-        let white = lock_theme(&self.visual.design, Color::rgba(255, 255, 255, 255), alpha);
+        let white = lock_theme(
+            &self.visual.design,
+            self.visual.palette.diagnostic_text,
+            alpha,
+        );
         let copy = BsodCopy::for_state(frame.state);
         let counter = counter_value(frame.state);
 
@@ -131,9 +135,9 @@ impl StylePainter for BsodPainter {
         // The counter line narrates typing, verification, and rejection in
         // the page's own voice — reporting character counts directly without percentage.
         let counter_color = if frame.state.rejected() {
-            Color::rgba(255, 176, 176, 255)
+            self.visual.palette.diagnostic_error
         } else {
-            Color::rgba(255, 255, 255, 255)
+            self.visual.palette.diagnostic_text
         };
         ui.set_theme(lock_theme(&self.visual.design, counter_color, alpha));
         ui.place(

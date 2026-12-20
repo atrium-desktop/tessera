@@ -1850,66 +1850,40 @@ impl Server {
             } => {
                 let dx = (x - origin.0).round() as i32;
                 let dy = (y - origin.1).round() as i32;
-                let mut new_x = start_position.x;
-                let mut new_y = start_position.y;
-                let mut new_w = start_size.w;
-                let mut new_h = start_size.h;
-                // Horizontal axis.
-                if edges.has_right() {
-                    new_w = start_size.w + dx;
-                } else if edges.has_left() {
-                    new_w = start_size.w - dx;
-                    new_x = start_position.x + dx;
-                }
-                // Vertical axis.
-                if edges.has_bottom() {
-                    new_h = start_size.h + dy;
-                } else if edges.has_top() {
-                    new_h = start_size.h - dy;
-                    new_y = start_position.y + dy;
-                }
-                // Clamp to size hints and a 1×1 floor. If a max constraint
-                // forces a smaller size on the growing side, also pull back the
-                // position to keep the opposite edge anchored.
                 let hints = unsafe { (*rec_ptr).window.size_hints };
-                let min_w = hints.min_w.max(1);
-                let min_h = hints.min_h.max(1);
-                let max_w = if hints.max_w > 0 {
-                    hints.max_w
-                } else {
-                    i32::MAX
+                let constrain = |size: i32, min: i32, max: i32| {
+                    let upper = if max > 0 { max } else { i32::MAX };
+                    size.min(upper).max(min).max(1)
                 };
-                let max_h = if hints.max_h > 0 {
-                    hints.max_h
+                let width = if edges.has_right() {
+                    start_size.w.saturating_add(dx)
+                } else if edges.has_left() {
+                    start_size.w.saturating_sub(dx)
                 } else {
-                    i32::MAX
+                    start_size.w
                 };
-                if new_w < min_w {
-                    if edges.has_left() {
-                        new_x += min_w - new_w;
-                    }
-                    new_w = min_w;
-                } else if new_w > max_w {
-                    if edges.has_left() {
-                        new_x += max_w - new_w;
-                    }
-                    new_w = max_w;
+                let height = if edges.has_bottom() {
+                    start_size.h.saturating_add(dy)
+                } else if edges.has_top() {
+                    start_size.h.saturating_sub(dy)
+                } else {
+                    start_size.h
+                };
+                let new_w = constrain(width, hints.min_w, hints.max_w);
+                let new_h = constrain(height, hints.min_h, hints.max_h);
+
+                // Anchor the opposite edge using only the accepted size change.
+                // Pointer travel beyond a limit must not translate the window.
+                let mut pos = start_position;
+                if edges.has_left() {
+                    pos.x += start_size.w - new_w;
                 }
-                if new_h < min_h {
-                    if edges.has_top() {
-                        new_y += min_h - new_h;
-                    }
-                    new_h = min_h;
-                } else if new_h > max_h {
-                    if edges.has_top() {
-                        new_y += max_h - new_h;
-                    }
-                    new_h = max_h;
+                if edges.has_top() {
+                    pos.y += start_size.h - new_h;
                 }
                 // Apply and send a configure with the new dimensions so the
                 // client reallocates its buffer.
                 unsafe {
-                    let pos = tessera_primitives::Point { x: new_x, y: new_y };
                     consume_placement_nudge(&mut *rec_ptr, pos);
                     reposition_toplevel_with_popups(rec_ptr, pos);
                     // A user-driven resize supersedes any pending state

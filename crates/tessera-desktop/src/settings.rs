@@ -250,46 +250,7 @@ pub fn resolve_material(
     resolved
 }
 
-/// An sRGB accent color stored without an alpha channel.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AccentColor {
-    pub red: u8,
-    pub green: u8,
-    pub blue: u8,
-}
-
-impl AccentColor {
-    /// Parse the canonical configuration representation (`#RRGGBB`).
-    pub fn parse_hex(value: &str) -> Result<Self, &'static str> {
-        let bytes = value.as_bytes();
-        if bytes.len() != 7 || bytes[0] != b'#' {
-            return Err("accent color must use #RRGGBB");
-        }
-        let component = |start| {
-            u8::from_str_radix(&value[start..start + 2], 16)
-                .map_err(|_| "accent color must use #RRGGBB")
-        };
-        Ok(Self {
-            red: component(1)?,
-            green: component(3)?,
-            blue: component(5)?,
-        })
-    }
-
-    pub fn to_hex(self) -> String {
-        format!("#{:02X}{:02X}{:02X}", self.red, self.green, self.blue)
-    }
-
-    /// Components normalized to the Settings portal `(ddd)` representation.
-    pub fn normalized(self) -> (f64, f64, f64) {
-        (
-            f64::from(self.red) / 255.0,
-            f64::from(self.green) / 255.0,
-            f64::from(self.blue) / 255.0,
-        )
-    }
-}
+pub use tessera_theme::{ColorTheme, Rgb as AccentColor};
 
 /// One concrete snapshot of all compositor-owned desktop preferences.
 ///
@@ -300,6 +261,12 @@ impl AccentColor {
 pub struct DesktopPreferences {
     pub color_scheme: ColorScheme,
     pub accent_color: Option<AccentColor>,
+    /// None selects the built-in default. The loaded palette travels only on snapshots.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub theme: Option<String>,
     pub contrast: Contrast,
     /// The chrome material the user prefers. What is drawn is this value
     /// after [`resolve_material`]; see [`Material`].
@@ -324,6 +291,7 @@ impl Default for DesktopPreferences {
         Self {
             color_scheme: ColorScheme::System,
             accent_color: None,
+            theme: None,
             contrast: Contrast::Normal,
             material: Material::Opaque,
             material_power: MaterialPowerPolicy::default(),
@@ -355,6 +323,13 @@ impl DesktopPreferences {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
+        if self
+            .theme
+            .as_deref()
+            .is_some_and(|s| !tessera_theme::valid_name(s))
+        {
+            return Err("invalid theme name");
+        }
         if !self.text_scale.is_finite() || !(0.5..=3.0).contains(&self.text_scale) {
             return Err("text scale is outside 0.5..=3.0");
         }
@@ -666,6 +641,11 @@ pub struct SettingsSnapshot {
     pub input: InputStatus,
     pub display: DisplayStatus,
     pub preferences: DesktopPreferences,
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub color_theme: Option<ColorTheme>,
     pub idle: IdleSettings,
     #[cfg_attr(feature = "serde", serde(default))]
     pub sounds: SoundConfig,

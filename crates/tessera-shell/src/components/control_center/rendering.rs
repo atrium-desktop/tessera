@@ -58,7 +58,11 @@ pub(super) fn render_compact_quick_toggle_tile(
 ) -> optics_ui::Response {
     let original = f.theme();
     let (border, border_width) = hud.tile_border(active);
-    f.set_theme(themes::hud(&hud).with_fg(if active { hud.accent } else { hud.text_muted }));
+    f.set_theme(themes::hud(&hud).with_fg(if active {
+        hud.accent_text
+    } else {
+        hud.text_muted
+    }));
     let (response, _) = f
         .row()
         .with_opts(&LayoutOpts {
@@ -96,7 +100,7 @@ pub(super) fn render_expandable_quick_toggle_tile(
     let original = f.theme();
     let (border, border_width) = hud.tile_border(active);
     let (bg, icon_fg) = if active {
-        (hud.selection_surface, hud.accent)
+        (hud.selection_surface, hud.accent_text)
     } else {
         (hud.surface_recessed, hud.text_muted)
     };

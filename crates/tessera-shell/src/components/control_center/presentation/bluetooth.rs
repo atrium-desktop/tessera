@@ -271,7 +271,7 @@ impl ControlCenter {
                         f.set_theme(themes::hud(hud).with_fg(hud.text));
                         display_label(f, &name_text, type_scale.body);
                         f.set_theme(themes::hud(hud).with_fg(if device.connected {
-                            hud.accent
+                            hud.accent_text
                         } else {
                             hud.text_muted
                         }));

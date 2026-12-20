@@ -4,6 +4,8 @@ use optics_ui::{Color, Shadow, Theme};
 
 use crate::Design;
 
+pub use tessera_theme::PRESETS;
+
 /// Apply the shared compact menu appearance to an existing optics-ui theme.
 #[must_use]
 pub fn menu(base: Theme, design: &Design) -> Theme {
@@ -48,8 +50,6 @@ pub fn application(design: &Design) -> Theme {
         design.colors.shadow_ink.with_alpha(overlay_alpha),
     );
     base.with_bg(design.colors.application_surface)
-        .with_fg(design.colors.application_text)
-        .with_accent(design.colors.application_accent)
         .with_border(design.colors.application_border)
         .with_hover(design.colors.application_surface_hover)
         .with_active(design.colors.application_surface_active)
@@ -69,14 +69,13 @@ pub fn application(design: &Design) -> Theme {
         .with_scrollbar_track_color(Color::TRANSPARENT)
 }
 
-/// The scheme-correct optics-ui base (light or dark) with only the foreground
-/// re-toned to the design's text color.
+/// The scheme-correct optics-ui base with the resolved text and accent colors.
 ///
 /// Hosts that own the optics-ui context push this onto `Ui::set_theme` when the
 /// desktop scheme changes so bare optics-ui widgets — vector icons and anything
 /// not explicitly styled — draw on the same tonal side as the design
 /// instead of the creation-time dark token set. It deliberately carries no
-/// background, border, or accent overrides: components supply their own
+/// background or border overrides: components supply their own
 /// surface materials and only inherit the tonal defaults.
 #[must_use]
 pub fn application_base(design: &Design) -> Theme {
@@ -86,6 +85,7 @@ pub fn application_base(design: &Design) -> Theme {
         Theme::dark()
     };
     base.with_fg(design.colors.application_text)
+        .with_accent(design.colors.application_accent)
 }
 
 /// The scheme-correct widget theme inside the control center's solid surfaces.
@@ -110,7 +110,7 @@ pub fn hud(colors: &crate::ControlCenterColors) -> Theme {
         .with_scrollbar_width(5.0)
         .with_scrollbar_radius(2.5)
         // Thumb-only bar: no permanent track strip. The rest state borrows
-        // the gauge-track hue; dragging uses the shared system-blue accent.
+        // the gauge-track hue; dragging uses the shared accent.
         .with_scrollbar_track_color(Color::TRANSPARENT)
         .with_scrollbar_thumb_color(colors.control_track.with_alpha(80))
         .with_scrollbar_thumb_hover_color(colors.control_track.with_alpha(130))

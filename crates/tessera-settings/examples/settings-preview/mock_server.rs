@@ -490,6 +490,7 @@ fn snapshot_desktop() -> SettingsSnapshot {
     ];
     let preferences = base_preferences(Material::Frosted);
     SettingsSnapshot {
+        color_theme: None,
         cast: Default::default(),
         receivers: Vec::new(),
         revision: 1,
@@ -587,6 +588,7 @@ fn snapshot_laptop() -> SettingsSnapshot {
         }],
     );
     SettingsSnapshot {
+        color_theme: None,
         cast: Default::default(),
         receivers: Vec::new(),
         revision: 1,
@@ -647,6 +649,7 @@ fn snapshot_laptop() -> SettingsSnapshot {
 fn snapshot_minimal() -> SettingsSnapshot {
     let preferences = base_preferences(Material::Opaque);
     SettingsSnapshot {
+        color_theme: None,
         cast: Default::default(),
         receivers: Vec::new(),
         revision: 1,

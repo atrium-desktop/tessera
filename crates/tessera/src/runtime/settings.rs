@@ -32,8 +32,9 @@ pub(super) fn classify_config_reload(
             &config.layout,
         )
     });
-    let compositor_chrome_changed = effective_desktop_preferences(before)
-        != effective_desktop_preferences(after)
+    let compositor_chrome_changed = before.and_then(|c| c.appearance.resolved_theme)
+        != after.and_then(|c| c.appearance.resolved_theme)
+        || effective_desktop_preferences(before) != effective_desktop_preferences(after)
         || before.map(|config| (&config.ui, &config.hot_zones, &config.accessibility))
             != after.map(|config| (&config.ui, &config.hot_zones, &config.accessibility));
     ConfigReloadImpact {
@@ -67,7 +68,13 @@ impl CompositorRuntime<'_> {
     }
 
     /// Apply a worker-owned configuration snapshot on the compositor.
-    fn install_configuration(&mut self, snapshot: Option<tessera_config::Config>) {
+    fn install_configuration(&mut self, mut snapshot: Option<tessera_config::Config>) {
+        if let Some(next) = snapshot.as_mut()
+            && let Some(error) = &next.appearance.theme_error
+        {
+            log::warn!("theme: {error}; retaining previous colors");
+            next.retain_theme_on_error(self.config.as_ref());
+        }
         let icon_theme = effective_desktop_preferences(self.config.as_ref()).icon_theme;
         let wallpaper_before_reload = self
             .config
@@ -579,6 +586,7 @@ pub(super) fn publish_settings_parts(
     ipc: &Option<tessera_ipc::Server>,
 ) {
     let snapshot = tessera_protocol::SettingsSnapshot {
+        color_theme: config.and_then(|c| c.appearance.resolved_theme),
         cast: config.map(|c| c.cast.video.clone()).unwrap_or_default(),
         receivers: status.cast.receivers.clone(),
         sounds: config.map(|c| c.sounds).unwrap_or_default(),

@@ -16,6 +16,7 @@ tessera-config = 0
 tessera-control = 0
 tessera-dbus = 0
 tessera-design = 0
+tessera-theme = 0
 tessera-desktop = 0
 tessera-env = 0
 tessera-i18n = 0

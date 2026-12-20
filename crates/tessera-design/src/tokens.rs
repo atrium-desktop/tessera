@@ -1,9 +1,10 @@
 //! Semantic visual tokens for the built-in dark and light appearances.
 
-use optics_ui::Color;
-use tessera_desktop::settings::{ColorScheme, Contrast, Material};
-
+use crate::colors::opaque;
 use crate::colors::{ControlCenterColors, DockColors, ProductColors, SceneColors};
+use optics_ui::Color;
+use tessera_desktop::settings::{ColorScheme, Contrast, DesktopPreferences, Material};
+use tessera_theme::{ColorTheme, Semantic, ThemePalette, Variant};
 
 /// The product design snapshot consumed by theme and material factories.
 ///
@@ -24,6 +25,8 @@ pub struct Design {
     /// boundary: see [`Design::with_contrast`].
     pub contrast: Contrast,
     pub colors: ProductColors,
+    palette: ThemePalette,
+    pub(crate) semantic: Semantic,
     pub radii: Radii,
     pub strokes: Strokes,
     pub surfaces: SurfaceStyles,
@@ -39,10 +42,43 @@ pub struct Design {
 }
 
 impl Design {
-    /// The canonical dark appearance currently used by compositor chrome.
-    #[must_use]
+    /// Cache the built-in snapshots used by scheme-only and render paths.
     pub fn dark() -> Self {
-        let colors = crate::colors::dark_appearance();
+        static DARK: std::sync::LazyLock<Design> = std::sync::LazyLock::new(|| {
+            Design::build(
+                ColorTheme::default().dark,
+                ColorScheme::Dark,
+                Contrast::Normal,
+            )
+        });
+        *DARK
+    }
+
+    pub fn light() -> Self {
+        static LIGHT: std::sync::LazyLock<Design> = std::sync::LazyLock::new(|| {
+            Design::build(
+                ColorTheme::default().light,
+                ColorScheme::Light,
+                Contrast::Normal,
+            )
+        });
+        *LIGHT
+    }
+
+    fn build(palette: ThemePalette, scheme: ColorScheme, contrast: Contrast) -> Self {
+        let light = scheme == ColorScheme::Light;
+        let semantic = palette.resolve(
+            if light { Variant::Light } else { Variant::Dark },
+            None,
+            contrast == Contrast::High,
+        );
+        let colors = if light {
+            crate::colors::light_appearance()
+        } else {
+            crate::colors::dark_appearance()
+        };
+        let product = ProductColors::new(semantic, light, contrast == Contrast::High);
+        let dock = DockColors::new(semantic, light);
         let radii = Radii {
             menu_item: 7.0,
             popover: 12.0,
@@ -55,21 +91,23 @@ impl Design {
             application: 24.0,
         };
         Self {
-            scheme: ColorScheme::Dark,
+            scheme,
             material: Material::Opaque,
-            contrast: Contrast::Normal,
-            colors: colors.product,
+            contrast,
+            colors: product,
+            palette,
+            semantic,
             radii,
             strokes: Strokes {
                 hairline: 1.0,
                 scrollbar: 5.0,
             },
             surfaces: SurfaceStyles::new(
-                ColorScheme::Dark,
+                scheme,
                 Material::Opaque,
-                Contrast::Normal,
-                &colors.product,
-                &colors.dock,
+                contrast,
+                &product,
+                &dock,
                 radii,
                 1.0,
             ),
@@ -97,10 +135,10 @@ impl Design {
                     initials_scale: 22.0 / 72.0,
                 },
                 lock_hero: AvatarStyle {
-                    ring: colors.avatars.lock_hero.ring,
+                    ring: colors.avatars.lock_ring,
                     ring_width: 1.0,
-                    fallback_surface: colors.avatars.lock_hero.fallback_surface,
-                    fallback_foreground: colors.avatars.lock_hero.fallback_foreground,
+                    fallback_surface: product.application_accent,
+                    fallback_foreground: product.on_accent,
                     initials_scale: 0.36,
                 },
             },
@@ -120,70 +158,7 @@ impl Design {
                 hero: 24.0,
             },
             scene: colors.scene,
-            dock: colors.dock,
-        }
-    }
-
-    /// The canonical light appearance: the same geometry and optical identity
-    /// as [`Design::dark`], re-toned as dark ink on a light stone body.
-    ///
-    /// The optics-ui light theme is generalized to whole-product surfaces: white
-    /// bodies keep their stone tone, tints become dark washes, and shadows
-    /// deepen slightly so pale panels still separate from bright content.
-    /// Radii, strokes, and preview policy are scheme-invariant and shared
-    /// with the dark appearance.
-    #[must_use]
-    pub fn light() -> Self {
-        let colors = crate::colors::light_appearance();
-        Self {
-            scheme: ColorScheme::Light,
-            material: Material::Opaque,
-            contrast: Contrast::Normal,
-            colors: colors.product,
-            surfaces: SurfaceStyles::new(
-                ColorScheme::Light,
-                Material::Opaque,
-                Contrast::Normal,
-                &colors.product,
-                &colors.dock,
-                Design::dark().radii,
-                1.0,
-            ),
-            selection: SelectionStyles {
-                hover_tint: colors.selection_colors.surface_hover,
-                selected_tint: colors.selection_colors.surface_selected,
-            },
-            avatars: AvatarStyles {
-                persona_header: AvatarStyle {
-                    ring: colors.avatars.persona_header.ring,
-                    ring_width: 1.0,
-                    fallback_surface: colors.avatars.persona_header.fallback_surface,
-                    fallback_foreground: colors.avatars.persona_header.fallback_foreground,
-                    initials_scale: 22.0 / 72.0,
-                },
-                lock_hero: AvatarStyle {
-                    ring: colors.avatars.lock_hero.ring,
-                    ring_width: 1.0,
-                    fallback_surface: colors.avatars.lock_hero.fallback_surface,
-                    fallback_foreground: colors.avatars.lock_hero.fallback_foreground,
-                    initials_scale: 0.36,
-                },
-            },
-            // The HUD core turns dark on light; the contour inverts with it
-            // so legibility survives arbitrary bright wallpaper the same way
-            // the dark appearance survives dark regions.
-            floating_foreground: FloatingForeground {
-                primary: colors.floating_foreground.primary,
-                contour: colors.floating_foreground.contour,
-                text_contour_width: 0.75,
-                glyph_contour_width: 1.0,
-            },
-            // The scene floor inverts to the light surface gray; scrims stay
-            // pale so bright content recedes behind modal chrome the same
-            // way the dark appearance dims it.
-            scene: colors.scene,
-            dock: colors.dock,
-            ..Self::dark()
+            dock,
         }
     }
 
@@ -196,6 +171,36 @@ impl Design {
             ColorScheme::Dark | ColorScheme::System => Self::dark(),
             ColorScheme::Light => Self::light(),
         }
+    }
+
+    /// Resolve a complete preference snapshot. Material ceilings belong to
+    /// the host, which may subsequently call `with_material`.
+    #[must_use]
+    pub fn for_preferences(preferences: &DesktopPreferences) -> Self {
+        Self::from_theme(preferences, None)
+    }
+
+    /// A snapshot's external palette is read-only and never sent as an edit.
+    pub fn from_theme(preferences: &DesktopPreferences, loaded: Option<ColorTheme>) -> Self {
+        let scheme = preferences.color_scheme.or_dark();
+        let contrast = preferences.effective_contrast();
+        let theme = loaded
+            .or_else(|| {
+                preferences
+                    .theme
+                    .as_deref()
+                    .and_then(tessera_theme::builtin)
+            })
+            .unwrap_or_default();
+        let mut palette = if scheme == ColorScheme::Light {
+            theme.light
+        } else {
+            theme.dark
+        };
+        if let Some(seed) = preferences.accent_color {
+            palette.accent = seed;
+        }
+        Self::build(palette, scheme, contrast)
     }
 
     /// The appearance for `scheme` drawn in `material`.
@@ -228,17 +233,12 @@ impl Design {
         // Start from the palette's opaque bodies, never from this snapshot's:
         // colors are premultiplied, so re-deriving a hue from an already
         // translucent body drifts by a unit per switch.
-        let palette = Self::for_scheme(self.scheme);
-        self.colors.popover_surface = palette.colors.popover_surface.with_alpha(alpha.popover);
-        self.colors.panel_surface = palette.colors.panel_surface.with_alpha(alpha.panel);
-        self.dock.bar_surface_expanded = palette
-            .dock
-            .bar_surface_expanded
-            .with_alpha(alpha.dock_expanded);
-        self.dock.bar_surface_collapsed = palette
-            .dock
-            .bar_surface_collapsed
-            .with_alpha(alpha.dock_collapsed);
+        let surface = opaque(self.semantic.surface);
+        self.colors.popover_surface = surface.with_alpha(alpha.popover);
+        self.colors.panel_surface = surface.with_alpha(alpha.panel);
+        self.dock.bar_surface_expanded = surface.with_alpha(alpha.dock_expanded);
+        self.dock.bar_surface_collapsed =
+            opaque(self.semantic.hover).with_alpha(alpha.dock_collapsed);
         self.surfaces = SurfaceStyles::new(
             self.scheme,
             material,
@@ -260,18 +260,11 @@ impl Design {
     /// contrast restores explicit, strong hairlines across every chrome edge
     /// and Control Center tile.
     #[must_use]
-    pub fn with_contrast(mut self, contrast: Contrast) -> Self {
-        self.contrast = contrast;
-        self.surfaces = SurfaceStyles::new(
-            self.scheme,
-            self.material,
-            contrast,
-            &self.colors,
-            &self.dock,
-            self.radii,
-            self.strokes.hairline,
-        );
-        self
+    pub fn with_contrast(self, contrast: Contrast) -> Self {
+        if self.contrast == contrast {
+            return self;
+        }
+        Self::build(self.palette, self.scheme, contrast).with_material(self.material)
     }
 
     /// The Control Center's colors in this snapshot's material and contrast.
@@ -284,7 +277,7 @@ impl Design {
     /// opaque hole in it. Ink, accents and controls are untouched.
     #[must_use]
     pub fn control_center_colors(&self) -> ControlCenterColors {
-        let mut colors = ControlCenterColors::for_scheme(self.scheme).with_contrast(self.contrast);
+        let mut colors = ControlCenterColors::for_design(self);
         let alpha = self.colors.panel_surface.components().3;
         colors.surface = colors.surface.with_alpha(alpha);
         colors.surface_recessed = colors.surface_recessed.with_alpha(alpha);
@@ -783,7 +776,10 @@ mod tests {
         let design = Design::dark();
         assert_eq!(design.scheme, ColorScheme::Dark);
         assert!(!design.is_light());
-        assert_eq!(design.colors, crate::colors::dark_appearance().product);
+        assert_eq!(
+            design,
+            Design::for_preferences(&DesktopPreferences::default())
+        );
         assert_eq!(design.radii.menu_item, 7.0);
     }
 
@@ -1007,7 +1003,7 @@ mod tests {
                     let hc = design.with_contrast(Contrast::High);
                     let hc_style = hc.surfaces.for_role(role);
                     assert_eq!(hc_style.border_width, design.strokes.hairline);
-                    assert_eq!(hc_style.border, design.colors.high_contrast_border);
+                    assert_eq!(hc_style.border, hc.colors.high_contrast_border);
                     // Switching back to normal contrast is lossless.
                     assert_eq!(hc.with_contrast(Contrast::Normal), design);
                 }
@@ -1229,7 +1225,7 @@ mod tests {
         let header = avatars.for_role(AvatarRole::PersonaHeader);
         let lock = avatars.for_role(AvatarRole::LockHero);
         assert_eq!(header.ring, colors.persona_header.ring);
-        assert_eq!(lock.ring, colors.lock_hero.ring);
+        assert_eq!(lock.ring, colors.lock_ring);
         assert!(header.initials_scale > 0.0);
         assert!(lock.initials_scale > 0.0);
     }
@@ -1275,7 +1271,7 @@ mod tests {
         let (r, g, b, a) = light.colors.critical.components();
         assert!(r > g && r > b && a == 255);
         let (r, g, b, a) = light.colors.validation.components();
-        assert!(b > r && b > g && a == 255);
+        assert!(g > r && g > b && a == 255);
         assert_ne!(light.colors.critical, dark.colors.critical);
         assert_ne!(light.colors.validation, dark.colors.validation);
     }
@@ -1298,8 +1294,14 @@ mod tests {
     fn dock_palette_follows_the_scheme() {
         let dark = Design::dark().dock;
         let light = Design::light().dock;
-        assert_eq!(dark, crate::colors::dark_appearance().dock);
-        assert_eq!(light, crate::colors::light_appearance().dock);
+        assert_eq!(
+            dark.bar_surface_expanded,
+            Design::dark().colors.panel_surface
+        );
+        assert_eq!(
+            light.bar_surface_expanded,
+            Design::light().colors.panel_surface
+        );
         // Schemes tune dock indicators and dividers to contrast with their plate polarity.
         assert_ne!(dark.running_dot_active, light.running_dot_active);
         assert_ne!(dark.section_divider, light.section_divider);

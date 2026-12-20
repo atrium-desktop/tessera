@@ -1,4 +1,4 @@
-use optics_ui::{Align, Color, CornerRadii, Frame, LayoutOpts, TextBuf};
+use optics_ui::{Align, CornerRadii, Frame, LayoutOpts, TextBuf};
 use tessera_design::icons::Glyph;
 use tessera_desktop::settings::AccentColor;
 use tessera_desktop::settings::ColorScheme;
@@ -34,6 +34,8 @@ pub(crate) struct AppearanceModule {
     draft_wallpaper_mode: usize,
     draft_wallpaper_source: TextBuf,
     accent_color: TextBuf,
+    preview: Option<tessera_design::Design>,
+    loaded_theme: Option<tessera_desktop::settings::ColorTheme>,
     font_name: TextBuf,
     monospace_font_name: TextBuf,
     icon_theme: TextBuf,
@@ -57,6 +59,8 @@ impl AppearanceModule {
             draft_wallpaper_mode: 0,
             draft_wallpaper_source: TextBuf::new(1024, ""),
             accent_color: TextBuf::new(16, ""),
+            preview: None,
+            loaded_theme: None,
             font_name: TextBuf::new(256, ""),
             monospace_font_name: TextBuf::new(256, ""),
             icon_theme: TextBuf::new(256, ""),
@@ -69,6 +73,7 @@ impl AppearanceModule {
     }
 
     fn reset_editor(&mut self) {
+        self.preview = None;
         self.draft = self.authoritative.clone();
         self.reset_wallpaper();
         self.accent_color.set(
@@ -84,6 +89,22 @@ impl AppearanceModule {
         self.icon_theme.set(&self.authoritative.icon_theme);
         self.cursor_theme.set(&self.authoritative.cursor_theme);
         self.touched = false;
+    }
+
+    fn refresh_preview(&mut self) {
+        // Leave the last valid preview in place while a hex value is incomplete.
+        if let Ok(candidate) = self.candidate() {
+            self.preview = (candidate != self.authoritative).then(|| {
+                tessera_design::Design::from_theme(
+                    &candidate,
+                    if candidate.theme == self.authoritative.theme {
+                        self.loaded_theme
+                    } else {
+                        None
+                    },
+                )
+            });
+        }
     }
 
     fn reset_wallpaper(&mut self) {
@@ -221,6 +242,37 @@ impl SettingsModule for AppearanceModule {
             Some(i18n.text(Message::AppearanceTheme)),
             None,
             |group| {
+                let presets = tessera_design::themes::PRESETS;
+                let custom = self
+                    .authoritative
+                    .theme
+                    .as_deref()
+                    .filter(|s| *s != "default" && !presets.iter().any(|(id, _)| id == s));
+                let mut labels = vec![i18n.text(Message::SystemDefault)];
+                labels.extend(presets.iter().map(|(_, label)| *label));
+                if let Some(name) = custom {
+                    labels.push(name);
+                }
+                let mut selected = match self.draft.theme.as_deref() {
+                    None | Some("default") => 0,
+                    Some(id) => presets
+                        .iter()
+                        .position(|(name, _)| *name == id)
+                        .map_or(labels.len() - 1, |i| i + 1),
+                };
+                if group.segmented(
+                    "appearance-palette",
+                    i18n.text(Message::AppearanceTheme),
+                    None,
+                    &mut selected,
+                    &labels,
+                ) {
+                    self.draft.theme = selected
+                        .checked_sub(1)
+                        .and_then(|index| presets.get(index).map(|(id, _)| *id).or(custom))
+                        .map(str::to_owned);
+                    edited = true;
+                }
                 let mut scheme = match self.draft.color_scheme {
                     ColorScheme::System => 0,
                     ColorScheme::Dark => 1,
@@ -245,10 +297,7 @@ impl SettingsModule for AppearanceModule {
                     edited = true;
                 }
 
-                // The accent field carries a live swatch of what it parses to.
-                let swatch = AccentColor::parse_hex(self.accent_color.as_str().trim())
-                    .ok()
-                    .map(|accent| Color::rgba(accent.red, accent.green, accent.blue, 255));
+                // Show the resolved ink including contrast adjustment and fallback.
                 let accent_title = i18n.text(Message::AccentColor);
                 let field_w = group.choice_width(metrics().field_width);
                 edited |= group.row(accent_title, None, true, field_w, |f, kit| {
@@ -266,7 +315,7 @@ impl SettingsModule for AppearanceModule {
                                 .with_opts(&LayoutOpts {
                                     width: swatch_d,
                                     height: swatch_d,
-                                    bg: swatch.unwrap_or(p.accent),
+                                    bg: p.accent,
                                     border: p.control_border,
                                     border_width: kit.design.strokes.hairline,
                                     corner_radii: CornerRadii::uniform(swatch_d * 0.5),
@@ -513,6 +562,13 @@ impl SettingsModule for AppearanceModule {
 
         kit.footnote(frame, i18n.text(Message::AppearanceApplyHint));
         self.touched |= edited;
+        if edited {
+            self.refresh_preview();
+        }
+    }
+
+    fn preview_design(&self) -> Option<&tessera_design::Design> {
+        self.preview.as_ref()
     }
 
     fn draft_state(&self) -> DraftState {
@@ -545,6 +601,11 @@ impl SettingsModule for AppearanceModule {
         }
         // The draft is now what the compositor holds; the confirming
         // snapshot (or a rejection's fresh one) replaces it.
+        // The loaded palette belongs to the previous identifier. Until
+        // confirmation, resolve the new preset directly from the catalog.
+        if preferences.theme != self.authoritative.theme {
+            self.loaded_theme = None;
+        }
         self.authoritative = preferences;
         self.authoritative_wallpaper = wallpaper;
         self.touched = false;
@@ -560,9 +621,12 @@ impl SettingsModule for AppearanceModule {
         // snapshot; a pending edit survives it.
         let pending = self.edited();
         self.authoritative = snapshot.preferences.clone();
+        self.loaded_theme = snapshot.color_theme;
         self.authoritative_wallpaper = snapshot.wallpaper.clone();
         self.resolution = snapshot.material;
-        if !pending {
+        if pending {
+            self.refresh_preview();
+        } else {
             self.reset_editor();
         }
     }
@@ -571,6 +635,45 @@ impl SettingsModule for AppearanceModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_is_local_until_apply_and_revert_restores_the_snapshot() {
+        let mut module = AppearanceModule::new();
+        module.accent_color.set("#FFEE00");
+        module.touched = true;
+        module.refresh_preview();
+        let preview = *module.preview_design().unwrap();
+        assert_eq!(
+            preview.colors.application_accent.components(),
+            (255, 238, 0, 255)
+        );
+        assert_eq!(module.authoritative.accent_color, None);
+        module.accent_color.set("#F");
+        module.refresh_preview();
+        assert_eq!(module.preview_design(), Some(&preview));
+        module.revert();
+        assert!(module.preview_design().is_none());
+        assert_eq!(module.draft_state(), DraftState::Clean);
+    }
+
+    #[test]
+    fn edits_before_apply_confirmation_use_the_new_preset() {
+        let mut module = AppearanceModule::new();
+        let mut snapshot = SettingsSnapshot::default();
+        snapshot.preferences.theme = Some("custom".into());
+        snapshot.color_theme = Some(Default::default());
+        module.update_settings(&snapshot);
+        module.draft.theme = Some("forest".into());
+        module.touched = true;
+        module.refresh_preview();
+        module.apply(&mut ModuleEvents::default());
+        assert_eq!(module.authoritative.theme.as_deref(), Some("forest"));
+        module.draft.color_scheme = ColorScheme::Light;
+        module.touched = true;
+        module.refresh_preview();
+        let expected = tessera_design::Design::for_preferences(&module.candidate().unwrap());
+        assert_eq!(module.preview_design(), Some(&expected));
+    }
 
     #[test]
     fn candidate_parses_accent_and_trims_names() {

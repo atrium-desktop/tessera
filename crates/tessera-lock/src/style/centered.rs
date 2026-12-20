@@ -362,7 +362,7 @@ impl StylePainter for CenteredPainter {
         };
         if let Some((message, error)) = status {
             let color = if error {
-                optics_ui::Color::rgba(255, 174, 168, 255)
+                self.visual.palette.error
             } else {
                 palette_muted(self.visual.palette)
             };

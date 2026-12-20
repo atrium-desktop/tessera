@@ -4,7 +4,7 @@ use super::*;
 impl SettingsHost {
     /// Build one frame of the window at `size` logical pixels.
     pub fn render(&mut self, f: &mut Frame, size: (f32, f32), i18n: &Localizer) {
-        let design = self.design;
+        let design = *self.design();
         let palette = self.palette();
         let compact = size.0 < COMPACT_BREAKPOINT;
         f.set_theme(palette.theme(&design));
@@ -205,9 +205,11 @@ fn apply_bar(f: &mut Frame, kit: &Kit, state: DraftState) -> BarAction {
     let i18n = kit.i18n();
     let (dot, message, can_apply) = match state {
         DraftState::Invalid(reason) => (p.critical, i18n.text(reason), false),
-        DraftState::Dirty | DraftState::Clean => {
-            (p.accent, i18n.text(Message::SettingsUnsavedChanges), true)
-        }
+        DraftState::Dirty | DraftState::Clean => (
+            p.accent_text,
+            i18n.text(Message::SettingsUnsavedChanges),
+            true,
+        ),
     };
     let revert = i18n.text(Message::SettingsRevert);
     let apply = i18n.text(Message::SettingsApply);

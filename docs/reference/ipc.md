@@ -380,6 +380,7 @@ compositor configuration.
 | `hot_zones` | `HotZoneSettings` | Current `dock_position` and ordered `bindings`. A null list tracks defaults. An empty list disables perimeter triggers. |
 | `input` | `InputStatus` | Effective keyboard profile plus touchpad/mouse status: profile, detected devices, capabilities, configurability, and active absolute-device output mappings. |
 | `display` | `DisplayStatus` | Default topology, connected outputs (`role`, `role_source`, advertised modes, geometry), configurability, and the last apply error. |
+| `color_theme` | optional object | Read-only resolved `dark` and `light` palettes. Each has RGB objects for `accent`, `background`, `surface`, `foreground`, `success`, `warning` and `danger`. Clients use the default when absent. |
 | `preferences` | `DesktopPreferences` | Complete effective desktop profile after configuration defaults and explicit startup overrides. |
 | `idle` | `IdleSettings` | Complete validated inactivity, lock, output-power, and suspend policy. |
 | `material` | optional `ResolvedMaterial` | What chrome is drawn in right now: `{ preferred, effective, limited_by }`, where `limited_by` is `renderer`, `high-contrast`, `on-battery`, `low-battery`, `power-saver`, or absent when the preference is drawn as chosen (ADR-0252). This is live state, not a setting: it changes with the power source without a new `revision`, followed by `SettingsChanged`. |
@@ -390,6 +391,7 @@ compositor configuration.
 |-------|------|------------------|
 | `color_scheme` | enum | `system`, `dark`, or `light` |
 | `accent_color` | optional RGB object | `{ red, green, blue }`, each 0–255 |
+| `theme` | optional string | Selected built-in or custom theme identifier. Omit for the default. |
 | `contrast` | enum | `normal` or `high` |
 | `material` | enum | `opaque`, `translucent`, `frosted`, or `liquid-glass`; the preference, not the drawn material (ADR-0252). Omitted by older clients, it defaults to `opaque`. |
 | `material_power` | object | `{ on_battery, low_battery, low_battery_percent, power_saver }`: material ceilings by power state; `low_battery_percent` is 1–99. Omitted, the defaults apply (`liquid-glass`, `translucent`, `20`, `translucent`). |

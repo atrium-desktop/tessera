@@ -1,0 +1,13 @@
+schema_version = 1
+
+[dark]
+accent = "#58CBFA"
+background = "#0C1726"
+surface = "#152C42"
+foreground = "#EBF7FF"
+
+[light]
+accent = "#075985"
+background = "#E8F5FF"
+surface = "#F8FCFF"
+foreground = "#132E45"

@@ -6,8 +6,8 @@ Materials describe how a surface participates in the product hierarchy.
 Elevation is a semantic role, not a freely chosen shadow. A surface selects one
 surface role based on its function.
 
-Every chrome body resolves through the single appearance triad
-`(ColorScheme, Material, Contrast)` inside `tessera-design` (ADR-0252,
+Every chrome body uses the active theme, accent override, scheme, effective
+material and contrast in the `tessera-design` snapshot (ADR-0252,
 ADR-0253). `Opaque` (solid) is the default material: one rounded-rect fill plus
 an analytic GPU elevation shadow (`optics_ui::Shadow`) with no backdrop capture
 and no wireframe border. Backdrop-sampling materials (`Frosted`, `LiquidGlass`)

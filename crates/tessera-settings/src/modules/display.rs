@@ -356,7 +356,7 @@ impl DisplayModule {
                             text.1,
                         );
                         let caption = if index == 0 {
-                            Some((i18n.text(Message::PrimaryDisplay).to_owned(), p.accent))
+                            Some((i18n.text(Message::PrimaryDisplay).to_owned(), p.accent_text))
                         } else if output.role.is_mirror() {
                             Some((role_text(&output.role, i18n), p.text_tertiary))
                         } else {
@@ -905,7 +905,7 @@ fn screen_shape(frame: &mut Frame, kit: &Kit, mode: &OutputMode, selected: bool)
                             flex: 1.0,
                             height: h - 6.0,
                             bg: if selected {
-                                p.wash(p.on_tint, true)
+                                p.wash(p.on_accent, true)
                             } else {
                                 p.sunken
                             },

@@ -14,6 +14,24 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.129] - 2026-12-20
+
+### Added
+- Preview [color themes](docs/reference/config.md#color-themes) in Settings
+  and reload custom palettes from disk. `tessera config validate` checks
+  referenced theme files offline.
+- Wi-Fi and Bluetooth link sounds follow the notification sound preference.
+
+### Changed
+- Update the Optics libraries and Rust bindings to `v0.0.115`.
+
+### Fixed
+- Wait for the application icon scanner at shutdown so SVG rendering finishes
+  before native libraries unload.
+- Apply configuration edits made during compositor startup on the first
+  worker probe. Preserve inline window decoration policy when saving
+  appearance preferences.
+
 ## [0.0.128] - 2026-12-20
 
 ### Changed

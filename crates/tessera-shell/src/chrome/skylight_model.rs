@@ -197,7 +197,7 @@ pub(super) enum Tone {
 
 impl Tone {
     pub(super) fn color(self, design: &Design) -> Color {
-        let status = SettingsColors::for_design(design, design.contrast);
+        let status = SettingsColors::for_design(design);
         match self {
             Tone::Normal => design.colors.menu_text,
             Tone::Dim => design.colors.menu_text.with_alpha(110),

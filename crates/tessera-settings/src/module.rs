@@ -132,6 +132,11 @@ pub trait SettingsModule {
     /// reconciles with its draft.
     fn update_settings(&mut self, snapshot: &SettingsSnapshot);
 
+    /// Optional local appearance preview, scoped to the visible page.
+    fn preview_design(&self) -> Option<&tessera_design::Design> {
+        None
+    }
+
     /// The draft behind the apply bar. Only [`ApplyPolicy::Explicit`]
     /// modules hold drafts; instant modules keep the default.
     fn draft_state(&self) -> DraftState {
@@ -200,6 +205,13 @@ impl ModuleRegistry {
             .iter_mut()
             .find(|module| module.metadata().id == id)
             .map(|module| &mut **module)
+    }
+
+    pub(crate) fn preview_design(&self, id: ModuleId) -> Option<&tessera_design::Design> {
+        self.modules
+            .iter()
+            .find(|module| module.metadata().id == id)?
+            .preview_design()
     }
 
     /// The draft state of the module registered under `id`.

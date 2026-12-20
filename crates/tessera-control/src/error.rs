@@ -5,10 +5,6 @@
 //! stable process exit code (0 success, 1 runtime, 2 usage).
 
 /// All failures surfaced through native `tessera` domain commands.
-///
-/// `clap::Error` is wrapped verbatim because clap already renders an
-/// appropriate `error: ... \n\nUsage: ...` message; we just need to forward
-/// its choice of stdout vs stderr and exit code.
 #[derive(Debug)]
 pub enum CliError {
     /// Argument parsing or unknown subcommand. Exit code 2.

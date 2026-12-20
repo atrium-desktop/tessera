@@ -98,7 +98,7 @@ pub(super) fn render_detail_header(
                     .show(|f| {
                         f.centered(DETAIL_ICON_BTN, DETAIL_ICON_BTN, |f| {
                             f.set_theme(themes::hud(hud).with_fg(if is_scanning {
-                                hud.accent
+                                hud.accent_text
                             } else {
                                 hud.text_muted
                             }));
@@ -139,7 +139,11 @@ pub(super) fn render_detail_header(
                                 corner_radii: optics_ui::CornerRadii::uniform(
                                     DETAIL_SWITCH_KNOB * 0.5,
                                 ),
-                                bg: Color::rgba(255, 255, 255, 255),
+                                bg: if is_on {
+                                    hud.accent_foreground
+                                } else {
+                                    hud.control_knob
+                                },
                                 ..Default::default()
                             })
                             .empty();
@@ -217,7 +221,7 @@ pub(super) fn render_leading_badge(
         .show(|f| {
             f.centered(DETAIL_BADGE_SIZE, DETAIL_BADGE_SIZE, |f| {
                 f.set_theme(themes::hud(hud).with_fg(if active {
-                    Color::rgba(255, 255, 255, 255)
+                    hud.accent_foreground
                 } else {
                     hud.text_muted
                 }));
@@ -242,7 +246,7 @@ pub(super) fn render_disclosure_btn(
             bg: if expanded {
                 hud.surface
             } else {
-                Color::rgba(0, 0, 0, 0)
+                Color::TRANSPARENT
             },
             cross: Align::Center,
             ..Default::default()

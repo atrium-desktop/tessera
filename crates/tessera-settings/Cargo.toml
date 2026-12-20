@@ -54,3 +54,7 @@ ignored = ["optics-gfx-sys", "optics-ui-sys", "pkg-config"]
 
 [lints]
 workspace = true
+
+[[example]]
+name = "theme-gallery"
+test = true

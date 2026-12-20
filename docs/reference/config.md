@@ -434,8 +434,14 @@ and clipboard-only transfers stay silent.
 of the system output level. Set `enabled = false` or `volume = 0` for
 silence. Adjustments include Control Center and ordinary CLI volume
 changes and unmuting. Authenticated agent volume commands stay silent.
-Battery cues follow the thresholds below. Enabling notifications plays
-a short cue for new posts, including IPC posts. Bursts are rate-limited.
+Battery cues follow the thresholds below.
+
+With `notifications = true`, new posts (including IPC posts) play a chime.
+The same switch enables Wi-Fi and Bluetooth connection sounds. Two notes
+identify Wi-Fi and three identify Bluetooth. Rising notes signal a new
+link and falling notes signal a disconnection. Initial device lists,
+scans and the first snapshot after service recovery stay silent. Repeated
+posts and link changes are rate-limited independently.
 
 Do Not Disturb silences all categories. Sounds are suppressed while locked,
 inactive, in a protected prompt, in preview, or when the output level is
@@ -730,7 +736,8 @@ preference-related `[ui]` fields as one validated transaction.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `color_scheme` | string | `"system"` | `system` advertises no preference (portal `color-scheme` 0); `dark` and `light` map to 1 and 2. |
-| `accent_color` | string | unset | Optional sRGB accent color in `#RRGGBB` form. When unset, the portal omits `accent-color`. |
+| `theme` | string | unset | Select a [color theme](#color-themes) by name. |
+| `accent_color` | string | unset | sRGB `#RRGGBB` override for both schemes. When unset, chrome uses the theme accent and the portal omits `accent-color`. |
 | `contrast` | string | `"normal"` | `normal` advertises no special contrast preference; `high` requests high contrast. |
 | `material` | string | `"opaque"` | The material every chrome surface is drawn in: the Dock, Control Center, notifications, alerts, prompts and menus switch together. `opaque` is a solid neutral body; `translucent` is a uniformly see-through body with no blur; `frosted` and `liquid-glass` sample and filter the content beneath. This is a preference. The compositor draws the cheapest of it and every ceiling in force: high contrast (`contrast = "high"` or `[accessibility.visual] high_contrast`) always draws `opaque`. `frosted` and `liquid-glass` capture and blur the desktop beneath each body, which costs GPU time on every frame that repaints near chrome; if the capture fails, the session falls back to `translucent`. The log names the ceiling or fallback when one applies. See [ADR-0252](../adr/0252-chrome-materials-are-one-swappable-shell-wide-choice.md) and [ADR-0253](../adr/0253-a-backdrop-capture-beneath-chrome-draws-the-glass-materials.md). |
 | `material_power` | table | see below | Automatic power ceilings on `material`. See [Material power rules](#material-power-rules). |
@@ -748,6 +755,57 @@ font_name = "Inter 11"
 monospace_font_name = "Iosevka 11"
 text_scale = 1.0
 ```
+
+### Color themes
+
+Set `theme = "forest"` or `theme = "ocean"` in the existing `[appearance]`
+table. Both ship with Tessera. Remove `theme` and `accent_color` to return to
+the standard palette. Settings → Appearance lists built-in themes and the
+active custom theme. Selecting a theme or changing the accent, scheme
+or contrast previews the change in the Settings window. Apply publishes
+the change to the desktop. Revert discards the draft. Clear the accent
+field to follow the selected theme again.
+
+For a custom theme, save a file such as `themes/pine.toml` beside
+`config.toml` and set `theme = "pine"`. Use 1–64 ASCII letters, digits,
+hyphens or underscores. Bundled names (`default`, `forest`, `ocean`) are
+reserved and take precedence over files. The theme has its own required
+`schema_version = 1`, independent of the main configuration version.
+Both variants need all four keys shown below. Each may also set `success`,
+`warning` and `danger`. Omitted status colors inherit the default variant.
+
+```toml
+schema_version = 1
+
+[dark]
+accent = "#64D9A2"
+background = "#101C19"
+surface = "#1B3028"
+foreground = "#E4F6EB"
+
+[light]
+accent = "#086344"
+background = "#E6F4EC"
+surface = "#F7FFFA"
+foreground = "#10281B"
+```
+
+Use opaque sRGB `#RRGGBB`. Keep relative luminance of both planes at
+or below 0.08 in dark mode and at or above 0.75 in light mode. These
+bounds preserve the polarity of built-in controls. Foreground contrast
+must reach 4.5 to 1 against both planes. Tessera adjusts the displayed
+accent toward white or black when needed for legibility. The stored
+value stays unchanged.
+
+The configuration worker watches the selected file, including atomic
+replacements. A missing or invalid theme file produces a warning. Tessera
+keeps the last usable palette during reload and uses the default palette
+on startup. Other settings still apply, including an explicit `accent_color`.
+Fixing the file restores the requested theme automatically. Run `tessera config validate`
+to check both files offline. It reports a broken reference as an error even
+when the running desktop has a usable fallback. Settings never
+rewrites a theme file. Invalid identifiers in `config.toml` remain main
+configuration errors.
 
 ### Material power rules
 

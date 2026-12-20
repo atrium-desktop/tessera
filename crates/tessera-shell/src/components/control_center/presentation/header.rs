@@ -62,7 +62,7 @@ impl ControlCenter {
                     h: 20.0,
                 };
                 let color = if self.status.power.power_saver {
-                    hud.accent
+                    hud.accent_text
                 } else {
                     hud.text_muted
                 };
@@ -172,7 +172,7 @@ impl ControlCenter {
             };
             let active = matches!(action, HeaderAction::Power) && self.session_open;
             let (bg, fg) = if active {
-                (hud.selection_surface, hud.accent)
+                (hud.selection_surface, hud.accent_text)
             } else {
                 (hud.surface_recessed, hud.text)
             };

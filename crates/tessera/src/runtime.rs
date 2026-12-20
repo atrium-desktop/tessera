@@ -124,7 +124,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // before the backend so configured display modes are known at the very
     // first modeset (ADR-0028).
     let config_path = tessera_config::default_path();
-    let config = load_config(config_path.as_deref());
+    let (config, config_source) = load_config(config_path.as_deref());
     let desktop_preferences = effective_desktop_preferences(config.as_ref());
 
     // Select the presentation target before Vulkan creation: nested Wayland
@@ -363,7 +363,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             server,
             host,
             config: config.as_ref(),
-            config_path: config_path.as_deref(),
+            config_source,
             desktop_preferences: &desktop_preferences,
             notif_queue: &notif_queue,
             capture_worker: &capture_worker,

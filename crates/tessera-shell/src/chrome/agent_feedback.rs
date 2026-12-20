@@ -943,7 +943,14 @@ fn render_agent_glyph(
 ) {
     let shape = activity.cursor_shape.unwrap_or(1);
     let cursor = cursor_set.map(|set| set.get(shape));
-    render_cursor(f, interaction_domain, cursor, pos, alpha);
+    render_cursor(
+        f,
+        interaction_domain,
+        cursor,
+        pos,
+        alpha,
+        design.floating_foreground.primary,
+    );
     if let (Some(cursor), Some(image)) = (cursor, badge) {
         let rect = badge_rect(pos, cursor.hotspot, display);
         render_sprite(
@@ -993,7 +1000,7 @@ fn render_sprite(f: &mut Frame, id: &str, image: &optics_gfx::Image, rect: Rect,
             image.as_raw(),
             rect.w,
             rect.h,
-            Color::rgba(255, 255, 255, alpha),
+            tessera_design::colors::image_opacity(alpha),
         );
     });
 }
@@ -1004,6 +1011,7 @@ fn render_cursor(
     cursor: Option<&LoadedCursor>,
     position: Point,
     alpha: u8,
+    fallback: Color,
 ) {
     let id = format!("tessera-agent-glyph-{}", interaction_domain.0);
     match cursor {
@@ -1021,7 +1029,7 @@ fn render_cursor(
                 f,
                 &id,
                 centered_rect(position, 8.0),
-                Color::rgba(244, 246, 252, alpha),
+                fallback.with_alpha(alpha),
                 Color::TRANSPARENT,
                 0.0,
                 4.0,

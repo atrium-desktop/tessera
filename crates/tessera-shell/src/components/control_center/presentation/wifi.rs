@@ -285,7 +285,7 @@ impl ControlCenter {
                         f.set_theme(themes::hud(hud).with_fg(hud.text));
                         display_label(f, &ssid_text, type_scale.body);
                         f.set_theme(themes::hud(hud).with_fg(if is_curr || is_connecting {
-                            hud.accent
+                            hud.accent_text
                         } else {
                             hud.text_muted
                         }));
@@ -423,7 +423,7 @@ impl ControlCenter {
 
                 if net.is_saved {
                     let (bg, fg) = if net.auto_connect {
-                        (hud.selection_surface, hud.accent)
+                        (hud.selection_surface, hud.accent_text)
                     } else {
                         (hud.surface_recessed, hud.text_muted)
                     };
@@ -504,7 +504,7 @@ impl ControlCenter {
                         ..Default::default()
                     })
                     .show(|f| {
-                        f.set_theme(themes::hud(hud).with_fg(hud.accent));
+                        f.set_theme(themes::hud(hud).with_fg(hud.accent_text));
                         f.icon(Glyph::Lock.id(), 14.0);
                         f.set_theme(themes::hud(hud).with_fg(
                             if self.wifi_input_passphrase.is_empty() {
@@ -548,7 +548,7 @@ impl ControlCenter {
                             "Connect",
                             76.0,
                             hud.accent,
-                            Color::rgba(255, 255, 255, 255),
+                            hud.accent_foreground,
                             hud,
                             type_scale,
                         ) {
@@ -599,7 +599,7 @@ fn network_subtitle(net: &WifiNetwork, is_curr: bool, is_connecting: bool) -> St
 /// Four-bar ascending signal-strength meter drawn from pure layout primitives.
 fn render_signal_bars(f: &mut Frame, bars: u8, active: bool, hud: &ControlCenterColors) {
     let filled = bars.clamp(1, 4);
-    let active_color = if active { hud.accent } else { hud.text };
+    let active_color = if active { hud.accent_text } else { hud.text };
     let dim_color = hud.text_muted.with_alpha(75);
     let heights = [4.0f32, 7.0, 10.0, 13.0];
 

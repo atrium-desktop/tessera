@@ -283,7 +283,7 @@ fn render_cast_session_row(
                     f.spacer(0.0);
                     f.set_theme(themes::hud(hud).with_fg(hud.text));
                     display_label(f, &name_text, type_scale.body);
-                    f.set_theme(themes::hud(hud).with_fg(hud.accent));
+                    f.set_theme(themes::hud(hud).with_fg(hud.accent_text));
                     secondary_label(f, &sub_text, type_scale.footnote);
                     f.flex(1.0);
                     f.spacer(0.0);
@@ -390,7 +390,7 @@ fn render_cast_sink_row(
                     "Connect",
                     CONNECT_PILL_W,
                     hud.accent,
-                    Color::rgba(255, 255, 255, 255),
+                    hud.accent_foreground,
                     hud,
                     type_scale,
                 )

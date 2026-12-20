@@ -86,7 +86,7 @@ pub fn render_action_button(
     let bg = match style {
         ActionButtonStyle::Accented => {
             if is_hovered {
-                design.colors.application_surface_active
+                design.colors.accent_hover
             } else {
                 design.colors.application_accent
             }
@@ -113,6 +113,10 @@ pub fn render_action_button(
         ),
         |frame| {
             frame.centered(rect.w, rect.h, |frame| {
+                let filled = style == ActionButtonStyle::Accented;
+                if filled {
+                    frame.push_style(optics_ui::Style::new().with_fg(design.colors.on_accent));
+                }
                 frame.label_with(
                     label,
                     &optics_ui::LabelOpts {
@@ -120,6 +124,9 @@ pub fn render_action_button(
                         ..Default::default()
                     },
                 );
+                if filled {
+                    frame.pop_style();
+                }
             });
         },
     );

@@ -143,36 +143,31 @@ impl Cli {
         I: IntoIterator<Item = T>,
         T: Into<String>,
     {
-        let raw: Vec<String> = itr.into_iter().map(Into::into).collect();
-        let mut rest: Vec<String> = raw.into_iter().skip(1).collect();
+        Self::parse_args(itr.into_iter().skip(1).map(Into::into))
+    }
 
+    /// Parse arguments after the executable name. Only global options
+    /// before the first separator belong to this pass.
+    pub(crate) fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Self, ParseError> {
         let mut json = false;
-        let mut socket: Option<PathBuf> = None;
-        let mut filtered: Vec<String> = Vec::with_capacity(rest.len());
-
-        let mut i = 0;
-        while i < rest.len() {
-            let arg = &rest[i];
-            if arg == "--" {
-                filtered.extend(rest.drain(i..));
-                break;
-            }
+        let mut socket = None;
+        let mut filtered = Vec::new();
+        while let Some(arg) = args.next() {
             match arg.as_str() {
-                "-j" | "--json" => {
-                    json = true;
-                    i += 1;
+                "--" => {
+                    filtered.push(arg);
+                    filtered.extend(args);
+                    break;
                 }
+                "-j" | "--json" => json = true,
                 "--socket" => {
-                    i += 1;
-                    let val = rest.get(i).ok_or_else(|| {
+                    let value = args.next().ok_or_else(|| {
                         ParseError::new(ParseErrorKind::Usage, "error: --socket requires a value")
                     })?;
-                    socket = Some(PathBuf::from(val));
-                    i += 1;
+                    socket = Some(PathBuf::from(value));
                 }
                 s if s.starts_with("--socket=") => {
                     socket = Some(PathBuf::from(&s["--socket=".len()..]));
-                    i += 1;
                 }
                 "-V" | "--version" if filtered.is_empty() => {
                     return Err(ParseError::new(
@@ -183,10 +178,7 @@ impl Cli {
                 "-h" | "--help" if filtered.is_empty() => {
                     return Err(ParseError::new(ParseErrorKind::DisplayHelp, main_help()));
                 }
-                _ => {
-                    filtered.push(arg.clone());
-                    i += 1;
-                }
+                _ => filtered.push(arg),
             }
         }
 

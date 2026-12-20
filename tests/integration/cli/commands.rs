@@ -1146,6 +1146,32 @@ fn permissions_register_prints_the_issued_credential() {
 }
 
 #[test]
+fn global_options_preserve_the_command_and_require_socket_values() {
+    use tessera_control::{Cli, Command as NativeCommand, ParseErrorKind};
+    let cli = Cli::try_parse_from([
+        "tessera",
+        "--socket",
+        "one",
+        "calc",
+        "2+3",
+        "--socket=two",
+        "-j",
+    ])
+    .unwrap();
+    assert!(cli.json);
+    assert_eq!(cli.socket.as_deref(), Some(std::path::Path::new("two")));
+    assert!(matches!(cli.command, Some(NativeCommand::Calc { expression }) if expression == "2+3"));
+    assert_eq!(
+        Cli::try_parse_from(["tessera", "--socket"])
+            .unwrap_err()
+            .kind,
+        ParseErrorKind::Usage
+    );
+    let output = tessera_control::run(std::path::Path::new(""), &["--version".into()]).unwrap();
+    assert!(output.starts_with("tessera "));
+}
+
+#[test]
 fn config_validate_is_local_and_reports_the_schema() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.toml");
@@ -1161,6 +1187,41 @@ fn config_validate_is_local_and_reports_the_schema() {
     .unwrap();
     assert!(out.contains("configuration valid"), "{out}");
     assert!(out.contains("schema 2"), "{out}");
+}
+
+#[test]
+fn config_validate_rejects_missing_and_malformed_theme_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let theme = dir.path().join("themes/pine.toml");
+    std::fs::create_dir(dir.path().join("themes")).unwrap();
+    std::fs::write(&path, "schema_version = 2\n[appearance]\ntheme = 'pine'").unwrap();
+    let validate = || {
+        tessera_control::run(
+            std::path::Path::new(""),
+            &[
+                "config".into(),
+                "validate".into(),
+                path.display().to_string(),
+            ],
+        )
+    };
+    for contents in [None, Some("schema_version = 99")] {
+        if let Some(contents) = contents {
+            std::fs::write(&theme, contents).unwrap();
+        }
+        let error = validate().unwrap_err().to_string();
+        assert!(
+            error.contains("appearance.theme") && error.contains("pine.toml"),
+            "{error}"
+        );
+    }
+    std::fs::write(
+        &theme,
+        include_str!("../../../crates/tessera-theme/themes/forest.toml"),
+    )
+    .unwrap();
+    assert!(validate().is_ok());
 }
 
 #[test]

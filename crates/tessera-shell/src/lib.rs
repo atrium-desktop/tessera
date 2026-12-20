@@ -544,12 +544,16 @@ impl Shell {
 
     pub fn set_appearance(
         &mut self,
-        scheme: tessera_desktop::settings::ColorScheme,
+        preferences: &tessera_desktop::settings::DesktopPreferences,
+        theme: Option<tessera_desktop::settings::ColorTheme>,
         material: tessera_desktop::settings::Material,
-        contrast: tessera_desktop::settings::Contrast,
     ) {
-        let design =
-            tessera_design::Design::for_appearance(scheme, material).with_contrast(contrast);
+        self.set_design(
+            tessera_design::Design::from_theme(preferences, theme).with_material(material),
+        );
+    }
+
+    pub fn set_design(&mut self, design: tessera_design::Design) {
         if self.design != design {
             self.design = design;
             self.dirty = true;

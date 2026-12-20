@@ -1,22 +1,20 @@
 //! Declarative configuration for tessera.
 //!
-//! A single TOML file at `$XDG_CONFIG_HOME/tessera/config.toml` (defaulting to
+//! The main TOML file at `$XDG_CONFIG_HOME/tessera/config.toml` (defaulting to
 //! `~/.config/tessera/config.toml`) is the source of truth for user-tunable
 //! behavior. The file carries an explicit [`SUPPORTED_SCHEMA_VERSION`]; a
 //! future-incompatible change bumps it and ships a migration note in the
 //! CHANGELOG. The loader never silently ignores a problem: a malformed or
 //! unsupported file is reported as structured [`Diagnostic`]s.
 //!
-//! The crate is pure: it depends on [`tessera_desktop`] for the shared keymap model
-//! and name resolvers, and on `serde`/`toml` for the schema. It has no gfx,
+//! The loader uses [`tessera_desktop`] for shared preferences and keymaps,
+//! and [`tessera_theme`] for palette validation. It has no gfx,
 //! optics-ui, or Wayland dependency, so it is unit-testable in isolation. See
 //! [ADR-0026](../../docs/adr/0026-configuration-system.md).
 //!
-//! Live reload is mtime-based and driven by the caller's event loop: the
-//! compositor polls [`ReloadWatcher::changed`] each frame (cheap; one
-//! `stat`) and reloads when the file's modification time moves. A
-//! filesystem-watcher thread would add threading complexity for no gain at
-//! the low frequency a config file changes.
+//! The worker checks the baseline from [`ReloadWatcher::load`] for changes
+//! to the document and its optional named theme. Only the I/O boundary
+//! resolves files. [`Config::parse`] validates a standalone document.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -41,6 +39,7 @@ use tessera_primitives::input::TouchpadScrollMethod;
 use toml_edit::DocumentMut;
 
 mod migration;
+mod theme;
 pub use migration::{ConfigMigration, MigrationOutcome, migrate_file, migrate_text};
 
 /// The schema `schema_version` this build understands. A file whose
@@ -663,6 +662,13 @@ pub struct AppearanceConfig {
     /// means no accent-color preference.
     #[serde(default)]
     pub accent_color: Option<String>,
+    /// Stem of `themes/<name>.toml` next to `config.toml`.
+    pub theme: Option<String>,
+    #[serde(skip)]
+    pub resolved_theme: Option<tessera_theme::ColorTheme>,
+    /// A failed optional asset must not invalidate unrelated desktop settings.
+    #[serde(skip)]
+    pub theme_error: Option<String>,
     /// Normal or high visual contrast.
     #[serde(default)]
     pub contrast: Contrast,

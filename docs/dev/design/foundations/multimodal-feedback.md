@@ -1,10 +1,9 @@
 # Multimodal Feedback
 
-Status: **Draft**.
+Status: **Partial**.
 
-Tessera has no shared product sound-effect or haptic implementation. This page
-reserves the semantic contract so later feedback does not become a set of
-component-local noises or device assumptions.
+Tessera implements [system sounds](../../../reference/config.md#system-sounds)
+through a shared session policy. Haptic feedback remains unimplemented.
 
 ## Feedback channels
 
@@ -16,10 +15,14 @@ component-local noises or device assumptions.
 
 ## Semantic events
 
-A future feedback API uses named events such as action confirmed, action
-refused, warning, critical alert, drag attachment, and task completed. A
-component requests the event; it does not select a file, waveform, playback
-device, or vibration pattern.
+The compositor's `runtime::feedback` module tracks volume changes, previews,
+notifications, Wi-Fi and Bluetooth links, saved screenshots and battery
+warnings. It selects a cue according to user preferences and session state.
+Initial network snapshots and service recovery establish a silent baseline.
+
+`tessera-design::sound` defines the Classic and Soft cue banks.
+`tessera-audio` handles bounded PipeWire playback. Playback failure leaves
+the visual result available. See [ADR-0318](../../../adr/0318-semantic-session-feedback-and-native-playback.md).
 
 ## Rules
 
@@ -32,13 +35,6 @@ device, or vibration pattern.
 - Stop or transfer continuous feedback when ownership of the interaction
   changes.
 - Test without an audio device and on hardware with no haptic capability.
-
-## Adoption gate
-
-This foundation becomes partial only after a shared preference model,
-semantic event type, and no-device behavior exist. It becomes adopted after
-at least two independent surfaces consume the shared API and automated tests
-cover suppression, rate limiting, and fallback behavior.
 
 See [State and Feedback](../patterns/state-and-feedback.md) for the visible
 part of the same event contract.

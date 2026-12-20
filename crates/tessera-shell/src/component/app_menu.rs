@@ -894,7 +894,6 @@ fn render_menu_contents(
 ) {
     let inner_w = (width - MENU_PAD * 2.0).max(1.0);
     let accent = design.colors.application_accent;
-    let white = Color::rgb(255, 255, 255);
     let separator_color = design.colors.menu_border;
     let font_size = design.typography.body;
 
@@ -958,7 +957,7 @@ fn render_menu_contents(
                         let fg = if row.disabled {
                             design.colors.menu_text_disabled
                         } else if is_active {
-                            white
+                            design.colors.on_accent
                         } else {
                             design.colors.menu_text
                         };

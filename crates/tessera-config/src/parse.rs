@@ -27,6 +27,14 @@ impl Config {
             }]);
         }
         let mut diagnostics = Vec::new();
+        if let Some(name) = &cfg.appearance.theme
+            && !tessera_theme::valid_name(name)
+        {
+            diagnostics.push(Diagnostic::new(
+                Some("appearance.theme".into()),
+                "expected 1–64 ASCII letters, digits, underscores or hyphens",
+            ));
+        }
         if cfg.layout.gaps < 0 {
             diagnostics.push(Diagnostic::new(
                 Some("layout.gaps".into()),
@@ -325,6 +333,7 @@ impl Config {
         let defaults = DesktopPreferences::default();
         DesktopPreferences {
             color_scheme: self.appearance.color_scheme,
+            theme: self.appearance.theme.clone(),
             accent_color: self
                 .appearance
                 .accent_color
@@ -825,6 +834,10 @@ pub(crate) fn read_config_text(path: &Path) -> std::io::Result<String> {
 /// file does not exist (the caller falls back to defaults), an error for
 /// read or validation failures.
 pub fn load(path: &Path) -> Result<Option<Config>, LoadError> {
+    read_document(path).map(|config| config.map(|cfg| theme::resolve(path, cfg)))
+}
+
+pub(super) fn read_document(path: &Path) -> Result<Option<Config>, LoadError> {
     let text = match read_config_text(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),

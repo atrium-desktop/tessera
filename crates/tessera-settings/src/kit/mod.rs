@@ -286,7 +286,7 @@ impl<'a> Kit<'a> {
 
     pub(crate) fn tone_color(&self, tone: Tone) -> Color {
         match tone {
-            Tone::Info => self.palette.accent,
+            Tone::Info => self.palette.accent_text,
             Tone::Warning => self.palette.warning,
             Tone::Critical => self.palette.critical,
         }

@@ -419,7 +419,7 @@ impl ControlCenter {
                         if status.muted {
                             hud.text_muted
                         } else {
-                            hud.accent
+                            hud.accent_text
                         },
                         hud,
                         type_scale,
@@ -465,7 +465,7 @@ impl ControlCenter {
                         if status.microphone_muted {
                             hud.text_muted
                         } else {
-                            hud.accent
+                            hud.accent_text
                         },
                         hud,
                         type_scale,

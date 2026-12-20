@@ -75,7 +75,7 @@ pub(crate) fn switch(
     let p = kit.palette;
     f.push_style(
         Style::new()
-            .with_fg(p.on_tint)
+            .with_fg(if *value { p.on_accent } else { p.on_tint })
             .with_bg(p.switch_track)
             .with_bg_hover(p.switch_track_hover),
     );
@@ -210,6 +210,7 @@ pub(crate) fn segmented(
         original
             .with_bg(p.sunken)
             .with_border(p.control_border)
+            .with_disabled(p.text_secondary)
             .with_accent(p.segment_thumb),
     );
     f.push_style(Style::new().with_bg_hover(p.control_hover));

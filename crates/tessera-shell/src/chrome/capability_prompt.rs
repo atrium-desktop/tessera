@@ -588,6 +588,11 @@ impl Chrome for CapabilityPrompt {
                 |frame| {
                     if let Some(glyph) = check {
                         frame.centered(check_rect.w, check_rect.h, |frame| {
+                            if checked {
+                                frame.push_style(
+                                    optics_ui::Style::new().with_fg(design.colors.on_accent),
+                                );
+                            }
                             frame.label_with(
                                 glyph,
                                 &optics_ui::LabelOpts {
@@ -595,6 +600,9 @@ impl Chrome for CapabilityPrompt {
                                     ..Default::default()
                                 },
                             );
+                            if checked {
+                                frame.pop_style();
+                            }
                         });
                     }
                 },

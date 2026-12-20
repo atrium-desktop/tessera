@@ -1,19 +1,22 @@
 //! Semantic session events and their audible presentation (ADR-0318).
 use super::CompositorRuntime;
 use std::{
+    collections::BTreeSet,
     sync::Arc,
     time::{Duration, Instant},
 };
 use tessera_audio::{Playback, Priority, RATE};
 use tessera_config::{SoundConfig, SoundTheme};
 use tessera_design::sound::{Cue, Palette};
-use tessera_desktop::system::SystemStatus;
+use tessera_desktop::system::{BluetoothLinkState, SystemStatus, WifiLinkState};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Event {
     VolumeAdjusted,
     SoundPreview,
     NotificationPosted,
+    WifiLink { connected: bool },
+    BluetoothLink { connected: bool },
     ScreenshotSaved,
     BatteryLow { critical: bool },
 }
@@ -26,7 +29,14 @@ fn bank(palette: Palette) -> Bank {
 
 fn priority(cue: Cue) -> Priority {
     match cue {
-        Cue::Slide | Cue::Tick | Cue::Arrival | Cue::Saved => Priority::Interaction,
+        Cue::Slide
+        | Cue::Tick
+        | Cue::Arrival
+        | Cue::Saved
+        | Cue::WifiConnected
+        | Cue::WifiDisconnected
+        | Cue::BluetoothConnected
+        | Cue::BluetoothDisconnected => Priority::Interaction,
         Cue::Low => Priority::Warning,
         Cue::Critical => Priority::Critical,
     }
@@ -40,6 +50,8 @@ pub(super) struct Feedback {
     slide: Option<Instant>,
     flight: Option<tessera_audio::ScheduledCue>,
     last_post: Option<u64>,
+    wifi: Option<bool>,
+    bluetooth: Option<BTreeSet<String>>,
     last_preview: Option<Instant>,
     last_played: [Option<Instant>; Cue::ALL.len()],
 }
@@ -69,6 +81,8 @@ impl Feedback {
             slide: None,
             flight: None,
             last_post: None,
+            wifi: None,
+            bluetooth: None,
             last_preview: None,
             last_played: [None; Cue::ALL.len()],
             classic: bank(Palette::Classic),
@@ -94,6 +108,52 @@ impl Feedback {
         true
     }
 
+    // Track authoritative revisions separately from SystemStatus. A host
+    // probe may already have copied the same snapshot before reconciliation.
+    // Establish a silent baseline at startup and after service loss.
+    pub(super) fn observe_wifi(
+        &mut self,
+        snapshot: &tessera_network::NetworkSnapshot,
+    ) -> Option<Event> {
+        if !snapshot.available || snapshot.wifi_enabled.is_none() {
+            self.wifi = None;
+            return None;
+        }
+        let connected = match snapshot.wifi_state {
+            WifiLinkState::Connected => true,
+            WifiLinkState::Disabled | WifiLinkState::Disconnected => false,
+            WifiLinkState::Connecting => {
+                self.wifi.get_or_insert(false);
+                return None;
+            }
+            WifiLinkState::Scanning => return None,
+        };
+        let previous = self.wifi.replace(connected)?;
+        (previous != connected).then_some(Event::WifiLink { connected })
+    }
+
+    pub(super) fn observe_bluetooth(
+        &mut self,
+        snapshot: &crate::bluetooth::BluetoothSnapshot,
+    ) -> Option<Event> {
+        if snapshot.enabled.is_none() || snapshot.state == BluetoothLinkState::Unavailable {
+            self.bluetooth = None;
+            return None;
+        }
+        let links = snapshot
+            .devices
+            .iter()
+            .filter(|d| d.connected && snapshot.enabled == Some(true))
+            .map(|d| d.address.clone())
+            .collect::<BTreeSet<_>>();
+        // One cue per batch. Prefer the incoming device on a handoff.
+        let previous = self.bluetooth.replace(links)?;
+        let current = self.bluetooth.as_ref()?;
+        (current != &previous).then(|| Event::BluetoothLink {
+            connected: !current.is_subset(&previous),
+        })
+    }
+
     fn select(
         &mut self,
         event: Event,
@@ -109,6 +169,22 @@ impl Feedback {
             Event::VolumeAdjusted if cfg.adjustments => (Cue::Tick, 85),
             Event::ScreenshotSaved if cfg.screenshots => (Cue::Saved, 200),
             Event::NotificationPosted if cfg.notifications => (Cue::Arrival, 600),
+            Event::WifiLink { connected } if cfg.notifications => (
+                if connected {
+                    Cue::WifiConnected
+                } else {
+                    Cue::WifiDisconnected
+                },
+                1200,
+            ),
+            Event::BluetoothLink { connected } if cfg.notifications => (
+                if connected {
+                    Cue::BluetoothConnected
+                } else {
+                    Cue::BluetoothDisconnected
+                },
+                1200,
+            ),
             Event::BatteryLow { critical: false } if cfg.battery => (Cue::Low, 1000),
             Event::BatteryLow { critical: true } if cfg.battery => (Cue::Critical, 1000),
             _ => return None,
@@ -281,6 +357,92 @@ mod tests {
         }
         let later = now + Duration::from_millis(85);
         assert!(f.select(Event::VolumeAdjusted, later, later).is_some());
+    }
+
+    #[test]
+    fn wifi_only_announces_confirmed_edges() {
+        use WifiLinkState::*;
+        let mut f = Feedback::new(true);
+        let mut observe = |state: Option<WifiLinkState>| {
+            f.observe_wifi(&tessera_network::NetworkSnapshot {
+                available: state.is_some(),
+                wifi_enabled: state.map(|s| s != Disabled),
+                wifi_state: state.unwrap_or_default(),
+                ..Default::default()
+            })
+        };
+        for state in [Connected, Scanning, Connected, Connecting, Connected] {
+            assert_eq!(observe(Some(state)), None);
+        }
+        assert_eq!(
+            observe(Some(Disconnected)),
+            Some(Event::WifiLink { connected: false })
+        );
+        assert_eq!(observe(Some(Connecting)), None);
+        assert_eq!(
+            observe(Some(Connected)),
+            Some(Event::WifiLink { connected: true })
+        );
+        assert_eq!(observe(None), None);
+        assert_eq!(observe(Some(Disconnected)), None);
+    }
+
+    #[test]
+    fn bluetooth_tracks_devices_across_reordering_and_handoffs() {
+        let mut f = Feedback::new(true);
+        let mut observe = |addresses: &[&str]| {
+            f.observe_bluetooth(&crate::bluetooth::BluetoothSnapshot {
+                enabled: Some(true),
+                state: BluetoothLinkState::Connected,
+                devices: addresses
+                    .iter()
+                    .map(|address| tessera_desktop::system::BluetoothDevice {
+                        address: address.to_string(),
+                        connected: true,
+                        ..Default::default()
+                    })
+                    .collect(),
+            })
+        };
+        let up = Some(Event::BluetoothLink { connected: true });
+        assert_eq!(observe(&["a"]), None);
+        assert_eq!(observe(&["a", "b"]), up);
+        assert_eq!(observe(&["b", "a"]), None);
+        assert_eq!(
+            observe(&["b"]),
+            Some(Event::BluetoothLink { connected: false })
+        );
+        assert_eq!(observe(&["c"]), up);
+        assert_eq!(f.observe_bluetooth(&Default::default()), None);
+    }
+
+    #[test]
+    fn wireless_and_posts_share_opt_in_but_have_distinct_cues_and_cooldowns() {
+        let mut f = Feedback::new(true);
+        let now = Instant::now();
+        for (event, cue) in [
+            (Event::WifiLink { connected: true }, Cue::WifiConnected),
+            (Event::WifiLink { connected: false }, Cue::WifiDisconnected),
+            (
+                Event::BluetoothLink { connected: true },
+                Cue::BluetoothConnected,
+            ),
+            (
+                Event::BluetoothLink { connected: false },
+                Cue::BluetoothDisconnected,
+            ),
+            (Event::NotificationPosted, Cue::Arrival),
+        ] {
+            f.settings = Some(SoundConfig::default());
+            assert_eq!(f.select(event, now, now), None);
+            let cfg = SoundConfig {
+                notifications: true,
+                ..Default::default()
+            };
+            f.settings = Some(cfg);
+            assert_eq!(f.select(event, now, now), Some((cue, cfg)));
+            assert_eq!(f.select(event, now, now), None);
+        }
     }
 
     #[test]

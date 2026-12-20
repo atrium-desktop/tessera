@@ -132,11 +132,7 @@ pub fn lock_theme(design: &tessera_design::Design, foreground: Color, alpha: u8)
     let alpha = ((u16::from(foreground.a()) * u16::from(alpha)) / 255) as u8;
     // The hairline edges the field against the background: pale on the dark
     // appearance, a dark wash once the scheme turns light.
-    let border = if design.is_light() {
-        Color::rgba(28, 32, 44, alpha / 3)
-    } else {
-        Color::rgba(255, 255, 255, alpha / 3)
-    };
+    let border = design.colors.application_border.with_alpha(alpha / 3);
     tessera_design::themes::application(design)
         .with_bg(Color::TRANSPARENT)
         .with_fg(foreground.with_alpha(alpha))

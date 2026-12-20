@@ -140,7 +140,7 @@ pub(super) fn init_shell_and_chrome(
     shell.set_reduced_motion(desktop_preferences.reduced_motion);
     server.set_reduced_motion(desktop_preferences.reduced_motion);
     server.set_keyboard_accessibility(desktop_preferences.accessibility.keyboard);
-    apply_appearance(&mut shell, desktop_preferences);
+    apply_appearance(&mut shell, desktop_preferences, config);
     // The dock: a persistent strip of pinned `.desktop` app icons (ADR-0022).
     // Resolve the pinned entries from the config's `[dock] pinned` list.
     // Automatic selection remains an explicit opt-in; an unconfigured session
@@ -232,7 +232,7 @@ pub(super) struct HostServiceArgs<'a> {
     pub(super) server: &'a tessera_wayland::Server,
     pub(super) host: &'a Host,
     pub(super) config: Option<&'a tessera_config::Config>,
-    pub(super) config_path: Option<&'a std::path::Path>,
+    pub(super) config_source: Option<ConfigSource>,
     pub(super) desktop_preferences: &'a tessera_desktop::settings::DesktopPreferences,
     pub(super) notif_queue:
         &'a std::sync::Arc<std::sync::Mutex<tessera_desktop::notify::NotificationQueue>>,
@@ -249,7 +249,7 @@ pub(super) fn init_host_services(
         server,
         host,
         config,
-        config_path,
+        config_source,
         desktop_preferences,
         notif_queue,
         capture_worker,
@@ -356,7 +356,7 @@ pub(super) fn init_host_services(
         .do_not_disturb();
     shell.set_system_status(system_status.clone());
     // The material's power rules read the status just published (ADR-0252).
-    apply_appearance(shell, desktop_preferences);
+    apply_appearance(shell, desktop_preferences, config);
     // A held or inactive frame owner only needs the latest host sample.
     let pending_status = std::sync::Arc::new(std::sync::Mutex::new(None));
     let publish_status = std::sync::Arc::clone(&pending_status);
@@ -420,10 +420,7 @@ pub(super) fn init_host_services(
         );
     }
     let quit_requested = false;
-    let config_worker = ConfigWorker::spawn(
-        config_path.map(std::path::Path::to_path_buf),
-        capture_worker.wake_handle(),
-    );
+    let config_worker = ConfigWorker::spawn(config_source, capture_worker.wake_handle());
 
     Ok(ProbesBootstrap {
         probes: HostProbes {
@@ -588,6 +585,7 @@ pub(super) fn init_ipc_and_ingress(
             .unwrap_or_default(),
     );
     let settings_snapshot = tessera_protocol::SettingsSnapshot {
+        color_theme: config.and_then(|c| c.appearance.resolved_theme),
         cast: config.map(|c| c.cast.video.clone()).unwrap_or_default(),
         receivers: system_status.cast.receivers.clone(),
         sounds: config.map(|c| c.sounds).unwrap_or_default(),

@@ -34,22 +34,13 @@ use self::cli::Command as Cmd;
 
 /// Parse the current process arguments into the unified Tessera command model.
 ///
-/// The executable calls this before initializing logging or either runtime;
-/// keeping the `clap` dependency here preserves the command crate's ownership
-/// of parsing and generated help.
+/// The executable calls this before initializing logging or either runtime.
 pub fn parse_env() -> Result<Cli, ParseError> {
     Cli::try_parse()
 }
 
-/// Connect to `socket`, parse `args` into a typed [`Cli`] via `clap`, and
-/// return the formatted output. Errors are typed ([`CliError`]); the binary
-/// maps them to exit codes.
-///
-/// `args` excludes `argv[0]` (the program name); the test harness passes a
-/// slice of strings the same way `std::env::args().skip(1)` does in the
-/// binary. `socket` may be an empty path when the parsed command is a
-/// local-only invocation (`help`, `--help`, `--version`); those return
-/// without touching the filesystem.
+/// Parse arguments excluding the executable name and dispatch the command.
+/// Local commands can use an empty socket path.
 pub fn run(socket: &Path, args: &[String]) -> Result<String, CliError> {
     match parse_cli(args)? {
         ParseOutcome::Rendered(text) => Ok(text),
@@ -62,10 +53,7 @@ pub fn run_with(socket: &Path, cli: Cli) -> Result<String, CliError> {
     dispatch_command(socket, cli)
 }
 
-/// Parse argv via `clap`. Help and version requests are captured as
-/// already-rendered text so they can be returned through [`run`] without
-/// triggering `process::exit`; all other clap errors become
-/// [`CliError::Usage`].
+/// Help and version requests return text without exiting the caller.
 enum ParseOutcome {
     /// A real subcommand to dispatch on.
     Cli(Cli),
@@ -74,14 +62,7 @@ enum ParseOutcome {
 }
 
 fn parse_cli(args: &[String]) -> Result<ParseOutcome, CliError> {
-    // `try_parse_from` consumes the first element as the bin name (argv[0]),
-    // but the test harness and our public `run` exclude it. Prepend a stable
-    // name so clap's "Usage:" line is consistent regardless of how the
-    // caller collected `args`.
-    let mut full = Vec::with_capacity(args.len() + 1);
-    full.push("tessera".to_string());
-    full.extend(args.iter().cloned());
-    match Cli::try_parse_from(full) {
+    match Cli::parse_args(args.iter().cloned()) {
         Ok(cli) => Ok(ParseOutcome::Cli(cli)),
         Err(error) => match error.kind {
             ParseErrorKind::DisplayHelp | ParseErrorKind::DisplayVersion => {
@@ -207,6 +188,11 @@ fn dispatch_config(command: ConfigCmd, json: bool) -> Result<String, CliError> {
             let path = resolve_path(path)?;
             match tessera_config::load(&path).map_err(config_error)? {
                 Some(config) => {
+                    // Live reload can retain a prior palette. Offline validation
+                    // must report broken references even without a running session.
+                    if let Some(error) = config.appearance.theme_error {
+                        return Err(CliError::Fs(format!("appearance.theme: {error}")));
+                    }
                     if json {
                         Ok(serde_json::json!({
                             "path": path,

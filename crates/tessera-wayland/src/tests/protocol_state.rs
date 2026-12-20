@@ -3200,3 +3200,49 @@ fn interactive_resize_coalesces_configures_to_one_per_pass() {
     ));
     assert!(surface.pending_configure_size.is_none());
 }
+
+#[test]
+fn interactive_resize_keeps_opposite_corner_fixed_at_size_limits() {
+    use tessera_desktop::window::{Interactive, ResizeEdges, SizeHints, WindowId};
+    use tessera_primitives::{Point, Size};
+
+    let mut server = Server::new_without_listener().unwrap();
+    let id = WindowId(20);
+    let mut surface = mapped_toplevel_fixture(id, 0x2010);
+    surface.state = &mut *server.state;
+    surface.position = Point { x: 100, y: 100 };
+    surface.window.size = Size { w: 800, h: 600 };
+    surface.window.size_hints = SizeHints {
+        min_w: 420,
+        min_h: 360,
+        max_w: 900,
+        max_h: 700,
+    };
+    server.state.interactive = Some(Interactive::Resize {
+        window_id: id,
+        edges: ResizeEdges(ResizeEdges::LEFT.0 | ResizeEdges::TOP.0),
+        origin: (100., 100.),
+        start_position: surface.position,
+        start_size: surface.window.size,
+    });
+    server.state.surfaces.push(Box::into_raw(surface));
+
+    for (x, y, w, h) in [
+        (480., 340., 420, 360),
+        (550., 400., 420, 360),
+        (500., 300., 420, 400),
+        (450., 280., 450, 420),
+        (-50., -50., 900, 700),
+    ] {
+        assert!(server.apply_interactive_motion(x, y));
+        let surface = registered_surface(&server, id);
+        assert_eq!(surface.window.size, Size { w, h });
+        assert_eq!(
+            surface.position,
+            Point {
+                x: 900 - w,
+                y: 700 - h
+            }
+        );
+    }
+}

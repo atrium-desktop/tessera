@@ -478,11 +478,8 @@ impl App {
                 let material = snapshot
                     .material
                     .map_or(preferences.material, |resolved| resolved.effective);
-                self.shell.set_appearance(
-                    preferences.color_scheme,
-                    material,
-                    preferences.effective_contrast(),
-                );
+                self.shell
+                    .set_appearance(preferences, snapshot.color_theme, material);
                 self.shell.set_reduced_motion(preferences.reduced_motion);
                 let icon_theme = preferences.icon_theme.clone();
                 self.shell.set_hot_zones(snapshot.hot_zones.resolve());

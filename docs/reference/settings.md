@@ -27,7 +27,7 @@ and `Ctrl+V` pastes from any other client.
 | `cast` | Hardware | Explicit Apply, effective on reconnect | [Wireless display video preferences](config.md#cast) and negotiated receiver modes |
 | `input` | Hardware | Instant | Tessera input policy and libinput backend (keyboard repeat, mouse and touchpad) |
 | `power` | System | Explicit Apply button | Tessera idle policy, session lock, output power, and logind sleep |
-| `appearance` | Personalization | Explicit Apply button | Tessera desktop preferences and portal projection |
+| `appearance` | Personalization | Preview locally, then Apply | [Color themes](config.md#color-themes), accent, scheme, contrast, desktop preferences and portal projection |
 | `sound` | Personalization | Instant, gain commits on release | [System sound effects](config.md#system-sounds), theme, independent gain and five event categories |
 | `dock` | Personalization | Instant | Tessera `[dock]` configuration |
 | `hot-zones` | Personalization | Explicit Apply button | Tessera [hot zone bindings](config.md#hot-zones) |

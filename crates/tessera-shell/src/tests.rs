@@ -1276,7 +1276,7 @@ impl Chrome for FloatingBody {
 /// and only while the material samples the backdrop (ADR-0253).
 #[test]
 fn a_backdrop_material_reports_the_bodies_of_the_built_scene() {
-    use tessera_desktop::settings::{ColorScheme, Material};
+    use tessera_desktop::settings::Material;
     let mut shell = Shell::headless().unwrap();
     shell.add(Box::new(FloatingBody {
         design: tessera_design::Design::dark(),
@@ -1290,11 +1290,7 @@ fn a_backdrop_material_reports_the_bodies_of_the_built_scene() {
     );
 
     for material in [Material::Frosted, Material::LiquidGlass] {
-        shell.set_appearance(
-            ColorScheme::Dark,
-            material,
-            tessera_desktop::settings::Contrast::Normal,
-        );
+        shell.set_appearance(&Default::default(), None, material);
         shell.prepare_frame(&input);
         let bodies = shell.backdrop_bodies();
         assert_eq!(bodies.len(), 1, "{material:?}");
@@ -1303,11 +1299,7 @@ fn a_backdrop_material_reports_the_bodies_of_the_built_scene() {
         assert_eq!(bodies[0].opacity, 1.0);
     }
 
-    shell.set_appearance(
-        ColorScheme::Dark,
-        Material::Translucent,
-        tessera_desktop::settings::Contrast::Normal,
-    );
+    shell.set_appearance(&Default::default(), None, Material::Translucent);
     shell.prepare_frame(&input);
     assert!(
         shell.backdrop_bodies().is_empty(),
@@ -2238,4 +2230,28 @@ fn chrome_layer_orders_components_stably_by_z_order() {
     // Verify stability within ChromeLayer::Modal by checking keyboard owner
     // (reverse order picks the later-registered modal first).
     let _ = order;
+}
+
+#[test]
+fn an_accent_only_update_reaches_the_context_and_survives_material_fallback() {
+    use tessera_desktop::settings::{AccentColor, DesktopPreferences, Material};
+    let mut shell = Shell::headless().unwrap();
+    let preferences = DesktopPreferences {
+        accent_color: Some(AccentColor::parse_hex("#FFDDEE").unwrap()),
+        ..Default::default()
+    };
+    shell.set_appearance(&preferences, None, Material::Opaque);
+    let custom = *shell.design();
+    assert_eq!(
+        custom.colors.application_accent.components(),
+        (255, 221, 238, 255)
+    );
+    shell.set_appearance(&preferences, None, Material::Frosted);
+    shell.set_design(shell.design().with_material(Material::Translucent));
+    assert_eq!(
+        shell.design().colors.application_accent,
+        custom.colors.application_accent
+    );
+    shell.set_appearance(&DesktopPreferences::default(), None, Material::Opaque);
+    assert_eq!(*shell.design(), tessera_design::Design::dark());
 }

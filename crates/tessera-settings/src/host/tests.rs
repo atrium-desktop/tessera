@@ -823,3 +823,57 @@ fn returning_to_initial_gain_cancels_only_an_unsent_drag() {
     host.queue(SettingsAction::SetSounds { settings: original });
     assert_eq!(host.take_outbox().len(), 1);
 }
+
+#[test]
+fn appearance_preview_follows_the_visible_page_without_publishing_a_draft() {
+    let i18n = Localizer::new("en-US");
+    let size = (1080.0, 760.0);
+    let mut host = connected();
+    host.navigate("appearance");
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let idle = optics_ui::Input::new(size, 0.016);
+    present(&mut ui, &mut host, &idle, size, &i18n);
+    let nodes = present(&mut ui, &mut host, &idle, size, &i18n);
+    let light = nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some(i18n.text(Message::PreferLight)))
+        .expect("light scheme");
+    click_at(&mut ui, &mut host, center(light), size, &i18n);
+    assert!(host.design().is_light());
+    assert!(!host.has_outbox());
+    host.navigate("display");
+    assert!(!host.design().is_light());
+    host.navigate("appearance");
+    assert!(host.design().is_light());
+    host.revert_selected();
+    assert!(!host.design().is_light());
+    assert!(!host.has_outbox());
+}
+
+#[test]
+fn preset_changes_preview_without_publishing_and_apply_only_the_name() {
+    let i18n = Localizer::new("en-US");
+    let size = (1080., 760.);
+    let mut host = connected();
+    host.navigate("appearance");
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let idle = optics_ui::Input::new(size, 0.016);
+    present(&mut ui, &mut host, &idle, size, &i18n);
+    let nodes = present(&mut ui, &mut host, &idle, size, &i18n);
+    let forest = nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("Forest"))
+        .unwrap();
+    let initial = *host.design();
+    click_at(&mut ui, &mut host, center(forest), size, &i18n);
+    assert_ne!(
+        host.design().colors.application_accent,
+        initial.colors.application_accent
+    );
+    assert!(!host.has_outbox());
+    host.apply_selected();
+    let actions = host.take_outbox();
+    assert!(
+        matches!(&actions[0].1,SettingsAction::SetDesktopPreferences{preferences} if preferences.theme.as_deref()==Some("forest"))
+    );
+}

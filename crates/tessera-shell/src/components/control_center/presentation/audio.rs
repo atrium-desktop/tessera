@@ -214,7 +214,7 @@ impl ControlCenter {
             if status.microphone_muted {
                 hud.text_muted
             } else {
-                hud.accent
+                hud.accent_text
             },
             *hud,
             type_scale,
@@ -342,7 +342,7 @@ fn render_audio_device_rows<T>(
                             if is_default {
                                 // The marker is the server's statement, not a
                                 // cached click.
-                                f.set_theme(themes::hud(hud).with_fg(hud.accent));
+                                f.set_theme(themes::hud(hud).with_fg(hud.accent_text));
                                 f.icon(optics_ui::Icon::Check, 16.0);
                             }
                         });

@@ -116,10 +116,15 @@ impl ConfigStore {
         expected: Option<&ReloadWatcher>,
     ) -> Result<ConfigCommit, LoadError> {
         let (config, contents) = self.prepare_edit(edit)?;
+        // Sample before reading so a concurrent palette replacement always
+        // causes another probe, even during the atomic config rename.
+        let mut watcher = ReloadWatcher::new(&self.path, None, config.appearance.theme.as_deref());
+        let config = theme::resolve(&self.path, config);
         let (stamp, durability) = write_document_atomic(&self.path, &contents, expected)?;
+        watcher.last = Some(stamp);
         Ok(ConfigCommit {
+            watcher,
             config,
-            watcher: ReloadWatcher { last: Some(stamp) },
             durability: durability.map_err(|source| LoadError::Durability {
                 path: self.path.clone(),
                 source,
@@ -129,7 +134,8 @@ impl ConfigStore {
 
     /// Validate a candidate without changing the persistent document.
     pub fn preview(&self, edit: ConfigEdit) -> Result<Config, LoadError> {
-        self.prepare_edit(edit).map(|(config, _)| config)
+        self.prepare_edit(edit)
+            .map(|(config, _)| theme::resolve(&self.path, config))
     }
 
     fn prepare_edit(&self, edit: ConfigEdit) -> Result<(Config, String), LoadError> {
@@ -293,17 +299,21 @@ fn apply_idle(document: &mut DocumentMut, settings: IdleSettings) {
 }
 
 fn apply_desktop_preferences(document: &mut DocumentMut, preferences: &DesktopPreferences) {
-    if !document
-        .get("appearance")
-        .is_some_and(toml_edit::Item::is_table)
-    {
-        document["appearance"] = toml_edit::Item::Table(toml_edit::Table::new());
-    }
-    if !document.get("ui").is_some_and(toml_edit::Item::is_table) {
-        document["ui"] = toml_edit::Item::Table(toml_edit::Table::new());
+    for key in ["appearance", "ui", "accessibility"] {
+        if !document
+            .get(key)
+            .is_some_and(toml_edit::Item::is_table_like)
+        {
+            document[key] = toml_edit::Item::Table(toml_edit::Table::new());
+        }
     }
 
     let appearance = &mut document["appearance"];
+    if let Some(name) = &preferences.theme {
+        appearance["theme"] = toml_edit::value(name.as_str());
+    } else if let Some(table) = appearance.as_table_like_mut() {
+        table.remove("theme");
+    }
     appearance["color_scheme"] = toml_edit::value(match preferences.color_scheme {
         ColorScheme::System => "system",
         ColorScheme::Dark => "dark",
@@ -311,7 +321,7 @@ fn apply_desktop_preferences(document: &mut DocumentMut, preferences: &DesktopPr
     });
     if let Some(accent) = preferences.accent_color {
         appearance["accent_color"] = toml_edit::value(accent.to_hex());
-    } else if let Some(table) = appearance.as_table_mut() {
+    } else if let Some(table) = appearance.as_table_like_mut() {
         table.remove("accent_color");
     }
     appearance["contrast"] = toml_edit::value(match preferences.contrast {
@@ -322,7 +332,7 @@ fn apply_desktop_preferences(document: &mut DocumentMut, preferences: &DesktopPr
     let power = preferences.material_power;
     if power == MaterialPowerPolicy::default() {
         // The defaults are implicit: an untouched policy leaves no table.
-        if let Some(table) = appearance.as_table_mut() {
+        if let Some(table) = appearance.as_table_like_mut() {
             table.remove("material_power");
         }
     } else {
@@ -331,7 +341,11 @@ fn apply_desktop_preferences(document: &mut DocumentMut, preferences: &DesktopPr
         table["low_battery"] = toml_edit::value(power.low_battery.as_str());
         table["low_battery_percent"] = toml_edit::value(i64::from(power.low_battery_percent));
         table["power_saver"] = toml_edit::value(power.power_saver.as_str());
-        appearance["material_power"] = toml_edit::Item::Table(table);
+        appearance["material_power"] = if appearance.is_inline_table() {
+            toml_edit::value(table.into_inline_table())
+        } else {
+            toml_edit::Item::Table(table)
+        };
     }
     appearance["font_name"] = toml_edit::value(preferences.font_name.as_str());
     appearance["monospace_font_name"] = toml_edit::value(preferences.monospace_font_name.as_str());
@@ -343,15 +357,15 @@ fn apply_desktop_preferences(document: &mut DocumentMut, preferences: &DesktopPr
     ui["cursor_theme"] = toml_edit::value(preferences.cursor_theme.as_str());
     ui["cursor_size"] = toml_edit::value(i64::from(preferences.cursor_size));
 
-    if !document
-        .get("accessibility")
-        .is_some_and(toml_edit::Item::is_table)
-    {
-        document["accessibility"] = toml_edit::Item::Table(toml_edit::Table::new());
-    }
     let a11y = &mut document["accessibility"];
-    if !a11y.get("visual").is_some_and(toml_edit::Item::is_table) {
-        a11y["visual"] = toml_edit::Item::Table(toml_edit::Table::new());
+    for key in ["visual", "keyboard", "screen_reader"] {
+        if !a11y.get(key).is_some_and(toml_edit::Item::is_table_like) {
+            a11y[key] = if a11y.is_inline_table() {
+                toml_edit::value(toml_edit::InlineTable::new())
+            } else {
+                toml_edit::Item::Table(toml_edit::Table::new())
+            };
+        }
     }
     a11y["visual"]["zoom_factor"] =
         toml_edit::value(f64::from(preferences.accessibility.visual.zoom_factor));
@@ -367,9 +381,6 @@ fn apply_desktop_preferences(document: &mut DocumentMut, preferences: &DesktopPr
             DaltonismMode::Tritanopia => "tritanopia",
         });
 
-    if !a11y.get("keyboard").is_some_and(toml_edit::Item::is_table) {
-        a11y["keyboard"] = toml_edit::Item::Table(toml_edit::Table::new());
-    }
     a11y["keyboard"]["sticky_keys"] =
         toml_edit::value(preferences.accessibility.keyboard.sticky_keys);
     a11y["keyboard"]["slow_keys_ms"] =
@@ -377,12 +388,6 @@ fn apply_desktop_preferences(document: &mut DocumentMut, preferences: &DesktopPr
     a11y["keyboard"]["bounce_keys_ms"] =
         toml_edit::value(i64::from(preferences.accessibility.keyboard.bounce_keys_ms));
 
-    if !a11y
-        .get("screen_reader")
-        .is_some_and(toml_edit::Item::is_table)
-    {
-        a11y["screen_reader"] = toml_edit::Item::Table(toml_edit::Table::new());
-    }
     a11y["screen_reader"]["enabled"] =
         toml_edit::value(preferences.accessibility.screen_reader.enabled);
 }
@@ -816,28 +821,70 @@ impl FileStamp {
 #[derive(Debug)]
 pub struct ReloadWatcher {
     last: Option<FileStamp>,
+    theme: Option<(PathBuf, Option<FileStamp>)>,
 }
 
 impl ReloadWatcher {
-    /// Capture the file's current state. An absent file has no baseline.
+    /// Sample each file before reading it. Replacements during startup or
+    /// reload then invalidate this baseline on the next probe. Even an
+    /// invalid document gets a baseline so diagnostics fire once per edit.
+    pub fn load(path: &Path) -> (Self, Result<Option<Config>, LoadError>) {
+        let (watcher, document) = Self::capture(path);
+        (
+            watcher,
+            document.map(|cfg| cfg.map(|cfg| theme::resolve(path, cfg))),
+        )
+    }
+
+    /// Capture a baseline without decoding the external palette.
     pub fn at(path: &Path) -> Self {
-        Self {
-            last: FileStamp::at(path),
-        }
+        Self::capture(path).0
+    }
+
+    fn capture(path: &Path) -> (Self, Result<Option<Config>, LoadError>) {
+        let last = FileStamp::at(path);
+        let document = parse::read_document(path);
+        let name = document
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .and_then(|cfg| cfg.appearance.theme.as_deref());
+        (Self::new(path, last, name), document)
+    }
+
+    fn new(path: &Path, last: Option<FileStamp>, name: Option<&str>) -> Self {
+        let theme = name
+            .filter(|name| tessera_theme::builtin(name).is_none())
+            .map(|name| {
+                let file = theme::path(path, name);
+                let stamp = FileStamp::at(&file);
+                (file, stamp)
+            });
+        Self { last, theme }
     }
 
     /// Check whether a prepared operation still refers to the tracked file.
     pub fn is_current(&self, path: &Path) -> bool {
         FileStamp::at(path) == self.last
+            && self
+                .theme
+                .as_ref()
+                .is_none_or(|(file, last)| FileStamp::at(file) == *last)
     }
 
     /// Consume a create, modify, replace, or delete transition.
     pub fn changed(&mut self, path: &Path) -> bool {
-        let current = FileStamp::at(path);
-        if current == self.last {
-            return false;
+        if FileStamp::at(path) != self.last {
+            *self = Self::at(path);
+            return true;
         }
-        self.last = current;
-        true
+        if let Some((file, last)) = &mut self.theme {
+            let current = FileStamp::at(file);
+            if *last != current {
+                *last = current;
+                return true;
+            }
+        }
+        false
     }
 }

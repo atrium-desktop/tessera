@@ -1,17 +1,17 @@
 # Token Pipeline
 
-Status: **Partial**.
-
-The current token source is handwritten Rust in `tessera-design`. Its
-`build.rs` only propagates native-library runtime paths for tests; it does not
-generate design tokens. No Style Dictionary or parallel JSON token source is
-authoritative today.
+Bundled color inputs live in [theme files](../../../../crates/tessera-theme/themes/).
+The `tessera-theme` build script validates them in filename order and emits
+a typed catalog and Settings presets into Cargo's build directory. Custom
+files pass through the same decoder at runtime. Product surface mappings,
+shape, type and material tokens live in `tessera-design`.
 
 ## Current flow
 
 | Stage | Owner | Contract |
 |------|-------|----------|
-| Color definition | `tessera-design::colors` | Semantic color roles and literal values for every appearance |
+| Color inputs and resolution | `tessera-theme` | Two variants, status defaults, accent override and contrast targets |
+| Product colors | `tessera-design::colors` | Surface mappings, fixed identity colors and scene paints |
 | Non-color definition | `tessera-design::tokens` | Shape, material, typography, and presentation policy |
 | Composition | `tessera-design::themes` and `materials` | Pure factories that convert roles into `optics-ui` options |
 | Reuse | `tessera-shell::widgets` and `tessera-settings::kit` | Shared component metrics and composition |
@@ -43,26 +43,15 @@ A token definition records:
 5. Update the relevant foundation and component documentation.
 6. Review both appearances, supported scales, and accessibility states.
 
-## Generation boundary
+## Verification
 
-A generated pipeline becomes useful when another runtime or design tool needs
-the same contract. At that point one neutral source may feed Rust through
-`build.rs` and external formats through a tool such as Style Dictionary.
-Adopting that flow requires a separate architectural decision that defines
-the sole editable source, deterministic output, schema validation, and
-checked-in versus build-only artifacts.
+Run `cargo test -p tessera-theme` for decoder and contrast tests.
+Run `cargo run -p xtask -- check-boundaries` to check dependency edges
+and direct color literals in Design, Settings, Shell, Shell Client and Lock.
+The source check flags calls to `Color::rgb`, `Color::rgba` and
+`Color::from_raw` with a literal first argument outside the design color
+module. Review computed colors separately.
 
-Until then, adding JSON beside Rust would create two sources of truth and is
-not allowed. `build.rs` must also remain deterministic, offline, and free of
-machine-specific output.
-
-## Adoption work
-
-- Inventory repeated visual literals outside `tessera-design` and classify them
-  as shared roles or owner-local values.
-- Add deprecation guidance for renamed tokens.
-- Define export requirements before selecting a cross-platform token format.
-- Extend the color-literal guard from `tessera-design` to consuming UI crates
-  with explicit exceptions for source-owned media and protocol values.
-
-See [ADR-0046](../../../adr/0046-design-system-crate.md).
+See the [theme guide](../../../../crates/tessera-theme/README.md) for
+the gallery command and [ADR-0046](../../../adr/0046-design-system-crate.md)
+for the design crate boundary.

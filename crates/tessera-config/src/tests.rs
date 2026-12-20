@@ -460,6 +460,36 @@ fn desktop_preferences_reject_invalid_values_at_parse_time() {
 }
 
 #[test]
+fn editing_inline_preferences_preserves_ui_policy_and_clears_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        r##"schema_version = 2
+ui = { window_decorations = "client-side" }
+appearance = { theme = "forest", accent_color = "#123456" }
+accessibility = { visual = { high_contrast = true } }
+"##,
+    )
+    .unwrap();
+    let store = ConfigStore::new(&path);
+    let mut preferences = DesktopPreferences::default();
+    preferences.material_power.low_battery_percent = 17;
+    for preferences in [preferences, DesktopPreferences::default()] {
+        let commit = store
+            .apply_snapshot(ConfigEdit::SetDesktopPreferences {
+                preferences: preferences.clone(),
+            })
+            .unwrap();
+        assert_eq!(commit.config.desktop_preferences(), preferences);
+        assert_eq!(
+            commit.config.ui.window_decorations,
+            tessera_desktop::window::DecorationPolicy::ClientSide
+        );
+    }
+}
+
+#[test]
 fn config_store_persists_desktop_preferences_without_losing_ui_policy() {
     let path = temp_config_path("desktop-preferences");
     std::fs::write(
@@ -472,6 +502,7 @@ fn config_store_persists_desktop_preferences_without_losing_ui_policy() {
     .unwrap();
     let preferences = DesktopPreferences {
         color_scheme: ColorScheme::Light,
+        theme: None,
         accent_color: Some(AccentColor {
             red: 51,
             green: 102,

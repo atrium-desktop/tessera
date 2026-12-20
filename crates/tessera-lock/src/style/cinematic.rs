@@ -289,7 +289,7 @@ impl StylePainter for CinematicPainter {
         };
         if let Some((message, error)) = status {
             let color = if error {
-                Color::rgba(255, 174, 168, 255)
+                self.visual.palette.error
             } else {
                 palette_muted(self.visual.palette)
             };

@@ -47,6 +47,7 @@ layer boundaries are prohibited.
 ├─────────────────────────────────────────────────────────────────┤
 │  Layer 1: Axiomatic Primitives                                  │
 │  - Physical values: `tessera-primitives`                        │
+│  - Color definitions and resolution: `tessera-theme`             │
 │  - Locale negotiation: `tessera-i18n`                           │
 │  - Native telemetry: `tessera-telemetry`                        │
 └─────────────────────────────────────────────────────────────────┘
@@ -58,6 +59,15 @@ tables are generated from its locale catalogs by `xtask i18n` (ADR-0283), but it
 remains an ordinary typed crate with no build script and no dependencies.
 `tessera-test-support` is test-only shared infrastructure and is never linked by
 production binaries.
+
+`tessera-theme` validates bundled and external palettes with one schema.
+`tessera-config` resolves file references and samples each file before
+reading it. The compositor hands the startup baseline to the configuration
+worker so edits during backend initialization remain visible. On reload,
+a broken theme keeps the previous palette while valid preference changes
+still apply. The [Settings snapshot](../reference/ipc.md) carries both
+variants to clients. Only the identifier is editable. `tessera-design`
+maps the [semantic colors](design/foundations/color.md) to Optics surfaces.
 
 ---
 

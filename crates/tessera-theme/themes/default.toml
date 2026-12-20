@@ -1,0 +1,19 @@
+schema_version = 1
+
+[dark]
+accent = "#669CFF"
+background = "#191C28"
+surface = "#1E1E22"
+foreground = "#F4F6FC"
+success = "#40D268"
+warning = "#FFA626"
+danger = "#FF4854"
+
+[light]
+accent = "#2B65E8"
+background = "#F3F5F9"
+surface = "#F6F6F8"
+foreground = "#1D212C"
+success = "#147C38"
+warning = "#A55300"
+danger = "#D22837"

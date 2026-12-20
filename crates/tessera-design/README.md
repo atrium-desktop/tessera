@@ -5,12 +5,12 @@ chrome components on top of optics-ui.
 
 ## Responsibilities
 
-- Centralize literal product colors in `colors` and expose semantic
+- Map opaque roles from `tessera-theme` to Optics in `colors` and expose
   `ProductColors`, `ControlCenterColors`, `SceneColors`, and `DockColors` roles.
 - Define radii, stroke widths, the chrome type scale, and role-based
   presentation policies in `tokens`.
 - Own the scheme palettes for chrome surfaces, the compositor scene (clear
-  colors, scrims, glass tint), and the scheme-invariant dock palette.
+  colors, scrims, glass tint), and the dock palette.
 - Build optics-ui themes for shared product surfaces, including theme-wide alpha
   fades for entry/exit motion.
 - Build data-only material options (`surface`, `panel`, `popover`,
@@ -26,7 +26,7 @@ chrome components on top of optics-ui.
 
 ## Boundaries
 
-The crate depends only on optics-ui and contains no rendering calls, input
+The crate uses tessera-theme, tessera-desktop and optics-ui. It contains no rendering calls, input
 handling, retained UI state, or application intents. Generic widget and
 layout capabilities belong in optics-ui. Component-specific geometry, state, and
 behavior stay in the owning chrome crate.

@@ -1,7 +1,6 @@
 //! Serialized configuration disk work. The frame owner only polls completions.
 use std::{
     os::fd::OwnedFd,
-    path::PathBuf,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
@@ -31,6 +30,12 @@ pub(super) struct PreparedSettings {
     pub durability_warning: Option<String>,
 }
 
+/// Transfer the startup baseline to the worker without re-reading the files.
+pub(super) struct ConfigSource {
+    pub(super) store: ConfigStore,
+    pub(super) watcher: ReloadWatcher,
+}
+
 pub(super) struct ConfigWorker {
     requests: Option<mpsc::SyncSender<ConfigWork>>,
     completions: mpsc::Receiver<ConfigCompletion>,
@@ -39,30 +44,29 @@ pub(super) struct ConfigWorker {
 }
 
 impl ConfigWorker {
-    pub(super) fn spawn(path: Option<PathBuf>, wake: Arc<OwnedFd>) -> Self {
+    pub(super) fn spawn(source: Option<ConfigSource>, wake: Arc<OwnedFd>) -> Self {
         let (requests, jobs) = mpsc::sync_channel(1);
         let (finished, completions) = mpsc::channel();
-        let requests = if let Some(path) = path {
-            // Capture the baseline before any settings request is admitted.
-            let mut watcher = ReloadWatcher::at(&path);
-            let store = ConfigStore::new(path);
+        let requests = if let Some(ConfigSource { store, mut watcher }) = source {
             match std::thread::Builder::new()
                 .name("tessera-config".into())
                 .spawn(move || {
                     super::sched::mark_background();
                     while let Ok(job) = jobs.recv() {
-                        let completion =
-                            match job {
-                                ConfigWork::Probe if watcher.changed(store.path()) => {
-                                    ConfigCompletion::Reload(
-                                        store.load().map_err(|error| error.to_string()),
-                                    )
-                                }
-                                ConfigWork::Probe => ConfigCompletion::Unchanged,
-                                ConfigWork::Edit { edit, mode } => ConfigCompletion::Edit(
-                                    edit_config(&store, &mut watcher, edit, mode),
-                                ),
-                            };
+                        let completion = match job {
+                            ConfigWork::Probe if !watcher.is_current(store.path()) => {
+                                let (next, result) = ReloadWatcher::load(store.path());
+                                watcher = next;
+                                ConfigCompletion::Reload(result.map_err(|error| error.to_string()))
+                            }
+                            ConfigWork::Probe => ConfigCompletion::Unchanged,
+                            ConfigWork::Edit { edit, mode } => ConfigCompletion::Edit(edit_config(
+                                &store,
+                                &mut watcher,
+                                edit,
+                                mode,
+                            )),
+                        };
                         if finished.send(completion).is_err() {
                             return;
                         }
@@ -187,11 +191,15 @@ mod tests {
     use std::os::fd::{AsRawFd, FromRawFd};
     use tessera_desktop::{output::DisplayTopology, settings::DisplaySettings};
 
-    fn worker(path: PathBuf) -> (ConfigWorker, Arc<OwnedFd>) {
+    fn worker(path: std::path::PathBuf) -> (ConfigWorker, Arc<OwnedFd>) {
+        start(super::super::load_config(Some(&path)).1.unwrap())
+    }
+
+    fn start(source: ConfigSource) -> (ConfigWorker, Arc<OwnedFd>) {
         let raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
         assert!(raw >= 0);
         let wake = Arc::new(unsafe { OwnedFd::from_raw_fd(raw) });
-        (ConfigWorker::spawn(Some(path), Arc::clone(&wake)), wake)
+        (ConfigWorker::spawn(Some(source), Arc::clone(&wake)), wake)
     }
 
     fn completion(worker: &mut ConfigWorker, wake: &OwnedFd) -> ConfigCompletion {
@@ -208,6 +216,26 @@ mod tests {
             8
         );
         worker.poll().unwrap()
+    }
+
+    #[test]
+    fn first_probe_observes_edits_between_startup_and_worker_spawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let (config, source) = super::super::load_config(Some(&path));
+        assert!(config.is_none());
+        std::fs::write(&path, "schema_version = 2\n[appearance]\ntheme = 'forest'").unwrap();
+        let (mut worker, wake) = start(source.unwrap());
+        worker.submit(ConfigWork::Probe).unwrap();
+        let ConfigCompletion::Reload(Ok(Some(config))) = completion(&mut worker, &wake) else {
+            panic!("startup edit was lost");
+        };
+        assert!(config.appearance.resolved_theme.is_some());
+        worker.submit(ConfigWork::Probe).unwrap();
+        assert!(matches!(
+            completion(&mut worker, &wake),
+            ConfigCompletion::Unchanged
+        ));
     }
 
     #[test]

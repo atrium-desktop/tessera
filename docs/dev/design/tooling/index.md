@@ -8,7 +8,7 @@ and measurable adoption.
 
 | ID | Tooling area | Status | Scope |
 |----|--------------|--------|-------|
-| 5.1 | [Token Pipeline](token-pipeline.md) | Partial | Rust token source, generation boundary, and change workflow |
+| 5.1 | [Token Pipeline](token-pipeline.md) | Partial | Theme catalog, Rust token sources, and change workflow |
 | 5.2 | [Component Documentation](component-documentation.md) | Draft | Catalog, playground, and example state matrix |
 | 5.3 | [Quality and Metrics](quality-and-metrics.md) | Partial | Design lint, accessibility checks, visual tests, and coverage |
 

@@ -127,7 +127,9 @@ impl SettingsHost {
     }
 
     pub fn design(&self) -> &Design {
-        &self.design
+        self.modules
+            .preview_design(self.selected)
+            .unwrap_or(&self.design)
     }
 
     pub fn connection(&self) -> &Connection {
@@ -183,7 +185,7 @@ impl SettingsHost {
         {
             return;
         }
-        self.design = Design::for_scheme(snapshot.preferences.color_scheme);
+        self.design = Design::from_theme(&snapshot.preferences, snapshot.color_theme);
         self.modules.update_settings(&snapshot);
         self.snapshot = Some(snapshot);
         if !matches!(self.connection, Connection::ReadOnly { .. }) {
@@ -320,22 +322,12 @@ impl SettingsHost {
         self.search.as_str().into_owned()
     }
 
-    /// Whether the desktop asks for high contrast. The compositor honors
-    /// either preference, so the Settings window does too.
     pub fn high_contrast(&self) -> bool {
-        self.snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot.preferences.contrast == Contrast::High
-                || snapshot.preferences.accessibility.visual.high_contrast
-        })
+        self.design().contrast == Contrast::High
     }
 
     fn palette(&self) -> Palette {
-        let contrast = if self.high_contrast() {
-            Contrast::High
-        } else {
-            Contrast::Normal
-        };
-        Palette::for_design(&self.design, contrast)
+        Palette::for_design(self.design())
     }
 
     /// The window's canvas color, for the swapchain clear.

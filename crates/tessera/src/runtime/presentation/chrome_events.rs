@@ -19,18 +19,13 @@ impl CompositorRuntime<'_> {
             return;
         }
         if !self.backdrop.available() {
-            let scheme = design.scheme;
-            let contrast = design.contrast;
             log::warn!(
                 "appearance: material {} drawn as translucent (backdrop unavailable)",
                 design.material.as_str()
             );
             self.backdrop.release();
-            self.shell.set_appearance(
-                scheme,
-                tessera_desktop::settings::Material::Translucent,
-                contrast,
-            );
+            self.shell
+                .set_design(design.with_material(tessera_desktop::settings::Material::Translucent));
             // Settings explains it the way it explains every other ceiling.
             if let Some(resolution) = self.shell.material_resolution() {
                 self.shell

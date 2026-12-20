@@ -1,7 +1,7 @@
 # Surfaces
 
 Chrome surfaces pick one semantic `SurfaceRole` each. Every role resolves
-through the active `(ColorScheme, Material, Contrast)` triad in `tessera-design`
+through the active `Design` snapshot in `tessera-design`
 (ADR-0046, ADR-0252, ADR-0253) to a fill, an edge policy, a corner radius, and
 a scheme-tuned analytic elevation shadow. Components consume roles through
 `materials::surface`, `materials::popover`, `materials::canvas_panel`, and

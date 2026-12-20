@@ -26,7 +26,7 @@ for per-domain usage.
 | Command | Result |
 |---------|--------|
 | `tessera config` | Validate the standard XDG Tessera configuration file. |
-| `tessera config validate [path]` | Validate the current schema and every semantic invariant without contacting the compositor. |
+| `tessera config validate [path]` | Validate the configuration and any referenced [color theme](config.md#color-themes) offline. Missing or invalid theme files return a nonzero exit status. |
 | `tessera config migrate [path]` | Explicitly migrate a supported legacy schema after creating a durable, non-overwriting owner-only backup. |
 
 Migration preserves comments and refuses legacy ambient network or host-path

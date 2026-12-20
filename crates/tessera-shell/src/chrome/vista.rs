@@ -849,6 +849,11 @@ impl Chrome for Vista {
                                 ..Default::default()
                             })
                             .show(move |frame| {
+                                if hovered {
+                                    frame.push_style(
+                                        optics_ui::Style::new().with_fg(colors.on_accent),
+                                    );
+                                }
                                 frame.heading(&label, 3);
                                 frame.label_with(
                                     status,
@@ -864,6 +869,9 @@ impl Chrome for Vista {
                                         ..Default::default()
                                     },
                                 );
+                                if hovered {
+                                    frame.pop_style();
+                                }
                             });
                     },
                 );
@@ -909,7 +917,7 @@ impl Chrome for Vista {
                 rect.w += 2.0 * outset;
                 rect.h += 2.0 * outset;
                 let border = if window.read_only && !high {
-                    Color::rgba(192, 157, 86, 255)
+                    colors.read_only_border
                 } else if high {
                     colors.application_text
                 } else {
@@ -1024,13 +1032,15 @@ impl Chrome for Vista {
                 ),
                 |frame| {
                     frame.centered(ghost.w, ghost.h, |frame| {
+                        frame.push_style(optics_ui::Style::new().with_fg(colors.on_accent));
                         frame.label_with(
                             i18n.text(Message::MoveToInteractionDomain),
                             &optics_ui::LabelOpts {
                                 size: typography.footnote,
                                 ..Default::default()
                             },
-                        )
+                        );
+                        frame.pop_style();
                     });
                 },
             );

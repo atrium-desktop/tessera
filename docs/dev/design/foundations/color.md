@@ -1,24 +1,25 @@
 # Color System
 
-Status: **Adopted**, with accent and high-contrast variants still partial.
+Status: **Adopted**.
 
-The color system names product meaning rather than palette position. A
-component consumes roles such as application text, critical status, or menu
-hover; it does not select a numbered neutral or copy an RGBA literal.
+Components consume roles such as application text, critical status and menu hover.
 
 ## Ownership
 
-`tessera-design::colors` is the only production source of literal product
-colors inside `tessera-design`. `tessera-design::Design` combines those colors
-with shape, material, typography, and motion policy into complete dark and
-light snapshots.
+`tessera-theme` owns versioned theme definitions, validation, color conversion
+and opaque semantic roles. Its build script validates the bundled TOML files
+and generates a typed catalog. Custom files use the same decoder at runtime.
+`tessera-design` maps roles to Optics colors, adds product-specific constants
+in `colors` and combines material, typography, shape and motion in `Design`.
 
 | Type | Scope |
 |------|-------|
 | `ProductColors` | Shared application, chrome, interaction, and semantic roles |
 | `ControlCenterColors` | Scheme-adaptive solid Control Center hierarchy |
 | `SceneColors` | Compositor clear, scrim, and glass-tint roles |
-| `DockColors` | Scheme-invariant foreground colors painted inside Dock glass |
+| `DockColors` | Dock bodies, dividers and running indicators |
+| `LockColors` | Lock overlays, credential errors and avatar fallback |
+| `SettingsColors` | Settings canvas, navigation, cards and controls |
 
 Components consume the resolved `Design` or a scoped color type. They do not
 construct `optics-ui::Color` values for an adopted product role and do not select
@@ -91,15 +92,27 @@ Dark and light snapshots retain the same semantic role names. A component
 receives the resolved snapshot and does not branch on scheme to choose local
 colors. `ColorScheme::System` currently resolves to the dark snapshot.
 
-Desktop settings already carry an optional accent color and normal or high
-contrast preference. These values are not yet applied across the complete
-`Design` snapshot, so accent customization and a high-contrast palette remain
-partial and must not be advertised as complete design variants.
+The [theme configuration](../../../reference/config.md#color-themes) supplies
+opaque sRGB inputs. Only `tessera-config` resolves paths and watches files.
+`DesktopPreferences.theme` holds the writable identifier. The desktop publishes
+both variants in `SettingsSnapshot.color_theme` so clients can preview either
+scheme without filesystem access. `Design::from_theme` selects the variant,
+applies the explicit accent override and resolves effective contrast.
+`with_material` applies opacity from the opaque roles to avoid cumulative rounding.
+
+Tone adjustment uses OKLCH with chroma reduction for out-of-gamut colors.
+Contrast is measured on quantized sRGB pairs. Text, secondary text, status
+and accent ink target 4.5 to 1 in normal mode and 7 to 1 in high contrast.
+Focus and control boundaries target 3 to 1 and 4.5 to 1 respectively.
+Pair solid accent states with their own on-solid ink. Keep status hues
+independent of accent overrides. These guarantees cover tested opaque pairs.
+Translucent layers require separate checks over actual content.
 
 ## Usage rules
 
-- Keep product RGBA literals in `tessera-design::colors`. A source-scanning unit
-  test rejects literals that escape into another `tessera-design` module.
+- Keep theme inputs in TOML and fixed product paints in `tessera-design::colors`.
+  `cargo run -p xtask -- check-boundaries` scans Rust syntax for direct numeric color
+  constructors in Design, Shell, Shell Client, Settings and Lock.
 - Use semantic roles in Tessera-owned UI. Source media, protocol-defined values,
   debug visualization, and application identity colors remain with their
   authoritative owner and are not product color tokens.
@@ -108,7 +121,7 @@ partial and must not be advertised as complete design variants.
   continuous transition from a named base role.
 - Keep text and icons opaque enough to meet the contrast requirement on the
   resolved surface. Transparency is not a substitute for a muted role.
-- Use accent for action, status, or identity. Current selection on glass uses
+- Use accent for actions and dedicated roles for status and identity. Current selection on glass uses
   neutral optical focus, not a blue structural outline.
 - Validate both appearances over hostile bright, dark, and high-chroma
   backdrops when a surface is translucent.
@@ -131,11 +144,8 @@ stable product meaning and an identified consumer boundary.
 
 ## Adoption work
 
-- Map desktop accent and high-contrast preferences into semantic snapshots.
-- Add automated contrast checks for opaque pairs and reference-image checks
-  for adaptive materials.
-- Extend literal and token-consumer linting from `tessera-design` to all
-  Tessera-owned UI crates without flagging source-owned media values.
+- Check adaptive materials on live backdrops in addition to opaque CPU gallery tests.
+- Cover additional color constructors and token consumers in the UI lint.
 
 See [Accessibility](../guidelines/accessibility.md) for contrast and
 non-color requirements. The product-semantic vocabulary boundary is recorded

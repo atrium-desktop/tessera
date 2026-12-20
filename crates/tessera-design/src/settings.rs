@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn dark_planes_rise_from_canvas_to_control() {
-        let c = SettingsColors::for_design(&Design::dark(), Contrast::Normal);
+        let c = SettingsColors::for_design(&Design::dark());
         assert!(luma(c.canvas) < luma(c.rail));
         assert!(luma(c.rail) < luma(c.card));
         assert!(luma(c.card) < luma(c.control));
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn light_cards_lift_off_the_canvas() {
-        let c = SettingsColors::for_design(&Design::light(), Contrast::Normal);
+        let c = SettingsColors::for_design(&Design::light());
         assert!(c.light);
         assert!(luma(c.rail) < luma(c.canvas));
         assert!(luma(c.canvas) < luma(c.card));
@@ -213,7 +213,7 @@ mod tests {
         // rule; every precomputed boundary must stay opaque.
         for design in [Design::dark(), Design::light()] {
             for contrast in [Contrast::Normal, Contrast::High] {
-                let c = SettingsColors::for_design(&design, contrast);
+                let c = SettingsColors::for_design(&design.with_contrast(contrast));
                 for color in [
                     c.card_border,
                     c.divider,
@@ -236,8 +236,8 @@ mod tests {
     #[test]
     fn high_contrast_strengthens_edges_and_secondary_text() {
         for design in [Design::dark(), Design::light()] {
-            let normal = SettingsColors::for_design(&design, Contrast::Normal);
-            let high = SettingsColors::for_design(&design, Contrast::High);
+            let normal = SettingsColors::for_design(&design);
+            let high = SettingsColors::for_design(&design.with_contrast(Contrast::High));
             let card = luma(normal.card);
             assert!((luma(high.divider) - card).abs() > (luma(normal.divider) - card).abs());
             let text = luma(normal.text);

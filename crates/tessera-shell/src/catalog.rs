@@ -3,6 +3,11 @@
 //! icon cache whose borrowed handles chrome draws from. The compositor and the
 //! shell process each own one cache on their own device.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 /// Decoded application-icon textures shared with chrome. `_images` owns the
 /// GPU textures; `map` keys raw pointers (borrowed from `_images`) by every
 /// `app_id` the entry might run as. The cache must outlive the shell:
@@ -394,10 +399,22 @@ pub fn decode_icons(
     icon_theme: &str,
     icon_scale: u32,
 ) -> Vec<DecodedIcon> {
+    decode_icons_until(apps, icon_theme, icon_scale, &AtomicBool::new(false))
+}
+
+fn decode_icons_until(
+    apps: &[tessera_desktop::app::Entry],
+    icon_theme: &str,
+    icon_scale: u32,
+    stopping: &AtomicBool,
+) -> Vec<DecodedIcon> {
     let mut decoded = decode_builtin_icons(icon_scale);
     let extent = icon_raster_extent(icon_scale);
 
     for entry in apps {
+        if stopping.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
         let Some(path) = &entry.icon_path else {
             continue;
         };
@@ -426,6 +443,9 @@ pub fn decode_icons(
         symbolic_names.push(format!("battery-level-{level}-charging-symbolic"));
     }
     for name in symbolic_names {
+        if stopping.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
         let Some(path) = tessera_launch_services::resolve_icon_scaled(
             &name,
             Some(icon_theme),
@@ -493,8 +513,24 @@ pub struct ScanResult {
 /// A worker thread that enumerates applications and decodes their icons off
 /// the render thread, reporting a result only when something changed.
 pub struct Scanner {
-    requests: std::sync::mpsc::Sender<ScanRequest>,
+    requests: Option<std::sync::mpsc::Sender<ScanRequest>>,
+    stopping: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
     results: std::sync::mpsc::Receiver<ScanResult>,
+}
+
+impl Drop for Scanner {
+    fn drop(&mut self) {
+        // Native SVG rasterization must finish before process exit runs
+        // Cairo/Pixman destructors. Wake an idle worker and cancel queued work.
+        self.stopping.store(true, Ordering::Relaxed);
+        drop(self.requests.take());
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            log::warn!("application scanner terminated unexpectedly");
+        }
+    }
 }
 
 impl Scanner {
@@ -507,7 +543,9 @@ impl Scanner {
     ) -> std::io::Result<Scanner> {
         let (requests, inbox) = std::sync::mpsc::channel::<ScanRequest>();
         let (results_tx, results) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&stopping);
+        let worker = std::thread::Builder::new()
             .name("tessera-app-scan".into())
             .spawn(move || {
                 on_start();
@@ -517,6 +555,9 @@ impl Scanner {
                     IconSnapshot,
                 )> = None;
                 while let Ok(mut request) = inbox.recv() {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
                     // Only the newest request matters.
                     request = inbox.try_iter().last().unwrap_or(request);
                     let apps = application_catalog(&request.icon_theme, request.scale);
@@ -531,7 +572,11 @@ impl Scanner {
                     {
                         continue;
                     }
-                    let decoded = decode_icons(&apps, &request.icon_theme, request.scale);
+                    let decoded =
+                        decode_icons_until(&apps, &request.icon_theme, request.scale, &stop);
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
                     last = Some((request.clone(), apps.clone(), snapshot.clone()));
                     let result = ScanResult {
                         icon_theme: request.icon_theme,
@@ -546,12 +591,19 @@ impl Scanner {
                     wake();
                 }
             })?;
-        Ok(Scanner { requests, results })
+        Ok(Scanner {
+            requests: Some(requests),
+            results,
+            stopping,
+            worker: Some(worker),
+        })
     }
 
     /// Ask for a scan. Unchanged results are not reported.
     pub fn request(&self, request: ScanRequest) {
-        let _ = self.requests.send(request);
+        if let Some(requests) = &self.requests {
+            let _ = requests.send(request);
+        }
     }
 
     /// The next changed result, if one is ready.
@@ -563,6 +615,28 @@ impl Scanner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropping_scanner_waits_for_worker_exit() {
+        // The wake closure owns the last sender for the lifetime of the worker.
+        let (sender, receiver) = std::sync::mpsc::channel::<()>();
+        let scanner = Scanner::spawn(
+            || {},
+            move || {
+                let _ = &sender;
+            },
+        )
+        .unwrap();
+        scanner.request(ScanRequest {
+            icon_theme: "default".into(),
+            scale: 1,
+        });
+        drop(scanner);
+        assert_eq!(
+            receiver.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
+    }
 
     fn app(id: &str) -> tessera_desktop::app::Entry {
         tessera_desktop::app::Entry {

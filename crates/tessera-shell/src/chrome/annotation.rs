@@ -467,22 +467,21 @@ impl ScreenAnnotation {
     fn render_texts(&self, frame: &mut Frame) {
         let original_theme = frame.theme();
         for (idx, note) in self.texts.iter().enumerate() {
-            Self::render_one_text(
+            self.render_one_text(
                 frame,
                 &format!("tessera-annotation-text-{idx}"),
                 note.position,
                 note.color,
                 &note.text,
-                false,
             );
         }
         if let Some(draft) = &self.active_text {
-            Self::render_active_draft(frame, draft);
+            self.render_active_draft(frame, draft);
         }
         frame.set_theme(original_theme);
     }
 
-    fn render_active_draft(frame: &mut Frame, draft: &ActiveTextDraft) {
+    fn render_active_draft(&self, frame: &mut Frame, draft: &ActiveTextDraft) {
         let full = draft.field.text();
         let raw_cursor = draft.field.cursor_byte().min(full.len());
         let cursor = if full.is_char_boundary(raw_cursor) {
@@ -514,8 +513,8 @@ impl ScreenAnnotation {
             draft.color[3],
         );
         let opts = LayoutOpts {
-            bg: Color::rgba(14, 18, 26, 215),
-            border: Color::rgba(235, 245, 255, 210),
+            bg: self.design.colors.application_surface.with_alpha(215),
+            border: self.design.colors.application_text.with_alpha(210),
             border_width: 1.0,
             corner_radii: CornerRadii::uniform(8.0),
             ..materials::surface_layout()
@@ -553,20 +552,15 @@ impl ScreenAnnotation {
     }
 
     fn render_one_text(
+        &self,
         frame: &mut Frame,
         id: &str,
         position: (f32, f32),
         color: [u8; 4],
         text: &str,
-        editing: bool,
     ) {
-        let display_text = if editing {
-            format!("{text}|")
-        } else {
-            text.to_owned()
-        };
         let font_size = 18.0;
-        let metrics = frame.measure_text(&display_text, font_size);
+        let metrics = frame.measure_text(text, font_size);
         let pad_x = 10.0;
         let pad_y = 6.0;
         let rect = UiRect {
@@ -576,12 +570,8 @@ impl ScreenAnnotation {
             h: (metrics.height + pad_y * 2.0).max(30.0),
         };
         let fg = Color::rgba(color[0], color[1], color[2], color[3]);
-        let bg = Color::rgba(14, 18, 26, if editing { 215 } else { 175 });
-        let border = if editing {
-            Color::rgba(235, 245, 255, 210)
-        } else {
-            Color::rgba(color[0], color[1], color[2], 120)
-        };
+        let bg = self.design.colors.application_surface.with_alpha(175);
+        let border = Color::rgba(color[0], color[1], color[2], 120);
         let opts = LayoutOpts {
             bg,
             border,
@@ -602,7 +592,7 @@ impl ScreenAnnotation {
                 })
                 .show(|frame| {
                     frame.label_with(
-                        &display_text,
+                        text,
                         &optics_ui::LabelOpts {
                             size: font_size,
                             ..Default::default()
@@ -629,8 +619,8 @@ impl ScreenAnnotation {
         self.toolbar_rect = rect;
 
         let panel_opts = LayoutOpts {
-            bg: Color::rgba(16, 20, 28, 228),
-            border: Color::rgba(225, 238, 255, 72),
+            bg: self.design.colors.application_surface.with_alpha(228),
+            border: self.design.colors.application_text.with_alpha(72),
             border_width: 1.0,
             corner_radii: CornerRadii::uniform(TOOLBAR_HEIGHT * 0.5),
             ..materials::surface_layout()
@@ -678,9 +668,9 @@ impl ScreenAnnotation {
                                 .with_bg_hover(swatch_col)
                                 .with_bg_pressed(swatch_col)
                                 .with_border(if selected {
-                                    Color::rgba(255, 255, 255, 245)
+                                    self.design.colors.application_text.with_alpha(245)
                                 } else {
-                                    Color::rgba(255, 255, 255, 64)
+                                    self.design.colors.application_text.with_alpha(64)
                                 })
                                 .with_border_width(if selected { 2.0 } else { 1.0 })
                                 .with_corner_radius(SWATCH_SIZE * 0.5)

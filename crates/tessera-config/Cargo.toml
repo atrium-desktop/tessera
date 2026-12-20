@@ -9,6 +9,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+tessera-theme.workspace = true
 tessera-desktop.workspace = true
 tessera-network.workspace = true
 tessera-primitives.workspace = true

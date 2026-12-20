@@ -4,6 +4,7 @@
 //! Edges come from `cargo metadata`, so renamed, platform-specific, build, and
 //! dev dependencies are all seen exactly as Cargo resolves them.
 
+mod colors;
 use crate::error::{Context, Result, bail};
 use crate::workspace::{self, Package};
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,6 +72,7 @@ fn violations(packages: &[Package], policy: &Policy) -> BTreeSet<String> {
 }
 
 pub fn run() -> Result<()> {
+    colors::check()?;
     let policy_path = workspace::xtask_path("dependency-policy.toml");
     let policy: Policy = toml::from_str(
         &std::fs::read_to_string(&policy_path)

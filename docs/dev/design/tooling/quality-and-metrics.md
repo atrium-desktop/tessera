@@ -13,8 +13,8 @@ catalog, or token-coverage report.
 |-----|---------|----------------|
 | Token invariant tests | Preserve role values and cross-appearance relationships | Adopted in `tessera-design` |
 | Component behavior tests | Preserve geometry, motion, and interaction calculations | Partial across `tessera-shell`, `tessera-settings`, and `optics-ui` |
-| Design lint | Reject literals or variants that bypass an adopted role | Not implemented |
-| Accessibility tests | Check semantics, keyboard paths, focus, targets, and contrast | Partial and mostly manual |
+| Design lint | Reject literals or variants that bypass an adopted role | Partial via the [color literal check](token-pipeline.md#verification) |
+| Accessibility tests | Check semantics, keyboard paths, focus, targets, and contrast | Opaque contrast tests in `tessera-theme`, manual review for translucent surfaces |
 | Visual regression | Compare deterministic component and material scenarios | Material-specific harnesses only |
 | Localization layout tests | Exercise expansion, CJK, RTL, and text scale | Partial; RTL unavailable |
 
@@ -44,8 +44,7 @@ is explicit. “Looks close enough” is not a waiver reason.
 ## Initial automation work
 
 - Generate a literal and token-consumer inventory for Tessera-owned UI.
-- Add semantic contrast tests for opaque role pairs and backdrop scenario
-  tests for translucent text surfaces.
+- Add backdrop scenario tests for translucent text surfaces.
 - Add keyboard and focus tests to shared component scenarios.
 - Build deterministic native catalog captures before enforcing visual diffs.
 - Report missing localization keys and unsupported catalog states in CI.

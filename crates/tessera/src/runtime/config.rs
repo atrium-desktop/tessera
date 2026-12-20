@@ -83,6 +83,7 @@ pub(super) fn material_ceilings(
 pub(super) fn apply_appearance(
     shell: &mut tessera_shell::Shell,
     preferences: &tessera_desktop::settings::DesktopPreferences,
+    config: Option<&tessera_config::Config>,
 ) -> bool {
     let resolved = tessera_desktop::settings::resolve_material(
         preferences.material,
@@ -103,9 +104,9 @@ pub(super) fn apply_appearance(
     }
     shell.set_material_resolution(resolved);
     shell.set_appearance(
-        preferences.color_scheme,
+        preferences,
+        config.and_then(|c| c.appearance.resolved_theme),
         resolved.effective,
-        preferences.effective_contrast(),
     );
     changed
 }
@@ -315,10 +316,18 @@ pub(super) fn screenshot_path(dir: &std::path::Path) -> String {
 /// Load the configuration from `path`, logging diagnostics on failure.
 /// `None` (no path, or a file that does not exist) means "use built-in
 /// defaults" and is not an error.
-pub(super) fn load_config(path: Option<&std::path::Path>) -> Option<tessera_config::Config> {
-    let path = path?;
-    match tessera_config::load(path) {
+pub(super) fn load_config(
+    path: Option<&std::path::Path>,
+) -> (Option<tessera_config::Config>, Option<ConfigSource>) {
+    let Some(path) = path else {
+        return (None, None);
+    };
+    let (watcher, result) = tessera_config::ReloadWatcher::load(path);
+    let config = match result {
         Ok(Some(c)) => {
+            if let Some(error) = &c.appearance.theme_error {
+                log::warn!("theme: {error}; using default colors");
+            }
             log::info!("config: loaded {}", path.display());
             Some(c)
         }
@@ -335,11 +344,17 @@ pub(super) fn load_config(path: Option<&std::path::Path>) -> Option<tessera_conf
             log::warn!("config: using built-in defaults");
             None
         }
-    }
+    };
+    (
+        config,
+        Some(ConfigSource {
+            store: tessera_config::ConfigStore::new(path),
+            watcher,
+        }),
+    )
 }
 
-/// Re-load `path` and, on success, swap in the new config and rebuild the
-/// keymap and gesture map. On failure, keep the previous config and maps.
+/// Install a validated snapshot and rebuild the keymap and gesture map.
 pub(super) fn apply_config_snapshot(
     config: Option<&tessera_config::Config>,
     keymap: &mut tessera_desktop::keybind::Keymap,
@@ -357,7 +372,7 @@ pub(super) fn apply_config_snapshot(
         server.set_minimize_animation(c.dock.minimize_animation);
         shell.set_reduced_motion(preferences.reduced_motion);
         server.set_reduced_motion(preferences.reduced_motion);
-        apply_appearance(shell, &preferences);
+        apply_appearance(shell, &preferences, config);
         server.set_decoration_policy(c.ui.window_decorations);
         server.set_output_policies(c.output_policies());
         server.set_display_topology(c.display_topology());
@@ -368,7 +383,7 @@ pub(super) fn apply_config_snapshot(
         server.set_minimize_animation(tessera_desktop::dock::MinimizeAnimationStyle::default());
         shell.set_reduced_motion(preferences.reduced_motion);
         server.set_reduced_motion(preferences.reduced_motion);
-        apply_appearance(shell, &preferences);
+        apply_appearance(shell, &preferences, config);
         server.set_decoration_policy(tessera_desktop::window::DecorationPolicy::default());
         server.set_output_policies(std::collections::HashMap::new());
         server.set_display_topology(tessera_desktop::output::DisplayTopology::default());

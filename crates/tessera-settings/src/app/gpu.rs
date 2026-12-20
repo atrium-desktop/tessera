@@ -259,10 +259,16 @@ impl RenderSurface {
                 .as_mut()
                 .is_some_and(|s| s.route(host, input))
             || self.panels.route_zones(host, input);
+        // Draft edits and navigation can change the preview during layout.
+        // Finish this frame with the original canvas and schedule the new
+        // palette even when the pointer stops moving or motion is reduced.
+        let background = host.background();
         self.ui.frame(input, |f| host.render(f, size, i18n));
+        let preview_changed = *host.design() != design;
 
         trace.built = trace.mark();
         if !force
+            && !preview_changed
             && !self.preview.dragging()
             && !self.panels.zones_dragging()
             && !gesture
@@ -278,7 +284,6 @@ impl RenderSurface {
         before_present();
         let mut frame = self.surface.begin_frame()?;
         trace.acquired = trace.mark();
-        let background = host.background();
         let session = self.canvas.begin_session(
             &mut frame,
             optics_gfx::CanvasPassOptions {
@@ -314,7 +319,7 @@ impl RenderSurface {
         submitted.present()?;
         self.ui.activate(&snapshot)?;
         Ok(FrameOutcome {
-            animating: animating || panel_active || self.ui.anim_pending(),
+            animating: preview_changed || animating || panel_active || self.ui.anim_pending(),
             cursor: self.ui.cursor_hint(),
         })
     }

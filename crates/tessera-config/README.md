@@ -15,7 +15,7 @@ live-reload detection for tessera.
   same-directory replacement.
 - Explicitly migrate supported legacy schemas while preserving comments and
   creating a durable, non-overwriting owner-only backup.
-- Detect file modification-time changes through `ReloadWatcher`.
+- Track file identity, length and modification time for the document and its selected custom theme.
 
 ## Boundaries
 
@@ -27,9 +27,10 @@ one worker, and applies successfully persisted state.
 
 ## Runtime Effect
 
-Loading is side-effect-free apart from reading the requested file. A missing
-file means built-in defaults; a failed reload leaves the caller's previous
-configuration intact. `ConfigStore::apply` performs one
+`Config::parse` checks the document without I/O. Loading also resolves the
+named theme. A missing main file selects defaults. An invalid main file
+fails the reload. A missing or invalid theme sets `appearance.theme_error`
+and leaves the remaining settings usable. `ConfigStore::apply` performs one
 read-modify-validate-write transaction: invalid input never replaces the
 existing file, and a successful write is flushed and atomically renamed into
 place.
@@ -46,10 +47,11 @@ if let Some(config) = store.load()? {
 }
 ```
 
-Poll `ReloadWatcher::changed` from the event loop before loading the file
-again. Submit concurrent edits through one serialized owner before calling
-`ConfigStore::apply`; the compositor's config-write worker is that owner in
-the desktop runtime.
+Use `ReloadWatcher::load` to obtain the startup baseline and load result
+together. Pass the baseline to the worker, poll `is_current` there, and
+refresh both values on changes. Keep the returned baseline even on errors
+to avoid repeating diagnostics. Serialize edits on that same worker and
+use the baseline returned by `ConfigStore::apply_snapshot` after a commit.
 
 Use `tessera config validate [path]` for an offline validation and
 `tessera config migrate [path]` for an explicit migration. The normal loader

@@ -59,7 +59,7 @@ implemented; deleting a local literal is not sufficient by itself.
    glass material (ADR-0252).
 3. **Concentric geometry.** Shapes nest with continuous rounded corners.
    A body's corner radius follows its component token, never a magic number.
-4. **One palette, two appearances.** A surface resolves its tone from the active
+4. **Each theme has light and dark variants.** A surface resolves its tone from the active
    appearance instead of carrying a fixed light or dark look.
 5. **Motion is part of the surface.** Springs, merges, and reveals are properties
    of the body itself, choreographed with its geometry.
@@ -85,7 +85,8 @@ implemented; deleting a local literal is not sufficient by itself.
 | Layer | Owner |
 |------|-------|
 | Generic drawing, widgets, layout, and input mechanics | Optics `optics-ui` and `gfx` |
-| Semantic surface roles, palettes, and material option factories | `tessera-design` |
+| Theme files, validation and semantic color resolution | `tessera-theme` |
+| Semantic surface roles and material option factories | `tessera-design` |
 | Composition of design values into a rendered frame | `tessera-shell` and its components |
 | Presentation, damage, and output | `tessera` (composition root) |
 

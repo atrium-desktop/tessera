@@ -99,6 +99,7 @@ impl CompositorRuntime<'_> {
                     && apply_appearance(
                         &mut self.shell,
                         &effective_desktop_preferences(self.config.as_ref()),
+                        self.config.as_ref(),
                     )
                 {
                     self.mark_compositor_chrome_dirty();
@@ -131,6 +132,9 @@ impl CompositorRuntime<'_> {
             && let Some(network_snapshot) = self.probes.network.try_snapshot()
         {
             self.probes.last_network_revision = net_rev;
+            if let Some(event) = self.feedback.observe_wifi(&network_snapshot) {
+                self.feedback_event(event, std::time::Instant::now());
+            }
             let mut network_changed = false;
             if network_snapshot.available {
                 if self.probes.system_status.wifi_enabled != network_snapshot.wifi_enabled {
@@ -191,6 +195,9 @@ impl CompositorRuntime<'_> {
             && let Some(bluetooth_snap) = self.probes.bluetooth.try_snapshot()
         {
             self.probes.last_bluetooth_revision = bt_rev;
+            if let Some(event) = self.feedback.observe_bluetooth(&bluetooth_snap) {
+                self.feedback_event(event, std::time::Instant::now());
+            }
             let mut bluetooth_changed = false;
             // Only the subsystem-owned fields reconcile here; `bluetooth_enabled`
             // comes from the host probe, matching how `wifi_enabled` is owned.

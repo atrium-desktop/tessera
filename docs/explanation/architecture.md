@@ -16,42 +16,18 @@ The current architecture is recorded by [ADR-0158](../adr/0158-clean-break-works
 
 ## Domain Topology & Dependency Flow
 
-Dependencies flow inward from the composition root and UI clients toward pure
-domain crates and axiomatic primitives (enforced by `cargo xtask check-boundaries`):
+The compositor and supervised shell client are separate binaries. Both use
+the shell library. The table shows selected direct Cargo dependencies.
+The complete policy lives in [the dependency manifest](../../xtask/dependency-policy.toml)
+and is checked by `cargo run -p xtask -- check-boundaries`.
 
-```text
-                    ┌──────────────────────────────┐
-                    │           tessera            │  [Composition Root & Supervision]
-                    │  (compositor / IPC / policy) │
-                    └──────┬───────────────┬───────┘
-                           │               │
-           ┌───────────────▼──┐         ┌──▼──────────────────────┐
-           │  tessera-shell   │         │    tessera-composite    │  [GPU Composition & Chrome]
-           │ (Optics UI host) │         │ (Vulkan / materials)    │
-           └───────┬──────────┘         └──────────┬──────────────┘
-                   │                               │
-      ┌────────────▼──────────┐         ┌──────────▼──────────────┐
-      │tessera-launch-services│         │    tessera-platform     │  [Host & Platform Adapters]
-      │ (XDG apps/icons/exec) │         │  (DRM/KMS/nested/evdev) │
-      └────────────┬──────────┘         └──────────┬──────────────┘
-                   │                               │
-      ┌────────────▼──────────┐         ┌──────────▼──────────────┐
-      │   tessera-wayland     │         │    tessera-authority    │  [Protocol & Authority]
-      │  (Wayland server)     │         │  (Grants / Leases)      │
-      └────────────┬──────────┘         └──────────┬──────────────┘
-                   │                               │
-                   └───────────────┬───────────────┘
-                                   ▼
-                    ┌──────────────────────────────┐
-                    │       tessera-desktop        │  [Pure Spatial Desktop State]
-                    │ (Windows / Workspaces / Rules)│
-                    └──────────────┬───────────────┘
-                                   ▼
-                    ┌──────────────────────────────┐
-                    │      tessera-primitives      │  [Axiomatic Primitives]
-                    │  (Geometry / Color / FourCC) │
-                    └──────────────────────────────┘
-```
+| Consumer | Direct dependencies | Responsibility |
+|---|---|---|
+| `tessera` | `tessera-wayland`, `tessera-platform`, `tessera-composite`, `tessera-shell` | Own the display, input, scene and compositor chrome |
+| `tessera-shell-client` | `tessera-wl-client`, `tessera-ipc`, `tessera-shell` | Present ordinary chrome and receive session state |
+| `tessera-shell` | `tessera-design`, `tessera-launch-services`, `tessera-desktop` | Compose components and application views |
+| `tessera-config` | `tessera-desktop`, `tessera-theme` | Load preferences and resolve named palettes |
+| `tessera-desktop` | `tessera-primitives`, `tessera-theme` | Define desktop state, policy and preference snapshots |
 
 ## Resource ownership
 
@@ -81,6 +57,10 @@ grants are owned by `xdg-desktop-portal-atrium` after explicit `PickConfirm` opt
 and audited or revoked from `tessera-settings`'s `Privacy` module over
 `org.atrium.Portal.ScreenCastPermissions`
 ([ADR-0328](../adr/0328-tiered-screencast-persistence-and-revocation.md)).
+
+Each host owns its application scanner. Dropping the scanner closes its
+request channel, cancels the remaining icon batch and joins the worker.
+This keeps SVG rasterization within the lifetime of the native libraries.
 
 ## Domain boundaries
 
