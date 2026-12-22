@@ -10,7 +10,8 @@ in [ADR-0031](../adr/0031-agent-as-scoped-ipc-client.md) and its
 follow-ons. The [computer-use roadmap](computer-use-roadmap.md) tracks the
 scoped observation and dispatch contract shipped in IPC 40–44
 ([ADR-0299](../adr/0299-delegating-interaction-groups.md),
-[ADR-0309](../adr/0309-reviewed-handoff-and-computer-use-recovery.md)).
+[ADR-0309](../adr/0309-reviewed-handoff-and-computer-use-recovery.md),
+currently at IPC 50).
 
 ## Where the Compositor Stops
 
@@ -31,7 +32,7 @@ The stack, from the rendering layer up:
 |-------|-------|-----------------|
 | Rendering and UI | gfx, optics-ui (out of tree) | Vulkan presentation; immediate-mode chrome drawing |
 | The domain | `tessera-primitives`, `tessera-desktop`, `tessera-authority` | Foundational primitives, desktop state, window placements, and authority |
-| The platform | `tessera-wayland`, `tessera-platform`, `tessera-composite`, `tessera-shell` | Wayland, presentation, and the chrome host |
+| The platform | `tessera-wayland`, `tessera-platform`, `tessera-composite`, `tessera-shell`, `tessera-shell-client` | Wayland, presentation, chrome host, and supervised shell process |
 | The seam | `tessera-protocol`, `tessera-ipc` | Versioned messages, transport, clients, and server admission |
 | IPC clients | any number, all equal | Native `tessera` commands, the agent, future bridges |
 | Platform adapter | `tessera-mcp` (separate process and crate) | Scoped Tessera tools and one bridge-managed Agent Interaction Domain over MCP |

@@ -19,10 +19,13 @@ because they require a live service. They never connect, disconnect, or form a
 P2P group.
 
 ```bash
-cargo build --locked -p tessera-network-system -p tessera-cast --bins
+cargo build --locked -p tessera-network-system --bins
 cargo nextest run -p tessera-network-system --run-ignored only \
   -E 'test(live_)' --no-capture
-cargo nextest run -p tessera-tests --run-ignored only \
+
+# Optional Miracast P2P live checks (ADR-0338; requires VA-API/FFmpeg dev headers):
+cargo build --locked -p tessera-cast --bins
+cargo nextest run -p tessera-tests --features miracast --run-ignored only \
   -E 'test(live_)' --no-capture
 ./target/debug/tessera-cast probe
 ```

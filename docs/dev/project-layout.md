@@ -18,8 +18,8 @@ crates/
   tessera-audit           bounded in-memory Actor audit event ring buffer (ADR-0260)
   tessera-authority       actor identity, credentials, grants, ceilings, capabilities, and observation leases
   tessera-avatar          profile contract, portrait assets, and VRM runtime
-  tessera-cast            out-of-process Miracast caster and cast capability probe (ADR-0192)
-  tessera-cast-capture    zero-copy PipeWire DMA-BUF to VA-API H.264 capture helper binary
+  tessera-cast            optional out-of-process Miracast caster and cast capability probe (ADR-0192, ADR-0338)
+  tessera-cast-capture    optional zero-copy PipeWire DMA-BUF to VA-API H.264 capture helper binary (ADR-0338)
   tessera-composite       GPU composition, damage tracking, scanout, streams, and capture encoding
   tessera-config          declarative configuration schema, loader, and live reload
   tessera-control         domain-oriented session control and command dispatch library for tessera

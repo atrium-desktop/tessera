@@ -19,7 +19,6 @@ const DRM_CAP_SYNCOBJ_TIMELINE: u64 = 0x14;
 const DRM_SYNCOBJ_CREATE_SIGNALED: u32 = 1 << 0;
 const DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE: u32 = 1 << 0;
 const DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE: u32 = 1 << 0;
-const DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE: u32 = 1 << 2;
 
 // Exact _IOWR(DRM_IOCTL_BASE='d', nr, struct) encodings verified against
 // <drm/drm.h>. Using the 16-byte `DrmSyncobjHandleV1` layout + TRANSFER works
@@ -29,7 +28,6 @@ const DRM_IOCTL_SYNCOBJ_CREATE: c_ulong = 0xC008_64BF;
 const DRM_IOCTL_SYNCOBJ_DESTROY: c_ulong = 0xC008_64C0;
 const DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD: c_ulong = 0xC010_64C1;
 const DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE: c_ulong = 0xC010_64C2;
-const DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT: c_ulong = 0xC030_64CA;
 const DRM_IOCTL_SYNCOBJ_TRANSFER: c_ulong = 0xC020_64CC;
 const DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL: c_ulong = 0xC018_64CD;
 
@@ -77,25 +75,12 @@ struct DrmSyncobjTimelineArray {
     flags: u32,
 }
 
-#[repr(C)]
-struct DrmSyncobjTimelineWait {
-    handles: u64,
-    points: u64,
-    timeout_nsec: i64,
-    count_handles: u32,
-    flags: u32,
-    first_signaled: u32,
-    pad: u32,
-    deadline_nsec: u64,
-}
-
 const _: () = assert!(std::mem::size_of::<DrmGetCap>() == 16);
 const _: () = assert!(std::mem::size_of::<DrmSyncobjCreate>() == 8);
 const _: () = assert!(std::mem::size_of::<DrmSyncobjDestroy>() == 8);
 const _: () = assert!(std::mem::size_of::<DrmSyncobjHandleV1>() == 16);
 const _: () = assert!(std::mem::size_of::<DrmSyncobjTransfer>() == 32);
 const _: () = assert!(std::mem::size_of::<DrmSyncobjTimelineArray>() == 24);
-const _: () = assert!(std::mem::size_of::<DrmSyncobjTimelineWait>() == 48);
 
 // Protocol error codes (linux-drm-syncobj-v1.xml).
 const MANAGER_ERR_SURFACE_EXISTS: u32 = 0;
@@ -252,65 +237,22 @@ pub(crate) struct SyncobjTimeline {
 
 impl SyncobjTimeline {
     /// Non-blocking attempt to materialize `(self.handle, point)` into an owned
-    /// Linux `sync_file` fd (used on `wl_surface.commit` so Wayland dispatch
-    /// never blocks the 120 Hz frame loop).
+    /// Strictly non-blocking attempt to materialize a timeline point into a
+    /// Linux `sync_file` fd (ADR-0302 `[INV-ARCH-102]`: the frame thread must
+    /// never block in `DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT`).
     pub(crate) fn try_export_point_sync_file(&self, point: u64) -> Option<OwnedFd> {
-        self.export_point_sync_file_inner(point, 0)
-    }
-
-    /// Strictly non-blocking attempt to materialize a timeline point at sample
-    /// time (ADR-0302 `[INV-ARCH-102]`: the frame thread must never block in
-    /// `DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT`).
-    pub(crate) fn export_point_sync_file(&self, point: u64) -> Option<OwnedFd> {
-        self.export_point_sync_file_inner(point, 0)
-    }
-
-    fn export_point_sync_file_inner(&self, point: u64, wait_available_ns: u64) -> Option<OwnedFd> {
         let tmp = self.device.create_temp_binary(false)?;
-        let transfer = |drm_fd: RawFd, src_handle: u32, dst_handle: u32, src_point: u64| -> c_int {
-            let mut xfer = DrmSyncobjTransfer {
-                src_handle,
-                dst_handle,
-                src_point,
-                dst_point: 0,
-                flags: 0,
-                pad: 0,
-            };
-            unsafe { crate::ioctl(drm_fd, DRM_IOCTL_SYNCOBJ_TRANSFER, &mut xfer) }
+        let mut xfer = DrmSyncobjTransfer {
+            src_handle: self.handle,
+            dst_handle: tmp.handle,
+            src_point: point,
+            dst_point: 0,
+            flags: 0,
+            pad: 0,
         };
-
-        if transfer(self.device.raw_fd(), self.handle, tmp.handle, point) != 0 {
-            if wait_available_ns == 0 {
-                return None;
-            }
-            // The fence at `point` was not materialized yet (future submit).
-            let handle = self.handle;
-            let deadline_ns = crate::monotonic_ns().saturating_add(wait_available_ns);
-            let mut wait = DrmSyncobjTimelineWait {
-                handles: (&handle as *const u32) as usize as u64,
-                points: (&point as *const u64) as usize as u64,
-                timeout_nsec: deadline_ns.min(i64::MAX as u64) as i64,
-                count_handles: 1,
-                flags: DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE,
-                first_signaled: 0,
-                pad: 0,
-                deadline_nsec: 0,
-            };
-            let _ = unsafe {
-                crate::ioctl(
-                    self.device.raw_fd(),
-                    DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT,
-                    &mut wait,
-                )
-            };
-            if transfer(self.device.raw_fd(), self.handle, tmp.handle, point) != 0 {
-                log::warn!(
-                    "syncobj: failed to materialize acquire point {point} on handle {}: {}",
-                    self.handle,
-                    std::io::Error::last_os_error()
-                );
-                return None;
-            }
+        if unsafe { crate::ioctl(self.device.raw_fd(), DRM_IOCTL_SYNCOBJ_TRANSFER, &mut xfer) } != 0
+        {
+            return None;
         }
 
         let mut export = DrmSyncobjHandleV1 {
@@ -963,7 +905,7 @@ mod tests {
         // Signal acquire point 3 and export a real sync_file from it.
         timeline.signal_point_immediate(3);
         let sf = timeline
-            .export_point_sync_file(3)
+            .try_export_point_sync_file(3)
             .expect("export_point_sync_file must succeed on signaled point");
         assert!(sf.as_raw_fd() >= 0);
 

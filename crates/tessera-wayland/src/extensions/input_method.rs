@@ -48,7 +48,6 @@ struct InputPopupRec {
 
 struct InputMethodKeyboardGrabRec {
     state: *mut State,
-    seat: SeatId,
     input_method: *mut ffi::wl_resource,
 }
 
@@ -541,7 +540,6 @@ unsafe extern "C" fn input_method_grab_keyboard(
         }
         let rec = Box::into_raw(Box::new(InputMethodKeyboardGrabRec {
             state: (*input_method_rec).state,
-            seat: (*input_method_rec).seat,
             input_method,
         }));
         ffi::wl_resource_set_implementation(
@@ -1001,21 +999,6 @@ pub(crate) unsafe fn input_popup_resources(
                 }
             })
             .collect()
-    }
-}
-
-pub(crate) unsafe fn input_popup_surface_visible(surface: *const SurfaceRec) -> bool {
-    unsafe {
-        if surface.is_null() || (*surface).input_popup_surface.is_null() {
-            return false;
-        }
-        let popup = (*surface).input_popup_surface as *mut InputPopupRec;
-        if !(*popup).state.is_null() && (*(*popup).state).session_lock_phase.is_active() {
-            return false;
-        }
-        let input_method_rec =
-            ffi::wl_resource_get_user_data((*popup).input_method) as *mut InputMethodRec;
-        !input_method_rec.is_null() && (*input_method_rec).active
     }
 }
 

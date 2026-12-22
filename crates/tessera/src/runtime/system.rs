@@ -6,6 +6,9 @@ use std::sync::{Arc, mpsc};
 use tessera_desktop::system::{SystemAction, SystemStatus};
 use tessera_protocol::Origin;
 
+const MIRACAST_DISABLED_ERROR: &str =
+    "Miracast casting is not enabled in this build (compile with `--features miracast`)";
+
 /// Publish one normalized live-system snapshot to in-process chrome and IPC.
 pub(super) fn publish_system_status_parts(
     status: &tessera_desktop::system::SystemStatus,
@@ -545,18 +548,30 @@ pub(super) fn apply_system_action(
                 .retain(|device| device.address != address);
         }
         SystemAction::ScanCast => {
+            if !casting.is_enabled() {
+                return Err(MIRACAST_DISABLED_ERROR.to_owned());
+            }
             // The service owns discovery; chrome renders the snapshot it pushes
             // (merged in `iteration.rs`). No D-Bus read and no state mutation here.
             casting.start_discovery();
         }
         SystemAction::StopCastDiscovery => {
+            if !casting.is_enabled() {
+                return Err(MIRACAST_DISABLED_ERROR.to_owned());
+            }
             casting.stop_discovery();
         }
         SystemAction::ConnectCast { sink } => {
+            if !casting.is_enabled() {
+                return Err(MIRACAST_DISABLED_ERROR.to_owned());
+            }
             let policy = cast_video.map(|v| v.policy(&sink)).unwrap_or_default();
             casting.connect(sink, policy);
         }
         SystemAction::DisconnectCast { session } => {
+            if !casting.is_enabled() {
+                return Err(MIRACAST_DISABLED_ERROR.to_owned());
+            }
             casting.disconnect(session);
         }
         SystemAction::SetDoNotDisturb { enabled } => {

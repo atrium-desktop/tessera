@@ -1,20 +1,19 @@
 //! Pivot is the unified system intent and action surface (ADR-0151, ADR-0174).
 //!
 //! Consolidates application discovery, directed search, live window switching,
-//! system commands and inline calculations.
+//! system commands and inline calculations in a single zero-line row surface.
 //!
 //! Follows the Model-Motion-View (MMV) architecture:
 //! - [`state`]: Headless, deterministic search, catalog, and action execution state machine.
-//! - [`motion`]: Progressive disclosure visibility dynamics driven via `optics_ui::motion`.
-//! - [`rendering`]: Stateless UI projection using optics-ui Frame, typography tokens, and painted fills.
+//! - [`motion`]: Critically-damped spring dynamics via `optics_ui::motion`.
+//! - [`rendering`]: Stateless zero-line Zen row projection using optics-ui Frame.
 
 pub mod motion;
 pub mod rendering;
 pub mod state;
 
 pub use motion::PivotMotion;
-pub use rendering::panel_rect;
-pub use state::{AppCategory, PivotAction, PivotState};
+pub use state::{PivotAction, PivotState};
 #[cfg(test)]
 use tessera_launch_services::SystemCmd;
 
@@ -28,18 +27,11 @@ use tessera_desktop::window::Window;
 use tessera_desktop::workspace::WorkspaceSnapshot;
 use tessera_primitives::input::{
     KeyChar, Mods, XKB_KEY_Down, XKB_KEY_Escape, XKB_KEY_ISO_Left_Tab, XKB_KEY_KP_Enter,
-    XKB_KEY_Left, XKB_KEY_Return, XKB_KEY_Right, XKB_KEY_Tab, XKB_KEY_Up,
+    XKB_KEY_Page_Down, XKB_KEY_Page_Up, XKB_KEY_Return, XKB_KEY_Tab, XKB_KEY_Up,
 };
 
 /// Frames the vacated panel band keeps being named after the close animation
 /// settles (ADR-0227).
-///
-/// The panel is a transient chrome surface. The frame that removes it repaints
-/// only the swapchain image it happened to acquire; the other images in the
-/// presentation rotation still carry the panel until they are repaired. A
-/// bounded retirement window keeps naming the band for one more frame than the
-/// deepest supported rotation, so a closed launcher cannot flash back every
-/// two or three frames while the ring cycles.
 const RETIRE_FRAMES: u8 = 4;
 
 /// Unified system intent and action surface (Chrome host).
@@ -50,14 +42,9 @@ pub struct Pivot {
     pub prev_down: bool,
     pub reduced_motion: bool,
     pub design: Design,
-    /// Set once the compositor pre-pass has advanced this frame's reveal
-    /// spring. `render` consults it so the same `dt` is never integrated
-    /// twice when both the pre-pass and a direct `render` call run.
+    /// Set once the compositor pre-pass has advanced this frame's springs.
     pub frame_prepared: bool,
-    /// Whether the last pre-pass observed Pivot open. A close is detected from
-    /// this edge rather than only from [`Pivot::close`], so every exit path —
-    /// Escape, a clicked action, and the shell's `ClosePivot` command — arms
-    /// the same retirement window.
+    /// Whether the last pre-pass observed Pivot open.
     was_open: bool,
     /// Set when the last preparation observed an open-to-closed transition and
     /// the reveal has not reached zero yet.
@@ -91,33 +78,57 @@ impl Pivot {
         }
     }
 
-    /// Advance the progressive-disclosure spring for the current frame.
-    ///
-    /// The compositor runs [`Chrome::prepare_frame`] before damage assessment,
-    /// backdrop capture, and `render`, so `motion.visibility` must already
-    /// reflect this frame's `dt` before [`Chrome::damage_regions`] and
-    /// [`Chrome::pointer_damage_regions`] are queried — otherwise the repaint
-    /// band describes frame T-1 geometry while the foreground panel draws
-    /// frame T (ADR-0171, ADR-0217).
+    /// Advance the reveal, height morph, and selection glide springs for the
+    /// current frame before damage assessment and backdrop capture.
     fn prepare_frame_state(&mut self, input: &Input) {
         let open = self.state.is_open();
         if open && !self.was_open {
-            // A fresh open owns a fresh footprint; never inherit the band the
-            // previous session retired.
             self.last_band = None;
             self.retire_band = None;
             self.retire_frames = 0;
             self.closing = false;
+            self.motion.snap_scroll();
+            self.motion.snap_selection();
         } else if !open && self.was_open {
-            // Covers every close path, including actions that close the state
-            // machine from `key_char`/`render` without calling [`Pivot::close`].
             self.closing = true;
         }
         self.was_open = open;
 
+        let dt = input.dt().max(0.0);
         let target = if open { 1.0 } else { 0.0 };
-        self.motion
-            .advance(target, input.dt().max(0.0), self.reduced_motion);
+        self.motion.advance(target, dt, self.reduced_motion);
+
+        if open {
+            self.state.refresh();
+            let display = input.display_size();
+            if display.0 > 0.0 && display.1 > 0.0 {
+                self.state
+                    .set_viewport_height_cap(rendering::max_list_viewport_height(display));
+                let target_h = rendering::target_panel_height(&self.state, display);
+                self.motion
+                    .advance_height(target_h, dt, self.reduced_motion);
+
+                let (_, scroll_y) = input.scroll();
+                let (_, scroll_pixels_y) = input.scroll_pixels();
+                if scroll_y != 0.0 || scroll_pixels_y != 0.0 {
+                    let panel = self.current_panel(display);
+                    let cursor = input.cursor();
+                    if contains(panel, cursor.0, cursor.1)
+                        && self.state.scroll_by(scroll_y, scroll_pixels_y)
+                    {
+                        self.motion.anim_active = true;
+                    }
+                }
+            }
+            self.motion
+                .advance_scroll(self.state.scroll_target, dt, self.reduced_motion);
+            if let Some((sel_y, _)) = rendering::target_selection_geometry(&self.state) {
+                self.motion
+                    .advance_selection(sel_y, dt, self.reduced_motion);
+            } else {
+                self.motion.snap_selection();
+            }
+        }
 
         if self.closing && self.motion.visibility <= 0.001 {
             self.retire_band = self.last_band;
@@ -130,9 +141,7 @@ impl Pivot {
         self.frame_prepared = true;
     }
 
-    /// Whether Pivot is currently active (open or animating). The retirement
-    /// window is deliberately excluded: once the panel is gone it must not
-    /// keep capturing the keyboard or the pointer while its pixels drain.
+    /// Whether Pivot is currently active (open or animating).
     #[must_use]
     pub fn is_active(&self) -> bool {
         self.state.is_open() || self.motion.visibility > 0.01
@@ -181,6 +190,14 @@ impl Pivot {
         });
     }
 
+    fn current_panel(&self, display: (f32, f32)) -> Rect {
+        let height = self
+            .motion
+            .current_height()
+            .unwrap_or_else(|| rendering::target_panel_height(&self.state, display));
+        rendering::panel_rect_with_height(display, height, self.motion.visibility)
+    }
+
     /// Update application catalog and cached icons.
     pub fn update_app_catalog(&mut self, catalog: &AppCatalog) {
         self.state.update_apps(catalog.apps.clone());
@@ -196,6 +213,8 @@ impl Pivot {
             self.retire_band = None;
             self.retire_frames = 0;
             self.closing = false;
+            self.motion.snap_scroll();
+            self.motion.snap_selection();
         } else {
             self.closing = true;
         }
@@ -226,6 +245,7 @@ impl Chrome for Pivot {
     fn hot_zone_capability(&self) -> Option<tessera_desktop::hot_zone::HotZoneCapability> {
         Some(tessera_desktop::hot_zone::HotZoneTarget::Pivot.capability())
     }
+
     fn anim_pending(&self) -> bool {
         self.motion.anim_active
     }
@@ -235,17 +255,11 @@ impl Chrome for Pivot {
     }
 
     /// Pivot paints only while open, while its close animation is still
-    /// visible, or while the vacated band retires. It uses the same thresholds
-    /// as [`Self::damage_regions`], so a closed Pivot never vetoes direct scanout.
+    /// visible, or while the vacated band retires.
     fn requires_composition(&self) -> bool {
         self.state.is_open() || self.motion.visibility > 0.001 || self.retire_frames > 0
     }
 
-    /// The panel plus its painted halo is the only surface the reveal can
-    /// touch: it slides 14 px upward and fades in place. Localizing the
-    /// animation keeps a close from repainting the whole output at the panel
-    /// rate; the retirement window keeps naming the vacated band after the
-    /// panel itself has gone (ADR-0227).
     fn damage_regions(&self, _windows: &[Window], display: (f32, f32)) -> Option<Vec<Rect>> {
         if !self.state.is_open() && self.motion.visibility <= 0.001 && self.retire_frames == 0 {
             return Some(Vec::new());
@@ -253,14 +267,10 @@ impl Chrome for Pivot {
         if let Some(band) = self.retire_band {
             return Some(vec![band]);
         }
-        // `last_band` is the union of every placement the reveal has painted,
-        // so it also covers the strip a closing panel vacates when it slides
-        // upward. Recomputing the band from the current frame alone would
-        // leave that strip attached to the previous frame.
         if let Some(band) = self.last_band {
             return Some(vec![band]);
         }
-        let panel = rendering::panel_rect(&self.state, display, usize::MAX, 1.0);
+        let panel = rendering::max_panel_rect(display);
         self.panel_band(display, panel).map(|band| vec![band])
     }
 
@@ -303,14 +313,6 @@ impl Chrome for Pivot {
         crate::component::full_output_region(self.is_active(), display)
     }
 
-    /// The pointer's reaction to Pivot is confined to its panel.
-    ///
-    /// Pivot takes the pointer across the whole output (a press outside the
-    /// panel closes it), but the only pixels a *move* can change are the row
-    /// and tile hover washes inside the panel body and the halo under it. The
-    /// panel is resolved at its maximum content height so the band is a
-    /// superset of every state the movement can occur in — a bound that is
-    /// wrong in the small direction would strand stale pixels.
     fn pointer_damage_regions(
         &self,
         _x: f32,
@@ -322,7 +324,7 @@ impl Chrome for Pivot {
         if !self.is_active() {
             return Some(Vec::new());
         }
-        let panel = rendering::panel_rect(&self.state, display, usize::MAX, 1.0);
+        let panel = rendering::max_panel_rect(display);
         let style = self
             .design
             .surfaces
@@ -344,9 +346,19 @@ impl Chrome for Pivot {
         _windows: &[Window],
         _workspaces: &WorkspaceSnapshot,
     ) -> Option<CursorShape> {
-        let panel = rendering::panel_rect(&self.state, display, 1, self.motion.visibility);
-        if contains(panel, x, y) && y < panel.y + rendering::SEARCH_HEIGHT {
-            Some(CursorShape::Text)
+        let panel = self.current_panel(display);
+        if !contains(panel, x, y) {
+            return Some(CursorShape::Default);
+        }
+        if y < panel.y + rendering::SEARCH_HEIGHT {
+            if !self.state.query().is_empty() && contains(rendering::clear_button_rect(panel), x, y)
+            {
+                Some(CursorShape::Pointer)
+            } else {
+                Some(CursorShape::Text)
+            }
+        } else if !self.state.items.is_empty() {
+            Some(CursorShape::Pointer)
         } else {
             Some(CursorShape::Default)
         }
@@ -396,6 +408,8 @@ impl Chrome for Pivot {
         }
         if self.state.field.apply(edit) {
             self.state.query_changed();
+            self.motion.snap_scroll();
+            self.motion.snap_selection();
         }
         out.scene_changed = true;
     }
@@ -414,24 +428,37 @@ impl Chrome for Pivot {
 
         match key.keysym {
             XKB_KEY_Escape if self.state.query().is_empty() => self.close(),
-            XKB_KEY_Escape => self.state.clear(),
+            XKB_KEY_Escape => {
+                self.state.clear();
+                self.motion.snap_scroll();
+                self.motion.snap_selection();
+            }
             XKB_KEY_Tab | XKB_KEY_ISO_Left_Tab => {
                 let forward = key.keysym == XKB_KEY_Tab && !key.mods.has(Mods::SHIFT);
                 self.state.cycle(forward);
             }
             XKB_KEY_Return | XKB_KEY_KP_Enter => {
                 if let Some(action) = self.state.selected_action() {
-                    self.state.execute_action(action, out);
+                    let force_new = key.mods.has(Mods::SHIFT);
+                    self.state.execute_action_with_opts(action, force_new, out);
                     self.motion.anim_active = true;
                 }
             }
             XKB_KEY_Up | XKB_KEY_Down => self.state.step_vertical(key.keysym == XKB_KEY_Down),
-            XKB_KEY_Left | XKB_KEY_Right if self.state.query().is_empty() => {
-                self.state.step_horizontal(key.keysym == XKB_KEY_Right);
+            XKB_KEY_Page_Up | XKB_KEY_Page_Down => {
+                self.state.step_page(key.keysym == XKB_KEY_Page_Down);
+            }
+            k if key.mods.has(Mods::CTRL) && (k == b'n' as u32 || k == b'N' as u32) => {
+                self.state.step_vertical(true);
+            }
+            k if key.mods.has(Mods::CTRL) && (k == b'p' as u32 || k == b'P' as u32) => {
+                self.state.step_vertical(false);
             }
             _ => {
                 if self.state.field.key(key) {
                     self.state.query_changed();
+                    self.motion.snap_scroll();
+                    self.motion.snap_selection();
                 }
             }
         }
@@ -464,13 +491,7 @@ impl Chrome for Pivot {
         }
 
         self.state.refresh();
-        let content_count = self.state.items.len();
-
-        let panel = rendering::panel_rect(&self.state, display, content_count, progress);
-        // Remember every band the panel actually paints while the reveal runs.
-        // When the panel closes, its query is cleared, so recomputing the band
-        // from the closed state could shrink it below the search-result panel
-        // the user was just looking at. The union is the only safe footprint.
+        let panel = self.current_panel(display);
         if let Some(band) = self.panel_band(display, panel) {
             self.union_band(band);
         }
@@ -480,7 +501,7 @@ impl Chrome for Pivot {
             self.close();
         }
 
-        let action = rendering::render_pivot(
+        match rendering::render_pivot(
             &mut self.state,
             &self.motion,
             &self.icons,
@@ -491,12 +512,19 @@ impl Chrome for Pivot {
             pressed,
             down,
             i18n,
-        );
-
-        if let Some(act) = action {
-            self.state.execute_action(act, out);
-            self.motion.anim_active = true;
-            out.scene_changed = true;
+        ) {
+            rendering::RenderOutcome::None => {}
+            rendering::RenderOutcome::ClearQuery => {
+                self.state.clear();
+                self.motion.snap_scroll();
+                self.motion.snap_selection();
+                out.scene_changed = true;
+            }
+            rendering::RenderOutcome::Activate(act) => {
+                self.state.execute_action(act, out);
+                self.motion.anim_active = true;
+                out.scene_changed = true;
+            }
         }
 
         self.prev_down = down;
@@ -509,7 +537,7 @@ mod tests {
     use tessera_desktop::app::ApplicationTarget;
     use tessera_desktop::app::Entry;
     use tessera_desktop::window::WindowId;
-    use tessera_primitives::input::XKB_KEY_BackSpace;
+    use tessera_primitives::input::{XKB_KEY_BackSpace, XKB_KEY_Left, XKB_KEY_Right};
 
     fn make_app(id: &str, name: &str, cat: &[&str]) -> Entry {
         Entry {
@@ -538,7 +566,6 @@ mod tests {
         assert!(pivot.motion.visibility >= 0.999);
         assert!(!pivot.anim_pending());
 
-        // The band the open panel painted is owned through the close.
         pivot.last_band = Some(Rect {
             x: 100.0,
             y: 100.0,
@@ -573,9 +600,6 @@ mod tests {
         );
     }
 
-    /// Regression: Pivot once inherited a `true` `requires_composition`, so a
-    /// closed launcher vetoed direct scanout for the whole session and every
-    /// fullscreen game or video was composited.
     #[test]
     fn closed_pivot_does_not_block_direct_scanout() {
         let mut pivot = Pivot::new();
@@ -612,25 +636,26 @@ mod tests {
         let mut pivot = Pivot::new();
         assert!(!pivot.is_active());
 
-        // Toggle open
         pivot.toggle();
         assert!(pivot.is_active());
         assert!(pivot.state.is_open());
 
-        // Toggle closed
         pivot.toggle();
         assert!(!pivot.state.is_open());
     }
 
     #[test]
-    fn pivot_category_filtering() {
+    fn pivot_zero_query_lists_live_windows_then_apps() {
         let apps = vec![
-            make_app("code.desktop", "VS Code", &["Development", "IDE"]),
+            make_app("code.desktop", "VS Code", &["Development"]),
             make_app("writer.desktop", "LibreOffice Writer", &["Office"]),
-            make_app("gimp.desktop", "GIMP", &["Graphics"]),
-            make_app("vlc.desktop", "VLC", &["AudioVideo", "Player"]),
         ];
-
+        let win = Window {
+            id: WindowId(9),
+            app_id: Some("code".into()),
+            title: Some("VS Code - main.rs".into()),
+            ..Default::default()
+        };
         let mut pivot = Pivot::new();
         pivot.update_app_catalog(&AppCatalog {
             apps,
@@ -638,16 +663,25 @@ mod tests {
             icons: IconSet::default(),
             ..Default::default()
         });
+        pivot.state.update_windows(&[win]);
+        pivot.toggle();
+        pivot.state.refresh();
 
-        assert_eq!(pivot.state.category_indices(AppCategory::All).len(), 4);
+        assert_eq!(pivot.state.items.len(), 3);
         assert_eq!(
-            pivot.state.category_indices(AppCategory::Development).len(),
-            1
+            pivot.state.items[0].action,
+            PivotAction::FocusWindow(WindowId(9))
         );
-        assert_eq!(pivot.state.category_indices(AppCategory::Office).len(), 1);
-        assert_eq!(pivot.state.category_indices(AppCategory::Graphics).len(), 1);
-        assert_eq!(pivot.state.category_indices(AppCategory::Media).len(), 1);
-        assert_eq!(pivot.state.category_indices(AppCategory::Network).len(), 0);
+        assert_eq!(
+            pivot.state.items[1].action,
+            PivotAction::LaunchApp("code.desktop".into())
+        );
+        assert!(pivot.state.items[1].is_running);
+        assert_eq!(
+            pivot.state.items[2].action,
+            PivotAction::LaunchApp("writer.desktop".into())
+        );
+        assert!(!pivot.state.items[2].is_running);
     }
 
     #[test]
@@ -684,7 +718,6 @@ mod tests {
         );
         pivot.state.clear();
 
-        // Live window switching
         let test_win = Window {
             id: WindowId(42),
             app_id: Some("slack".to_string()),
@@ -732,7 +765,6 @@ mod tests {
             input
         };
 
-        // Open and let the reveal animation settle completely.
         shell.toggle_pivot();
         for _ in 0..240 {
             shell.prepare_frame(&idle_input());
@@ -745,8 +777,6 @@ mod tests {
         );
         assert!(!shell.has_pending_scene());
 
-        // Every interactive key must rebuild the scene and produce damage even
-        // when the pointer does not move and the open spring is quiescent.
         for (label, kc) in [
             ("char f", key(b'f' as u32, Some('f'), Mods::NONE)),
             ("down", key(XKB_KEY_Down, None, Mods::NONE)),
@@ -770,7 +800,6 @@ mod tests {
             let _ = shell.activate_scene();
         }
 
-        // Opening Pivot under reduced motion must also build immediately.
         shell.key_char(key(XKB_KEY_Escape, None, Mods::NONE));
         for _ in 0..60 {
             shell.prepare_frame(&idle_input());
@@ -788,7 +817,7 @@ mod tests {
     }
 
     #[test]
-    fn pivot_enter_focuses_live_windows_and_supports_kp_enter() {
+    fn pivot_enter_focuses_live_windows_and_shift_enter_launches_new_instance() {
         let mut pivot = Pivot::new();
         pivot.update_app_catalog(&AppCatalog {
             apps: vec![make_app("slack.desktop", "Slack", &["Network"])],
@@ -806,7 +835,7 @@ mod tests {
             membership_changed: true,
         });
 
-        // Dedicated `@` window mode: Enter must focus the matching window.
+        // Dedicated `@` window mode: Enter focuses the matching window.
         pivot.toggle();
         let mut out = ChromeEvents::default();
         pivot.key_char(&key(b'@' as u32, Some('@'), Mods::NONE), &mut out);
@@ -814,7 +843,7 @@ mod tests {
         assert_eq!(out.clicked, Some(WindowId(77)));
         assert!(!pivot.state.is_open());
 
-        // Unified search mode: row 0 is the live window, row 1 is the app.
+        // Unified search: row 0 is the live window, row 1 is the app.
         pivot.toggle();
         let mut out = ChromeEvents::default();
         for c in ['s', 'l', 'a'] {
@@ -823,6 +852,20 @@ mod tests {
         pivot.key_char(&key(XKB_KEY_Return, None, Mods::NONE), &mut out);
         assert_eq!(out.clicked, Some(WindowId(77)));
         assert!(out.spawn.is_none());
+
+        // Shift+Enter on the app row forces a new instance even while running.
+        pivot.toggle();
+        let mut out = ChromeEvents::default();
+        for c in ['s', 'l', 'a'] {
+            pivot.key_char(&key(c as u32, Some(c), Mods::NONE), &mut out);
+        }
+        pivot.key_char(&key(XKB_KEY_Down, None, Mods::NONE), &mut out);
+        pivot.key_char(&key(XKB_KEY_Return, None, Mods::SHIFT), &mut out);
+        assert!(out.clicked.is_none());
+        assert_eq!(
+            out.spawn.as_ref().map(|e| e.id.as_str()),
+            Some("slack.desktop")
+        );
     }
 
     #[test]
@@ -838,26 +881,18 @@ mod tests {
         pivot.toggle();
         let mut out = ChromeEvents::default();
 
-        // Type "app" -> 10 launchable apps.
         for c in ['a', 'p', 'p'] {
             pivot.key_char(&key(c as u32, Some(c), Mods::NONE), &mut out);
         }
-        // Pressing Down 20 times must clamp to index 9 and scroll the viewport.
         for _ in 0..20 {
             pivot.key_char(&key(XKB_KEY_Down, None, Mods::NONE), &mut out);
         }
         assert_eq!(pivot.state.search_selection, 9);
-        assert_eq!(
-            pivot.state.search_scroll,
-            10 - rendering::MAX_VISIBLE_RESULTS
-        );
+        assert!(pivot.state.scroll_target > 0.0);
 
-        // One Up press must immediately step back to 8 (no overshoot).
         pivot.key_char(&key(XKB_KEY_Up, None, Mods::NONE), &mut out);
         assert_eq!(pivot.state.search_selection, 8);
 
-        // Bare modifiers and Alt/Super shortcuts must neither insert stray
-        // characters nor reset search_selection.
         pivot.key_char(&key(0xffe1 /* Shift_L */, None, Mods::SHIFT), &mut out);
         pivot.key_char(&key(b'x' as u32, Some('x'), Mods::ALT), &mut out);
         pivot.key_char(&key(b'y' as u32, Some('y'), Mods::SUPER), &mut out);
@@ -866,7 +901,6 @@ mod tests {
         assert_eq!(pivot.state.search_selection, 8);
 
         pivot.key_char(&key(XKB_KEY_Right, None, Mods::NONE), &mut out);
-        // Ctrl+W deletes a word; Ctrl+U clears the query.
         pivot.key_char(&key(b' ' as u32, Some(' '), Mods::NONE), &mut out);
         pivot.key_char(&key(b'1' as u32, Some('1'), Mods::NONE), &mut out);
         assert_eq!(pivot.state.query(), "app 1");
@@ -877,9 +911,9 @@ mod tests {
     }
 
     #[test]
-    fn pivot_browse_grid_scrolls_beyond_visible_rows() {
+    fn pivot_list_scrolls_with_keyboard_and_wheel() {
         let mut pivot = Pivot::new();
-        let apps: Vec<Entry> = (0..25)
+        let apps: Vec<Entry> = (0..15)
             .map(|i| make_app(&format!("app-{i}.desktop"), &format!("App {i}"), &[]))
             .collect();
         pivot.update_app_catalog(&AppCatalog {
@@ -889,17 +923,20 @@ mod tests {
         pivot.toggle();
         let mut out = ChromeEvents::default();
 
-        for _ in 0..3 {
-            pivot.key_char(&key(XKB_KEY_Down, None, Mods::NONE), &mut out);
+        // Ctrl+N / Ctrl+P navigation works identically to Down / Up.
+        for _ in 0..8 {
+            pivot.key_char(&key(b'n' as u32, None, Mods::CTRL), &mut out);
         }
-        assert_eq!(pivot.state.browse_selection, 18);
-        assert_eq!(pivot.state.browse_scroll_row, 1);
+        assert_eq!(pivot.state.search_selection, 8);
+        assert!(pivot.state.scroll_target > 0.0);
 
-        // Down onto a shorter final row clamps to the last item.
-        pivot.key_char(&key(XKB_KEY_Right, None, Mods::NONE), &mut out);
-        pivot.key_char(&key(XKB_KEY_Down, None, Mods::NONE), &mut out);
-        assert_eq!(pivot.state.browse_selection, 24);
-        assert_eq!(pivot.state.browse_scroll_row, 2);
+        pivot.key_char(&key(b'p' as u32, None, Mods::CTRL), &mut out);
+        assert_eq!(pivot.state.search_selection, 7);
+
+        // Mouse wheel scrolls down (optics-ui negative delta) smoothly.
+        let before_scroll = pivot.state.scroll_target;
+        assert!(pivot.state.scroll_by(-2.0, 0.0));
+        assert!(pivot.state.scroll_target > before_scroll);
     }
 
     #[test]
@@ -952,7 +989,7 @@ mod tests {
             ..Default::default()
         });
         let long = frame(&mut shell, &input);
-        assert!(long.cursor_rect.unwrap().0 <= x + 642);
+        assert!(long.cursor_rect.unwrap().0 <= x + 530);
         shell.key_char(key(0xff50, None, Mods::NONE));
         assert_eq!(frame(&mut shell, &input).cursor_rect.unwrap().0, x);
         shell.close_pivot();
@@ -984,5 +1021,66 @@ mod tests {
             .execute_action(PivotAction::LaunchApp(b.id), &mut out);
         assert!(out.spawn.is_none());
         assert!(pivot.state.is_open());
+    }
+
+    #[test]
+    fn scrolled_selection_pill_never_bleeds_into_search_bar() {
+        let mut shell = crate::Shell::headless().unwrap();
+        let apps: Vec<Entry> = (0..12)
+            .map(|i| {
+                let mut e = make_app(&format!("app-{i}.desktop"), &format!("App {i}"), &[]);
+                e.generic_name = Some("Terminal".into());
+                e
+            })
+            .collect();
+        shell.set_app_catalog(AppCatalog {
+            apps,
+            ..Default::default()
+        });
+        shell.add(Box::new(Pivot::new()));
+        shell.set_reduced_motion(true);
+        shell.toggle_pivot();
+
+        let (w, h) = (800u32, 600u32);
+        let display = (w as f32, h as f32);
+        let mut canvas = optics_gfx::Canvas::new_cpu(w, h, 1.0).unwrap();
+        let render_search_band =
+            |shell: &mut crate::Shell, canvas: &mut optics_gfx::Canvas, input: &Input| -> Vec<u8> {
+                shell.prepare_frame(input);
+                {
+                    let raw_canvas = canvas.as_raw() as *mut std::ffi::c_void;
+                    let pass = canvas
+                        .begin_session(
+                            (),
+                            optics_gfx::CanvasPassOptions {
+                                clear: Some(0xFF00_0000),
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                    unsafe { shell.submit(raw_canvas) }.unwrap();
+                    pass.end().unwrap();
+                }
+                let (_, _, stride, pixels) = canvas.read_pixels().unwrap();
+                let stride = stride as usize;
+                let panel_top = rendering::top(display) as usize;
+                let search_bottom = (rendering::top(display) + rendering::SEARCH_HEIGHT) as usize;
+                pixels[panel_top * stride..search_bottom * stride].to_vec()
+            };
+
+        let base_input = Input::new(display, 1.0 / 60.0);
+        let before = render_search_band(&mut shell, &mut canvas, &base_input);
+
+        // Scroll down ~36px while row 0 remains selected so the selection pill
+        // straddles `list_y` (`panel.y + SEARCH_HEIGHT + SEARCH_LIST_GAP`).
+        let mut scroll_input = Input::new(display, 1.0 / 60.0);
+        scroll_input.set_cursor(display.0 * 0.5, rendering::top(display) + 120.0);
+        scroll_input.set_scroll_pixels(0.0, -15.0);
+        let after = render_search_band(&mut shell, &mut canvas, &scroll_input);
+
+        assert_eq!(
+            before, after,
+            "scrolling the list must never paint selection pill or row pixels into the search bar"
+        );
     }
 }

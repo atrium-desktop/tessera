@@ -15,7 +15,7 @@ Run every command below from the Tessera repository root.
 | Rust 1.89 or newer | The workspace uses edition 2024; `rust-toolchain.toml` pins the exact compiler, so `rustup` selects it for you |
 | Meson, Ninja, `pkg-config`, a C23 compiler, libclang, `slangc` (Slang 2026.17+), and `spirv-val` (SPIRV-Tools) | Meson builds Optics when no package is available; the shader tools are also required by Tessera's native shader crates (`build.rs` compiles them) |
 | PipeWire 0.3.50+ development headers (libpipewire-0.3-dev) | Native system sound playback and the `tessera-cast-capture` DMA-BUF capture helper. The session can run without a sound server. |
-| `libva-dev`, `libdrm-dev`, `libavcodec-dev`, `libavutil-dev`, `libswscale-dev` | Required to build `tessera-cast-capture` (DMA-BUF or mapped RGB to VA-API H.264) |
+| `libva-dev`, `libdrm-dev`, `libavcodec-dev`, `libavutil-dev`, `libswscale-dev` | Optional — only required when building `tessera-cast-capture` (Miracast DMA-BUF or mapped RGB to VA-API H.264; [ADR-0338](../adr/0338-optional-miracast-module.md)) |
 | Wayland client libraries, xkbcommon, libinput, libseat | Nested-host and input integration |
 | XKB keyboard layouts and X11 locale Compose tables | Dead keys and Compose sequences in the Wayland shell and settings client |
 | `libpng16`, `libturbojpeg`, `libwebp`, `librsvg-2.0` (>= 2.48), `cairo` development files | Screenshot encoding, wallpaper, theme assets, and cursors |
@@ -47,7 +47,7 @@ before using `--no-build`. To run independent nested sessions in one
 checkout, pass a different `--instance NAME` to each. Pass the same name to
 `--print-ipc` to locate the corresponding socket.
 
-For Cargo commands, `./scripts/with-optics.sh cargo check --locked --workspace`
+For Cargo commands, `./scripts/with-optics.sh cargo check --locked`
 uses the same native libraries without changing your shell environment.
 The following installation steps apply to plain Cargo commands and packaging.
 
@@ -84,17 +84,26 @@ directory of its own executable:
 ```bash
 cargo build --locked --profile release-fast \
   -p tessera -p tessera-shell-client -p tessera-idle -p tessera-lock \
-  -p tessera-network-system -p tessera-cast -p tessera-settings -p tessera-mcp
+  -p tessera-network-system -p tessera-settings -p tessera-mcp
 ```
 
-`tessera-shell-client` provides `tessera-shell` (the supervised desktop shell),
-`tessera-network-system` provides the `tessera-networkd` service, and
-`tessera-cast` provides `tessera-castd`. When a service is missing, the
-matching Control Center page reports it as unavailable instead of showing stale
-state. `tessera-settings` is the standalone Settings application; the
-compositor admits a sibling `tessera-settings` in its own directory after
-ownership and mode verification, while a binary from a different directory must
-be allowlisted in `[ipc.scope_executables]` to open writable.
+`tessera-shell-client` provides `tessera-shell` (the supervised desktop shell)
+and `tessera-network-system` provides the `tessera-networkd` service. When a
+service is missing, the matching Control Center page reports it as unavailable
+instead of showing stale state. `tessera-settings` is the standalone Settings
+application; the compositor admits a sibling `tessera-settings` in its own
+directory after ownership and mode verification, while a binary from a different
+directory must be allowlisted in `[ipc.scope_executables]` to open writable.
+
+Miracast (`tessera-cast` / `tessera-cast-capture`) is an optional compile-time
+module ([ADR-0338](../adr/0338-optional-miracast-module.md)) excluded from
+default builds and default installs. To opt in, enable the `miracast` feature on
+`tessera` and `tessera-settings` and build the casting companion packages:
+
+```bash
+cargo build --locked --profile release-fast -p tessera -p tessera-settings --features miracast
+cargo build --locked --profile release-fast -p tessera-cast -p tessera-cast-capture
+```
 
 ### Build one binary
 
@@ -174,7 +183,7 @@ Build the release binaries while the graphical session is still available, so
 compiler latency and failures stay outside the hardware session:
 
 ```bash
-cargo build --locked --release --workspace
+cargo build --locked --release
 ```
 
 Then switch to a free TTY (`Ctrl+Alt+F3`), log in as your normal user, change to
@@ -193,7 +202,7 @@ and topology configuration, and the first-run smoke checklist.
 
 Install Tessera through a distribution package (or stage into `DESTDIR` for a
 package recipe) rather than running an ad-hoc root script against `/usr`.
-Release builds (`cargo build --locked --release --workspace`) link the Optics
+Release builds (`cargo build --locked --release`) link the Optics
 archives statically by default (pass `OPTICS_DYNAMIC=1` when packaging against
 shared system Optics libraries) and ship stripped binaries.
 
@@ -209,7 +218,7 @@ lives in `data/manifest.toml` (ADR-0311); files under `data/` are grouped by
 function, and `.in` templates (such as `data/systemd/user/tessera.service.in`)
 expand `@bindir@` and other GNU/systemd directory variables at staging time.
 
-After `cargo build --locked --release --workspace`, stage the full package (or
+After `cargo build --locked --release`, stage the default package (or
 individual components via `COMPONENTS=core,agent,casting`) into `DESTDIR`:
 
 ```bash
@@ -217,7 +226,9 @@ make install DESTDIR="$pkgdir" PREFIX=/usr SYSCONFDIR=/etc
 ```
 
 `DESTDIR` is required; `make install` and `cargo run --locked -p xtask -- install`
-never write directly into `/` or `~/.local`. Pass `make install-data DESTDIR=...`
+never write directly into `/` or `~/.local`. By default, staging installs the
+`core` and `agent` components; pass `COMPONENTS=casting` or `COMPONENTS=all` to
+include the optional Miracast binaries. Pass `make install-data DESTDIR=...`
 (or `--data-only`) to stage only `data/` and `LICENSE` without compiled binaries.
 
 | Source | Destination | Component |
@@ -377,7 +388,7 @@ D-Bus before starting `tessera.service`.
 | `error while loading shared libraries: liboptics_gfx*.so` | Run `sudo ldconfig` after installing Optics, or configure the loader cache for your prefix |
 | Building Optics fails because `slangc` is not found | Install Slang 2026.17+ (a recent Vulkan SDK bundles it) and put `slangc` on `PATH` |
 | Building Optics fails because `spirv-val` is not found | Install SPIRV-Tools (`spirv-tools` on Debian/Ubuntu and Arch); Optics `v0.0.117` validates every shader artifact |
-| Control Center reports the network or casting service as unavailable | The sibling `tessera-networkd` / `tessera-castd` is not built beside the compositor; rebuild them with the command in [Build the source tree](#build-the-source-tree) |
+| Control Center reports the network service as unavailable (or casting when built with `--features miracast`) | The sibling `tessera-networkd` (or optional `tessera-castd`) is not built beside the compositor; rebuild it with the command in [Build the source tree](#build-the-source-tree) |
 | `tessera.sock` is already in use, or startup logs `AuditError::Locked` | Another Tessera session of the same user already owns the session state; stop it first, or give this instance its own socket path as described in the [IPC reference](../reference/ipc.md#socket-path) |
 | Black screen from a hardware session | Check the modifier intersection in the log, and on a hybrid-GPU machine select the other card with `TESSERA_DRM_DEVICE` |
 | `cannot create a Vulkan renderer for KMS device` | The selected card has no matching Vulkan physical device; install the ICD for that GPU |

@@ -31,9 +31,11 @@ window opening.
     text-holding geometry grows
     with the accessibility text scale, and a row whose control would crowd
     its title stacks the control beneath it.
-  - `catalog` registers ten pages. Display, Input, Power, Appearance, Sound,
-    Dock, Hot Zones and Accessibility use compositor snapshots. User Accounts
-    and About stay available offline.
+  - `catalog` registers twelve default pages (plus the optional `miracast`-gated
+    Cast page per [ADR-0338](../../docs/adr/0338-optional-miracast-module.md)).
+    Display, Input, Power, Appearance, Wallpaper, Sound, Dock, Hot Zones,
+    Accessibility and Privacy use compositor or local portal snapshots.
+    User Accounts and About stay available offline.
   - `host.rs` owns the registry, selection, search, connection state and
     settings outbox. The outbox keeps the newest draft per action kind while
     disconnected.

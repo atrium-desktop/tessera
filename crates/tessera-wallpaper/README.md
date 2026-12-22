@@ -9,12 +9,12 @@ runtime dependencies. Workspace renderers enable `renderer` explicitly.
 
 ## Responsibilities
 
-- Decode supported still and animated image formats through `image`.
+- Decode supported still and animated image formats through `tessera-image`.
 - Decode video sources through a managed `ffmpeg` child process.
 - Pace multi-frame media and upload a new texture only when content changes.
 - Cover-scale image planes with displacement-safe overscan.
 - Interpolate exposed-wallpaper pointer targets across missing observations.
-- Load binary glTF scenes through `scene` and auto-frame their
+- Load binary glTF scenes through `tessera-scene` and auto-frame their
   world-space bounds.
 - Animate an orbiting camera, directional light, and Phong highlights.
 - Keep one depth target per frame-in-flight slot and recreate it on resize.

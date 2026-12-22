@@ -222,8 +222,8 @@ Before opening a pull request, run the automated suites across the workspace.
 Runner and layout rules are in [Testing Standards](../standards/testing.md):
 
 ```bash
-# Full parallel unit, integration, and e2e tests
-cargo nextest run --locked --workspace
+# Default parallel unit, integration, and e2e tests
+cargo nextest run --locked
 
 # Or test a single crate under edit
 cargo nextest run --locked -p tessera-shell --lib

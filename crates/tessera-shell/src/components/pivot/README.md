@@ -1,6 +1,6 @@
 # Pivot
 
-`Super+Space` opens the application grid and search field. The
+`Super+Space` opens the unified zero-line row list and search field. The
 `chrome-pivot` feature selects this component in the supervised desktop shell.
 The Dock and Pivot share a panel, application catalog and GPU icon cache.
 
@@ -9,12 +9,14 @@ The Dock and Pivot share a panel, application catalog and GPU icon cache.
 - `tessera-launch-services::IntentEngine` matches a committed query against
   application and window snapshots. It returns data and typed actions.
   Explicit prefixes and unified queries share the same matching rules.
-- `PivotState` owns browse and result selection, scrolling and a result
-  snapshot. Query changes reset selection. Catalog, window and locale updates
-  invalidate the snapshot. Result navigation, layout, paint and Enter use
-  that snapshot. Desktop IDs and window IDs survive list reordering.
-- `rendering` resolves icons for visible rows. GPU handles never enter search
-  results. `motion` drives the panel animation.
+- `PivotState` owns unified list selection, viewport scrolling and a result
+  snapshot across both zero-query browsing (live windows then applications)
+  and active search. Query changes reset selection. Catalog, window and locale
+  updates invalidate the snapshot. Result navigation, layout, paint and Enter
+  use that snapshot. Desktop IDs and window IDs survive list reordering.
+- `rendering` resolves icons for visible rows in a zero-line Gestalt layout.
+  GPU handles never enter search results. `motion` drives critically-damped
+  reveal, height morphing, and selection glide springs.
 - `widgets::text_field` owns committed UTF-8, selection and transient preedit.
   It uses Optics application-owned editing geometry so synchronous Shell
   key handling and Wayland edits share a cursor and selection anchor.

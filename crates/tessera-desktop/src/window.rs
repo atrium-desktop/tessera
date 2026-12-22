@@ -21,8 +21,8 @@ pub use diff::{Change, Diff, Entry, Geometry, GeometryField, Presence, Scope};
 /// the Dock, and other shell surfaces. On the wire this is server-side
 /// decoration ownership: clients omit their own title bars, while the
 /// compositor intentionally draws no per-window frame.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DecorationPolicy {
     /// Compositor-owned controls without a per-window title bar.
@@ -36,8 +36,8 @@ pub enum DecorationPolicy {
 /// *policy* is data here; the drawing mechanism lives inline in
 /// `tessera-composite` via Optics's canvas primitives. Effect-free by design —
 /// pure data, no renderer types.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WindowShadowStyle {
     /// No shadow.
@@ -94,8 +94,7 @@ impl WindowShadowStyle {
 /// State bits advertised to the client via `xdg_toplevel.configure`'s states
 /// array. Mapped one-to-one to the protocol's state enum values; the
 /// compositor OR's the active bits into the array on each configure.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WindowState {
     /// `XDG_TOPLEVEL_STATE_MAXIMIZED` (value 1).
     pub maximized: bool,
@@ -122,8 +121,8 @@ pub struct WindowState {
 /// output while being opaque (see [`presentation`](crate::presentation) and
 /// ADR-0183). Only the server can resolve that; chrome consumes the pushed
 /// verdict ([`SpaceUse::resolve`]) and never infers it from window snapshots.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SpaceUse {
     /// No visible, non-minimized window consumes an output edge, or a normal
@@ -246,8 +245,7 @@ impl WindowState {
 
 /// Minimum and maximum size hints from `xdg_toplevel.set_min_size` /
 /// `set_max_size`. `0` means "no constraint" per the protocol.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SizeHints {
     pub min_w: i32,
     pub min_h: i32,
@@ -265,42 +263,41 @@ pub use tessera_primitives::WindowId;
 
 /// Per-toplevel metadata. The server owns one per mapped `xdg_toplevel`; the
 /// shell and introspection APIs read it.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
 pub struct Window {
     /// Durable identifier (ADR-0032); never reused within the process.
     pub id: WindowId,
     pub title: Option<String>,
     pub app_id: Option<String>,
     /// Process-local SurfaceRec link. Only the durable parent_id crosses IPC.
-    #[cfg_attr(feature = "serde", serde(skip))]
+    #[serde(skip)]
     pub parent: Option<usize>,
     /// Durable identifier of the parent window when this toplevel is a transient dialog.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub parent_id: Option<WindowId>,
     /// Whether this window is currently suspended because an active modal descendant is awaiting input.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub suspended_by_modal: bool,
     /// Whether the client declared this toplevel as a modal dialog (`xdg_dialog_v1`).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub modal: bool,
     /// Stable client-declared window tag (`xdg_toplevel_tag_v1`).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub tag: Option<String>,
     /// Human-readable client-declared window description (`xdg_toplevel_tag_v1`).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub description: Option<String>,
     /// Client-declared icon name (`xdg_toplevel_icon_v1`).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub icon_name: Option<String>,
     /// Whether this window is currently displaying an attention pulse animation.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub attention_pulse: bool,
     /// Content kind the client declared through `wp_content_type_v1`,
     /// resolved over the window's whole surface tree (the most
     /// timing-sensitive type wins, so a video subsurface marks the window as
     /// video).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub content_type: tessera_primitives::ContentType,
     pub size_hints: SizeHints,
     pub state: WindowState,
@@ -310,7 +307,7 @@ pub struct Window {
     /// mutation is moving the window (position is presentation state): the
     /// mirror guard's drag starts a compositor-owned move grab, and Agent
     /// input keeps working because its coordinates are target-local.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub read_only: bool,
     /// Compositor-internal minimized flag. Unlike the `state` bits this is not
     /// an `xdg_toplevel` configure state (the protocol has no minimized

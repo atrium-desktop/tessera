@@ -12,10 +12,14 @@ rust-version.workspace = true
 
 [features]
 dbus-system = ["dep:tessera-dbus"]
+# Optional out-of-process Miracast caster integration (ADR-0338).
+# Disabled by default: when off, the compositor never links `tessera-cast` and
+# spawns no cast thread or `tessera-castd` daemon.
+miracast = ["dep:tessera-cast"]
 
 [dependencies]
 tessera-control = { workspace = true }
-tessera-cast = { workspace = true }
+tessera-cast = { workspace = true, optional = true }
 tessera-audio.workspace = true
 tessera-desktop.workspace = true
 tessera-primitives.workspace = true

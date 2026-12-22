@@ -344,3 +344,4 @@ fit together, see [Architecture](../explanation/architecture.md).
 | [0335](0335-live-capture-feedback.md) | One live encoder contract and measured sender latency | Accepted |
 | [0336](0336-power-profiles.md) | Named power profiles and a lock-relative display deadline | Accepted |
 | [0337](0337-previous-session.md) | Previous session diagnosis from outside the compositor | Accepted |
+| [0338](0338-optional-miracast-module.md) | Optional compile-time Miracast module (amends [0188](0188-out-of-process-casting-and-discovery-service.md), [0192](0192-first-party-miracast-caster.md), [0311](0311-functional-data-tree-crate-owned-assets-and-declarative-destdir-install.md)) | Accepted |

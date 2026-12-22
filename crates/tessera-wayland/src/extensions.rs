@@ -14,7 +14,7 @@
 //! Every global stores `State*` in its resource user-data (or derives it
 //! from a bound object), matching the core protocol handlers in lib.rs.
 
-#![allow(non_upper_case_globals, dead_code)]
+#![allow(non_upper_case_globals)]
 
 use std::ffi::{CStr, CString, c_void};
 use std::os::raw::c_int;

@@ -109,9 +109,9 @@ instance inside a live desktop session), these variables isolate volatile state:
 |----------|--------|---------|---------|
 | `RUST_LOG` | `error`, `warn`, `info`, `debug`, `trace` | `info` | Directs logging verbosity per module (e.g. `RUST_LOG="info,tessera_platform=debug"`). |
 | `TESSERA_LOG_FORMAT` | `text`, `json` | `text` | Switches logger output between human-readable text and structured JSON. |
-| `TESSERA_CAST_DUMP_AUDIO` | File path | Unset | Dumps raw captured audio from `tessera-castd` to disk for Miracast audio debugging. |
-| `TESSERA_CAST_DUMP_TS` | File path | Unset | Dumps the muxed MPEG-TS stream from `tessera-castd` to disk for Miracast transport debugging. |
-| `TESSERA_CAST_TEST_DUMP` | File path | Unset | Writes a test frame dump from the desktop capture source in `tessera-cast`. |
+| `TESSERA_CAST_DUMP_AUDIO` | File path | Unset | Dumps raw captured audio from optional `tessera-castd` (`--features miracast`) to disk for Miracast audio debugging. |
+| `TESSERA_CAST_DUMP_TS` | File path | Unset | Dumps the muxed MPEG-TS stream from optional `tessera-castd` (`--features miracast`) to disk for Miracast transport debugging. |
+| `TESSERA_CAST_TEST_DUMP` | File path | Unset | Writes a test frame dump from the desktop capture source in optional `tessera-cast`. |
 
 ---
 
@@ -120,12 +120,6 @@ instance inside a live desktop session), these variables isolate volatile state:
 | Variable | Values | Default | Purpose |
 |----------|--------|---------|---------|
 | `TESSERA_AUTOMATION_BACKEND` | `headless`, `nested` | `headless` | The [explicit overview profile](verification/overview-pacing.md) also accepts `nested-private` and `drm`. Ordinary automation never selects DRM. |
-
-Tool-specific variables documented with their owning subsystem:
-
-- `TESSERA_MCP_TRACE` — see the [tessera-mcp Bridge Reference](../reference/tessera-mcp.md).
-- `TESSERA_TARGET_DIR` — see [Overview Pacing](verification/overview-pacing.md).
-- `TESSERA_WAYLAND_ARCHIVES` — see [Testing Standards](standards/testing.md).
 | `TESSERA_AUTOMATION_TRACE_DIR` | Directory | Unset | Retain one log per compositor and the post-warmup overview sample. |
 | `TESSERA_PROFILE_CLIENTS` | 6, 33, 64 | 6 | Number of mapped overview windows. |
 | `TESSERA_PROFILE_ACTIVE` | 0 through client count | All | Number of full-frame producers. Zero selects the static control. |
@@ -136,3 +130,9 @@ Tool-specific variables documented with their owning subsystem:
 | `TESSERA_PERF_REPORT_JSON` | File path | Unset | Output path for the schema-v1 JSON report from `perf_suite::measure_standard_composition_matrix` (see [Performance Standards](standards/performance.md)). |
 | `TESSERA_PERF_BASELINE` | File path | Unset | Saved schema-v1 `perf-report.json` to compare against during `measure_standard_composition_matrix`; fails on any Layer 1 `repaint_px` regression. |
 | `TESSERA_OFFSCREEN_CSV` | File path | Unset | Optional ABBA CSV dump for `covered_video_4k` written alongside the JSON report. |
+
+Tool-specific variables documented with their owning subsystem:
+
+- `TESSERA_MCP_TRACE` — see the [tessera-mcp Bridge Reference](../reference/tessera-mcp.md).
+- `TESSERA_TARGET_DIR` — see [Overview Pacing](verification/overview-pacing.md).
+- `TESSERA_WAYLAND_ARCHIVES` — see [Testing Standards](standards/testing.md).

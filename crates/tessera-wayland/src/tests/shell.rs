@@ -442,6 +442,144 @@ fn clicking_shell_panel_without_exclusive_keyboard_does_not_steal_focus() {
 }
 
 #[test]
+fn shell_panel_blocks_lower_floating_window_resize_halo_and_cursor() {
+    use tessera_primitives::{Point, Size, WindowId};
+
+    let mut server = shell_server();
+    let stream = server.connect_shell_client().unwrap();
+    let mut client = Client::new(&mut server, stream);
+    let mut panel = bind_panel(&mut server, &mut client);
+    panel.input_region(&client, &[]);
+    panel.map(&mut server, &mut client);
+    let panel_id = server.shell_panel_surface_id().unwrap();
+
+    let workspace = server
+        .state
+        .workspaces
+        .current_workspace(server.state.output)
+        .expect("bootstrap workspace");
+    let human = server.state.authority.register_client(None);
+    let win_id = WindowId(77);
+    server.state.register_window(human, win_id).unwrap();
+    server.state.workspaces.place_toplevel(workspace, win_id);
+
+    let mut floating = Box::new(SurfaceRec::new(0x7700usize as *mut ffi::wl_resource));
+    floating.mapped = true;
+    floating.xdg_toplevel = 0x7701usize as *mut ffi::wl_resource;
+    floating.window.id = win_id;
+    floating.window.layout_role = tessera_desktop::layout::LayoutRole::Floating;
+    floating.position = Point { x: 100, y: 100 };
+    floating.window.position = floating.position;
+    floating.window.size = Size { w: 200, h: 200 };
+    floating.width = 200;
+    floating.height = 200;
+    let floating_ptr: *mut SurfaceRec = Box::into_raw(floating);
+    server.state.surfaces.push(floating_ptr);
+
+    // Park the pointer in the floating window's right outer resize margin
+    // (window occupies x=100..300, margin extends to x=308).
+    server.pointer_motion(302.0, 200.0, 0.0, 0.0, 0.0, 0.0);
+    assert_eq!(server.compositor_cursor_shape(), Some(18)); // e-resize
+    assert!(server.state.pointer_focus.is_null());
+
+    // Summon chrome (e.g., Dock or Control Center) covering that edge while
+    // the pointer stays stationary: the shell panel must immediately claim
+    // focus and suppress the lower window's resize cursor.
+    panel.input_region(&client, &[(0, 0, 640, 480)]);
+    panel.surface.commit();
+    assert!(client.roundtrip(&mut server));
+    assert_eq!(server.compositor_cursor_shape(), None);
+    assert_eq!(server.state.pointer_focus as usize, panel_id);
+
+    // Moving and clicking inside the panel over the lower window's resize
+    // halo must stay on the panel and never start an interactive resize.
+    server.pointer_motion(303.0, 200.0, 1.0, 0.0, 1.0, 0.0);
+    assert_eq!(server.state.pointer_focus as usize, panel_id);
+    assert_eq!(server.compositor_cursor_shape(), None);
+
+    server.pointer_button(0x110, tessera_primitives::input::ButtonState::Pressed);
+    assert!(server.interactive().is_none());
+    assert!(!server.state.compositor_pointer_grab);
+    assert!(!unsafe { (*floating_ptr).window.state.resizing });
+    server.pointer_button(0x110, tessera_primitives::input::ButtonState::Released);
+
+    // Dismissing the shell panel restores the lower window's resize halo and
+    // cursor under the stationary pointer.
+    panel.input_region(&client, &[]);
+    panel.surface.commit();
+    assert!(client.roundtrip(&mut server));
+    assert_eq!(server.compositor_cursor_shape(), Some(18));
+    assert!(server.state.pointer_focus.is_null());
+}
+
+#[test]
+fn xdg_popup_blocks_lower_floating_window_resize_halo() {
+    use tessera_primitives::{Point, Size, WindowId};
+
+    let mut server = shell_server();
+    let workspace = server
+        .state
+        .workspaces
+        .current_workspace(server.state.output)
+        .expect("bootstrap workspace");
+    let human = server.state.authority.register_client(None);
+    let win_id = WindowId(88);
+    server.state.register_window(human, win_id).unwrap();
+    server.state.workspaces.place_toplevel(workspace, win_id);
+
+    let mut floating = Box::new(SurfaceRec::new(0x8800usize as *mut ffi::wl_resource));
+    floating.mapped = true;
+    floating.xdg_toplevel = 0x8801usize as *mut ffi::wl_resource;
+    floating.window.id = win_id;
+    floating.window.layout_role = tessera_desktop::layout::LayoutRole::Floating;
+    floating.position = Point { x: 100, y: 100 };
+    floating.window.position = floating.position;
+    floating.window.size = Size { w: 200, h: 200 };
+    floating.width = 200;
+    floating.height = 200;
+    let floating_ptr: *mut SurfaceRec = Box::into_raw(floating);
+
+    let mut popup = Box::new(SurfaceRec::new(0x8810usize as *mut ffi::wl_resource));
+    popup.mapped = true;
+    popup.xdg_popup = 0x8811usize as *mut ffi::wl_resource;
+    popup.popup_parent = floating_ptr;
+    popup.position = Point { x: 290, y: 150 };
+    popup.width = 120;
+    popup.height = 100;
+    let popup_resource = popup.resource;
+    let popup_ptr: *mut SurfaceRec = Box::into_raw(popup);
+
+    server.state.surfaces.push(floating_ptr);
+    server.state.surfaces.push(popup_ptr);
+
+    // The popup overlaps the floating window's right outer resize margin at
+    // (302, 200) and must block the lower resize halo.
+    server.state.pointer_x = 302.0;
+    server.state.pointer_y = 200.0;
+    assert_eq!(server.compositor_cursor_shape(), None);
+    assert_eq!(server.hit_test_focus(302.0, 200.0), popup_resource);
+
+    // Outside the popup's vertical bounds (and beyond the 24px top corner
+    // reach), the floating window's right resize halo remains active.
+    server.state.pointer_x = 302.0;
+    server.state.pointer_y = 130.0;
+    assert_eq!(server.compositor_cursor_shape(), Some(18));
+
+    // While an implicit pointer grab or grabbed popup is active, hovering over
+    // a lower window's outer resize margin must not advertise a resize cursor.
+    server.state.implicit_grab_active = true;
+    assert_eq!(server.compositor_cursor_shape(), None);
+    server.state.implicit_grab_active = false;
+    assert_eq!(server.compositor_cursor_shape(), Some(18));
+
+    unsafe {
+        (*popup_ptr).popup_grabbed = true;
+        (*popup_ptr).popup_grab_seat = Some(HUMAN_SEAT);
+    }
+    assert_eq!(server.compositor_cursor_shape(), None);
+}
+
+#[test]
 fn exclusive_shell_keyboard_restricts_global_keybindings() {
     use tessera_desktop::keybind::{Action, Keymap};
     use tessera_primitives::input::{ButtonState, InputEvent, KEY_LEFTMETA};

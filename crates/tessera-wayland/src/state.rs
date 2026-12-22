@@ -306,7 +306,8 @@ impl State {
             snapshot_allocator: None,
             display,
             authority,
-            seats: std::collections::BTreeMap::from([(HUMAN_SEAT, human_seat)]),
+            human_seat,
+            extra_seats: std::collections::BTreeMap::new(),
             active_seat: HUMAN_SEAT,
             seat_globals: Vec::new(),
             interaction_domain_hidden_globals: std::collections::HashSet::new(),
@@ -375,7 +376,6 @@ impl State {
             workspaces,
             show_desktop: None,
             output,
-            layout_params: tessera_desktop::layout::LayoutParams::default(),
             reduced_motion: false,
             keyboard_accessibility:
                 crate::server::input::accessibility::KeyboardAccessibilityFilter::default(),
@@ -436,11 +436,62 @@ impl State {
     }
 
     pub(super) fn seat_runtime(&self, seat: SeatId) -> Option<&SeatRuntime> {
-        self.seats.get(&seat).map(Box::as_ref)
+        if seat == HUMAN_SEAT {
+            Some(&self.human_seat)
+        } else {
+            self.extra_seats.get(&seat).map(Box::as_ref)
+        }
     }
 
     pub(super) fn seat_runtime_mut(&mut self, seat: SeatId) -> Option<&mut SeatRuntime> {
-        self.seats.get_mut(&seat).map(Box::as_mut)
+        if seat == HUMAN_SEAT {
+            Some(&mut self.human_seat)
+        } else {
+            self.extra_seats.get_mut(&seat).map(Box::as_mut)
+        }
+    }
+
+    pub(super) fn has_seat(&self, seat: SeatId) -> bool {
+        seat == HUMAN_SEAT || self.extra_seats.contains_key(&seat)
+    }
+
+    pub(super) fn seat_ids(&self) -> Vec<SeatId> {
+        let mut ids = Vec::with_capacity(1 + self.extra_seats.len());
+        ids.push(HUMAN_SEAT);
+        ids.extend(self.extra_seats.keys().copied());
+        ids
+    }
+
+    pub(super) fn iter_seats(&self) -> impl Iterator<Item = (SeatId, &SeatRuntime)> {
+        std::iter::once((HUMAN_SEAT, self.human_seat.as_ref())).chain(
+            self.extra_seats
+                .iter()
+                .map(|(id, runtime)| (*id, runtime.as_ref())),
+        )
+    }
+
+    pub(super) fn iter_seats_mut(&mut self) -> impl Iterator<Item = (SeatId, &mut SeatRuntime)> {
+        std::iter::once((HUMAN_SEAT, self.human_seat.as_mut())).chain(
+            self.extra_seats
+                .iter_mut()
+                .map(|(id, runtime)| (*id, runtime.as_mut())),
+        )
+    }
+
+    pub(super) fn insert_extra_seat(&mut self, seat: SeatId, runtime: Box<SeatRuntime>) {
+        debug_assert!(seat != HUMAN_SEAT, "HUMAN_SEAT is owned directly by State");
+        if seat == HUMAN_SEAT {
+            self.human_seat = runtime;
+        } else {
+            self.extra_seats.insert(seat, runtime);
+        }
+    }
+
+    pub(super) fn remove_extra_seat(&mut self, seat: SeatId) -> Option<Box<SeatRuntime>> {
+        if seat == HUMAN_SEAT {
+            return None;
+        }
+        self.extra_seats.remove(&seat)
     }
 
     pub(super) fn seat_for_resource(&self, resource: *mut ffi::wl_resource) -> Option<SeatId> {
@@ -771,15 +822,15 @@ impl State {
             else {
                 return;
             };
-            if !self.seats.contains_key(&target) {
+            if !self.has_seat(target) {
                 return;
             }
 
             // Revoke offers that originated in the source interaction domain before moving the
             // destination devices. Already-issued offers are capabilities and
             // must not remain usable across an authority boundary.
-            for (seat, runtime) in &mut self.seats {
-                if *seat == target {
+            for (seat, runtime) in self.iter_seats_mut() {
+                if seat == target {
                     continue;
                 }
                 for device in runtime.data_devices.iter().copied().filter(|resource| {
@@ -835,8 +886,8 @@ impl State {
             macro_rules! migrate {
                 ($field:ident) => {{
                     let mut moved = Vec::new();
-                    for (seat, runtime) in &mut self.seats {
-                        if *seat == target {
+                    for (seat, runtime) in self.iter_seats_mut() {
+                        if seat == target {
                             continue;
                         }
                         runtime.$field.retain(|resource| {
@@ -848,11 +899,13 @@ impl State {
                             !belongs
                         });
                     }
-                    if let Some(dst) = self.seats.get_mut(&target) {
+                    if let Some(dst) = self.seat_runtime_mut(target) {
                         for resource in &moved {
-                            self.seat_resource_owners.insert(*resource as usize, target);
+                            dst.$field.push(*resource);
                         }
-                        dst.$field.extend(moved);
+                        for resource in moved {
+                            self.seat_resource_owners.insert(resource as usize, target);
+                        }
                     } else {
                         debug_assert!(false, "validated target seat disappeared");
                     }
@@ -880,7 +933,7 @@ impl State {
             // A text_input record keeps its seat authoritative for routing
             // and destruction; retarget the migrated records to the seat
             // list now holding them.
-            if let Some(dst) = self.seats.get(&target) {
+            if let Some(dst) = self.seat_runtime(target) {
                 for resource in dst.text_inputs.iter().copied() {
                     if !resource.is_null() && ffi::wl_resource_get_client(resource) == client {
                         crate::extensions::reseat_text_input(resource, target);
@@ -896,26 +949,31 @@ impl State {
     ) {
         unsafe {
             let live_seats = self
-                .seats
-                .keys()
-                .copied()
+                .seat_ids()
+                .into_iter()
                 .collect::<std::collections::BTreeSet<_>>();
             macro_rules! restore {
                 ($field:ident) => {{
                     let mut moved = Vec::<(SeatId, *mut ffi::wl_resource)>::new();
-                    for (current, runtime) in &mut self.seats {
+                    let origins = &self.seat_resource_origins;
+                    for (current, runtime) in
+                        std::iter::once((HUMAN_SEAT, self.human_seat.as_mut())).chain(
+                            self.extra_seats
+                                .iter_mut()
+                                .map(|(id, runtime)| (*id, runtime.as_mut())),
+                        )
+                    {
                         runtime.$field.retain(|resource| {
                             if resource.is_null()
                                 || ffi::wl_resource_get_client(*resource) != client
                             {
                                 return true;
                             }
-                            let origin = self
-                                .seat_resource_origins
+                            let origin = origins
                                 .get(&(*resource as usize))
                                 .copied()
-                                .unwrap_or(*current);
-                            if origin != *current && live_seats.contains(&origin) {
+                                .unwrap_or(current);
+                            if origin != current && live_seats.contains(&origin) {
                                 moved.push((origin, *resource));
                                 false
                             } else {
@@ -924,9 +982,9 @@ impl State {
                         });
                     }
                     for (origin, resource) in moved {
-                        if let Some(dst) = self.seats.get_mut(&origin) {
-                            self.seat_resource_owners.insert(resource as usize, origin);
+                        if let Some(dst) = self.seat_runtime_mut(origin) {
                             dst.$field.push(resource);
+                            self.seat_resource_owners.insert(resource as usize, origin);
                         } else {
                             debug_assert!(false, "validated original seat disappeared");
                         }
@@ -955,10 +1013,10 @@ impl State {
             // A text_input record keeps its seat authoritative for routing
             // and destruction; retarget the restored records to the seat
             // list now holding them.
-            for (seat, runtime) in &self.seats {
+            for (seat, runtime) in self.iter_seats() {
                 for resource in runtime.text_inputs.iter().copied() {
                     if !resource.is_null() && ffi::wl_resource_get_client(resource) == client {
-                        crate::extensions::reseat_text_input(resource, *seat);
+                        crate::extensions::reseat_text_input(resource, seat);
                     }
                 }
             }

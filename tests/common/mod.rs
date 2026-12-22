@@ -17,7 +17,7 @@ pub use tessera_test_support::workspace;
 
 #[cfg(feature = "native")]
 pub mod driver;
-#[cfg(feature = "native")]
+#[cfg(feature = "miracast")]
 pub mod fake_networkmanager;
 
 /// Shorthand for the shared binary lookup used by end-to-end entry tests.

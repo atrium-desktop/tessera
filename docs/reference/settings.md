@@ -24,7 +24,7 @@ and `Ctrl+V` pastes from any other client.
 | Page | Category | Apply behavior | Backend |
 |------|----------|----------------|---------|
 | `display` | Hardware | 15-second preview, then explicit Keep changes | Tessera output model and direct DRM backend: default topology, automatic/extend/mirror role, mode, scale, primary, arrangement |
-| `cast` | Hardware | Explicit Apply, effective on reconnect | [Wireless display video preferences](config.md#cast) and negotiated receiver modes |
+| `cast` *(optional, `--features miracast`)* | Hardware | Explicit Apply, effective on reconnect | [Wireless display video preferences](config.md#cast) and negotiated receiver modes ([ADR-0338](../adr/0338-optional-miracast-module.md)) |
 | `input` | Hardware | Instant | Tessera input policy and libinput backend (keyboard repeat, mouse and touchpad) |
 | `power` | System | Explicit Apply button | Named profiles for dimming, locking, display power and sleep on each power source |
 | `appearance` | Personalization | Preview locally, then Apply | [Color themes](config.md#color-themes), accent, scheme, contrast, desktop preferences and portal projection |
@@ -170,7 +170,7 @@ scope claim is refused has nothing it may observe and reports the refusal.
 
 | Surface | Access | Scope |
 |---------|--------|-------|
-| Control Center | `Super+S`, left-click the shared edge or use IPC | Wi-Fi, Bluetooth, Cast, Do Not Disturb, color scheme, volume, brightness, microphone, keyboard backlight, Power profile, battery, media, tray |
+| Control Center | `Super+S`, left-click the shared edge or use IPC | Wi-Fi, Bluetooth, Cast *(when available/active)*, Do Not Disturb, color scheme, volume, brightness, microphone, keyboard backlight, Power profile, battery, media, tray |
 | Notifications | `Super+N` or right-click the shared top-edge slot | Read and dismiss messages |
 
 Live controls change service state, not persistent configuration. Their wire

@@ -10,8 +10,8 @@
 /// Supports all four screen edges (`top`, `bottom` horizontal; `left`, `right`
 /// vertical), written in kebab-case in `[dock]` or `[hot_zones]` configuration
 /// (ADR-0254).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum DockPosition {
     /// A horizontal strip anchored to the top edge, centred horizontally.
@@ -48,8 +48,8 @@ impl DockPosition {
 ///
 /// Written in kebab-case in the `[dock]` configuration table
 /// (`minimize_animation = "genie"`).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MinimizeAnimationStyle {
     /// The window funnels into the icon: its lower edge pinches toward the

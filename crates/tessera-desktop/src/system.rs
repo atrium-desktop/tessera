@@ -8,8 +8,7 @@ use crate::settings::DisplayStatus;
 use tessera_primitives::input::InputStatus;
 
 /// Link and radio state of the Bluetooth adapter (ADR-0175).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BluetoothLinkState {
     #[default]
     Disabled,
@@ -20,8 +19,7 @@ pub enum BluetoothLinkState {
 }
 
 /// Coarse connectivity state shown by desktop status surfaces.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NetworkState {
     #[default]
     Offline,
@@ -30,8 +28,7 @@ pub enum NetworkState {
 }
 
 /// Security requirements of a wireless network (ADR-0162).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WifiSecurity {
     #[default]
     Open,
@@ -40,8 +37,7 @@ pub enum WifiSecurity {
 }
 
 /// Link and radio state of the wireless interface (ADR-0162).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WifiLinkState {
     #[default]
     Disabled,
@@ -52,8 +48,7 @@ pub enum WifiLinkState {
 }
 
 /// One observed wireless network / access point (ADR-0162, ADR-0167).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct WifiNetwork {
     pub ssid: String,
     /// Normalized signal strength (0..=4).
@@ -62,10 +57,10 @@ pub struct WifiNetwork {
     pub is_connected: bool,
     pub is_saved: bool,
     /// Whether automatic reconnection is enabled for this known profile (ADR-0167).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub auto_connect: bool,
     /// Center frequency in MHz (e.g. 2412 for 2.4 GHz, 5180 for 5 GHz), if known (ADR-0167).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub frequency_mhz: Option<u32>,
 }
 
@@ -74,8 +69,7 @@ pub struct WifiNetwork {
 /// Mapped from the host's device class/icon vocabulary into a daemon-neutral
 /// enum, so presentation never sees BlueZ's `Icon` strings or class bitfield
 /// (`[INV-NET-DAEMON-NEUTRAL]`).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BluetoothKind {
     #[default]
     Other,
@@ -88,8 +82,7 @@ pub enum BluetoothKind {
 }
 
 /// One observed Bluetooth peripheral, paired or merely in range (ADR-0175).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct BluetoothDevice {
     /// Stable transport address (e.g. `AC:12:34:56:78:9A`). The identity a
     /// pair/connect/disconnect/forget intent names, because an alias is
@@ -97,9 +90,9 @@ pub struct BluetoothDevice {
     pub address: String,
     /// Human-readable alias. Empty until the host resolves one (a freshly
     /// discovered peripheral may advertise none).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub name: String,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub kind: BluetoothKind,
     /// True while an ACL link to this peripheral is up.
     pub connected: bool,
@@ -107,13 +100,12 @@ pub struct BluetoothDevice {
     /// peripheral leaving range and may reconnect without re-pairing.
     pub paired: bool,
     /// True when the host is allowed to connect without confirmation.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub trusted: bool,
 }
 
 /// The wireless-display protocol a sink speaks (ADR-0188, ADR-0192).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CastProtocol {
     /// Miracast / Wi-Fi Display (WFD).
     #[default]
@@ -121,8 +113,7 @@ pub enum CastProtocol {
 }
 
 /// What a sink can do, as verified by its backend.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CastCapability {
     /// The sink can receive a mirrored screen (the only mode this project ships).
     ScreenMirroring,
@@ -136,27 +127,25 @@ pub enum CastCapability {
 /// There is deliberately no `connected` boolean: a discovered sink is not a
 /// session, and the old field let the control center claim a cast that did not
 /// exist. A live stream is [`CastSession`].
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct CastSink {
     /// Stable within one discovery run: the backend's peer identity.
     pub id: String,
     /// Human-readable name (e.g. "Living Room TV").
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub name: String,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub protocol: CastProtocol,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub capabilities: Vec<CastCapability>,
     /// `None` means the sink is castable. A blocker names its cause and the
     /// operator action; it is never a generic "not found".
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub blocker: Option<String>,
 }
 
 /// Whether the out-of-process cast service is reachable.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CastServiceState {
     /// No service answered; the reason is in `CastStatus::last_error`.
     #[default]
@@ -165,8 +154,7 @@ pub enum CastServiceState {
 }
 
 /// What the cast service's discovery pass is doing.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CastDiscovery {
     #[default]
     Idle,
@@ -175,8 +163,7 @@ pub enum CastDiscovery {
 }
 
 /// The lifecycle of one casting session.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CastSessionState {
     /// The P2P group or the RTSP listener is being established.
     Connecting,
@@ -191,40 +178,38 @@ pub enum CastSessionState {
 }
 
 /// One live (or failed) casting session. The service owns it; chrome renders it.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct CastSession {
     /// Service-assigned, stable for the session's lifetime.
     pub id: u64,
     pub sink_id: String,
     pub sink_name: String,
     pub state: CastSessionState,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub frames_sent: u64,
     /// The negotiated audio codec when audio is active, e.g. `AAC 00000001 00`.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub audio: Option<String>,
     /// Present exactly when `state == Failed`.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub failure: Option<String>,
 }
 
 /// The compositor-facing snapshot of the cast service (ADR-0188, ADR-0192).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct CastStatus {
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub receivers: Vec<crate::cast::ReceiverModes>,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub service: CastServiceState,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub discovery: CastDiscovery,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub sinks: Vec<CastSink>,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub sessions: Vec<CastSession>,
     /// Why the service or the last command failed, when it did.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub last_error: Option<String>,
 }
 
@@ -250,20 +235,19 @@ impl CastStatus {
 /// Whether external power is connected is [`PowerState::on_battery`]; a
 /// battery that is neither charging nor on battery is held (full, or at a
 /// charge limit).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BatteryStatus {
     pub percent: u8,
     pub charging: bool,
     /// How long the present direction lasts: to empty while discharging, to
     /// full while charging.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub time: BatteryTime,
 }
 
 /// How long a battery lasts at its present draw.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BatteryTime {
     /// No estimate: the battery is held, the firmware reports no draw, or the
@@ -471,8 +455,8 @@ impl BatteryStatus {
 
 /// Where the machine draws power from, as the chrome material policy reads it
 /// (ADR-0252 power ceilings). The battery level itself is [`SystemStatus::battery`].
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(default))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PowerState {
     /// A battery is present and no mains or USB power supply is online. A
@@ -527,8 +511,7 @@ impl BatteryWarningLatches {
 /// Mapped from the sound server's node vocabulary into a daemon-neutral enum,
 /// so presentation never sees PipeWire's `device.api` strings or node-name
 /// prefixes (`[INV-NET-DAEMON-NEUTRAL]`).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AudioOutputKind {
     #[default]
     Other,
@@ -566,8 +549,7 @@ impl AudioOutputKind {
 /// Live service state, not configuration: the server owns the list, the
 /// default, and every stream's link. The compositor only observes it and
 /// forwards the user's intent back as a [`SystemAction::SetAudioOutput`].
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct AudioOutput {
     /// The server's stable node identity (PipeWire `node.name`), e.g.
     /// `alsa_output.pci-0000_00_1f.3.analog-stereo`. This is the handle an
@@ -575,12 +557,12 @@ pub struct AudioOutput {
     pub name: String,
     /// Human-readable description for presentation, e.g. `Built-in Audio
     /// Analog Stereo` or a Bluetooth headset's alias.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub description: String,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub kind: AudioOutputKind,
     /// True for the node the server routes new playback to.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub is_default: bool,
 }
 
@@ -589,8 +571,7 @@ pub struct AudioOutput {
 /// The input-side counterpart of [`AudioOutputKind`]: mapped from the sound
 /// server's node vocabulary inside the host probe, so presentation never sees
 /// `device.api` strings or node-name prefixes (`[INV-NET-DAEMON-NEUTRAL]`).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AudioInputKind {
     #[default]
     Other,
@@ -625,19 +606,18 @@ impl AudioInputKind {
 /// Live service state, exactly like [`AudioOutput`]: the server owns the list
 /// and the default. `muted` reports the *server's* per-node mute, which is what
 /// a user meets as "this microphone is muted" in another mixer.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct AudioInput {
     /// The server's stable node identity (PipeWire `node.name`), never a node
     /// number, which is reassigned on every server restart.
     pub name: String,
     /// Human-readable description for presentation.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub description: String,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub kind: AudioInputKind,
     /// True for the node new capture streams are attached to.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub is_default: bool,
 }
 
@@ -666,8 +646,7 @@ impl AudioNode for AudioInput {
 }
 
 /// One coherent observation of live host and compositor-owned session state.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct SystemStatus {
     pub volume: Option<u8>,
     pub muted: bool,
@@ -676,20 +655,20 @@ pub struct SystemStatus {
     /// default first within its kind (ADR-0215). Empty when no sound server
     /// answered, which is how presentation tells "no outputs" from "outputs
     /// unknown".
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub audio_outputs: Vec<AudioOutput>,
     /// Every audio input (capture device) the sound server exposes, ordered by
     /// [`AudioInputKind::sort_rank`] then default then name (ADR-0216). Empty
     /// when no sound server answered — the same honest reading as
     /// `audio_outputs`, not "no hardware".
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub audio_inputs: Vec<AudioInput>,
     /// The default input's capture volume, or `None` without a sound server.
     /// Deliberately `None` rather than `Some(0)`: absent is not silent.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub microphone_volume: Option<u8>,
     /// The default input's mute state as the server reports it (ADR-0216).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub microphone_muted: bool,
     /// Whether any client is currently capturing audio (ADR-0216).
     ///
@@ -697,44 +676,44 @@ pub struct SystemStatus {
     /// recorder, or an agent session all show up the same way. This is what
     /// makes the microphone indicator honest — it reports the sound server's
     /// link graph, not a request the desktop hoped for.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub microphone_active: bool,
     pub network: NetworkState,
     /// The sysfs name of the interface behind `network` (e.g. `wlan0`,
     /// `enp3s0`), empty when offline. Presentation shows it beside the
     /// link state so the panel reads as "which NIC".
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub network_interface: String,
     /// The associated Wi-Fi network name when `network` is a live wireless
     /// link, `None` otherwise (wired, offline, or disconnected).
     /// Synchronized from the wireless subsystem (ADR-0162).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub wifi_ssid: Option<String>,
     pub battery: Option<BatteryStatus>,
     /// Power source and profile, sampled with the battery (ADR-0252 power ceilings).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub power: PowerState,
     /// `None` means the Wi-Fi radio service is unavailable.
     pub wifi_enabled: Option<bool>,
     /// Fine-grained wireless link state (ADR-0162).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub wifi_state: WifiLinkState,
     /// Discovered wireless networks, sorted by signal strength (ADR-0162).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub wifi_networks: Vec<WifiNetwork>,
     /// `None` means no Bluetooth radio service is available.
     pub bluetooth_enabled: Option<bool>,
     /// Fine-grained Bluetooth link state (ADR-0175).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub bluetooth_state: BluetoothLinkState,
     /// Known and discovered Bluetooth peripherals (ADR-0175). Presentation
     /// shows paired peripherals first, then in-range ones by recency.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub bluetooth_devices: Vec<BluetoothDevice>,
     /// Backlight level in percent, or `None` without a controllable backlight.
     pub brightness: Option<u8>,
     /// Keyboard backlight level in percent, or `None` without a controllable keyboard backlight (ADR-0168).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub kbd_brightness: Option<u8>,
     /// The keyboard backlight's number of distinct illumination steps,
     /// including "off" — the honest granularity of the hardware, probed from
@@ -749,7 +728,7 @@ pub struct SystemStatus {
     /// Additive field (ADR-0140 precedent): a peer that predates it
     /// deserializes the same status without the key, so no protocol bump is
     /// required.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub kbd_brightness_levels: Option<u8>,
     pub do_not_disturb: bool,
     /// Included so one host probe can feed both status and settings surfaces.
@@ -764,28 +743,27 @@ pub struct SystemStatus {
     /// ADR-0052). Chrome shows a persistent, non-interactive recording
     /// indicator while this is non-zero (ADR-0128). Compositor-owned like
     /// `idle_inhibited`: the host status poller must not clear it.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub capture_streams: u32,
     /// Live virtual extend outputs (`OutputKind::Virtual`, ADR-0186). Chrome
     /// shows how many extended displays exist (ADR-0188). Compositor-owned
     /// like `capture_streams`: the host status poller must not clear it.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub virtual_displays: u32,
     /// Live streams rendering a virtual extend output (the extended-display
     /// "casting" streams, as distinct from mirror or window capture,
     /// ADR-0188). Compositor-owned like `capture_streams`.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub cast_streams: u32,
     /// Live casting domain state (ADR-0188, ADR-0192). The out-of-process cast
     /// service owns discovery and sessions; the compositor publishes its
     /// snapshot and never infers a session from network or window state.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub cast: CastStatus,
 }
 
 /// Machine form factor, for chrome that adapts its presentation.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ChassisKind {
     #[default]
     Desktop,
@@ -794,8 +772,7 @@ pub enum ChassisKind {
 
 /// One sample of host resource utilisation (polled separately from
 /// [`SystemStatus`]).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct ResourceStats {
     /// Aggregate CPU usage in percent, 0..=100.
     pub cpu_percent: f32,
@@ -842,8 +819,8 @@ pub const MAX_AUDIO_INPUT_NAME: usize = MAX_AUDIO_OUTPUT_NAME;
 ///
 /// Unlike [`crate::settings::SettingsAction`], applying one of these actions
 /// does not imply that configuration was persisted.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(tag = "type"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "type")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SystemAction {
     ToggleMute,

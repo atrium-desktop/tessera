@@ -44,11 +44,18 @@ impl Server {
     }
 
     /// Freeze the current most-recently-used order for a held-Super cycle.
-    pub fn start_window_switcher(&mut self) {
+    ///
+    /// Returns `false` and leaves no session active when there are no eligible
+    /// windows to switch between.
+    pub fn start_window_switcher(&mut self) -> bool {
         if self.state.window_switcher.is_some() {
-            return;
+            self.refresh_window_switcher();
+            return self.state.window_switcher.is_some();
         }
         let order = self.switcher_candidates();
+        if order.is_empty() {
+            return false;
+        }
         let selected = self
             .focused_toplevel_id()
             .and_then(|id| order.iter().position(|candidate| *candidate == id))
@@ -58,6 +65,7 @@ impl Server {
             selected,
             last_forward: true,
         });
+        true
     }
 
     /// Commit the current preview selection, then end the held-Super session.
@@ -141,10 +149,16 @@ impl Server {
         }
         let eligible: std::collections::HashSet<_> =
             self.switcher_candidates().into_iter().collect();
-        let Some(session) = self.state.window_switcher.as_mut() else {
-            return;
+        let empty = {
+            let Some(session) = self.state.window_switcher.as_mut() else {
+                return;
+            };
+            reconcile_switcher_session(session, &eligible);
+            session.order.is_empty()
         };
-        reconcile_switcher_session(session, &eligible);
+        if empty {
+            self.state.window_switcher = None;
+        }
     }
 
     /// Switch to an adjacent workspace on the focused output (ADR-0025). The
@@ -302,17 +316,6 @@ impl Server {
         self.state.outputs_revision
     }
 
-    /// Whether the current workspace is in tiled mode.
-    pub fn tiling(&self) -> bool {
-        false
-    }
-
-    /// Set tiling state (no-op: Tessera is purely floating).
-    pub fn set_tiling(&mut self, _on: bool) {}
-
-    /// Set default tiling state (no-op: Tessera is purely floating).
-    pub fn set_tiling_default(&mut self, _on: bool) {}
-
     /// Replace the window rules (ADR-0026). Called at startup and on config
     /// reload. Rules apply to windows mapped after they are set.
     pub fn set_window_rules(&mut self, rules: Vec<tessera_desktop::window_rule::WindowRule>) {
@@ -322,12 +325,6 @@ impl Server {
     /// Set whether window positions and geometries are remembered across restarts.
     pub fn set_remember_window_positions(&mut self, remember: bool) {
         self.state.remember_window_positions = remember;
-    }
-
-    /// Replace the tiling layout parameters (gaps, master ratio) from the
-    /// config (ADR-0024/0026). Applied on the next `apply_tiling`.
-    pub fn set_layout_params(&mut self, params: tessera_desktop::layout::LayoutParams) {
-        self.state.layout_params = params;
     }
 
     /// Set the reduced-motion policy (ADR-0029, from `[ui] reduced_motion`).
@@ -368,7 +365,7 @@ impl Server {
             return;
         }
         self.state.keyboard_repeat = config;
-        for runtime in self.state.seats.values_mut() {
+        for (_, runtime) in self.state.iter_seats_mut() {
             for resource in &runtime.keyboard_resources {
                 if unsafe { ffi::wl_resource_get_version(*resource) } >= 4 {
                     unsafe {
@@ -1820,12 +1817,11 @@ impl Server {
         })
     }
 
-    /// Apply the master-stack tiling policy to the current workspace's
-    /// windows when tiled mode is on (ADR-0024). Runs the layout over
-    /// `work_area` (the chrome-aware logical rect) and reconfigures only the
-    /// windows whose target rect moved, so steady state sends no configure
-    /// events. No-op when tiling is off.
-    pub fn apply_tiling(&mut self, work_area: tessera_primitives::Rect) {
+    /// Reconcile fullscreen and maximized toplevel geometries against each
+    /// output's current bounds and chrome-aware work area, and record the
+    /// primary work area for subsequent placement. Reconfigures only windows
+    /// whose target rect changed, so steady state sends no configure events.
+    pub fn reconcile_maximized_and_fullscreen(&mut self, work_area: tessera_primitives::Rect) {
         self.state.last_work_area = work_area;
 
         let mut flushed = false;
@@ -2148,5 +2144,25 @@ mod window_switcher_tests {
         let eligible = HashSet::from([WindowId(1), WindowId(2), WindowId(3)]);
         reconcile_switcher_session(&mut session, &eligible);
         assert_eq!(session.order, vec![WindowId(1), WindowId(2)]);
+    }
+
+    #[test]
+    fn start_window_switcher_refuses_to_open_without_windows() {
+        let mut server = Server::new_without_listener().expect("Wayland display");
+        assert!(!server.start_window_switcher());
+        assert!(!server.window_switcher_active());
+        assert!(server.window_switcher_snapshot().is_none());
+    }
+
+    #[test]
+    fn refreshing_a_session_ends_it_when_the_last_window_closes() {
+        let mut server = Server::new_without_listener().expect("Wayland display");
+        server.state.window_switcher = Some(WindowSwitcherSession {
+            order: vec![tessera_desktop::window::WindowId(1)],
+            selected: 0,
+            last_forward: true,
+        });
+        assert!(server.window_switcher_snapshot().is_none());
+        assert!(!server.window_switcher_active());
     }
 }

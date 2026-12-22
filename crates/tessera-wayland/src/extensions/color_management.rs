@@ -42,10 +42,8 @@ const PARAMS_ERROR_INVALID_PRIMARIES_NAMED: u32 = 4;
 const PARAMS_ERROR_INVALID_LUMINANCE: u32 = 5;
 // wp_image_description_v1.error
 const DESCRIPTION_ERROR_NOT_READY: u32 = 0;
-const DESCRIPTION_ERROR_NO_INFORMATION: u32 = 1;
 // wp_image_description_v1.cause
 const CAUSE_UNSUPPORTED: u32 = 1;
-const CAUSE_OPERATING_SYSTEM: u32 = 2;
 
 // render intents we advertise
 const INTENT_PERCEPTUAL: u32 = 0;
@@ -166,19 +164,6 @@ fn primaries_wire_id(p: NamedPrimaries) -> u32 {
         NamedPrimaries::Bt2020 => PRIMARIES_BT2020,
         NamedPrimaries::DisplayP3 => PRIMARIES_DISPLAY_P3,
         NamedPrimaries::AdobeRgb => PRIMARIES_ADOBE_RGB,
-    }
-}
-
-/// The image description the outputs currently present (uniform by design:
-/// one shared framebuffer, one content encoding).
-fn pipeline_description(state: *mut State) -> ContentColor {
-    unsafe {
-        let pipeline = if state.is_null() {
-            ColorPipeline::Sdr
-        } else {
-            (*state).color_pipeline
-        };
-        ContentColor::Parametric(pipeline.output_color())
     }
 }
 

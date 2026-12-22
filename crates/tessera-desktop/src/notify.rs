@@ -7,8 +7,7 @@
 
 /// One notification. `id` is stable for the notification's life; `at_ms` is
 /// the compositor-relative millisecond timestamp used for expiry ordering.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Notification {
     pub id: u64,
     /// Short title (the freedesktop.org "summary").
@@ -20,7 +19,7 @@ pub struct Notification {
     /// The sender's own notification id (the Notification portal's
     /// per-application id), so an external withdrawal can be matched back
     /// to this entry. `None` for compositor-originated notifications.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub external_id: Option<String>,
     /// Compositor-relative timestamp (ms) the notification was posted.
     pub at_ms: u64,

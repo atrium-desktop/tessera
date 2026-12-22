@@ -184,7 +184,7 @@ impl SchedPlan {
     }
 
     /// The frame loop's scheduling class.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
     pub fn frame_class(&self) -> FrameClass {
         self.frame_class
     }

@@ -485,7 +485,7 @@ impl Server {
             capabilities,
         ));
         runtime.keyboard = keyboard;
-        self.state.seats.insert(bundle.seat, runtime);
+        self.state.insert_extra_seat(bundle.seat, runtime);
 
         let global = unsafe { create_seat_global(self.state.as_mut(), bundle.seat) };
         if global.is_null() {
@@ -503,7 +503,7 @@ impl Server {
                     "new agent interaction_domain must be revocable: {error}"
                 );
             }
-            self.state.seats.remove(&bundle.seat);
+            self.state.remove_extra_seat(bundle.seat);
             return Err(InteractionDomainRuntimeError::SeatGlobal);
         }
         let Some(output) = self.interaction_domain_output(bundle.interaction_domain) else {

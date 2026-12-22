@@ -53,10 +53,7 @@ unsafe extern "C" fn pointer_warp_warp(
         }
         // Only warp when the requesting surface currently holds pointer focus
         // on the physical human seat (spec: ignored if not focused).
-        let Some(seat_state) = (*state).seats.get(&crate::HUMAN_SEAT) else {
-            return;
-        };
-        if seat_state.pointer_focus != surface {
+        if (*state).human_seat.pointer_focus != surface {
             return;
         }
         let local_x = (x as f32 / 256.0).max(0.0);

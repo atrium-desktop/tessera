@@ -37,7 +37,7 @@ pub use scanout::{
 };
 pub use scheduler::{
     ActivationChange, PresentationAvailability, PresentationOutcome, PresentationScheduler,
-    RetryWait, presentation_groups_pending,
+    RenderTransaction, RetryWait, presentation_groups_pending,
 };
 pub use stream::{
     BlitFailure, CaptureCursorState, DRM_FORMAT_XRGB8888, DmabufCapture, DmabufStream,

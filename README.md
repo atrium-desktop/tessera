@@ -62,7 +62,7 @@ By default they link the pinned Optics archives statically. System libraries
 such as Vulkan and FreeType remain dynamic. With the local Optics Cargo
 patch enabled, they compile the sibling Meson tree and link its shared
 libraries in `release-fast`. A nearby `../optics` directory alone has no
-effect. Use `./scripts/with-optics.sh cargo check --locked --workspace`
+effect. Use `./scripts/with-optics.sh cargo check --locked`
 to run Cargo with the same native libraries. Plain Cargo commands use the
 configuration and native libraries available in your shell.
 

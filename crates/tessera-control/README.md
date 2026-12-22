@@ -16,7 +16,8 @@ dispatch library for the unified `tessera` binary.
 
 ## Boundaries
 
-Protocol types and framing belong to `tessera-ipc`. Window-management behavior
+Wire protocol DTOs belong to `tessera-protocol` and socket transport/framing
+belong to `tessera-ipc`. Window-management behavior
 belongs to the running compositor. This crate translates native resource
 commands into typed IPC requests; it is not a second control plane.
 

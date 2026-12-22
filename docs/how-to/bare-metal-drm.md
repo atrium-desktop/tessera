@@ -24,7 +24,7 @@ is the bare-metal bring-up and smoke checklist.
 Build the release binary before leaving the graphical session:
 
 ```bash
-cargo build --locked --release --workspace --bins
+cargo build --locked --release --bins
 ```
 
 ## Start

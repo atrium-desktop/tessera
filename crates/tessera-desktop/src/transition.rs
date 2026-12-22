@@ -50,8 +50,8 @@ pub const SHOW_DESKTOP_VELOCITY_EPS: f32 = 0.01;
 pub const CLOSE_GEOMETRY_FRACTION: f32 = 0.8;
 
 /// The interpolation curve of a [`WindowTransition`].
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Easing {
     /// `1 - (1 - t)³`: fast start, gentle settle — the standard compositor
@@ -78,8 +78,7 @@ impl Easing {
 
 /// Presentation-only extra data for transitions that are more than a plain
 /// rectangle interpolation.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitionEffect {
     /// A minimize (or reversed-restore) flight into the dock. `target` is the
     /// dock icon's centre; `style` selects how the flight renders. Only the
@@ -106,8 +105,7 @@ pub enum TransitionEffect {
 /// One in-flight geometry transition. `to` is always the window's model
 /// rect, so it is not stored here; [`WindowTransition::rect_at`] takes it as
 /// an argument.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowTransition {
     /// The rect the window is animating away from.
     pub from: Rect,
@@ -117,11 +115,11 @@ pub struct WindowTransition {
     pub duration_ms: u64,
     /// The interpolation curve. Everything but the suck minimize style keeps
     /// the default ease-out.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub easing: Easing,
     /// Optional presentation effect (minimize flight) layered on top of the
     /// rectangle interpolation.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub effect: Option<TransitionEffect>,
 }
 

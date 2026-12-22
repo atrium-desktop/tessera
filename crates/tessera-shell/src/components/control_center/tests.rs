@@ -1527,6 +1527,128 @@ fn the_sound_page_paints_in_every_capture_and_inventory_state() {
 }
 
 #[test]
+fn sound_page_places_output_fader_and_devices_before_microphone() {
+    let mut panel = ControlCenter::presented_for_test();
+    panel.page = Page::Sound;
+    panel.status.volume = Some(65);
+    panel.status.microphone_volume = Some(26);
+    panel.status.audio_outputs = vec![tessera_desktop::system::AudioOutput {
+        name: "bluez_output.edifier".into(),
+        description: "EDIFIER W830NB".into(),
+        kind: tessera_desktop::system::AudioOutputKind::Bluetooth,
+        is_default: true,
+    }];
+    panel.status.audio_inputs = vec![tessera_desktop::system::AudioInput {
+        name: "alsa_input.mic".into(),
+        description: "Digital Microphone".into(),
+        kind: tessera_desktop::system::AudioInputKind::BuiltIn,
+        is_default: true,
+    }];
+
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let mut out = ChromeEvents::default();
+    let i18n = Localizer::default();
+    let input = Input::new(DISPLAY, 0.016);
+    let (windows, ws) = no_windows();
+    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+
+    let snap = ui.snapshot().unwrap();
+    let nodes = snap.accessibility_nodes();
+    let sound_y = nodes
+        .iter()
+        .find(|n| n.role == optics_ui::A11yRole::Slider && n.name.as_deref() == Some("Sound"))
+        .expect("output volume slider rendered on Sound page")
+        .bounds
+        .y;
+    let output_y = nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("EDIFIER W830NB"))
+        .expect("output device rendered on Sound page")
+        .bounds
+        .y;
+    let mic_y = nodes
+        .iter()
+        .find(|n| n.role == optics_ui::A11yRole::Slider && n.name.as_deref() == Some("Microphone"))
+        .expect("microphone slider rendered on Sound page")
+        .bounds
+        .y;
+    assert!(
+        sound_y < output_y && output_y < mic_y,
+        "expected output fader ({sound_y}) < output list ({output_y}) < microphone fader ({mic_y})"
+    );
+    let scroll = nodes
+        .iter()
+        .find(|n| n.role == optics_ui::A11yRole::ScrollArea)
+        .expect("Sound scroll area present")
+        .bounds;
+    let output_row = nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("EDIFIER W830NB"))
+        .unwrap()
+        .bounds;
+    assert!(
+        output_row.x + output_row.w <= scroll.x + scroll.w - SCROLL_GUTTER + 0.5,
+        "output row must leave the scrollbar gutter clear: row_right={}, scroll_right={}",
+        output_row.x + output_row.w,
+        scroll.x + scroll.w
+    );
+}
+
+#[test]
+fn wifi_detail_rows_preserve_right_padding_and_scroll_gutter() {
+    let mut panel = ControlCenter::presented_for_test();
+    panel.page = Page::Wifi;
+    panel.status.wifi_enabled = Some(true);
+    panel.status.wifi_ssid = Some("OfficeWiFi".into());
+    panel.status.wifi_networks = vec![tessera_desktop::system::WifiNetwork {
+        ssid: "OfficeWiFi".into(),
+        signal_bars: 4,
+        security: tessera_desktop::system::WifiSecurity::WpaPsk,
+        is_connected: true,
+        is_saved: true,
+        auto_connect: true,
+        frequency_mhz: Some(5180),
+    }];
+
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let mut out = ChromeEvents::default();
+    let i18n = Localizer::default();
+    let input = Input::new(DISPLAY, 0.016);
+    let (windows, ws) = no_windows();
+    render_headless(&mut ui, &mut panel, &input, &windows, &ws, &i18n, &mut out);
+
+    let snap = ui.snapshot().unwrap();
+    let nodes = snap.accessibility_nodes();
+    let scroll = nodes
+        .iter()
+        .find(|n| n.role == optics_ui::A11yRole::ScrollArea)
+        .expect("Wi-Fi scroll area present")
+        .bounds;
+    let row = nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("OfficeWiFi"))
+        .expect("Wi-Fi network row present")
+        .bounds;
+    let more_btn = nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("Network options"))
+        .expect("Wi-Fi disclosure button present")
+        .bounds;
+    assert!(
+        row.x + row.w <= scroll.x + scroll.w - SCROLL_GUTTER + 0.5,
+        "Wi-Fi row must leave the scrollbar gutter clear: row_right={}, scroll_right={}",
+        row.x + row.w,
+        scroll.x + scroll.w
+    );
+    assert!(
+        more_btn.x + more_btn.w <= row.x + row.w - 14.0 + 0.5,
+        "trailing Wi-Fi controls must stay inside the 14px right padding: btn_right={}, row_right={}",
+        more_btn.x + more_btn.w,
+        row.x + row.w
+    );
+}
+
+#[test]
 fn bluetooth_detail_actions_validate() {
     let mut out = ChromeEvents::default();
     out.system_actions.push(SystemAction::ScanBluetooth);
@@ -1659,6 +1781,32 @@ fn test_inv_arch_80_cast_tile_reflects_status() {
         ControlCenter::cast_tile_subtitle(&session, &i18n),
         format!("{} · Living Room TV", i18n.text(Message::Casting))
     );
+}
+
+#[test]
+fn test_inv_arch_191_cast_tile_hidden_when_service_unavailable_and_idle() {
+    assert!(!ControlCenter::show_cast_tile(&SystemStatus::default()));
+
+    let available = SystemStatus {
+        cast: tessera_desktop::system::CastStatus {
+            service: tessera_desktop::system::CastServiceState::Available,
+            ..tessera_desktop::system::CastStatus::default()
+        },
+        ..SystemStatus::default()
+    };
+    assert!(ControlCenter::show_cast_tile(&available));
+
+    let virtual_only = SystemStatus {
+        virtual_displays: 1,
+        ..SystemStatus::default()
+    };
+    assert!(ControlCenter::show_cast_tile(&virtual_only));
+
+    let stream_only = SystemStatus {
+        cast_streams: 1,
+        ..SystemStatus::default()
+    };
+    assert!(ControlCenter::show_cast_tile(&stream_only));
 }
 
 #[test]
@@ -1950,13 +2098,15 @@ fn profile_tile_opens_picker_without_changing_policy() {
     panel.status.power_profile.name = "work".into();
     panel.status.power_profile.available = vec!["work".into(), "travel".into()];
     let card = resolved(&mut panel).card;
-    let coffee = (
-        card.x + card.w * 0.5 + 30.0,
+    // Without an active/available cast service, row 2 distributes Profiles,
+    // Do Not Disturb, and Dark Mode evenly across the full row (ADR-0338).
+    let profiles = (
+        card.x + layout::CARD_PAD + 30.0,
         card.y + layout::CARD_PAD + HEADER_H + layout::SECTION_GAP + TILE_H * 1.5 + TILE_GAP,
     );
     let mut ui = optics_ui::Ui::headless().unwrap();
     let mut out = ChromeEvents::default();
-    click(&mut panel, &mut ui, coffee, &mut out);
+    click(&mut panel, &mut ui, profiles, &mut out);
     assert_eq!(panel.page, Page::Profiles);
     assert!(out.system_actions.is_empty());
     assert_eq!(panel.status.power_profile.name, "work");

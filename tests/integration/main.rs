@@ -18,7 +18,7 @@ mod launch_services;
 mod mcp_bridge;
 mod scheduling_delegation;
 
-#[cfg(feature = "native")]
+#[cfg(feature = "miracast")]
 mod cast;
 #[cfg(feature = "native")]
 mod composite_overlay;

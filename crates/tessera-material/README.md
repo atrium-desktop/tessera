@@ -14,7 +14,7 @@
 
 ## Layout
 
-- `csrc/`: the C filters, built with `cc` against the Optics gfx public headers.
+- `csrc/src/` and `csrc/include/`: the C filters and headers, built with `cc` against the Optics gfx public headers.
 - `shaders/`: Slang compute sources built on `<optics/gfx/shader_abi.h>`.
   `build.rs` compiles them with `slangc` into validated Vulkan 1.3 `.spv`
   files under `OUT_DIR`, which `material_frame.c` embeds via C23 `#embed`.

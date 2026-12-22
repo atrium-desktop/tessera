@@ -1,3 +1,4 @@
+use super::pointer::PointerHit;
 use crate::server::Derived;
 use crate::*;
 
@@ -47,16 +48,13 @@ impl Server {
 
     /// Reject global-coordinate input covered by a different surface tree or a grab.
     fn desktop_point_targets(&self, window: tessera_primitives::WindowId, x: f32, y: f32) -> bool {
-        let hit = self.hit_test_focus(x, y);
-        if hit.is_null()
-            || self
-                .resize_target_at(x, y, tessera_desktop::window::RESIZE_OUTER_MARGIN)
-                .is_some()
-            || extensions::desktop_pointer_constrained(&self.state, hit)
-        {
+        let PointerHit::Surface(hit) = self.pointer_target_at(x, y) else {
+            return false;
+        };
+        if extensions::desktop_pointer_constrained(&self.state, hit) {
             return false;
         }
-        // SAFETY: hit_test_focus only returns a live surface on this dispatch thread.
+        // SAFETY: pointer_target_at only returns a live surface on this dispatch thread.
         unsafe {
             let surface = ffi::wl_resource_get_user_data(hit) as *mut SurfaceRec;
             let target = self.find_surface_by_window_id(window);
@@ -306,10 +304,7 @@ impl Server {
     /// exposed desktop background use this semantic query instead of
     /// inferring visibility from the current Wayland focus pointer.
     pub fn client_occupies_point(&self, x: f32, y: f32) -> bool {
-        !self.hit_test_focus(x, y).is_null()
-            || self
-                .resize_target_at(x, y, tessera_desktop::window::RESIZE_OUTER_MARGIN)
-                .is_some()
+        !matches!(self.pointer_target_at(x, y), PointerHit::None)
     }
 
     /// Current depressed keyboard modifiers after the most recently routed
@@ -1715,20 +1710,27 @@ impl Server {
 
     /// Cursor shape owned by compositor-side window manipulation. Active
     /// grabs take precedence; otherwise a floating window's outer resize
-    /// margin advertises the edge/corner before the user presses it.
+    /// margin advertises the edge/corner before the user presses it, unless
+    /// an active drag/implicit grab/popup grab or a higher layer (foreground
+    /// window, popup, shell panel, or lock screen) owns that point.
     pub fn compositor_cursor_shape(&self) -> Option<u32> {
         match self.state.interactive {
             Some(tessera_desktop::window::Interactive::Move { .. }) => Some(17), // grabbing
             Some(tessera_desktop::window::Interactive::Resize { edges, .. }) => {
                 Some(resize_cursor_shape(edges))
             }
-            None => self
-                .resize_target_at(
-                    self.state.pointer_x,
-                    self.state.pointer_y,
-                    tessera_desktop::window::RESIZE_OUTER_MARGIN,
-                )
-                .map(|(_, edges)| resize_cursor_shape(edges)),
+            None => {
+                if self.state.drag.is_some()
+                    || self.state.implicit_grab_active
+                    || topmost_grabbed_popup(&self.state, HUMAN_SEAT).is_some()
+                {
+                    return None;
+                }
+                match self.pointer_target_at(self.state.pointer_x, self.state.pointer_y) {
+                    PointerHit::ResizeHalo { edges, .. } => Some(resize_cursor_shape(edges)),
+                    PointerHit::Surface(_) | PointerHit::None => None,
+                }
+            }
         }
     }
 

@@ -50,8 +50,8 @@ lives once, in `tessera-desktop` and its value crates. The renderer, the chrome,
 agent layer all read the same snapshot. State is never reconstructed for a
 second consumer, because two copies of the truth always diverge. This is
 already the basis of the `Chrome` trait
-([ADR-0021](../adr/0021-chrome-component-trait.md)) and will be the basis of
-the introspection API ([ADR-0027](../adr/0027-ipc-and-introspection.md)).
+([ADR-0021](../adr/0021-chrome-component-trait.md)) and the
+introspection API ([ADR-0027](../adr/0027-ipc-and-introspection.md)).
 
 **The chrome is a component, not a privilege.** First-party chrome (dock,
 launcher, overview, window list) is registered into the shell at startup and

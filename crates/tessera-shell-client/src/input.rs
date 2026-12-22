@@ -72,8 +72,10 @@ impl Pointer {
                 axis.discrete as f32 * LINE_PIXELS
             }
         };
-        self.scroll.0 += pixels(horizontal);
-        self.scroll.1 += pixels(vertical);
+        // Wayland reports movement into the document (right/down positive).
+        // Optics accepts the displacement of the content (left/up negative).
+        self.scroll.0 -= pixels(horizontal);
+        self.scroll.1 -= pixels(vertical);
     }
 
     pub fn position(&self) -> Option<(f32, f32)> {

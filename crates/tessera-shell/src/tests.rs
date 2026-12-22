@@ -1816,6 +1816,36 @@ fn every_transient_chrome_converges_to_zero_composition_and_idle() {
             shell.anim_pending(),
             shell.requires_composition()
         );
+
+        // Closing the last window while the switcher is open must dismiss it
+        // immediately, mark the shell dirty so the vacated panel is rebuilt out
+        // of the scene, and leave no lingering composition or input capture.
+        shell.set_windows(windows.to_vec(), true, true);
+        shell.start_window_switcher();
+        let open_input = input_at(display, dt, center);
+        assert!(
+            shell
+                .prepare_window_switcher(&open_input, output_rect, &windows, &order, Some(order[0]))
+                .is_some()
+        );
+        shell.prepare_frame(&open_input);
+        present(&mut shell);
+        assert!(shell.window_switcher_active());
+        assert!(shell.requires_composition());
+
+        shell.set_windows(Vec::new(), false, true);
+        let empty_input = input_at(display, dt, center);
+        assert!(
+            shell
+                .prepare_window_switcher(&empty_input, output_rect, &[], &[], None)
+                .is_none()
+        );
+        assert!(!shell.window_switcher_active());
+        shell.prepare_frame(&empty_input);
+        present(&mut shell);
+        assert!(!shell.anim_pending());
+        assert!(!shell.requires_composition());
+        assert!(shell.input_region(display).is_empty());
     }
 
     // 6. AppPicker (start -> cancel)

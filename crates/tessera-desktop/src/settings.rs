@@ -10,8 +10,8 @@ use tessera_primitives::input::InputStatus;
 
 /// Desktop-wide color-scheme preference, using the freedesktop Settings
 /// portal vocabulary.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ColorScheme {
     /// No preference; applications choose their own default.
@@ -40,8 +40,8 @@ impl ColorScheme {
 }
 
 /// Desktop-wide contrast preference.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Contrast {
     #[default]
@@ -60,8 +60,8 @@ pub enum Contrast {
 /// ordering: a [`MaterialCeiling`] caps a preference by taking the minimum.
 /// Every variant down the ordering must therefore be strictly cheaper to draw
 /// and no harder to read than the one above it.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Material {
     /// A fully opaque neutral body. One rounded-rect fill; nothing beneath
@@ -110,8 +110,8 @@ impl Material {
 /// Why a [`MaterialCeiling`] applies. Carried so the effective material can
 /// be explained (in the log and in Settings) instead of silently differing
 /// from what the user chose.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaterialCeilingReason {
     /// The renderer cannot draw anything above this material.
@@ -133,8 +133,8 @@ pub enum MaterialCeilingReason {
 /// holds. They can only lower the user's preference, never raise it, so a
 /// rule set to `liquid-glass` (the most expensive material) is simply "no
 /// limit".
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(default))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MaterialPowerPolicy {
     /// While on battery. Default: no limit.
@@ -219,8 +219,7 @@ pub struct MaterialCeiling {
 
 /// The outcome of [`resolve_material`]: what will be drawn and, when that
 /// differs from the preference, which ceiling decided it.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResolvedMaterial {
     pub preferred: Material,
     pub effective: Material,
@@ -256,24 +255,20 @@ pub use tessera_theme::{ColorTheme, Rgb as AccentColor};
 ///
 /// Configuration may omit values and explicit startup environment overrides
 /// may replace them, but consumers only see this resolved representation.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct DesktopPreferences {
     pub color_scheme: ColorScheme,
     pub accent_color: Option<AccentColor>,
     /// None selects the built-in default. The loaded palette travels only on snapshots.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
     pub contrast: Contrast,
     /// The chrome material the user prefers. What is drawn is this value
     /// after [`resolve_material`]; see [`Material`].
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub material: Material,
     /// The automatic power ceilings on `material` (ADR-0252 power ceilings).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub material_power: MaterialPowerPolicy,
     pub reduced_motion: bool,
     pub font_name: String,
@@ -282,7 +277,7 @@ pub struct DesktopPreferences {
     pub icon_theme: String,
     pub cursor_theme: String,
     pub cursor_size: u32,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub accessibility: tessera_primitives::accessibility::AccessibilityConfig,
 }
 
@@ -360,8 +355,8 @@ impl DesktopPreferences {
 /// A timeout of zero disables that individual stage. Keeping inactive values
 /// in the snapshot lets System Settings disable automatic idle handling and
 /// later restore it without discarding the user's preferred timings.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdleSettings {
     /// Whether inactivity notifications may trigger the configured stages.
@@ -428,8 +423,8 @@ impl IdleSettings {
 ///
 /// Each threshold raises the compositor's modal low-battery alert once per
 /// discharge cycle; an empty list disables the feature.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatterySettings {
     /// Percentages that raise the alert, highest first.
@@ -461,8 +456,7 @@ impl BatterySettings {
 }
 
 /// Live display capabilities and current effective configuration.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct DisplayStatus {
     /// Whether this session owns physical display configuration.
     pub configurable: bool,
@@ -470,7 +464,7 @@ pub struct DisplayStatus {
     pub topology: crate::output::DisplayTopology,
     pub outputs: Vec<OutputInfo>,
     /// Per-connector configured adaptive-sync policy (`[[output]] vrr`, ADR-0272).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub vrr_modes: std::collections::BTreeMap<String, crate::output::VrrMode>,
     /// Last persistence/application failure, cleared by a successful edit.
     pub error: Option<String>,
@@ -482,8 +476,8 @@ pub struct DisplayStatus {
 ///
 /// Pinning and dock position stay dock-context-menu edits; this struct
 /// carries the settings-panel surface of the `[dock]` configuration table.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DockSettings {
     /// The animation played when a window minimizes into the dock.
@@ -497,8 +491,7 @@ pub struct DockSettings {
 /// own native scanout mode. An extended output sends its explicit geometry.
 /// `role: None` clears an explicit role and returns the connector to the
 /// `[display] topology` policy; `Some` pins the role.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct DisplaySettings {
     pub connector: String,
     /// `None` restores the automatic topology policy; `Some` pins the role.
@@ -508,11 +501,11 @@ pub struct DisplaySettings {
     pub position: Option<Point>,
     pub primary: bool,
     /// Optional adaptive-sync policy update (`None` keeps the existing setting).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub vrr: Option<crate::output::VrrMode>,
     /// Apply as a preview: the compositor starts a revert timer and only a
     /// matching [`SettingsAction::ConfirmDisplay`] keeps the change.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub tentative: bool,
 }
 
@@ -559,14 +552,14 @@ impl DisplaySettings {
 }
 
 /// Wallpaper rendering strategy shared by configuration, IPC, and Settings.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WallpaperMode {
     #[default]
     Image,
     Video,
-    #[cfg_attr(feature = "serde", serde(rename = "3d"))]
+    #[serde(rename = "3d")]
     ThreeD,
     Parallax,
 }
@@ -585,8 +578,7 @@ impl WallpaperMode {
 }
 
 /// One back-to-front image layer in a parallax wallpaper.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct WallpaperLayer {
     pub path: String,
     pub depth: f32,
@@ -605,27 +597,23 @@ const fn default_wallpaper_pause_on_battery() -> bool {
 }
 
 /// User-facing desktop wallpaper configuration.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct WallpaperSettings {
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub mode: WallpaperMode,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub source: Option<String>,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub background: Option<String>,
-    #[cfg_attr(feature = "serde", serde(default = "default_wallpaper_max_shift"))]
+    #[serde(default = "default_wallpaper_max_shift")]
     pub max_shift: f32,
-    #[cfg_attr(feature = "serde", serde(default = "default_wallpaper_transition_ms"))]
+    #[serde(default = "default_wallpaper_transition_ms")]
     pub transition_ms: u32,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub layers: Vec<WallpaperLayer>,
     /// Pause animated wallpapers (video, 3D, animated GIF/WebP, parallax)
     /// while on battery power to conserve CPU/GPU energy.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default = "default_wallpaper_pause_on_battery")
-    )]
+    #[serde(default = "default_wallpaper_pause_on_battery")]
     pub pause_on_battery: bool,
 }
 
@@ -733,9 +721,8 @@ impl WallpaperSettings {
 }
 
 /// Built-in session sound palettes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum SoundTheme {
     #[default]
     Classic,
@@ -743,9 +730,8 @@ pub enum SoundTheme {
 }
 
 /// Independent gain and category gates for session feedback.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct SoundConfig {
     pub theme: SoundTheme,
     pub workspaces: bool,
@@ -783,40 +769,36 @@ impl SoundConfig {
 
 /// Coherent persistent-settings snapshot. `revision` changes after every
 /// accepted mutation and lets clients reject stale drafts.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct SettingsSnapshot {
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub cast: crate::cast::CastPreferences,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub receivers: Vec<crate::cast::ReceiverModes>,
     /// The perimeter mapping used by Settings, sheet shortcuts and banners.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub hot_zones: crate::hot_zone::HotZoneSettings,
     pub revision: u64,
     pub input: InputStatus,
     pub display: DisplayStatus,
     pub preferences: DesktopPreferences,
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_theme: Option<ColorTheme>,
     pub idle: crate::power::PowerProfiles,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub sounds: SoundConfig,
     pub dock: DockSettings,
     pub wallpaper: WallpaperSettings,
     /// What the shell draws right now: `preferences.material` after every
     /// ceiling in force, and the one that decided it (ADR-0252). Live state,
     /// not a setting: it moves with the power source without a revision.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub material: Option<ResolvedMaterial>,
 }
 
 /// One typed persistent-settings transaction.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(tag = "type"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "type")]
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingsAction {
     SetCastVideo {
@@ -921,8 +903,7 @@ impl SettingsAction {
 
 /// Confirmation returned after the main loop persisted and applied a
 /// settings action.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SettingsReceipt {
     pub revision: u64,
 }

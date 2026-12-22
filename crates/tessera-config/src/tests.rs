@@ -1449,9 +1449,7 @@ fn layout_section_overrides_defaults() {
     let cfg3 = Config::parse("schema_version = 2\n[layout]\ngaps = 4\n").unwrap();
     assert_eq!(cfg3.layout.gaps, 4);
     assert_eq!(cfg3.layout.master_ratio, 0.5);
-    // Converts to the core layout params.
-    let p = tessera_desktop::layout::LayoutParams::from(cfg.layout);
-    assert_eq!(p.gaps, 16);
+    assert_eq!(cfg.layout.gaps, 16);
 }
 
 #[test]

@@ -47,6 +47,11 @@ fn violations(packages: &[Package], policy: &Policy) -> BTreeSet<String> {
                             "heavyweight dependency in minimal {name}: {target}"
                         ));
                     }
+                    (_, "tessera-cast") if !dependency.optional => {
+                        errors.insert(format!(
+                            "optional-only Miracast module must remain optional in {name}: {target}"
+                        ));
+                    }
                     _ => (),
                 }
             }
@@ -147,6 +152,20 @@ mod tests {
         let policy = toml::from_str("[tessera-avatar]\nnormal = ['log']").unwrap();
         let mut packages = [package("tessera-avatar", &[("log", None)])];
         assert_eq!(violations(&packages, &policy).len(), 1);
+        packages[0].dependencies[0].optional = true;
+        assert!(violations(&packages, &policy).is_empty());
+    }
+
+    #[test]
+    fn miracast_dependency_must_remain_optional() {
+        let policy = toml::from_str("[tessera]\nnormal = ['tessera-cast']").unwrap();
+        let mut packages = [package("tessera", &[("tessera-cast", None)])];
+        assert_eq!(
+            violations(&packages, &policy),
+            ["optional-only Miracast module must remain optional in tessera: tessera-cast"]
+                .map(String::from)
+                .into()
+        );
         packages[0].dependencies[0].optional = true;
         assert!(violations(&packages, &policy).is_empty());
     }

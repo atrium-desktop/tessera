@@ -128,9 +128,9 @@ and the system-granted `LimitRTPRIO` / `LimitNICE` / `LimitMEMLOCK` / `LimitRTTI
 ./scripts/use-systemd-session.sh --status            # check active override, ExecStart, and live exe
 ```
 
-The script builds `tessera` together with its supervised siblings (`tessera-shell`,
-`tessera-idle`, `tessera-lock`, `tessera-settings`, `tessera-networkd`,
-`tessera-castd`, `tessera-mcp`) in one profile, writes
+The script builds `tessera` together with its default supervised siblings
+(`tessera-shell`, `tessera-idle`, `tessera-lock`, `tessera-settings`,
+`tessera-networkd`, `tessera-mcp`) in one profile, writes
 `~/.config/systemd/user/tessera.service.d/99-tessera-dev.conf` with an empty
 leading `ExecStart=` followed by the checkout's `tessera` binary, and runs
 `systemctl --user daemon-reload`.
@@ -244,18 +244,22 @@ process, build only its package, in the same profile as the running compositor:
 | `tessera-idle` | `tessera-idle` | `cargo build --locked --profile release-fast -p tessera-idle` |
 | `tessera-lock` | `tessera-lock` | `cargo build --locked --profile release-fast -p tessera-lock` |
 | `tessera-networkd` | `tessera-network-system` | `cargo build --locked --profile release-fast -p tessera-network-system` |
-| `tessera-castd` | `tessera-cast` | `cargo build --locked --profile release-fast -p tessera-cast` |
+| `tessera-castd` *(optional)* | `tessera-cast` | `cargo build --locked --profile release-fast -p tessera-cast` |
 | `tessera-settings` | `tessera-settings` | `cargo build --locked --profile release-fast -p tessera-settings` |
 | `tessera-mcp` | `tessera-mcp` | `cargo build --locked --profile release-fast -p tessera-mcp` |
 
-`tessera-cast` builds both the `tessera-cast` diagnostic CLI and
-`tessera-castd`; choose one with `--bin`. The whole set at once:
+The default session set at once (excluding optional Miracast per
+[ADR-0338](../adr/0338-optional-miracast-module.md)):
 
 ```bash
 cargo build --locked --profile release-fast \
   -p tessera -p tessera-shell-client -p tessera-idle -p tessera-lock \
-  -p tessera-network-system -p tessera-cast -p tessera-settings -p tessera-mcp
+  -p tessera-network-system -p tessera-settings -p tessera-mcp
 ```
+
+`tessera-cast` builds both the `tessera-cast` diagnostic CLI and
+`tessera-castd` when opting into Miracast (also enable `--features miracast` on
+`tessera` and `tessera-settings`).
 
 The compositor finds siblings by filename in its own directory, so the profile
 must match: `target/debug/tessera-idle` is invisible to a `release-fast`

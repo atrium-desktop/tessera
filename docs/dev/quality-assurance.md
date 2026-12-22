@@ -83,7 +83,7 @@ change, and never treat a lower stage as proof of a hardware boundary above it.
 | Settings, Lock screen, Avatar UI layout | Stage 4 (Surface Preview) -> Stage 3 (Headless E2E) | Real PAM lock or physical scanout lock receipts |
 | **MCP three-scope computer-use (`window`, `workspace`, `desktop`), `WorkspaceGlow`, `AgentFeedback`, `AI • Esc`, consent/handoff** | **Stage 3 (Headless E2E)** + **Stage 5 (Nested)** (see [MCP Verification](verification/mcp-verification.md)) | Verifying `WorkspaceGlow` / `AI • Esc` vetoing KMS `DirectScanout`, physical `libinput` pause, or VT-switch handoff termination |
 | Compositor damage & repaint-area efficiency | Stage 1 (Perf Layer 1 hard gate) + Stage 3 (Perf Layer 2 offscreen matrix) | Confirming kernel flip cadence under real display refresh |
-| KMS planes, `DirectScanout`, hardware cursor, vblank pacing, `SCHED_FIFO`, multi-GPU, Miracast/network hardware | Stage 6 (Isolated-VT DRM / Hardware Acceptance) | Always required before release |
+| KMS planes, `DirectScanout`, hardware cursor, vblank pacing, `SCHED_FIFO`, multi-GPU, network hardware *(plus Miracast when `--features miracast` is built)* | Stage 6 (Isolated-VT DRM / Hardware Acceptance) | Always required before release (Miracast only when enabled per ADR-0338) |
 
 ---
 

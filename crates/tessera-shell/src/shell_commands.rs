@@ -543,9 +543,14 @@ impl Shell {
         order: &[tessera_desktop::window::WindowId],
         selected: Option<tessera_desktop::window::WindowId>,
     ) -> Option<WindowSwitcherPresentation> {
-        self.components.iter_mut().find_map(|component| {
+        let was_active = self.window_switcher_active();
+        let presentation = self.components.iter_mut().find_map(|component| {
             component.prepare_window_switcher(input, display, windows, order, selected)
-        })
+        });
+        if was_active != self.window_switcher_active() {
+            self.dirty = true;
+        }
+        presentation
     }
 
     /// Close the preview strip after the held Super modifier is released.

@@ -743,17 +743,16 @@ pub(crate) unsafe fn defer_keyboard_focus_after_toplevel_unmap(surface: *mut Sur
             state.pending_activation = None;
         }
         let affected_seats = state
-            .seats
-            .iter()
+            .iter_seats()
             .filter_map(|(seat, runtime)| {
                 let focused_root =
                     surface_root_toplevel(surface_rec_for_resource(state, runtime.keyboard_focus));
                 (!focused_root.is_null() && focused_root == surface
                     || state
                         .pending_keyboard_focus
-                        .get(seat)
+                        .get(&seat)
                         .is_some_and(|pending| pending.target == resource))
-                .then_some(*seat)
+                .then_some(seat)
             })
             .collect::<Vec<_>>();
         for seat in affected_seats {

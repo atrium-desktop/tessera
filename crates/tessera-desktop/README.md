@@ -13,7 +13,7 @@ deterministic model contract shared by Tessera components.
   configuration, and IPC crates.
 - Enforce the single-controller, explicit-observer, and atomic interaction
   authority invariants shared by human and agent interaction domains.
-- Optionally derive serialization through the `serde` feature.
+- Derive `serde` serialization for boundaries such as configuration and IPC.
 
 ## Boundaries
 
@@ -31,14 +31,11 @@ testable without a compositor process or graphics stack.
 ## Use
 
 ```rust
-use tessera_desktop::{Point, Rect};
+use tessera_primitives::{Point, Rect};
 
 let work_area = Rect::new(0, 0, 1920, 1080);
 assert!(work_area.contains(Point { x: 100, y: 100 }));
 ```
-
-Enable the `serde` feature only for boundaries such as IPC that serialize the
-shared model.
 
 ## Related Documentation
 

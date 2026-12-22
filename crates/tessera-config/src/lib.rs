@@ -1513,8 +1513,9 @@ pub enum OutputRoleConfig {
     Mirror,
 }
 
-/// The `[layout]` section: tiling gaps and master ratio. Defaults match the
-/// built-in `tessera_desktop::layout::LayoutParams`.
+/// The `[layout]` section. `gaps`, `master_ratio`, and `default_tiled` are
+/// retained for `schema_version = 2` config compatibility; Tessera is floating
+/// and consumes `remember_window_positions` at runtime.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LayoutConfig {
@@ -1551,15 +1552,6 @@ impl Default for LayoutConfig {
             master_ratio: default_master_ratio(),
             default_tiled: false,
             remember_window_positions: default_remember_window_positions(),
-        }
-    }
-}
-
-impl From<LayoutConfig> for tessera_desktop::layout::LayoutParams {
-    fn from(c: LayoutConfig) -> tessera_desktop::layout::LayoutParams {
-        tessera_desktop::layout::LayoutParams {
-            gaps: c.gaps,
-            master_ratio: c.master_ratio,
         }
     }
 }

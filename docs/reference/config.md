@@ -502,11 +502,14 @@ end = "07:00"
 
 ## Cast
 
-The out-of-process Miracast (Wi-Fi Display) service (ADR-0188, ADR-0192). The
-service owns discovery and sessions; the compositor starts and supervises it and
-renders its `CastStatus`. **Miracast's source is the RTSP server**: the service
-listens on `control_port` and the sink connects to it, so the host firewall must
-accept inbound tcp/`control_port` on the P2P interface.
+The out-of-process Miracast (Wi-Fi Display) service (ADR-0188, ADR-0192,
+ADR-0338). The `[cast]` schema remains valid in `tessera-config` in all builds,
+while compositor supervision (`tessera-castd`) and the `tessera-settings cast`
+page are opt-in compile-time modules requiring `--features miracast`. When
+enabled, the service owns discovery and sessions; the compositor starts and
+supervises it and renders its `CastStatus`. **Miracast's source is the RTSP
+server**: the service listens on `control_port` and the sink connects to it, so
+the host firewall must accept inbound tcp/`control_port` on the P2P interface.
 
 ```toml
 [cast]

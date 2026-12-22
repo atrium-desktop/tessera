@@ -1,106 +1,27 @@
 //! Headless state machine for Pivot (ADR-0157, ADR-0174).
 //!
-//! Maintains one result snapshot for geometry, navigation, paint and activation.
-use super::rendering::{BROWSE_COLS, BROWSE_ROWS, MAX_VISIBLE_RESULTS};
+//! Maintains one unified result snapshot for geometry, navigation, smooth
+//! pixel scrolling, paint, and activation across zero-query browsing and search.
+
+use super::rendering::{MAX_VISIBLE_RESULTS, ROW_HEIGHT, list_layout, list_viewport_height};
 use crate::component::ChromeEvents;
 use crate::widgets::text_field::TextField;
 use tessera_desktop::app::Entry;
 use tessera_desktop::window::Window;
 use tessera_i18n::{Localizer, Message};
 use tessera_launch_services::{
-    IntentAction, IntentEngine, IntentItem, SystemCmd, search::running_window,
+    IntentAction, IntentEngine, IntentItem, IntentKind, QueryMode, SystemCmd,
+    search::running_window,
 };
-
-/// Standard categories for visual application inventory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AppCategory {
-    All,
-    Development,
-    Office,
-    Graphics,
-    Media,
-    Network,
-    System,
-    Utilities,
-}
-
-impl AppCategory {
-    pub const ALL: [AppCategory; 8] = [
-        AppCategory::All,
-        AppCategory::Development,
-        AppCategory::Office,
-        AppCategory::Graphics,
-        AppCategory::Media,
-        AppCategory::Network,
-        AppCategory::System,
-        AppCategory::Utilities,
-    ];
-
-    #[must_use]
-    pub const fn message(self) -> Message {
-        match self {
-            Self::All => Message::CategoryAll,
-            Self::Development => Message::CategoryDevelopment,
-            Self::Office => Message::CategoryOffice,
-            Self::Graphics => Message::CategoryGraphics,
-            Self::Media => Message::CategoryMedia,
-            Self::Network => Message::CategoryNetwork,
-            Self::System => Message::CategorySystem,
-            Self::Utilities => Message::CategoryUtilities,
-        }
-    }
-
-    #[must_use]
-    pub fn matches(self, entry: &Entry) -> bool {
-        if self == Self::All {
-            return true;
-        }
-        let categories = &entry.categories;
-        match self {
-            Self::Development => categories.iter().any(|c| {
-                let s = c.as_str();
-                s.eq_ignore_ascii_case("development") || s.eq_ignore_ascii_case("ide")
-            }),
-            Self::Office => categories.iter().any(|c| {
-                let s = c.as_str();
-                s.eq_ignore_ascii_case("office") || s.eq_ignore_ascii_case("texteditor")
-            }),
-            Self::Graphics => categories.iter().any(|c| {
-                let s = c.as_str();
-                s.eq_ignore_ascii_case("graphics")
-                    || s.eq_ignore_ascii_case("photography")
-                    || s.eq_ignore_ascii_case("2dgraphics")
-            }),
-            Self::Media => categories.iter().any(|c| {
-                let s = c.as_str();
-                s.eq_ignore_ascii_case("audiovideo")
-                    || s.eq_ignore_ascii_case("audio")
-                    || s.eq_ignore_ascii_case("video")
-                    || s.eq_ignore_ascii_case("player")
-            }),
-            Self::Network => categories.iter().any(|c| {
-                let s = c.as_str();
-                s.eq_ignore_ascii_case("network")
-                    || s.eq_ignore_ascii_case("webbrowser")
-                    || s.eq_ignore_ascii_case("email")
-            }),
-            Self::System => categories.iter().any(|c| {
-                let s = c.as_str();
-                s.eq_ignore_ascii_case("system")
-                    || s.eq_ignore_ascii_case("settings")
-                    || s.eq_ignore_ascii_case("filemanager")
-            }),
-            Self::Utilities => categories.iter().any(|c| {
-                let s = c.as_str();
-                s.eq_ignore_ascii_case("utility") || s.eq_ignore_ascii_case("accessories")
-            }),
-            Self::All => true,
-        }
-    }
-}
 
 /// Action to execute when a search item is activated.
 pub type PivotAction = IntentAction;
+
+/// Multiplier applied to Wayland pixel scroll deltas so a single libinput
+/// wheel notch (~15 logical px) advances smoothly by roughly one row.
+const WHEEL_PIXEL_GAIN: f32 = 2.4;
+/// Rows scrolled per discrete wheel detent when `input.scroll()` is used.
+const WHEEL_DETENT_ROWS: f32 = 2.2;
 
 /// Headless state for Pivot search, catalog, and action routing.
 pub struct PivotState {
@@ -111,11 +32,9 @@ pub struct PivotState {
     i18n: Localizer,
     pub(super) items: Vec<IntentItem>,
     stale: bool,
-    pub active_category: AppCategory,
-    pub browse_selection: usize,
-    pub browse_scroll_row: usize,
     pub search_selection: usize,
-    pub search_scroll: usize,
+    pub(super) scroll_target: f32,
+    viewport_height_cap: Option<f32>,
 }
 
 impl Default for PivotState {
@@ -135,12 +54,10 @@ impl PivotState {
             windows: Vec::new(),
             i18n: Localizer::default(),
             items: Vec::new(),
-            stale: false,
-            active_category: AppCategory::All,
-            browse_selection: 0,
-            browse_scroll_row: 0,
+            stale: true,
             search_selection: 0,
-            search_scroll: 0,
+            scroll_target: 0.0,
+            viewport_height_cap: None,
         }
     }
 
@@ -153,20 +70,16 @@ impl PivotState {
         }
     }
 
-    /// Open Pivot and reset selection indices.
+    /// Open Pivot with a clean query and reset selection.
     pub fn open(&mut self) {
         self.open = true;
         self.clear();
-        self.browse_selection = 0;
-        self.browse_scroll_row = 0;
     }
 
-    /// Close Pivot and reset selection indices.
+    /// Close Pivot while preserving the last rendered snapshot during the
+    /// closing fade-out; the next [`Self::open`] resets the query and list.
     pub fn close(&mut self) {
         self.open = false;
-        self.clear();
-        self.browse_selection = 0;
-        self.browse_scroll_row = 0;
     }
 
     /// Whether Pivot is currently logically open.
@@ -181,15 +94,10 @@ impl PivotState {
         self.field.text()
     }
 
-    /// Filtered indices for an application category.
+    /// Active lexical prefix mode for the current query.
     #[must_use]
-    pub fn category_indices(&self, category: AppCategory) -> Vec<usize> {
-        self.apps
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| category.matches(entry))
-            .map(|(idx, _)| idx)
-            .collect()
+    pub(super) fn query_mode(&self) -> QueryMode {
+        QueryMode::parse_prefix(self.query()).0
     }
 
     pub(super) fn clear(&mut self) {
@@ -199,26 +107,13 @@ impl PivotState {
 
     pub(super) fn query_changed(&mut self) {
         self.search_selection = 0;
-        self.search_scroll = 0;
+        self.scroll_target = 0.0;
         self.items.clear();
         self.stale = true;
     }
 
     pub fn update_apps(&mut self, apps: Vec<Entry>) {
-        let selected = self
-            .category_indices(self.active_category)
-            .get(self.browse_selection)
-            .map(|&index| self.apps[index].id.clone());
         self.apps = apps;
-        self.browse_selection = selected
-            .and_then(|id| {
-                self.apps
-                    .iter()
-                    .filter(|app| self.active_category.matches(app))
-                    .position(|app| app.id == id)
-            })
-            .unwrap_or(0);
-        self.clamp_browse();
         self.stale = true;
     }
 
@@ -235,17 +130,21 @@ impl PivotState {
     /// Coalesce edits until a consumer actually needs results. A changed
     /// catalog may reorder results, so preserve a selection by identity.
     pub(super) fn refresh(&mut self) {
-        if !std::mem::take(&mut self.stale) {
+        if !self.open || !std::mem::take(&mut self.stale) {
             return;
         }
-        let engine = IntentEngine {
-            apps: &self.apps,
-            windows: &self.windows,
-            i18n: &self.i18n,
-            // The panel has no agent submission contract.
-            agent_available: false,
+        let items = if self.query().trim().is_empty() {
+            self.zero_query_items()
+        } else {
+            let engine = IntentEngine {
+                apps: &self.apps,
+                windows: &self.windows,
+                i18n: &self.i18n,
+                // The panel has no agent submission contract.
+                agent_available: false,
+            };
+            engine.query(self.query())
         };
-        let items = engine.query(self.query());
         self.search_selection = self
             .items
             .get(self.search_selection)
@@ -255,97 +154,139 @@ impl PivotState {
         self.clamp_search();
     }
 
+    /// Zero-query unified row list: live windows first for immediate context
+    /// switching, followed by installed applications.
+    fn zero_query_items(&self) -> Vec<IntentItem> {
+        let mut items = Vec::with_capacity(self.windows.len() + self.apps.len());
+        for window in &self.windows {
+            items.push(IntentItem {
+                title: window
+                    .title
+                    .as_ref()
+                    .or(window.app_id.as_ref())
+                    .cloned()
+                    .unwrap_or_else(|| self.i18n.text(Message::PivotKindWindow).to_owned()),
+                subtitle: window.app_id.clone(),
+                kind: IntentKind::Window {
+                    window_id: window.id,
+                    app_id: window.app_id.clone().unwrap_or_default(),
+                },
+                is_running: true,
+                action: IntentAction::FocusWindow(window.id),
+            });
+        }
+        for entry in &self.apps {
+            items.push(IntentItem {
+                title: entry.name.clone(),
+                subtitle: entry.generic_name.clone().or_else(|| entry.comment.clone()),
+                kind: IntentKind::App {
+                    app_id: entry.id.clone(),
+                },
+                is_running: running_window(entry, &self.windows).is_some(),
+                action: IntentAction::LaunchApp(entry.id.clone()),
+            });
+        }
+        items
+    }
+
     fn clamp_search(&mut self) {
         self.search_selection = self
             .search_selection
             .min(self.items.len().saturating_sub(1));
-        self.search_scroll = visible_start(
-            self.search_scroll,
-            self.search_selection,
-            self.items.len(),
-            MAX_VISIBLE_RESULTS,
-        );
+        self.sync_scroll_to_selection();
     }
 
-    fn clamp_browse(&mut self) {
-        let len = self
-            .apps
-            .iter()
-            .filter(|app| self.active_category.matches(app))
-            .count();
-        self.browse_selection = self.browse_selection.min(len.saturating_sub(1));
-        self.browse_scroll_row = visible_start(
-            self.browse_scroll_row,
-            self.browse_selection / BROWSE_COLS,
-            len.div_ceil(BROWSE_COLS),
-            BROWSE_ROWS,
-        );
+    pub(super) fn set_viewport_height_cap(&mut self, cap: f32) {
+        let cap = cap.max(0.0);
+        if self
+            .viewport_height_cap
+            .is_some_and(|prev| (prev - cap).abs() <= 0.5)
+        {
+            return;
+        }
+        self.viewport_height_cap = Some(cap);
+        self.sync_scroll_to_selection();
     }
 
-    pub(super) fn choose_category(&mut self, category: AppCategory) {
-        self.active_category = category;
-        self.browse_selection = 0;
-        self.browse_scroll_row = 0;
+    fn effective_viewport_height(&self) -> f32 {
+        let natural = list_viewport_height(&self.items);
+        match self.viewport_height_cap {
+            Some(cap) => natural.min(cap),
+            None => natural,
+        }
+    }
+
+    fn sync_scroll_to_selection(&mut self) {
+        let (rows, total_h) = list_layout(&self.items);
+        let viewport_h = self.effective_viewport_height();
+        let max_scroll = (total_h - viewport_h).max(0.0);
+        let mut target = self.scroll_target.clamp(0.0, max_scroll);
+        if let Some(&(y, h)) = rows.get(self.search_selection) {
+            if y < target {
+                target = y;
+            } else if y + h > target + viewport_h {
+                target = (y + h - viewport_h).max(0.0);
+            }
+        }
+        self.scroll_target = target.clamp(0.0, max_scroll);
+    }
+
+    /// Scroll the list viewport smoothly using optics-ui scroll deltas
+    /// (scrolling down is negative). Returns `true` when the scroll target moved.
+    pub(super) fn scroll_by(&mut self, rows: f32, pixels: f32) -> bool {
+        self.refresh();
+        let (_, total_h) = list_layout(&self.items);
+        let viewport_h = self.effective_viewport_height();
+        let max_scroll = (total_h - viewport_h).max(0.0);
+        if max_scroll <= 0.0 {
+            self.scroll_target = 0.0;
+            return false;
+        }
+        // Optics-ui convention: scrolling down produces negative deltas.
+        let delta_px = -(rows * (ROW_HEIGHT * WHEEL_DETENT_ROWS) + pixels * WHEEL_PIXEL_GAIN);
+        if delta_px.abs() <= 0.001 {
+            return false;
+        }
+        let next = (self.scroll_target + delta_px).clamp(0.0, max_scroll);
+        if (next - self.scroll_target).abs() <= 0.01 {
+            return false;
+        }
+        self.scroll_target = next;
+        true
     }
 
     pub(super) fn cycle(&mut self, forward: bool) {
-        let advance = |pos: usize, len: usize| {
-            if forward {
-                (pos + 1) % len
-            } else {
-                (pos + len - 1) % len
-            }
-        };
-        if self.query().is_empty() {
-            let cats = AppCategory::ALL;
-            let pos = cats
-                .iter()
-                .position(|&cat| cat == self.active_category)
-                .unwrap_or(0);
-            self.choose_category(cats[advance(pos, cats.len())]);
-        } else {
-            self.refresh();
-            if !self.items.is_empty() {
-                self.search_selection = advance(self.search_selection, self.items.len());
-                self.clamp_search();
-            }
+        self.refresh();
+        if self.items.is_empty() {
+            return;
         }
-    }
-
-    pub(super) fn step_horizontal(&mut self, right: bool) {
-        self.browse_selection =
-            self.browse_selection
-                .saturating_add_signed(if right { 1 } else { -1 });
-        self.clamp_browse();
+        let len = self.items.len();
+        self.search_selection = if forward {
+            (self.search_selection + 1) % len
+        } else {
+            (self.search_selection + len - 1) % len
+        };
+        self.clamp_search();
     }
 
     pub(super) fn step_vertical(&mut self, down: bool) {
-        if self.query().is_empty() {
-            let len = self.category_indices(self.active_category).len();
-            if down && self.browse_selection / BROWSE_COLS + 1 < len.div_ceil(BROWSE_COLS) {
-                self.browse_selection += BROWSE_COLS;
-            } else if !down && self.browse_selection >= BROWSE_COLS {
-                self.browse_selection -= BROWSE_COLS;
-            }
-            self.clamp_browse();
-        } else {
-            self.refresh();
-            self.search_selection =
-                self.search_selection
-                    .saturating_add_signed(if down { 1 } else { -1 });
-            self.clamp_search();
-        }
+        self.refresh();
+        self.search_selection =
+            self.search_selection
+                .saturating_add_signed(if down { 1 } else { -1 });
+        self.clamp_search();
+    }
+
+    pub(super) fn step_page(&mut self, down: bool) {
+        self.refresh();
+        let step = MAX_VISIBLE_RESULTS as isize;
+        self.search_selection =
+            self.search_selection
+                .saturating_add_signed(if down { step } else { -step });
+        self.clamp_search();
     }
 
     pub(super) fn selected_action(&mut self) -> Option<PivotAction> {
-        if self.query().is_empty() {
-            let index = *self
-                .category_indices(self.active_category)
-                .get(self.browse_selection)?;
-            return Some(PivotAction::LaunchApp(self.apps[index].id.clone()));
-        }
-        // Between a rescan and repaint, Enter still refers to the displayed
-        // row. Resolve that identity against the new snapshot at dispatch.
         if self.items.is_empty() {
             self.refresh();
         }
@@ -354,15 +295,25 @@ impl PivotState {
             .map(|item| item.action.clone())
     }
 
-    /// Resolve the action against the current snapshot. A catalog index is
-    /// meaningful only inside the frame that produced it.
+    /// Resolve the action against the current snapshot.
     pub fn execute_action(&mut self, action: PivotAction, out: &mut ChromeEvents) {
+        self.execute_action_with_opts(action, false, out);
+    }
+
+    /// Resolve the action against the current snapshot, optionally forcing a
+    /// new application instance instead of focusing an existing window.
+    pub fn execute_action_with_opts(
+        &mut self,
+        action: PivotAction,
+        force_new_instance: bool,
+        out: &mut ChromeEvents,
+    ) {
         match action {
             PivotAction::LaunchApp(id) => {
                 let Some(app) = self.apps.iter().find(|app| app.id == id) else {
                     return;
                 };
-                if let Some(window) = running_window(app, &self.windows) {
+                if !force_new_instance && let Some(window) = running_window(app, &self.windows) {
                     out.clicked = Some(window);
                 } else {
                     out.activate_entry(app.clone());
@@ -391,28 +342,20 @@ impl PivotState {
     }
 }
 
-fn visible_start(previous: usize, selected: usize, count: usize, capacity: usize) -> usize {
-    previous
-        .min(count.saturating_sub(capacity))
-        .min(selected)
-        .max((selected + 1).saturating_sub(capacity))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn make_app(id: &str, name: &str, cat: &[&str]) -> Entry {
+    fn make_app(id: &str, name: &str) -> Entry {
         Entry {
             id: id.to_string(),
             name: name.to_string(),
-            categories: cat.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         }
     }
 
     #[test]
-    fn headless_state_lifecycle_and_category_filtering() {
+    fn headless_state_lifecycle_and_zero_query_list() {
         let mut state = PivotState::new();
         assert!(!state.is_open());
 
@@ -420,14 +363,15 @@ mod tests {
         assert!(state.is_open());
 
         state.update_apps(vec![
-            make_app("editor.desktop", "Code Editor", &["Development"]),
-            make_app("player.desktop", "Media Player", &["AudioVideo"]),
+            make_app("editor.desktop", "Code Editor"),
+            make_app("player.desktop", "Media Player"),
         ]);
-
-        assert_eq!(state.category_indices(AppCategory::All).len(), 2);
-        assert_eq!(state.category_indices(AppCategory::Development).len(), 1);
-        assert_eq!(state.category_indices(AppCategory::Media).len(), 1);
-        assert_eq!(state.category_indices(AppCategory::Network).len(), 0);
+        state.refresh();
+        assert_eq!(state.items.len(), 2);
+        assert_eq!(
+            state.items[0].action,
+            PivotAction::LaunchApp("editor.desktop".into())
+        );
 
         state.close();
         assert!(!state.is_open());
@@ -447,5 +391,35 @@ mod tests {
         state.execute_action(PivotAction::CopyCalculation("42".into()), &mut events);
         assert_eq!(events.clipboard_copy.as_deref(), Some("42"));
         assert!(!state.is_open());
+    }
+
+    #[test]
+    fn short_display_viewport_cap_scrolls_bottom_item_into_view() {
+        let mut state = PivotState::new();
+        let apps: Vec<Entry> = (0..6)
+            .map(|i| make_app(&format!("app-{i}.desktop"), &format!("App {i}")))
+            .collect();
+        state.update_apps(apps);
+        state.open();
+        state.refresh();
+
+        // A short display whose clamped list viewport fits fewer than 6 rows.
+        let cap = super::super::rendering::max_list_viewport_height((800.0, 260.0));
+        let (rows, total_h) = list_layout(&state.items);
+        assert!(cap < total_h, "test requires viewport shorter than list");
+        state.set_viewport_height_cap(cap);
+
+        // Selecting the last row must scroll it fully inside the capped viewport.
+        for _ in 0..5 {
+            state.step(true);
+        }
+        let (last_y, last_h) = rows[5];
+        assert!(
+            state.scroll_target + cap >= last_y + last_h - 0.5,
+            "last row ({last_y}..{}) must be visible within scroll={}..{}",
+            last_y + last_h,
+            state.scroll_target,
+            state.scroll_target + cap
+        );
     }
 }

@@ -720,7 +720,7 @@ impl MockAudioBackend {
 
     /// Shared handle to the mock's state, so a test can assert on what an action
     /// actually did instead of inferring it from the next snapshot.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn state(&self) -> std::sync::Arc<std::sync::Mutex<MockAudioState>> {
         self.state.clone()
     }

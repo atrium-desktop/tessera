@@ -125,10 +125,11 @@ impl ControlCenter {
                             self.show_page(Page::Main, out);
                         }
                         f.flex(1.);
+                        let list_w = (area.w - SCROLL_GUTTER).max(1.0);
                         f.scroll("power-profiles-scroll", |f| {
                             f.column()
                                 .with_opts(&LayoutOpts {
-                                    width: area.w,
+                                    width: list_w,
                                     gap: 6.,
                                     ..Default::default()
                                 })
@@ -136,16 +137,11 @@ impl ControlCenter {
                                     let profile = &self.status.power_profile;
                                     for (index, name) in profile.available.iter().enumerate() {
                                         let active = *name == profile.name;
-                                        let label = if active {
-                                            format!("✓  {name}")
-                                        } else {
-                                            name.clone()
-                                        };
                                         if render_action_pill(
                                             f,
                                             &format!("profile-{index}"),
-                                            &label,
-                                            area.w,
+                                            name,
+                                            list_w,
                                             if active {
                                                 hud.selection_surface
                                             } else {
@@ -243,8 +239,19 @@ impl ControlCenter {
         }
     }
 
-    /// The second row pairs Cast with three compact switches. At narrow
-    /// widths Cast keeps its status in a tooltip and all four tiles share space.
+    /// Whether the Control Center shows the Cast tile (ADR-0188, ADR-0338).
+    ///
+    /// Shown only when the optional cast service is reachable or a cast/virtual
+    /// display stream is active; default builds without Miracast omit the tile.
+    pub(crate) fn show_cast_tile(status: &SystemStatus) -> bool {
+        status.cast.service == tessera_desktop::system::CastServiceState::Available
+            || status.cast.is_casting()
+            || status.cast_streams > 0
+            || status.virtual_displays > 0
+    }
+
+    /// The second row pairs Cast (when available or active) with three compact
+    /// switches. When Cast is absent, the three switches share the row evenly.
     fn render_toggle_grid(
         &mut self,
         f: &mut Frame,
@@ -256,9 +263,18 @@ impl ControlCenter {
         let type_scale = self.design.typography;
         let status = self.status.clone();
         let half = ((width - TILE_GAP) * 0.5).max(1.0);
-        let compact_cast = half < 3.0 * 44.0 + 2.0 * TILE_GAP;
-        let span = if compact_cast { 3 } else { 2 };
-        let compact = if compact_cast {
+        let show_cast = Self::show_cast_tile(&status);
+        let compact_cast = show_cast && half < 3.0 * 44.0 + 2.0 * TILE_GAP;
+        let span = if !show_cast {
+            4
+        } else if compact_cast {
+            3
+        } else {
+            2
+        };
+        let compact = if !show_cast {
+            (width - TILE_GAP * 2.0) / 3.0
+        } else if compact_cast {
             (width - TILE_GAP * 3.0) / 4.0
         } else {
             (half - TILE_GAP * 2.0) / 3.0
@@ -274,9 +290,6 @@ impl ControlCenter {
         };
         let bt_on = status.bluetooth_enabled.unwrap_or(false);
         let bt_sub = Self::bluetooth_tile_subtitle(&status, i18n);
-        let cast_on =
-            status.cast_streams > 0 || status.virtual_displays > 0 || status.cast.is_casting();
-        let cast_sub = Self::cast_tile_subtitle(&status, i18n);
         let dnd_on = status.do_not_disturb;
         let dark_on = !self.design.is_light();
         let dnd_action = if dnd_on {
@@ -337,38 +350,44 @@ impl ControlCenter {
                     next_page = Some(Page::Bluetooth);
                 }
 
-                if compact_cast {
-                    f.col_span(span);
-                    let cast = render_compact_quick_toggle_tile(
-                        f,
-                        "control-center-cast",
-                        i18n.text(Message::Cast),
-                        Glyph::Cast.id(),
-                        cast_on,
-                        (compact, TILE_H),
-                        hud,
-                    );
-                    if cast.clicked {
-                        next_page = Some(Page::Cast);
-                    }
-                    if cast.hovered {
-                        hovered = Some((Tip::Cast, cast.rect));
-                    }
-                } else {
-                    f.col_span(6);
-                    let (toggle, expand) = render_expandable_quick_toggle_tile(
-                        f,
-                        "control-center-cast",
-                        i18n.text(Message::Cast),
-                        &cast_sub,
-                        Glyph::Cast.id(),
-                        cast_on,
-                        (half, TILE_H),
-                        hud,
-                        type_scale,
-                    );
-                    if toggle || expand {
-                        next_page = Some(Page::Cast);
+                if show_cast {
+                    let cast_on = status.cast_streams > 0
+                        || status.virtual_displays > 0
+                        || status.cast.is_casting();
+                    if compact_cast {
+                        f.col_span(span);
+                        let cast = render_compact_quick_toggle_tile(
+                            f,
+                            "control-center-cast",
+                            i18n.text(Message::Cast),
+                            Glyph::Cast.id(),
+                            cast_on,
+                            (compact, TILE_H),
+                            hud,
+                        );
+                        if cast.clicked {
+                            next_page = Some(Page::Cast);
+                        }
+                        if cast.hovered {
+                            hovered = Some((Tip::Cast, cast.rect));
+                        }
+                    } else {
+                        let cast_sub = Self::cast_tile_subtitle(&status, i18n);
+                        f.col_span(6);
+                        let (toggle, expand) = render_expandable_quick_toggle_tile(
+                            f,
+                            "control-center-cast",
+                            i18n.text(Message::Cast),
+                            &cast_sub,
+                            Glyph::Cast.id(),
+                            cast_on,
+                            (half, TILE_H),
+                            hud,
+                            type_scale,
+                        );
+                        if toggle || expand {
+                            next_page = Some(Page::Cast);
+                        }
                     }
                 }
                 f.col_span(span);

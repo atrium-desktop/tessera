@@ -105,28 +105,64 @@ unsafe fn xdg_role_aware_keyboard_target(
     }
 }
 
-/// Resolve direct resize in bottom-to-top stacking order. Every visible
+/// Result of resolving a logical pointer coordinate through the complete
+/// compositor stacking order (session lock, client surfaces and their outer
+/// direct-resize halos, and the topmost shell panel).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PointerHit {
+    /// No surface or resize halo owns the point (exposed desktop or barrier).
+    None,
+    /// A Wayland surface (lock surface, toplevel, popup, subsurface, or shell
+    /// panel) owns the point and should receive pointer focus.
+    Surface(*mut ffi::wl_resource),
+    /// A floating toplevel's compositor-owned outer direct-resize halo owns
+    /// the point. Client pointer focus is suppressed here; a left press
+    /// starts an interactive resize and the compositor owns the resize cursor.
+    ResizeHalo {
+        surface: *mut SurfaceRec,
+        edges: tessera_desktop::window::ResizeEdges,
+    },
+}
+
+/// Apply one toplevel's window rectangle and outer resize margin to the
+/// running pointer target in bottom-to-top stacking order. Every visible
 /// window rectangle is an input barrier: when a foreground window contains
-/// the point, it clears any resize candidate contributed by a lower window.
-/// A resizable window additionally owns its outer logical-pixel margin.
-fn stacked_resize_target<T: Copy>(
-    layers: impl IntoIterator<Item = (T, tessera_desktop::window::Window, bool)>,
+/// the point, it clears any resize halo contributed by a lower window. A
+/// resizable window additionally owns its outer logical-pixel margin even
+/// over a lower window's content.
+fn apply_toplevel_resize_layer(
+    current: &mut PointerHit,
+    surface: *mut SurfaceRec,
+    window: &tessera_desktop::window::Window,
+    resizable: bool,
+    surface_hit: bool,
     x: f32,
     y: f32,
     margin: f32,
-) -> Option<(T, tessera_desktop::window::ResizeEdges)> {
-    let mut target = None;
-    for (id, window, resizable) in layers {
-        let edges = if resizable {
-            window.resize_edges_at(x, y, margin)
-        } else {
-            tessera_desktop::window::ResizeEdges::NONE
-        };
-        if window.contains_point(x, y) || !edges.is_none() {
-            target = (!edges.is_none()).then_some((id, edges));
-        }
+) {
+    if surface_hit {
+        return;
     }
-    target
+    let edges = if resizable {
+        window.resize_edges_at(x, y, margin)
+    } else {
+        tessera_desktop::window::ResizeEdges::NONE
+    };
+    if !edges.is_none() {
+        *current = PointerHit::ResizeHalo { surface, edges };
+    } else if window.contains_point(x, y) && matches!(current, PointerHit::ResizeHalo { .. }) {
+        *current = PointerHit::None;
+    }
+}
+
+fn toplevel_window_for_resize(surface: &SurfaceRec) -> tessera_desktop::window::Window {
+    let mut window = surface.window.clone();
+    window.position = surface.position;
+    window.size = surface
+        .window_geometry
+        .map(|geometry| geometry.size)
+        .unwrap_or_else(|| surface_logical_size(surface));
+    window
 }
 
 impl Server {
@@ -143,14 +179,9 @@ impl Server {
             return None;
         }
         let (x, y) = (self.state.pointer_x, self.state.pointer_y);
-        let focus = if self.state.active_seat == HUMAN_SEAT
-            && self
-                .resize_target_at(x, y, tessera_desktop::window::RESIZE_OUTER_MARGIN)
-                .is_some()
-        {
-            std::ptr::null_mut()
-        } else {
-            self.hit_test_focus(x, y)
+        let focus = match self.pointer_target_at(x, y) {
+            PointerHit::Surface(resource) => resource,
+            PointerHit::ResizeHalo { .. } | PointerHit::None => std::ptr::null_mut(),
         };
         Some(focus)
     }
@@ -259,7 +290,9 @@ impl Server {
         }
         // The direct-resize halo is compositor-owned. Suppress client focus
         // there so a lower window cannot receive hover or button preparation
-        // through the foreground window's resize affordance.
+        // through the foreground window's resize affordance. Higher layers
+        // (foreground windows, popups, and the shell panel) take precedence
+        // in the unified stacking order.
         let focus =
             if self.state.implicit_grab_active && !self.state.implicit_grab_surface.is_null() {
                 let hit = self.hit_test_focus(x, y);
@@ -270,14 +303,11 @@ impl Server {
                 } else {
                     self.state.implicit_grab_surface
                 }
-            } else if self.state.active_seat == HUMAN_SEAT
-                && self
-                    .resize_target_at(x, y, tessera_desktop::window::RESIZE_OUTER_MARGIN)
-                    .is_some()
-            {
-                std::ptr::null_mut()
             } else {
-                self.hit_test_focus(x, y)
+                match self.pointer_target_at(x, y) {
+                    PointerHit::Surface(resource) => resource,
+                    PointerHit::ResizeHalo { .. } | PointerHit::None => std::ptr::null_mut(),
+                }
             };
         if focus != self.state.pointer_focus {
             self.change_pointer_focus(focus);
@@ -508,11 +538,10 @@ impl Server {
             && state.is_pressed()
             && button == BTN_LEFT
             && self.state.interactive.is_none()
-            && let Some((rec, edges)) = self.resize_target_at(
-                self.state.pointer_x,
-                self.state.pointer_y,
-                tessera_desktop::window::RESIZE_OUTER_MARGIN,
-            )
+            && let PointerHit::ResizeHalo {
+                surface: rec,
+                edges,
+            } = self.pointer_target_at(self.state.pointer_x, self.state.pointer_y)
         {
             let resource = unsafe { (*rec).resource };
             let id = unsafe { (*rec).window.id };
@@ -847,28 +876,28 @@ impl Server {
         None
     }
 
-    /// Hit-test the current pointer position against mapped toplevels,
-    /// returning the surface resource under the cursor or null if none. Uses
-    /// each surface's authoritative `position` (the window-rect origin,
-    /// assigned at map time); later surfaces in the surfaces Vec are
-    /// considered "above" earlier ones.
+    /// Hit-test the current pointer position against mapped surfaces only
+    /// (ignoring compositor-owned direct-resize halos), returning the topmost
+    /// surface resource under `(x, y)` or null if none.
     pub(crate) fn hit_test_focus(&self, x: f32, y: f32) -> *mut ffi::wl_resource {
-        let mut visible = self.visible();
-        let physical = self.state.active_seat == HUMAN_SEAT;
-        if physical
-            && let Some(sd) = &self.state.show_desktop
-            && sd.active
-            && !sd.is_animating_at(self.now_ms())
-        {
-            for window in &sd.windows {
-                visible.remove(&window.id);
-            }
+        match self.resolve_pointer_target(x, y, false) {
+            PointerHit::Surface(resource) => resource,
+            PointerHit::None | PointerHit::ResizeHalo { .. } => std::ptr::null_mut(),
         }
-        let synthetic_target = self.state.synthetic_target;
-        let mut hit: *mut ffi::wl_resource = std::ptr::null_mut();
-        for p in self.state.live_surfaces() {
-            let s = unsafe { &*p };
-            if self.state.session_lock_phase.is_active() {
+    }
+
+    /// Resolve the pointer owner at `(x, y)` through the single authoritative
+    /// stacking order: session lock surfaces, client surfaces and floating
+    /// windows' outer direct-resize halos, and the topmost shell panel.
+    pub(crate) fn pointer_target_at(&self, x: f32, y: f32) -> PointerHit {
+        self.resolve_pointer_target(x, y, true)
+    }
+
+    fn resolve_pointer_target(&self, x: f32, y: f32, include_resize_halo: bool) -> PointerHit {
+        if self.state.session_lock_phase.is_active() {
+            let mut hit = PointerHit::None;
+            for p in self.state.live_surfaces() {
+                let s = unsafe { &*p };
                 if !unsafe {
                     extensions::is_active_session_lock_surface(
                         self.state.as_ref() as *const State as *mut State,
@@ -882,10 +911,31 @@ impl Server {
                 let sy = s.position.y as f32;
                 let logical = surface_logical_size(s);
                 if x >= sx && y >= sy && x < sx + logical.w as f32 && y < sy + logical.h as f32 {
-                    hit = s.resource;
+                    hit = PointerHit::Surface(s.resource);
                 }
-                continue;
             }
+            return hit;
+        }
+
+        let mut visible = self.visible();
+        let physical = self.state.active_seat == HUMAN_SEAT;
+        if physical
+            && let Some(sd) = &self.state.show_desktop
+            && sd.active
+            && !sd.is_animating_at(self.now_ms())
+        {
+            for window in &sd.windows {
+                visible.remove(&window.id);
+            }
+        }
+        let synthetic_target = self.state.synthetic_target;
+        let allow_resize = include_resize_halo
+            && physical
+            && synthetic_target.is_none()
+            && !self.show_desktop_in_effect();
+        let mut hit = PointerHit::None;
+        for p in self.state.live_surfaces() {
+            let s = unsafe { &*p };
             let root = unsafe { surface_root_toplevel(p) };
             if let Some(drag) = self.state.drag
                 && !drag.attached_toplevel.is_null()
@@ -910,10 +960,9 @@ impl Server {
                 .seat_controls_window(self.state.active_seat, window)
             {
                 // A presentation-only mirror is an input barrier, not a hole
-                // in the scene. If its input region covers the point, clear a
-                // hit from a lower surface but never give the mirror focus.
-                // This prevents a physical click on an agent-controlled
-                // window from accidentally activating whatever is behind it.
+                // in the scene. If its input region (or toplevel rectangle for
+                // a lower resize halo) covers the point, clear any hit from a
+                // lower surface or halo without giving the mirror focus.
                 let observed = self
                     .state
                     .authority
@@ -927,7 +976,19 @@ impl Server {
                     let mut barrier = std::ptr::null_mut();
                     Self::hit_test_tree(s, x, y, &mut barrier, 0);
                     if !barrier.is_null() {
-                        hit = std::ptr::null_mut();
+                        hit = PointerHit::None;
+                    } else if allow_resize && !s.xdg_toplevel.is_null() {
+                        let win = toplevel_window_for_resize(s);
+                        apply_toplevel_resize_layer(
+                            &mut hit,
+                            p,
+                            &win,
+                            false,
+                            false,
+                            x,
+                            y,
+                            tessera_desktop::window::RESIZE_OUTER_MARGIN,
+                        );
                     }
                 }
                 continue;
@@ -957,16 +1018,37 @@ impl Server {
                     hit_y -= dy as f32;
                 }
             }
-            Self::hit_test_tree(s, hit_x, hit_y, &mut hit, 0);
+            let mut surface_hit = std::ptr::null_mut();
+            Self::hit_test_tree(s, hit_x, hit_y, &mut surface_hit, 0);
+            if !surface_hit.is_null() {
+                hit = PointerHit::Surface(surface_hit);
+            }
+            if allow_resize && !s.xdg_toplevel.is_null() {
+                let win = toplevel_window_for_resize(s);
+                let resizable = !win.state.maximized
+                    && !win.state.fullscreen
+                    && win.layout_role == tessera_desktop::layout::LayoutRole::Floating;
+                apply_toplevel_resize_layer(
+                    &mut hit,
+                    p,
+                    &win,
+                    resizable,
+                    !surface_hit.is_null(),
+                    x,
+                    y,
+                    tessera_desktop::window::RESIZE_OUTER_MARGIN,
+                );
+            }
         }
-        // The shell panel stacks above every client window (ADR-0297). It
-        // takes the physical pointer only inside its committed input region.
+        // The shell panel stacks above every client window and direct-resize
+        // halo (ADR-0297). It takes the physical pointer only inside its
+        // committed input region.
         if physical
             && synthetic_target.is_none()
             && let Some(panel) = extensions::shell_panel_presented(&self.state)
             && crate::surface_accepts_point_in(panel, x, y, self.panel_input_extent(panel))
         {
-            hit = panel.resource;
+            hit = PointerHit::Surface(panel.resource);
         }
         hit
     }
@@ -1008,63 +1090,6 @@ impl Server {
                 Self::hit_test_tree(child, x, y, hit, depth + 1);
             }
         }
-    }
-
-    /// Topmost floating toplevel whose outer resize margin contains `(x, y)`.
-    ///
-    /// All visible foreground window rectangles act as barriers, including
-    /// non-resizable and observation-only windows. This prevents an edge on a
-    /// lower window from being selected through pixels occupied by a higher
-    /// window.
-    pub(crate) fn resize_target_at(
-        &self,
-        x: f32,
-        y: f32,
-        margin: f32,
-    ) -> Option<(*mut SurfaceRec, tessera_desktop::window::ResizeEdges)> {
-        if self.show_desktop_in_effect() {
-            return None;
-        }
-        let visible = self.visible();
-        let mut layers = Vec::new();
-        for p in self.state.live_surfaces() {
-            let s = unsafe { &*p };
-            if !s.mapped
-                || s.xdg_toplevel.is_null()
-                || s.window.minimized
-                || !visible.contains(&s.window.id)
-            {
-                continue;
-            }
-            let controls = self
-                .state
-                .authority
-                .seat_controls_window(self.state.active_seat, s.window.id);
-            let observes = self
-                .state
-                .authority
-                .seat(self.state.active_seat)
-                .is_some_and(|seat| {
-                    self.state
-                        .authority
-                        .interaction_domain_observes_window(seat.interaction_domain, s.window.id)
-                });
-            if !controls && !observes {
-                continue;
-            }
-            let mut window = s.window.clone();
-            window.position = s.position;
-            window.size = s
-                .window_geometry
-                .map(|geometry| geometry.size)
-                .unwrap_or_else(|| surface_logical_size(s));
-            let resizable = controls
-                && !window.state.maximized
-                && !window.state.fullscreen
-                && window.layout_role == tessera_desktop::layout::LayoutRole::Floating;
-            layers.push((p, window, resizable));
-        }
-        stacked_resize_target(layers, x, y, margin)
     }
 
     /// End an interactive move/resize, clearing the protocol resizing state
@@ -1583,28 +1608,61 @@ mod resize_tests {
         // foreground window covers that location.
         let lower = window(1, 100, 100, 200, 200);
         let foreground = window(2, 290, 150, 120, 100);
-        let target = stacked_resize_target(
-            [(1usize, lower, true), (2usize, foreground, true)],
+        let mut hit = PointerHit::None;
+        apply_toplevel_resize_layer(
+            &mut hit,
+            0x100 as *mut SurfaceRec,
+            &lower,
+            true,
+            false,
             301.0,
             200.0,
             tessera_desktop::window::RESIZE_OUTER_MARGIN,
         );
-        assert_eq!(target, None);
+        apply_toplevel_resize_layer(
+            &mut hit,
+            0x200 as *mut SurfaceRec,
+            &foreground,
+            true,
+            false,
+            301.0,
+            200.0,
+            tessera_desktop::window::RESIZE_OUTER_MARGIN,
+        );
+        assert_eq!(hit, PointerHit::None);
     }
 
     #[test]
     fn topmost_outer_margin_wins_over_lower_content() {
         let lower = window(1, 100, 100, 300, 200);
         let foreground = window(2, 150, 150, 150, 100);
-        let target = stacked_resize_target(
-            [(1usize, lower, true), (2usize, foreground, true)],
+        let mut hit = PointerHit::Surface(0x100 as *mut ffi::wl_resource);
+        apply_toplevel_resize_layer(
+            &mut hit,
+            0x100 as *mut SurfaceRec,
+            &lower,
+            true,
+            true,
+            301.0,
+            200.0,
+            tessera_desktop::window::RESIZE_OUTER_MARGIN,
+        );
+        apply_toplevel_resize_layer(
+            &mut hit,
+            0x200 as *mut SurfaceRec,
+            &foreground,
+            true,
+            false,
             301.0,
             200.0,
             tessera_desktop::window::RESIZE_OUTER_MARGIN,
         );
         assert_eq!(
-            target,
-            Some((2, tessera_desktop::window::ResizeEdges::RIGHT))
+            hit,
+            PointerHit::ResizeHalo {
+                surface: 0x200 as *mut SurfaceRec,
+                edges: tessera_desktop::window::ResizeEdges::RIGHT,
+            }
         );
     }
 
@@ -1612,13 +1670,28 @@ mod resize_tests {
     fn non_resizable_foreground_is_still_an_input_barrier() {
         let lower = window(1, 100, 100, 200, 200);
         let foreground = window(2, 290, 150, 120, 100);
-        let target = stacked_resize_target(
-            [(1usize, lower, true), (2usize, foreground, false)],
+        let mut hit = PointerHit::None;
+        apply_toplevel_resize_layer(
+            &mut hit,
+            0x100 as *mut SurfaceRec,
+            &lower,
+            true,
+            false,
             301.0,
             200.0,
             tessera_desktop::window::RESIZE_OUTER_MARGIN,
         );
-        assert_eq!(target, None);
+        apply_toplevel_resize_layer(
+            &mut hit,
+            0x200 as *mut SurfaceRec,
+            &foreground,
+            false,
+            false,
+            301.0,
+            200.0,
+            tessera_desktop::window::RESIZE_OUTER_MARGIN,
+        );
+        assert_eq!(hit, PointerHit::None);
     }
 
     #[test]

@@ -1559,7 +1559,7 @@ unsafe extern "C" fn surface_resource_destroy(resource: *mut ffi::wl_resource) {
 
                 state.persist_app_geometry(app_id, rect, ws_idx, Some((*rec).window.layout_role));
             }
-            let seats = state.seats.keys().copied().collect::<Vec<_>>();
+            let seats = state.seat_ids();
             for seat in seats {
                 let Some(_guard) = ActiveSeatGuard::enter_existing(state, seat) else {
                     continue;
@@ -1576,7 +1576,7 @@ unsafe extern "C" fn surface_resource_destroy(resource: *mut ffi::wl_resource) {
                     keyboard_focus_dependencies_changed(state, resource, std::ptr::null_mut());
                 }
             }
-            for runtime in state.seats.values_mut().map(Box::as_mut) {
+            for (_, runtime) in state.iter_seats_mut() {
                 if runtime.cursor_surface == resource {
                     runtime.cursor_surface = std::ptr::null_mut();
                     runtime.cursor_hidden = false;

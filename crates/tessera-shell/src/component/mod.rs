@@ -1,7 +1,7 @@
-//! The Chrome contract for tessera (ADR-0021).
+//! The Chrome contract for Tessera (ADR-0021).
 //!
-//! This crate is the seam between the compositor's chrome host and every
-//! chrome component surface. It contains exactly three things:
+//! This module is the seam between the shell's chrome host and every chrome
+//! component surface. It contains exactly three things:
 //!
 //! 1. The [`Chrome`] component trait — what a surface must answer per frame.
 //! 2. The host-owned types that flow across the seam: snapshot updates
@@ -13,10 +13,10 @@
 //! # Boundary
 //!
 //! The contract is `#![forbid(unsafe_code)]` and stateless: the host that
-//! binds optics-ui to the compositor's gfx device lives in `tessera-shell`.
-//! Component crates implement [`Chrome`] against this crate alone and must
+//! binds `optics-ui` to the compositor's gfx device lives in `crate::host`.
+//! Component modules implement [`Chrome`] against this module alone and must
 //! never depend on the host or on each other; anything two surfaces share
-//! belongs here. Design values come from `tessera-design`; this crate holds
+//! belongs here. Design values come from `tessera-design`; this module holds
 //! no product policy of its own.
 
 #![forbid(unsafe_code)]

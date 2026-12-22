@@ -1,7 +1,8 @@
 # Session Service Commands
 
 `tessera` supervises `tessera-shell`, `tessera-idle`, `tessera-networkd`,
-and `tessera-castd`, and `tessera-idle` starts `tessera-lock`. Installed session binaries must be
+and (when built with `--features miracast`, [ADR-0338](../adr/0338-optional-miracast-module.md))
+`tessera-castd`; `tessera-idle` starts `tessera-lock`. Installed session binaries must be
 siblings of `tessera`: the compositor resolves each one next to its own
 executable, verifies ownership and mode, and refuses a replacement found on
 `PATH`. A missing sibling is reported as an unavailable service rather than
@@ -68,6 +69,10 @@ service publishes; without the service the Control Center reports the network
 as unavailable. Upgrade the compositor and network service together. See the [Configuration Reference](config.md#network).
 
 ## Cast Service
+
+Optional compile-time module ([ADR-0338](../adr/0338-optional-miracast-module.md)):
+built and supervised only when `tessera` is compiled with `--features miracast`
+and `tessera-cast` is built alongside it.
 
 | Command or option | Default | Result |
 |-------------------|---------|--------|

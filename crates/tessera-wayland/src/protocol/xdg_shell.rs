@@ -779,7 +779,7 @@ unsafe extern "C" fn popup_grab(
         // valid recent user interaction serial. Background clients without user
         // interaction must be rejected and dismissed with popup_done.
         let seat_id = (*state).active_seat;
-        let client_focused = (*state).seats.get(&seat_id).is_some_and(|runtime| {
+        let client_focused = (*state).seat_runtime(seat_id).is_some_and(|runtime| {
             let k = runtime.keyboard_focus;
             let p = runtime.pointer_focus;
             (!k.is_null() && ffi::wl_resource_get_client(k) == client)
@@ -1462,7 +1462,7 @@ pub(crate) unsafe fn minimize_toplevel_record(rec: *mut SurfaceRec) {
         // This free protocol handler mirrors the complete dependency set in
         // `Server::change_keyboard_focus`, not just wl_keyboard.
         let root = surface_root_toplevel(rec);
-        let seats = (*state).seats.keys().copied().collect::<Vec<_>>();
+        let seats = (*state).seat_ids();
         let mut focus_dropped = false;
         for seat in seats {
             let Some(_guard) = ActiveSeatGuard::enter_existing(&mut *state, seat) else {

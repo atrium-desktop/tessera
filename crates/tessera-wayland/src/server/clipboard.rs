@@ -272,7 +272,7 @@ mod tests {
         let agent = state
             .authority
             .create_agent_interaction_domain("clipboard-agent", SeatCapabilities::POINTER_KEYBOARD);
-        state.seats.insert(
+        state.insert_extra_seat(
             agent.seat,
             Box::new(SeatRuntime::new(
                 agent.seat,

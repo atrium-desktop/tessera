@@ -1,5 +1,11 @@
 # tessera-cast Reference
 
+> **Optional module ([ADR-0338](../adr/0338-optional-miracast-module.md)):**
+> `tessera-cast` and `tessera-cast-capture` are frozen opt-in Miracast packages
+> excluded from default workspace builds and default installs. Compile `tessera`
+> and `tessera-settings` with `--features miracast` and build `-p tessera-cast
+> -p tessera-cast-capture` explicitly to enable them.
+
 `tessera-cast` is the Miracast (Wi-Fi Display) caster
 ([ADR-0192](../adr/0192-first-party-miracast-caster.md)). It is an ordinary
 process, not part of the compositor: it obtains frames as a `ScreenCast` portal

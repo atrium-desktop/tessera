@@ -572,7 +572,10 @@ impl CompositorRuntime<'_> {
             let Some(mut frame) = self.pending_frame.take() else {
                 continue;
             };
-            self.presentation.begin_redraw();
+            let Some(render_tx) = self.presentation.begin_redraw() else {
+                self.pending_frame = Some(frame);
+                continue;
+            };
             let was_animating = self.animating;
             let refresh_interval = self.presentation_interval();
             let render_at = std::time::Instant::now();
@@ -779,6 +782,7 @@ impl CompositorRuntime<'_> {
                     let pacing_anchor =
                         submission_pacing_anchor(presentation_pending, render_at, now);
                     self.presentation.submitted(
+                        render_tx,
                         presentation_pending,
                         self.animating,
                         pacing_anchor,
@@ -788,6 +792,7 @@ impl CompositorRuntime<'_> {
                 PresentationOutcome::NoDamage { callbacks_sent } => {
                     self.vblank_wait_groups.clear();
                     self.presentation.no_damage(
+                        render_tx,
                         callbacks_sent,
                         self.animating,
                         now,
@@ -805,8 +810,13 @@ impl CompositorRuntime<'_> {
                     // frame thread yields instead of busy-looping on
                     // `reconcile_backend(false)`.
                     let presentation_pending = self.backend_presentation_pending();
-                    self.presentation
-                        .retry(wait, presentation_pending, now, refresh_interval);
+                    self.presentation.retry(
+                        render_tx,
+                        wait,
+                        presentation_pending,
+                        now,
+                        refresh_interval,
+                    );
                     let streak = self.presentation.untracked_retry_streak();
                     self.live.record_retry(streak);
                     if tessera_telemetry::is_enabled(tessera_telemetry::Facet::PACING) {
@@ -827,7 +837,8 @@ impl CompositorRuntime<'_> {
                 }
                 PresentationOutcome::RetryAt { at } => {
                     self.live.record_retry(0);
-                    self.presentation.retry_at(at, RetryWait::Deadline);
+                    self.presentation
+                        .retry_at(render_tx, at, RetryWait::Deadline);
                 }
             }
         }

@@ -708,6 +708,10 @@ pub const XKB_KEY_Left: u32 = 0xff51;
 pub const XKB_KEY_Right: u32 = 0xff53;
 /// XKB down arrow.
 pub const XKB_KEY_Down: u32 = 0xff54;
+/// XKB `Page_Up`.
+pub const XKB_KEY_Page_Up: u32 = 0xff55;
+/// XKB `Page_Down`.
+pub const XKB_KEY_Page_Down: u32 = 0xff56;
 /// XKB `Print` / Print Screen.
 pub const XKB_KEY_Print: u32 = 0xff61;
 /// XKB `NoSymbol` — no keysym resolved for the key.

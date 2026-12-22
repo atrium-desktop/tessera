@@ -56,6 +56,6 @@ tessera is a Wayland compositor for Linux, written in Rust on
 - Iterating on compositor code inside an existing Wayland session: read
   [Nested Backend Development](dev/nested-backend.md).
 - Looking for why a choice was made: scan the [ADR index](adr/index.md).
-- Working on Miracast/WFD: read the
+- Working on optional Miracast/WFD ([ADR-0338](adr/0338-optional-miracast-module.md)): read the
   [Miracast source architecture](explanation/miracast-source.md), then the
   [operational runbook and diagnostic playbook](dev/runbooks/miracast.md).

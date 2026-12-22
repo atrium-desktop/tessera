@@ -3,8 +3,9 @@
 
 use super::detail::{
     DETAIL_ACTION_BAR_H, DETAIL_BADGE_SIZE, DETAIL_HEADER_H, DETAIL_MORE_BTN, DETAIL_ROW_H,
-    DetailHeaderOpts, render_action_pill, render_detail_empty_state, render_detail_header,
-    render_disclosure_btn, render_leading_badge, render_section_heading,
+    DETAIL_ROW_PAD_X, DETAIL_ROW_PADDING, DetailHeaderOpts, render_action_pill,
+    render_detail_empty_state, render_detail_header, render_disclosure_btn, render_leading_badge,
+    render_section_heading,
 };
 use super::*;
 use tessera_design::icons::Glyph;
@@ -120,7 +121,8 @@ impl ControlCenter {
                                 type_scale,
                             );
                         } else {
-                            self.render_wifi_sections(f, area.w, &status, &hud, type_scale, out);
+                            let list_w = (area.w - SCROLL_GUTTER).max(1.0);
+                            self.render_wifi_sections(f, list_w, &status, &hud, type_scale, out);
                         }
                     });
             },
@@ -247,7 +249,8 @@ impl ControlCenter {
         if has_drawer {
             trailing_w += DETAIL_MORE_BTN + 6.0;
         }
-        let label_w = (width - 20.0 - DETAIL_BADGE_SIZE - 10.0 - trailing_w - 10.0).max(48.0);
+        let label_w =
+            (width - DETAIL_ROW_PAD_X - DETAIL_BADGE_SIZE - 10.0 - trailing_w - 10.0).max(48.0);
         let subtitle = network_subtitle(net, is_curr, is_connecting);
 
         let mut drawer_toggled = false;
@@ -256,7 +259,7 @@ impl ControlCenter {
             .with_opts(&LayoutOpts {
                 width,
                 height: DETAIL_ROW_H,
-                padding: optics_ui::Insets::xy(10.0, 7.0),
+                padding: DETAIL_ROW_PADDING,
                 corner_radii: optics_ui::CornerRadii::uniform(12.0),
                 bg: card_bg,
                 border: card_border,
@@ -293,9 +296,6 @@ impl ControlCenter {
                         f.flex(1.0);
                         f.spacer(0.0);
                     });
-
-                f.flex(1.0);
-                f.spacer(0.0);
 
                 f.row()
                     .with_opts(&LayoutOpts {

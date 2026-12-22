@@ -16,6 +16,7 @@ negative_knowledge: true
 - Consulted: `data/manifest.toml`, `docs/how-to/build-and-run.md`, `xtask`, CI
 - Supersedes: [ADR-0241](0241-system-mirrors-the-install-prefix.md)
 - Amends: [ADR-0069](0069-documentation-owned-installation-and-throwaway-development-staging.md)
+- Amended by: [ADR-0338](0338-optional-miracast-module.md) — `casting` is an opt-in install component; default staging installs `core` and `agent`.
 
 ---
 

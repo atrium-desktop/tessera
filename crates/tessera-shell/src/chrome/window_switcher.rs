@@ -115,23 +115,30 @@ impl WindowSwitcher {
         }
     }
 
+    fn reset_state(&mut self) {
+        self.open = false;
+        self.visibility = 0.0;
+        self.anim_active = false;
+        self.order.clear();
+        self.layout_key = None;
+        self.presentation = None;
+        self.animated_cards.clear();
+        self.animated_slots.clear();
+        self.animated_selection = None;
+        self.animated_panel = None;
+        self.damage_panel = None;
+        self.hovered = None;
+        self.hover_dirty = false;
+        self.mode_locked = false;
+    }
+
     fn finish_window_switcher(&mut self) {
         if self.open {
             self.open = false;
             if self.visibility > 0.002 {
                 self.anim_active = true;
             } else {
-                self.visibility = 0.0;
-                self.anim_active = false;
-                self.presentation = None;
-                self.animated_cards.clear();
-                self.animated_slots.clear();
-                self.animated_selection = None;
-                self.animated_panel = None;
-                self.damage_panel = None;
-                self.hovered = None;
-                self.hover_dirty = false;
-                self.mode_locked = false;
+                self.reset_state();
             }
         }
     }
@@ -166,15 +173,7 @@ impl WindowSwitcher {
         let dt = input.dt().max(0.0);
         self.advance_visibility(dt);
         if self.visibility <= 0.001 && !self.open {
-            self.presentation = None;
-            self.animated_cards.clear();
-            self.animated_slots.clear();
-            self.animated_selection = None;
-            self.animated_panel = None;
-            self.damage_panel = None;
-            self.hovered = None;
-            self.hover_dirty = false;
-            self.mode_locked = false;
+            self.reset_state();
             return None;
         }
 
@@ -191,6 +190,10 @@ impl WindowSwitcher {
                 .collect();
         } else {
             self.order.retain(|id| live.contains(id));
+        }
+        if self.order.is_empty() {
+            self.reset_state();
+            return None;
         }
 
         let selected = selected
@@ -465,6 +468,9 @@ impl Chrome for WindowSwitcher {
         let Some(presentation) = self.presentation.clone() else {
             return;
         };
+        if presentation.cards.is_empty() {
+            return;
+        }
 
         // Hover is resolved in `prepare`, before the damage assessment reads
         // `anim_pending`; a pointer move that crosses a card must repaint the
@@ -1619,5 +1625,36 @@ mod tests {
         assert_eq!(selected_wash.corner_radii.tl, design.radii.control);
         assert_eq!(card.outer.size.w, 220);
         assert_eq!(selected, WindowId(7));
+    }
+
+    #[test]
+    fn switcher_dismisses_when_there_are_no_windows() {
+        let mut switcher = WindowSwitcher::new();
+        let display = tessera_primitives::Rect::new(0, 0, 1920, 1080);
+        let input = Input::new((1920.0, 1080.0), 0.016);
+
+        switcher.start_window_switcher();
+        let presentation = switcher.prepare(&input, display, &[], &[], None);
+        assert!(presentation.is_none());
+        assert!(!switcher.window_switcher_active());
+        assert!(!switcher.captures_keyboard());
+        assert!(!switcher.anim_pending());
+
+        // Closing the last window mid-session also dismisses the strip instead
+        // of presenting an empty panel.
+        let (windows, order) = windows(1);
+        switcher.start_window_switcher();
+        assert!(
+            switcher
+                .prepare(&input, display, &windows, &order, Some(order[0]))
+                .is_some()
+        );
+        assert!(switcher.window_switcher_active());
+
+        let after_close = switcher.prepare(&input, display, &[], &[], None);
+        assert!(after_close.is_none());
+        assert!(!switcher.window_switcher_active());
+        assert!(!switcher.captures_keyboard());
+        assert!(!switcher.anim_pending());
     }
 }

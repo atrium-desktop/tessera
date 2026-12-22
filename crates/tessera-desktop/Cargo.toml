@@ -13,10 +13,6 @@ tessera-theme.workspace = true
 tessera-primitives.workspace = true
 serde.workspace = true
 
-[features]
-default = ["serde"]
-serde = []
-
 [dev-dependencies]
 serde_json.workspace = true
 

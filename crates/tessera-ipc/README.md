@@ -19,7 +19,7 @@ dispatch loop for Tessera.
 ## Boundaries
 
 - Message DTOs and vocabulary belong to `tessera-protocol`.
-- Durable audit hashing and rotation belong to `tessera-audit`.
+- Bounded in-memory Actor audit recording belongs to `tessera-audit` (ADR-0260).
 - Actual window-management mutations, capture rendering, and security decisions
   belong to the compositor composition root (`tessera`) and `tessera-authority`.
   This crate provides the transport and connection mechanics, not the business policy.

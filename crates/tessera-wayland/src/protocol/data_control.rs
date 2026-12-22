@@ -294,7 +294,7 @@ unsafe extern "C" fn dcm_get_data_device(
 /// (`finished` may have been posted and the rec's seat nulled), so it scrubs
 /// everywhere rather than addressing one runtime.
 unsafe fn scrub_data_control_device(state: &mut State, resource: *mut ffi::wl_resource) {
-    for runtime in state.seats.values_mut() {
+    for (_, runtime) in state.iter_seats_mut() {
         runtime.data_control_devices.retain(|p| *p != resource);
     }
     state.untrack_seat_resource(resource);
@@ -517,7 +517,7 @@ unsafe extern "C" fn dc_offer_resource_destroy(resource: *mut ffi::wl_resource) 
         // was registered on (seat quiesced/revoked), and a stale entry is a
         // dangling pointer on the next list walk.
         if !state.is_null() {
-            for runtime in (*state).seats.values_mut() {
+            for (_, runtime) in (*state).iter_seats_mut() {
                 runtime.data_control_offers.retain(|p| *p != resource);
             }
             (*state).untrack_seat_resource(resource);

@@ -1282,8 +1282,8 @@ fn surface_accepts_point_in(
     s.input_region.as_ref().is_none_or(|rects| {
         rects.iter().any(|rect| {
             rect.contains(tessera_primitives::Point {
-                x: local_x as i32,
-                y: local_y as i32,
+                x: local_x.floor() as i32,
+                y: local_y.floor() as i32,
             })
         })
     })
@@ -1352,7 +1352,7 @@ unsafe fn schedule_pointer_rehit(state: *mut State, seat: Option<SeatId>) {
                 (*state).pending_pointer_rehit.insert(seat);
             }
             None => {
-                let seats = (*state).seats.keys().copied().collect::<Vec<_>>();
+                let seats = (*state).seat_ids();
                 for seat in seats {
                     (*state).pending_pointer_rehit.insert(seat);
                 }
@@ -1983,7 +1983,11 @@ pub(crate) struct State {
     snapshot_allocator: Option<tessera_primitives::SnapshotAllocator>,
     pub(crate) display: *mut ffi::wl_display,
     authority: InteractionDomainModel,
-    seats: std::collections::BTreeMap<SeatId, Box<SeatRuntime>>,
+    /// Physical human seat runtime, always present by construction so `Deref`
+    /// never fails or requires a map lookup on the physical-input hot path.
+    human_seat: Box<SeatRuntime>,
+    /// Dynamic non-human seats (for example agent interaction-domain seats).
+    extra_seats: std::collections::BTreeMap<SeatId, Box<SeatRuntime>>,
     /// Seat whose event/request path is currently executing. The server main
     /// loop is single-threaded; an RAII guard changes this only for the bounded
     /// duration of one routed input batch or seat-owned protocol callback.
@@ -2196,9 +2200,6 @@ pub(crate) struct State {
     /// evdev, so the compositor performs the session switch through libseat.
     /// Drained by the main loop via [`Server::take_vt_switch`].
     pending_vt_switch: Option<i32>,
-    /// Parameters for the tiling policy (gaps, master ratio). Per-workspace
-    /// tiling on/off lives on each workspace in the model (ADR-0024).
-    layout_params: tessera_desktop::layout::LayoutParams,
     /// Accessibility reduced-motion policy (ADR-0029): when true, window
     /// transitions resolve in one frame and none are recorded.
     reduced_motion: bool,
@@ -2334,15 +2335,25 @@ impl Deref for State {
     type Target = SeatRuntime;
 
     fn deref(&self) -> &Self::Target {
-        self.seat_runtime(self.active_seat)
-            .expect("active seat runtime is missing")
+        if self.active_seat == HUMAN_SEAT {
+            &self.human_seat
+        } else {
+            self.extra_seats
+                .get(&self.active_seat)
+                .map_or(&self.human_seat, Box::as_ref)
+        }
     }
 }
 
 impl DerefMut for State {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.seat_runtime_mut(self.active_seat)
-            .expect("active seat runtime is missing")
+        if self.active_seat == HUMAN_SEAT {
+            &mut self.human_seat
+        } else {
+            self.extra_seats
+                .get_mut(&self.active_seat)
+                .map_or(&mut self.human_seat, Box::as_mut)
+        }
     }
 }
 
@@ -2546,7 +2557,7 @@ impl ActiveSeatGuard {
             .authority
             .seat(seat)
             .is_some_and(|model| model.enabled)
-            || !state.seats.contains_key(&seat)
+            || !state.has_seat(seat)
         {
             return None;
         }
@@ -2559,7 +2570,7 @@ impl ActiveSeatGuard {
     }
 
     fn enter_existing(state: &mut State, seat: SeatId) -> Option<Self> {
-        if !state.seats.contains_key(&seat) {
+        if !state.has_seat(seat) {
             return None;
         }
         let previous = state.active_seat;

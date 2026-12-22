@@ -153,6 +153,18 @@ impl Default for PresentationScheduler {
     }
 }
 
+/// Owned typestate token representing an active synchronous render transaction
+/// opened by [`PresentationScheduler::begin_redraw`]. Consuming the token in
+/// [`PresentationScheduler::submitted`], [`PresentationScheduler::no_damage`],
+/// [`PresentationScheduler::retry`], or [`PresentationScheduler::retry_at`]
+/// makes completing an outcome outside a render transaction unrepresentable at
+/// compile time.
+#[must_use]
+#[derive(Debug)]
+pub struct RenderTransaction {
+    timing: RenderTiming,
+}
+
 impl PresentationScheduler {
     pub fn new() -> Self {
         Self {
@@ -259,7 +271,11 @@ impl PresentationScheduler {
             PresentationState::Idle => PresentationState::Queued(None),
             PresentationState::Queued(_) => self.state,
             PresentationState::Rendering(_) => {
-                panic!("redraw queued during a synchronous render transaction")
+                debug_assert!(
+                    false,
+                    "redraw queued during a synchronous render transaction"
+                );
+                self.state
             }
             PresentationState::WaitingForVblank {
                 submitted_at,
@@ -310,30 +326,35 @@ impl PresentationScheduler {
     }
 
     /// Consume the queued edge and enter the synchronous render transaction.
-    pub fn begin_redraw(&mut self) {
-        self.state = match self.state {
-            PresentationState::Queued(boundary) => PresentationState::Rendering(
-                boundary.map_or(RenderTiming::Immediate, RenderTiming::Paced),
-            ),
+    /// Returns `None` if the scheduler is not currently in a redrawable state.
+    pub fn begin_redraw(&mut self) -> Option<RenderTransaction> {
+        let timing = match self.state {
+            PresentationState::Queued(boundary) => {
+                boundary.map_or(RenderTiming::Immediate, RenderTiming::Paced)
+            }
             PresentationState::WaitingForEstimatedVblank {
                 deadline,
                 redraw_queued: true,
                 paced: false,
-            } => PresentationState::Rendering(RenderTiming::BeforeCallback(deadline)),
-            _ => panic!("redraw began outside a queued presentation state"),
+            } => RenderTiming::BeforeCallback(deadline),
+            _ => return None,
         };
+        self.state = PresentationState::Rendering(timing);
+        Some(RenderTransaction { timing })
     }
 
     pub fn submitted(
         &mut self,
+        tx: RenderTransaction,
         presentation_pending: bool,
         redraw_after_present: bool,
         pacing_anchor: Instant,
         refresh_interval: Duration,
     ) {
-        let PresentationState::Rendering(timing) = self.state else {
-            panic!("submission completed outside a render transaction");
-        };
+        debug_assert!(
+            matches!(self.state, PresentationState::Rendering(_)),
+            "submission completed outside a render transaction"
+        );
         self.untracked_retry_streak = 0;
         self.state = if presentation_pending {
             PresentationState::WaitingForVblank {
@@ -343,7 +364,7 @@ impl PresentationScheduler {
             }
         } else {
             PresentationState::WaitingForEstimatedVblank {
-                deadline: timing.next_deadline(pacing_anchor, refresh_interval),
+                deadline: tx.timing.next_deadline(pacing_anchor, refresh_interval),
                 redraw_queued: redraw_after_present,
                 paced: true,
             }
@@ -352,16 +373,18 @@ impl PresentationScheduler {
 
     pub fn no_damage(
         &mut self,
+        tx: RenderTransaction,
         callbacks_sent: bool,
         redraw_after_cycle: bool,
         now: Instant,
         refresh_interval: Duration,
     ) {
-        let PresentationState::Rendering(timing) = self.state else {
-            panic!("no-damage outcome completed outside a render transaction");
-        };
+        debug_assert!(
+            matches!(self.state, PresentationState::Rendering(_)),
+            "no-damage outcome completed outside a render transaction"
+        );
         self.untracked_retry_streak = 0;
-        if let RenderTiming::BeforeCallback(deadline) = timing {
+        if let RenderTiming::BeforeCallback(deadline) = tx.timing {
             // A redraw queued during the closed callback cycle found no new
             // output damage. Keep the original deadline; replacing it would
             // let a frame-only client postpone the boundary forever.
@@ -372,7 +395,7 @@ impl PresentationScheduler {
             };
         } else if redraw_after_cycle {
             self.state = PresentationState::WaitingForEstimatedVblank {
-                deadline: timing.next_deadline(now, refresh_interval),
+                deadline: tx.timing.next_deadline(now, refresh_interval),
                 redraw_queued: true,
                 paced: true,
             };
@@ -391,7 +414,7 @@ impl PresentationScheduler {
         now: Instant,
         refresh_interval: Duration,
     ) {
-        assert!(
+        debug_assert!(
             matches!(self.state, PresentationState::Idle),
             "estimated-vblank callback completed outside the idle boundary"
         );
@@ -418,8 +441,8 @@ impl PresentationScheduler {
         self.untracked_retry_streak as u32
     }
 
-    pub fn retry_at(&mut self, not_before: Instant, wait: RetryWait) {
-        assert!(
+    pub fn retry_at(&mut self, _tx: RenderTransaction, not_before: Instant, wait: RetryWait) {
+        debug_assert!(
             matches!(self.state, PresentationState::Rendering(_)),
             "retry completed outside a render transaction"
         );
@@ -447,6 +470,7 @@ impl PresentationScheduler {
     /// - `RetryWait::Deadline` paces directly to `refresh_interval`.
     pub fn retry(
         &mut self,
+        tx: RenderTransaction,
         wait: RetryWait,
         backend_pending: bool,
         now: Instant,
@@ -455,7 +479,7 @@ impl PresentationScheduler {
         match wait {
             RetryWait::BackendEvent if backend_pending => {
                 self.untracked_retry_streak = 0;
-                self.retry_at(now + PRESENTATION_WATCHDOG, RetryWait::BackendEvent);
+                self.retry_at(tx, now + PRESENTATION_WATCHDOG, RetryWait::BackendEvent);
             }
             RetryWait::BackendEvent => {
                 let shift = u32::from(self.untracked_retry_streak.min(6));
@@ -463,11 +487,11 @@ impl PresentationScheduler {
                     .saturating_mul(1u32 << shift)
                     .min(refresh_interval);
                 self.untracked_retry_streak = self.untracked_retry_streak.saturating_add(1);
-                self.retry_at(now + backoff, RetryWait::Deadline);
+                self.retry_at(tx, now + backoff, RetryWait::Deadline);
             }
             RetryWait::Deadline => {
                 self.untracked_retry_streak = 0;
-                self.retry_at(now + refresh_interval, RetryWait::Deadline);
+                self.retry_at(tx, now + refresh_interval, RetryWait::Deadline);
             }
         }
     }
@@ -525,7 +549,8 @@ impl PresentationScheduler {
                 ..
             } => Duration::ZERO,
             PresentationState::Rendering(_) => {
-                panic!("event wait requested during a render transaction")
+                debug_assert!(false, "event wait requested during a render transaction");
+                Duration::ZERO
             }
             PresentationState::Retrying { not_before, wait } => match wait {
                 // The retry is gated on the owning batch retiring, and the
@@ -619,8 +644,8 @@ mod tests {
     fn damage_coalesces_while_waiting_for_vblank() {
         let now = Instant::now();
         let mut state = PresentationScheduler::new();
-        state.begin_redraw();
-        state.submitted(true, false, now, FRAME);
+        let tx = state.begin_redraw().unwrap();
+        state.submitted(tx, true, false, now, FRAME);
         assert!(!state.can_redraw());
 
         state.queue_redraw();
@@ -633,8 +658,8 @@ mod tests {
     fn completed_frame_without_new_damage_returns_idle() {
         let now = Instant::now();
         let mut state = PresentationScheduler::new();
-        state.begin_redraw();
-        state.submitted(true, false, now, FRAME);
+        let tx = state.begin_redraw().unwrap();
+        state.submitted(tx, true, false, now, FRAME);
         state.reconcile_backend(false);
         assert!(!state.can_redraw());
         assert_eq!(
@@ -647,14 +672,14 @@ mod tests {
     fn no_damage_callback_closes_cycle_until_estimated_vblank() {
         let now = Instant::now();
         let mut state = PresentationScheduler::new();
-        state.begin_redraw();
-        state.no_damage(true, false, now, FRAME);
+        let tx = state.begin_redraw().unwrap();
+        state.no_damage(tx, true, false, now, FRAME);
         assert!(!state.frame_callbacks_allowed());
 
         state.queue_redraw();
         assert!(state.can_redraw());
-        state.begin_redraw();
-        state.no_damage(false, false, now + Duration::from_millis(1), FRAME);
+        let tx = state.begin_redraw().unwrap();
+        state.no_damage(tx, false, false, now + Duration::from_millis(1), FRAME);
         assert!(!state.can_redraw());
 
         assert!(state.tick(now + FRAME));
@@ -666,8 +691,8 @@ mod tests {
     fn nested_submission_coalesces_input_until_estimated_boundary() {
         let now = Instant::now();
         let mut state = PresentationScheduler::new();
-        state.begin_redraw();
-        state.submitted(false, true, now, FRAME);
+        let tx = state.begin_redraw().unwrap();
+        state.submitted(tx, false, true, now, FRAME);
         assert!(!state.can_redraw());
         assert_eq!(state.wait_timeout(Duration::from_secs(1), now), FRAME);
 
@@ -689,19 +714,19 @@ mod tests {
             let period = Duration::from_nanos(1_000_000_000 / hz);
             let mut state = PresentationScheduler::new();
             let mut target = Instant::now();
-            state.begin_redraw();
-            state.submitted(false, true, target, period);
+            let tx = state.begin_redraw().unwrap();
+            state.submitted(tx, false, true, target, period);
             for i in 1..=1000 {
                 target += period;
                 let actual = target + Duration::from_micros(100 + i % 200);
                 assert!(!state.tick(actual));
                 state.queue_redraw();
-                state.begin_redraw();
+                let tx = state.begin_redraw().unwrap();
                 assert!(state.frame_callbacks_allowed());
                 if i % 5 == 0 {
-                    state.no_damage(false, true, actual, period);
+                    state.no_damage(tx, false, true, actual, period);
                 } else {
-                    state.submitted(false, true, actual, period);
+                    state.submitted(tx, false, true, actual, period);
                 }
                 assert_eq!(
                     state.wait_timeout(FRAME * 2, actual),
@@ -715,16 +740,16 @@ mod tests {
     fn late_software_wakeup_rebases_and_a_real_flip_replaces_the_timer() {
         let mut state = PresentationScheduler::new();
         let start = Instant::now();
-        state.begin_redraw();
-        state.submitted(false, true, start, FRAME);
+        let tx = state.begin_redraw().unwrap();
+        state.submitted(tx, false, true, start, FRAME);
         let late = start + FRAME * 3;
         state.tick(late);
-        state.begin_redraw();
-        state.submitted(false, true, late, FRAME);
+        let tx = state.begin_redraw().unwrap();
+        state.submitted(tx, false, true, late, FRAME);
         assert_eq!(state.wait_timeout(FRAME * 2, late), FRAME);
         state.tick(late + FRAME);
-        state.begin_redraw();
-        state.submitted(true, true, late + FRAME, FRAME);
+        let tx = state.begin_redraw().unwrap();
+        state.submitted(tx, true, true, late + FRAME, FRAME);
         assert!(!state.tick(late + FRAME * 2));
         assert!(!state.can_redraw());
         state.reconcile_backend(false);
@@ -735,8 +760,8 @@ mod tests {
     fn nested_static_submission_sleeps_idle_unless_damage_arrives() {
         let now = Instant::now();
         let mut state = PresentationScheduler::new();
-        state.begin_redraw();
-        state.submitted(false, false, now, FRAME);
+        let tx = state.begin_redraw().unwrap();
+        state.submitted(tx, false, false, now, FRAME);
         assert!(!state.can_redraw());
         assert_eq!(
             state.wait_timeout(Duration::from_secs(1), now),
@@ -798,8 +823,8 @@ mod tests {
     fn estimated_boundary_promotes_only_an_accumulated_redraw() {
         let now = Instant::now();
         let mut state = PresentationScheduler::new();
-        state.begin_redraw();
-        state.no_damage(true, false, now, FRAME);
+        let tx = state.begin_redraw().unwrap();
+        state.no_damage(tx, true, false, now, FRAME);
         state.queue_redraw();
 
         // Queued real work may render before the estimated boundary; if the
@@ -815,8 +840,8 @@ mod tests {
     fn callback_sent_at_estimated_boundary_starts_the_next_cycle() {
         let now = Instant::now();
         let mut state = PresentationScheduler::new();
-        state.begin_redraw();
-        state.no_damage(true, false, now, FRAME);
+        let tx = state.begin_redraw().unwrap();
+        state.no_damage(tx, true, false, now, FRAME);
         assert!(state.tick(now + FRAME));
 
         state.callbacks_sent_at_estimated_vblank(true, now + FRAME, FRAME);
@@ -831,8 +856,8 @@ mod tests {
     fn a_transient_rejection_blocks_on_the_flip_event_not_a_poll() {
         let now = Instant::now();
         let mut state = PresentationScheduler::new();
-        state.begin_redraw();
-        state.retry_at(now + FRAME, RetryWait::BackendEvent);
+        let tx = state.begin_redraw().unwrap();
+        state.retry_at(tx, now + FRAME, RetryWait::BackendEvent);
 
         // A parked retry must not spin. The wait is far longer than the retry
         // floor because the loop blocks on the backend's flip event (the card
@@ -854,15 +879,15 @@ mod tests {
         // render per real vblank, not one per poll.
         state.reconcile_backend(false);
         assert!(state.can_redraw());
-        state.begin_redraw();
+        assert!(state.begin_redraw().is_some());
     }
 
     #[test]
     fn a_parked_retry_waits_until_the_owning_batch_retires() {
         let now = Instant::now();
         let mut state = PresentationScheduler::new();
-        state.begin_redraw();
-        state.retry_at(now + FRAME, RetryWait::BackendEvent);
+        let tx = state.begin_redraw().unwrap();
+        state.retry_at(tx, now + FRAME, RetryWait::BackendEvent);
 
         // Still owned: nothing to re-render yet.
         state.reconcile_backend(true);
@@ -880,8 +905,8 @@ mod tests {
     fn a_deadline_retry_sleeps_until_its_boundary_and_ignores_backend_readiness() {
         let now = Instant::now();
         let mut state = PresentationScheduler::new();
-        state.begin_redraw();
-        state.retry_at(now + FRAME, RetryWait::Deadline);
+        let tx = state.begin_redraw().unwrap();
+        state.retry_at(tx, now + FRAME, RetryWait::Deadline);
 
         // No backend event owns this retry. `reconcile_backend(false)` must not
         // promote it: the nested backend always reports no in-flight batch,
@@ -898,19 +923,18 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "redraw began outside a queued presentation state")]
     fn a_render_transaction_cannot_begin_twice() {
         let mut state = PresentationScheduler::new();
-        state.begin_redraw();
-        state.begin_redraw();
+        let _tx = state.begin_redraw().unwrap();
+        assert!(state.begin_redraw().is_none());
     }
 
     #[test]
     fn real_vblank_wait_ignores_an_expired_visual_timer() {
         let now = Instant::now();
         let mut state = PresentationScheduler::new();
-        state.begin_redraw();
-        state.submitted(true, false, now, FRAME);
+        let tx = state.begin_redraw().unwrap();
+        state.submitted(tx, true, false, now, FRAME);
 
         assert_eq!(
             state.wait_timeout(Duration::ZERO, now),
@@ -922,8 +946,8 @@ mod tests {
     fn stalled_flip_warns_once_without_releasing_ownership() {
         let now = Instant::now();
         let mut state = PresentationScheduler::new();
-        state.begin_redraw();
-        state.submitted(true, false, now, FRAME);
+        let tx = state.begin_redraw().unwrap();
+        state.submitted(tx, true, false, now, FRAME);
 
         assert_eq!(
             state.take_stall_warning(now + PRESENTATION_WATCHDOG),
@@ -944,8 +968,8 @@ mod tests {
     fn a_lost_flip_event_recovers_instead_of_freezing() {
         let now = Instant::now();
         let mut state = PresentationScheduler::new();
-        state.begin_redraw();
-        state.submitted(true, false, now, FRAME);
+        let tx = state.begin_redraw().unwrap();
+        state.submitted(tx, true, false, now, FRAME);
 
         // First tier warns once and stays blocked.
         assert!(
@@ -977,8 +1001,8 @@ mod tests {
     fn backend_event_retry_with_pending_flip_does_not_spin_on_early_wakeups() {
         let now = Instant::now();
         let mut state = PresentationScheduler::new();
-        state.begin_redraw();
-        state.retry(RetryWait::BackendEvent, true, now, FRAME);
+        let tx = state.begin_redraw().unwrap();
+        state.retry(tx, RetryWait::BackendEvent, true, now, FRAME);
 
         // Input or Wayland events arriving 1 ms, 5 ms, or 50 ms later while a
         // DRM flip (or initial modeset) is still in flight must NOT promote
@@ -1008,8 +1032,8 @@ mod tests {
         // to `refresh`: 1 ms -> 2 ms -> 4 ms -> 8 ms -> 16 ms -> 16 ms.
         let mut cursor = now;
         for expected_ms in [1, 2, 4, 8, 16, 16] {
-            state.begin_redraw();
-            state.retry(RetryWait::BackendEvent, false, cursor, refresh);
+            let tx = state.begin_redraw().unwrap();
+            state.retry(tx, RetryWait::BackendEvent, false, cursor, refresh);
 
             // Next iteration's `reconcile_backend(false)` must NOT spin.
             state.reconcile_backend(false);
@@ -1028,12 +1052,12 @@ mod tests {
         }
 
         // Once a frame succeeds, the backoff streak resets back to 1 ms.
-        state.begin_redraw();
-        state.submitted(true, false, cursor, refresh);
+        let tx = state.begin_redraw().unwrap();
+        state.submitted(tx, true, false, cursor, refresh);
         state.reconcile_backend(false);
         state.queue_redraw();
-        state.begin_redraw();
-        state.retry(RetryWait::BackendEvent, false, cursor, refresh);
+        let tx = state.begin_redraw().unwrap();
+        state.retry(tx, RetryWait::BackendEvent, false, cursor, refresh);
         assert_eq!(
             state.wait_timeout(Duration::from_secs(30), cursor),
             Duration::from_millis(1)
@@ -1081,8 +1105,8 @@ mod tests {
         let mut now = Instant::now();
         for (frame, rate) in rates_hz.into_iter().cycle().take(120).enumerate() {
             assert!(scheduler.can_redraw(), "frame {frame} could not start");
-            scheduler.begin_redraw();
-            scheduler.submitted(true, false, now, mode_interval);
+            let tx = scheduler.begin_redraw().unwrap();
+            scheduler.submitted(tx, true, false, now, mode_interval);
             // Damage arriving mid-flight (the client's next frame) must queue
             // the following redraw rather than be lost.
             let damaged_in_flight = frame % 3 == 0;

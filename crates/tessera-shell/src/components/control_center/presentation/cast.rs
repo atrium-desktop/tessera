@@ -5,8 +5,8 @@
 //! is or is not castable. Chrome never infers a session from a `connected` flag.
 
 use super::detail::{
-    DETAIL_BADGE_SIZE, DETAIL_ROW_H, DetailHeaderOpts, render_action_pill, render_detail_header,
-    render_leading_badge, render_section_heading,
+    DETAIL_BADGE_SIZE, DETAIL_ROW_H, DETAIL_ROW_PAD_X, DETAIL_ROW_PADDING, DetailHeaderOpts,
+    render_action_pill, render_detail_header, render_leading_badge, render_section_heading,
 };
 use super::*;
 use tessera_design::icons::Glyph;
@@ -70,10 +70,11 @@ impl ControlCenter {
                         }
 
                         f.flex(1.0);
+                        let list_w = (area.w - SCROLL_GUTTER).max(1.0);
                         f.scroll("tessera-cast-scroll", |f| {
                             f.column()
                                 .with_opts(&LayoutOpts {
-                                    width: area.w,
+                                    width: list_w,
                                     gap: 6.0,
                                     cross: Align::Stretch,
                                     ..Default::default()
@@ -81,7 +82,7 @@ impl ControlCenter {
                                 .show(|f| {
                                     render_service_status_card(
                                         f,
-                                        area.w,
+                                        list_w,
                                         service_available,
                                         status.cast.discovery,
                                         status.cast.last_error.as_deref(),
@@ -93,7 +94,7 @@ impl ControlCenter {
                                         f.spacer(4.0);
                                         render_section_heading(
                                             f,
-                                            area.w,
+                                            list_w,
                                             "Current Session",
                                             &hud,
                                             type_scale,
@@ -103,7 +104,7 @@ impl ControlCenter {
                                             |session| session.id,
                                             |f, session| {
                                                 render_cast_session_row(
-                                                    f, area.w, session, &hud, type_scale, out,
+                                                    f, list_w, session, &hud, type_scale, out,
                                                 );
                                             },
                                         );
@@ -112,7 +113,7 @@ impl ControlCenter {
                                     f.spacer(4.0);
                                     render_section_heading(
                                         f,
-                                        area.w,
+                                        list_w,
                                         "Nearby Displays",
                                         &hud,
                                         type_scale,
@@ -121,7 +122,7 @@ impl ControlCenter {
                                     if is_scanning && status.cast.sinks.is_empty() {
                                         render_cast_note_card(
                                             f,
-                                            area.w,
+                                            list_w,
                                             Glyph::RefreshCw.id(),
                                             "Searching for displays…",
                                             "Advertising Miracast source over Wi-Fi Direct.",
@@ -131,7 +132,7 @@ impl ControlCenter {
                                     } else if status.cast.sinks.is_empty() {
                                         render_cast_note_card(
                                             f,
-                                            area.w,
+                                            list_w,
                                             Glyph::Monitor.id(),
                                             "No wireless displays found",
                                             "Enable Screen Mirroring on your TV, then press Scan.",
@@ -145,7 +146,7 @@ impl ControlCenter {
                                             |f, sink| {
                                                 render_cast_sink_row(
                                                     f,
-                                                    area.w,
+                                                    list_w,
                                                     sink,
                                                     service_available,
                                                     &hud,
@@ -185,7 +186,7 @@ fn render_service_status_card(
     } else {
         ("Cast service unavailable", "Cast daemon is not running.")
     };
-    let text_w = (width - 20.0 - DETAIL_BADGE_SIZE - 10.0).max(48.0);
+    let text_w = (width - DETAIL_ROW_PAD_X - DETAIL_BADGE_SIZE - 10.0).max(48.0);
     let title_text = ellipsize(f, title, type_scale.body, text_w);
     let sub_src = last_error.unwrap_or(detail);
     let sub_text = ellipsize(f, sub_src, type_scale.footnote, text_w);
@@ -194,7 +195,7 @@ fn render_service_status_card(
         .with_opts(&LayoutOpts {
             width,
             height: DETAIL_ROW_H,
-            padding: optics_ui::Insets::xy(10.0, 7.0),
+            padding: DETAIL_ROW_PADDING,
             corner_radii: optics_ui::CornerRadii::uniform(12.0),
             bg: hud.surface_recessed,
             border: hud.tile_border(false).0,
@@ -236,7 +237,7 @@ fn render_cast_session_row(
 ) {
     let can_stop = session.state != CastSessionState::Failed;
     let trailing_w = if can_stop { STOP_PILL_W + 10.0 } else { 0.0 };
-    let label_w = (width - 20.0 - DETAIL_BADGE_SIZE - 10.0 - trailing_w).max(48.0);
+    let label_w = (width - DETAIL_ROW_PAD_X - DETAIL_BADGE_SIZE - 10.0 - trailing_w).max(48.0);
 
     let mut line = cast_session_label(session.state).to_owned();
     if session.frames_sent > 0 {
@@ -258,7 +259,7 @@ fn render_cast_session_row(
         .with_opts(&LayoutOpts {
             width,
             height: DETAIL_ROW_H,
-            padding: optics_ui::Insets::xy(10.0, 7.0),
+            padding: DETAIL_ROW_PADDING,
             corner_radii: optics_ui::CornerRadii::uniform(12.0),
             bg: hud.selection_surface,
             border: hud.tile_border(true).0,
@@ -288,9 +289,6 @@ fn render_cast_session_row(
                     f.flex(1.0);
                     f.spacer(0.0);
                 });
-
-            f.flex(1.0);
-            f.spacer(0.0);
 
             if can_stop
                 && render_action_pill(
@@ -322,7 +320,7 @@ fn render_cast_sink_row(
 ) {
     let castable = sink.blocker.is_none() && service_available;
     let trailing_w = if castable { CONNECT_PILL_W + 10.0 } else { 0.0 };
-    let label_w = (width - 20.0 - DETAIL_BADGE_SIZE - 10.0 - trailing_w).max(48.0);
+    let label_w = (width - DETAIL_ROW_PAD_X - DETAIL_BADGE_SIZE - 10.0 - trailing_w).max(48.0);
 
     let subtitle = if let Some(blocker) = &sink.blocker {
         blocker.clone()
@@ -349,7 +347,7 @@ fn render_cast_sink_row(
         .with_opts(&LayoutOpts {
             width,
             height: DETAIL_ROW_H,
-            padding: optics_ui::Insets::xy(10.0, 7.0),
+            padding: DETAIL_ROW_PADDING,
             corner_radii: optics_ui::CornerRadii::uniform(12.0),
             bg: hud.surface_recessed,
             border: hud.tile_border(false).0,
@@ -379,9 +377,6 @@ fn render_cast_sink_row(
                     f.flex(1.0);
                     f.spacer(0.0);
                 });
-
-            f.flex(1.0);
-            f.spacer(0.0);
 
             if castable
                 && render_action_pill(
@@ -415,7 +410,7 @@ fn render_cast_note_card(
     hud: &ControlCenterColors,
     type_scale: TypeScale,
 ) {
-    let text_w = (width - 24.0).max(60.0);
+    let text_w = (width - 28.0).max(60.0);
     let title_text = ellipsize(f, title, type_scale.body, text_w);
     let detail_text = ellipsize(f, detail, type_scale.footnote, text_w);
     f.column()

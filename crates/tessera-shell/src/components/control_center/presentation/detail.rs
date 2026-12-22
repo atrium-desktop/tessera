@@ -14,6 +14,16 @@ pub(super) const DETAIL_SWITCH_W: f32 = 44.0;
 pub(super) const DETAIL_SWITCH_H: f32 = 26.0;
 pub(super) const DETAIL_SWITCH_KNOB: f32 = 20.0;
 pub(super) const DETAIL_ROW_H: f32 = 54.0;
+pub(super) const DETAIL_ROW_PAD_LEFT: f32 = 10.0;
+pub(super) const DETAIL_ROW_PAD_RIGHT: f32 = 14.0;
+pub(super) const DETAIL_ROW_PAD_Y: f32 = 7.0;
+pub(super) const DETAIL_ROW_PAD_X: f32 = DETAIL_ROW_PAD_LEFT + DETAIL_ROW_PAD_RIGHT;
+pub(super) const DETAIL_ROW_PADDING: optics_ui::Insets = optics_ui::Insets {
+    left: DETAIL_ROW_PAD_LEFT,
+    right: DETAIL_ROW_PAD_RIGHT,
+    top: DETAIL_ROW_PAD_Y,
+    bottom: DETAIL_ROW_PAD_Y,
+};
 pub(super) const DETAIL_BADGE_SIZE: f32 = 32.0;
 pub(super) const DETAIL_MORE_BTN: f32 = 26.0;
 pub(super) const DETAIL_ACTION_BAR_H: f32 = 38.0;

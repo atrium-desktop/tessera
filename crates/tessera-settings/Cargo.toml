@@ -9,6 +9,10 @@ license.workspace = true
 rust-version.workspace = true
 build = "build.rs"
 
+[features]
+# Optional Miracast receiver video preferences module (ADR-0338).
+miracast = []
+
 [[bin]]
 name = "tessera-settings"
 path = "src/main.rs"

@@ -38,7 +38,10 @@ cargo nextest run -p tessera-tests --no-default-features
 ```
 
 The `native` feature gates tests that need the compositor binary, gfx/optics-ui, or
-the real shell tray service. `tessera-test-support` supplies environment
+the real shell tray service. The optional `miracast` feature
+([ADR-0338](../docs/adr/0338-optional-miracast-module.md)) gates the Miracast
+integration and fake-NetworkManager E2E suites (excluded from default runs).
+`tessera-test-support` supplies environment
 guards, scratch directories, socket names, polling, and workspace/binary
 lookup. Do not add normal dependencies from production crates to this package
 or to `tessera-test-support`.

@@ -54,7 +54,7 @@ user-visible.
 | Shell scripts | `shellcheck -x data/bin/* scripts/*.sh .githooks/pre-commit` | The session entry point and developer run/session scripts | Yes |
 | Supply chain | `cargo deny check` | Advisories, license allowlist, wildcard requirements, and dependency sources (`deny.toml`) | Yes |
 | Lockfile validity | `cargo metadata --locked` | Canonical `Cargo.lock` matches the manifests | Yes |
-| Tests | `cargo nextest run --locked --workspace` | Unit, integration, and end-to-end tests | Yes |
+| Tests | `cargo nextest run --locked` | Unit, integration, and end-to-end tests across default workspace members | Yes |
 | Motion purity | `cargo clippy -p tessera-shell --all-targets` | ADR-0174: `f32::exp`/`f64::exp` are `disallowed-methods` in `crates/tessera-shell/clippy.toml`; only `widgets::motion` may opt out | Yes (full-workspace clippy) |
 
 The CI column reflects `.github/workflows/ci.yml`. Every mechanical gate runs in CI.
@@ -85,7 +85,7 @@ SPIRV-Tools.
 2. **Release Commits**: A commit that bumps `workspace.package.version` in
    `Cargo.toml` must be created with local Optics mode disabled, staging the
    regenerated canonical `Cargo.lock` together with the version bump, and
-   verified with `cargo check --locked --workspace`. See
+   verified with `cargo check --locked`. See
    [Local Worktree](local-worktree.md) for the
    worktree mechanics.
 3. **Changelog Integrity**: Add user-visible features, breaking changes, and

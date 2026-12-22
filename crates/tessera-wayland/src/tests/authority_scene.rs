@@ -209,7 +209,7 @@ fn single_seat_client_route_follows_atomic_group_authority() {
     let agent = state
         .authority
         .create_agent_interaction_domain("agent", SeatCapabilities::POINTER_KEYBOARD);
-    state.seats.insert(
+    state.insert_extra_seat(
         agent.seat,
         Box::new(SeatRuntime::new(
             agent.seat,
@@ -1229,7 +1229,7 @@ fn agent_input_outside_a_toplevel_requires_a_mapped_popup_of_that_target() {
     let agent = state
         .authority
         .create_agent_interaction_domain("agent", caps);
-    state.seats.insert(
+    state.insert_extra_seat(
         agent.seat,
         Box::new(SeatRuntime::new(
             agent.seat,

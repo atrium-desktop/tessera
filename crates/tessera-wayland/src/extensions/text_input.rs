@@ -158,7 +158,7 @@ unsafe extern "C" fn text_input_resource_destroy(resource: *mut ffi::wl_resource
             // Prune every seat list, not just the record's seat: a resource
             // migrated between seats after creation must not leave a stale
             // entry behind (use-after-free on the next focus change).
-            for runtime in (*state).seats.values_mut() {
+            for (_, runtime) in (*state).iter_seats_mut() {
                 runtime.text_inputs.retain(|r| *r != resource);
             }
             if (*rec).current.enabled {

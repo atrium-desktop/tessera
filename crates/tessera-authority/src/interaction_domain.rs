@@ -17,8 +17,8 @@ pub use tessera_primitives::{
 };
 
 /// What kind of subject a principal represents.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrincipalKind {
     Human,
@@ -27,8 +27,8 @@ pub enum PrincipalKind {
 }
 
 /// The role an interaction domain plays in the compositor.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InteractionDomainKind {
     Human,
@@ -37,8 +37,8 @@ pub enum InteractionDomainKind {
 }
 
 /// Whether an interaction domain currently accepts interaction.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InteractionDomainState {
     Active,
@@ -48,8 +48,7 @@ pub enum InteractionDomainState {
 
 /// Offscreen output advertised by an agent interaction domain. Dimensions are logical
 /// pixels; scale is fixed-point thousandths so snapshots remain deterministic.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VirtualOutput {
     pub width: u32,
     pub height: u32,
@@ -84,8 +83,8 @@ impl VirtualOutput {
 }
 
 /// Where an interaction domain is presented.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(tag = "type", rename_all = "snake_case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresentationTarget {
     Physical,
@@ -94,8 +93,7 @@ pub enum PresentationTarget {
 }
 
 /// Input device classes exposed by a logical seat.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeatCapabilities {
     pub pointer: bool,
     pub keyboard: bool,
@@ -127,8 +125,8 @@ impl Default for SeatCapabilities {
 /// This is observed protocol compatibility, not an application allowlist.
 /// `Unknown` remains conservative until the server sees resources bound for
 /// more than one advertised seat.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MultiSeatSupport {
     #[default]
@@ -138,8 +136,7 @@ pub enum MultiSeatSupport {
 }
 
 /// One subject that may receive a capability lease.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Principal {
     pub id: InteractionPrincipalId,
     pub kind: PrincipalKind,
@@ -150,16 +147,12 @@ pub struct Principal {
     /// desktop and legacy/admin-created Interaction Domains. Agent IPC connections bind
     /// their opaque authenticated principal here when creating an Interaction Domain, so
     /// later operations can be authorized independently of display labels.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
 }
 
 /// One authority and presentation domain.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct InteractionDomain {
     pub id: InteractionDomainId,
     pub kind: InteractionDomainKind,
@@ -171,8 +164,7 @@ pub struct InteractionDomain {
 }
 
 /// Stable metadata for a Wayland logical seat.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Seat {
     pub id: SeatId,
     /// Stable `wl_seat.name`; unique within the compositor lifetime.
@@ -185,8 +177,7 @@ pub struct Seat {
 }
 
 /// One Wayland client connection known to the authority model.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Client {
     pub id: ClientId,
     /// Sandbox/security context supplied by the connection accept path.
@@ -196,8 +187,7 @@ pub struct Client {
 }
 
 /// The smallest window set whose interaction authority transfers atomically.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct InteractionGroup {
     pub id: InteractionGroupId,
     pub client: ClientId,
@@ -212,8 +202,7 @@ pub struct InteractionGroup {
 }
 
 /// Result of creating an agent principal, interaction domain, and seat atomically.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InteractionDomainBundle {
     pub principal: InteractionPrincipalId,
     pub interaction_domain: InteractionDomainId,
@@ -237,8 +226,7 @@ impl Default for TransferOptions {
 }
 
 /// Auditable result of one successful authority transfer.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct AuthorityTransfer {
     pub group: InteractionGroupId,
     pub windows: Vec<WindowId>,
@@ -249,8 +237,7 @@ pub struct AuthorityTransfer {
 }
 
 /// Auditable result of fail-closed interaction domain revocation.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct InteractionDomainRevocation {
     pub interaction_domain: InteractionDomainId,
     pub fallback: InteractionDomainId,
@@ -259,8 +246,7 @@ pub struct InteractionDomainRevocation {
 }
 
 /// Owned point-in-time authority model for IPC and shell consumers.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct InteractionDomainSnapshot {
     pub revision: u64,
     pub principals: Vec<Principal>,
@@ -294,8 +280,7 @@ impl InteractionDomainSnapshot {
 /// the target-local logical extent accepted by observation-bound
 /// `ActInInteractionDomain`; together they correlate pixel compatibility captures with
 /// compositor-owned observed windows.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InteractionDomainWindowPlacement {
     pub window: WindowId,
     pub output_rect: Rect,
@@ -303,8 +288,7 @@ pub struct InteractionDomainWindowPlacement {
 }
 
 /// Preview of an interaction-group handoff before commit (ADR-0299).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct TransferPreview {
     pub group: InteractionGroupId,
     pub members: BTreeSet<WindowId>,
@@ -320,8 +304,8 @@ pub struct TransferPreview {
 /// operations because they allocate/destroy protocol globals. Transactions
 /// cover the live authority and presentation changes an agent orchestrator
 /// commonly needs to commit together.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(tag = "type", rename_all = "snake_case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InteractionDomainMutation {
     TransferWindow {
@@ -330,10 +314,7 @@ pub enum InteractionDomainMutation {
         retain_source_as_observer: bool,
         /// When set, commit fails with [`InteractionDomainError::GroupMembershipChanged`]
         /// if the group's live toplevel members differ from the previewed set (ADR-0299).
-        #[cfg_attr(
-            feature = "serde",
-            serde(default, skip_serializing_if = "Option::is_none")
-        )]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_members: Option<BTreeSet<WindowId>>,
     },
     SetObserver {
@@ -352,8 +333,8 @@ pub enum InteractionDomainMutation {
 }
 
 /// Per-operation result returned in transaction order.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(tag = "type", rename_all = "snake_case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InteractionDomainMutationResult {
     Transferred {
@@ -378,8 +359,7 @@ pub enum InteractionDomainMutationResult {
 }
 
 /// Receipt for a committed optimistic Interaction Domain transaction.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct InteractionDomainTransactionReceipt {
     pub before_revision: u64,
     pub after_revision: u64,
@@ -1487,52 +1467,37 @@ impl InteractionDomainModel {
     }
 
     fn bump_revision(&mut self) -> u64 {
-        self.revision = self
-            .revision
-            .checked_add(1)
-            .expect("interaction_domain model revision exhausted");
+        self.revision = self.revision.wrapping_add(1);
         self.revision
     }
 
     fn alloc_principal(&mut self) -> InteractionPrincipalId {
         let id = InteractionPrincipalId(self.next_principal_id);
-        self.next_principal_id = self
-            .next_principal_id
-            .checked_add(1)
-            .expect("principal id exhausted");
+        self.next_principal_id = self.next_principal_id.saturating_add(1);
         id
     }
 
     fn alloc_interaction_domain(&mut self) -> InteractionDomainId {
         let id = InteractionDomainId(self.next_interaction_domain_id);
-        self.next_interaction_domain_id = self
-            .next_interaction_domain_id
-            .checked_add(1)
-            .expect("interaction_domain id exhausted");
+        self.next_interaction_domain_id = self.next_interaction_domain_id.saturating_add(1);
         id
     }
 
     fn alloc_seat(&mut self) -> SeatId {
         let id = SeatId(self.next_seat_id);
-        self.next_seat_id = self.next_seat_id.checked_add(1).expect("seat id exhausted");
+        self.next_seat_id = self.next_seat_id.saturating_add(1);
         id
     }
 
     fn alloc_client(&mut self) -> ClientId {
         let id = ClientId(self.next_client_id);
-        self.next_client_id = self
-            .next_client_id
-            .checked_add(1)
-            .expect("client id exhausted");
+        self.next_client_id = self.next_client_id.saturating_add(1);
         id
     }
 
     fn alloc_group(&mut self) -> InteractionGroupId {
         let id = InteractionGroupId(self.next_group_id);
-        self.next_group_id = self
-            .next_group_id
-            .checked_add(1)
-            .expect("interaction group id exhausted");
+        self.next_group_id = self.next_group_id.saturating_add(1);
         id
     }
 }
@@ -1854,7 +1819,6 @@ mod tests {
         assert_eq!(model.snapshot(), before);
     }
 
-    #[cfg(feature = "serde")]
     #[test]
     fn snapshot_round_trips_through_json() {
         let (mut model, _, group) = model_with_window();

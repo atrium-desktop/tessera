@@ -48,11 +48,8 @@ pub const CORNER_TRIGGER_SIZE: f32 = 10.0;
 pub const MIN_EDGE_OFFSET_GAP: u16 = 40;
 
 /// One of the four screen corners.
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(rename_all = "kebab-case")
-)]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Corner {
     TopLeft,
@@ -180,14 +177,12 @@ impl Default for EdgeOffset {
     }
 }
 
-#[cfg(feature = "serde")]
 impl serde::Serialize for EdgeOffset {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_f64(f64::from(self.0) / f64::from(Self::MAX))
     }
 }
 
-#[cfg(feature = "serde")]
 impl<'de> serde::Deserialize<'de> for EdgeOffset {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = f64::deserialize(deserializer)?;
@@ -202,16 +197,13 @@ impl<'de> serde::Deserialize<'de> for EdgeOffset {
 
 /// A physical location along the screen perimeter: any normalized position
 /// along one of the four edges, or one of the four screen corners.
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(tag = "kind", rename_all = "kebab-case")
-)]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HotZonePlace {
     Edge {
         edge: DockPosition,
-        #[cfg_attr(feature = "serde", serde(default))]
+        #[serde(default)]
         at: EdgeOffset,
     },
     Corner {
@@ -282,8 +274,8 @@ impl HotZonePlace {
 }
 
 /// How a pointer activates a mounted Hot Zone once inside its trigger hitbox.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotZoneTrigger {
     /// Activate after brief continuous dwell inside the trigger hitbox.
@@ -293,8 +285,8 @@ pub enum HotZoneTrigger {
 }
 
 /// Chrome component that can be mounted onto a Hot Zone.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HotZoneTarget {
     /// Application Dock (edges only; adapts to horizontal or vertical layout).
@@ -381,8 +373,7 @@ impl HotZoneTarget {
 
 /// Edge and normalized coordinate where a sheet (Control Center or
 /// Notifications) anchors and slides from.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SheetAnchor {
     pub edge: DockPosition,
     pub at: EdgeOffset,
@@ -397,23 +388,19 @@ impl Default for SheetAnchor {
     }
 }
 
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SheetAnchors {
     pub controls: SheetAnchor,
     pub notifications: SheetAnchor,
 }
 
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(deny_unknown_fields)
-)]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HotZoneBinding {
     pub place: HotZonePlace,
     pub target: HotZoneTarget,
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub secondary: Option<HotZoneTarget>,
     pub trigger: HotZoneTrigger,
 }
@@ -432,8 +419,7 @@ impl HotZoneBinding {
 
 /// `None` tracks the Dock and the built-in mapping. An explicit empty list
 /// disables the perimeter. Preserve the distinction across edits and restarts.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct HotZoneSettings {
     pub dock_position: DockPosition,
     pub bindings: Option<Vec<HotZoneBinding>>,
@@ -916,7 +902,6 @@ mod tests {
         assert_eq!(narrow[0].binding.target, HotZoneTarget::Skylight);
     }
 
-    #[cfg(feature = "serde")]
     #[test]
     fn settings_carry_distinct_anchors_across_the_shell_boundary() {
         use crate::settings::SettingsSnapshot;

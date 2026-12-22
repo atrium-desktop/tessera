@@ -8,14 +8,14 @@ the evidence required to qualify that workflow.
 
 ## Starting point
 
-Since native IPC 40, the [MCP bridge](../reference/tessera-mcp.md) implements
-paired sessions, reviewed group handoff, a separate agent seat and virtual
-output, a read-only human mirror, sandboxed launch, capture-pixel and
-window-local input, committed text, recoverable receipts and bounded waits.
-The [Wayland test](../../tests/e2e/real_wayland_mcp.rs) drives the bridge
-with a scripted client and a test compositor. It checks client events and
-file contents independently of dispatch. The remaining platform gates
-below require separate evidence from the shipping compositor.
+Native IPC (currently v50; introduced for computer use in IPC 40) and the
+[MCP bridge](../reference/tessera-mcp.md) implement paired sessions, reviewed
+group handoff, a separate agent seat and virtual output, a read-only human
+mirror, sandboxed launch, capture-pixel and window-local input, committed text,
+recoverable receipts, and bounded waits. Stages 1–4 below are implemented and
+covered by the self-contained [Wayland MCP E2E suite](../../tests/e2e/real_wayland_mcp.rs)
+and headless desktop automation; Stage 5 physical DRM hardware qualification
+remains the release gate for the shipping compositor.
 
 ## Delivery sequence
 

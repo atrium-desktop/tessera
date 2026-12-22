@@ -1,9 +1,11 @@
 //! The built-in module set, in stable sidebar order.
 
 use crate::module::ModuleRegistry;
+#[cfg(feature = "miracast")]
+use crate::modules::CastModule;
 use crate::modules::{
-    AccessibilityModule, AppearanceModule, CastModule, DisplayModule, DockModule, HotZonesModule,
-    InputModule, PowerModule, PrivacyModule, SoundModule, UsersModule, WallpaperModule,
+    AccessibilityModule, AppearanceModule, DisplayModule, DockModule, HotZonesModule, InputModule,
+    PowerModule, PrivacyModule, SoundModule, UsersModule, WallpaperModule,
 };
 
 /// Construct the built-in module set in stable navigation order.
@@ -26,6 +28,7 @@ pub(crate) fn with_local_data(
 ) -> ModuleRegistry {
     let mut modules = ModuleRegistry::default();
     modules.register(DisplayModule::new());
+    #[cfg(feature = "miracast")]
     modules.register(CastModule::default());
     modules.register(InputModule::new());
     modules.register(PowerModule::new());
@@ -51,26 +54,28 @@ mod tests {
     #[test]
     fn built_in_modules_have_stable_routes() {
         let modules = builtin_modules();
+        let expected = vec![
+            "display",
+            #[cfg(feature = "miracast")]
+            "cast",
+            "input",
+            "power",
+            "appearance",
+            "wallpaper",
+            "sound",
+            "dock",
+            "hot-zones",
+            "accessibility",
+            "users",
+            "privacy",
+            "about",
+        ];
         assert_eq!(
             modules
                 .metadata()
                 .map(|module| module.id.as_str())
                 .collect::<Vec<_>>(),
-            vec![
-                "display",
-                "cast",
-                "input",
-                "power",
-                "appearance",
-                "wallpaper",
-                "sound",
-                "dock",
-                "hot-zones",
-                "accessibility",
-                "users",
-                "privacy",
-                "about"
-            ]
+            expected
         );
     }
 
@@ -81,7 +86,8 @@ mod tests {
         let modules = builtin_modules();
         let ids: HashSet<_> = modules.metadata().map(|module| module.id).collect();
         assert_eq!(ids.len(), modules.len());
-        assert_eq!(modules.len(), 13);
+        let expected_len = if cfg!(feature = "miracast") { 13 } else { 12 };
+        assert_eq!(modules.len(), expected_len);
     }
 
     #[test]

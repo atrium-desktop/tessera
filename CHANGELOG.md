@@ -14,6 +14,23 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.131] - 2026-12-23
+
+### Changed
+- Make Miracast an opt-in compile-time module behind the `miracast` Cargo
+  feature and exclude `tessera-cast` and `tessera-cast-capture` from default
+  builds, session launchers, and default `make install` staging
+  ([ADR-0338](docs/adr/0338-optional-miracast-module.md)). Default builds hide
+  the Cast quick-toggle tile in Control Center and omit the Cast settings page
+  unless casting is compiled in or active.
+- Refine Pivot launcher rendering, motion, and localized action/kind labels,
+  and reorganize the Control Center Sound detail view with playback and input
+  faders and scroll gutters.
+- Replace runtime panic paths in `PresentationScheduler` with an owned
+  `RenderTransaction` typestate token and simplify non-blocking
+  `linux-drm-syncobj-v1` fence export and Wayland pointer/routing paths.
+- Update the Optics libraries and Rust bindings to `v0.0.119`.
+
 ## [0.0.130] - 2026-12-22
 
 ### Added

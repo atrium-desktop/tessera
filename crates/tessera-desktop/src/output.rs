@@ -28,8 +28,8 @@ const MAX_AUTO_SCALE: u32 = 4;
 /// outputs are headless extend connectors in the human interaction domain
 /// (`VIRTUAL-*`), rendered into per-stream offscreen targets rather than the
 /// physical KMS union framebuffer.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OutputKind {
     Internal,
@@ -64,8 +64,8 @@ impl OutputKind {
 /// output and shares that source's rectangle, workspace strip, and input
 /// target. The source is always an extended (or primary) physical output;
 /// mirror chains are invalid.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(tag = "mode", rename_all = "snake_case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum OutputRole {
     /// Owns a distinct region of the logical desktop.
@@ -100,8 +100,8 @@ impl OutputRole {
 
 /// Whether an output's effective role came from an explicit `[[output]]`
 /// entry or from the session topology policy.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OutputRoleSource {
     /// Resolved from `[display] topology`; the connector has no explicit role.
@@ -135,8 +135,8 @@ impl OutputRoleSource {
 /// Explicit per-connector roles always win. A connector without one is
 /// re-evaluated on every connection, so applying a role in Settings is what
 /// pins the choice.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DisplayTopology {
     /// Choose mirror or extend from the connected outputs' native pixel areas.
@@ -498,34 +498,27 @@ pub fn validate_virtual_output_mode_and_scale(
 
 /// Specification for creating a dynamic virtual extend output in the human
 /// interaction domain (ADR-0186).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct VirtualOutputSpec {
     /// Optional connector name (`VIRTUAL-*`). When `None`, the compositor
     /// allocates the lowest unused `VIRTUAL-1`, `VIRTUAL-2`, ….
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connector: Option<String>,
     /// Physical resolution and refresh rate of the virtual display.
     pub mode: OutputMode,
     /// Logical-to-physical scale factor (defaults to `1.0`).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub scale: Scale,
     /// Optional explicit top-left in global logical desktop coordinates;
     /// when `None`, the compositor places the output to the right of existing
     /// outputs.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logical_origin: Option<Point>,
     /// When `false` (the default), the virtual output is bound to the
     /// creating IPC connection and automatically destroyed on disconnect
     /// (`[INV-ARCH-75]`). Portal-created outputs are always session-scoped;
     /// only owner-admin CLI requests may set `persistent = true`.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub persistent: bool,
 }
 
@@ -548,8 +541,7 @@ impl VirtualOutputSpec {
 }
 
 /// A display mode: physical resolution and refresh rate.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct OutputMode {
     /// Physical width in device pixels.
     pub width: i32,
@@ -565,8 +557,7 @@ pub struct OutputMode {
 /// `[[output]]` config entry (`"1920x1080"` or `"2560x1440@144"`). The
 /// backend matches it against the modes a connector advertises with
 /// [`ModeSpec::matches`].
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModeSpec {
     /// Requested physical width in device pixels.
     pub width: i32,
@@ -619,8 +610,8 @@ impl std::str::FromStr for ModeSpec {
 }
 
 /// Adaptive-sync (VRR) policy for one output (`[[output]] vrr`, ADR-0272).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VrrMode {
     /// Fixed refresh. The default: some panels (notably OLED) flicker or
@@ -631,15 +622,14 @@ pub enum VrrMode {
     On,
     /// Adaptive sync only while one fullscreen window owns the output (a
     /// game or video), fixed refresh on the ordinary desktop.
-    #[cfg_attr(feature = "serde", serde(rename = "auto"))]
+    #[serde(rename = "auto")]
     Automatic,
 }
 
 /// An output's adaptive-sync capability as the backend reports it. Whether
 /// VRR is currently engaged is runtime state, not part of this snapshot: it
 /// can change every time a fullscreen window comes and goes.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OutputVrr {
     /// The connector advertises `vrr_capable` and its CRTC has `VRR_ENABLED`.
     pub capable: bool,
@@ -651,8 +641,7 @@ pub struct OutputVrr {
 /// backend at modeset time. `transform` applies on backends that compose
 /// transformed outputs (DRM), to extended outputs no mirror copies
 /// ([`applied_output_transform`], ADR-0273).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct OutputPolicy {
     /// Explicit role. `None` leaves the connector to the session topology
     /// policy ([`DisplayTopology`]).
@@ -687,8 +676,7 @@ pub struct OutputPolicy {
 
 /// Per-connector color policy (the `hdr` / `deep_color` / `sdr_white_nits` fields of a
 /// `[[output]]` config entry), consumed by the backend at modeset time.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Default)]
 pub struct ColorPolicy {
     /// Allow HDR (BT.2020 PQ) on this connector.
     pub hdr: bool,
@@ -737,8 +725,7 @@ impl ColorPipeline {
 /// renders one shared framebuffer, so the pixel encoding is uniform).
 /// Reported by the backend; the compositor server derives the per-output
 /// image description for `wp_color_management_v1` from it.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ColorPipeline {
     /// 8-bit sRGB (the default).
     #[default]
@@ -783,8 +770,7 @@ impl ColorPipeline {
 /// forces every client that does not speak `wp_fractional_scale_v1` to render
 /// at `ceil(scale)` × its logical extent and disqualifies its buffer from
 /// direct scanout (see that function's contract).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct Scale(pub f32);
 
 impl Scale {
@@ -868,16 +854,15 @@ pub fn automatic_scale(
 }
 
 /// Scanout GPU ownership of one physical output (ADR-0276, `[INV-ARCH-173]`).
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OutputScanoutDevice {
     /// Linux DRM `dev_t` of the KMS card owning this CRTC (`0` when virtual or
     /// unknown).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub dev_id: u64,
     /// True when this output's scanout card differs from the compositor's
     /// single render device.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub foreign: bool,
 }
 
@@ -890,46 +875,39 @@ impl OutputScanoutDevice {
 /// One output's identity + geometry — the wire shape the IPC exposes for an
 /// output. The connector is the stable identity; the geometry is its current
 /// mode, scale, transform, and position.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct OutputInfo {
     pub connector: String,
     pub geometry: OutputGeometry,
     /// Placement and backing class (`Internal`, `External`, or `Virtual`,
     /// ADR-0186). Defaults to `External` and skips serialization when default
     /// so existing wire fixtures stay unchanged.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "OutputKind::is_default")
-    )]
+    #[serde(default, skip_serializing_if = "OutputKind::is_default")]
     pub kind: OutputKind,
     /// Modes the connector advertises (deduplicated, highest resolution
     /// first), so `tessera display` and agents can see what `mode` requests
     /// are valid. Empty where the backend cannot enumerate (nested).
     /// `serde(default)` keeps pre-field IPC peers compatible.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub available_modes: Vec<OutputMode>,
     /// Color capabilities parsed from the display's EDID (HDR transfer
     /// support, BT.2020 colorimetry). All-false where the backend cannot
     /// read EDID (nested).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub color_caps: tessera_primitives::edid::EdidColorCapabilities,
     /// How this output participates in the logical desktop (ADR-0243).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub role: OutputRole,
     /// Whether `role` is explicit configuration or the auto policy's effective
     /// choice. Settings uses this to show and restore "Automatic".
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub role_source: OutputRoleSource,
     /// Adaptive-sync capability and current state (ADR-0272).
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub vrr: OutputVrr,
     /// Scanout GPU ownership (ADR-0276). Skipped when default so existing
     /// single-GPU wire fixtures stay identical.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "OutputScanoutDevice::is_default")
-    )]
+    #[serde(default, skip_serializing_if = "OutputScanoutDevice::is_default")]
     pub scanout_device: OutputScanoutDevice,
 }
 
@@ -970,8 +948,7 @@ impl OutputInfo {
 /// the output's top-left in the global logical layout. From these the
 /// [`logical_size`](Self::logical_size) — the size the chrome and clients
 /// operate in — is derived.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct OutputGeometry {
     pub mode: OutputMode,
     pub scale: Scale,
@@ -983,10 +960,7 @@ pub struct OutputGeometry {
     /// shares its source output's logical rectangle even when its native mode
     /// and scale differ, so the derived `mode / scale` size is insufficient.
     /// `None` for ordinary extended outputs, which derive their size.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logical_size_override: Option<Size>,
 }
 

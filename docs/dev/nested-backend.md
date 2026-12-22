@@ -180,7 +180,7 @@ Choose the narrowest command that answers the current question:
 | Check executable integration | `cargo check --locked -p tessera` |
 | Run the compositor | `cargo run --locked -p tessera` |
 | Test one crate | `cargo nextest run --locked -p tessera-shell` |
-| Validate the workspace | `cargo nextest run --locked --workspace` |
+| Validate the default workspace | `cargo nextest run --locked` |
 | Build a production artifact | `cargo build --locked --release -p tessera` |
 | Profile a release build | `cargo build --locked --release -p tessera --timings` |
 

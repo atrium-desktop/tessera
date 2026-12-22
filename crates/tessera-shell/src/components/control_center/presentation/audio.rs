@@ -25,16 +25,16 @@
 //! never infers it from its own bookkeeping.
 
 use super::detail::{
-    DETAIL_BADGE_SIZE, DETAIL_ROW_H, DetailHeaderOpts, render_detail_header, render_leading_badge,
-    render_section_heading,
+    DETAIL_BADGE_SIZE, DETAIL_ROW_H, DETAIL_ROW_PAD_X, DETAIL_ROW_PADDING, DetailHeaderOpts,
+    render_detail_header, render_leading_badge, render_section_heading,
 };
 use super::*;
 use tessera_design::icons::Glyph;
 use tessera_desktop::system::{AudioInputKind, AudioOutputKind};
 
 impl ControlCenter {
-    /// The Sound page: live capture state, the input fader, then both device
-    /// lists.
+    /// The Sound page: live capture state, playback volume and outputs, then
+    /// microphone level and inputs.
     pub(crate) fn render_audio_detail_view(
         &mut self,
         f: &mut Frame,
@@ -77,27 +77,29 @@ impl ControlCenter {
                             );
                         }
                         f.flex(1.0);
+                        let list_w = (area.w - SCROLL_GUTTER).max(1.0);
                         f.scroll("tessera-audio-scroll", |f| {
                             f.column()
                                 .with_opts(&LayoutOpts {
+                                    width: list_w,
                                     gap: 10.0,
                                     cross: Align::Stretch,
                                     ..Default::default()
                                 })
                                 .show(|f| {
-                                    self.render_microphone_fader(
-                                        f, area, i18n, &hud, type_scale, &status, out,
-                                    );
                                     render_section_heading(
                                         f,
-                                        area.w,
+                                        list_w,
                                         i18n.text(Message::Output),
                                         &hud,
                                         type_scale,
                                     );
+                                    self.render_output_fader(
+                                        f, list_w, i18n, &hud, type_scale, &status, out,
+                                    );
                                     render_audio_device_rows(
                                         f,
-                                        area,
+                                        list_w,
                                         i18n,
                                         &hud,
                                         type_scale,
@@ -110,34 +112,9 @@ impl ControlCenter {
                                         ControlCenter::audio_output_intent,
                                         out,
                                     );
-                                    // The input list is only worth a heading of
-                                    // its own when there is a choice to make;
-                                    // with one microphone the fader above
-                                    // already names it.
-                                    if status.has_audio_input_choice() {
-                                        render_section_heading(
-                                            f,
-                                            area.w,
-                                            i18n.text(Message::Inputs),
-                                            &hud,
-                                            type_scale,
-                                        );
-                                        render_audio_device_rows(
-                                            f,
-                                            area,
-                                            i18n,
-                                            &hud,
-                                            type_scale,
-                                            &status.audio_inputs,
-                                            "tessera-audio-input",
-                                            |d| d.name.as_str(),
-                                            |d| d.description.as_str(),
-                                            |d| d.is_default,
-                                            |d| audio_input_icon(d.kind),
-                                            ControlCenter::audio_input_intent,
-                                            out,
-                                        );
-                                    }
+                                    self.render_microphone_section(
+                                        f, list_w, i18n, &hud, type_scale, &status, out,
+                                    );
                                 });
                         });
                     });
@@ -173,15 +150,63 @@ impl ControlCenter {
         }
     }
 
-    /// The capture fader: level, mute, and the microphone currently in use.
+    /// The playback fader: level and mute for the default output device.
+    fn render_output_fader(
+        &mut self,
+        f: &mut Frame,
+        width: f32,
+        i18n: &Localizer,
+        hud: &ControlCenterColors,
+        type_scale: TypeScale,
+        status: &SystemStatus,
+        out: &mut ChromeEvents,
+    ) {
+        if status.volume.is_none() {
+            return;
+        }
+        let sound = render_horizontal_fader(
+            f,
+            "tessera-hud-audio-output",
+            i18n.text(if status.muted {
+                Message::Muted
+            } else {
+                Message::Sound
+            }),
+            super::super::rendering::volume_icon(status),
+            Some(hud.text),
+            status.volume,
+            (0, 100),
+            width,
+            if status.muted {
+                hud.text_muted
+            } else {
+                hud.accent_text
+            },
+            *hud,
+            type_scale,
+            None,
+        );
+        if let Some(rect) = sound.icon_hovered {
+            self.hover_tip(Tip::Sound, rect);
+        }
+        if sound.icon_clicked {
+            out.system_actions.push(SystemAction::ToggleMute);
+        }
+        if let Some(level) = sound.level {
+            out.system_actions.push(SystemAction::SetVolume { level });
+        }
+    }
+
+    /// The capture section: heading, microphone fader, and (when there is a
+    /// choice to make) the input device list.
     ///
     /// Muting is its own pressable icon rather than a shared control with the
     /// playback fader, because silencing a microphone is a privacy action and
     /// must never be one misclick away from silencing playback (ADR-0216).
-    fn render_microphone_fader(
+    fn render_microphone_section(
         &mut self,
         f: &mut Frame,
-        area: Rect,
+        width: f32,
         i18n: &Localizer,
         hud: &ControlCenterColors,
         type_scale: TypeScale,
@@ -190,14 +215,18 @@ impl ControlCenter {
     ) {
         if status.audio_inputs.is_empty() && status.microphone_volume.is_none() {
             // No server answered. Saying nothing is honest: the output section
-            // below reports the same absence, and a microphone fader pinned to
+            // above reports the same absence, and a microphone fader pinned to
             // zero would claim the machine has no microphone.
             return;
         }
-        if let Some(input) = status.default_audio_input() {
-            let name = ellipsize(f, &input.description, type_scale.footnote, area.w);
-            render_section_heading(f, area.w, &name, hud, type_scale);
-        }
+        let heading = if status.has_audio_input_choice() {
+            i18n.text(Message::Inputs).to_string()
+        } else if let Some(input) = status.default_audio_input() {
+            ellipsize(f, &input.description, type_scale.footnote, width - 8.0)
+        } else {
+            i18n.text(Message::Microphone).to_string()
+        };
+        render_section_heading(f, width, &heading, hud, type_scale);
         let microphone = render_horizontal_fader(
             f,
             "tessera-hud-audio-mic",
@@ -210,7 +239,7 @@ impl ControlCenter {
             }),
             status.microphone_volume,
             (0, 100),
-            area.w,
+            width,
             if status.microphone_muted {
                 hud.text_muted
             } else {
@@ -220,12 +249,34 @@ impl ControlCenter {
             type_scale,
             None,
         );
+        if let Some(rect) = microphone.icon_hovered {
+            self.hover_tip(Tip::Microphone, rect);
+        }
         if microphone.icon_clicked {
             out.system_actions.push(SystemAction::ToggleMicrophoneMute);
         }
         if let Some(level) = microphone.level {
             out.system_actions
                 .push(SystemAction::SetMicrophoneVolume { level });
+        }
+        // The input list is only worth rendering when there is a choice to
+        // make; with one microphone the heading above already names it.
+        if status.has_audio_input_choice() {
+            render_audio_device_rows(
+                f,
+                width,
+                i18n,
+                hud,
+                type_scale,
+                &status.audio_inputs,
+                "tessera-audio-input",
+                |d| d.name.as_str(),
+                |d| d.description.as_str(),
+                |d| d.is_default,
+                |d| audio_input_icon(d.kind),
+                ControlCenter::audio_input_intent,
+                out,
+            );
         }
     }
 }
@@ -272,7 +323,7 @@ fn render_capture_banner(
 /// Render a playback-device (ADR-0215) or capture-device (ADR-0216) list.
 fn render_audio_device_rows<T>(
     f: &mut Frame,
-    area: Rect,
+    width: f32,
     i18n: &Localizer,
     hud: &ControlCenterColors,
     type_scale: TypeScale,
@@ -289,12 +340,12 @@ fn render_audio_device_rows<T>(
         // No inventory is not "no hardware": it means no sound server answered.
         // Saying so keeps the empty page honest instead of implying the machine
         // has no speakers or microphones.
-        render_empty_note(f, area, i18n, hud, type_scale);
+        render_empty_note(f, width, i18n, hud, type_scale);
         return;
     }
     f.column()
         .with_opts(&LayoutOpts {
-            width: area.w,
+            width,
             gap: 8.0,
             cross: Align::Stretch,
             ..Default::default()
@@ -310,9 +361,9 @@ fn render_audio_device_rows<T>(
                     let (row, _) = f
                         .row()
                         .with_opts(&LayoutOpts {
-                            width: area.w,
+                            width,
                             height: DETAIL_ROW_H,
-                            padding: optics_ui::Insets::xy(10.0, 7.0),
+                            padding: DETAIL_ROW_PADDING,
                             corner_radii: optics_ui::CornerRadii::uniform(12.0),
                             bg: if is_default {
                                 hud.selection_surface
@@ -329,22 +380,10 @@ fn render_audio_device_rows<T>(
                         .show(|f| {
                             render_leading_badge(f, icon_of(device), is_default, hud);
                             f.set_theme(themes::hud(hud).with_fg(hud.text));
-                            let label_w = (area.w
-                                - 20.0
-                                - DETAIL_BADGE_SIZE
-                                - 10.0
-                                - if is_default { 26.0 } else { 0.0 })
-                            .max(48.0);
+                            let label_w =
+                                (width - DETAIL_ROW_PAD_X - DETAIL_BADGE_SIZE - 10.0).max(48.0);
                             let desc = ellipsize(f, description, type_scale.body, label_w);
                             display_label(f, &desc, type_scale.body);
-                            f.flex(1.0);
-                            f.spacer(0.0);
-                            if is_default {
-                                // The marker is the server's statement, not a
-                                // cached click.
-                                f.set_theme(themes::hud(hud).with_fg(hud.accent_text));
-                                f.icon(optics_ui::Icon::Check, 16.0);
-                            }
                         });
                     if row.clicked
                         && let Some(action) = intent_of(device)
@@ -360,7 +399,7 @@ fn render_audio_device_rows<T>(
 /// cannot word the same absence two different ways.
 fn render_empty_note(
     f: &mut Frame,
-    area: Rect,
+    width: f32,
     i18n: &Localizer,
     hud: &ControlCenterColors,
     type_scale: TypeScale,
@@ -368,7 +407,7 @@ fn render_empty_note(
     f.set_theme(themes::hud(hud).with_fg(hud.text_muted));
     f.column()
         .with_opts(&LayoutOpts {
-            width: area.w,
+            width,
             height: 44.0,
             cross: Align::Center,
             ..Default::default()

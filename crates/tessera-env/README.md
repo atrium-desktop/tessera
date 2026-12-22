@@ -6,12 +6,12 @@ sidecars, the lock host, the CLI, and headless tools.
 
 ## Responsibilities
 
-- Observability init (`init`): installs the `tracing`-based subscriber and
-  bridges `log::` records into it (ADR-0079). Filtering honors `RUST_LOG`;
-  `TESSERA_LOG_FORMAT=json` switches the console to JSON.
-- (Growth area) panic hooks, `$XDG_RUNTIME_DIR` probing, socket cleanup,
-  and daemonization — the shared concerns of every Tessera process belong
-  here instead of being re-derived per binary.
+- Observability init (`init`): installs the structured `log` logger (ADR-0079).
+  Filtering honors `RUST_LOG`; `TESSERA_LOG_FORMAT=json` switches output to
+  JSON.
+- Shared process foundation: panic hooks, `$XDG_RUNTIME_DIR` probing
+  (`runtime_dir`), privilege/capability drop helpers (`capabilities`), and
+  signal handling (`signals`) — shared across every first-party Tessera binary.
 
 ## Boundary
 

@@ -413,11 +413,14 @@ impl CompositorRuntime<'_> {
                             steps -= 1;
                             swipe.dy -= STEP_PX;
                         }
-                        let start_switcher = steps != 0 && !swipe.switcher;
-                        swipe.switcher |= start_switcher;
-                        if start_switcher {
-                            self.shell.start_window_switcher();
-                            self.server.start_window_switcher();
+                        if steps != 0 {
+                            if !swipe.switcher && self.server.start_window_switcher() {
+                                swipe.switcher = true;
+                                self.shell.start_window_switcher();
+                            } else if swipe.switcher && !self.server.start_window_switcher() {
+                                swipe.switcher = false;
+                                self.shell.finish_window_switcher();
+                            }
                         }
                         let ts = self.start.elapsed().as_millis() as u64;
                         for _ in 0..steps.unsigned_abs() {
@@ -552,8 +555,11 @@ impl CompositorRuntime<'_> {
             }
             Action::CycleFocus => {
                 if super_held {
-                    self.shell.start_window_switcher();
-                    self.server.start_window_switcher();
+                    if self.server.start_window_switcher() {
+                        self.shell.start_window_switcher();
+                    } else if self.shell.window_switcher_active() {
+                        self.shell.finish_window_switcher();
+                    }
                 }
                 let cmd = tessera_protocol::Command::Cycle { forward: true };
                 apply_command_and_journal(
@@ -569,8 +575,11 @@ impl CompositorRuntime<'_> {
             }
             Action::CycleFocusBack => {
                 if super_held {
-                    self.shell.start_window_switcher();
-                    self.server.start_window_switcher();
+                    if self.server.start_window_switcher() {
+                        self.shell.start_window_switcher();
+                    } else if self.shell.window_switcher_active() {
+                        self.shell.finish_window_switcher();
+                    }
                 }
                 let cmd = tessera_protocol::Command::Cycle { forward: false };
                 apply_command_and_journal(
@@ -810,15 +819,13 @@ impl CompositorRuntime<'_> {
             pointer_before,
             &mut input,
         )?;
-        // Apply the tiling policy to the current workspace when tiled mode is
-        // on (ADR-0024). No-op when off; reconfigures only windows whose
-        // target moved. The work-area is the focused output's logical rect
-        // (ADR-0028) inset by the chrome's reserved edges, so tiles avoid
-        // the dock (ADR-0024 chrome-aware work-area).
+        // Reconcile maximized and fullscreen toplevels against each output's
+        // chrome-aware work area (inset by the dock's reserved edges) and
+        // record the primary work area for subsequent placement.
         let work_area = self
             .work_area_reserved()
             .inset(self.server.output_logical_rect());
-        self.server.apply_tiling(work_area);
+        self.server.reconcile_maximized_and_fullscreen(work_area);
 
         self.drain_queued_captures();
         Ok(FrameState {

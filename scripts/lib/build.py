@@ -12,6 +12,8 @@ import tempfile
 from . import optics
 
 # Cargo package names and their installed session executables.
+# Optional Miracast binaries (`tessera-cast`, `tessera-cast-capture`) are
+# excluded from default session builds (ADR-0338).
 PACKAGES = {
     "tessera": "tessera",
     "tessera-idle": "tessera-idle",
@@ -19,12 +21,9 @@ PACKAGES = {
     "tessera-settings": "tessera-settings",
     "tessera-shell-client": "tessera-shell",
     "tessera-network-system": "tessera-networkd",
-    "tessera-cast": "tessera-cast",
-    "tessera-cast-capture": "tessera-cast-capture",
     "tessera-mcp": "tessera-mcp",
 }
-# The casting package ships both a CLI and a daemon.
-BINARIES = (*PACKAGES.values(), "tessera-castd")
+BINARIES = tuple(PACKAGES.values())
 OPTICS_CLIENTS = {"tessera", "tessera-shell", "tessera-lock", "tessera-settings"}
 
 

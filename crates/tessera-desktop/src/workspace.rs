@@ -44,8 +44,7 @@ pub use tessera_primitives::{OutputId, WorkspaceId};
 /// placed on it in z-order (front-to-back). Toplevel ids are
 /// [`Window::id`](crate::window::Window::id) values, matching the
 /// renderer/IPC convention.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Workspace {
     pub id: WorkspaceId,
     pub output: OutputId,
@@ -65,8 +64,7 @@ pub struct Workspace {
 }
 
 /// One output and the workspaces it currently owns.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Output {
     pub id: OutputId,
     /// Stable connector identity (e.g. "HDMI-A-1", "nested"). Two outputs
@@ -83,15 +81,13 @@ pub struct Output {
 /// instant — what the IPC sends ([`WorkspaceModel::snapshot`]) and the
 /// chrome renders. Decoupled from the live [`Output`]/[`Workspace`] structs
 /// so consumers read a consistent point-in-time view.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceSnapshot {
     pub outputs: Vec<OutputSnapshot>,
 }
 
 /// One output's view within a [`WorkspaceSnapshot`].
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct OutputSnapshot {
     pub id: OutputId,
     /// The stable connector name (ADR-0025/0028).
@@ -103,8 +99,7 @@ pub struct OutputSnapshot {
 }
 
 /// One workspace within a [`WorkspaceSnapshot`].
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceEntry {
     pub id: WorkspaceId,
     pub label: Option<String>,
@@ -115,8 +110,8 @@ pub struct WorkspaceEntry {
 }
 
 /// Relative switch direction.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(tag = "type"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "type")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Switch {
     Next,
@@ -127,8 +122,8 @@ pub enum Switch {
 /// Shared by the IPC (`Command::LaunchApp`) and the compositor's pending
 /// launch-placement registry. The default (no placement) remains the current
 /// workspace of the focused output; a placement never switches the view.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(tag = "type"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "type")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchPlacement {
     /// Place on an existing workspace by durable id. If the workspace is

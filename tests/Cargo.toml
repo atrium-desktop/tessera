@@ -28,8 +28,9 @@ native = [
     "dep:tessera-shell",
     "dep:optics-ui",
     "dep:tessera-dbus",
-    "dep:tessera-cast",
 ]
+# Optional Miracast integration and E2E suites (ADR-0338).
+miracast = ["dep:tessera-cast", "dep:tessera-dbus"]
 
 [dependencies]
 libc.workspace = true
@@ -49,8 +50,8 @@ tessera-primitives.workspace = true
 tessera-protocol.workspace = true
 tessera-test-support.workspace = true
 
-# Casting suites: a fake NetworkManager on a private bus (`tessera-dbus`)
-# drives the caster's radio; gated with `native` alongside the other D-Bus suites.
+# Optional Miracast suites (ADR-0338): a fake NetworkManager on a private bus
+# (`tessera-dbus`) drives the caster's radio; gated behind `--features miracast`.
 tessera-cast = { workspace = true, optional = true }
 tessera-composite = { workspace = true, optional = true }
 tessera-image = { workspace = true, optional = true }

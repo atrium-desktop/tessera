@@ -3,8 +3,9 @@
 
 use super::detail::{
     DETAIL_ACTION_BAR_H, DETAIL_BADGE_SIZE, DETAIL_HEADER_H, DETAIL_MORE_BTN, DETAIL_ROW_H,
-    DetailHeaderOpts, render_action_pill, render_detail_empty_state, render_detail_header,
-    render_disclosure_btn, render_leading_badge, render_section_heading,
+    DETAIL_ROW_PAD_X, DETAIL_ROW_PADDING, DetailHeaderOpts, render_action_pill,
+    render_detail_empty_state, render_detail_header, render_disclosure_btn, render_leading_badge,
+    render_section_heading,
 };
 use super::*;
 use tessera_design::icons::Glyph;
@@ -120,8 +121,9 @@ impl ControlCenter {
                                 type_scale,
                             );
                         } else {
+                            let list_w = (area.w - SCROLL_GUTTER).max(1.0);
                             self.render_bluetooth_sections(
-                                f, area.w, &status, &hud, type_scale, out,
+                                f, list_w, &status, &hud, type_scale, out,
                             );
                         }
                     });
@@ -226,7 +228,8 @@ impl ControlCenter {
         } else {
             PAIR_PILL_W
         };
-        let label_w = (width - 20.0 - DETAIL_BADGE_SIZE - 10.0 - trailing_w - 10.0).max(48.0);
+        let label_w =
+            (width - DETAIL_ROW_PAD_X - DETAIL_BADGE_SIZE - 10.0 - trailing_w - 10.0).max(48.0);
 
         let card_bg = if device.connected {
             hud.selection_surface
@@ -242,7 +245,7 @@ impl ControlCenter {
             .with_opts(&LayoutOpts {
                 width,
                 height: DETAIL_ROW_H,
-                padding: optics_ui::Insets::xy(10.0, 7.0),
+                padding: DETAIL_ROW_PADDING,
                 corner_radii: optics_ui::CornerRadii::uniform(12.0),
                 bg: card_bg,
                 border: card_border,
@@ -279,9 +282,6 @@ impl ControlCenter {
                         f.flex(1.0);
                         f.spacer(0.0);
                     });
-
-                f.flex(1.0);
-                f.spacer(0.0);
 
                 if has_drawer {
                     if render_disclosure_btn(

@@ -1,5 +1,10 @@
 # Miracast Bring-up & Operational Runbook
 
+> **Optional / Frozen module ([ADR-0338](../../adr/0338-optional-miracast-module.md)):**
+> `tessera-cast` and `tessera-cast-capture` are opt-in compile-time modules
+> excluded from default workspace builds and installs. This runbook applies only
+> when building with `--features miracast` and `-p tessera-cast -p tessera-cast-capture`.
+
 **Audience:** Engineers maintaining, troubleshooting, or extending `tessera-cast`
 (see [Runbook Standards](../standards/runbooks.md)).
 

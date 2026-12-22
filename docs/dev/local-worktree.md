@@ -31,8 +31,8 @@ Run `python3 -B scripts/dev.py doctor` for read-only graph verification. Session
 Use [the session launchers](setup.md#session-builds) or run:
 
 ```bash
-./scripts/with-optics.sh cargo check --locked --workspace
-./scripts/with-optics.sh cargo nextest run --locked --workspace
+./scripts/with-optics.sh cargo check --locked
+./scripts/with-optics.sh cargo nextest run --locked
 ```
 
 Launchers, doctor and the commit hook check that only the local branch uses the Optics patch. A local static build still uses patched sources. CI checks the release graph independently.

@@ -10,8 +10,8 @@
 /// A rule prescribing placement for toplevels it matches. Every set matcher
 /// must match (AND). A rule with no matchers matches nothing, so a bare
 /// `{ role = "floating" }` does not catch every window.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowRule {
     /// Match if the toplevel's `app_id` contains this, case-insensitively.
@@ -27,14 +27,14 @@ pub struct WindowRule {
     /// window from tiling even when its workspace is in tiled mode.
     pub role: Option<crate::layout::LayoutRole>,
     /// Explicit position override in compositor logical coordinates.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub position: Option<tessera_primitives::Point>,
     /// Explicit size override in compositor logical coordinates.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub size: Option<tessera_primitives::Size>,
     /// Controls whether window geometry changes are remembered for this app across restarts.
     /// `None` or `Some(true)` allows auto-remembering; `Some(false)` disables it for matching windows.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[serde(default)]
     pub remember: Option<bool>,
 }
 

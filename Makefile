@@ -1,7 +1,7 @@
 # Standard GNU / DESTDIR staging interface for distribution packagers (ADR-0311).
 #
-# Build binaries first with Cargo:
-#   cargo build --locked --release --workspace
+# Build default binaries first with Cargo (excludes optional Miracast):
+#   cargo build --locked --release
 #
 # Then stage into a package root (DESTDIR is required; this Makefile never
 # writes directly into `/` or `~/.local`):
@@ -13,7 +13,7 @@
 # Packager overrides:
 #   CARGO_FLAGS="--locked --offline"  (e.g. offline distro build sandboxes)
 #   CARGO_TARGET_DIR=/path/to/target  (honored automatically by default BIN_DIR)
-#   COMPONENTS=core,agent,casting     (split subpackages)
+#   COMPONENTS=core,agent             (default; pass casting or all to include optional Miracast)
 #   DRY_RUN=1                         (print planned installs without writing)
 
 CARGO ?= cargo

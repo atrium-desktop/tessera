@@ -2,11 +2,8 @@
 //! the coordinator boundary. No named profile has privileged behavior.
 use crate::settings::IdleSettings;
 
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(deny_unknown_fields)
-)]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PowerProfile {
     pub name: String,
@@ -38,11 +35,8 @@ impl PowerProfile {
     }
 }
 
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(deny_unknown_fields)
-)]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PowerProfiles {
     pub active: String,
@@ -108,8 +102,7 @@ pub fn valid_name(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 pub struct PowerStatus {
     pub name: String,
     pub available: Vec<String>,

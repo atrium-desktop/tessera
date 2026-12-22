@@ -157,7 +157,9 @@ Hover a button to see its name.
 
 - **Wi-Fi** and **Bluetooth** tiles toggle their radio; their chevron opens
   the network or device list.
-- **Cast** opens the list of wireless displays.
+- **Cast** opens the list of wireless displays (shown only when built with
+  optional Miracast support or when a cast stream / virtual display is active;
+  [ADR-0338](../adr/0338-optional-miracast-module.md)).
 - **Power profile** opens the list of profiles for this session.
 - **Do Not Disturb** (crescent moon) suppresses popups while keeping the list.
 - **Dark Mode** (half-filled circle) switches the desktop color scheme.

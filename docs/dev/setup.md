@@ -16,7 +16,7 @@ How to build and run tessera for development.
 | Wayland client and protocols | `wayland-client`, `wayland-protocols`, and `wayland-scanner` for the nested backend |
 | libxkbcommon | Server compiles the default keymap at startup for `wl_keyboard` |
 | PipeWire 0.3.50+ (`libpipewire-0.3-dev`) | Required by `tessera-audio` for short-form native playback and by `tessera-cast-capture` |
-| VA-API / DRM / FFmpeg dev headers (`libva-dev`, `libdrm-dev`, `libavcodec-dev`, `libavutil-dev`, `libswscale-dev`) | Required to build `tessera-cast-capture` (DMA-BUF or mapped RGB to VA-API H.264) |
+| VA-API / DRM / FFmpeg dev headers (`libva-dev`, `libdrm-dev`, `libavcodec-dev`, `libavutil-dev`, `libswscale-dev`) | Optional — required only when building the opt-in Miracast `tessera-cast-capture` crate ([ADR-0338](../adr/0338-optional-miracast-module.md)) |
 | A running Wayland session | `$WAYLAND_DISPLAY` must be set to run the nested backend |
 | bubblewrap + systemd user manager | Required for real Interaction Domain application sandbox tests |
 
@@ -80,8 +80,8 @@ pacing probe. It leaves the current shell unchanged.
 Use it from the repository root for Cargo commands without a system install.
 
 ```bash
-./scripts/with-optics.sh cargo check --locked --workspace
-./scripts/with-optics.sh cargo nextest run --locked --workspace
+./scripts/with-optics.sh cargo check --locked
+./scripts/with-optics.sh cargo nextest run --locked
 ```
 
 The hook reads the same TOML patch settings without building or downloading.
@@ -133,8 +133,8 @@ Verify the patched graph and run the locked checks:
 
 ```bash
 python3 -B scripts/dev.py doctor
-cargo check --locked --workspace
-cargo nextest run --locked --workspace
+cargo check --locked
+cargo nextest run --locked
 ```
 
 The local lockfile and target directory remain inside the linked worktree.
@@ -171,7 +171,7 @@ pkg-config --modversion optics-gfx optics-ui optics-text   # sanity check
 
 ```bash
 cargo run --locked -p tessera          # build & run (see Build and run below)
-cargo nextest run --locked --workspace # full parallel test suite
+cargo nextest run --locked             # default parallel test suite
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 ```
@@ -272,7 +272,7 @@ corpus, not a performance guarantee for real desktops or other CPUs.
 ## Tests
 
 ```bash
-cargo nextest run --locked --workspace
+cargo nextest run --locked
 ```
 
 See [local test commands](standards/testing.md#local-test-commands) and the

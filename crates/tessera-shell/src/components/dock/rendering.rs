@@ -1177,7 +1177,7 @@ impl Dock {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(super) fn body_rect(&self, display: (f32, f32)) -> Option<Rect> {
         if self.fullscreen_locked() {
             return None;

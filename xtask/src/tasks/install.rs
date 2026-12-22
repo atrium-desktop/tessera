@@ -59,7 +59,7 @@ pub fn print_usage() {
            --systemd-user-unit-dir <PATH>   systemd user units (default: <prefix>/lib/systemd/user)\n  \
            --systemd-system-unit-dir <PATH> systemd system units (default: <prefix>/lib/systemd/system)\n  \
            --bin-dir <DIR>                  Built binary directory (default: target/release)\n  \
-           --component <NAME>[,<NAME>...]   Filter components (core, agent, casting; default: all)\n  \
+           --component <NAME>[,<NAME>...]   Filter components (core, agent, casting, all; default: core,agent)\n  \
            --data-only                      Install only data files and LICENSE (skip binaries)\n  \
            --dry-run                        Print planned operations without writing files"
     );
@@ -159,12 +159,26 @@ fn validate_destdir(destdir: Option<&Path>) -> Result<PathBuf> {
     validate_destdir_with_env(destdir, &cwd, home.as_deref())
 }
 
+/// Components staged when `--component` is omitted (ADR-0338).
+///
+/// `casting` (Miracast) is an opt-in component: pass `--component casting` or
+/// `--component all` when building with the optional Miracast crates.
+const DEFAULT_COMPONENTS: [&str; 2] = ["core", "agent"];
+
+fn default_components(known: &BTreeSet<String>) -> BTreeSet<String> {
+    DEFAULT_COMPONENTS
+        .iter()
+        .filter(|name| known.contains(**name))
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
 fn resolve_components(
     requested: &[String],
     known: &BTreeSet<String>,
 ) -> Result<Option<BTreeSet<String>>> {
     if requested.is_empty() {
-        return Ok(None);
+        return Ok(Some(default_components(known)));
     }
     let mut selected = BTreeSet::new();
     for raw in requested {
@@ -183,7 +197,7 @@ fn resolve_components(
         }
     }
     if selected.is_empty() {
-        Ok(None)
+        Ok(Some(default_components(known)))
     } else {
         Ok(Some(selected))
     }
@@ -283,8 +297,13 @@ fn install_from_root(root: &Path, args: &Args) -> Result<()> {
             }
             let source = bin_dir.join(&entry.name);
             if !source.is_file() {
+                let build_hint = if entry.component == "casting" {
+                    "cargo build --locked --release -p tessera-cast -p tessera-cast-capture"
+                } else {
+                    "cargo build --locked --release"
+                };
                 missing.push(format!(
-                    "{} (build with `cargo build --locked --release --workspace` or pass --bin-dir / --data-only)",
+                    "{} (build with `{build_hint}` or pass --bin-dir / --data-only)",
                     source.display()
                 ));
             }
@@ -483,6 +502,54 @@ mod tests {
         );
         assert!(!destdir.path().join("usr/bin/tessera").exists());
         assert!(!destdir.path().join("etc/pam.d/tessera-lock").exists());
+    }
+
+    #[test]
+    fn default_components_exclude_optional_casting() {
+        let known: BTreeSet<String> = ["core", "agent", "casting"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let default = resolve_components(&[], &known).unwrap().unwrap();
+        assert!(default.contains("core"));
+        assert!(default.contains("agent"));
+        assert!(!default.contains("casting"));
+
+        assert!(
+            resolve_components(&["all".to_owned()], &known)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn default_install_succeeds_without_optional_casting_binaries() {
+        let root = workspace::root();
+        let destdir = tempfile::tempdir().unwrap();
+        let fake_bins = tempfile::tempdir().unwrap();
+        for name in [
+            "tessera",
+            "tessera-idle",
+            "tessera-lock",
+            "tessera-settings",
+            "tessera-shell",
+            "tessera-mcp",
+            "tessera-networkd",
+        ] {
+            fs::write(fake_bins.path().join(name), b"#!/bin/sh\n").unwrap();
+        }
+        let args = Args {
+            destdir: Some(destdir.path().to_path_buf()),
+            bin_dir: Some(fake_bins.path().to_path_buf()),
+            ..Args::default()
+        };
+        install_from_root(&root, &args).unwrap();
+
+        assert!(destdir.path().join("usr/bin/tessera").is_file());
+        assert!(destdir.path().join("usr/bin/tessera-mcp").is_file());
+        assert!(!destdir.path().join("usr/bin/tessera-cast").exists());
+        assert!(!destdir.path().join("usr/bin/tessera-castd").exists());
+        assert!(!destdir.path().join("usr/bin/tessera-cast-capture").exists());
     }
 
     #[test]

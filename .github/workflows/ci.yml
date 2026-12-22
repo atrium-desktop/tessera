@@ -189,17 +189,17 @@ jobs:
             cargo nextest run --profile ci --locked -p tessera-tests \
             --no-default-features --features optics-window-pacing --test e2e \
             -E 'test(/^window_pace::/)'
-      - name: Build workspace binaries
-        run: cargo build --locked --workspace --bins
+      - name: Build default workspace binaries
+        run: cargo build --locked --bins
       # The fast job lints only native-free crates; this covers the rest,
       # including the tessera-shell motion rule (ADR-0174, ADR-0240).
-      - name: Clippy (full workspace)
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Test full workspace (including headless desktop automation and MCP E2E)
+      - name: Clippy (default workspace)
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test default workspace (including headless desktop automation and MCP E2E)
         run: |
           runtime=$(mktemp -d)
           trap 'rm -rf "$runtime"' EXIT
-          XDG_RUNTIME_DIR="$runtime" cargo nextest run --profile ci --locked --workspace
+          XDG_RUNTIME_DIR="$runtime" cargo nextest run --profile ci --locked
       - name: Run standard offscreen composition benchmark matrix
         run: |
           mkdir -p "$RUNNER_TEMP/perf"
@@ -249,13 +249,16 @@ jobs:
       - name: Check optional and selective feature builds
         run: |
           cargo check --locked -p tessera --features dbus-system
+          cargo clippy --locked -p tessera -p tessera-settings -p tessera-tests --features miracast --all-targets -- -D warnings
+          cargo clippy --locked -p tessera-cast -p tessera-cast-capture --all-targets -- -D warnings
+          cargo nextest run --profile ci --locked -p tessera-cast
           cargo check --locked -p tessera-shell --all-features
           cargo check --locked -p tessera-shell-client --no-default-features
           cargo check --locked -p tessera-shell-client --no-default-features --features chrome-control-center
           cargo check --locked -p tessera-shell-client --no-default-features \
             --features chrome-dock,chrome-pivot
       - name: Build release binaries
-        run: cargo build --locked --release --workspace
+        run: cargo build --locked --release
       - name: Verify release binaries link Optics statically
         run: python3 -B scripts/dev.py verify-release
       - name: Verify release binaries ship stripped (ADR-0279)

@@ -7,7 +7,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-#[cfg(feature = "native")]
+#[cfg(feature = "miracast")]
 mod cast_networkmanager;
 #[cfg(feature = "native")]
 mod command_entry;

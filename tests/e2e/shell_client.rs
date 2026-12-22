@@ -280,7 +280,11 @@ fn pivot_reports_the_editor_caret_and_applies_ime_transactions() {
     present(server, ShellPresentMode::Open);
     let initial = wait(server, shell, &|s| s.enabled && s.cursor_rect.is_some());
     let (x, y, w, h) = initial.cursor_rect.unwrap();
-    assert!((75..115).contains(&x) && (60..140).contains(&y) && w > 0 && h > 0);
+    // Centered 540px Pivot panel on the 800x600 test output (x=130, y=96, search_h=54).
+    assert!(
+        (160..220).contains(&x) && (95..155).contains(&y) && w > 0 && h > 0,
+        "unexpected pivot caret rect: ({x}, {y}, {w}, {h})"
+    );
     server.text_input_event(&Event::Preedit {
         text: Some("pin".into()),
         cursor_begin: 3,

@@ -240,15 +240,13 @@ impl CompositorRuntime<'_> {
                 tessera_composite::presentation::duration_to_us(cursor_stage_start.elapsed()),
             );
         let shell_prep_start = std::time::Instant::now();
-        self.shell.prepare_frame(&input);
-        // Compositor chrome that owns the output this frame withholds the
-        // shell panel's pixels and input before damage is assessed.
-        self.sync_shell_suppression();
-        // The switcher is the one chrome surface that also needs the server's
-        // frozen MRU order and live window list. Resolve it here, before damage
-        // assessment, so `anim_pending`, hover, and the panel's damage footprint
-        // describe the frame that is about to be painted instead of trailing it
-        // by one frame.
+        // The switcher is the one chrome surface that needs the server's
+        // frozen MRU order and live window list. Resolve it *before*
+        // `prepare_frame` and `sync_shell_suppression` so the chrome scene
+        // built this frame, shell-panel suppression, `anim_pending`, hover,
+        // and the panel's damage footprint all describe the same frame instead
+        // of lagging by one frame (or leaving a stale panel behind when the
+        // last window closes mid-session).
         let switcher_state = self.server.window_switcher_snapshot();
         // Only clone the window list when the switcher can actually present:
         // `windows()` walks every live surface and clones each `Window`
@@ -279,6 +277,10 @@ impl CompositorRuntime<'_> {
             switcher_order,
             switcher_selected,
         );
+        self.shell.prepare_frame(&input);
+        // Compositor chrome that owns the output this frame withholds the
+        // shell panel's pixels and input before damage is assessed.
+        self.sync_shell_suppression();
         self.active_frame_profile.stages.shell_us =
             self.active_frame_profile.stages.shell_us.saturating_add(
                 tessera_composite::presentation::duration_to_us(shell_prep_start.elapsed()),

@@ -33,10 +33,11 @@ layer boundaries are prohibited.
 │  - Hardware & Wayland: `tessera-platform`, `tessera-wayland`,   │
 │    `tessera-wl-client`, `tessera-dbus`                          │
 │  - Services & management: `tessera-launch-services`,            │
-│    `tessera-assets`, `tessera-audio`, `tessera-cast`,           │
-│    `tessera-cast-capture`, `tessera-control`, `tessera-mcp`,    │
-│    `tessera-idle`, `tessera-network-system`, `tessera-config`,  │
-│    `tessera-design`, `tessera-env`                              │
+│    `tessera-assets`, `tessera-audio`, `tessera-control`,        │
+│    `tessera-mcp`, `tessera-idle`, `tessera-network-system`,     │
+│    `tessera-config`, `tessera-design`, `tessera-env`            │
+│  - Optional Miracast (ADR-0338): `tessera-cast`,                │
+│    `tessera-cast-capture`                                       │
 ├─────────────────────────────────────────────────────────────────┤
 │  Layer 2: Domain Contracts & Wire                               │
 │  - Desktop & network state: `tessera-desktop`,                  │

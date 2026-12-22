@@ -6,8 +6,10 @@ together, which parts are hardware-validated, and where the remaining limits
 are. The operational runbook, diagnostic playbook, and hardware quirks
 are recorded in the maintainer Miracast runbook (contributor documentation).
 Decisions are
-recorded in [ADR-0192](../adr/0192-first-party-miracast-caster.md) and
-[ADR-0191](../adr/0191-casting-p2p-belongs-to-the-system-wifi-authority.md).
+recorded in [ADR-0192](../adr/0192-first-party-miracast-caster.md),
+[ADR-0191](../adr/0191-casting-p2p-belongs-to-the-system-wifi-authority.md), and
+[ADR-0338](../adr/0338-optional-miracast-module.md) (which makes Miracast an
+opt-in compile-time module excluded from default builds and installs).
 
 ## Status at a glance
 
@@ -447,9 +449,10 @@ defines automatic rate changes, intentional sampling and recovery.
 The [cast configuration reference](../reference/config.md#cast) lists defaults,
 validation limits and examples. Two changes take effect at different times.
 
-- Video preferences edited in `tessera-settings cast` apply on the next
-  connection. The session rechecks saved timings against the receiver's
-  current capabilities.
+- Video preferences edited in `tessera-settings cast` (available when built
+  with `--features miracast`, [ADR-0338](../adr/0338-optional-miracast-module.md))
+  apply on the next connection. The session rechecks saved timings against the
+  receiver's current capabilities.
 - The compositor passes transport, capture and audio options when it starts
   the daemon. Restart the service with the updated arguments to change them.
 

@@ -23,8 +23,12 @@ failure-output = "immediate-final"
 # does not build a dependency package's binaries for `cargo nextest run`, and a
 # test must never run `cargo build` itself: the run already holds the target
 # directory lock, so a nested build waits on that lock until the test timeout
-# kills it. Build the siblings once, before any test starts.
-command = "cargo build --locked --workspace --bins"
+# kills it. Build the default-member siblings once, before any test starts.
+command = "cargo build --locked --bins"
+
+# Opt-in Miracast E2E tests build the optional casting binaries explicitly (ADR-0338).
+[scripts.setup.cast-binaries]
+command = "cargo build --locked -p tessera-cast -p tessera-cast-capture --bins"
 
 # The stdio bridge is also exercised without the native compositor stack.
 [scripts.setup.mcp-binary]
@@ -56,9 +60,14 @@ platform = "cfg(unix)"
 setup = "mcp-binary"
 
 [[profile.default.scripts]]
-filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|mcp_scopes|settings_gestures|shell_client|cast_networkmanager)::/)'
+filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|mcp_scopes|settings_gestures|shell_client)::/)'
 platform = "cfg(unix)"
 setup = "workspace-binaries"
+
+[[profile.default.scripts]]
+filter = 'package(tessera-tests) and test(/^cast_networkmanager::/)'
+platform = "cfg(unix)"
+setup = "cast-binaries"
 
 [[profile.ci.scripts]]
 filter = 'package(tessera-tests) and test(/^(mcp_bridge::stdio_discovers|real_wayland_mcp::)/)'
@@ -66,9 +75,14 @@ platform = "cfg(unix)"
 setup = "mcp-binary"
 
 [[profile.ci.scripts]]
-filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|mcp_scopes|settings_gestures|shell_client|cast_networkmanager)::/)'
+filter = 'package(tessera-tests) and test(/^(command_entry|desktop_automation|display_mirror|mcp_scopes|settings_gestures|shell_client)::/)'
 platform = "cfg(unix)"
 setup = "workspace-binaries"
+
+[[profile.ci.scripts]]
+filter = 'package(tessera-tests) and test(/^cast_networkmanager::/)'
+platform = "cfg(unix)"
+setup = "cast-binaries"
 
 # CI can use software Vulkan for the full-resolution offscreen workload.
 [[profile.ci.overrides]]

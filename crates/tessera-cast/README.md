@@ -1,8 +1,17 @@
 # tessera-cast
 
-Tessera's Miracast source runs outside the compositor. The service owns
-discovery, P2P groups and streaming. Desktop capture goes through the
-ScreenCast portal. Audio requires explicit opt-in.
+Tessera's Miracast source runs outside the compositor as an **optional
+compile-time module** ([ADR-0338](../../docs/adr/0338-optional-miracast-module.md)).
+It is excluded from default workspace builds and default installs. To build
+Tessera with Miracast enabled:
+
+```bash
+cargo build --locked -p tessera -p tessera-settings --features miracast
+cargo build --locked -p tessera-cast -p tessera-cast-capture
+```
+
+The service owns discovery, P2P groups and streaming. Desktop capture goes
+through the ScreenCast portal. Audio requires explicit opt-in.
 
 ## Entry points
 

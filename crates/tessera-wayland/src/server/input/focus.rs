@@ -290,7 +290,7 @@ impl Server {
         if root.is_null() {
             return false;
         }
-        self.state.seats.values().any(|runtime| {
+        self.state.iter_seats().any(|(_, runtime)| {
             if runtime.keyboard_focus.is_null() {
                 return false;
             }
