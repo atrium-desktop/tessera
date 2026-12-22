@@ -32,7 +32,7 @@ use tessera_design::tokens::TypeScale;
 use tessera_design::{AvatarRole, ControlCenterColors, Design, SurfaceRole, materials, themes};
 use tessera_desktop::hot_zone::{SheetAnchor, SheetAnchors};
 use tessera_desktop::notify::NotificationQueue;
-use tessera_desktop::power::PowerMode;
+
 use tessera_desktop::settings::DesktopPreferences;
 use tessera_desktop::window::Window;
 use tessera_desktop::workspace::WorkspaceSnapshot;
@@ -125,6 +125,7 @@ pub(crate) enum Page {
     Wifi,
     Bluetooth,
     Sound,
+    Profiles,
     Cast,
 }
 
@@ -138,7 +139,7 @@ enum Tip {
     Action(Message),
     Sound,
     Microphone,
-    Awake,
+    Profiles,
     Cast,
     Media(Message),
     Tray(usize),
@@ -480,7 +481,7 @@ impl ControlCenter {
             Page::Bluetooth => {
                 self.bluetooth_expanded_address = None;
             }
-            Page::Main | Page::Sound => {}
+            Page::Main | Page::Sound | Page::Profiles => {}
         }
         match page {
             Page::Wifi => out.system_actions.push(SystemAction::ScanWifi),
@@ -489,7 +490,7 @@ impl ControlCenter {
                 self.cast_scanning = true;
                 out.system_actions.push(SystemAction::ScanCast);
             }
-            Page::Main | Page::Sound => {}
+            Page::Main | Page::Sound | Page::Profiles => {}
         }
         self.page = page;
         self.session_open = false;

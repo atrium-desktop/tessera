@@ -11,6 +11,7 @@ rust-version.workspace = true
 [features]
 default = ["renderer"]
 renderer = [
+    "dep:libc",
     "dep:optics-gfx",
     "dep:tessera-scene",
     "dep:optics-ui",
@@ -19,6 +20,7 @@ renderer = [
 ]
 
 [dependencies]
+libc = { workspace = true, optional = true }
 optics-gfx = { workspace = true, optional = true }
 tessera-scene = { workspace = true, optional = true }
 optics-ui = { workspace = true, optional = true }

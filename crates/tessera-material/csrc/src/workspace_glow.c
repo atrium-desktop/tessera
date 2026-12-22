@@ -5,14 +5,12 @@
 
 #include "material_frame.h"
 #include "material_observe.h"
+#include "material_push.h"
 #include <tessera/material/workspace_glow.h>
 
 #include <optics/gfx/compute.h>
 #include <optics/gfx/profile.h>
 #include <optics/gfx/vulkan.h>
-
-/* Generated push block and module descriptor (optics-sc, ADR-0197). */
-#include "workspace_glow.comp.shader.h"
 
 #include <math.h>
 #include <stdatomic.h>
@@ -27,7 +25,7 @@ typedef struct workspace_glow_slot {
 struct tessera_material_workspace_glow_filter {
     atomic_uint ref_count;
     optics_gfx_device *device;
-    tessera_material__pipeline pipeline;
+    optics_gfx_compute_pipeline *pipeline;
     workspace_glow_slot slots[OPTICS_GFX_MAX_FRAMES_IN_FLIGHT];
 };
 
@@ -96,7 +94,7 @@ void tessera_material_workspace_glow_filter_release(
         tessera_material__slab_release(&filter->slots[i].horiz);
         tessera_material__slab_release(&filter->slots[i].vert);
     }
-    tessera_material__pipeline_release(&filter->pipeline);
+    optics_gfx_compute_pipeline_release(filter->pipeline);
     optics_gfx_device_free(device, &(optics_gfx_device_free_opts){
                                        .type = OPTICS_GFX_TYPE_DEVICE_FREE_OPTS,
                                        .ptr = filter,
@@ -138,7 +136,7 @@ static void workspace_glow_plan_record(void *params, VkCommandBuffer cmd) {
         };
         optics_gfx_compute_dispatch(
             &(optics_gfx_compute_dispatch_opts){.cmd = cmd,
-                                                .pipeline = p->filter->pipeline.pipeline,
+                                                .pipeline = p->filter->pipeline,
                                                 .push_constants = &pc,
                                                 .push_bytes = sizeof(pc),
                                                 .group_x = tessera_material_groups(s->region_width),
@@ -155,7 +153,6 @@ static void register_slab_pass(optics_gfx_frame *frame, const char *label,
     tessera_material_deferred_pass pass = TESSERA_MATERIAL_DEFERRED_PASS_INIT;
     pass.output = plan->output;
     pass.label = label;
-    pass.module = plan->filter->pipeline.module;
 
     optics_gfx_deferred_token *token = nullptr;
     optics_gfx_result r = tessera_material_deferred_register(

@@ -39,7 +39,7 @@ untouched.
 | `[input_method]` | table | `enabled = true`, `command = []` | Supervised Wayland input-method daemon (`zwp_input_method_manager_v2` / `zwp_virtual_keyboard_manager_v1`; [ADR-0307](../adr/0307-supervised-wayland-input-method-capability-handoff.md)). See [Input Method](#input-method). |
 | `[wallpaper]` | table | built-in image | Image, video, 3D, or multi-plane parallax wallpaper. See [Wallpaper](#wallpaper). |
 | `[lock_screen]` | table | cinematic layout, built-in lock artwork | Lock-screen composition and independently selected background. See [Lock Screen](#lock-screen). |
-| `[idle]` | table | dim 5 min, lock 10 min, display off 11 min, suspend 30 min | Ordered inactivity, session-lock, display-power, and suspend policy. See [Idle and Locking](#idle-and-locking). |
+| `[idle]` | table | recommended, no idle suspend | Ordered inactivity, session-lock, display-power, and suspend policy. See [Idle and Locking](#idle-and-locking). |
 | `[sounds]` | table | 50% gain | [System sounds](#system-sounds) |
 | `[battery]` | table | warn at 20% and 5% | Low-battery warning thresholds. See [Battery](#battery). |
 | `[night_light]` | table | disabled, 3400 K, 21:00–07:00 | Scheduled or manual warm color-temperature shift. See [Night Light](#night-light). |
@@ -97,6 +97,7 @@ containing `config.toml`; a load failure keeps the previous live scene.
 | `background` | string | none | Optional image or video behind a 3D model. Invalid in other modes. |
 | `max_shift` | float | `32.0` | Maximum logical-pixel displacement for a parallax layer at depth `1.0`; `1.0`–`256.0`. |
 | `transition_ms` | integer | `240` | Approximate 95% parallax settle time after a target change; `80`–`2000` ms. |
+| `pause_on_battery` | boolean | `true` | Automatically suspend animated wallpapers (video, 3D, animated GIF/WebP, parallax) while on battery power. Power Saver, fullscreen occlusion, and lock screen always suspend playback. |
 | `[[wallpaper.layer]]` | array of tables | none | Two to eight image planes for parallax mode, ordered back-to-front by ascending `depth`. |
 
 Each parallax layer has these fields:
@@ -342,56 +343,64 @@ applied after hotplug when a compatible touchpad appears.
 
 ## Idle and Locking
 
-The `[idle]` table is the staged inactivity policy used by the supervised
-`tessera-idle` session client. Saving a valid change replaces the running policy
-without restarting the compositor. The lock screen uses
-`ext-session-lock-v1`; display power-off and suspend wait until the compositor
-has confirmed the secure lock.
+The `[idle]` table holds an `active` login default and 1–32 named
+`profiles`. Names are case-sensitive and unique. Use 1–40 characters without
+control characters or leading or trailing whitespace. Each profile contains
+two complete policies. The host selects one based on external power.
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `enabled` | boolean | `true` | Allow inactivity to trigger configured stages. Manual locking and lock-before-sleep remain active when `false`. |
-| `dim_after_seconds` | integer | `300` | Seconds after the last activity to set the hardware backlight to `dim_percent`; `0` disables the stage. |
-| `lock_after_seconds` | integer | `600` | Seconds after the last activity to start `tessera-lock`; `0` disables automatic locking. |
-| `display_off_after_seconds` | integer | `660` | Seconds after the last activity to power down displays after lock confirmation; `0` disables the stage. |
-| `suspend_after_seconds` | integer | `1800` | Seconds after the last activity to request logind suspend after lock confirmation; `0` disables the stage. |
-| `dim_percent` | integer | `30` | Hardware backlight target, 1–100 percent. |
+| Field | Plugged in | On battery | Meaning |
+|---|---|---|---|
+| `enabled` | true | true | Enable automatic actions. Manual lock and lock before sleep always remain available. |
+| `dim_after_seconds` | 300 | 120 | Inactivity before reducing brightness |
+| `dim_percent` | 30 | 20 | Backlight target, 1–100. Never raises a lower level. |
+| `lock_after_seconds` | 600 | 300 | Inactivity before requesting a secure lock |
+| `off_after_lock_seconds` | 30 | 15 | Delay from a confirmed lock or subsequent locked input |
+| `suspend_after_seconds` | 0 | 0 | Inactivity before requesting suspend behind a confirmed lock |
 
-Each timeout is either `0` or at most `604800` seconds (seven days).
-Nonzero timeouts must be strictly increasing in table order. A nonzero
-display-off or suspend timeout requires a nonzero lock timeout.
+The table describes the `recommended` profile. `energy-saver` changes only
+suspend to 3600 seconds on external power and 900 on battery. Both profiles
+are editable. An explicit list replaces the supplied profiles.
+
+Zero disables a timer. Positive times are at most 604800 seconds. Enabled
+dim, lock and suspend times must increase in that order. Suspend requires
+automatic lock. Blanking also works after a manual lock when auto-lock is
+disabled. No power action precedes secure confirmation.
 
 ```toml
 [idle]
+active = "work"
+
+[[idle.profiles]]
+name = "work"
+
+[idle.profiles.plugged_in]
 enabled = true
 dim_after_seconds = 300
-lock_after_seconds = 600
-display_off_after_seconds = 660
-suspend_after_seconds = 1800
 dim_percent = 30
+lock_after_seconds = 600
+off_after_lock_seconds = 30
+suspend_after_seconds = 0
+
+[idle.profiles.battery]
+enabled = true
+dim_after_seconds = 120
+dim_percent = 20
+lock_after_seconds = 300
+off_after_lock_seconds = 15
+suspend_after_seconds = 0
 ```
 
-Per-surface `zwp_idle_inhibit_v1` inhibitors and authorized portal
-`IdleInhibit` requests keep every stage resumed. A locked session ignores
-those inhibitors. Activity restores a dimmed backlight and wakes powered-down
-outputs behind the lock.
+Old flat `[idle]` tables with explicit settings load as `imported` on both
+sources, including the historical 1800-second suspend default when omitted.
+The old absolute blanking timeout becomes the difference from the lock
+timeout. Saving power settings writes the new schema. Omit `[idle]` for
+factory defaults.
 
-The Control Center (`Super+S`) offers the related controls: its Lock button
-locks the session immediately through the same path as `Super+L`, and its
-Stay Awake switch toggles between `awake` and `balanced`. The CLI also
-supports `secure` (ADR-0140).
-
-| Mode | Dim | Lock | Display off | Suspend |
-|------|-----|------|-------------|---------|
-| `balanced` (default) | ✓ | ✓ | ✓ | ✓ |
-| `awake` | ✓ | — | — | — |
-| `secure` | ✓ | ✓ | — | — |
-
-The mode is a session toggle; it is not persisted to this file. Manual
-locking (`Super+L`, Lock Now) and lock-before-sleep apply in every mode.
-Switching modes changes which stages are armed without restarting the idle
-coordinator. `tessera system power-mode <mode>` selects the same mode from
-the CLI.
+Control Center and `tessera system power-profile <name>` select a profile
+until the next login or a change to the profile collection. A change in the
+effective policy starts fresh timers. Application idle inhibitors pause
+unlocked inactivity timers. Releasing the last inhibitor starts a fresh
+interval. Manual lock and lock before sleep bypass those inhibitors.
 
 In a nested session, locking remains active but the outer desktop retains
 brightness, physical output-power, and suspend ownership. The dim,

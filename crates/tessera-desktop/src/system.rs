@@ -4,7 +4,6 @@
 //! the current compositor session. They are deliberately separate from
 //! [`crate::settings`], whose transactions persist configuration.
 
-use crate::power::PowerMode;
 use crate::settings::DisplayStatus;
 use tessera_primitives::input::InputStatus;
 
@@ -757,17 +756,10 @@ pub struct SystemStatus {
     pub input: InputStatus,
     /// Included so one host snapshot can feed both status and settings surfaces.
     pub display: DisplayStatus,
-    /// Session-owned "always on" idle inhibition — the derived legacy view
-    /// of the session power mode (ADR-0140): true exactly when the mode
-    /// disarms the automatic lock stage. Unlike the connection-scoped IPC
-    /// inhibitors it survives client disconnects; the runtime owns and
-    /// reconciles it.
+    /// Session selection, available profiles and resolved policy.
+    pub power_profile: crate::power::PowerStatus,
+    /// Actual application inhibition sampled from the compositor.
     pub idle_inhibited: bool,
-    /// Session power mode (ADR-0140): which idle stages stay armed. Like
-    /// `idle_inhibited` this is compositor-owned runtime state; the host
-    /// status poller must not clear it.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub power_mode: PowerMode,
     /// Live compositor-owned capture streams (`StreamOutputStart`,
     /// ADR-0052). Chrome shows a persistent, non-interactive recording
     /// indicator while this is non-zero (ADR-0128). Compositor-owned like
@@ -959,21 +951,9 @@ pub enum SystemAction {
     SetOutputPower {
         powered: bool,
     },
-    /// Hold or release the session-owned "always on" idle inhibitor (the
-    /// Control Center toggle). While held, idle notifications stay resumed:
-    /// no automatic dimming, locking, or display power-off.
-    ///
-    /// Superseded by [`SystemAction::SetPowerMode`] (ADR-0140), which covers
-    /// this shape as `Awake`/`Balanced`. Kept on the wire for older clients;
-    /// the runtime maps it onto the mode.
-    SetIdleInhibit {
-        inhibit: bool,
-    },
-    /// Select the session power mode (ADR-0140): which idle stages stay
-    /// armed. Session-scoped runtime state, not persisted; manual locking
-    /// and lock-before-sleep are unaffected by every mode.
-    SetPowerMode {
-        mode: PowerMode,
+    /// Select a configured profile for this session.
+    SetPowerProfile {
+        name: String,
     },
     /// Suspend the host system.
     Suspend,
@@ -987,6 +967,9 @@ impl SystemAction {
     /// Validate bounds shared by IPC and in-process callers.
     pub fn validate(&self) -> Result<(), &'static str> {
         match self {
+            Self::SetPowerProfile { name } if !crate::power::valid_name(name) => {
+                Err("invalid power profile name")
+            }
             Self::StepVolume { delta } if !(-100..=100).contains(delta) => {
                 Err("volume step is outside -100..=100")
             }

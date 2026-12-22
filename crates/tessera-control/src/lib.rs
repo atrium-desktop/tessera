@@ -7,6 +7,7 @@
 
 mod cli;
 mod error;
+mod previous;
 mod sys_metrics;
 
 pub use cli::{
@@ -143,6 +144,8 @@ fn dispatch_command(socket: &Path, cli: Cli) -> Result<String, CliError> {
         Cmd::System { command } => {
             dispatch_system(socket, command.unwrap_or(SystemCmd::Status), json)
         }
+        Cmd::Previous { evidence } => previous::previous(json, evidence.as_deref()),
+        Cmd::RecordPressure => previous::record(),
         Cmd::Doctor => dispatch_doctor(socket, json),
         Cmd::Diagnose {
             profile,
@@ -775,13 +778,10 @@ fn dispatch_system(socket: &Path, command: SystemCmd, json: bool) -> Result<Stri
             },
             "Do Not Disturb change queued",
         ),
-        SystemCmd::PowerMode { mode } => {
-            let mode = tessera_desktop::power::PowerMode::from(mode);
-            (
-                tessera_protocol::SystemAction::SetPowerMode { mode },
-                "power mode change queued",
-            )
-        }
+        SystemCmd::PowerProfile { name } => (
+            tessera_protocol::SystemAction::SetPowerProfile { name },
+            "power profile change queued",
+        ),
         SystemCmd::Suspend => (tessera_protocol::SystemAction::Suspend, "system suspending"),
         SystemCmd::Reboot => (tessera_protocol::SystemAction::Reboot, "system rebooting"),
         SystemCmd::PowerOff => (
@@ -1680,6 +1680,9 @@ fn format_frame_stats_report(report: &FrameStatsReport) -> String {
          memory: {mem_str} | compositor rss {rss_str}"
     ));
 
+    if host.pressure.is_some() {
+        out.push_str(&format!("\n{}", host.pressure_line()));
+    }
     if let Some(frame) = host.frame_thread {
         out.push_str(&format!(
             "\nframe thread: {} | rt priority {} | nice {}",
@@ -2060,11 +2063,20 @@ fn format_system_status(status: &tessera_protocol::SystemStatus) -> String {
     format!(
         "audio: {volume} ({})\n{microphone}\nnetwork: {network}; wifi: {}; bluetooth: {}{bluetooth_device}\n\
          battery: {battery}; brightness: {brightness}\n\
+         power profile: {} ({}), available: {}, idle inhibited: {}\n\
          do not disturb: {}\
          {audio_outputs}{audio_inputs}",
         if status.muted { "muted" } else { "unmuted" },
         format_optional_switch(status.wifi_enabled),
         format_optional_switch(status.bluetooth_enabled),
+        status.power_profile.name,
+        if status.power.on_battery {
+            "battery"
+        } else {
+            "plugged in"
+        },
+        status.power_profile.available.join(", "),
+        status.idle_inhibited,
         if status.do_not_disturb { "on" } else { "off" },
     )
 }
@@ -2207,6 +2219,8 @@ pub fn requires_session(cli: &Cli) -> bool {
         None
         | Some(
             Command::Run
+            | Command::Previous { .. }
+            | Command::RecordPressure
             | Command::Calc { .. }
             | Command::Completions { .. }
             | Command::Config { .. },

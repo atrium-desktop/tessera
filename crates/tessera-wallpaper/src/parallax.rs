@@ -70,14 +70,22 @@ impl ImagePlane {
             &[u8],
         ) -> Result<optics_gfx::Image, optics_gfx::Error>,
     ) -> Result<(), optics_gfx::Error> {
-        super::update_texture(
+        let needs_upload = self.texture.as_ref().is_none_or(|t| !t.belongs_to(device));
+        if needs_upload {
+            self.source.ensure_pixels_loaded();
+        }
+        let result = super::update_texture(
             &mut self.texture,
             device,
             self.width,
             self.height,
             self.source.poll(now),
             upload,
-        )
+        );
+        if result.is_ok() {
+            self.source.release_static_pixels();
+        }
+        result
     }
 }
 
@@ -150,6 +158,7 @@ pub(super) struct ParallaxScene {
     motion: Motion,
     pointer_active: bool,
     reduced_motion: bool,
+    paused: bool,
 }
 
 pub(super) struct PreparedParallax {
@@ -234,6 +243,7 @@ impl PreparedParallax {
             motion: Motion::new(self.options.transition),
             pointer_active: false,
             reduced_motion: false,
+            paused: false,
         }
     }
 }
@@ -249,7 +259,7 @@ impl ParallaxScene {
 
     pub(super) fn set_pointer(&mut self, position: Option<(f32, f32)>, viewport: (f32, f32)) {
         self.pointer_active = false;
-        if self.reduced_motion || viewport.0 <= 0.0 || viewport.1 <= 0.0 {
+        if self.reduced_motion || self.paused || viewport.0 <= 0.0 || viewport.1 <= 0.0 {
             return;
         }
         let Some((x, y)) = position else {
@@ -276,11 +286,54 @@ impl ParallaxScene {
         }
     }
 
+    pub(super) fn set_paused(&mut self, paused: bool) {
+        if self.paused != paused {
+            self.paused = paused;
+            if paused {
+                self.pointer_active = false;
+            } else {
+                self.motion.last_update = Instant::now();
+            }
+            for layer in &mut self.layers {
+                layer.source.set_paused(paused);
+            }
+        }
+    }
+
+    /// Update motion parameters and layer depths in-place without re-decoding
+    /// or re-uploading any layer textures. Returns `false` if parameters are
+    /// invalid or layer count does not match.
+    pub(super) fn update_tuning(&mut self, options: ParallaxOptions, depths: &[f32]) -> bool {
+        if depths.len() != self.layers.len()
+            || !options.max_shift.is_finite()
+            || !(1.0..=256.0).contains(&options.max_shift)
+            || !(Duration::from_millis(80)..=Duration::from_secs(2)).contains(&options.transition)
+        {
+            return false;
+        }
+        let mut prev = f32::NEG_INFINITY;
+        for &d in depths {
+            if !d.is_finite() || !(0.0..=1.0).contains(&d) || d < prev {
+                return false;
+            }
+            prev = d;
+        }
+        self.max_shift = options.max_shift;
+        self.motion.transition = options.transition;
+        for (layer, &depth) in self.layers.iter_mut().zip(depths.iter()) {
+            layer.depth = depth;
+        }
+        true
+    }
+
     pub(super) fn pointer_active(&self) -> bool {
         self.pointer_active
     }
 
     pub(super) fn next_frame_in(&self) -> Option<Duration> {
+        if self.paused {
+            return None;
+        }
         let layer_deadline = self
             .layers
             .iter()
@@ -303,9 +356,9 @@ impl ParallaxScene {
         dst_h: f32,
     ) {
         let now = Instant::now();
-        if !self.reduced_motion {
-            // Decorative parallax is frozen entirely under reduced motion, so
-            // the follower only ever runs in its ordinary (non-snapping) mode.
+        if !self.reduced_motion && !self.paused {
+            // Decorative parallax is frozen entirely under reduced motion or pause,
+            // so the follower only ever runs in its ordinary (non-snapping) mode.
             self.motion.advance(now);
         }
         for layer in &mut self.layers {

@@ -16,57 +16,32 @@ and avatar configuration.
 Run `tessera-settings power`, or open Settings from the Control Center's ⚙
 button and select **Power Management**.
 
-1. Turn **Automatic idle actions** on or off.
-2. Enable the stages the session should use.
-3. Choose an exact time for each enabled stage. The power settings keep later
-   enabled stages after earlier stages.
-4. Choose the dimmed brightness.
-5. Select **Apply** in the bar that appears at the bottom of the page, or
-   **Revert** to discard the changes.
+1. Choose a profile or duplicate one and give the copy a unique name.
+2. Choose the power source to edit. This only changes the editor tab.
+3. Adjust the enabled timers and brightness. Choose **Custom…** for exact
+   seconds. Leave **Suspend** off for
+   uninterrupted background jobs. The display timer starts at confirmed
+   lock, including a manual lock.
+4. Select **Apply** to save the collection and login profile together.
+   **Revert** discards the draft. Restore recommended values for one or
+   both sources without deleting other profiles.
 
-Turning automatic actions off preserves their configured times. Manual
-locking and lock-before-sleep remain available.
+## Choose a Session Power Profile
 
-## Choose a Session Power Mode
+Open Control Center (`Super+S`) and choose **Power profile**. Select a
+profile for this login. The check mark follows the desktop confirmation.
+The CLI equivalent is `tessera system power-profile energy-saver`.
+Use `tessera system --json` to inspect `power_profile` and
+`idle_inhibited`. Use `tessera system power-profile recommended` to
+return to the shipped work policy if the profile is still present.
 
-Open Control Center (`Super+S`) and click **Stay Awake** (coffee cup) to
-keep the screen on and unlocked. Click it again to return to `balanced`.
-Use `tessera system power-mode secure` to keep the screen on while allowing
-automatic locking. The session supports three modes (ADR-0140).
+With the factory defaults, even a battery-powered laptop keeps running
+after the screen turns off. Check the charge before leaving it unattended.
+Closing the lid, selecting Sleep or reaching a critical battery threshold
+can still trigger host power actions.
 
-| Keep awake | Auto lock | Mode | Behavior after idle |
-|------------|-----------|------|---------------------|
-| off | on | `balanced` | Dim, lock, blank, suspend (the default) |
-| on | on | `secure` | Dim and lock, but the display never blanks |
-| either | off | `awake` | Dim only; nothing locks, blanks, or suspends |
-
-The mode is session-scoped — it resets to `balanced` on the next session — and manual
-locking (`Super+L`) plus lock-before-sleep apply in every mode. Switching
-modes takes effect immediately, without restarting the idle coordinator.
-
-The CLI equivalent is `tessera system power-mode <mode>`.
-
-## Configure the Policy as TOML
-
-Edit `$XDG_CONFIG_HOME/tessera/config.toml`:
-
-```toml
-[idle]
-enabled = true
-dim_after_seconds = 300
-lock_after_seconds = 600
-display_off_after_seconds = 660
-suspend_after_seconds = 1800
-dim_percent = 30
-```
-
-Set an individual timeout to `0` to disable that stage. Enabled timeouts must
-increase in this order: dim, lock, display off, suspend. Display off and
-suspend require a nonzero lock timeout. Saving the file replaces the running
-idle policy without restarting the compositor.
-
-See the [Configuration Reference](../reference/config.md#idle-and-locking)
-for exact bounds and defaults.
+See the [configuration reference](../reference/config.md#idle-and-locking)
+for TOML, exact seconds, bounds and migration.
 
 ## Understand Session Differences
 

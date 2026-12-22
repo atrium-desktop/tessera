@@ -1,155 +1,169 @@
-//! Session power modes: the user-facing policy layered over the staged idle
-//! pipeline (ADR-0140).
-//!
-//! The idle pipeline stays mechanism: four optional stages (dim, lock,
-//! display-off, suspend) whose timers the compositor evaluates and whose
-//! secure actions the [`crate::system`] boundary gates. A power mode is pure
-//! policy: a named set of stages the user has asked to keep **armed** for the
-//! rest of the session. Selectively not arming a stage's
-//! `ext_idle_notification_v1` object expresses "inhibit" without touching the
-//! compositor's inhibitor evaluation, which continues to serve per-surface
-//! and connection-scoped application inhibitors unchanged.
-//!
-//! Modes are session-scoped runtime state, never persisted (the same contract
-//! as the session idle inhibitor they generalize). Manual locking
-//! (`Super+L`) and lock-before-sleep are outside every mode by construction:
-//! they enter the pipeline through `require_lock()`, not through a stage
-//! notification, so no mask can reach them.
+//! Editable, persistent scenario profiles. Only the resolved policy crosses
+//! the coordinator boundary. No named profile has privileged behavior.
+use crate::settings::IdleSettings;
 
-/// One stage of the idle pipeline a mode can choose to keep armed.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum IdleStageSelector {
-    Dim,
-    Lock,
-    DisplayOff,
-    Suspend,
-}
-
-/// A session power mode: which idle stages stay armed.
-///
-/// The mask is derived, never stored: each mode names the stages it keeps so
-/// the mapping is reviewable in one place and impossible to configure into a
-/// state the security boundary rejects. Three modes cover the product's
-/// four-quadrant toggle space: the fourth quadrant ("never blank, never
-/// lock") is unreachable by policy — blanking or suspending an unlocked
-/// session is forbidden — so it projects onto [`PowerMode::Awake`] with the
-/// dim stage as its only idle response.
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
-    serde(rename_all = "snake_case")
+    serde(deny_unknown_fields)
 )]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum PowerMode {
-    /// Full staged policy: dim, lock, display-off, suspend.
-    #[default]
-    Balanced,
-    /// Keep the session awake and unlocked: only dimming remains armed.
-    /// The screen still dims (burn-in and sanity protection); nothing locks,
-    /// powers off, or suspends.
-    Awake,
-    /// Lock on schedule but never blank: the lock stage stays armed while
-    /// display-off and suspend are disarmed, so the session secures itself
-    /// without ever blanking.
-    Secure,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PowerProfile {
+    pub name: String,
+    pub plugged_in: IdleSettings,
+    pub battery: IdleSettings,
 }
 
-impl PowerMode {
-    pub const ALL: [PowerMode; 3] = [PowerMode::Balanced, PowerMode::Awake, PowerMode::Secure];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            PowerMode::Balanced => "balanced",
-            PowerMode::Awake => "awake",
-            PowerMode::Secure => "secure",
+impl PowerProfile {
+    pub fn policy(&self, on_battery: bool) -> IdleSettings {
+        if on_battery {
+            self.battery
+        } else {
+            self.plugged_in
         }
     }
 
-    /// Parse the wire/config name. Unknown names are rejected so a typo can
-    /// never silently select a weaker mode.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "balanced" => PowerMode::Balanced,
-            "awake" => PowerMode::Awake,
-            "secure" => PowerMode::Secure,
-            _ => return None,
-        })
+    pub fn recommended() -> Self {
+        Self {
+            name: "recommended".into(),
+            plugged_in: IdleSettings::default(),
+            battery: IdleSettings {
+                dim_after_seconds: 120,
+                lock_after_seconds: 300,
+                off_after_lock_seconds: 15,
+                dim_percent: 20,
+                ..Default::default()
+            },
+        }
     }
+}
 
-    /// The stages this mode keeps armed. Order follows the pipeline; the
-    /// daemon arms one notification per returned stage.
-    pub fn armed_stages(self) -> &'static [IdleStageSelector] {
-        match self {
-            PowerMode::Balanced => &[
-                IdleStageSelector::Dim,
-                IdleStageSelector::Lock,
-                IdleStageSelector::DisplayOff,
-                IdleStageSelector::Suspend,
-            ],
-            PowerMode::Awake => &[IdleStageSelector::Dim],
-            PowerMode::Secure => &[IdleStageSelector::Dim, IdleStageSelector::Lock],
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PowerProfiles {
+    pub active: String,
+    pub profiles: Vec<PowerProfile>,
+}
+
+impl Default for PowerProfiles {
+    fn default() -> Self {
+        let recommended = PowerProfile::recommended();
+        let mut saver = recommended.clone();
+        saver.name = "energy-saver".into();
+        saver.plugged_in.suspend_after_seconds = 3600;
+        saver.battery.suspend_after_seconds = 900;
+        Self {
+            active: recommended.name.clone(),
+            profiles: vec![recommended, saver],
+        }
+    }
+}
+
+impl PowerProfiles {
+    pub const LIMIT: usize = 32;
+
+    pub fn status(&self, name: &str, on_battery: bool, nested: bool) -> PowerStatus {
+        PowerStatus {
+            name: name.into(),
+            available: self.profiles.iter().map(|p| p.name.clone()).collect(),
+            policy: self
+                .find(name)
+                .or_else(|| self.profiles.first())
+                .map(|p| p.policy(on_battery).effective(nested))
+                .unwrap_or_default(),
         }
     }
 
-    /// Whether this mode still arms the automatic lock stage. This is the
-    /// legacy `idle_inhibited` semantics: modes that disarm the lock stage
-    /// read as "idle inhibited" to chrome built against the old single-bit
-    /// status.
-    pub fn locks_automatically(self) -> bool {
-        self.armed_stages().contains(&IdleStageSelector::Lock)
+    pub fn find(&self, name: &str) -> Option<&PowerProfile> {
+        self.profiles.iter().find(|p| p.name == name)
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.profiles.len() > Self::LIMIT || self.find(&self.active).is_none() {
+            return Err("select an existing power profile (at most 32 profiles)");
+        }
+        for (index, p) in self.profiles.iter().enumerate() {
+            if !valid_name(&p.name)
+                || self.profiles[..index]
+                    .iter()
+                    .any(|other| other.name == p.name)
+            {
+                return Err("power profile names must be unique, trimmed and 1–40 characters long");
+            }
+            p.plugged_in.validate()?;
+            p.battery.validate()?;
+        }
+        Ok(())
+    }
+}
+
+pub fn valid_name(name: &str) -> bool {
+    name.trim() == name
+        && !name.is_empty()
+        && name.chars().count() <= 40
+        && !name.chars().any(char::is_control)
+}
+
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PowerStatus {
+    pub name: String,
+    pub available: Vec<String>,
+    pub policy: IdleSettings,
+}
+
+impl IdleSettings {
+    /// Resolve host ownership before handing a policy to the Wayland client.
+    pub fn effective(mut self, nested: bool) -> Self {
+        if !self.enabled || nested {
+            self.dim_after_seconds = 0;
+            self.off_after_lock_seconds = 0;
+            self.suspend_after_seconds = 0;
+        }
+        if !self.enabled {
+            self.lock_after_seconds = 0;
+        }
+        self
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
-
     #[test]
-    fn mode_names_round_trip() {
-        for mode in PowerMode::ALL {
-            assert_eq!(PowerMode::from_name(mode.as_str()), Some(mode));
-        }
-        assert_eq!(PowerMode::from_name("cinematic"), None);
-    }
-
-    #[test]
-    fn every_mode_arms_an_ordered_unique_stage_set() {
-        for mode in PowerMode::ALL {
-            let stages = mode.armed_stages();
-            assert!(!stages.is_empty(), "{mode:?} arms nothing");
-            let unique: HashSet<_> = stages.iter().collect();
-            assert_eq!(unique.len(), stages.len(), "{mode:?} repeats a stage");
-            // Dim is always first when armed: dimming never follows a
-            // stronger stage in the pipeline order.
-            if let Some(first) = stages.first() {
-                assert!(matches!(first, IdleStageSelector::Dim));
-            }
-        }
-    }
-
-    #[test]
-    fn power_stages_never_outrun_the_lock_stage() {
-        // The pipeline invariant (power stages only behind a confirmed lock)
-        // is preserved mode-side: no mode arms display-off or suspend without
-        // also arming lock.
-        for mode in PowerMode::ALL {
-            let stages = mode.armed_stages();
-            let has_power = stages.contains(&IdleStageSelector::DisplayOff)
-                || stages.contains(&IdleStageSelector::Suspend);
-            let has_lock = stages.contains(&IdleStageSelector::Lock);
-            assert!(
-                !has_power || has_lock,
-                "{mode:?} arms power stages without the lock stage"
+    fn both_sources_keep_work_running_by_default() {
+        let profiles = PowerProfiles::default();
+        profiles.validate().unwrap();
+        let p = profiles.find(&profiles.active).unwrap();
+        for (battery, dim, lock, off, level) in
+            [(false, 300, 600, 30, 30), (true, 120, 300, 15, 20)]
+        {
+            let s = p.policy(battery);
+            assert_eq!(
+                (
+                    s.dim_after_seconds,
+                    s.lock_after_seconds,
+                    s.off_after_lock_seconds,
+                    s.dim_percent,
+                    s.suspend_after_seconds
+                ),
+                (dim, lock, off, level, 0)
             );
         }
     }
-
     #[test]
-    fn legacy_idle_inhibited_mirror_matches_lock_disarm() {
-        assert!(PowerMode::Balanced.locks_automatically());
-        assert!(!PowerMode::Awake.locks_automatically());
-        assert!(PowerMode::Secure.locks_automatically());
+    fn validates_inactive_profiles_and_references() {
+        let mut p = PowerProfiles::default();
+        p.profiles[1].battery.lock_after_seconds = 0;
+        assert!(p.validate().is_err());
+        p.profiles[1] = p.profiles[0].clone();
+        assert!(p.validate().is_err());
+        p.profiles.pop();
+        p.active.clear();
+        assert!(p.validate().is_err());
     }
 }

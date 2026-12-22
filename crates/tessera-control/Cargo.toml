@@ -22,6 +22,7 @@ tessera-protocol.workspace = true
 tessera-telemetry.workspace = true
 tessera-config = { workspace = true }
 tessera-authority = { workspace = true }
+rustix.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 zeroize.workspace = true

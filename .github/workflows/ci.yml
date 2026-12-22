@@ -177,7 +177,7 @@ jobs:
           CC=clang CXX=clang++ python3 -B scripts/dev.py ci-optics "$RUNNER_TEMP/optics"
           sudo meson install --no-rebuild -C "$RUNNER_TEMP/optics/build"
           sudo ldconfig
-          pkg-config --modversion optics-gfx optics-ui optics-text optics-gfx-shaders
+          pkg-config --modversion optics-gfx optics-ui optics-text
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest

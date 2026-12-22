@@ -146,7 +146,7 @@ fit together, see [Architecture](../explanation/architecture.md).
 | [0137](0137-audit-segment-manifest-and-retention.md) | Audit segment manifest and explicit retention (amends [0104](0104-actor-sessions-resource-grants-and-accessibility-adapter.md), [0136](0136-authenticated-bounded-audit-replay-and-storage-guards.md)) | Superseded by [0260](0260-unified-in-memory-observability-event-bus.md) |
 | [0138](0138-the-input-settings-domain.md) | The Input settings domain (amends [0049](0049-standalone-modular-control-center.md), [0056](0056-system-settings-identity-and-boundary.md), [0010](0010-keyboard-pipeline-and-xkbcommon-ownership.md); IPC protocol 31) | Accepted |
 | [0139](0139-animation-effect-placement.md) | Animation effect placement — Optics mechanism, Aegis policy (amends [0029](0029-animation-and-effect-policy.md)) | Accepted |
-| [0140](0140-session-power-modes.md) | Session power modes over the staged idle pipeline (amends [0078](0078-out-of-process-idle-and-session-lock.md)) | Accepted |
+| [0140](0140-session-power-modes.md) | Session power modes over the staged idle pipeline (amends [0078](0078-out-of-process-idle-and-session-lock.md)) | Superseded by [0336](0336-power-profiles.md) |
 | [0141](0141-locker-broadcasts-the-logind-session-lock-boundary.md) | The locker broadcasts the logind session-lock boundary | Accepted |
 | [0142](0142-layered-glass-backdrop-compositor.md) | Layered glass — the backdrop compositor owns the frost→glass nesting (amends [0094](0094-liquid-glass-lens-model-and-full-resolution-capture.md)) | Superseded by [0143](0143-explicit-offscreen-composition-dag.md) |
 | [0143](0143-explicit-offscreen-composition-dag.md) | Explicit offscreen composition DAG for cumulative layers (supersedes [0142](0142-layered-glass-backdrop-compositor.md)) | Superseded by [0213](0213-flat-chrome-and-removal-of-the-status-hud.md) |
@@ -342,3 +342,5 @@ fit together, see [Architecture](../explanation/architecture.md).
 | [0333](0333-live-miracast-output-control.md) | Per-output cadence and live Miracast rate control | Accepted |
 | [0334](0334-capture-stream-demand.md) | In-place demand changes for capture streams | Accepted |
 | [0335](0335-live-capture-feedback.md) | One live encoder contract and measured sender latency | Accepted |
+| [0336](0336-power-profiles.md) | Named power profiles and a lock-relative display deadline | Accepted |
+| [0337](0337-previous-session.md) | Previous session diagnosis from outside the compositor | Accepted |

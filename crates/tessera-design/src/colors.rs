@@ -134,9 +134,16 @@ impl ProductColors {
             application_border: border(if light { 32 } else { 42 }),
             application_surface_hover: ink.with_alpha(if light { 12 } else { 24 }),
             application_surface_active: accent.with_alpha(if light { 44 } else { 56 }),
-            slider_track: opaque(s.border),
+            slider_track: if high {
+                opaque(s.border)
+            } else {
+                opaque(s.pressed)
+            },
             slider_fill: accent,
-            slider_knob: opaque(s.accent.on_solid),
+            // Optics draws the slider knob with no outline or shadow, so the
+            // knob must contrast directly with the card behind it rather than
+            // borrowing `on_solid` (black in dark mode, white in light mode).
+            slider_knob: if light { accent } else { text },
             card_surface: opaque(s.control),
             modal_scrim: if light {
                 ink.with_alpha(104)
@@ -204,7 +211,7 @@ impl ControlCenterColors {
             scheme: design.scheme,
             background: c.application_surface,
             surface: opaque(s.surface),
-            surface_recessed: opaque(s.recessed),
+            surface_recessed: opaque(s.control),
             border: c.panel_border,
             tile_border_width: if design.contrast == Contrast::High {
                 1.
@@ -365,11 +372,7 @@ impl SettingsColors {
             switch_track: edge,
             switch_track_hover: edge.lerp(c.application_text, 0.12),
             slider_track: c.slider_track,
-            slider_knob: if light {
-                c.application_accent
-            } else {
-                c.application_text
-            },
+            slider_knob: c.slider_knob,
             scrollbar_thumb: c.application_text.with_alpha(60),
             warning: opaque(s.warning),
             critical: c.critical,
@@ -614,6 +617,43 @@ mod tests {
             assert_eq!(colors.surface.components().3, 255);
             assert_eq!(colors.surface_recessed.components().3, 255);
             assert_eq!(colors.selection_surface.components().3, 255);
+            // Slider knobs have no outline or shadow, so they must contrast
+            // clearly with the tile surface they sit on in both schemes.
+            assert!(
+                rgb(colors.control_knob).contrast_ratio(rgb(colors.surface_recessed)) >= 3.0,
+                "{:?} knob {:?} lacks contrast against tile {:?}",
+                colors.scheme,
+                colors.control_knob,
+                colors.surface_recessed
+            );
+        }
+        // Dark tiles lift above the sheet; light tiles step down from the sheet.
+        assert!(rgb(dark.surface_recessed).luminance() > rgb(dark.surface).luminance());
+        assert!(rgb(light.surface_recessed).luminance() < rgb(light.surface).luminance());
+
+        // Every bundled preset must preserve knob contrast and off-switch knob
+        // contrast in both schemes and contrast modes.
+        for name in std::iter::once("default").chain(tessera_theme::PRESETS.iter().map(|p| p.0)) {
+            let loaded = tessera_theme::builtin(name).unwrap();
+            for scheme in [ColorScheme::Dark, ColorScheme::Light] {
+                for contrast in [Contrast::Normal, Contrast::High] {
+                    let prefs = tessera_desktop::settings::DesktopPreferences {
+                        color_scheme: scheme,
+                        contrast,
+                        ..Default::default()
+                    };
+                    let cc = Design::from_theme(&prefs, Some(loaded)).control_center_colors();
+                    assert!(
+                        rgb(cc.control_knob).contrast_ratio(rgb(cc.surface_recessed)) >= 3.0,
+                        "{name} {scheme:?} {contrast:?} slider knob lacks contrast"
+                    );
+                    let min_text = if contrast == Contrast::High { 7.0 } else { 4.5 };
+                    assert!(
+                        rgb(cc.text_muted).contrast_ratio(rgb(cc.surface_recessed)) >= min_text,
+                        "{name} {scheme:?} {contrast:?} off-switch knob lacks contrast"
+                    );
+                }
+            }
         }
     }
 

@@ -4,14 +4,12 @@
 
 #include "material_frame.h"
 #include "material_observe.h"
+#include "material_push.h"
 #include <tessera/material/frosted.h>
 
 #include <optics/gfx/compute.h>
 #include <optics/gfx/profile.h>
 #include <optics/gfx/vulkan.h>
-
-/* Generated push block and module descriptor (optics-sc, ADR-0197). */
-#include "frosted.comp.shader.h"
 
 #include <math.h>
 #include <stdalign.h>
@@ -36,8 +34,8 @@ typedef struct frosted_filter_slot {
 struct tessera_material_frosted_filter {
     atomic_uint ref_count;
     optics_gfx_device *device;
-    tessera_material__pipeline frosted_pipelines[2];
-    tessera_material__pipeline clear_pipelines[2];
+    optics_gfx_compute_pipeline *frosted_pipelines[2];
+    optics_gfx_compute_pipeline *clear_pipelines[2];
     frosted_filter_slot slots[OPTICS_GFX_MAX_FRAMES_IN_FLIGHT];
 };
 
@@ -81,8 +79,8 @@ void tessera_material_frosted_filter_release(tessera_material_frosted_filter *fi
         tessera_material__slab_release(&filter->slots[i].slab);
     }
     for (int i = 0; i < 2; ++i) {
-        tessera_material__pipeline_release(&filter->frosted_pipelines[i]);
-        tessera_material__pipeline_release(&filter->clear_pipelines[i]);
+        optics_gfx_compute_pipeline_release(filter->frosted_pipelines[i]);
+        optics_gfx_compute_pipeline_release(filter->clear_pipelines[i]);
     }
     optics_gfx_device_free(device, &(optics_gfx_device_free_opts){
                                        .type = OPTICS_GFX_TYPE_DEVICE_FREE_OPTS,
@@ -226,13 +224,13 @@ static void frosted_plan_record(void *raw, VkCommandBuffer cmd) {
 
     /* Full clear on first use or when the slab origin moved; otherwise only
      * what the previous submission drew and what this one will draw. */
-    const tessera_material__pipeline *clear = &filter->clear_pipelines[cls];
+    optics_gfx_compute_pipeline *clear = filter->clear_pipelines[cls];
     if (p->clear_full) {
         tessera_material__clear_regions(
             &(tessera_material__clear_opts){.cmd = cmd, .pipeline = clear, .image = p->output});
-        if (clear->pipeline)
+        if (clear)
             tessera_material__barrier_compute_write_to_read_write(cmd, out_vk);
-    } else if (clear->pipeline) {
+    } else if (clear) {
         tessera_material__clear_regions(
             &(tessera_material__clear_opts){.cmd = cmd,
                                            .pipeline = clear,
@@ -251,7 +249,7 @@ static void frosted_plan_record(void *raw, VkCommandBuffer cmd) {
             tessera_material__barrier_compute_write_to_read_write(cmd, out_vk);
     }
 
-    if (p->group_count > 0 && filter->frosted_pipelines[cls].pipeline) {
+    if (p->group_count > 0 && filter->frosted_pipelines[cls]) {
         const uint32_t out_w = (uint32_t)optics_gfx_image_width(p->output);
         const uint32_t out_h = (uint32_t)optics_gfx_image_height(p->output);
         for (uint32_t i = 0; i < p->current_count; ++i) {
@@ -294,7 +292,7 @@ static void frosted_plan_record(void *raw, VkCommandBuffer cmd) {
             uint32_t gy = tessera_material_groups(reg->height);
             optics_gfx_compute_dispatch(
                 &(optics_gfx_compute_dispatch_opts){.cmd = cmd,
-                                                    .pipeline = filter->frosted_pipelines[cls].pipeline,
+                                                    .pipeline = filter->frosted_pipelines[cls],
                                                     .push_constants = &pc,
                                                     .push_bytes = sizeof(pc),
                                                     .group_x = gx,
@@ -444,8 +442,6 @@ tessera_material_frosted_filter_apply(tessera_material_frosted_filter *filter,
     tessera_material_deferred_pass pass = TESSERA_MATERIAL_DEFERRED_PASS_INIT;
     pass.output = slot->slab.image;
     pass.label = "material.frosted";
-    pass.module = tessera_material__pipeline_module(&filter->frosted_pipelines[plan.is16f ? 1 : 0],
-                                                   &filter->clear_pipelines[plan.is16f ? 1 : 0]);
     pass.inputs[0] = desc->input;
     pass.inputs[1] = desc->blurred_input;
     pass.input_count = 2;

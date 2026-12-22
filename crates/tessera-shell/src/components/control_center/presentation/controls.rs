@@ -78,8 +78,97 @@ impl ControlCenter {
             Page::Wifi => self.render_wifi_detail_view(f, body, i18n, out),
             Page::Bluetooth => self.render_bluetooth_detail_view(f, body, i18n, out),
             Page::Sound => self.render_audio_detail_view(f, body, i18n, out),
+            Page::Profiles => self.render_profiles(f, body, i18n, out),
             Page::Cast => self.render_cast_detail_view(f, body, i18n, out),
         }
+    }
+
+    fn render_profiles(
+        &mut self,
+        f: &mut Frame,
+        area: Rect,
+        i18n: &Localizer,
+        out: &mut ChromeEvents,
+    ) {
+        use super::detail::{DetailHeaderOpts, render_action_pill, render_detail_header};
+        let hud = self.panel_colors();
+        let scale = self.design.typography;
+        let original = f.theme();
+        f.set_theme(themes::hud(&hud));
+        f.place(
+            "control-center-profiles-detail",
+            &chrome_place(area, transparent()),
+            |f| {
+                f.column()
+                    .with_opts(&LayoutOpts {
+                        width: area.w,
+                        height: area.h,
+                        gap: 10.,
+                        cross: Align::Stretch,
+                        ..Default::default()
+                    })
+                    .show(|f| {
+                        let header = render_detail_header(
+                            f,
+                            area.w,
+                            DetailHeaderOpts {
+                                back_id: "profiles-back",
+                                back_label: i18n.text(Message::Back),
+                                title: i18n.text(Message::PowerSession),
+                                refresh: None,
+                                power: None,
+                            },
+                            &hud,
+                            scale,
+                        );
+                        if header.back_clicked {
+                            self.show_page(Page::Main, out);
+                        }
+                        f.flex(1.);
+                        f.scroll("power-profiles-scroll", |f| {
+                            f.column()
+                                .with_opts(&LayoutOpts {
+                                    width: area.w,
+                                    gap: 6.,
+                                    ..Default::default()
+                                })
+                                .show(|f| {
+                                    let profile = &self.status.power_profile;
+                                    for (index, name) in profile.available.iter().enumerate() {
+                                        let active = *name == profile.name;
+                                        let label = if active {
+                                            format!("✓  {name}")
+                                        } else {
+                                            name.clone()
+                                        };
+                                        if render_action_pill(
+                                            f,
+                                            &format!("profile-{index}"),
+                                            &label,
+                                            area.w,
+                                            if active {
+                                                hud.selection_surface
+                                            } else {
+                                                hud.surface_recessed
+                                            },
+                                            if active { hud.accent_text } else { hud.text },
+                                            &hud,
+                                            scale,
+                                        ) && !active
+                                        {
+                                            out.system_actions.push(
+                                                SystemAction::SetPowerProfile {
+                                                    name: name.clone(),
+                                                },
+                                            );
+                                        }
+                                    }
+                                });
+                        });
+                    });
+            },
+        );
+        f.set_theme(original);
     }
 
     /// The main page. Toggles, faders, and now playing scroll when a short
@@ -283,27 +372,20 @@ impl ControlCenter {
                     }
                 }
                 f.col_span(span);
-                let awake = status.power_mode == PowerMode::Awake;
-                let coffee = render_compact_quick_toggle_tile(
+                let profiles = render_compact_quick_toggle_tile(
                     f,
-                    "control-center-awake",
-                    i18n.text(Message::PowerModeAwake),
-                    Glyph::Coffee.id(),
-                    awake,
+                    "control-center-profiles",
+                    i18n.text(Message::PowerProfile),
+                    Glyph::BatteryCharging.id(),
+                    false,
                     (compact, TILE_H),
                     hud,
                 );
-                if coffee.clicked {
-                    out.system_actions.push(SystemAction::SetPowerMode {
-                        mode: if awake {
-                            PowerMode::Balanced
-                        } else {
-                            PowerMode::Awake
-                        },
-                    });
+                if profiles.clicked {
+                    next_page = Some(Page::Profiles);
                 }
-                if coffee.hovered {
-                    hovered = Some((Tip::Awake, coffee.rect));
+                if profiles.hovered {
+                    hovered = Some((Tip::Profiles, profiles.rect));
                 }
 
                 f.col_span(span);

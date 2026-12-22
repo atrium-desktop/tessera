@@ -27,7 +27,9 @@ pub(super) struct ModelLayer {
     /// submission; replacing a single per-slot target here would destroy an
     /// image while recorded GPU commands still reference it.
     depth_by_slot: Vec<Vec<Target>>,
-    started: Instant,
+    elapsed: f32,
+    last_tick: Instant,
+    paused: bool,
 }
 
 impl ModelLayer {
@@ -75,8 +77,21 @@ impl ModelLayer {
             material,
             bounds,
             depth_by_slot: Vec::new(),
-            started: Instant::now(),
+            elapsed: 0.0,
+            last_tick: Instant::now(),
+            paused: false,
         })
+    }
+
+    pub(super) fn set_paused(&mut self, paused: bool) {
+        if self.paused != paused {
+            let now = Instant::now();
+            if !self.paused {
+                self.elapsed += now.duration_since(self.last_tick).as_secs_f32();
+            }
+            self.last_tick = now;
+            self.paused = paused;
+        }
     }
 
     pub(super) fn draw(
@@ -108,7 +123,12 @@ impl ModelLayer {
         };
         let depth = &self.depth_by_slot[slot][target_index];
 
-        let elapsed = self.started.elapsed().as_secs_f32();
+        let now = Instant::now();
+        if !self.paused {
+            self.elapsed += now.duration_since(self.last_tick).as_secs_f32();
+            self.last_tick = now;
+        }
+        let elapsed = self.elapsed;
         let aspect = surface_size.0 as f32 / surface_size.1.max(1) as f32;
         let half_diag = self.bounds.half_diagonal().max(0.001);
         let center = self.bounds.center();

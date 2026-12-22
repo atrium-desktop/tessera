@@ -58,9 +58,10 @@ user-visible.
 | Motion purity | `cargo clippy -p tessera-shell --all-targets` | ADR-0174: `f32::exp`/`f64::exp` are `disallowed-methods` in `crates/tessera-shell/clippy.toml`; only `widgets::motion` may opt out | Yes (full-workspace clippy) |
 
 The CI column reflects `.github/workflows/ci.yml`. Every mechanical gate runs in CI.
-Native crates compile their shaders in `build.rs` (ADR-0282), so the build
-machine needs `optics-sc`, `slangc` and `spirv-val`; the full-workspace CI
-installs the pinned Slang release and SPIRV-Tools.
+Native crates compile their shaders in `build.rs` directly to validated
+Vulkan 1.3 SPIR-V (Optics ADR-0210), so the build machine needs `slangc` and
+`spirv-val`; the full-workspace CI installs the pinned Slang release and
+SPIRV-Tools.
 
 ### Gate B: Reasoning Gates (Reviewer-Verified)
 

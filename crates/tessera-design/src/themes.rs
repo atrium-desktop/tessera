@@ -110,10 +110,11 @@ pub fn hud(colors: &crate::ControlCenterColors) -> Theme {
         .with_scrollbar_width(5.0)
         .with_scrollbar_radius(2.5)
         // Thumb-only bar: no permanent track strip. The rest state borrows
-        // the gauge-track hue; dragging uses the shared accent.
+        // muted ink so it stays legible over both lifted and recessed cards;
+        // dragging uses the shared accent.
         .with_scrollbar_track_color(Color::TRANSPARENT)
-        .with_scrollbar_thumb_color(colors.control_track.with_alpha(80))
-        .with_scrollbar_thumb_hover_color(colors.control_track.with_alpha(130))
+        .with_scrollbar_thumb_color(colors.text_muted.with_alpha(96))
+        .with_scrollbar_thumb_hover_color(colors.text_muted.with_alpha(150))
         .with_scrollbar_thumb_active_color(colors.accent.with_alpha(170))
 }
 

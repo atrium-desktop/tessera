@@ -49,7 +49,12 @@ impl Dock {
         }
     }
 
-    pub(super) fn reanchor_app_menu(&mut self, tiles: &[Tile], icon_rects: &[Rect]) -> bool {
+    pub(super) fn reanchor_app_menu(
+        &mut self,
+        tiles: &[Tile],
+        icon_rects: &[Rect],
+        disp: (f32, f32),
+    ) -> bool {
         if self.app_menu.is_open() {
             if let Some((index, _)) = self
                 .menu_tile
@@ -58,16 +63,27 @@ impl Dock {
             {
                 self.app_menu.set_owner(icon_rects[index]);
             } else {
+                if let Some(envelope) = self.app_menu.damage_bounds(disp) {
+                    Self::record_menu_damage(&mut self.menu_damage_rect, envelope);
+                }
+                self.menu_retire_frames = 5;
                 self.app_menu.dismiss();
                 self.menu_tile = None;
+                self.menu_last_envelope = None;
                 return true;
             }
         }
         false
     }
 
-    pub(super) fn dismiss_expanded_autohide(&mut self) -> bool {
+    pub(super) fn dismiss_expanded_autohide(&mut self, disp: (f32, f32)) -> bool {
         let had_menu = self.app_menu.is_open();
+        if had_menu {
+            if let Some(envelope) = self.app_menu.damage_bounds(disp) {
+                Self::record_menu_damage(&mut self.menu_damage_rect, envelope);
+            }
+            self.menu_retire_frames = 5;
+        }
         if self.press.as_ref().is_some_and(|p| p.dragging) {
             self.drag_retire_frames = 5;
         }
@@ -710,6 +726,9 @@ impl Dock {
 
         if right_pressed
             && self.press.is_none()
+            && !self
+                .last_display
+                .is_some_and(|disp| self.app_menu.contains(cursor.x, cursor.y, disp))
             && let Some(i) = hit
         {
             self.dock_interacted = true;

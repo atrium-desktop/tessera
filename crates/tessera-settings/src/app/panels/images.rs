@@ -63,18 +63,22 @@ impl Loader {
         ) {
             return;
         }
-        let source = host
-            .snapshot()
-            .and_then(|s| s.wallpaper.source.as_deref())
-            .filter(|s| Path::new(s).is_absolute());
-        if self
-            .requested
-            .as_ref()
-            .is_some_and(|prev| prev.as_deref() == source)
-        {
+        let source = host.snapshot().and_then(|s| {
+            use tessera_desktop::settings::WallpaperMode;
+            let raw = match s.wallpaper.mode {
+                WallpaperMode::Image => s.wallpaper.source.as_deref(),
+                WallpaperMode::ThreeD => s.wallpaper.background.as_deref(),
+                WallpaperMode::Parallax => s.wallpaper.layers.first().map(|l| l.path.as_str()),
+                WallpaperMode::Video => None,
+            }?;
+            let resolved = super::wallpaper::resolve_path(raw);
+            resolved
+                .is_absolute()
+                .then(|| resolved.to_string_lossy().into_owned())
+        });
+        if self.requested.as_ref() == Some(&source) {
             return;
         }
-        let source = source.map(str::to_owned);
         self.requested = Some(source.clone());
         let tx = self.tx.clone();
         std::thread::spawn(move || {

@@ -70,7 +70,7 @@ static void record(optics_gfx_encoder *encoder, float scale, void *user) {
         const optics_gfx_geometry cell =
             optics_gfx_geom_rect((optics_gfx_rect){8.0f + 6.0f * i, 8, 6, 8});
         const optics_gfx_brush ink =
-            optics_gfx_brush_solid(optics_gfx_color_rgba_premul(level, level, level, 255));
+            optics_gfx_brush_solid(optics_gfx_color_rgba(level, level, level, 255));
         optics_gfx_encoder_draw_geometry(
             encoder, &(optics_gfx_encoder_draw_geometry_opts){.geom = &cell, .brush = &ink});
     }

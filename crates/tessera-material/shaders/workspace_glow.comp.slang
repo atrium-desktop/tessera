@@ -3,10 +3,7 @@
 // Domains (ADR-0315). Dispatched only over four disjoint border strips
 // (top, bottom, left, right) so interior pixels incur zero compute or overdraw.
 
-#ifdef TESSERA_MATERIAL_STORAGE_RGBA16F
-#define OPTICS_GFX_BINDLESS_STORAGE_RGBA16F
-#endif
-#include "optics/gfx/shaders/optics_gfx_bindless.slang"
+#include "bindless.slang"
 
 struct WorkspaceGlowPush {
     uint output_handle;
@@ -102,5 +99,5 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
     float dither = (ign(screen_pos) - 0.5) * (1.0 / 255.0);
     float a = saturate(alpha + dither * step(0.001, alpha));
     // Premultiplied alpha for direct compositing onto Primary.
-    optics_gfx_bindless_store(pc.output_handle, dst, float4(rgb * a, a));
+    bindless_store(pc.output_handle, dst, float4(rgb * a, a));
 }

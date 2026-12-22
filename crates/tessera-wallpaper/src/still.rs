@@ -6,7 +6,7 @@
 //! decode, so consumers always see uniformly-sized buffers and can pass
 //! them straight to `optics_gfx::Image::from_bytes`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use tessera_image::{AnimFrame, ImageFormat, RgbaImage};
@@ -34,6 +34,10 @@ const MAX_RETAINED_FRAMES: usize = 512;
 pub(super) struct StillSource {
     /// Full-canvas BGRA8 frames. Static images have exactly one entry.
     frames: Vec<Frame>,
+    /// Original disk path for static single-frame images so CPU pixel buffers
+    /// can be reclaimed after GPU upload and lazily re-decoded only if a
+    /// different GPU device ever needs them.
+    source_path: Option<PathBuf>,
     width: u32,
     height: u32,
     /// Index of the frame currently on display.
@@ -42,6 +46,8 @@ pub(super) struct StillSource {
     last_advance: Instant,
     /// Bumped each time `current` changes, so the wrapper can re-upload.
     r#gen: u64,
+    /// Freezes animated GIF/WebP playback while occluded, locked, or saving power.
+    paused: bool,
 }
 
 struct Frame {
@@ -58,20 +64,60 @@ impl StillSource {
                 pixels: vec![0, 0, 0, 0],
                 duration: FOREVER,
             }],
+            source_path: None,
             width: 1,
             height: 1,
             current: 0,
             last_advance: Instant::now(),
             r#gen: 0,
+            paused: false,
         }
     }
 
     pub(super) fn load(path: &Path) -> Result<Self, Error> {
         let bytes = std::fs::read(path).map_err(|e| Error::Open(path.to_path_buf(), e))?;
-        match tessera_image::detect_format(&bytes) {
-            Some(ImageFormat::Gif) => Self::load_gif(path, &bytes),
-            Some(ImageFormat::Webp) => Self::load_webp(path, &bytes),
-            _ => Self::load_static_bytes(&bytes, path),
+        let mut source = match tessera_image::detect_format(&bytes) {
+            Some(ImageFormat::Gif) => Self::load_gif(path, &bytes)?,
+            Some(ImageFormat::Webp) => Self::load_webp(path, &bytes)?,
+            _ => Self::load_static_bytes(&bytes, path)?,
+        };
+        if source.frames.len() == 1 {
+            source.source_path = Some(path.to_path_buf());
+        }
+        Ok(source)
+    }
+
+    pub(super) fn set_paused(&mut self, paused: bool) {
+        if self.paused != paused {
+            self.paused = paused;
+            if !paused {
+                self.last_advance = Instant::now();
+            }
+        }
+    }
+
+    /// Reclaim the CPU pixel buffer for a single-frame disk-backed static
+    /// image once it has been uploaded to the GPU.
+    pub(super) fn release_static_pixels(&mut self) {
+        if self.frames.len() == 1
+            && self.source_path.is_some()
+            && self.frames[0].pixels.len() > 4096
+        {
+            self.frames[0].pixels = Vec::new();
+        }
+    }
+
+    /// Ensure the current frame's CPU pixels are resident before a GPU upload.
+    pub(super) fn ensure_pixels_loaded(&mut self) {
+        if self.frames.len() == 1
+            && self.frames[0].pixels.is_empty()
+            && let Some(path) = self.source_path.clone()
+            && let Ok(reloaded) = Self::load(&path)
+            && reloaded.width == self.width
+            && reloaded.height == self.height
+            && let Some(frame) = reloaded.frames.into_iter().next()
+        {
+            self.frames[0].pixels = frame.pixels;
         }
     }
 
@@ -90,11 +136,13 @@ impl StillSource {
                 pixels,
                 duration: FOREVER,
             }],
+            source_path: None,
             width: w,
             height: h,
             current: 0,
             last_advance: Instant::now(),
             r#gen: 0,
+            paused: false,
         }
     }
 
@@ -117,11 +165,13 @@ impl StillSource {
                     pixels,
                     duration: FOREVER,
                 }],
+                source_path: None,
                 width: w,
                 height: h,
                 current: 0,
                 last_advance: Instant::now(),
                 r#gen: 0,
+                paused: false,
             });
         }
         Self::from_animation(path, raw, w, h, "WebP")
@@ -143,11 +193,13 @@ impl StillSource {
         let frames = composite_frames(raw, canvas_w, canvas_h);
         Ok(StillSource {
             frames,
+            source_path: None,
             width: canvas_w,
             height: canvas_h,
             current: 0,
             last_advance: Instant::now(),
             r#gen: 0,
+            paused: false,
         })
     }
 }
@@ -266,7 +318,7 @@ impl Source for StillSource {
     }
 
     fn poll(&mut self, now: Instant) -> (&[u8], u64) {
-        if self.frames.len() > 1 {
+        if self.frames.len() > 1 && !self.paused {
             // Advance zero or more times if we have fallen behind (e.g.
             // after a compositor stall). Each iteration consumes exactly
             // one frame's duration from the wall-clock debt.
@@ -284,7 +336,7 @@ impl Source for StillSource {
     }
 
     fn next_frame_in(&self) -> Option<Duration> {
-        (self.frames.len() > 1).then(|| {
+        (self.frames.len() > 1 && !self.paused).then(|| {
             self.frames[self.current]
                 .duration
                 .saturating_sub(self.last_advance.elapsed())
@@ -327,6 +379,29 @@ mod tests {
         assert_eq!(frame.len(), 4 * 2 * 4);
         // Red pixel (255,0,0,255) in RGBA → BGRA byte order (0,0,255,255).
         assert_eq!(&frame[0..4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn static_image_releases_cpu_pixels_and_lazily_reloads_on_demand() {
+        // 64x64 RGBA = 16384 bytes (> 4096 threshold).
+        let rgba = vec![42u8; 64 * 64 * 4];
+        let png = write_png(64, 64, &rgba);
+        let dir = tempfile_dir();
+        let path = dir.join("large.png");
+        std::fs::write(&path, &png).unwrap();
+        let mut s = StillSource::load(&path).expect("decode png");
+        assert_eq!(s.frames[0].pixels.len(), 64 * 64 * 4);
+        s.release_static_pixels();
+        assert!(
+            s.frames[0].pixels.is_empty(),
+            "CPU pixels should be reclaimed after GPU upload"
+        );
+        s.ensure_pixels_loaded();
+        assert_eq!(
+            s.frames[0].pixels.len(),
+            64 * 64 * 4,
+            "CPU pixels should reload lazily if another device needs them"
+        );
     }
 
     #[test]

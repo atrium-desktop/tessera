@@ -125,7 +125,7 @@ persistent compositor settings.
 | `tessera system wifi <on\|off>` | Enable or disable Wi-Fi. |
 | `tessera system bluetooth <on\|off>` | Enable or disable the Bluetooth adapter (ADR-0175). |
 | `tessera system do-not-disturb <on\|off>` | Enable or disable notification suppression. |
-| `tessera system power-mode <balanced\|awake\|secure>` | Select the session power mode (ADR-0140): which idle stages stay armed. Session-scoped; not persisted. |
+| `tessera system power-profile <name>` | Select a configured power profile for this session. |
 | `tessera system suspend` | Suspend the system through logind. |
 | `tessera system reboot` | Reboot the system through logind. |
 | `tessera system power-off` | Power off the system through logind. |
@@ -138,6 +138,8 @@ Control acknowledgments mean the action was queued. Run
 | Command | Result |
 |---------|--------|
 | `tessera doctor` | Run an instant live health check against the compositor session (frame timing percentiles, stalls, untracked retry storms, recent multi-vblank gaps, and frame-thread realtime scheduling; ADR-0329). |
+| `tessera doctor --previous [--evidence PATH]` | Read the last completed tessera.service invocation in this boot's 24-hour window. Works without a socket. Use `--json` for termination, confidence, observations, gaps and available samples (ADR-0337). |
+| `tessera doctor --record` | From a TTY, sample the current service once per second until process exit or Ctrl+C. Keep up to 300 private samples. Requires a running systemd user service. |
 | `tessera diagnose [stutter\|direct-scanout\|pacing\|full] [--duration <1..=60>] [--facets <CSV>] [--out <PATH>]` | Arm the compositor's zero-overhead-when-off native Flight Recorder with a bounded fail-closed lease (default 10 s), capture live multi-facet binary events without restarting the session, run native Rust root-cause analyzers, and optionally write the full JSON diagnostic bundle to `--out` (ADR-0329). |
 
 ## Interaction Domain Commands

@@ -11,6 +11,7 @@ mod power;
 mod privacy;
 mod sound;
 mod users;
+mod wallpaper;
 
 pub(crate) use about::AboutModule;
 pub(crate) use accessibility::AccessibilityModule;
@@ -23,3 +24,4 @@ pub(crate) use power::PowerModule;
 pub(crate) use privacy::PrivacyModule;
 pub(crate) use sound::SoundModule;
 pub(crate) use users::UsersModule;
+pub(crate) use wallpaper::WallpaperModule;

@@ -43,8 +43,9 @@ wayland-protocols.workspace = true
 tessera-image.workspace = true
 tessera-avatar = { workspace = true, features = ["persona"] }
 tessera-dbus.workspace = true
-# Settings reads the bundled fallback image only.
-tessera-wallpaper.workspace = true
+# Settings renders live WYSIWYG wallpaper previews (image, video, 3D, parallax)
+# and reads the bundled fallback image.
+tessera-wallpaper = { workspace = true, features = ["renderer"] }
 
 [build-dependencies]
 pkg-config.workspace = true

@@ -1,11 +1,8 @@
 // liquid_glass.comp.slang
 // Analytic liquid-glass compositor — convex-lens model (ADR-0063, ADR-0148, ADR-0156).
 
-#ifdef TESSERA_MATERIAL_STORAGE_RGBA16F
-#define OPTICS_GFX_BINDLESS_STORAGE_RGBA16F
-#endif
-#include "optics/gfx/shaders/optics_gfx_bindless.slang"
-#include "optics/gfx/shaders/optics_gfx_sdf.slang"
+#include "bindless.slang"
+#include "sdf.slang"
 
 struct GlassBody {
     float4 shape0;
@@ -54,8 +51,7 @@ struct LiquidGlassPush {
     float slab_origin_y;
     float capture_width;
     float capture_height;
-    /* Device addresses, stated as pointers: optics-sc reflects each as a
-     * uint64_t in the generated C struct, so neither side retypes the split. */
+    /* Device addresses (uint64_t on the host). */
     GlassBody* bodies; /* body table, rows of GlassBody */
     uint* ids;         /* this region's body ids, in source-over order */
     uint id_count;
@@ -74,6 +70,7 @@ struct LiquidGlassPush {
     float policy_curvature;
     float contact_ao;
     float ambient_fresnel;
+    float _pad;
 };
 [[vk::push_constant]] LiquidGlassPush pc;
 
@@ -89,7 +86,7 @@ uint body_id(uint index)
 
 float4 sample_image(uint handle, float2 uv)
 {
-    return optics_gfx_bindless_sample_level(
+    return bindless_sample_level(
         handle,
         pc.sampler_handle,
         clamp(uv, float2(0.0), float2(1.0)),
@@ -99,9 +96,9 @@ float4 sample_image(uint handle, float2 uv)
 
 void store_source_over(uint2 pixel, float4 source)
 {
-    uint handle = NonUniformResourceIndex(optics_gfx_bindless_slot(pc.output_handle));
-    float4 destination = optics_gfx_bindless_storage[handle][pixel];
-    optics_gfx_bindless_storage[handle][pixel] = source + destination * (1.0 - source.a);
+    uint handle = NonUniformResourceIndex(bindless_slot(pc.output_handle));
+    float4 destination = bindless_storage[handle][pixel];
+    bindless_storage[handle][pixel] = source + destination * (1.0 - source.a);
 }
 
 float2 squircle_centre(float4 bounds)
@@ -117,14 +114,14 @@ float2 squircle_half(float4 bounds)
 
 float squircle_sdf(float2 p, float4 bounds, float requested_radius, float curvature)
 {
-    return optics_gfx_sdf_rrect(p - squircle_centre(bounds), squircle_half(bounds),
+    return sdf_rrect(p - squircle_centre(bounds), squircle_half(bounds),
                                 float4(requested_radius), curvature);
 }
 
 float smooth_union(float a, float b, float radius)
 {
     float h;
-    return optics_gfx_smooth_union(float2(a, b), radius, h);
+    return sdf_smooth_union(float2(a, b), radius, h);
 }
 
 float smin_cubic(float a, float b, float k)
@@ -166,7 +163,7 @@ float3 beak_sample(float2 p, GlassBody b, float aa)
     float v_c = height - reach;
     float2 q = float2(uv.x, uv.y - v_c);
     float2 rot = float2(q.x + q.y, -q.x + q.y) * 0.70710678f;
-    float3 sr = optics_gfx_sdf_rrect_sample(rot, float2(s, s), float4(r_tip), 0.0f, aa);
+    float3 sr = sdf_rrect_sample(rot, float2(s, s), float4(r_tip), 0.0f, aa);
     float2 guv = float2(sr.y - sr.z, sr.y + sr.z) * 0.70710678f;
     float2 g;
     if (b.beak_side == 1u) {
@@ -198,14 +195,14 @@ float glass_sdf(float2 p, GlassBody b)
 float2 glass_normal(float2 p, GlassBody b, float aa)
 {
     float cur = b.curvature;
-    float3 s0 = optics_gfx_sdf_rrect_sample(p - squircle_centre(b.shape0), squircle_half(b.shape0),
+    float3 s0 = sdf_rrect_sample(p - squircle_centre(b.shape0), squircle_half(b.shape0),
                                             float4(b.radius0), cur, aa);
     float d = s0.x;
     float2 g = s0.yz;
     if (b.shape_count > 1u) {
-        float3 s1 = optics_gfx_sdf_rrect_sample(p - squircle_centre(b.shape1), squircle_half(b.shape1),
-                                                float4(b.radius1), cur, aa);
-        g = optics_gfx_smooth_union_gradient(g, s1.yz, float2(d, s1.x), b.blend_radius);
+        float3 s1 = sdf_rrect_sample(p - squircle_centre(b.shape1), squircle_half(b.shape1),
+                                     float4(b.radius1), cur, aa);
+        g = sdf_smooth_union_gradient(g, s1.yz, float2(d, s1.x), b.blend_radius);
         d = smooth_union(d, s1.x, b.blend_radius);
     }
     if (b.beak_side >= 1u && b.beak_side <= 4u && b.beak.z > 0.001f) {

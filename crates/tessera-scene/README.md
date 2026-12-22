@@ -18,10 +18,10 @@ Tessera owns it since ADR-0262.
 
 - `csrc/`: the C runtime (`json.c`, `glb.c`, `animation.c`, `scene_graph.c`)
   and renderer (`render.c`), built with `cc`.
-- `shaders/`: Slang sources. `build.rs` compiles them through `optics-sc` into
-  `OUT_DIR`; the generated header embeds its own bytecode and states the
-  reflected push block, vertex inputs and module descriptor. Nothing
-  shader-related is committed.
+- `shaders/`: Slang sources built on `<optics/gfx/shader_abi.h>`. `build.rs`
+  compiles them with `slangc` into validated Vulkan 1.3 `.spv` files under
+  `OUT_DIR`, which `render.c` embeds via C23 `#embed`. Nothing shader-related
+  is committed.
 - `src/`: the safe Rust API (`Scene`, `Animation`, `Camera`, `Material`,
   `SceneLight`) and bindgen FFI (`sys`).
 

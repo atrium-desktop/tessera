@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 OPTICS = "https://github.com/ming2k/optics"
 # The pacing probe uses optics-app and optics-window in addition to the desktop stack.
 COMPONENTS = ("gfx", "text", "ui", "window", "app")
-MODULES = tuple(f"optics-{name}" for name in COMPONENTS) + ("optics-gfx-shaders",)
+MODULES = tuple(f"optics-{name}" for name in COMPONENTS)
 
 
 def run(*cmd, env=None, capture=False):
@@ -64,7 +64,7 @@ def local_checkout():
             raise ValueError("Only the local branch uses the Optics patch. Check the worktree configuration.")
     if patch is None:
         for key in config_data.get("env", {}):
-            if not key.startswith("OPTICS_") or key in ("OPTICS_SLANGC", "OPTICS_SPIRV_VAL"):
+            if not key.startswith("OPTICS_"):
                 continue
             raise ValueError(f"remove {key} from {config} to build the locked release")
         return None
@@ -163,9 +163,7 @@ def installed(prefix, version):
         header = prefix / f"include/optics/{name}.h"
         if not header.is_file() or not header.stat().st_size:
             return False
-    compiler = prefix / "bin/optics-sc"
-    return ((prefix / "include/optics/gfx/shaders/optics_gfx_abi.h").is_file()
-            and compiler.is_file() and compiler.stat().st_size > 0 and os.access(compiler, os.X_OK))
+    return (prefix / "include/optics/gfx/shader_abi.h").is_file()
 
 
 def compile_release(src, build, prefix, tag, revision, env):
@@ -216,7 +214,7 @@ def build_env(local, *, for_command=False):
     env = os.environ.copy()
     # Do not let a previous shell's source, shader or link overrides mix the two modes.
     for key in list(env):
-        if key.startswith("OPTICS_") and key not in ("OPTICS_SLANGC", "OPTICS_SPIRV_VAL"):
+        if key.startswith("OPTICS_"):
             del env[key]
     for key in ("PKG_CONFIG_ALL_STATIC", "PKG_CONFIG_ALL_DYNAMIC", "PKG_CONFIG_DISABLE_UNINSTALLED"):
         env.pop(key, None)
@@ -229,7 +227,7 @@ def build_env(local, *, for_command=False):
                 run("meson", "setup", build, local, "--buildtype=debugoptimized",
                     "-Dtests=false", "-Dexamples=false", env=env)
             targets = [f"optics_{name}:shared_library" for name in COMPONENTS]
-            run("meson", "compile", "-C", build, "optics-sc", *targets, env=env)
+            run("meson", "compile", "-C", build, *targets, env=env)
         env.update(OPTICS_SOURCE_DIR=str(local), OPTICS_BUILD_DIR=str(build), OPTICS_DYNAMIC="1")
         runtime_libs = [build / "libs" / name for name in COMPONENTS]
     else:

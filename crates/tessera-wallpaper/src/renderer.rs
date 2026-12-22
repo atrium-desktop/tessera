@@ -220,6 +220,8 @@ pub struct Wallpaper {
     /// A parallax scene replaces the single 2D source while retaining the
     /// same bottom-layer draw contract.
     parallax: Option<ParallaxScene>,
+    paused: bool,
+    reduced_motion: bool,
 }
 
 /// Options for a video decoder started during wallpaper preparation.
@@ -434,6 +436,9 @@ impl PreparedWallpaper {
             return parallax.upload_initial(device, &mut upload);
         }
         if self.texture.as_ref().is_none_or(|t| !t.belongs_to(device)) {
+            if let SourceKind::Still(still) = &mut self.source {
+                still.ensure_pixels_loaded();
+            }
             update_texture(
                 &mut self.texture,
                 device,
@@ -442,6 +447,9 @@ impl PreparedWallpaper {
                 self.source.poll(Instant::now()),
                 upload,
             )?;
+            if let SourceKind::Still(still) = &mut self.source {
+                still.release_static_pixels();
+            }
         }
         Ok(())
     }
@@ -478,6 +486,8 @@ impl PreparedWallpaper {
             texture: self.texture,
             model,
             parallax,
+            paused: false,
+            reduced_motion: false,
         }
     }
 }
@@ -503,8 +513,30 @@ impl Wallpaper {
         self.model.is_some()
     }
 
+    /// Whether the 3D model layer is currently animating (i.e. present and
+    /// neither paused nor frozen by reduced motion).
+    pub fn has_active_model(&self) -> bool {
+        self.model.is_some() && !self.paused && !self.reduced_motion
+    }
+
     pub fn has_parallax(&self) -> bool {
         self.parallax.is_some()
+    }
+
+    /// Update parallax motion parameters and per-layer depths in-place without
+    /// re-decoding images or re-uploading GPU textures.
+    pub fn update_parallax_tuning(&mut self, options: ParallaxOptions, depths: &[f32]) -> bool {
+        self.parallax
+            .as_mut()
+            .is_some_and(|parallax| parallax.update_tuning(options, depths))
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    pub fn is_video(&self) -> bool {
+        matches!(self.source, SourceKind::Video(_))
     }
 
     pub fn is_static_image(&self) -> bool {
@@ -534,11 +566,34 @@ impl Wallpaper {
 
     /// Apply the desktop-wide accessibility motion policy.
     pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.reduced_motion = reduced;
         if let Some(parallax) = self.parallax.as_mut() {
             parallax.set_reduced_motion(reduced);
         }
         if let SourceKind::Video(video) = &mut self.source {
             video.set_reduced_motion(reduced);
+        }
+        if let Some(model) = self.model.as_mut() {
+            model.set_paused(self.paused || self.reduced_motion);
+        }
+    }
+
+    /// Pause or resume animated wallpaper decoding and motion (e.g. while
+    /// locked, occluded by a fullscreen surface, or conserving battery power).
+    pub fn set_paused(&mut self, paused: bool) {
+        if self.paused == paused {
+            return;
+        }
+        self.paused = paused;
+        if let Some(parallax) = self.parallax.as_mut() {
+            parallax.set_paused(paused);
+        }
+        match &mut self.source {
+            SourceKind::Still(still) => still.set_paused(paused),
+            SourceKind::Video(video) => video.set_paused(paused),
+        }
+        if let Some(model) = self.model.as_mut() {
+            model.set_paused(self.paused || self.reduced_motion);
         }
     }
 
@@ -678,14 +733,24 @@ impl Wallpaper {
         }
     }
     fn poll_and_upload(&mut self, device: &optics_gfx::Device) -> Result<(), optics_gfx::Error> {
-        update_texture(
+        let needs_reload = self.texture.as_ref().is_none_or(|t| !t.belongs_to(device));
+        if needs_reload && let SourceKind::Still(still) = &mut self.source {
+            still.ensure_pixels_loaded();
+        }
+        let result = update_texture(
             &mut self.texture,
             device,
             self.width,
             self.height,
             self.source.poll(Instant::now()),
             upload_bgra,
-        )
+        );
+        if result.is_ok()
+            && let SourceKind::Still(still) = &mut self.source
+        {
+            still.release_static_pixels();
+        }
+        result
     }
 }
 

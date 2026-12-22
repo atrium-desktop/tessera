@@ -569,18 +569,9 @@ pub(super) fn apply_system_action(
         SystemAction::SetOutputPower { powered } => {
             host.set_outputs_powered(powered)?;
         }
-        SystemAction::SetIdleInhibit { inhibit } => {
-            // Legacy single-bit shape (ADR-0140 maps it onto the mode):
-            // "inhibit" maps onto Awake; releasing returns to Balanced.
-            let mode = if inhibit {
-                tessera_desktop::power::PowerMode::Awake
-            } else {
-                tessera_desktop::power::PowerMode::Balanced
-            };
-            apply_power_mode(status, idle_process, mode);
-        }
-        SystemAction::SetPowerMode { mode } => {
-            apply_power_mode(status, idle_process, mode);
+        SystemAction::SetPowerProfile { name } => {
+            idle_process.select(&name)?;
+            status.power_profile = idle_process.status();
         }
         _ => return Err("host service action requires the worker".into()),
     }
@@ -600,21 +591,6 @@ fn validate_session_boundary(
     } else {
         Ok(())
     }
-}
-
-/// Apply a session power mode (ADR-0140).
-///
-/// Modes are expressed solely by selective stage arming in `tessera-idle`
-/// (e.g. `Awake` keeps `Dim` armed to prevent burn-in). They never hold a
-/// compositor-wide idle inhibitor, which would also suppress dimming.
-fn apply_power_mode(
-    status: &mut tessera_desktop::system::SystemStatus,
-    idle_process: &mut super::session::IdleProcess,
-    mode: tessera_desktop::power::PowerMode,
-) {
-    idle_process.set_mode(mode);
-    status.power_mode = mode;
-    status.idle_inhibited = !mode.locks_automatically();
 }
 
 /// The reading an applied action is worth, if any.

@@ -211,13 +211,23 @@ impl RenderSurface {
         self.ui.paste(text);
     }
 
+    pub(super) fn receive_wallpaper(
+        &mut self,
+        device: &optics_gfx::Device,
+        host: &mut SettingsHost,
+    ) -> bool {
+        self.panels.receive_wallpaper(device, &self.surface, host)
+    }
+
     pub fn render(
         &mut self,
+        device: &optics_gfx::Device,
         host: &mut SettingsHost,
         i18n: &Localizer,
         input: &mut Input,
     ) -> Result<FrameOutcome, RenderError> {
         self.render_if_needed(
+            device,
             host,
             i18n,
             input,
@@ -233,6 +243,7 @@ impl RenderSurface {
 
     pub(super) fn render_if_needed(
         &mut self,
+        device: &optics_gfx::Device,
         host: &mut SettingsHost,
         i18n: &Localizer,
         input: &mut Input,
@@ -284,15 +295,17 @@ impl RenderSurface {
         before_present();
         let mut frame = self.surface.begin_frame()?;
         trace.acquired = trace.mark();
+        self.panels.prepare_wallpaper_frame(
+            device,
+            &mut self.canvas,
+            &mut frame,
+            self.surface.format(),
+            host,
+        );
         let session = self.canvas.begin_session(
             &mut frame,
             optics_gfx::CanvasPassOptions {
-                clear: Some(optics_gfx::rgba(
-                    background.r(),
-                    background.g(),
-                    background.b(),
-                    255,
-                )),
+                clear: Some(background.with_alpha(255).raw()),
                 ..Default::default()
             },
         )?;

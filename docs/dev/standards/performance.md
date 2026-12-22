@@ -90,3 +90,15 @@ ratio), and all six canonical scenarios (`S1..S6`). It is self-contained and
 can be archived directly in CI or fed into external trend trackers without
 maintaining a bespoke database, Python runner, or HTML dashboard inside the
 repository.
+
+### Host GPU Baseline Requirement
+
+Layer 1 work invariants (`repaint_px`, `rect_count`) are deterministic under
+any host load, but Layer 2/3 wall-clock GPU timings and VT/DRM pacing require
+an idle GPU and VRAM baseline. Before collecting benchmark timings, stop or
+pause heavy background GPU workloads (games, hardware video decode, offline
+rendering, local compute or AI inference) and verify low baseline utilization
+(`intel_gpu_top`, `amdgpu_top`, or `nvidia-smi`). Note that switching to a
+spare VT transfers DRM master only and does **not** free VRAM or halt
+`/dev/dri/renderD*` queues on the original VT (see
+[Vertical Quality Assurance Architecture](../quality-assurance.md#critical-caveat-vt-switching-does-not-free-vt1-gpu-resources)).

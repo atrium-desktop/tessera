@@ -1,11 +1,8 @@
 // frosted.comp.slang
 // Classic non-distorting frosted glass material shader (ADR-0063, ADR-0156).
 
-#ifdef TESSERA_MATERIAL_STORAGE_RGBA16F
-#define OPTICS_GFX_BINDLESS_STORAGE_RGBA16F
-#endif
-#include "optics/gfx/shaders/optics_gfx_bindless.slang"
-#include "optics/gfx/shaders/optics_gfx_sdf.slang"
+#include "bindless.slang"
+#include "sdf.slang"
 
 struct FrostedPush {
     uint input_handle;
@@ -57,7 +54,7 @@ float prng_dither(float2 uv)
 
 float4 sample_image(uint handle, float2 uv)
 {
-    return optics_gfx_bindless_sample_level(
+    return bindless_sample_level(
         handle,
         pc.sampler_handle,
         clamp(uv, float2(0.0), float2(1.0)),
@@ -67,9 +64,9 @@ float4 sample_image(uint handle, float2 uv)
 
 void store_source_over(uint2 pixel, float4 source)
 {
-    uint handle = NonUniformResourceIndex(optics_gfx_bindless_slot(pc.output_handle));
-    float4 destination = optics_gfx_bindless_storage[handle][pixel];
-    optics_gfx_bindless_storage[handle][pixel] = source + destination * (1.0 - source.a);
+    uint handle = NonUniformResourceIndex(bindless_slot(pc.output_handle));
+    float4 destination = bindless_storage[handle][pixel];
+    bindless_storage[handle][pixel] = source + destination * (1.0 - source.a);
 }
 
 float smin_cubic(float a, float b, float k)
@@ -99,14 +96,14 @@ float beak_sdf(float2 p, float4 bounds, uint side, float offset, float height)
     float v_c = height - reach;
     float2 q = float2(uv.x, uv.y - v_c);
     float2 rot = float2(q.x + q.y, -q.x + q.y) * 0.70710678f;
-    return optics_gfx_sdf_rrect(rot, float2(s, s), float4(r_tip), 0.0f);
+    return sdf_rrect(rot, float2(s, s), float4(r_tip), 0.0f);
 }
 
 float callout_sdf(float2 p, float4 bounds, float requested_radius, float curvature)
 {
     float2 half_extent = max(bounds.zw * 0.5, float2(0.001));
     float2 centre = bounds.xy + half_extent;
-    float d = optics_gfx_sdf_rrect(p - centre, half_extent, float4(requested_radius), curvature);
+    float d = sdf_rrect(p - centre, half_extent, float4(requested_radius), curvature);
     if (pc.beak_side >= 1u && pc.beak_side <= 4u && pc.beak_height > 0.001f) {
         float db = beak_sdf(p, bounds, pc.beak_side, pc.beak_offset, pc.beak_height);
         d = smin_cubic(d, db, pc.beak_height * 0.55f);

@@ -141,18 +141,24 @@ impl App {
         self.frames.immediate = true;
     }
 
-    pub(super) fn caret_timeout(&self) -> Option<Duration> {
-        // Optics advances its blink clock during builds. A low-rate tick
-        // keeps the clock alive without presenting until the phase changes.
-        (self.frame_callback.is_none() && self.surface.as_ref()?.caret_live())
-            .then(|| Duration::from_millis(100).saturating_sub(self.frames.last_frame.elapsed()))
+    pub(super) fn idle_timeout(&self) -> Option<Duration> {
+        let caret = (self.frame_callback.is_none() && self.surface.as_ref()?.caret_live())
+            .then(|| Duration::from_millis(100).saturating_sub(self.frames.last_frame.elapsed()));
+        let wallpaper = (self.frame_callback.is_none())
+            .then(|| self.surface.as_ref()?.panels.wallpaper_wakeup())
+            .flatten();
+        match (caret, wallpaper) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(v), None) | (None, Some(v)) => Some(v),
+            (None, None) => None,
+        }
     }
 
     pub(super) fn should_render(&self) -> bool {
         // Presses, key events, resizes and backend updates are immediate.
         // Coalesce continuous input until the last commit's frame callback.
         self.frames
-            .due(self.frame_callback.is_some(), self.caret_timeout())
+            .due(self.frame_callback.is_some(), self.idle_timeout())
     }
 
     pub(super) fn render(&mut self) {
@@ -167,9 +173,14 @@ impl App {
         self.frames.last_frame = now;
         let size = surface.logical_size();
         let mut input = self.input.take_frame((size.0 as f32, size.1 as f32), dt);
-        let force = self.frames.immediate || self.frames.animating;
+        let wallpaper_due = surface
+            .panels
+            .wallpaper_wakeup()
+            .is_some_and(|d| d.as_millis() == 0);
+        let force = self.frames.immediate || self.frames.animating || wallpaper_due;
         let mut trace = self.frames.begin_trace(now);
         match surface.render_if_needed(
+            &self.graphics.device,
             &mut self.host,
             &self.i18n,
             &mut input,
@@ -191,8 +202,14 @@ impl App {
                     surface
                         .panels
                         .editor_step(&mut self.host, &self.images.wake, &self.i18n);
+                let wallpaper_busy = surface.panels.wallpaper_step(
+                    &self.graphics.device,
+                    &mut self.host,
+                    &self.images.wake,
+                    &self.i18n,
+                );
                 self.frames
-                    .finish(outcome.animating || portrait_change || editing);
+                    .finish(outcome.animating || portrait_change || editing || wallpaper_busy);
                 trace.report(self.host.selected().as_str());
                 let shape = match surface.device_cursor(&input) {
                     Some(true) => Shape::Grabbing,

@@ -1,0 +1,7 @@
+{"_BOOT_ID":"boot","__MONOTONIC_TIMESTAMP":"10","USER_UNIT":"tessera.service","_COMM":"systemd","USER_INVOCATION_ID":"a","MESSAGE_ID":"7d4958e842da4a758f6c1cdc7b36dcc5"}
+{"_BOOT_ID":"boot","__MONOTONIC_TIMESTAMP":"11","_SYSTEMD_USER_UNIT":"tessera.service","_SYSTEMD_INVOCATION_ID":"a","_COMM":"tessera","_PID":"17"}
+{"_BOOT_ID":"boot","__MONOTONIC_TIMESTAMP":"12","USER_UNIT":"tessera.service","_COMM":"systemd","MESSAGE_ID":"9d1aaa27d60140bd96365438aad20286"}
+{"_BOOT_ID":"boot","__MONOTONIC_TIMESTAMP":"13","USER_UNIT":"tessera.service","_COMM":"systemd","USER_INVOCATION_ID":"b","MESSAGE_ID":"7d4958e842da4a758f6c1cdc7b36dcc5"}
+{"_BOOT_ID":"boot","__MONOTONIC_TIMESTAMP":"14","_SYSTEMD_USER_UNIT":"tessera.service","_SYSTEMD_INVOCATION_ID":"b","_COMM":"tessera","_PID":"17"}
+{"_BOOT_ID":"boot","__MONOTONIC_TIMESTAMP":"15","USER_UNIT":"tessera.service","_COMM":"systemd","MESSAGE_ID":"9d1aaa27d60140bd96365438aad20286"}
+{"_BOOT_ID":"boot","__MONOTONIC_TIMESTAMP":"16","USER_UNIT":"tessera.service","_COMM":"systemd","USER_INVOCATION_ID":"c","MESSAGE_ID":"7d4958e842da4a758f6c1cdc7b36dcc5"}

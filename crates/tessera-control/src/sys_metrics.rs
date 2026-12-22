@@ -4,6 +4,7 @@
 //! unprivileged external process) so the realtime compositor frame thread never
 //! performs filesystem I/O or touches KMS planes to observe host pressure.
 
+mod pressure;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -13,6 +14,12 @@ use std::time::Instant;
 /// the compositor.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HostMetricsSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pressure: Option<pressure::Pressure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compositor_swap_kib: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_ticks: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_busy_pct: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,6 +112,7 @@ struct CpuTotals {
 /// engine% across successive ticks.
 #[derive(Debug, Default)]
 pub struct HostMetricsSampler {
+    baseline: Option<pressure::Baseline>,
     prev_cpu: Option<CpuTotals>,
     prev_gpu_render: Option<(u32, Instant, RenderCounters)>,
     prev_frame_wait: Option<(u32, u64, u64)>,
@@ -120,28 +128,39 @@ impl HostMetricsSampler {
     pub fn sample(&mut self, compositor_pid: u32) -> HostMetricsSnapshot {
         let mut out = HostMetricsSnapshot::default();
 
+        let stat = fs::read_to_string(format!("/proc/{compositor_pid}/stat")).ok();
+        let parsed = stat.as_deref().and_then(parse_frame_thread);
+        out.start_ticks = parsed.map(|v| v.0);
+        let base = pressure::Baseline::read(compositor_pid, stat.as_deref(), out.start_ticks);
+        if (base.identity.is_none() && compositor_pid != 0)
+            || self.baseline.as_ref().and_then(|p| p.identity) != base.identity
+        {
+            self.prev_cpu = None;
+            self.prev_frame_wait = None;
+            self.prev_gpu_render = None;
+        }
+        let pressure = pressure::sample(compositor_pid, &base, self.baseline.as_ref());
+        out.psi_mem_some_avg10 = pressure.memory.as_ref().and_then(|p| p.some_avg10);
+        out.pressure = Some(pressure);
+        self.baseline = Some(base);
         if let Ok(stat) = fs::read_to_string("/proc/stat")
             && let Some(curr) = parse_proc_stat_cpu(&stat)
         {
-            if let Some(prev) = self.prev_cpu {
-                let total_delta = curr.total.saturating_sub(prev.total);
-                if total_delta > 0 {
-                    let idle_delta = curr.idle.saturating_sub(prev.idle);
-                    let iowait_delta = curr.iowait.saturating_sub(prev.iowait);
-                    let busy_delta = total_delta.saturating_sub(idle_delta);
-                    out.cpu_busy_pct =
-                        Some(round1((busy_delta as f64 * 100.0) / total_delta as f64));
-                    out.cpu_iowait_pct =
-                        Some(round1((iowait_delta as f64 * 100.0) / total_delta as f64));
-                }
+            if let Some(prev) = self.prev_cpu
+                && let Some(total_delta) = curr.total.checked_sub(prev.total)
+                && total_delta > 0
+                && let Some(idle_delta) = curr.idle.checked_sub(prev.idle)
+                && let Some(iowait_delta) = curr.iowait.checked_sub(prev.iowait)
+                && let Some(busy_delta) = total_delta.checked_sub(idle_delta)
+            {
+                out.cpu_busy_pct = Some(round1((busy_delta as f64 * 100.0) / total_delta as f64));
+                out.cpu_iowait_pct =
+                    Some(round1((iowait_delta as f64 * 100.0) / total_delta as f64));
             }
             self.prev_cpu = Some(curr);
         }
 
         out.psi_cpu_some_avg10 = fs::read_to_string("/proc/pressure/cpu")
-            .ok()
-            .and_then(|s| parse_psi_some_avg10(&s));
-        out.psi_mem_some_avg10 = fs::read_to_string("/proc/pressure/memory")
             .ok()
             .and_then(|s| parse_psi_some_avg10(&s));
         out.psi_io_some_avg10 = fs::read_to_string("/proc/pressure/io")
@@ -158,9 +177,7 @@ impl HostMetricsSampler {
 
         let previous_render = self.prev_gpu_render.take();
         if compositor_pid > 0 {
-            if let Ok(stat) = fs::read_to_string(format!("/proc/{compositor_pid}/stat"))
-                && let Some((start_time, mut frame)) = parse_frame_thread(&stat)
-            {
+            if let Some((start_time, mut frame)) = parsed {
                 if let Some(wait_ns) =
                     fs::read_to_string(format!("/proc/{compositor_pid}/schedstat"))
                         .ok()
@@ -179,6 +196,8 @@ impl HostMetricsSampler {
             }
             if let Ok(status) = fs::read_to_string(format!("/proc/{compositor_pid}/status")) {
                 let (rss, vmlck) = parse_proc_status_mem(&status);
+                out.compositor_swap_kib =
+                    status.lines().find_map(|l| parse_kib_field(l, "VmSwap:"));
                 out.compositor_rss_kib = rss;
                 out.compositor_vmlck_kib = vmlck;
             }
@@ -204,6 +223,31 @@ impl HostMetricsSampler {
         out.gpu_busy_pct = gpu.busy_pct;
 
         out
+    }
+}
+
+pub(super) fn start_ticks(pid: u32) -> Option<u64> {
+    parse_frame_thread(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?).map(|v| v.0)
+}
+impl HostMetricsSnapshot {
+    pub fn pressure_line(&self) -> String {
+        let Some(p) = &self.pressure else {
+            return String::new();
+        };
+        let fmt = |v: Option<u64>| v.map_or("n/a".into(), |n| n.to_string());
+        let rate = |v: Option<f64>| v.map_or("n/a".into(), |n| format!("{n:.1}"));
+        let cg = p.service.as_ref();
+        format!(
+            "memory full avg10 {}% | swap in/out {}/{} pages/s | host OOM kills Δ {} | process swap {} KiB, major faults Δ {} | service memory/swap {}/{} B",
+            rate(p.memory.as_ref().and_then(|v| v.full_avg10)),
+            rate(p.swap_in_pages_per_s),
+            rate(p.swap_out_pages_per_s),
+            fmt(p.oom_kill_delta),
+            fmt(self.compositor_swap_kib),
+            fmt(p.major_faults_delta),
+            fmt(cg.and_then(|c| c.current_bytes)),
+            fmt(cg.and_then(|c| c.swap_current_bytes))
+        )
     }
 }
 

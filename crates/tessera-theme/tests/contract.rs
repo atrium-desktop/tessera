@@ -84,6 +84,26 @@ fn quantized_roles_are_readable_across_the_rgb_cube() {
                         assert!(fill.contrast_ratio(s.background) >= edge);
                     }
                 }
+                // The default accent of every bundled preset must produce a clearly
+                // tinted subtle wash in both schemes rather than collapsing into the
+                // neutral surface.
+                let channel_delta = |a: Rgb, b: Rgb| {
+                    a.red.abs_diff(b.red) as u16
+                        + a.green.abs_diff(b.green) as u16
+                        + a.blue.abs_diff(b.blue) as u16
+                };
+                assert!(
+                    channel_delta(reference.accent.subtle, reference.surface) >= 30,
+                    "{name} {variant:?} subtle {:?} too close to surface {:?}",
+                    reference.accent.subtle,
+                    reference.surface
+                );
+                assert!(
+                    channel_delta(reference.accent.subtle, reference.control) >= 30,
+                    "{name} {variant:?} subtle {:?} too close to control {:?}",
+                    reference.accent.subtle,
+                    reference.control
+                );
             }
         }
     }

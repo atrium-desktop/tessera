@@ -1,11 +1,10 @@
-//! GPU test for the reflected scene MVP push block (ADR-0282).
+//! GPU test for the scene MVP push block.
 //!
-//! Optics v0.0.98 made the shader module's reflected push block the source of
-//! truth. The scene push carries the model-view-projection matrix as four
-//! reflected `vec4` columns plus a parameter pointer. This test pins the
-//! transform: a pure translation must move the mesh right, while the transposed
-//! reading (what a naive "four rows as a matrix" reconstruction produces) leaves
-//! the sampled pixels empty. Unlit and Phong both use the shared helper.
+//! The scene push carries the model-view-projection matrix as four `vec4`
+//! columns plus a parameter pointer. This test pins the transform: a pure
+//! translation must move the mesh right, while the transposed reading (what a
+//! naive "four rows as a matrix" reconstruction produces) leaves the sampled
+//! pixels empty. Unlit and Phong both use the shared helper.
 
 use std::ptr;
 

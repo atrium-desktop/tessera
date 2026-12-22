@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
     pkg_config::Config::new()
         .atleast_version("2.48")
@@ -17,10 +18,10 @@ fn main() {
 }
 
 fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
-    println!("cargo:rerun-if-changed={}", dir.display());
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
+    println!("cargo:rerun-if-changed={}", dir.display());
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -38,6 +39,9 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
 fn generate_embedded_cursors() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let cursors_root = manifest_dir.join("assets/cursors");
+    if cursors_root.is_dir() {
+        println!("cargo:rerun-if-changed={}", cursors_root.display());
+    }
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
     let themes = [

@@ -9,7 +9,6 @@ use tessera_desktop::settings::MaterialCeilingReason;
 use tessera_desktop::settings::ResolvedMaterial;
 use tessera_desktop::settings::SettingsAction;
 use tessera_desktop::settings::SettingsSnapshot;
-use tessera_desktop::settings::WallpaperSettings;
 use tessera_i18n::{Localizer, Message};
 
 use crate::kit::{self, ControlState, Name, SliderSpec, Tone, metrics};
@@ -17,10 +16,6 @@ use crate::module::{
     ApplyPolicy, DraftState, Kit, ModuleCategory, ModuleEvents, ModuleId, ModuleMetadata, PageTint,
     SettingsModule,
 };
-
-/// Wallpaper modes, in the order the menu lists them, with their config
-/// spelling.
-const WALLPAPER_MODES: [&str; 4] = ["image", "3d", "video", "parallax"];
 
 pub(crate) const APPEARANCE_MODULE_ID: ModuleId = ModuleId::new("appearance");
 
@@ -30,9 +25,6 @@ pub(crate) const APPEARANCE_MODULE_ID: ModuleId = ModuleId::new("appearance");
 pub(crate) struct AppearanceModule {
     authoritative: DesktopPreferences,
     draft: DesktopPreferences,
-    authoritative_wallpaper: tessera_desktop::settings::WallpaperSettings,
-    draft_wallpaper_mode: usize,
-    draft_wallpaper_source: TextBuf,
     accent_color: TextBuf,
     preview: Option<tessera_design::Design>,
     loaded_theme: Option<tessera_desktop::settings::ColorTheme>,
@@ -51,13 +43,9 @@ pub(crate) struct AppearanceModule {
 impl AppearanceModule {
     pub(crate) fn new() -> Self {
         let preferences = DesktopPreferences::default();
-        let wallpaper = tessera_desktop::settings::WallpaperSettings::default();
         let mut module = Self {
             authoritative: preferences.clone(),
             draft: preferences,
-            authoritative_wallpaper: wallpaper,
-            draft_wallpaper_mode: 0,
-            draft_wallpaper_source: TextBuf::new(1024, ""),
             accent_color: TextBuf::new(16, ""),
             preview: None,
             loaded_theme: None,
@@ -75,7 +63,6 @@ impl AppearanceModule {
     fn reset_editor(&mut self) {
         self.preview = None;
         self.draft = self.authoritative.clone();
-        self.reset_wallpaper();
         self.accent_color.set(
             &self
                 .authoritative
@@ -107,15 +94,6 @@ impl AppearanceModule {
         }
     }
 
-    fn reset_wallpaper(&mut self) {
-        self.draft_wallpaper_mode = WALLPAPER_MODES
-            .iter()
-            .position(|mode| *mode == self.authoritative_wallpaper.mode)
-            .unwrap_or(0);
-        self.draft_wallpaper_source
-            .set(self.authoritative_wallpaper.source.as_deref().unwrap_or(""));
-    }
-
     fn candidate(&self) -> Result<DesktopPreferences, &'static str> {
         let mut preferences = self.draft.clone();
         preferences.accent_color = match self.accent_color.as_str().trim() {
@@ -134,20 +112,9 @@ impl AppearanceModule {
     /// does not parse is an edit by definition: it came from the user.
     fn edited(&self) -> bool {
         self.touched
-            && (self.wallpaper_candidate() != self.authoritative_wallpaper
-                || self
-                    .candidate()
-                    .map_or(true, |preferences| preferences != self.authoritative))
-    }
-
-    fn wallpaper_candidate(&self) -> WallpaperSettings {
-        WallpaperSettings {
-            mode: WALLPAPER_MODES[self.draft_wallpaper_mode.min(WALLPAPER_MODES.len() - 1)].into(),
-            source: match self.draft_wallpaper_source.as_str().trim() {
-                "" => None,
-                source => Some(source.to_owned()),
-            },
-        }
+            && self
+                .candidate()
+                .map_or(true, |preferences| preferences != self.authoritative)
     }
 }
 
@@ -216,8 +183,6 @@ impl SettingsModule for AppearanceModule {
             keywords: &[
                 "theme",
                 "appearance",
-                "wallpaper",
-                "background",
                 "contrast",
                 "material",
                 "glass",
@@ -421,69 +386,6 @@ impl SettingsModule for AppearanceModule {
 
         kit.group(
             frame,
-            "appearance-wallpaper",
-            Some(i18n.text(Message::Wallpaper)),
-            None,
-            |group| {
-                edited |= group.choice(
-                    "appearance-wallpaper-mode",
-                    i18n.text(Message::WallpaperMode),
-                    None,
-                    &mut self.draft_wallpaper_mode,
-                    &[
-                        i18n.text(Message::WallpaperModeImage),
-                        i18n.text(Message::WallpaperMode3d),
-                        i18n.text(Message::WallpaperModeVideo),
-                        i18n.text(Message::WallpaperModeParallax),
-                    ],
-                    true,
-                );
-                edited |= group.field(
-                    "appearance-wallpaper-source",
-                    i18n.text(Message::WallpaperSource),
-                    None,
-                    &mut self.draft_wallpaper_source,
-                    Some(i18n.text(Message::WallpaperSourcePlaceholder)),
-                );
-                group.custom(|f, kit| {
-                    f.row()
-                        .with_opts(&LayoutOpts {
-                            gap: metrics().space_sm,
-                            cross: Align::Center,
-                            ..Default::default()
-                        })
-                        .show(|f| {
-                            f.flex(1.0);
-                            f.spacer(0.0);
-                            if kit::button(
-                                f,
-                                kit,
-                                i18n.text(Message::WallpaperDefault),
-                                false,
-                                false,
-                            ) {
-                                self.draft_wallpaper_source.set("");
-                                self.draft_wallpaper_mode = 0;
-                                edited = true;
-                            }
-                            if kit::button(
-                                f,
-                                kit,
-                                i18n.text(Message::WallpaperBuiltin),
-                                false,
-                                false,
-                            ) {
-                                self.draft_wallpaper_mode = 1;
-                                self.draft_wallpaper_source.set("builtin");
-                                edited = true;
-                            }
-                        });
-                });
-            },
-        );
-
-        kit.group(
-            frame,
             "appearance-fonts",
             Some(i18n.text(Message::AppearanceFonts)),
             None,
@@ -593,12 +495,6 @@ impl SettingsModule for AppearanceModule {
                 preferences: preferences.clone(),
             });
         }
-        let wallpaper = self.wallpaper_candidate();
-        if wallpaper != self.authoritative_wallpaper {
-            out.actions.push(SettingsAction::SetWallpaper {
-                settings: wallpaper.clone(),
-            });
-        }
         // The draft is now what the compositor holds; the confirming
         // snapshot (or a rejection's fresh one) replaces it.
         // The loaded palette belongs to the previous identifier. Until
@@ -607,7 +503,6 @@ impl SettingsModule for AppearanceModule {
             self.loaded_theme = None;
         }
         self.authoritative = preferences;
-        self.authoritative_wallpaper = wallpaper;
         self.touched = false;
     }
 
@@ -622,7 +517,6 @@ impl SettingsModule for AppearanceModule {
         let pending = self.edited();
         self.authoritative = snapshot.preferences.clone();
         self.loaded_theme = snapshot.color_theme;
-        self.authoritative_wallpaper = snapshot.wallpaper.clone();
         self.resolution = snapshot.material;
         if pending {
             self.refresh_preview();
@@ -794,32 +688,9 @@ mod tests {
     }
 
     #[test]
-    fn wallpaper_modes_round_trip_through_the_menu() {
-        let mut module = AppearanceModule::new();
-        for (index, mode) in WALLPAPER_MODES.iter().enumerate() {
-            module.authoritative_wallpaper.mode = (*mode).into();
-            module.reset_wallpaper();
-            assert_eq!(module.draft_wallpaper_mode, index);
-            assert_eq!(module.wallpaper_candidate().mode, *mode);
-        }
-    }
-
-    #[test]
     fn invalid_accent_does_not_form_a_transaction() {
         let mut module = AppearanceModule::new();
         module.accent_color.set("blue");
         assert!(module.candidate().is_err());
-    }
-
-    #[test]
-    fn wallpaper_editor_initializes_and_resets() {
-        let mut module = AppearanceModule::new();
-        assert_eq!(module.draft_wallpaper_mode, 0);
-        assert_eq!(module.draft_wallpaper_source.as_str(), "");
-        module.draft_wallpaper_mode = 1;
-        module.draft_wallpaper_source.set("builtin");
-        module.reset_editor();
-        assert_eq!(module.draft_wallpaper_mode, 0);
-        assert_eq!(module.draft_wallpaper_source.as_str(), "");
     }
 }

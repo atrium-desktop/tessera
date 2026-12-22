@@ -10,7 +10,7 @@ is the bare-metal bring-up and smoke checklist.
   `seat` group. Verify with `seatd-launch true` or `loginctl seat-status`.
 - KMS permissions: your user can open `/dev/dri/cardN` through the seat
   manager (no root needed when the seat manager works).
-- Optics `v0.0.114` native libraries installed and visible to
+- Optics `v0.0.117` native libraries installed and visible to
   `pkg-config`.
 - For hardware GPU preemption (`VK_QUEUE_GLOBAL_PRIORITY_HIGH`/`REALTIME`) and
   bounded CPU realtime (`SCHED_RR`) under 3D or compile load, install the
@@ -181,3 +181,28 @@ returns to the TTY. Switch back to the original graphical VT afterward.
 - An OpenGL application reports `llvmpipe` — check linux-dmabuf v4 feedback
   and the Flatpak or sandbox's `/dev/dri` access before changing the
   application's graphics API.
+
+### Investigate a compositor killed by signal 9
+
+Check `journalctl --user -b -u tessera.service`, `journalctl -b -k` and
+`journalctl -b -u systemd-oomd` at the same timestamp. A frame deadline
+warning measures elapsed time. The Linux realtime limit measures continuous
+realtime CPU execution. A slow frame alone cannot establish which signal
+ended the session or who sent it.
+
+For a live reproduction, use a separate VT or SSH session as the desktop
+user. With Linux perf and permission to trace the kernel, run from the repo
+root before reproducing the stall.
+
+```sh
+pid=$(systemctl --user show -p MainPID --value tessera.service)
+umask 077
+sudo scripts/trace-frame-signals.sh "$pid" 300 >frame-signals.log
+```
+
+The five-minute capture selects SIGXCPU and SIGKILL generated for that main
+thread. Compare the event context and kernel call chain with the journal.
+A userspace kill syscall points to the sending task. For kernel-generated
+signals, inspect the stack for CPU timer or OOM paths before attributing
+the signal to the task shown in the header. Signals targeting other threads
+are outside this filter. Start a new capture after a restart with the new PID.

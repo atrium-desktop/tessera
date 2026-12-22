@@ -162,7 +162,7 @@ impl Chrome for Dock {
             let inside_panel = rect_contains_half_open(live_interactive, cursor);
             let inside_menu = self.app_menu.contains(cursor.0, cursor.1, disp);
             if !inside_panel && !inside_menu {
-                out.scene_changed |= self.dismiss_expanded_autohide();
+                out.scene_changed |= self.dismiss_expanded_autohide(disp);
             }
         }
 
@@ -224,7 +224,7 @@ impl Chrome for Dock {
 
         // The popup belongs to a tile rather than the pointer coordinate.
         // Re-anchor every frame so it follows the tile's live spring geometry.
-        out.scene_changed |= self.reanchor_app_menu(&tiles, &icon_rects);
+        out.scene_changed |= self.reanchor_app_menu(&tiles, &icon_rects, disp);
 
         let dock_material = materials::surface(&self.design, SurfaceRole::Dock);
         f.set_opacity(surface_progress);
@@ -429,9 +429,16 @@ impl Chrome for Dock {
         !self.fullscreen_locked() && (!self.effective_autohide() || self.autohide_reveal() > 0.05)
     }
 
-    fn command(&mut self, command: &crate::component::ChromeCommand<'_>, _out: &mut ChromeEvents) {
-        if let crate::component::ChromeCommand::SummonDock(edge) = command {
-            self.summon(Some(*edge));
+    fn command(&mut self, command: &crate::component::ChromeCommand<'_>, out: &mut ChromeEvents) {
+        match command {
+            crate::component::ChromeCommand::SummonDock(edge) => {
+                self.summon(Some(*edge));
+            }
+            crate::component::ChromeCommand::DismissModal if self.app_menu.is_open() => {
+                self.dismiss_transient_ui();
+                out.scene_changed = true;
+            }
+            _ => {}
         }
     }
 
@@ -749,10 +756,7 @@ impl Chrome for Dock {
         if self.fullscreen_locked() || self.launcher_active {
             return false;
         }
-        if self.press.as_ref().is_some_and(|press| press.dragging) {
-            return true;
-        }
-        if self.app_menu.contains(x, y, display) {
+        if self.press.as_ref().is_some_and(|press| press.dragging) || self.app_menu.is_open() {
             return true;
         }
         let effective_autohide = self.effective_autohide();
@@ -772,10 +776,10 @@ impl Chrome for Dock {
         if self.fullscreen_locked() || self.launcher_active {
             return Vec::new();
         }
-        if self.press.as_ref().is_some_and(|press| press.dragging) {
+        if self.press.as_ref().is_some_and(|press| press.dragging) || self.app_menu.is_open() {
             return crate::component::full_output_region(true, display);
         }
-        let mut region: Vec<Rect> = self.app_menu.input_rects(display);
+        let mut region = Vec::new();
         let effective_autohide = self.effective_autohide();
         if effective_autohide && self.autohide_reveal() <= 0.001 {
             return region;

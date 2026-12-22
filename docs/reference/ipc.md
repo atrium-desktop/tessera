@@ -1,9 +1,12 @@
 # IPC Reference
 
-The tessera IPC is protocol version 49, carried as length-framed JSON over the
+The tessera IPC is protocol version 50, carried as length-framed JSON over the
 owner-only Unix socket at `$XDG_RUNTIME_DIR/tessera.sock`, or at
 `$TESSERA_IPC_SOCKET` when that is set (see [Socket Path](#socket-path)). Every connection starts
 with `Hello`; commands are accepted only after capability and scope checks.
+Profile selection and power settings mutations require version 50.
+The Settings snapshot now contains a profile collection. Upgrade Settings
+and the compositor together. Journals omit profile mutations for earlier peers.
 JSON messages are limited to 16 MiB. Large immutable capture and frame
 payloads use a separate sealed-file-descriptor transfer described under
 [Capture](#capture). The server admits at most 256 concurrent connections,
@@ -332,8 +335,8 @@ chrome and external IPC clients:
 | `brightness` | optional percentage | Backlight level; absent without a controllable backlight. |
 | `do_not_disturb` | boolean | Current notification suppression state. |
 | `tiled` | boolean | Layout mode for the current workspace. |
-| `idle_inhibited` | boolean | Derived mirror of the session power mode: true exactly when the mode disarms the automatic lock stage (`awake`). Compositor-owned; survives host status samples. |
-| `power_mode` | `balanced`, `awake`, or `secure` | Session power mode (ADR-0140): which idle stages stay armed. Compositor-owned; additive with a `balanced` default. |
+| `idle_inhibited` | boolean | Effective application idle inhibition at the latest host sample. |
+| `power_profile` | object | Session `name`, `available` profile names and resolved `policy` for this power source. |
 | `input`, `display` | status objects | Host-probe data shared with settings surfaces; persistent editors should use `GetSettings` for revisioned state. |
 
 `System { action }` accepts one immediate action:
@@ -357,8 +360,7 @@ chrome and external IPC clients:
 | `ForgetBluetooth` | `address` | Remove host-side pairing keys for a peripheral (ADR-0175). |
 | `SetDoNotDisturb` | `enabled` | Change notification suppression. |
 | `SetOutputPower` | `powered` | Power all physical outputs on or off. Power-off is accepted only after a secure lock frame is confirmed; wake is always safe. Used by `tessera-idle`. |
-| `SetIdleInhibit` | `inhibit` | Legacy single-bit shape (ADR-0140): maps onto the session power mode — `true` selects `awake`, `false` selects `balanced`. |
-| `SetPowerMode` | `mode` | Select the session power mode (`balanced`, `awake`, `secure`; ADR-0140): which idle stages stay armed. Session runtime state, not persisted; manual locking and lock-before-sleep are unaffected. |
+| `SetPowerProfile` | `name` | Select an existing profile for this session (protocol 50). |
 
 The command requires `control`, a live privileged lease, and permission for
 the `SystemControl` operation when the connection's scope restricts `ops`. The server
@@ -382,7 +384,7 @@ compositor configuration.
 | `display` | `DisplayStatus` | Default topology, connected outputs (`role`, `role_source`, advertised modes, geometry), configurability, and the last apply error. |
 | `color_theme` | optional object | Read-only resolved `dark` and `light` palettes. Each has RGB objects for `accent`, `background`, `surface`, `foreground`, `success`, `warning` and `danger`. Clients use the default when absent. |
 | `preferences` | `DesktopPreferences` | Complete effective desktop profile after configuration defaults and explicit startup overrides. |
-| `idle` | `IdleSettings` | Complete validated inactivity, lock, output-power, and suspend policy. |
+| `idle` | `PowerProfiles` | Complete validated inactivity, lock, output-power, and suspend policy. |
 | `material` | optional `ResolvedMaterial` | What chrome is drawn in right now: `{ preferred, effective, limited_by }`, where `limited_by` is `renderer`, `high-contrast`, `on-battery`, `low-battery`, `power-saver`, or absent when the preference is drawn as chosen (ADR-0252). This is live state, not a setting: it changes with the power source without a new `revision`, followed by `SettingsChanged`. |
 
 `DesktopPreferences` contains:
@@ -401,18 +403,20 @@ compositor configuration.
 | `icon_theme`, `cursor_theme` | string | Non-empty, at most 256 bytes |
 | `cursor_size` | unsigned integer | 8–128 logical pixels |
 
-`IdleSettings` contains:
+`PowerProfiles` contains the login name `active` and a `profiles` array
+of objects with `name`, `plugged_in` and `battery`. Each source is a
+complete `IdleSettings` object.
 
 | Field | Type | Bounds or values |
 |-------|------|------------------|
 | `enabled` | boolean | Whether inactivity may trigger configured stages |
 | `dim_after_seconds` | unsigned integer | `0` or 1–604800 |
 | `lock_after_seconds` | unsigned integer | `0` or 1–604800 |
-| `display_off_after_seconds` | unsigned integer | `0` or 1–604800; requires nonzero locking |
+| `off_after_lock_seconds` | unsigned integer | `0` or 1–604800 after secure lock |
 | `suspend_after_seconds` | unsigned integer | `0` or 1–604800; requires nonzero locking |
 | `dim_percent` | unsigned integer | 1–100 |
 
-Nonzero stage times must be strictly increasing in the order shown.
+Nonzero dim, lock and suspend times must be strictly increasing.
 
 `Settings` submits one tagged action with an optional `expected_revision`:
 
@@ -422,7 +426,7 @@ Nonzero stage times must be strictly increasing in the order shown.
 | `SetDisplay` | connector, optional role (`extend` or `mirror` + source; omitted = automatic), optional mode, scale, position, optional `vrr` (`off`/`auto`/`on`; omitted keeps the existing entry), and primary flag | Validate, atomically persist the output entry, and reconcile the live direct-DRM output. A mirror rejects scale/position/primary and follows its source's logical geometry (ADR-0243). `vrr` persists as `[[output]] vrr` (ADR-0272) and is ignored on connectors without `vrr_capable`. |
 | `SetDisplayTopology` | `auto`, `extend`, or `mirror` | Persist `[display] topology` and re-resolve connectors without an explicit role. |
 | `SetDesktopPreferences` | complete `DesktopPreferences` | Validate, atomically persist the `[appearance]` and preference-related `[ui]` fields, apply chrome and cursor policy, and refresh application icons. |
-| `SetIdle` | complete `IdleSettings` | Validate and atomically persist `[idle]`, then replace the supervised idle policy client. |
+| `SetIdle` | complete `PowerProfiles` | Validate and atomically persist `[idle]`, then update the coordinator in place. |
 | `SetCastVideo` | `preferences` containing [cast video policies](config.md#cast) | Requires protocol 48 and `WriteSettingsDisplay`. Takes effect on reconnect. |
 | `SetSounds` | `settings` containing the complete [sound preferences](config.md#system-sounds) | Requires protocol 44 and `WriteSettingsSounds`. Applies the session feedback policy independently of device volume. |
 | `SetHotZones` | `bindings` as an ordered array of `HotZoneBinding` or null | Requires protocol 39 and `WriteSettingsHotZones`. Validate and persist only the [binding list](config.md#hot-zones), then refresh active slots and sheet placement. |

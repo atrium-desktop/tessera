@@ -55,9 +55,13 @@ Omit the trace variable for an uninstrumented control.
 
 For DRM, follow [VT isolation and recovery](automated-isolated-vt-drm.md).
 Use a spare logged-in VT. Keep the original session alive and restore it
-after the run. The driver verifies the active local login, creates a private
-session bus and requests 2× scale with VRR off. Verify the reported mode.
-Use `TESSERA_PROFILE_DETAIL=1` with tracing for a separate diagnostic pass.
+after the run. Before recording pacing or benchmark numbers, stop or pause
+heavy GPU workloads on the original VT (games, hardware video decode, offline
+renders, local AI/compute): switching VTs transfers DRM master only and does
+not free VRAM or halt `/dev/dri/renderD*` queues. The driver verifies the
+active local login, creates a private session bus and requests 2× scale with
+VRR off. Verify the reported mode. Use `TESSERA_PROFILE_DETAIL=1` with
+tracing for a separate diagnostic pass.
 The lightweight DRM pass records CPU and scanout. Detailed runs add fence,
 iteration and GPU queries and can perturb timing.
 

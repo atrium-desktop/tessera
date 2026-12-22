@@ -198,9 +198,8 @@ fn liquid_glass_filter_composites_a_lens_inside_its_body_only() {
     assert_body_mixes_the_split(&pixels, "liquid glass");
 }
 
-/// Working-space content selects the rgba16f shader variant through the
-/// reflected module's storage format; the deferred pass must validate that
-/// format rather than reject it (ADR-0282).
+/// Working-space content selects the rgba16f shader variant so the deferred
+/// pass writes linear 16F pixels without clamping.
 #[test]
 fn frosted_filter_runs_the_16f_variant() {
     let Some(pixels) = render(Kind::Frosted, Format::Rgba16Sfloat, None) else {

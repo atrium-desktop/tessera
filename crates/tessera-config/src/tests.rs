@@ -259,7 +259,7 @@ fn appearance_defaults_to_no_preference() {
 #[test]
 fn idle_policy_defaults_parses_and_enforces_security_order() {
     let defaults = Config::parse("schema_version = 2\n").unwrap();
-    assert_eq!(defaults.idle, IdleSettings::default());
+    assert_eq!(defaults.idle, PowerProfiles::default());
 
     let configured = Config::parse(
         "schema_version = 2\n\
@@ -272,14 +272,19 @@ fn idle_policy_defaults_parses_and_enforces_security_order() {
          dim_percent = 25\n",
     )
     .unwrap();
-    assert_eq!(configured.idle.lock_after_seconds, 300);
-    assert_eq!(configured.idle.dim_percent, 25);
+    assert_eq!(configured.idle.active, "imported");
+    let imported = configured.idle.find("imported").unwrap();
+    assert_eq!(imported.plugged_in, imported.battery);
+    assert_eq!(imported.battery.lock_after_seconds, 300);
+    assert_eq!(imported.battery.off_after_lock_seconds, 60);
+    assert_eq!(imported.battery.suspend_after_seconds, 900);
+    assert_eq!(imported.battery.dim_percent, 25);
 
     let invalid = Config::parse(
         "schema_version = 2\n\
          [idle]\n\
          lock_after_seconds = 0\n\
-         display_off_after_seconds = 60\n",
+         display_off_after_seconds = 0\n",
     )
     .unwrap_err();
     assert!(invalid.iter().any(|diagnostic| {
@@ -329,16 +334,19 @@ fn config_store_persists_idle_policy_without_losing_other_sections() {
         "schema_version = 2\n\n# keep this\n[ui]\nreduced_motion = true\n",
     )
     .unwrap();
-    let settings = IdleSettings {
+    let mut settings = PowerProfiles::default();
+    settings.profiles[0].battery = IdleSettings {
         enabled: false,
         dim_after_seconds: 60,
         lock_after_seconds: 120,
-        display_off_after_seconds: 180,
+        off_after_lock_seconds: 180,
         suspend_after_seconds: 600,
         dim_percent: 20,
     };
     ConfigStore::new(&path)
-        .apply(ConfigEdit::SetIdle { settings })
+        .apply(ConfigEdit::SetIdle {
+            settings: settings.clone(),
+        })
         .unwrap();
     let contents = std::fs::read_to_string(&path).unwrap();
     assert!(contents.contains("# keep this"));
@@ -1576,6 +1584,87 @@ fn bundled_parallax_example_and_its_layers_stay_valid() {
             layer.path
         );
     }
+}
+
+#[test]
+fn config_store_round_trips_all_wallpaper_modes_and_power_policy() {
+    use tessera_desktop::settings::{WallpaperLayer, WallpaperSettings};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "schema_version = 2\n").unwrap();
+    let store = ConfigStore::new(&path);
+
+    // 1. Parallax mode with layers, shift, transition, and pause_on_battery = false.
+    let parallax = WallpaperSettings {
+        mode: WallpaperMode::Parallax,
+        max_shift: 48.0,
+        transition_ms: 320,
+        layers: vec![
+            WallpaperLayer {
+                path: "layers/far.png".into(),
+                depth: 0.0,
+            },
+            WallpaperLayer {
+                path: "layers/mid.png".into(),
+                depth: 0.5,
+            },
+            WallpaperLayer {
+                path: "layers/near.png".into(),
+                depth: 1.0,
+            },
+        ],
+        pause_on_battery: false,
+        ..Default::default()
+    };
+    store
+        .apply(ConfigEdit::SetWallpaper {
+            settings: parallax.clone(),
+        })
+        .unwrap();
+    let saved = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(WallpaperSettings::from(&saved.wallpaper), parallax);
+
+    // 2. Switch to 3D mode with background — parallax keys must be cleaned up.
+    let three_d = WallpaperSettings {
+        mode: WallpaperMode::ThreeD,
+        source: Some("builtin".into()),
+        background: Some("/tmp/studio.png".into()),
+        pause_on_battery: true,
+        ..Default::default()
+    };
+    store
+        .apply(ConfigEdit::SetWallpaper {
+            settings: three_d.clone(),
+        })
+        .unwrap();
+    let saved = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(WallpaperSettings::from(&saved.wallpaper), three_d);
+
+    // 3. Switch to Video mode — background must be cleaned up.
+    let video = WallpaperSettings {
+        mode: WallpaperMode::Video,
+        source: Some("/tmp/ambient.mp4".into()),
+        pause_on_battery: true,
+        ..Default::default()
+    };
+    store
+        .apply(ConfigEdit::SetWallpaper {
+            settings: video.clone(),
+        })
+        .unwrap();
+    let saved = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(WallpaperSettings::from(&saved.wallpaper), video);
+
+    // 4. Switch back to default Image mode.
+    let default_img = WallpaperSettings::default();
+    store
+        .apply(ConfigEdit::SetWallpaper {
+            settings: default_img.clone(),
+        })
+        .unwrap();
+    let saved = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(WallpaperSettings::from(&saved.wallpaper), default_img);
 }
 
 #[test]

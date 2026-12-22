@@ -1,9 +1,15 @@
 # How to Configure the Wallpaper
 
-Use the `[wallpaper]` table in
-`$XDG_CONFIG_HOME/tessera/config.toml`. A valid save replaces the live scene;
-an invalid schema or an asset that cannot be loaded leaves the previous
-wallpaper visible.
+Configure the wallpaper interactively with live preview in
+**Settings → Wallpaper** (`tessera-settings wallpaper`), or edit the
+`[wallpaper]` table directly in `$XDG_CONFIG_HOME/tessera/config.toml`. A valid
+save replaces the live scene; an invalid schema or an asset that cannot be
+loaded leaves the previous wallpaper visible.
+
+Animated wallpapers (video, 3D, animated GIF/WebP, and parallax) automatically
+suspend decoding and rendering while the session is locked or covered by a
+fullscreen window, and by default also pause on battery or in Power Saver mode
+(`pause_on_battery = true`).
 
 Unset `TESSERA_WALLPAPER` while testing persistent configuration. That variable
 is a process-start source override and takes precedence over the table.

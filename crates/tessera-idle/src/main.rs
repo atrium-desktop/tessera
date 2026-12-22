@@ -28,9 +28,7 @@ use wayland_protocols::ext::idle_notify::v1::client::{
 const CONTROL_MESSAGE_LOCK: &[u8] = b"LOCK";
 const CONTROL_MESSAGE_PING: &[u8] = b"PING";
 const CONTROL_MESSAGE_STOP: &[u8] = b"STOP";
-/// Select the session power mode: `MODE <name>` where name is a
-/// [`tessera_desktop::power::PowerMode`] wire name (ADR-0140).
-const CONTROL_MESSAGE_MODE_PREFIX: &[u8] = b"MODE ";
+
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const POWER_RETRY_INITIAL: Duration = Duration::from_millis(250);
 const POWER_RETRY_MAX: Duration = Duration::from_secs(5);
@@ -154,8 +152,9 @@ struct Daemon {
     notifier: Option<ext_idle_notifier_v1::ExtIdleNotifierV1>,
     seat: Option<wl_seat::WlSeat>,
     notifications: Vec<ext_idle_notification_v1::ExtIdleNotificationV1>,
+    locked_timer: Option<ext_idle_notification_v1::ExtIdleNotificationV1>,
     armed: bool,
-    /// Saved queue handle so a live mode change (ADR-0140) can re-arm the
+    /// Saved queue handle so a live policy change can re-arm the
     /// stage notifications outside the initial registry roundtrip.
     queue_handle: wayland_client::QueueHandle<Self>,
     control: UnixDatagram,
@@ -224,7 +223,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         request_lock(&options.control_socket)?;
         return Ok(());
     }
-    let policy = options.policy.validate()?;
+    let policy = options.policy;
+    policy.validate()?;
     // Take cleanup ownership BEFORE the bind, exactly as
     // `tessera_ipc::server` does (ADR-0147 Decision 4): `SocketGuard::bind`
     // reclaims a stale socket file so the bind finds a free path, and the
@@ -261,6 +261,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         notifier: None,
         seat: None,
         notifications: Vec::new(),
+        locked_timer: None,
         armed: false,
         queue_handle: qh.clone(),
         control,
@@ -358,8 +359,8 @@ impl Daemon {
         let (Some(notifier), Some(seat)) = (self.notifier.as_ref(), self.seat.as_ref()) else {
             return;
         };
-        for (stage, timeout) in self.policy.stages() {
-            let millis = timeout.as_millis().min(u128::from(u32::MAX)) as u32;
+        for (stage, timeout) in tessera_idle::stages(self.policy) {
+            let millis = timeout * 1000;
             self.notifications
                 .push(notifier.get_idle_notification(millis, seat, qh, stage));
         }
@@ -370,12 +371,10 @@ impl Daemon {
         match stage {
             IdleStage::Dim => self.dimmer.dim(),
             IdleStage::Lock => {
-                self.dimmer.restore();
                 self.require_lock();
             }
             IdleStage::DisplayOff => {
-                self.display_off_pending = true;
-                self.require_lock();
+                self.display_off_pending = self.lock_confirmed();
             }
             IdleStage::Suspend => {
                 self.suspend_pending = true;
@@ -386,6 +385,9 @@ impl Daemon {
     }
 
     fn resumed(&mut self) {
+        if self.display_off_pending {
+            self.arm_locked_timer();
+        }
         self.dimmer.restore();
         self.display_off_pending = false;
         self.suspend_pending = false;
@@ -429,6 +431,7 @@ impl Daemon {
         if ready && !process.confirmed {
             process.confirmed = true;
             log::info!("idle: compositor confirmed the secure lock frame");
+            self.arm_locked_timer();
             self.announce_session_locked();
             self.apply_secure_actions();
         }
@@ -605,6 +608,10 @@ impl Daemon {
         let Some(process) = self.lock_process.take() else {
             return;
         };
+        self.disarm_locked_timer();
+        // The previous display deadline belongs to the retired lock frame.
+        // A replacement must receive its own full interval before blanking.
+        self.display_off_pending = false;
         if process.confirmed && !status.success() {
             self.reconcile_output_power();
             self.retry_lock_at = Instant::now() + Duration::from_secs(5);
@@ -614,6 +621,7 @@ impl Daemon {
         } else if process.confirmed {
             log::info!("idle: session unlocked");
             self.lock_desired = false;
+            self.resumed();
             self.announce_session_unlocked();
         } else {
             log::warn!("idle: locker exited before secure presentation ({status})");
@@ -713,82 +721,66 @@ impl Daemon {
     }
 
     fn read_control(&mut self) {
-        let mut message = [0u8; 32];
+        let mut message = [0u8; tessera_ipc::idle_control::MAX_BYTES + 1];
         while let Ok(length) = self.control.recv(&mut message) {
             match &message[..length] {
                 CONTROL_MESSAGE_LOCK => self.require_lock(),
                 CONTROL_MESSAGE_PING => {}
                 CONTROL_MESSAGE_STOP => self.exit = true,
-                rest if rest.starts_with(CONTROL_MESSAGE_MODE_PREFIX) => {
-                    let name: Result<tessera_desktop::power::PowerMode, String> =
-                        std::str::from_utf8(&rest[CONTROL_MESSAGE_MODE_PREFIX.len()..])
-                            .map_err(|_| "mode name is not UTF-8".to_owned())
-                            .and_then(|name| {
-                                tessera_desktop::power::PowerMode::from_name(name)
-                                    .ok_or_else(|| "unknown power mode".to_owned())
-                            });
-                    match name {
-                        Ok(mode) => self.set_mode(mode),
-                        Err(reason) => log::warn!("idle: rejected mode change: {reason}"),
+                bytes => {
+                    if let Some(policy) = tessera_ipc::idle_control::decode(bytes) {
+                        self.set_policy(policy);
+                    } else {
+                        log::warn!("idle: rejected invalid control message");
                     }
                 }
-                _ => log::debug!("idle: ignored unknown control datagram"),
             }
         }
     }
 
-    /// Switch the session power mode live (ADR-0140): tear down the armed
-    /// stage notifications and re-arm for the new mode's stage set.
-    ///
-    /// Security stages the new mode disarms are simply never re-armed, so
-    /// their timers stop; `display_off_pending`/`suspend_pending` are
-    /// cleared when the mode no longer wants the action, but the actions
-    /// themselves still only ever run behind a compositor-confirmed lock.
-    /// Manual locking (`LOCK`) is unaffected: it does not enter through a
-    /// stage notification.
-    fn set_mode(&mut self, mode: tessera_desktop::power::PowerMode) {
-        if self.policy.mode == mode {
+    fn disarm_locked_timer(&mut self) {
+        if let Some(timer) = self.locked_timer.take() {
+            timer.destroy();
+        }
+    }
+
+    fn arm_locked_timer(&mut self) {
+        self.disarm_locked_timer();
+        let delay = self.policy.off_after_lock_seconds;
+        if delay == 0 || !self.lock_confirmed() {
             return;
         }
-        log::info!(
-            "idle: session power mode {} -> {}",
-            self.policy.mode.as_str(),
-            mode.as_str()
-        );
-        self.policy.mode = mode;
-        // Dropping the notification objects destroys their wl resources; the
-        // compositor removes the records on the next update pass. Re-arming
-        // creates fresh objects whose timers start from now — the same
-        // behavior as a coordinator restart, without the process bounce and
-        // without waking the outputs behind the coordinator-recovery path.
-        self.notifications.clear();
-        self.armed = false;
-        if self.lock_desired {
-            // A mode switch while a lock is pending must not strand the
-            // dimmed display or a pending power action the new mode no
-            // longer wants. The lock intent itself stands: manual and
-            // already-required locks are mode-independent.
-            if !self.still_wants_lock_stage() {
-                self.dimmer.restore();
-                self.display_off_pending = false;
-                self.suspend_pending = false;
-                self.reconcile_output_power();
-            }
-        } else {
-            self.dimmer.restore();
-            self.display_off_pending = false;
-            self.suspend_pending = false;
-            self.reconcile_output_power();
+        if let (Some(notifier), Some(seat)) = (&self.notifier, &self.seat) {
+            self.locked_timer = Some(notifier.get_idle_notification(
+                delay * 1000,
+                seat,
+                &self.queue_handle,
+                IdleStage::DisplayOff,
+            ));
         }
-        self.arm(&self.queue_handle.clone());
     }
 
-    /// Whether the new mode still arms the automatic lock stage, given the
-    /// product timeouts.
-    fn still_wants_lock_stage(&self) -> bool {
-        self.policy
-            .stages()
-            .any(|(stage, _)| matches!(stage, IdleStage::Lock))
+    fn set_policy(&mut self, policy: IdlePolicy) {
+        if self.policy == policy {
+            return;
+        }
+        // Explicitly destroy server-side resources. Queued events for retired
+        // proxies are filtered in dispatch. Never cancel a lock already requested.
+        for timer in self.notifications.drain(..) {
+            timer.destroy();
+        }
+        self.armed = false;
+        self.suspend_pending = false;
+        self.suspend_sent = false;
+        self.dimmer.restore();
+        self.dimmer = Dimmer::new(policy.dim_percent);
+        self.policy = policy;
+        self.arm(&self.queue_handle.clone());
+        // Preserve the already-idled notification until input wakes the display.
+        if !self.display_off_pending {
+            self.arm_locked_timer();
+        }
+        self.reconcile_output_power();
     }
 }
 
@@ -851,12 +843,17 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Daemon {
 impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, IdleStage> for Daemon {
     fn event(
         state: &mut Self,
-        _notification: &ext_idle_notification_v1::ExtIdleNotificationV1,
+        notification: &ext_idle_notification_v1::ExtIdleNotificationV1,
         event: ext_idle_notification_v1::Event,
         stage: &IdleStage,
         _connection: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
+        if !state.notifications.contains(notification)
+            && state.locked_timer.as_ref() != Some(notification)
+        {
+            return;
+        }
         match event {
             ext_idle_notification_v1::Event::Idled => state.stage_idled(*stage),
             ext_idle_notification_v1::Event::Resumed => state.resumed(),
@@ -1010,29 +1007,24 @@ impl Options {
                     control_socket_explicit = true;
                 }
                 "--dim-after" => {
-                    options.policy.dim_after =
+                    options.policy.dim_after_seconds =
                         parse_timeout(&args.next().ok_or("--dim-after needs a value")?)?;
                 }
                 "--lock-after" => {
-                    options.policy.lock_after =
+                    options.policy.lock_after_seconds =
                         parse_timeout(&args.next().ok_or("--lock-after needs a value")?)?;
                 }
-                "--display-off-after" => {
-                    options.policy.display_off_after =
-                        parse_timeout(&args.next().ok_or("--display-off-after needs a value")?)?;
+                "--off-after-lock" => {
+                    options.policy.off_after_lock_seconds =
+                        parse_timeout(&args.next().ok_or("--off-after-lock needs a value")?)?;
                 }
                 "--suspend-after" => {
-                    options.policy.suspend_after =
+                    options.policy.suspend_after_seconds =
                         parse_timeout(&args.next().ok_or("--suspend-after needs a value")?)?;
                 }
                 "--dim-percent" => {
                     options.policy.dim_percent =
                         args.next().ok_or("--dim-percent needs a value")?.parse()?;
-                }
-                "--mode" => {
-                    let name = args.next().ok_or("--mode needs a value")?;
-                    options.policy.mode = tessera_desktop::power::PowerMode::from_name(&name)
-                        .ok_or_else(|| format!("unknown power mode '{name}'"))?;
                 }
                 "--help" | "-h" => {
                     println!(
@@ -1042,10 +1034,9 @@ impl Options {
                          \n  --control-socket PATH      Idle coordinator control socket\
                          \n  --dim-after SECONDS|off\
                          \n  --lock-after SECONDS|off\
-                         \n  --display-off-after SECONDS|off\
+                         \n  --off-after-lock SECONDS|off\
                          \n  --suspend-after SECONDS|off\
                          \n  --dim-percent 1..100\
-                         \n  --mode balanced|awake|secure\
                          \n  --no-logind                Disable host sleep integration\
                          \n  --no-screensaver           Do not serve session-bus idle inhibit interfaces\
                          \n  --no-gamepad               Do not monitor /dev/input/js* gamepad activity"
@@ -1069,15 +1060,15 @@ impl Options {
     }
 }
 
-fn parse_timeout(value: &str) -> Result<Option<Duration>, Box<dyn std::error::Error>> {
+fn parse_timeout(value: &str) -> Result<u32, Box<dyn std::error::Error>> {
     if value.eq_ignore_ascii_case("off") {
-        return Ok(None);
+        return Ok(0);
     }
-    let seconds: u64 = value.parse()?;
+    let seconds: u32 = value.parse()?;
     if seconds == 0 {
         return Err("idle timeout must be positive or 'off'".into());
     }
-    Ok(Some(Duration::from_secs(seconds)))
+    Ok(seconds)
 }
 
 fn desired_output_power(lock_confirmed: bool, display_off_pending: bool) -> OutputPower {

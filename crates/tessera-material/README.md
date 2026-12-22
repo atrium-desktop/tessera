@@ -15,10 +15,10 @@
 ## Layout
 
 - `csrc/`: the C filters, built with `cc` against the Optics gfx public headers.
-- `shaders/`: Slang compute sources. `build.rs` compiles them through
-  `optics-sc` into `OUT_DIR`; the generated header embeds its own bytecode and
-  states the reflected push block and module descriptor. Nothing shader-related
-  is committed.
+- `shaders/`: Slang compute sources built on `<optics/gfx/shader_abi.h>`.
+  `build.rs` compiles them with `slangc` into validated Vulkan 1.3 `.spv`
+  files under `OUT_DIR`, which `material_frame.c` embeds via C23 `#embed`.
+  Nothing shader-related is committed.
 - `src/lib.rs`: the safe Rust API and bindgen FFI (`sys`).
 
 ## Boundaries

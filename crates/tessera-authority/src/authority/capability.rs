@@ -575,7 +575,7 @@ impl ActorCapability {
             Self::ControlBluetooth => "Control Bluetooth devices",
             Self::ControlCast => "Control wireless display casting",
             Self::ControlDoNotDisturb => "Toggle Do Not Disturb",
-            Self::ControlPowerMode => "Change session power mode",
+            Self::ControlPowerMode => "Select session power profile",
             Self::ControlHostPower => "Suspend, reboot, or shut down host",
             Self::WriteSettingsInput => "Modify input settings",
             Self::WriteSettingsDisplay => "Modify display settings",

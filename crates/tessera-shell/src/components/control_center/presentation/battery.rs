@@ -88,8 +88,8 @@ fn battery_reading_follows_the_host_independently_of_idle_mode() {
         charging: false,
         time: tessera_desktop::system::BatteryTime::Unknown,
     });
-    for mode in PowerMode::ALL {
-        status.power_mode = mode;
+    for name in ["work", "travel"] {
+        status.power_profile.name = name.into();
         assert_eq!(
             battery_reading(&status, &en),
             Some((status.battery.unwrap(), "42%".into()))

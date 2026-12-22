@@ -52,7 +52,8 @@ We close all four gaps as one coherent priority-and-isolation contract:
 - The scheduler reports effective `CAP_SYS_NICE` separately from the queue negotiation result. Queue priority alone cannot establish when the GPU preempted work or explain a missed refresh. Check the installed service for deployment guidance.
 
 ### 2. Kernel `RLIMIT_RTTIME` Watchdog with `SIGXCPU` Graceful Demotion (`tessera`)
-- When the frame thread successfully enters `SCHED_FIFO` or `SCHED_RR`, install an async-signal-safe `SIGXCPU` handler before arming a bounded kernel `RLIMIT_RTTIME` ceiling (500 ms soft / 1000 ms hard, clamped to any stricter existing hard limit). If a runaway frame loop ever hits the soft limit, `SIGXCPU` demotes the thread cleanly back to `SCHED_OTHER` instead of letting the kernel's default `SIGXCPU` action kill the desktop session; the hard limit remains the final kernel backstop.
+- Install the `SIGXCPU` handler before promoting the main thread. At loop entry, cap `RLIMIT_RTTIME` at 500 ms soft and 1000 ms hard, respecting stricter inherited limits. If setup fails, fall back to ordinary scheduling.
+- Target the frame thread even when a worker receives the signal. Request `SCHED_OTHER | SCHED_RESET_ON_FORK` because clearing the fork flag requires `CAP_SYS_NICE`, which the compositor has already dropped. Preserve errno and defer reporting the syscall result to the frame loop. The hard limit remains the kernel backstop. See [signal tracing](../how-to/bare-metal-drm.md#investigate-a-compositor-killed-by-signal-9) for out-of-process diagnostics.
 - Keep `tessera-shell` at `SUPERVISED_UI_NICE = -5` (below the compositor frame thread's `SCHED_FIFO` / `nice -10`, above ordinary `nice 0` applications and `nice +10` background workers) and extend its Vulkan device initialization to request `DeviceFeatures::HIGH_PRIORITY_QUEUE` optionally.
 
 ### 3. Non-Blocking Slow-Client Acquire-Fence Isolation (`tessera-wayland` + `tessera`)

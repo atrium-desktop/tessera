@@ -1,5 +1,5 @@
 use optics_ui::{A11yNode, A11yRole, a11y_flags};
-use tessera_desktop::settings::{DockSettings, IdleSettings};
+use tessera_desktop::settings::DockSettings;
 
 use super::*;
 
@@ -465,9 +465,10 @@ fn older_snapshots_never_roll_the_page_back() {
 fn the_outbox_keeps_the_newest_draft_of_each_kind() {
     let mut host = connected();
     let idle = |dim| SettingsAction::SetIdle {
-        settings: IdleSettings {
-            dim_after_seconds: dim,
-            ..IdleSettings::default()
+        settings: {
+            let mut p = tessera_desktop::power::PowerProfiles::default();
+            p.profiles[0].battery.dim_after_seconds = dim;
+            p
         },
     };
     host.queue(idle(10));
@@ -729,8 +730,9 @@ fn queued_multi_action_batch_chains_expected_revisions_sequentially() {
     });
     host.queue(SettingsAction::SetWallpaper {
         settings: tessera_desktop::settings::WallpaperSettings {
-            mode: "video".into(),
+            mode: tessera_desktop::settings::WallpaperMode::Video,
             source: Some("tests/fixtures/wallpapers/wallpaper.mp4".into()),
+            ..Default::default()
         },
     });
 

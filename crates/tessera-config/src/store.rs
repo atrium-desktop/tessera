@@ -41,15 +41,14 @@ pub enum ConfigEdit {
     },
     /// Replace the complete `[idle]` staged inactivity policy.
     SetIdle {
-        settings: IdleSettings,
+        settings: PowerProfiles,
     },
     SetSounds {
         settings: SoundConfig,
     },
-    /// Replace the desktop wallpaper presentation mode and primary source.
+    /// Replace the desktop wallpaper configuration.
     SetWallpaper {
-        mode: WallpaperMode,
-        source: Option<String>,
+        settings: tessera_desktop::settings::WallpaperSettings,
     },
 }
 
@@ -213,9 +212,16 @@ impl ConfigStore {
                 sounds["screenshots"] = toml_edit::value(settings.screenshots);
                 sounds["workspaces"] = toml_edit::value(settings.workspaces);
             }
-            ConfigEdit::SetIdle { settings } => apply_idle(&mut document, settings),
-            ConfigEdit::SetWallpaper { mode, source } => {
-                apply_wallpaper_edit(&mut document, mode, source);
+            ConfigEdit::SetIdle { settings } => {
+                let encoded =
+                    toml_edit::ser::to_document(&settings).map_err(|error| LoadError::Invalid {
+                        path: self.path.clone(),
+                        diagnostics: vec![Diagnostic::new(Some("idle".into()), error.to_string())],
+                    })?;
+                document["idle"] = toml_edit::Item::Table(encoded.into_table());
+            }
+            ConfigEdit::SetWallpaper { settings } => {
+                apply_wallpaper_edit(&mut document, &settings);
             }
         }
         let contents = document.to_string();
@@ -282,20 +288,6 @@ fn apply_hot_zones(
         rows.push(row);
     }
     table["binding"] = Item::ArrayOfTables(rows);
-}
-
-fn apply_idle(document: &mut DocumentMut, settings: IdleSettings) {
-    if !document.get("idle").is_some_and(toml_edit::Item::is_table) {
-        document["idle"] = toml_edit::Item::Table(toml_edit::Table::new());
-    }
-    let idle = &mut document["idle"];
-    idle["enabled"] = toml_edit::value(settings.enabled);
-    idle["dim_after_seconds"] = toml_edit::value(i64::from(settings.dim_after_seconds));
-    idle["lock_after_seconds"] = toml_edit::value(i64::from(settings.lock_after_seconds));
-    idle["display_off_after_seconds"] =
-        toml_edit::value(i64::from(settings.display_off_after_seconds));
-    idle["suspend_after_seconds"] = toml_edit::value(i64::from(settings.suspend_after_seconds));
-    idle["dim_percent"] = toml_edit::value(i64::from(settings.dim_percent));
 }
 
 fn apply_desktop_preferences(document: &mut DocumentMut, preferences: &DesktopPreferences) {
@@ -402,24 +394,59 @@ fn apply_dock_minimize_animation(
     document["dock"]["minimize_animation"] = toml_edit::value(style.name());
 }
 
-fn apply_wallpaper_edit(document: &mut DocumentMut, mode: WallpaperMode, source: Option<String>) {
+fn apply_wallpaper_edit(
+    document: &mut DocumentMut,
+    settings: &tessera_desktop::settings::WallpaperSettings,
+) {
+    use toml_edit::{ArrayOfTables, Item, Table, value};
+
+    let clean = settings.normalized();
     if !document
         .get("wallpaper")
         .is_some_and(toml_edit::Item::is_table)
     {
-        document["wallpaper"] = toml_edit::Item::Table(toml_edit::Table::new());
+        document["wallpaper"] = Item::Table(Table::new());
     }
-    let mode_str = match mode {
-        WallpaperMode::Image => "image",
-        WallpaperMode::Video => "video",
-        WallpaperMode::ThreeD => "3d",
-        WallpaperMode::Parallax => "parallax",
+    let Some(table) = document["wallpaper"].as_table_mut() else {
+        return;
     };
-    document["wallpaper"]["mode"] = toml_edit::value(mode_str);
-    if let Some(src) = source {
-        document["wallpaper"]["source"] = toml_edit::value(src);
-    } else if let Some(table) = document["wallpaper"].as_table_mut() {
-        table.remove("source");
+    table["mode"] = value(clean.mode.as_str());
+    table["pause_on_battery"] = value(clean.pause_on_battery);
+
+    // Clear mode-specific keys so the resulting table always obeys the
+    // strict per-mode schema validator.
+    let _ = table.remove("source");
+    let _ = table.remove("background");
+    let _ = table.remove("max_shift");
+    let _ = table.remove("transition_ms");
+    let _ = table.remove("layer");
+
+    match clean.mode {
+        WallpaperMode::Image | WallpaperMode::Video => {
+            if let Some(src) = clean.source {
+                table["source"] = value(src);
+            }
+        }
+        WallpaperMode::ThreeD => {
+            if let Some(src) = clean.source {
+                table["source"] = value(src);
+            }
+            if let Some(bg) = clean.background {
+                table["background"] = value(bg);
+            }
+        }
+        WallpaperMode::Parallax => {
+            table["max_shift"] = value(f64::from(clean.max_shift));
+            table["transition_ms"] = value(i64::from(clean.transition_ms));
+            let mut layers = ArrayOfTables::new();
+            for layer in clean.layers {
+                let mut entry = Table::new();
+                entry["path"] = value(layer.path);
+                entry["depth"] = value(f64::from(layer.depth));
+                layers.push(entry);
+            }
+            table["layer"] = Item::ArrayOfTables(layers);
+        }
     }
 }
 

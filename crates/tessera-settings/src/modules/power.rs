@@ -1,5 +1,7 @@
+use optics_ui::TextBuf;
 use optics_ui::{Align, Frame, LayoutOpts};
 use tessera_design::icons::Glyph;
+use tessera_desktop::power::{PowerProfile, PowerProfiles};
 use tessera_desktop::settings::IdleSettings;
 use tessera_desktop::settings::SettingsAction;
 use tessera_desktop::settings::SettingsSnapshot;
@@ -16,136 +18,193 @@ const TIMEOUT_W: f32 = 168.0;
 
 pub(crate) const POWER_MODULE_ID: ModuleId = ModuleId::new("power");
 
-/// A transactional editor for the security-ordered inactivity policy.
-///
-/// `touched` records that the user edited the draft since it was last reset,
-/// which decides whether a newer snapshot may replace it. Whether there is
-/// anything to apply is a diff: editing a value and editing it back leaves
-/// nothing pending.
+/// The entire collection is one transaction. The power-source tab is
+/// editor state only. Changing it never changes the actual power source.
 pub(crate) struct PowerModule {
-    authoritative: IdleSettings,
-    draft: IdleSettings,
-    touched: bool,
+    authoritative: PowerProfiles,
+    draft: PowerProfiles,
+    index: usize,
+    battery: bool,
+    name: TextBuf,
+    custom: Option<(usize, TextBuf)>,
+    conflict: bool,
 }
 
 impl PowerModule {
     pub(crate) fn new() -> Self {
-        let settings = IdleSettings::default();
+        let draft = PowerProfiles::default();
         Self {
-            authoritative: settings,
-            draft: settings,
-            touched: false,
+            authoritative: draft.clone(),
+            index: 0,
+            battery: false,
+            custom: None,
+            conflict: false,
+            name: TextBuf::new(161, &draft.active),
+            draft,
         }
+    }
+
+    fn select(&mut self, index: usize) {
+        self.custom = None;
+        self.index = index;
+        self.draft
+            .active
+            .clone_from(&self.draft.profiles[index].name);
+        self.name.set(&self.draft.active);
     }
 
     fn reset_editor(&mut self) {
-        self.draft = self.authoritative;
-        self.touched = false;
-    }
-
-    /// Whether the draft differs from the authoritative policy.
-    fn edited(&self) -> bool {
-        self.touched && self.draft != self.authoritative
-    }
-
-    /// Preserve the security order when a timeout changes. The selected stage
-    /// wins and later enabled stages move forward by at least one minute.
-    fn normalize_after(&mut self, selected: usize) {
-        let mut stages = [
-            self.draft.dim_after_seconds,
-            self.draft.lock_after_seconds,
-            self.draft.display_off_after_seconds,
-            self.draft.suspend_after_seconds,
-        ];
-        if selected != 0 && stages[selected] != 0 {
-            let previous = stages[..selected]
+        self.conflict = false;
+        self.draft.clone_from(&self.authoritative);
+        self.select(
+            self.draft
+                .profiles
                 .iter()
-                .rev()
-                .copied()
-                .find(|seconds| *seconds != 0)
-                .unwrap_or(0);
-            if stages[selected] <= previous {
-                stages[selected] = previous
-                    .saturating_add(60)
-                    .min(IdleSettings::MAX_TIMEOUT_SECONDS);
+                .position(|p| p.name == self.draft.active)
+                .unwrap_or(0),
+        );
+    }
+
+    fn duplicate(&mut self) {
+        let mut copy = self.draft.profiles[self.index].clone();
+        for n in 1..=PowerProfiles::LIMIT {
+            let name = format!("profile-{n}");
+            if self.draft.find(&name).is_none() {
+                copy.name = name;
+                self.draft.profiles.push(copy);
+                self.select(self.draft.profiles.len() - 1);
+                return;
             }
         }
-        let mut previous = stages[selected];
-        for stage in stages.iter_mut().skip(selected + 1) {
-            if *stage != 0 && *stage <= previous {
-                *stage = previous
-                    .checked_add(60)
-                    .filter(|seconds| *seconds <= IdleSettings::MAX_TIMEOUT_SECONDS)
-                    .unwrap_or(0);
-            }
-            if *stage != 0 {
-                previous = *stage;
-            }
+    }
+
+    fn policy(&self) -> IdleSettings {
+        self.draft.profiles[self.index].policy(self.battery)
+    }
+
+    fn policy_mut(&mut self) -> &mut IdleSettings {
+        let p = &mut self.draft.profiles[self.index];
+        if self.battery {
+            &mut p.battery
+        } else {
+            &mut p.plugged_in
         }
-        [
-            self.draft.dim_after_seconds,
-            self.draft.lock_after_seconds,
-            self.draft.display_off_after_seconds,
-            self.draft.suspend_after_seconds,
-        ] = stages;
+    }
+
+    fn reset_values(&mut self, both: bool) {
+        self.custom = None;
+        let defaults = PowerProfile::recommended();
+        if both {
+            let p = &mut self.draft.profiles[self.index];
+            p.plugged_in = defaults.plugged_in;
+            p.battery = defaults.battery;
+        } else {
+            *self.policy_mut() = defaults.policy(self.battery);
+        }
+    }
+
+    fn profiles(&mut self, frame: &mut Frame, kit: &Kit) {
+        let i = kit.i18n();
+        kit.group(
+            frame,
+            "power-profiles",
+            None,
+            Some(i.text(Message::PowerProfileHint)),
+            |group| {
+                let names = self
+                    .draft
+                    .profiles
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>();
+                let mut index = self.index;
+                if group.choice(
+                    "profile-selection",
+                    i.text(Message::PowerProfile),
+                    None,
+                    &mut index,
+                    &names,
+                    true,
+                ) {
+                    self.select(index);
+                }
+                if group.field(
+                    "profile-name",
+                    i.text(Message::PowerName),
+                    None,
+                    &mut self.name,
+                    None,
+                ) {
+                    self.draft.active = self.name.as_str().into_owned();
+                    self.draft.profiles[self.index]
+                        .name
+                        .clone_from(&self.draft.active);
+                }
+                let len = self.draft.profiles.len();
+                group.row(
+                    i.text(Message::PowerManage),
+                    None,
+                    true,
+                    kit.scaled(212.0),
+                    |f, k| {
+                        f.row()
+                            .with_opts(&LayoutOpts {
+                                gap: 8.,
+                                ..Default::default()
+                            })
+                            .show(|f| {
+                                if kit::button(
+                                    f,
+                                    k,
+                                    i.text(Message::PowerCopy),
+                                    false,
+                                    len >= PowerProfiles::LIMIT,
+                                ) {
+                                    self.duplicate();
+                                }
+                                if kit::button(f, k, i.text(Message::PowerDelete), false, len <= 1)
+                                {
+                                    self.draft.profiles.remove(self.index);
+                                    self.select(self.index.saturating_sub(1));
+                                }
+                            });
+                    },
+                );
+                let mut tab = usize::from(self.battery);
+                if group.choice(
+                    "power-source",
+                    i.text(Message::PowerSource),
+                    None,
+                    &mut tab,
+                    &[
+                        i.text(Message::BatteryPluggedIn),
+                        i.text(Message::MaterialOnBattery),
+                    ],
+                    true,
+                ) {
+                    self.custom = None;
+                    self.battery = tab == 1;
+                }
+            },
+        );
     }
 
     fn toggle_stage(&mut self, stage: usize, enabled: bool) {
-        let defaults = IdleSettings::default();
-        let mut stages = [
-            self.draft.dim_after_seconds,
-            self.draft.lock_after_seconds,
-            self.draft.display_off_after_seconds,
-            self.draft.suspend_after_seconds,
-        ];
-        if enabled {
-            let fallback = [
-                defaults.dim_after_seconds,
-                defaults.lock_after_seconds,
-                defaults.display_off_after_seconds,
-                defaults.suspend_after_seconds,
-            ][stage];
-            let previous = stages[..stage]
-                .iter()
-                .rev()
-                .copied()
-                .find(|seconds| *seconds != 0)
-                .unwrap_or(0);
-            stages[stage] = fallback.max(previous.saturating_add(60));
-        } else {
-            stages[stage] = 0;
-            // Power transitions without a lock boundary are never exposed as
-            // a transient draft.
-            if stage == 1 {
-                stages[2] = 0;
-                stages[3] = 0;
-            }
+        let defaults = PowerProfile::recommended().policy(self.battery);
+        let fallback = [
+            defaults.dim_after_seconds,
+            defaults.lock_after_seconds,
+            defaults.off_after_lock_seconds,
+            1800,
+        ][stage];
+        *self.stage_seconds(stage) = if enabled { fallback } else { 0 };
+        if stage == 1 && !enabled {
+            self.policy_mut().suspend_after_seconds = 0;
         }
-        [
-            self.draft.dim_after_seconds,
-            self.draft.lock_after_seconds,
-            self.draft.display_off_after_seconds,
-            self.draft.suspend_after_seconds,
-        ] = stages;
-        self.normalize_after(stage);
     }
 
     fn stage_editable(&self, stage: usize) -> bool {
-        if !self.draft.enabled || (stage >= 2 && self.draft.lock_after_seconds == 0) {
-            return false;
-        }
-        [
-            self.draft.dim_after_seconds,
-            self.draft.lock_after_seconds,
-            self.draft.display_off_after_seconds,
-            self.draft.suspend_after_seconds,
-        ][..stage]
-            .iter()
-            .copied()
-            .filter(|seconds| *seconds != 0)
-            .max()
-            .unwrap_or(0)
-            < IdleSettings::MAX_TIMEOUT_SECONDS
+        self.policy().enabled && (stage != 3 || self.policy().lock_after_seconds != 0)
     }
 }
 
@@ -174,15 +233,16 @@ impl SettingsModule for PowerModule {
     fn render(&mut self, frame: &mut Frame, kit: &Kit, _out: &mut ModuleEvents) {
         let i18n = kit.i18n();
 
+        self.profiles(frame, kit);
         kit.group(frame, "power-automatic", None, None, |group| {
             if group.switch(
                 "power-automatic-idle",
                 i18n.text(Message::AutomaticIdle),
                 Some(i18n.text(Message::AutomaticIdleDescription)),
-                &mut self.draft.enabled,
+                &mut self.policy_mut().enabled,
                 true,
             ) {
-                self.touched = true;
+                self.custom = None;
             }
         });
 
@@ -199,9 +259,9 @@ impl SettingsModule for PowerModule {
                     Message::DimDisplay,
                     Message::DimDisplayDescription,
                 );
-                if self.draft.dim_after_seconds != 0 {
-                    let mut percent = f32::from(self.draft.dim_percent);
-                    let reading = format!("{}%", self.draft.dim_percent);
+                if self.policy().dim_after_seconds != 0 {
+                    let mut percent = f32::from(self.policy().dim_percent);
+                    let reading = format!("{}%", self.policy().dim_percent);
                     // Present but blocked while automatic idle is off: the
                     // level is kept, not unavailable.
                     if group.slider(
@@ -211,12 +271,11 @@ impl SettingsModule for PowerModule {
                             value_text: &reading,
                             range: (1.0, 100.0),
                             ends: None,
-                            state: ControlState::enabled_if(self.draft.enabled),
+                            state: ControlState::enabled_if(self.policy().enabled),
                         },
                         &mut percent,
                     ) {
-                        self.draft.dim_percent = percent.round().clamp(1.0, 100.0) as u8;
-                        self.touched = true;
+                        self.policy_mut().dim_percent = percent.round().clamp(1.0, 100.0) as u8;
                     }
                 }
                 self.stage_row(
@@ -242,10 +301,39 @@ impl SettingsModule for PowerModule {
                 );
             },
         );
+        kit.group(
+            frame,
+            "power-reset",
+            Some(i18n.text(Message::PowerReset)),
+            Some(i18n.text(Message::PowerResetHint)),
+            |group| {
+                for (both, title) in [
+                    (false, Message::PowerResetSource),
+                    (true, Message::PowerResetAll),
+                ] {
+                    let label = i18n.text(title);
+                    group.row(label, None, true, kit.scaled(212.), |f, k| {
+                        f.push_id(label);
+                        if kit::button(f, k, i18n.text(Message::PowerReset), false, false) {
+                            self.reset_values(both);
+                        }
+                        f.pop_id();
+                    });
+                }
+            },
+        );
     }
 
     fn draft_state(&self) -> DraftState {
-        if !self.edited() {
+        if self.conflict {
+            DraftState::Invalid(Message::PowerConflict)
+        } else if self
+            .custom
+            .as_ref()
+            .is_some_and(|(_, v)| custom_seconds(v).is_none())
+        {
+            DraftState::Invalid(Message::PowerSecondsHint)
+        } else if self.draft == self.authoritative {
             DraftState::Clean
         } else if self.draft.validate().is_err() {
             DraftState::Invalid(Message::InvalidPowerSettings)
@@ -257,12 +345,11 @@ impl SettingsModule for PowerModule {
     fn apply(&mut self, out: &mut ModuleEvents) {
         if self.draft_state() == DraftState::Dirty {
             out.actions.push(SettingsAction::SetIdle {
-                settings: self.draft,
+                settings: self.draft.clone(),
             });
             // The draft is now what the compositor holds; the confirming
             // snapshot (or a rejection's fresh one) replaces it.
-            self.authoritative = self.draft;
-            self.touched = false;
+            self.authoritative.clone_from(&self.draft);
         }
     }
 
@@ -274,8 +361,12 @@ impl SettingsModule for PowerModule {
         // Decide against the policy the draft was edited from: an untouched
         // draft, or one edited back to where it started, follows the new
         // snapshot; a pending edit survives it.
-        let pending = self.edited();
-        self.authoritative = snapshot.idle;
+        if self.authoritative == snapshot.idle || snapshot.idle.validate().is_err() {
+            return;
+        }
+        let pending = self.draft != self.authoritative && self.draft != snapshot.idle;
+        self.conflict = pending;
+        self.authoritative.clone_from(&snapshot.idle);
         if !pending {
             self.reset_editor();
         }
@@ -284,11 +375,12 @@ impl SettingsModule for PowerModule {
 
 impl PowerModule {
     fn stage_seconds(&mut self, stage: usize) -> &mut u32 {
+        let p = self.policy_mut();
         match stage {
-            0 => &mut self.draft.dim_after_seconds,
-            1 => &mut self.draft.lock_after_seconds,
-            2 => &mut self.draft.display_off_after_seconds,
-            _ => &mut self.draft.suspend_after_seconds,
+            0 => &mut p.dim_after_seconds,
+            1 => &mut p.lock_after_seconds,
+            2 => &mut p.off_after_lock_seconds,
+            _ => &mut p.suspend_after_seconds,
         }
     }
 
@@ -311,7 +403,8 @@ impl PowerModule {
             .iter()
             .map(|preset| format_duration(*preset, i18n))
             .collect::<Vec<_>>();
-        let items = labels.iter().map(String::as_str).collect::<Vec<_>>();
+        let mut items = labels.iter().map(String::as_str).collect::<Vec<_>>();
+        items.push(i18n.text(Message::PowerCustom));
         let mut selected = presets
             .iter()
             .position(|preset| *preset == seconds)
@@ -366,20 +459,51 @@ impl PowerModule {
             },
         );
         if toggled {
+            self.custom = None;
             self.toggle_stage(stage, enabled);
-            self.touched = true;
-        } else if picked && let Some(preset) = presets.get(selected) {
-            *self.stage_seconds(stage) = *preset;
-            self.normalize_after(stage);
-            self.touched = true;
+        } else if picked {
+            if let Some(preset) = presets.get(selected) {
+                self.custom = None;
+                *self.stage_seconds(stage) = *preset;
+            } else {
+                self.custom = Some((stage, TextBuf::new(16, &seconds.to_string())));
+            }
+        }
+        if editable
+            && enabled
+            && let Some((current, buffer)) = &mut self.custom
+            && *current == stage
+            && group.field(
+                &format!("{id}-seconds"),
+                i18n.text(Message::PowerSeconds),
+                Some(i18n.text(Message::PowerSecondsHint)),
+                buffer,
+                None,
+            )
+            && let Some(value) = custom_seconds(buffer)
+        {
+            *self.stage_seconds(stage) = value;
         }
     }
 }
 
+fn custom_seconds(buffer: &TextBuf) -> Option<u32> {
+    buffer
+        .as_str()
+        .parse()
+        .ok()
+        .filter(|s| (1..=IdleSettings::MAX_TIMEOUT_SECONDS).contains(s))
+}
+
 fn timeout_presets(current: u32) -> Vec<u32> {
     let mut presets = vec![
+        5,
+        10,
+        15,
+        30,
         60,
         120,
+        180,
         300,
         600,
         660,
@@ -405,13 +529,13 @@ fn timeout_presets(current: u32) -> Vec<u32> {
 fn format_duration(seconds: u32, i18n: &Localizer) -> String {
     if i18n.language() == tessera_i18n::Language::SimplifiedChinese {
         if seconds.is_multiple_of(86_400) {
-            format!("闲置 {} 天后", seconds / 86_400)
+            format!("{} 天后", seconds / 86_400)
         } else if seconds.is_multiple_of(3_600) {
-            format!("闲置 {} 小时后", seconds / 3_600)
+            format!("{} 小时后", seconds / 3_600)
         } else if seconds.is_multiple_of(60) {
-            format!("闲置 {} 分钟后", seconds / 60)
+            format!("{} 分钟后", seconds / 60)
         } else {
-            format!("闲置 {seconds} 秒后")
+            format!("{seconds} 秒后")
         }
     } else {
         let (amount, unit) = if seconds.is_multiple_of(86_400) {
@@ -434,91 +558,69 @@ fn format_duration(seconds: u32, i18n: &Localizer) -> String {
 mod tests {
     use super::*;
 
-    fn snapshot(idle: IdleSettings) -> SettingsSnapshot {
-        SettingsSnapshot {
-            idle,
-            ..SettingsSnapshot::default()
-        }
+    #[test]
+    fn editing_sources_and_copying_is_transactional() {
+        let mut m = PowerModule::new();
+        m.duplicate();
+        m.battery = true;
+        m.policy_mut().dim_percent = 7;
+        m.battery = false;
+        assert_eq!(m.policy().dim_percent, 30);
+        assert_eq!(m.draft.profiles[0].battery.dim_percent, 20);
+        assert_eq!(m.draft_state(), DraftState::Dirty);
+        m.reset_values(true);
+        assert_eq!(m.draft.profiles[2].battery.dim_percent, 20);
+        m.revert();
+        assert_eq!(m.draft, PowerProfiles::default());
     }
 
     #[test]
-    fn editing_a_value_back_leaves_nothing_to_apply() {
-        let mut module = PowerModule::new();
-        let original = module.draft.dim_percent;
-        module.draft.dim_percent = original.saturating_add(10);
-        module.touched = true;
-        assert_eq!(module.draft_state(), DraftState::Dirty);
-        module.draft.dim_percent = original;
-        assert_eq!(module.draft_state(), DraftState::Clean);
-    }
-
-    #[test]
-    fn an_invalid_draft_is_reported_and_never_applied() {
-        let mut module = PowerModule::new();
-        module.draft.lock_after_seconds = 0;
-        module.draft.display_off_after_seconds = 600;
-        module.touched = true;
+    fn invalid_timing_does_not_silently_disable_lock() {
+        let mut m = PowerModule::new();
+        m.policy_mut().dim_after_seconds = IdleSettings::MAX_TIMEOUT_SECONDS;
+        assert_eq!(m.policy().lock_after_seconds, 600);
         assert_eq!(
-            module.draft_state(),
+            m.draft_state(),
             DraftState::Invalid(Message::InvalidPowerSettings)
         );
         let mut out = ModuleEvents::default();
-        module.apply(&mut out);
+        m.apply(&mut out);
         assert!(out.actions.is_empty());
     }
 
     #[test]
-    fn applying_emits_once_and_clears_the_bar() {
-        let mut module = PowerModule::new();
-        module.draft.dim_percent = module.draft.dim_percent.saturating_add(5);
-        module.touched = true;
+    fn manual_lock_still_blanks_with_automatic_lock_off() {
+        let mut m = PowerModule::new();
+        m.select(1);
+        m.toggle_stage(1, false);
+        assert_eq!(m.policy().suspend_after_seconds, 0);
+        assert_eq!(m.policy().off_after_lock_seconds, 30);
         let mut out = ModuleEvents::default();
-        module.apply(&mut out);
-        module.apply(&mut out);
+        m.apply(&mut out);
+        m.apply(&mut out);
         assert_eq!(out.actions.len(), 1);
-        assert_eq!(module.draft_state(), DraftState::Clean);
+        assert_eq!(m.draft_state(), DraftState::Clean);
     }
 
     #[test]
-    fn a_snapshot_replaces_an_untouched_draft_and_spares_a_pending_one() {
-        let mut module = PowerModule::new();
-        let mut external = IdleSettings::default();
-        external.dim_percent = external.dim_percent.saturating_add(7);
-        module.update_settings(&snapshot(external));
-        assert_eq!(
-            module.draft, external,
-            "untouched drafts follow the desktop"
-        );
-
-        module.draft.dim_percent = 3;
-        module.touched = true;
-        let mut newer = external;
-        newer.dim_after_seconds += 60;
-        module.update_settings(&snapshot(newer));
-        assert_eq!(module.draft.dim_percent, 3, "a pending edit survives");
-        assert_eq!(module.draft_state(), DraftState::Dirty);
-
-        module.revert();
-        assert_eq!(module.draft, newer);
+    fn snapshots_do_not_discard_edits() {
+        let mut m = PowerModule::new();
+        m.policy_mut().dim_percent = 9;
+        let mut snapshot = SettingsSnapshot::default();
+        snapshot.idle.active = "energy-saver".into();
+        m.update_settings(&snapshot);
+        assert_eq!(m.policy().dim_percent, 9);
+        assert_eq!(m.draft_state(), DraftState::Invalid(Message::PowerConflict));
+        m.revert();
+        assert_eq!(m.index, 1);
     }
 
     #[test]
-    fn moving_an_earlier_stage_preserves_security_order() {
-        let mut module = PowerModule::new();
-        module.draft.dim_after_seconds = 700;
-        module.normalize_after(0);
-        assert!(module.draft.lock_after_seconds > module.draft.dim_after_seconds);
-        assert!(module.draft.validate().is_ok());
-    }
-
-    #[test]
-    fn disabling_lock_also_disables_power_transitions() {
-        let mut module = PowerModule::new();
-        module.toggle_stage(1, false);
-        assert_eq!(module.draft.lock_after_seconds, 0);
-        assert_eq!(module.draft.display_off_after_seconds, 0);
-        assert_eq!(module.draft.suspend_after_seconds, 0);
-        assert!(module.draft.validate().is_ok());
+    fn custom_delays_do_not_allow_zero_or_overflow() {
+        for invalid in ["", "0", "604801", "42.5", "-1"] {
+            assert_eq!(custom_seconds(&TextBuf::new(16, invalid)), None);
+        }
+        assert_eq!(custom_seconds(&TextBuf::new(16, "737")), Some(737));
     }
 
     #[test]
@@ -532,16 +634,5 @@ mod tests {
     fn duration_format_does_not_round_custom_seconds() {
         let i18n = Localizer::new("en-US");
         assert_eq!(format_duration(737, &i18n), "After 737 seconds");
-    }
-
-    #[test]
-    fn selecting_the_maximum_timeout_disables_impossible_later_stages() {
-        let mut module = PowerModule::new();
-        module.draft.dim_after_seconds = IdleSettings::MAX_TIMEOUT_SECONDS;
-        module.normalize_after(0);
-        assert_eq!(module.draft.lock_after_seconds, 0);
-        assert_eq!(module.draft.display_off_after_seconds, 0);
-        assert_eq!(module.draft.suspend_after_seconds, 0);
-        assert!(module.draft.validate().is_ok());
     }
 }

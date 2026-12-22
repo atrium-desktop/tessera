@@ -101,12 +101,9 @@ class SessionBuildTests(unittest.TestCase):
                 header = staged / f"include/optics/{name}.h"
                 header.parent.mkdir(parents=True, exist_ok=True)
                 header.write_text("/* fixture */")
-            shader = staged / "include/optics/gfx/shaders/optics_gfx_abi.h"
-            shader.parent.mkdir(parents=True)
-            shader.touch()
-            (staged / "bin").mkdir()
-            (staged / "bin/optics-sc").write_text("#!/bin/sh\n")
-            (staged / "bin/optics-sc").chmod(0o755)
+            shader_abi = staged / "include/optics/gfx/shader_abi.h"
+            shader_abi.parent.mkdir(parents=True)
+            shader_abi.touch()
         if args[0] == "pkg-config":
             return str(Path(env["PKG_CONFIG_PATH"].split(os.pathsep)[0]).parents[1])
         if args[0] == "readelf":
@@ -133,7 +130,7 @@ class SessionBuildTests(unittest.TestCase):
         self.dynamic = True
 
     def test_canonical_ignores_sibling_and_shell_overrides(self):
-        os.environ.update(OPTICS_BUILD_DIR="stale", OPTICS_DYNAMIC="1", OPTICS_SC="stale")
+        os.environ.update(OPTICS_BUILD_DIR="stale", OPTICS_DYNAMIC="1", OPTICS_SOURCE_DIR="stale")
         sibling_pc = self.local / "build/meson-uninstalled"
         sibling_pc.mkdir()
         (sibling_pc / "optics-gfx-uninstalled.pc").touch()
@@ -150,7 +147,7 @@ class SessionBuildTests(unittest.TestCase):
         self.assertIn(REV, env["PKG_CONFIG_PATH"])
         self.assertNotIn(str(sibling_pc), env["PKG_CONFIG_PATH"])
         self.assertTrue(env["PKG_CONFIG_PATH"].endswith(":/other/pc"))
-        for key in ("OPTICS_BUILD_DIR", "OPTICS_DYNAMIC", "OPTICS_SC"):
+        for key in ("OPTICS_BUILD_DIR", "OPTICS_DYNAMIC", "OPTICS_SOURCE_DIR"):
             self.assertNotIn(key, env)
         self.assertTrue(any(cmd[:2] == ("git", "clone") and TAG in cmd for cmd, _ in self.calls))
 
@@ -207,7 +204,7 @@ class SessionBuildTests(unittest.TestCase):
     def test_cache_detects_corruption_and_manifest_substitution(self):
         prefix = optics.install_release(TAG, REV, self.env)
         offline = dict(self.env, CARGO_NET_OFFLINE="true")
-        for path in ("lib/liboptics_gfx.a", "include/optics/ui.h", "bin/optics-sc", optics.MANIFEST):
+        for path in ("lib/liboptics_gfx.a", "include/optics/ui.h", "include/optics/gfx/shader_abi.h", optics.MANIFEST):
             with self.subTest(path=path):
                 (prefix / path).write_bytes(b"corrupt")
                 with self.assertRaisesRegex(ValueError, "OFFLINE"):

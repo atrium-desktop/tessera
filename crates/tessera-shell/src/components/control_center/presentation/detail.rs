@@ -109,6 +109,7 @@ pub(super) fn render_detail_header(
             }
 
             if let Some((power_id, is_on)) = opts.power {
+                let (border, border_width) = hud.tile_border(is_on);
                 let (toggle_resp, _) = f
                     .row()
                     .with_opts(&LayoutOpts {
@@ -124,6 +125,8 @@ pub(super) fn render_detail_header(
                         } else {
                             hud.surface_recessed
                         },
+                        border,
+                        border_width,
                         ..Default::default()
                     })
                     .id_label(power_id, "Power")
@@ -142,7 +145,7 @@ pub(super) fn render_detail_header(
                                 bg: if is_on {
                                     hud.accent_foreground
                                 } else {
-                                    hud.control_knob
+                                    hud.text_muted
                                 },
                                 ..Default::default()
                             })

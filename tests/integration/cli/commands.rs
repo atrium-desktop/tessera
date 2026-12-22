@@ -568,7 +568,7 @@ fn system_control_commands_send_typed_actions() {
     tessera_control::run(&path, &["system".into(), "wifi".into(), "off".into()]).unwrap();
     tessera_control::run(
         &path,
-        &["system".into(), "power-mode".into(), "awake".into()],
+        &["system".into(), "power-profile".into(), "work".into()],
     )
     .unwrap();
     // Outputs are addressed by name, never by the number `tessera system
@@ -596,8 +596,8 @@ fn system_control_commands_send_typed_actions() {
                 action: tessera_protocol::SystemAction::SetWifi { enabled: false },
             },
             Command::System {
-                action: tessera_protocol::SystemAction::SetPowerMode {
-                    mode: tessera_desktop::power::PowerMode::Awake,
+                action: tessera_protocol::SystemAction::SetPowerProfile {
+                    name: "work".into(),
                 },
             },
             Command::System {
@@ -1273,4 +1273,20 @@ fn config_migrate_strips_removed_dock_autohide_keys_from_v2_file() {
     assert!(!migrated.contains("autohide"));
     assert!(migrated.contains("pinned = [\"foot.desktop\"]"));
     tessera_config::Config::parse(&migrated).unwrap();
+}
+
+#[test]
+fn live_doctor_and_frame_stats_still_query_the_session() {
+    let path = scratch();
+    let _server = Server::start(&path, Arc::new(CtlHandler::new())).unwrap();
+    for args in [
+        vec!["--json".into(), "doctor".into()],
+        vec!["--json".into(), "system".into(), "frame-stats".into()],
+    ] {
+        let output = tessera_control::run(&path, &args).unwrap();
+        let report: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert!(report["frame"].is_object());
+        assert!(report["host"]["pressure"].is_object());
+        assert!(report["host"]["pressure"]["swap_in_pages_per_s"].is_null());
+    }
 }

@@ -1945,25 +1945,21 @@ fn notification_history_fits_complete_cards_on_a_small_display_and_shows_latest_
 }
 
 #[test]
-fn coffee_switch_waits_for_the_host_to_confirm_both_directions() {
-    for (initial, mode) in [
-        (PowerMode::Balanced, PowerMode::Awake),
-        (PowerMode::Awake, PowerMode::Balanced),
-        (PowerMode::Secure, PowerMode::Awake),
-    ] {
-        let mut panel = ControlCenter::presented_for_test();
-        panel.status.power_mode = initial;
-        let card = resolved(&mut panel).card;
-        let coffee = (
-            card.x + card.w * 0.5 + 30.0,
-            card.y + layout::CARD_PAD + HEADER_H + layout::SECTION_GAP + TILE_H * 1.5 + TILE_GAP,
-        );
-        let mut ui = optics_ui::Ui::headless().unwrap();
-        let mut out = ChromeEvents::default();
-        click(&mut panel, &mut ui, coffee, &mut out);
-        assert_eq!(out.system_actions, [SystemAction::SetPowerMode { mode }]);
-        assert_eq!(panel.status.power_mode, initial);
-    }
+fn profile_tile_opens_picker_without_changing_policy() {
+    let mut panel = ControlCenter::presented_for_test();
+    panel.status.power_profile.name = "work".into();
+    panel.status.power_profile.available = vec!["work".into(), "travel".into()];
+    let card = resolved(&mut panel).card;
+    let coffee = (
+        card.x + card.w * 0.5 + 30.0,
+        card.y + layout::CARD_PAD + HEADER_H + layout::SECTION_GAP + TILE_H * 1.5 + TILE_GAP,
+    );
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let mut out = ChromeEvents::default();
+    click(&mut panel, &mut ui, coffee, &mut out);
+    assert_eq!(panel.page, Page::Profiles);
+    assert!(out.system_actions.is_empty());
+    assert_eq!(panel.status.power_profile.name, "work");
 }
 
 #[test]

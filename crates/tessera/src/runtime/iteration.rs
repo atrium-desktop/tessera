@@ -125,11 +125,7 @@ impl CompositorRuntime<'_> {
     pub(super) fn prepare_iteration(
         &mut self,
     ) -> Result<Option<IterationWork>, Box<dyn std::error::Error>> {
-        if super::sched::take_rttime_demoted_notice() {
-            log::warn!(
-                "sched[frame]: frame loop exceeded soft RLIMIT_RTTIME budget and was safely demoted to SCHED_OTHER via SIGXCPU"
-            );
-        }
+        super::sched::report_realtime_demotion();
         self.reconcile_secure_presentation();
         // Drain hardware first. Revoke desktop input and pixel delivery before
         // servicing commands or readbacks from the same wake.

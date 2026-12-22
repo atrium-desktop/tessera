@@ -47,11 +47,6 @@ fn violations(packages: &[Package], policy: &Policy) -> BTreeSet<String> {
                             "heavyweight dependency in minimal {name}: {target}"
                         ));
                     }
-                    ("tessera-settings", "tessera-wallpaper")
-                        if dependency.uses_default_features || !dependency.features.is_empty() =>
-                    {
-                        errors.insert("Settings requires only the bundled wallpaper asset".into());
-                    }
                     _ => (),
                 }
             }
@@ -106,8 +101,6 @@ mod tests {
                     name: (*dep).to_owned(),
                     kind: kind.map(str::to_owned),
                     optional: false,
-                    uses_default_features: true,
-                    features: Vec::new(),
                 })
                 .collect(),
         }
@@ -151,19 +144,11 @@ mod tests {
 
     #[test]
     fn minimal_consumers_cannot_silently_acquire_rendering() {
-        let policy = toml::from_str(
-            "[tessera-settings]\nnormal = ['tessera-wallpaper']\n[tessera-avatar]\nnormal = ['log']"
-        ).unwrap();
-        let mut packages = [
-            package("tessera-settings", &[("tessera-wallpaper", None)]),
-            package("tessera-avatar", &[("log", None)]),
-        ];
-        assert_eq!(violations(&packages, &policy).len(), 2);
-        packages[0].dependencies[0].uses_default_features = false;
-        packages[1].dependencies[0].optional = true;
-        assert!(violations(&packages, &policy).is_empty());
-        packages[0].dependencies[0].features.push("renderer".into());
+        let policy = toml::from_str("[tessera-avatar]\nnormal = ['log']").unwrap();
+        let mut packages = [package("tessera-avatar", &[("log", None)])];
         assert_eq!(violations(&packages, &policy).len(), 1);
+        packages[0].dependencies[0].optional = true;
+        assert!(violations(&packages, &policy).is_empty());
     }
 
     #[test]

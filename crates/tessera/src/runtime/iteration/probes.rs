@@ -10,10 +10,9 @@ impl CompositorRuntime<'_> {
             .and_then(|mut slot| slot.take());
         if let Some(mut detected) = pending_status {
             detected.do_not_disturb = self.probes.system_status.do_not_disturb;
-            detected.idle_inhibited = self.probes.system_status.idle_inhibited;
-            // Compositor-owned like `idle_inhibited`: the session power mode
-            // (ADR-0140) must survive a host status sample.
-            detected.power_mode = self.idle_process.mode();
+            self.idle_process.power_source(detected.power.on_battery);
+            detected.power_profile = self.idle_process.status();
+            detected.idle_inhibited = self.server.idle_inhibited();
             // Compositor-owned like `idle_inhibited`: the live capture stream
             // count and the cast/virtual-display counts (ADR-0128, ADR-0188)
             // must survive a host status sample.

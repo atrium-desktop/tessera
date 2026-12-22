@@ -16,6 +16,8 @@ mod desktop_automation;
 #[cfg(feature = "native")]
 mod display_mirror;
 #[cfg(feature = "native")]
+mod mcp_scopes;
+#[cfg(feature = "native")]
 mod multi_gpu_outputs;
 #[cfg(any(feature = "window-pacing", feature = "optics-window-pacing"))]
 mod pace_client;

@@ -172,16 +172,11 @@ impl ControlCenter {
                 );
                 &detail
             }
-            Tip::Awake => {
+            Tip::Profiles => {
                 detail = format!(
-                    "{} · {} — {}",
-                    i18n.text(Message::PowerModeAwake),
-                    i18n.text(if self.status.power_mode == PowerMode::Awake {
-                        Message::On
-                    } else {
-                        Message::Off
-                    }),
-                    i18n.text(Message::PowerModeAwakeHint)
+                    "{} · {}",
+                    i18n.text(Message::PowerSession),
+                    self.status.power_profile.name
                 );
                 &detail
             }

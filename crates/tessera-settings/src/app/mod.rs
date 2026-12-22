@@ -314,7 +314,7 @@ fn run_with_device(
             app.flush_outbox();
         },
         |app| app.exit,
-        |app| app.caret_timeout(),
+        |app| app.idle_timeout(),
     )?;
 
     if let Some(surface) = app.surface.take() {
@@ -334,12 +334,15 @@ impl App {
     }
 
     fn drain_channels(&mut self) {
-        if let Some(surface) = &mut self.surface
-            && self
-                .images
-                .receive(&self.graphics.device, &mut surface.panels, &mut self.host)
-        {
-            self.frames.animating = true;
+        if let Some(surface) = &mut self.surface {
+            let images_updated =
+                self.images
+                    .receive(&self.graphics.device, &mut surface.panels, &mut self.host);
+            let wallpaper_updated =
+                surface.receive_wallpaper(&self.graphics.device, &mut self.host);
+            if images_updated || wallpaper_updated {
+                self.frames.animating = true;
+            }
         }
         while let Ok(event) = self.link_rx.try_recv() {
             self.link_event(event);

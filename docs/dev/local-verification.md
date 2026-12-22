@@ -475,13 +475,11 @@ script the launch line rather than retyping it.
 ## 7. Shader Rebuilds
 
 Editing a `.slang` source under `tessera-material` or `tessera-scene` needs no
-separate generation step: `build.rs` calls `optics_build::compile_shader`, which
-runs `optics-sc` into `OUT_DIR` on every build that sees the source change. The
-build machine needs `optics-sc` (from the installed `optics` package or the
-sibling checkout), `slangc`, and `spirv-val`; the local worktree discovers the
-sibling contract through `OPTICS_BUILD_DIR`, and an installed tree through
-`pkg-config optics-gfx-shaders`. There is no committed `.spv`/`.shader.h` pair
-to forget ([ADR-0282](../adr/0282-optics-shader-modules-own-pipelines-and-push-blocks.md)).
+separate generation step: `build.rs` invokes `slangc` and `spirv-val` directly
+into `OUT_DIR` on every build that sees a source change, and the C sources
+embed the resulting `.spv` files via C23 `#embed` against Optics' published
+`<optics/gfx/shader_abi.h>` contract (Optics ADR-0210). The build machine needs
+`slangc` and `spirv-val`; there is no committed `.spv` artifact to forget.
 
 ---
 

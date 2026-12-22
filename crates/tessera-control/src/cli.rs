@@ -216,6 +216,8 @@ fn main_help() -> String {
        config               Validate or explicitly migrate the local Tessera configuration\n  \
        system               Inspect and control immediate live-system state\n  \
        doctor               Run an instant health check on the live compositor session\n  \
+       doctor --previous    Inspect the last completed invocation without IPC\n  \
+       doctor --record      Record pressure for the current service until exit\n  \
        diagnose             Capture live multi-facet telemetry and diagnose stutters or scanout issues\n  \
        vista             Toggle the window/workspace vista\n  \
        events               Stream coarse compositor state-change events\n  \
@@ -342,6 +344,13 @@ fn parse_command(args: &[String]) -> Result<Command, ParseError> {
         "system" => Ok(Command::System {
             command: parse_system(rest)?,
         }),
+        "doctor" if rest == ["--previous"] => Ok(Command::Previous { evidence: None }),
+        "doctor" if rest.len() == 3 && rest[0] == "--previous" && rest[1] == "--evidence" => {
+            Ok(Command::Previous {
+                evidence: Some(rest[2].clone().into()),
+            })
+        }
+        "doctor" if rest == ["--record"] => Ok(Command::RecordPressure),
         "doctor" => {
             ensure_no_extra(rest, "doctor")?;
             Ok(Command::Doctor)
@@ -855,7 +864,7 @@ fn parse_journal(args: &[String]) -> Result<Option<JournalCmd>, ParseError> {
 fn parse_system(args: &[String]) -> Result<Option<SystemCmd>, ParseError> {
     check_help(
         args,
-        "Usage: tessera system [status|frame-stats|mute|step-volume|volume|audio-output|mic-mute|mic-volume|audio-input|brightness|wifi|bluetooth|do-not-disturb|power-mode|suspend|reboot|power-off]",
+        "Usage: tessera system [status|frame-stats|mute|step-volume|volume|audio-output|mic-mute|mic-volume|audio-input|brightness|wifi|bluetooth|do-not-disturb|power-profile|suspend|reboot|power-off]",
     )?;
     let Some((sub, rest)) = args.split_first() else {
         return Ok(None);
@@ -966,14 +975,12 @@ fn parse_system(args: &[String]) -> Result<Option<SystemCmd>, ParseError> {
                 state: parse_val(&rest[0], "state")?,
             }))
         }
-        "power-mode" => {
+        "power-profile" => {
             if rest.len() != 1 {
-                return Err(usage_err(
-                    "Usage: tessera system power-mode <balanced|awake|secure>",
-                ));
+                return Err(usage_err("Usage: tessera system power-profile <name>"));
             }
-            Ok(Some(SystemCmd::PowerMode {
-                mode: parse_val(&rest[0], "mode")?,
+            Ok(Some(SystemCmd::PowerProfile {
+                name: rest[0].clone(),
             }))
         }
         "suspend" => {
@@ -1273,6 +1280,10 @@ pub enum Command {
         command: Option<SystemCmd>,
     },
     Doctor,
+    Previous {
+        evidence: Option<PathBuf>,
+    },
+    RecordPressure,
     Diagnose {
         profile: tessera_telemetry::DiagnosticProfile,
         duration_secs: u32,
@@ -1461,41 +1472,10 @@ pub enum SystemCmd {
     Wifi { state: OnOff },
     Bluetooth { state: OnOff },
     DoNotDisturb { state: OnOff },
-    PowerMode { mode: PowerModeArg },
+    PowerProfile { name: String },
     Suspend,
     Reboot,
     PowerOff,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum PowerModeArg {
-    Balanced,
-    Awake,
-    Secure,
-}
-
-impl FromStr for PowerModeArg {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "balanced" => Ok(Self::Balanced),
-            "awake" => Ok(Self::Awake),
-            "secure" => Ok(Self::Secure),
-            _ => Err(format!(
-                "invalid power mode '{s}'; expected balanced, awake, or secure"
-            )),
-        }
-    }
-}
-
-impl From<PowerModeArg> for tessera_desktop::power::PowerMode {
-    fn from(value: PowerModeArg) -> Self {
-        match value {
-            PowerModeArg::Balanced => tessera_desktop::power::PowerMode::Balanced,
-            PowerModeArg::Awake => tessera_desktop::power::PowerMode::Awake,
-            PowerModeArg::Secure => tessera_desktop::power::PowerMode::Secure,
-        }
-    }
 }
 
 #[derive(Debug)]

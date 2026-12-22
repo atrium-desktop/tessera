@@ -82,6 +82,20 @@ pub(crate) enum PortraitChange {
     Automatic,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WallpaperPickTarget {
+    Source,
+    Background,
+    Layer(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WallpaperPreviewStatus {
+    Loading,
+    Ready,
+    Failed,
+}
+
 pub(crate) enum Panel {
     Zones {
         display: (f32, f32),
@@ -97,6 +111,10 @@ pub(crate) enum Panel {
     },
     Portrait(Option<PortraitChange>),
     Editor(Option<crate::editor::Command>),
+    Wallpaper {
+        draft: tessera_desktop::settings::WallpaperSettings,
+        pick: Option<WallpaperPickTarget>,
+    },
 }
 
 /// A single canvas region, resolved by node id after layout and scrolling.
@@ -113,6 +131,8 @@ pub struct Kit<'a> {
     pub(crate) panel: std::cell::Cell<Option<(u64, Panel)>>,
     pub(crate) zone_event: Option<ZoneEvent>,
     pub(crate) portrait_status: Option<Message>,
+    pub(crate) wallpaper_picked: Option<(WallpaperPickTarget, String)>,
+    pub(crate) wallpaper_status: Option<WallpaperPreviewStatus>,
     pub(crate) editor: Option<&'a std::cell::RefCell<crate::editor::Editor>>,
     pub(crate) illustration: std::cell::Cell<Option<Illustration>>,
     pub(crate) palette: Palette,
@@ -246,6 +266,8 @@ impl<'a> Kit<'a> {
             panel: Default::default(),
             zone_event: None,
             portrait_status: None,
+            wallpaper_picked: None,
+            wallpaper_status: None,
             editor: None,
             palette,
             design,

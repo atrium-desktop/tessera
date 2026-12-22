@@ -15,10 +15,25 @@ pub const GRID_MARGIN: i32 = 48;
 pub const LABEL_GAP: i32 = 10;
 pub const LABEL_HEIGHT: i32 = 20;
 
-pub const RAIL_HEIGHT: i32 = 120;
 pub const RAIL_TILE_W: i32 = 120;
+pub const RAIL_MAX_TILE_H: i32 = 80;
 pub const RAIL_GAP: i32 = 18;
-pub const RAIL_LABEL_H: i32 = 26;
+pub const RAIL_PAD_Y: i32 = 12;
+
+/// Vertical height reserved for the top workspace rail on `display`.
+///
+/// Sized to the output's aspect-fitted tile height plus top/bottom breathing
+/// room so wide displays never waste vertical space above the window grid and
+/// taller displays never shrink rail thumbnails unnecessarily.
+pub fn rail_height(display: Rect) -> i32 {
+    if display.is_empty() {
+        return 0;
+    }
+    let tile_h = fit(Rect::new(0, 0, RAIL_TILE_W, RAIL_MAX_TILE_H), display.size)
+        .size
+        .h;
+    tile_h + 2 * RAIL_PAD_Y
+}
 
 /// Width reserved for the Interaction Domain authority shelf along the right edge.
 pub const INTERACTION_DOMAIN_SHELF_WIDTH: i32 = 188;
@@ -43,7 +58,7 @@ pub fn grid_area_with_interaction_domain_shelf(
     rail: bool,
     interaction_domain_shelf: bool,
 ) -> Rect {
-    let top = if rail { RAIL_HEIGHT } else { 0 };
+    let top = if rail { rail_height(display) } else { 0 };
     let right = if interaction_domain_shelf {
         INTERACTION_DOMAIN_SHELF_WIDTH
     } else {
@@ -70,24 +85,21 @@ pub fn rail(display: Rect, count: usize) -> Vec<Rect> {
     let n = count as i32;
     let gap = RAIL_GAP.min(display.size.w / n / 4);
     let w = RAIL_TILE_W.min((display.size.w - (n + 1) * gap) / n).max(1);
-    let size = fit(Rect::new(0, 0, w, RAIL_HEIGHT - RAIL_LABEL_H), display.size).size;
+    let band_h = rail_height(display);
+    let size = fit(Rect::new(0, 0, w, RAIL_MAX_TILE_H), display.size).size;
     let w = size.w;
-    let h = size.h + RAIL_LABEL_H;
-    let y = display.origin.y + (RAIL_HEIGHT - h) / 2;
+    let h = size.h;
+    let y = display.origin.y + (band_h - h) / 2;
     let x = display.origin.x + (display.size.w - n * w - (n - 1) * gap) / 2;
     (0..n)
         .map(|i| Rect::new(x + i * (w + gap), y, w, h))
         .collect()
 }
 
-/// Caption and current-workspace mark never cover client content.
+/// Content area of a workspace rail tile (identical to `tile` since workspace
+/// indices are overlaid directly onto unfocused thumbnails).
 pub fn tile_content(tile: Rect) -> Rect {
-    Rect::new(
-        tile.origin.x,
-        tile.origin.y,
-        tile.size.w,
-        (tile.size.h - RAIL_LABEL_H).max(1),
-    )
+    tile
 }
 
 pub fn interaction_domain_shelf(display: Rect, count: usize) -> Vec<Rect> {
@@ -569,39 +581,56 @@ mod tests {
     #[test]
     fn grid_area_shaves_the_rail() {
         let display = Rect::new(0, 0, 1000, 700);
+        let rh = rail_height(display);
         assert_eq!(grid_area(display, false), display);
         let with_rail = grid_area(display, true);
-        assert_eq!(with_rail.origin.y, RAIL_HEIGHT);
+        assert_eq!(with_rail.origin.y, rh);
         assert_eq!(with_rail.size.w, 1000);
-        assert_eq!(with_rail.size.h, 700 - RAIL_HEIGHT);
+        assert_eq!(with_rail.size.h, 700 - rh);
         let with_both = grid_area_with_interaction_domain_shelf(display, true, true);
-        assert_eq!(with_both.origin.y, RAIL_HEIGHT);
+        assert_eq!(with_both.origin.y, rh);
         assert_eq!(with_both.size.w, 1000 - INTERACTION_DOMAIN_SHELF_WIDTH);
-        assert_eq!(with_both.size.h, 700 - RAIL_HEIGHT);
+        assert_eq!(with_both.size.h, 700 - rh);
+    }
+
+    #[test]
+    fn rail_height_adapts_to_display_aspect_without_wasting_space() {
+        // 16:9 -> 120x68 tile + 24 padding = 92
+        assert_eq!(rail_height(Rect::new(0, 0, 1920, 1080)), 92);
+        // 21:9 ultrawide -> 120x50 tile + 24 padding = 74
+        assert_eq!(rail_height(Rect::new(0, 0, 3440, 1440)), 74);
+        // 16:10 -> 120x75 tile + 24 padding = 99
+        assert_eq!(rail_height(Rect::new(0, 0, 1440, 900)), 99);
+        // 3:2 -> 120x80 tile + 24 padding = 104
+        assert_eq!(rail_height(Rect::new(0, 0, 1200, 800)), 104);
+        // Portrait caps at RAIL_MAX_TILE_H + 2 * RAIL_PAD_Y = 104
+        assert_eq!(rail_height(Rect::new(0, 0, 800, 1200)), 104);
     }
 
     #[test]
     fn rail_tiles_line_up_along_the_top() {
-        let display = Rect::new(0, 0, 1000, 700);
-        assert!(rail(display, 0).is_empty());
-        let tiles = rail(display, 3);
-        assert_eq!(tiles.len(), 3);
-        assert!(tiles[0].origin.y >= display.origin.y);
-        assert!(tiles[2].origin.x + tiles[2].size.w <= display.size.w);
-        // Horizontally centered as a block.
-        let block = 3 * RAIL_TILE_W + 2 * RAIL_GAP;
-        assert_eq!(tiles[0].origin.x, (1000 - block) / 2);
-        // Even spacing.
-        assert_eq!(
-            tiles[1].origin.x - tiles[0].origin.x,
-            RAIL_TILE_W + RAIL_GAP
-        );
-        // Every tile leaves room for its caption strip.
-        for tile in &tiles {
-            let content = tile_content(*tile);
-            assert!(content.origin.x >= tile.origin.x);
-            assert!(content.origin.y >= tile.origin.y);
-            assert_eq!(content.size.h, tile.size.h - RAIL_LABEL_H);
+        for (w, h) in [(1920, 1080), (1440, 900), (1200, 800), (3440, 1440)] {
+            let display = Rect::new(0, 0, w, h);
+            let band_h = rail_height(display);
+            assert!(rail(display, 0).is_empty());
+            let tiles = rail(display, 3);
+            assert_eq!(tiles.len(), 3);
+            assert!(tiles[0].origin.y >= display.origin.y + RAIL_PAD_Y);
+            assert!(tiles[0].origin.y + tiles[0].size.h <= display.origin.y + band_h - RAIL_PAD_Y);
+            assert!(tiles[2].origin.x + tiles[2].size.w <= display.size.w);
+            // Horizontally centered as a block with full tile width.
+            assert_eq!(tiles[0].size.w, RAIL_TILE_W);
+            let block = 3 * RAIL_TILE_W + 2 * RAIL_GAP;
+            assert_eq!(tiles[0].origin.x, (display.size.w - block) / 2);
+            // Even spacing.
+            assert_eq!(
+                tiles[1].origin.x - tiles[0].origin.x,
+                RAIL_TILE_W + RAIL_GAP
+            );
+            // Every tile's content fills the entire tile rect.
+            for tile in &tiles {
+                assert_eq!(tile_content(*tile), *tile);
+            }
         }
     }
 

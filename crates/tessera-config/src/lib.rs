@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use tessera_desktop::keybind::Keybind;
 use tessera_desktop::keybind::Keymap;
+use tessera_desktop::power::PowerProfiles;
 pub use tessera_desktop::settings::AccentColor;
 pub use tessera_desktop::settings::BatterySettings;
 pub use tessera_desktop::settings::ColorScheme;
@@ -161,8 +162,8 @@ pub struct Config {
 
     /// Staged inactivity, locking, display-power, and suspend policy, written
     /// as `[idle]`.
-    #[serde(default)]
-    pub idle: IdleSettings,
+    #[serde(default, deserialize_with = "profiles::read_profiles")]
+    pub idle: PowerProfiles,
 
     /// Session sound feedback, independent of the system volume.
     #[serde(default)]
@@ -1324,19 +1325,8 @@ pub struct UiConfig {
 /// the settings UI and backends as [`tessera_primitives::input::InputConfig`].
 pub type InputConfig = tessera_primitives::input::InputConfig;
 
-/// The wallpaper rendering strategy selected by [`WallpaperConfig`]. Keeping
-/// the four user-facing modes explicit prevents source-specific options from
-/// accumulating as ambiguous combinations of booleans.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum WallpaperMode {
-    #[default]
-    Image,
-    Video,
-    #[serde(rename = "3d")]
-    ThreeD,
-    Parallax,
-}
+/// The wallpaper rendering strategy selected by [`WallpaperConfig`].
+pub use tessera_desktop::settings::WallpaperMode;
 
 /// One image in a parallax wallpaper, ordered from farthest to nearest.
 /// `depth` is normalized: `0.0` remains fixed and `1.0` receives the full
@@ -1369,6 +1359,8 @@ pub struct WallpaperConfig {
     pub transition_ms: u32,
     #[serde(default, rename = "layer")]
     pub layers: Vec<WallpaperLayerConfig>,
+    #[serde(default = "default_wallpaper_pause_on_battery")]
+    pub pause_on_battery: bool,
 }
 
 const fn default_wallpaper_max_shift() -> f32 {
@@ -1377,6 +1369,10 @@ const fn default_wallpaper_max_shift() -> f32 {
 
 const fn default_wallpaper_transition_ms() -> u32 {
     240
+}
+
+const fn default_wallpaper_pause_on_battery() -> bool {
+    true
 }
 
 impl Default for WallpaperConfig {
@@ -1388,6 +1384,28 @@ impl Default for WallpaperConfig {
             max_shift: default_wallpaper_max_shift(),
             transition_ms: default_wallpaper_transition_ms(),
             layers: Vec::new(),
+            pause_on_battery: default_wallpaper_pause_on_battery(),
+        }
+    }
+}
+
+impl From<&WallpaperConfig> for tessera_desktop::settings::WallpaperSettings {
+    fn from(config: &WallpaperConfig) -> Self {
+        Self {
+            mode: config.mode,
+            source: config.source.clone(),
+            background: config.background.clone(),
+            max_shift: config.max_shift,
+            transition_ms: config.transition_ms,
+            layers: config
+                .layers
+                .iter()
+                .map(|layer| tessera_desktop::settings::WallpaperLayer {
+                    path: layer.path.clone(),
+                    depth: layer.depth,
+                })
+                .collect(),
+            pause_on_battery: config.pause_on_battery,
         }
     }
 }
@@ -1702,6 +1720,7 @@ impl std::error::Error for LoadError {
 }
 
 mod parse;
+mod profiles;
 mod store;
 
 pub use parse::load;

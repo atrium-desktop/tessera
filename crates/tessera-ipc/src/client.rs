@@ -1764,20 +1764,8 @@ impl Client {
     /// Re-query with [`Client::windows`] or subscribe to
     /// [`Event::WindowsChanged`] to observe fire-and-forget commands.
     pub fn command(&mut self, cmd: Command) -> io::Result<()> {
-        if self.protocol_version < tessera_protocol::WORKSPACE_INPUT_MIN_PROTOCOL_VERSION
-            && matches!(
-                cmd,
-                Command::LaunchInInteractionDomain {
-                    background_workspace: true,
-                    ..
-                }
-            )
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "background workspace requires protocol v41",
-            ));
-        }
+        cmd.check_wire_version(self.protocol_version)
+            .map_err(|message| io::Error::new(io::ErrorKind::Unsupported, message))?;
         write_msg(&mut self.stream, &Request::Do { cmd })?;
         match read_msg::<_, Response>(&mut self.stream)? {
             Response::Ok => Ok(()),

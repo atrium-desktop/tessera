@@ -179,17 +179,18 @@ impl CompositorRuntime<'_> {
                 pending_revert_seconds: None,
             };
         }
+        self.idle_process.reconfigure(
+            self.config
+                .as_ref()
+                .map(|config| config.idle.clone())
+                .unwrap_or_default(),
+        );
+        self.probes.system_status.power_profile = self.idle_process.status();
         publish_system_status_parts(
             &self.probes.system_status,
             &mut self.shell,
             &self.live,
             &self.ipc,
-        );
-        self.idle_process.reconfigure(
-            self.config
-                .as_ref()
-                .map(|config| config.idle)
-                .unwrap_or_default(),
         );
         self.input_method_process.reconfigure(
             self.config
@@ -349,7 +350,7 @@ impl CompositorRuntime<'_> {
                 preferences: preferences.clone(),
             },
             SettingsAction::SetIdle { settings } => ConfigEdit::SetIdle {
-                settings: *settings,
+                settings: settings.clone(),
             },
             SettingsAction::SetHotZones { bindings } => ConfigEdit::SetHotZones {
                 bindings: bindings.clone(),
@@ -358,27 +359,11 @@ impl CompositorRuntime<'_> {
                 style: settings.minimize_animation,
             },
             SettingsAction::SetWallpaper { settings } => {
-                use tessera_config::WallpaperMode;
-                let mode = match settings.mode.as_str() {
-                    "video" => WallpaperMode::Video,
-                    "3d" => WallpaperMode::ThreeD,
-                    "parallax" => WallpaperMode::Parallax,
-                    _ => WallpaperMode::Image,
-                };
-                let source = settings
-                    .source
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_owned);
-                if matches!(mode, WallpaperMode::Video | WallpaperMode::ThreeD) && source.is_none()
-                {
-                    return Err(format!(
-                        "wallpaper mode '{}' requires a source path",
-                        settings.mode
-                    ));
+                let normalized = settings.normalized();
+                normalized.validate().map_err(str::to_owned)?;
+                ConfigEdit::SetWallpaper {
+                    settings: normalized,
                 }
-                ConfigEdit::SetWallpaper { mode, source }
             }
         };
         Ok(ConfigWork::Edit { edit, mode })
@@ -595,22 +580,14 @@ pub(super) fn publish_settings_parts(
         input: status.input.clone(),
         display: status.display.clone(),
         preferences: effective_desktop_preferences(config),
-        idle: config.map(|config| config.idle).unwrap_or_default(),
+        idle: config.map(|config| config.idle.clone()).unwrap_or_default(),
         dock: config
             .map(|config| tessera_desktop::settings::DockSettings {
                 minimize_animation: config.dock.minimize_animation,
             })
             .unwrap_or_default(),
         wallpaper: config
-            .map(|config| tessera_desktop::settings::WallpaperSettings {
-                mode: match config.wallpaper.mode {
-                    tessera_config::WallpaperMode::Image => "image".into(),
-                    tessera_config::WallpaperMode::Video => "video".into(),
-                    tessera_config::WallpaperMode::ThreeD => "3d".into(),
-                    tessera_config::WallpaperMode::Parallax => "parallax".into(),
-                },
-                source: config.wallpaper.source.clone(),
-            })
+            .map(|config| tessera_desktop::settings::WallpaperSettings::from(&config.wallpaper))
             .unwrap_or_default(),
         material: shell.material_resolution(),
     };

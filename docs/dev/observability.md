@@ -4,6 +4,10 @@ How tessera logs, how to control it, and the level discipline contributors are
 expected to follow. The architectural decision is
 [ADR-0079](../adr/0079-tracing-based-observability-seam.md).
 
+For a compositor that exited before a live capture completed, see the
+[session failure diagnostics handoff](triage/session-failure-handoff.md)
+for the incident evidence and proposed recovery work.
+
 ## The seam
 
 Most crates emit through the standard `log` facade; code that needs
@@ -126,6 +130,80 @@ count alone.
 `surface` is the Wayland resource pointer used as the renderer cache identity.
 Use both: the pointer correlates with `SurfacePixels::id`, the window id
 correlates with user-visible clients.
+
+---
+
+## Previous session diagnostics
+
+After logout or an unexpected exit, use a TTY or the replacement session.
+
+```sh
+tessera doctor --previous
+tessera --json doctor --previous
+```
+
+The query selects the last completed `tessera.service` invocation in this
+boot's last 24 hours. A clean stop counts. Start, end and stall times use
+monotonic microseconds. `exit_unix_us` gives the wall-clock exit timestamp.
+The query needs no Wayland socket. Bare `doctor` still queries the live session.
+
+Read `termination` first. A manager result of `signal` and a SIGKILL exit
+can coexist with `unknown_sigkill`. Check `evidence`, `hypotheses` and
+`missing_evidence` before assigning a cause. Victim and sender events
+must fall within the selected lifetime and the five seconds before exit.
+GPU reset or ring timeout observations require a kernel line naming
+the compositor PID within five seconds of the last frame warning.
+A service OOM counter can include a helper. A preceding SIGXCPU or a
+slow frame cannot establish that the realtime hard limit killed the process.
+
+Each journal read has a two-second deadline and a 512-record, 4 MiB cap.
+`sources` distinguishes `zero` matches from `permission_denied`,
+`unavailable`, `timeout` and a `bounded` result at the record cap.
+An expired lifetime lacks a start in the available window. A gap report
+can be a successful query. Check for a null `invocation_id` in scripts.
+
+### Recording pressure before a failure
+
+Run `tessera doctor --record` in a TTY or SSH session that can survive
+graphical teardown. It samples the current systemd main PID directly,
+stops on process replacement and exits on storage failure. Restart it
+for the next invocation. No recorder starts automatically. A regular
+`system frame-stats --watch` stream lasts only while that client runs
+and writes no history.
+
+The recorder rotates 300 one-second slots under
+`${XDG_STATE_HOME:-$HOME/.local/state}/tessera/session-pressure`.
+Slots are private, atomically replaced and capped at 8 KiB each.
+They persist until overwritten or removed. Damaged samples are skipped.
+The history reader checks boot, invocation, PID, process start ticks
+and monotonic bounds. A nonzero host memory full avg10 sampled within
+one second of the last frame warning is flagged separately from causality.
+
+In JSON, `host.pressure.memory` contains PSI some/full avg10 percentages
+and cumulative microseconds. Swap rates use pages per second.
+`oom_kill_delta` covers the host, `major_faults_delta` covers the process,
+and `host.compositor_swap_kib` complements RSS and locked memory in KiB.
+`host.pressure.service` covers the service ancestor of the PID's cgroup v2
+membership. It includes memory and swap bytes, PSI, hierarchical and local
+memory events, scanned and reclaimed pages, and CPU throttling in µs.
+First observations, unavailable counters and resets have no valid delta.
+Compare effective policy and priority under `frame_thread` with the sampled
+RTTIME limits and any watchdog installation and demotion reports.
+
+### Additional evidence
+
+`doctor --previous --evidence PATH` accepts up to 8 KiB of operator-verified
+JSON. Copy the report's `boot_id`, `invocation_id`, and numeric `pid`.
+Include `start_ticks` where available. For a measured host pressure window
+include `host_pressure_window_us` as two monotonic endpoints. A window
+straddling the restart is labeled separately.
+
+For an independently verified [signal trace](../how-to/bare-metal-drm.md#investigate-a-compositor-killed-by-signal-9),
+supply numeric `signal` (9), `signal_us` and a userspace `sender_pid` with
+optional `sender_comm`. Set `realtime_hard_limit` to true only when a
+kernel trace identifies that fatal path. This input is trusted and is
+not a raw perf transcript. Conflicting sources leave the cause unknown.
+See [ADR-0337](../adr/0337-previous-session.md).
 
 ---
 

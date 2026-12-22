@@ -149,16 +149,28 @@ impl ThemePalette {
             .into_iter()
             .map(bounded)
             .fold(base, worst);
-        let mut weight = if light { 0.1 } else { 0.035 };
-        let mut subtle = self.surface;
-        for _ in 0..8 {
-            let tint = self.surface.mix(seed, weight);
-            if tint.contrast_ratio(ink) >= text_plane.contrast_ratio(ink) {
-                subtle = tint;
-                break;
+        let target = if light { 0.25 } else { 0.1 };
+        let subtle = {
+            let candidate = self.surface.mix(seed, target);
+            if candidate.contrast_ratio(ink) >= text_plane.contrast_ratio(ink) {
+                candidate
+            } else {
+                let mut lo = 0.0_f32;
+                let mut hi = target;
+                let mut best = self.surface;
+                for _ in 0..8 {
+                    let mid = (lo + hi) * 0.5;
+                    let tint = self.surface.mix(seed, mid);
+                    if tint.contrast_ratio(ink) >= text_plane.contrast_ratio(ink) {
+                        best = tint;
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                best
             }
-            weight *= 0.5;
-        }
+        };
         let legible = |c: Rgb| c.readable(text_plane, ink, text);
         let on_solid = if light { Rgb::WHITE } else { Rgb::BLACK };
         let solid = seed.readable(base, ink, edge).readable(on_solid, ink, text);

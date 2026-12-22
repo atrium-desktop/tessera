@@ -361,7 +361,7 @@ impl DesktopPreferences {
 /// in the snapshot lets System Settings disable automatic idle handling and
 /// later restore it without discarding the user's preferred timings.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdleSettings {
     /// Whether inactivity notifications may trigger the configured stages.
@@ -369,7 +369,8 @@ pub struct IdleSettings {
     pub enabled: bool,
     pub dim_after_seconds: u32,
     pub lock_after_seconds: u32,
-    pub display_off_after_seconds: u32,
+    /// Delay from secure lock confirmation or subsequent locked input.
+    pub off_after_lock_seconds: u32,
     pub suspend_after_seconds: u32,
     /// Backlight level used by the dim stage, as a percentage.
     pub dim_percent: u8,
@@ -381,8 +382,8 @@ impl Default for IdleSettings {
             enabled: true,
             dim_after_seconds: 5 * 60,
             lock_after_seconds: 10 * 60,
-            display_off_after_seconds: 11 * 60,
-            suspend_after_seconds: 30 * 60,
+            off_after_lock_seconds: 30,
+            suspend_after_seconds: 0,
             dim_percent: 30,
         }
     }
@@ -400,19 +401,17 @@ impl IdleSettings {
         let stages = [
             self.dim_after_seconds,
             self.lock_after_seconds,
-            self.display_off_after_seconds,
             self.suspend_after_seconds,
         ];
-        if stages
-            .into_iter()
-            .any(|seconds| seconds > Self::MAX_TIMEOUT_SECONDS)
+        if self.off_after_lock_seconds > Self::MAX_TIMEOUT_SECONDS
+            || stages
+                .into_iter()
+                .any(|seconds| seconds > Self::MAX_TIMEOUT_SECONDS)
         {
             return Err("idle timeout is longer than seven days");
         }
-        if (self.display_off_after_seconds != 0 || self.suspend_after_seconds != 0)
-            && self.lock_after_seconds == 0
-        {
-            return Err("locking must be enabled before display power-off or suspend");
+        if self.suspend_after_seconds != 0 && self.lock_after_seconds == 0 {
+            return Err("locking must be enabled before automatic suspend");
         }
         let mut previous = 0;
         for current in stages.into_iter().filter(|seconds| *seconds != 0) {
@@ -559,19 +558,176 @@ impl DisplaySettings {
     }
 }
 
+/// Wallpaper rendering strategy shared by configuration, IPC, and Settings.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WallpaperMode {
+    #[default]
+    Image,
+    Video,
+    #[cfg_attr(feature = "serde", serde(rename = "3d"))]
+    ThreeD,
+    Parallax,
+}
+
+impl WallpaperMode {
+    pub const ALL: [Self; 4] = [Self::Image, Self::Video, Self::ThreeD, Self::Parallax];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+            Self::ThreeD => "3d",
+            Self::Parallax => "parallax",
+        }
+    }
+}
+
+/// One back-to-front image layer in a parallax wallpaper.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq)]
+pub struct WallpaperLayer {
+    pub path: String,
+    pub depth: f32,
+}
+
+const fn default_wallpaper_max_shift() -> f32 {
+    32.0
+}
+
+const fn default_wallpaper_transition_ms() -> u32 {
+    240
+}
+
+const fn default_wallpaper_pause_on_battery() -> bool {
+    true
+}
+
 /// User-facing desktop wallpaper configuration.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WallpaperSettings {
-    pub mode: String,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub mode: WallpaperMode,
+    #[cfg_attr(feature = "serde", serde(default))]
     pub source: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub background: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default = "default_wallpaper_max_shift"))]
+    pub max_shift: f32,
+    #[cfg_attr(feature = "serde", serde(default = "default_wallpaper_transition_ms"))]
+    pub transition_ms: u32,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub layers: Vec<WallpaperLayer>,
+    /// Pause animated wallpapers (video, 3D, animated GIF/WebP, parallax)
+    /// while on battery power to conserve CPU/GPU energy.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default = "default_wallpaper_pause_on_battery")
+    )]
+    pub pause_on_battery: bool,
 }
 
 impl Default for WallpaperSettings {
     fn default() -> Self {
         Self {
-            mode: "image".into(),
+            mode: WallpaperMode::Image,
             source: None,
+            background: None,
+            max_shift: default_wallpaper_max_shift(),
+            transition_ms: default_wallpaper_transition_ms(),
+            layers: Vec::new(),
+            pause_on_battery: default_wallpaper_pause_on_battery(),
+        }
+    }
+}
+
+impl WallpaperSettings {
+    /// Return a clean copy with trimmed paths and only the fields relevant to `mode`.
+    pub fn normalized(&self) -> Self {
+        let trim_opt = |opt: &Option<String>| {
+            opt.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let mut out = Self {
+            mode: self.mode,
+            source: None,
+            background: None,
+            max_shift: default_wallpaper_max_shift(),
+            transition_ms: default_wallpaper_transition_ms(),
+            layers: Vec::new(),
+            pause_on_battery: self.pause_on_battery,
+        };
+        match self.mode {
+            WallpaperMode::Image | WallpaperMode::Video => {
+                out.source = trim_opt(&self.source);
+            }
+            WallpaperMode::ThreeD => {
+                out.source = trim_opt(&self.source);
+                out.background = trim_opt(&self.background);
+            }
+            WallpaperMode::Parallax => {
+                out.max_shift = self.max_shift;
+                out.transition_ms = self.transition_ms;
+                out.layers = self
+                    .layers
+                    .iter()
+                    .map(|l| WallpaperLayer {
+                        path: l.path.trim().to_owned(),
+                        depth: l.depth,
+                    })
+                    .collect();
+            }
+        }
+        out
+    }
+
+    /// Validate wallpaper settings against the compositor's mode invariants.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let has_nonempty =
+            |opt: &Option<String>| opt.as_deref().is_some_and(|s| !s.trim().is_empty());
+        match self.mode {
+            WallpaperMode::Image => Ok(()),
+            WallpaperMode::Video => {
+                if !has_nonempty(&self.source) {
+                    return Err("video wallpaper requires a source path");
+                }
+                Ok(())
+            }
+            WallpaperMode::ThreeD => {
+                if !has_nonempty(&self.source) {
+                    return Err("3d wallpaper requires a model source path or 'builtin'");
+                }
+                Ok(())
+            }
+            WallpaperMode::Parallax => {
+                if !(2..=8).contains(&self.layers.len()) {
+                    return Err("parallax wallpaper requires between 2 and 8 layers");
+                }
+                if !self.max_shift.is_finite() || !(1.0..=256.0).contains(&self.max_shift) {
+                    return Err("parallax max_shift must be between 1 and 256 logical pixels");
+                }
+                if !(80..=2_000).contains(&self.transition_ms) {
+                    return Err("parallax transition_ms must be between 80 and 2000 milliseconds");
+                }
+                let mut prev_depth = f32::NEG_INFINITY;
+                for layer in &self.layers {
+                    if layer.path.trim().is_empty() {
+                        return Err("each parallax layer requires an image path");
+                    }
+                    if !layer.depth.is_finite() || !(0.0..=1.0).contains(&layer.depth) {
+                        return Err("parallax layer depth must be between 0.0 and 1.0");
+                    }
+                    if layer.depth < prev_depth {
+                        return Err("parallax layers must be ordered from farthest to nearest");
+                    }
+                    prev_depth = layer.depth;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -646,7 +802,7 @@ pub struct SettingsSnapshot {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub color_theme: Option<ColorTheme>,
-    pub idle: IdleSettings,
+    pub idle: crate::power::PowerProfiles,
     #[cfg_attr(feature = "serde", serde(default))]
     pub sounds: SoundConfig,
     pub dock: DockSettings,
@@ -681,7 +837,7 @@ pub enum SettingsAction {
         preferences: DesktopPreferences,
     },
     SetIdle {
-        settings: IdleSettings,
+        settings: crate::power::PowerProfiles,
     },
     /// Replace only the perimeter bindings, retaining dwell and proximity.
     SetHotZones {
@@ -987,11 +1143,8 @@ mod tests {
                 .is_err()
         );
 
-        let idle = IdleSettings {
-            lock_after_seconds: 0,
-            display_off_after_seconds: 60,
-            ..Default::default()
-        };
+        let mut idle = crate::power::PowerProfiles::default();
+        idle.profiles[0].battery.dim_percent = 0;
         assert!(
             SettingsAction::SetIdle { settings: idle }
                 .validate()

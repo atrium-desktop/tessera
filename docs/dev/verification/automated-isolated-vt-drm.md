@@ -53,6 +53,18 @@ Before switching VTs, the harness must enforce these invariants:
   (`cargo build --locked --profile release-fast -p tessera -p tessera-shell-client -p tessera-idle -p tessera-settings`),
   then copy the binaries into a temporary scratch `bin/` directory. Never
   compile on the test VT and never overwrite the running desktop's binaries.
+- **Idle GPU & VRAM baseline (required for benchmarks and pacing)**: Switching
+  VTs only revokes DRM master (KMS display ownership) and input devices from
+  the original session; it does **not** freeze processes on the original VT,
+  does **not** release their VRAM/GTT allocations, and does **not** block
+  `/dev/dri/renderD*` GPU queues. Before collecting frame-pacing, latency, or
+  benchmark telemetry, close or pause heavy GPU workloads on the original VT
+  — including games (especially `Mailbox`/`Immediate` present modes),
+  audio-paced hardware video decoding, offline 3D rendering, and local compute
+  or AI inference — and confirm an idle GPU/VRAM baseline (e.g. via
+  `intel_gpu_top`, `amdgpu_top`, or `nvidia-smi`). Residual VRAM pressure,
+  memory-bandwidth contention, or shared-TDP thermal throttling will distort
+  `PageFlipEvent` intervals and `commit_to_flip` percentiles.
 - **Unconditional session recovery**: Wrap the entire run in `try ... finally`,
   install a `SIGTERM` handler that raises an exception to trigger `finally`,
   and run the outer command under `timeout --kill-after=10s <budget>`. The
@@ -146,6 +158,12 @@ Automated isolated-VT runs prove **kernel-level presentation mechanics** on the
 attached display hardware: atomic modesetting, page-flip pacing under CPU/GPU
 load, `SCHED_RESET_ON_FORK` isolation, physical `ext-session-lock` receipts,
 SHM capture concurrency, and Shell hang resilience.
+
+Do **not** use VT2/DRM as the primary harness for non-KMS functional flows
+(such as MCP scope workflows, `AgentFeedback` chrome, or consent-dialog
+automation). Those belong on `headless` (CI E2E) and `nested` (Layer 3
+visual and interactive verification); see [MCP Verification](mcp-verification.md)
+and [Verification Standards](../standards/verification.md#2-the-verification-ladder).
 
 They do **not** replace human visual inspection (flicker, color management,
 cursor feel) or hardware-specific multi-monitor hotplug and dual-GPU passes,

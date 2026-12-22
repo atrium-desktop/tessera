@@ -1,22 +1,28 @@
-//! Scheduling and realtime integration for the compositor frame loop.
-//!
-//! The frame loop runs on the main thread of the compositor. If that thread
-//! shares a runqueue with a CPU-saturating workload (a `cargo build`, a
-//! desktop-app scan), the frame cadence collapses and the whole desktop
-//! stutters. This module is the glue that turns the `[compositor]` config into
-//! a [`core::SchedPlan`], applies it to the frame thread at the exact
-//! main-thread boundary, arms a [`core::DeadlineWatchdog`] so a
-//! starved loop is observable, and tags the background threads that feed the
-//! frame loop.
-
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-mod core;
+//! Frame scheduling, worker priorities and startup resource limits.
+//! Frame deadlines measure wall time. Linux RLIMIT_RTTIME independently
+//! bounds uninterrupted realtime CPU execution.
+mod child;
+mod deadline;
 mod delegation;
+mod memory;
+mod plan;
+#[cfg(target_os = "linux")]
+mod realtime;
+mod threads;
+mod topology;
 
-pub(crate) use core::{
-    DeadlineWatchdog, ThreadRole, arm_global_plan, mark_background, mark_frame_feeder,
-    mark_session_spawner, prepare_supervised_child_for_global_plan, take_rttime_demoted_notice,
+pub(crate) use child::prepare_supervised_child_for_global_plan;
+pub(crate) use deadline::DeadlineWatchdog;
+pub(crate) use plan::ThreadRole;
+use plan::{MemoryLock, SchedPlan};
+pub(crate) use threads::{
+    arm_global_plan, mark_background, mark_frame_feeder, mark_session_spawner,
 };
+
+pub(super) fn report_realtime_demotion() {
+    #[cfg(target_os = "linux")]
+    realtime::report_demotion();
+}
 
 /// Resolve the scheduling knobs from the `[compositor]` config into a
 /// [`SchedPlan`].
@@ -31,18 +37,15 @@ pub(crate) use core::{
 /// which is the whole point of the layer. The plan is computed **once at
 /// startup** so the frame/feeder/background split stays coherent across
 /// worker restarts.
-pub(super) fn plan_from_config(
-    config: Option<&tessera_config::Config>,
-    nested: bool,
-) -> core::SchedPlan {
+pub(super) fn plan_from_config(config: Option<&tessera_config::Config>, nested: bool) -> SchedPlan {
     let cfg = config.map(|c| c.compositor.clone()).unwrap_or_default();
     let s = &cfg.scheduling;
     let memory_lock = match s.memory_lock {
-        tessera_config::MemoryLockConfig::Current => core::MemoryLock::Current,
-        tessera_config::MemoryLockConfig::All => core::MemoryLock::All,
-        tessera_config::MemoryLockConfig::Off => core::MemoryLock::Off,
+        tessera_config::MemoryLockConfig::Current => MemoryLock::Current,
+        tessera_config::MemoryLockConfig::All => MemoryLock::All,
+        tessera_config::MemoryLockConfig::Off => MemoryLock::Off,
     };
-    let mut plan = core::SchedPlan::detect(
+    let mut plan = SchedPlan::detect(
         cfg.realtime,
         s.pin_frame,
         s.rt_priority as i32,
@@ -68,14 +71,14 @@ pub(super) fn plan_from_config(
 /// attribution just as much as realtime DRM sessions.
 pub(super) fn watchdog_from_config(
     config: Option<&tessera_config::Config>,
-) -> Option<core::DeadlineWatchdog> {
+) -> Option<DeadlineWatchdog> {
     let cfg = config.map(|c| c.compositor.clone()).unwrap_or_default();
     if cfg.scheduling.watchdog_ms == 0 {
         return None;
     }
-    Some(core::DeadlineWatchdog::new(
-        std::time::Duration::from_millis(cfg.scheduling.watchdog_ms),
-    ))
+    Some(DeadlineWatchdog::new(std::time::Duration::from_millis(
+        cfg.scheduling.watchdog_ms,
+    )))
 }
 
 /// Apply the frame-loop scheduling policy and optional CPU pin to the
@@ -86,8 +89,8 @@ pub(super) fn watchdog_from_config(
 /// [`tessera_env::capabilities::drop_all_and_log`] permanently clears all
 /// process capabilities — before any worker thread or child process is spawned.
 /// Always applies: even an unprivileged session receives its configured nice.
-pub(super) fn arm_frame_thread_policy(plan: &core::SchedPlan) {
-    core::make_current_frame_thread(plan);
+pub(super) fn arm_frame_thread_policy(plan: &SchedPlan) {
+    threads::apply_role(plan, ThreadRole::Frame);
 }
 
 /// Bound `RLIMIT_RTTIME` at frame-loop entry. Realtime promotion already
@@ -96,7 +99,8 @@ pub(super) fn arm_frame_thread_policy(plan: &core::SchedPlan) {
 /// Requires zero capabilities (lowering `RLIMIT_RTTIME` is unprivileged), so it
 /// safely runs after `CAP_SYS_NICE` has been permanently dropped.
 pub(super) fn arm_frame_watchdog() {
-    core::arm_rttime_watchdog_if_realtime();
+    #[cfg(target_os = "linux")]
+    realtime::arm_if_realtime();
 }
 
 /// Verify that the kernel grants the privileges the plan needs, and log one
@@ -109,7 +113,7 @@ pub(super) fn arm_frame_watchdog() {
 /// silent degradation into a named, fixable condition. Only the limits the plan
 /// actually needs are checked, so a session that asked for nothing privileged
 /// is never told to install anything.
-pub(super) fn verify_delegation(plan: &core::SchedPlan) {
+pub(super) fn verify_delegation(plan: &SchedPlan) {
     delegation::report(plan);
 }
 
@@ -118,8 +122,8 @@ pub(super) fn verify_delegation(plan: &core::SchedPlan) {
 /// `MemoryLock::Current` needs a bounded `RLIMIT_MEMLOCK` (`512M`, ADR-0306)
 /// and `MemoryLock::All` requires `unlimited`, which [`verify_delegation`]
 /// reports when the session did not inherit enough headroom.
-pub(super) fn lockdown_frame_memory(plan: &core::SchedPlan) {
-    core::lockdown_memory(plan.memory_lock());
+pub(super) fn lockdown_frame_memory(plan: &SchedPlan) {
+    memory::lockdown_memory(plan.memory_lock());
 }
 
 #[cfg(test)]

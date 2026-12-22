@@ -24,6 +24,7 @@ responsibility boundary this follows.
 
 | Page | Symptom class |
 |------|---------------|
+| [Session failure diagnostics handoff](session-failure-handoff.md) | Investigate a stalled compositor followed by SIGKILL, distinguish OOM from realtime limits, and recover previous-session evidence |
 | [Cursor Issue Triage](cursor.md) | Cursor appearance and behavior: client vs compositor attribution |
 | [Popup Positioning Issue Triage](popup-positioning.md) | Popup, card, and transient window placement: client vs compositor attribution |
 | [Chrome Animation, Frame-Clock, and Dock State-Machine Triage](chrome-animation-and-backdrop-coherence.md) | Frame drops during fades, double-edge ghosting, swapchain ring flickering, a frame clock that never idles, and Dock autohide/dwell deadlocks |

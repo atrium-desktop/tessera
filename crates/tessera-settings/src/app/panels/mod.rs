@@ -4,6 +4,7 @@ mod chooser;
 mod dock;
 mod images;
 mod studio;
+mod wallpaper;
 mod zones;
 
 use super::illustration::{canvas_slot, visible_regions};
@@ -17,12 +18,64 @@ pub(super) struct Panels {
     pub(super) wallpaper: Option<Image>,
     portrait: Option<Image>,
     pub(super) studio: Option<studio::Studio>,
+    wallpaper_preview: Option<wallpaper::WallpaperPreview>,
     loaded: bool,
     zones: zones::Editor,
     dock: dock::Demo,
 }
 
 impl Panels {
+    pub(super) fn wallpaper_step(
+        &mut self,
+        device: &optics_gfx::Device,
+        host: &mut SettingsHost,
+        wake: &tessera_wl_client::WakeSignal,
+        i18n: &tessera_i18n::Localizer,
+    ) -> bool {
+        if matches!(host.panel, Some((_, Panel::Wallpaper { .. }))) {
+            let preview = self
+                .wallpaper_preview
+                .get_or_insert_with(|| wallpaper::WallpaperPreview::new(wake.clone()));
+            preview.step(device, host, i18n)
+        } else if let Some(mut preview) = self.wallpaper_preview.take() {
+            preview.clear(device, host);
+            false
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn wallpaper_wakeup(&self) -> Option<std::time::Duration> {
+        self.wallpaper_preview
+            .as_ref()
+            .and_then(wallpaper::WallpaperPreview::next_wakeup)
+    }
+
+    pub(super) fn receive_wallpaper(
+        &mut self,
+        device: &optics_gfx::Device,
+        surface: &optics_gfx::Surface,
+        host: &mut SettingsHost,
+    ) -> bool {
+        self.wallpaper_preview
+            .as_mut()
+            .is_some_and(|preview| preview.receive(device, surface, host))
+    }
+
+    pub(super) fn prepare_wallpaper_frame(
+        &mut self,
+        device: &optics_gfx::Device,
+        canvas: &mut optics_gfx::Canvas,
+        frame: &mut optics_gfx::Frame<'_>,
+        surface_format: optics_gfx::Format,
+        host: &SettingsHost,
+    ) {
+        if matches!(host.panel, Some((_, Panel::Wallpaper { .. })))
+            && let Some(preview) = self.wallpaper_preview.as_mut()
+        {
+            preview.prepare_frame(device, canvas, frame, surface_format, host.reduced_motion());
+        }
+    }
     pub(super) fn route_zones(&mut self, host: &mut SettingsHost, input: &Input) -> bool {
         self.zones.route(host, input)
     }
@@ -75,6 +128,18 @@ impl Panels {
                 host.reduced_motion(),
             );
         }
+        if matches!(panel, Panel::Wallpaper { .. })
+            && let Some(preview) = self.wallpaper_preview.as_mut()
+        {
+            let cursor = input.cursor();
+            let inside = cursor.0 >= r.x
+                && cursor.0 <= r.x + r.w
+                && cursor.1 >= r.y
+                && cursor.1 <= r.y + r.h;
+            let rel = inside.then_some((cursor.0 - r.x, cursor.1 - r.y));
+            preview.set_pointer(rel, (r.w, r.h));
+            animate |= preview.needs_immediate_frame();
+        }
         for region in visible_regions(slot, menu) {
             if region.w <= 0. || region.h <= 0. {
                 continue;
@@ -106,6 +171,22 @@ impl Panels {
                     if let Some(studio) = &mut self.studio {
                         studio.draw(c, r);
                     }
+                }
+                Panel::Wallpaper { .. } => {
+                    let target = self
+                        .wallpaper_preview
+                        .as_ref()
+                        .and_then(wallpaper::WallpaperPreview::target);
+                    background(
+                        c,
+                        Rect {
+                            x: 0.,
+                            y: 0.,
+                            w: r.w,
+                            h: r.h,
+                        },
+                        target,
+                    );
                 }
                 Panel::Portrait(_) => {
                     let d = r.h.min(r.w);

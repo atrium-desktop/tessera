@@ -9,7 +9,6 @@
  * policy below, and this dispatch machinery — lives here (ADR-0063).
  *
  * Layout:
- *   - optics-sc generated shader headers (bytecode, module, reflected push)
  *   - barrier helpers (raw Vulkan over optics_gfx_image_vk_image)
  *   - the frame-slot filter: per-slot output, footprint clearing, dispatch
  */
@@ -22,10 +21,8 @@
 #include <optics/gfx/vulkan.h>
 
 #include "glass_dispatch.h"
+#include "material_push.h"
 #include "regions.h"
-
-/* Reflected push block and module descriptor for the stats pass (optics-sc). */
-#include "backdrop_stats.comp.shader.h"
 
 uint32_t tessera_material_liquid_glass_max_shapes(void) {
     return LIQUID_GLASS_MAX_SHAPES;
@@ -66,9 +63,9 @@ struct tessera_material_liquid_glass_filter {
     atomic_uint ref_count;
     optics_gfx_device *device; /* retained; slot images hold weak device refs */
     /* Indexed by storage class: [0] rgba8, [1] rgba16f (ADR-0069). */
-    tessera_material__pipeline glass_pipelines[2]; /* lazily built on first apply */
-    tessera_material__pipeline clear_pipelines[2];
-    tessera_material__pipeline stats_pipeline;
+    optics_gfx_compute_pipeline *glass_pipelines[2]; /* lazily built on first apply */
+    optics_gfx_compute_pipeline *clear_pipelines[2];
+    optics_gfx_compute_pipeline *stats_pipeline;
     /* Per-body parameters and per-region body id lists, both host-visible and
      * addressed by device address. Not per slot: a filter slot is owned by one
      * frame at a time (its fence has signalled before the slot is reused), and
@@ -145,10 +142,10 @@ void tessera_material_liquid_glass_filter_release(tessera_material_liquid_glass_
     /* Pipelines are destroyed inline by gfx; the header's release
      * contract (all referencing GPU work completed) covers this. */
     for (int i = 0; i < 2; ++i) {
-        tessera_material__pipeline_release(&filter->glass_pipelines[i]);
-        tessera_material__pipeline_release(&filter->clear_pipelines[i]);
+        optics_gfx_compute_pipeline_release(filter->glass_pipelines[i]);
+        optics_gfx_compute_pipeline_release(filter->clear_pipelines[i]);
     }
-    tessera_material__pipeline_release(&filter->stats_pipeline);
+    optics_gfx_compute_pipeline_release(filter->stats_pipeline);
     tessera_material_body_table_release(&filter->bodies);
     tessera_material_body_ids_release(&filter->ids);
     optics_gfx_device_free(device, &(optics_gfx_device_free_opts){
@@ -326,7 +323,7 @@ static void glass_plan_record(void *raw, VkCommandBuffer command) {
         tessera_material__barrier_reuse_to_compute_write(command, output_image);
         tessera_material__clear_regions(
             &(tessera_material__clear_opts){.cmd = command,
-                                           .pipeline = &filter->clear_pipelines[p->is16f ? 1 : 0],
+                                           .pipeline = filter->clear_pipelines[p->is16f ? 1 : 0],
                                            .image = p->output,
                                            .regions = p->clear_regions,
                                            .region_count = p->clear_count});
@@ -352,7 +349,7 @@ static void glass_plan_record(void *raw, VkCommandBuffer command) {
             };
             optics_gfx_compute_dispatch(
                 &(optics_gfx_compute_dispatch_opts){.cmd = command,
-                                                    .pipeline = filter->stats_pipeline.pipeline,
+                                                    .pipeline = filter->stats_pipeline,
                                                     .push_constants = &spush,
                                                     .push_bytes = sizeof(spush),
                                                     .group_x = 1u,
@@ -369,7 +366,7 @@ static void glass_plan_record(void *raw, VkCommandBuffer command) {
                 (tessera_material__rect){b->x, b->y, b->width, b->height}, p->output_width,
                 p->output_height))
             continue;
-        tessera_material_glass_record_batch(command, filter->glass_pipelines[p->is16f ? 1 : 0].pipeline,
+        tessera_material_glass_record_batch(command, filter->glass_pipelines[p->is16f ? 1 : 0],
                                            p->device, &p->copy, p->output, p->output_width,
                                            p->output_height, b, &p->policy, p->bodies_address,
                                            p->ids_address + b->ids_first * sizeof(uint32_t));
@@ -665,8 +662,6 @@ optics_gfx_result tessera_material_liquid_glass_filter_apply(
     tessera_material_deferred_pass pass = TESSERA_MATERIAL_DEFERRED_PASS_INIT;
     pass.output = slot->slab.image;
     pass.label = "material.liquid_glass";
-    pass.module = tessera_material__pipeline_module(&filter->glass_pipelines[is16f ? 1 : 0],
-                                                   &filter->clear_pipelines[is16f ? 1 : 0]);
     pass.inputs[0] = input;
     pass.inputs[1] = blurred;
     pass.input_count = 2;

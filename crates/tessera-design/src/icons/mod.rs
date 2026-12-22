@@ -73,7 +73,7 @@ pub enum Glyph {
     KeyboardBacklight,
     /// A macOS-style application window frame with titlebar and traffic-light dots.
     AppWindow,
-    /// Steaming cup for the session Stay Awake switch.
+    /// Steaming cup.
     Coffee,
     /// A split disc for light and dark appearance.
     Appearance,

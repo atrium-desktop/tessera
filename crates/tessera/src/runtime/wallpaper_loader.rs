@@ -259,6 +259,20 @@ impl CompositorRuntime<'_> {
             Err(mpsc::TryRecvError::Empty) => {}
         }
         self.wallpaper_loader.start(locked);
+
+        // Suspend animated wallpaper decoding and motion while locked,
+        // occluded by a fullscreen surface, or conserving battery/power-saver
+        // energy. Static wallpapers are unaffected.
+        if let Some(wallpaper) = self.wallpaper.as_mut() {
+            let pause_on_battery = self
+                .config
+                .as_ref()
+                .is_none_or(|config| config.wallpaper.pause_on_battery);
+            let power = self.probes.system_status.power;
+            let power_paused = power.power_saver || (power.on_battery && pause_on_battery);
+            let paused = locked || self.space_use.client_owns_output() || power_paused;
+            wallpaper.set_paused(paused);
+        }
     }
 
     fn finish_wallpaper(&mut self, completion: Completion, locked: bool) {

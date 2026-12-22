@@ -1555,6 +1555,10 @@ impl Server {
     pub fn set_ipc_idle_inhibit(&mut self, inhibited: bool) {
         unsafe { extensions::set_ipc_idle_inhibit(self.state.as_mut(), inhibited) };
     }
+    /// Effective aggregate after surface visibility and lock filtering.
+    pub fn idle_inhibited(&self) -> bool {
+        self.state.idle_inhibited
+    }
 
     /// Whether normal client content and compositor chrome must be hidden.
     /// This becomes true as soon as a lock request is accepted, before the

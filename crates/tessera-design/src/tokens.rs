@@ -230,9 +230,8 @@ impl Design {
     #[must_use]
     pub fn with_material(mut self, material: Material) -> Self {
         let alpha = BodyAlpha::for_material(self.scheme, material);
-        // Start from the palette's opaque bodies, never from this snapshot's:
-        // colors are premultiplied, so re-deriving a hue from an already
-        // translucent body drifts by a unit per switch.
+        // Derive every material body from the palette's canonical opaque
+        // semantic surface roles so repeated material switches stay pure.
         let surface = opaque(self.semantic.surface);
         self.colors.popover_surface = surface.with_alpha(alpha.popover);
         self.colors.panel_surface = surface.with_alpha(alpha.panel);
@@ -272,8 +271,8 @@ impl Design {
     /// The Control Center keeps its own solid-surface hierarchy (ADR-0176),
     /// but its card bodies are chrome bodies like any other (ADR-0252): they
     /// take the floating panel's alpha, so the sheet is translucent or glass
-    /// exactly when the Dock is. Recessed tiles inside a card take the same
-    /// alpha, so they stay a step darker than the card instead of punching an
+    /// exactly when the Dock is. Nested tiles inside a card take the same
+    /// alpha, so they keep a tonal step from the card instead of punching an
     /// opaque hole in it. Ink, accents and controls are untouched.
     #[must_use]
     pub fn control_center_colors(&self) -> ControlCenterColors {
@@ -838,14 +837,11 @@ mod tests {
     #[test]
     fn launcher_field_body_follows_the_scheme() {
         // Dark appearance: a dark body following the scheme.
-        // (Colors store premultiplied bytes, so the assertions divide back out the alpha.)
         let dark = Design::dark().colors;
         let (r, g, b, a) = dark.launcher_field_surface.components();
-        let unmul = |c: u8| u32::from(c) * 255 / u32::from(a.max(1));
         assert!(
-            unmul(r) < 60 && unmul(g) < 60 && unmul(b) < 80,
-            "dark field is a dark body: {}",
-            dark.launcher_field_surface.components().0
+            r < 60 && g < 60 && b < 80,
+            "dark field is a dark body: ({r}, {g}, {b})"
         );
         // The search field sits over the full-screen launcher sheet, which is
         // itself a flat painted cover, so the field must be opaque enough to
@@ -854,27 +850,23 @@ mod tests {
 
         // Light appearance: a light body, matching its page tone.
         let light = Design::light().colors;
-        let (r, g, b, a) = light.launcher_field_surface.components();
-        let unmul = |c: u8| u32::from(c) * 255 / u32::from(a.max(1));
+        let (r, g, b, _) = light.launcher_field_surface.components();
         assert!(
-            unmul(r) > 240 && unmul(g) > 240 && unmul(b) > 240,
-            "light field is a light body"
+            r > 240 && g > 240 && b > 240,
+            "light field is a light body: ({r}, {g}, {b})"
         );
 
         // The grid selection wash follows the scheme the same way: dark ink
-        // in the dark appearance, white in the light one. (Stored bytes are
-        // premultiplied, so divide the alpha back out.)
-        let (dr, dg, db, da) = dark.launcher_selection_surface.components();
-        let dunmul = |c: u8| u32::from(c) * 255 / u32::from(da.max(1));
+        // in the dark appearance, white in the light one.
+        let (dr, dg, db, _) = dark.launcher_selection_surface.components();
         assert!(
-            dunmul(dr) < 40 && dunmul(dg) < 40 && dunmul(db) < 50,
-            "dark selection is a dark wash"
+            dr < 40 && dg < 40 && db < 50,
+            "dark selection is a dark wash: ({dr}, {dg}, {db})"
         );
-        let (lr, lg, lb, la) = light.launcher_selection_surface.components();
-        let lunmul = |c: u8| u32::from(c) * 255 / u32::from(la.max(1));
+        let (lr, lg, lb, _) = light.launcher_selection_surface.components();
         assert!(
-            lunmul(lr) > 240 && lunmul(lg) > 240 && lunmul(lb) > 240,
-            "light selection is a light wash"
+            lr > 240 && lg > 240 && lb > 240,
+            "light selection is a light wash: ({lr}, {lg}, {lb})"
         );
     }
 
@@ -883,13 +875,9 @@ mod tests {
         // Dark appearance: a near-opaque dark body with bright, high-contrast text.
         let dark = Design::dark();
         let (dr, dg, db, da) = dark.colors.popover_surface.components();
-        let dunmul = |c: u8| u32::from(c) * 255 / u32::from(da.max(1));
         assert!(
-            dunmul(dr) < 50 && dunmul(dg) < 50 && dunmul(db) < 60,
-            "dark popover is a dark body: ({}, {}, {})",
-            dunmul(dr),
-            dunmul(dg),
-            dunmul(db)
+            dr < 50 && dg < 50 && db < 60,
+            "dark popover is a dark body: ({dr}, {dg}, {db})"
         );
         assert!(
             da > 200,
@@ -903,13 +891,9 @@ mod tests {
         // Light appearance: a near-opaque light body with dark, high-contrast ink.
         let light = Design::light();
         let (lr, lg, lb, la) = light.colors.popover_surface.components();
-        let lunmul = |c: u8| u32::from(c) * 255 / u32::from(la.max(1));
         assert!(
-            lunmul(lr) > 240 && lunmul(lg) > 240 && lunmul(lb) > 240,
-            "light popover is a light body: ({}, {}, {})",
-            lunmul(lr),
-            lunmul(lg),
-            lunmul(lb)
+            lr > 240 && lg > 240 && lb > 240,
+            "light popover is a light body: ({lr}, {lg}, {lb})"
         );
         assert!(
             la > 200,
@@ -1108,18 +1092,16 @@ mod tests {
             opaque.dock.bar_surface_expanded,
             translucent.dock.bar_surface_expanded
         );
-        // Hue is the palette's; the material only owns alpha. Colors are
-        // premultiplied, so un-premultiplying the translucent body may round
-        // by one unit per channel.
+        // Hue is the palette's; the material only owns alpha. Straight sRGB
+        // colors preserve RGB channels verbatim across alpha changes.
         let (r0, g0, b0, _) = opaque.colors.panel_surface.components();
-        let (r1, g1, b1, _) = translucent
-            .colors
-            .panel_surface
-            .with_alpha(255)
-            .components();
-        for (a, b) in [(r0, r1), (g0, g1), (b0, b1)] {
-            assert!(a.abs_diff(b) <= 1, "{a} ~ {b}");
-        }
+        let (r1, g1, b1, a1) = translucent.colors.panel_surface.components();
+        assert_eq!((r0, g0, b0), (r1, g1, b1));
+        assert!(a1 < 255);
+        assert_eq!(
+            translucent.colors.panel_surface.with_alpha(255),
+            opaque.colors.panel_surface
+        );
         // Ink, geometry and every non-body token are untouched.
         assert_eq!(opaque.colors.menu_text, translucent.colors.menu_text);
         assert_eq!(opaque.colors.card_surface, translucent.colors.card_surface);

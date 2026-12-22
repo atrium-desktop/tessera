@@ -172,7 +172,9 @@ use crate::journal::{JournalEntry, JournalSnapshot};
 /// Version 47 (ADR-0329) adds the flight recorder.
 /// Version 48 (ADR-0330) adds receiver-aware video settings.
 /// Version 49 adds in-place pacing of an owned capture stream.
-pub const PROTOCOL_VERSION: u32 = 49;
+/// Version 50 replaces fixed power modes and flat idle settings with profiles.
+pub const PROTOCOL_VERSION: u32 = 50;
+pub const POWER_PROFILES_VERSION: u32 = 50;
 pub const CAST_VIDEO_SETTINGS_VERSION: u32 = 48;
 pub const WORKSPACE_STREAM_VERSION: u32 = 45;
 pub const SOUND_SETTINGS_VERSION: u32 = 44;
@@ -909,11 +911,27 @@ pub fn system_action_capability(action: &SystemAction) -> ActorCapability {
         | SystemAction::ConnectCast { .. }
         | SystemAction::DisconnectCast { .. } => ActorCapability::ControlCast,
         SystemAction::SetDoNotDisturb { .. } => ActorCapability::ControlDoNotDisturb,
-        SystemAction::SetIdleInhibit { .. } | SystemAction::SetPowerMode { .. } => {
-            ActorCapability::ControlPowerMode
-        }
+        SystemAction::SetPowerProfile { .. } => ActorCapability::ControlPowerMode,
         SystemAction::Suspend | SystemAction::Reboot | SystemAction::PowerOff => {
             ActorCapability::ControlHostPower
+        }
+    }
+}
+
+impl Command {
+    /// Keep client preflight, single requests and transactions in sync.
+    pub fn check_wire_version(&self, version: u32) -> Result<(), &'static str> {
+        match self {
+            Self::LaunchInInteractionDomain {
+                background_workspace: true,
+                ..
+            } if version < WORKSPACE_INPUT_MIN_PROTOCOL_VERSION => {
+                Err("background workspace requires protocol v41")
+            }
+            Self::System {
+                action: SystemAction::SetPowerProfile { .. },
+            } if version < POWER_PROFILES_VERSION => Err("power profiles require protocol v50"),
+            _ => Ok(()),
         }
     }
 }
@@ -921,6 +939,7 @@ pub fn system_action_capability(action: &SystemAction) -> ActorCapability {
 /// Keep request admission and journal delivery on the same wire boundary.
 pub fn check_settings_version(action: &SettingsAction, version: u32) -> Result<(), String> {
     let (name, required) = match action {
+        SettingsAction::SetIdle { .. } => ("Power profile", POWER_PROFILES_VERSION),
         SettingsAction::SetHotZones { .. } => ("Hot zone", 39),
         SettingsAction::SetSounds { .. } => ("Sound", SOUND_SETTINGS_VERSION),
         SettingsAction::SetCastVideo { .. } => ("Cast video", CAST_VIDEO_SETTINGS_VERSION),

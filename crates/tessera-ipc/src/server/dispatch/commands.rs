@@ -171,19 +171,9 @@ pub(super) fn do_cmd<H: Handler>(
     state: &RequestCtx<'_>,
     cmd: Command,
 ) -> Response {
-    if ctx.negotiated_version < tessera_protocol::WORKSPACE_INPUT_MIN_PROTOCOL_VERSION
-        && matches!(
-            cmd,
-            Command::LaunchInInteractionDomain {
-                background_workspace: true,
-                ..
-            }
-        )
-    {
-        return {
-            Response::Error {
-                message: "background workspace requires protocol v41".into(),
-            }
+    if let Err(message) = cmd.check_wire_version(ctx.negotiated_version) {
+        return Response::Error {
+            message: message.into(),
         };
     }
     {
@@ -305,6 +295,10 @@ pub(super) fn transact<H: Handler>(
             None => rejection = Some("out of scope: named scope was revoked".into()),
             Some(scope) => {
                 for cmd in &commands {
+                    if let Err(message) = cmd.check_wire_version(ctx.negotiated_version) {
+                        rejection = Some(message.into());
+                        break;
+                    }
                     if !permits_command_class(ctx.granted, Some(scope), cmd) {
                         let message = "command requires a capability not granted".to_owned();
                         ctx.handler.audit_refusal(

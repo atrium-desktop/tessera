@@ -8,7 +8,7 @@
 //! `RLIMIT_RTPRIO=0`, `RLIMIT_NICE=0`, `RLIMIT_MEMLOCK=8 MiB`. Declaring the
 //! grant only on the compositor's own unit therefore clamps all three to
 //! nothing, and the elevation, negative-nice, and `mlockall` calls in
-//! `super::core` fail with `EPERM`/`ENOMEM` on the next start.
+//! `threads` and `memory` fail with `EPERM`/`ENOMEM` on the next start.
 //!
 //! Field measurement is why this module exists: a shipped session ran with
 //! `/proc/<pid>/limits` reporting `0 / 0 / 8388608` while the unit asked for
@@ -21,7 +21,7 @@
 //! the exact remediation. Per-syscall failures stay at debug: they are the
 //! consequence, not the diagnosis.
 
-use super::core::{MemoryLock, SchedPlan, ThreadRole};
+use super::plan::{MemoryLock, SchedPlan, ThreadRole};
 
 /// The drop-in that grants the privileges, relative to the workspace root.
 const DROP_IN_SOURCE: &str =
@@ -411,7 +411,6 @@ pub(crate) fn report(plan: &SchedPlan) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::sched::core::MemoryLock;
 
     fn granted() -> Privilege {
         Privilege {

@@ -23,7 +23,7 @@ uses no space and has no hit targets.
 - The header pairs account information with a read-only battery gauge, Settings,
   Lock and Power. On narrow sheets the gauge takes the account's second line.
   Hosts without a battery leave that space to the account.
-- Wi-Fi and Bluetooth lead. Cast shares the second row with Stay Awake,
+- Wi-Fi and Bluetooth lead. Cast shares the second row with Power profile,
   Do Not Disturb (crescent moon) and appearance (half-filled circle). When space is tight, the Cast tile moves
   its status into a tooltip. Detail pages replace the controls below the header.
 - Each slider sits between its icon and a fixed-width percentage. The
@@ -73,8 +73,7 @@ chrome symbols in `tessera_design::icons` so every sheet uses the same geometry.
 - Hover adds a light neutral tint inside the control's contour. Press deepens
   the tint. Keep the glyph's semantic color, especially for live capture and
   selected switches. Keyboard focus retains its independent ring.
-- Use the steaming cup for Stay Awake. Its tooltip reports whether the mode
-  is on and explains the effect on automatic locking.
+- Show the selected power profile in the tooltip and mark it in the session picker.
 - Reserve 48 px for player artwork. Preserve the original colors of the cover
   or desktop icon. Keep the title on one line and the artist and player on
   another. The 120 px card includes two 12 px insets, 48 px of metadata,

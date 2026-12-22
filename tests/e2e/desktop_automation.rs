@@ -887,6 +887,66 @@ fn headless_custom_output_geometry_and_hidpi_scale() {
 }
 
 #[test]
+fn power_profile_picker_uses_configured_names_and_preserves_nested_ownership() {
+    let driver = DesktopDriver::spawn(DriverConfig::default()).unwrap();
+    let status = || driver.run_cli_json(&["system"]).unwrap()["power_profile"].clone();
+    let initial = status();
+    assert_eq!(initial["name"], "recommended");
+    assert_eq!(initial["policy"]["suspend_after_seconds"], 0);
+    driver
+        .run_cli(&["system", "power-profile", "energy-saver"])
+        .unwrap();
+    let saver = status();
+    assert_eq!(saver["name"], "energy-saver");
+    assert_eq!(saver["policy"]["suspend_after_seconds"], 0);
+    assert_eq!(saver["policy"]["off_after_lock_seconds"], 0);
+    assert!(
+        driver
+            .run_cli(&["system", "power-profile", "missing"])
+            .is_err()
+    );
+    assert_eq!(status(), saver);
+    driver
+        .run_cli(&["system", "power-profile", "recommended"])
+        .unwrap();
+    assert_eq!(status(), initial);
+    let mut client = tessera_ipc::Client::connect_scoped(
+        driver.ipc_socket(),
+        tessera_protocol::ConnectionCapabilities {
+            session: true,
+            ..tessera_protocol::ConnectionCapabilities::QUERY
+        },
+        tessera_protocol::LOCAL_OWNER_ADMIN_SCOPE,
+    )
+    .unwrap();
+    let snapshot = client.settings().unwrap();
+    let mut profiles = snapshot.idle;
+    let mut copy = profiles.profiles[0].clone();
+    copy.name = "长时间编译".into();
+    copy.battery.lock_after_seconds = 765;
+    copy.plugged_in.lock_after_seconds = 765;
+    profiles.profiles.push(copy);
+    client
+        .apply_settings(
+            Some(snapshot.revision),
+            tessera_protocol::SettingsAction::SetIdle {
+                settings: profiles.clone(),
+            },
+        )
+        .unwrap();
+    driver
+        .run_cli(&["system", "power-profile", "长时间编译"])
+        .unwrap();
+    assert_eq!(status()["policy"]["lock_after_seconds"], 765);
+    assert_eq!(
+        client.settings().unwrap().idle,
+        profiles,
+        "session choice must not rewrite the login profile"
+    );
+    driver.quit().unwrap();
+}
+
+#[test]
 fn first_party_settings_app_launches_renders_and_closes_in_compositor() {
     use tessera_desktop::app::settings_app;
 
@@ -1267,16 +1327,16 @@ fn check_staggered_centers(output: &str) {
         .wait_for(Duration::from_secs(6), "three staggered previews", |d| {
             let image = d.capture_output_image()?;
             let blue = |x, y| rgb_near(d.sample_logical_pixel(&image, x, y), [30, 120, 220], 3);
-            Ok((blue(220, 550)
+            Ok((blue(220, 540)
                 // Sample just inside and outside the final projected edges.
-                && blue(600, 401)
-                && !blue(600, 160)
-                && blue(376, 516)
-                && !blue(215, 638)
-                && blue(974, 440)
-                && !blue(220, 280)
-                && !blue(600, 550)
-                && !blue(974, 280))
+                && blue(600, 385)
+                && !blue(600, 144)
+                && blue(376, 510)
+                && !blue(215, 640)
+                && blue(974, 435)
+                && !blue(220, 270)
+                && !blue(600, 540)
+                && !blue(974, 270))
             .then_some(()))
         })
         .unwrap();
@@ -1361,8 +1421,10 @@ fn nested_vista_caption_click_focuses_the_rendered_client() {
         .unwrap();
     desktop.toggle_vista().unwrap();
     // Coincident clients separate symmetrically around the center.
+    let rail_h =
+        tessera_shell::layout::vista::rail_height(Rect::new(0, 0, outer.size.w, outer.size.h));
     let x = outer.position.x + cx - 178;
-    let bottom = outer.position.y + cy + 165;
+    let bottom = outer.position.y + cy + rail_h / 2 + 105;
     host.wait_for(timeout, "presented left preview and caption gap", |d| {
         let image = d.capture_output_image()?;
         let blue = |y| rgb_near(d.sample_logical_pixel(&image, x, y), [30, 120, 220], 3);
@@ -1383,16 +1445,16 @@ fn vista_exposes_six_occluded_clients_in_two_rows() {
         .wait_for(timeout, "two rows of three unobscured blue previews", |d| {
             let image = d.capture_output_image()?;
             let blue = |x, y| rgb_near(d.sample_logical_pixel(&image, x, y), [30, 120, 220], 3);
-            let aligned = [292, 598].iter().all(|&y| {
+            let aligned = [284, 590].iter().all(|&y| {
                 [244, 600, 956].iter().all(|&x| blue(x, y)) && !blue(422, y) && !blue(778, y)
             });
             // The same six coincident windows occupy one footprint in the
-            // workspace tile (471,7,120,80), while all six are selectable below.
-            let rail = blue(531, 47)
-                && !blue(493, 47)
-                && !blue(569, 47)
-                && !blue(531, 28)
-                && !blue(531, 62);
+            // workspace tile (471,12,120,80), while all six are selectable below.
+            let rail = blue(531, 52)
+                && !blue(493, 52)
+                && !blue(569, 52)
+                && !blue(531, 35)
+                && !blue(531, 68);
             Ok((aligned && rail).then_some(()))
         })
         .unwrap();
@@ -1472,18 +1534,30 @@ fn check_rail_stack(output: &str) {
         })
         .unwrap();
     // Moving the blue window creates a trailing empty workspace. The
-    // inactive second workspace must retain its own live, positioned tree.
+    // inactive second workspace must retain its own live, positioned tree
+    // beneath the dark unfocused scrim and centered white workspace index.
     let other = desktop.workspaces().unwrap().outputs[0].workspaces[1].id;
     desktop.move_to_workspace(ids[1], other).unwrap();
+    let is_dimmed_blue = |[r, g, b, _]: [u8; 4]| {
+        b > 100 && b < 200 && g > 50 && g < 110 && r < 45 && b > g + 30 && g > r + 20
+    };
     desktop
         .wait_for(timeout, "inactive workspace owns the blue window", |d| {
             let img = d.capture_output_image()?;
-            let at = |x| d.sample_logical_pixel(&img, x, 47);
-            Ok((rgb_near(at(592), blue, 3)
-                && rgb_near(at(612), blue, 3)
-                && !rgb_near(at(474), blue, 3)
-                && !rgb_near(at(750), blue, 3))
-            .then_some(()))
+            let at = |x| d.sample_logical_pixel(&img, x, 52);
+            let has_index_glyph = (594..=606).any(|x| {
+                (44..=60).any(|y| {
+                    let [r, g, b, _] = d.sample_logical_pixel(&img, x, y);
+                    r > 180 && g > 180 && b > 180
+                })
+            });
+            Ok((is_dimmed_blue(at(590))
+                && is_dimmed_blue(at(614))
+                && !rgb_near(at(590), blue, 5)
+                && !is_dimmed_blue(at(474))
+                && !is_dimmed_blue(at(750))
+                && has_index_glyph)
+                .then_some(()))
         })
         .unwrap();
 }

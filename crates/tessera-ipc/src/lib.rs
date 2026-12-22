@@ -50,6 +50,7 @@ pub use client::{
 
 pub mod blob;
 pub mod codec;
+pub mod idle_control;
 pub mod server;
 pub mod socket_paths;
 pub use server::{

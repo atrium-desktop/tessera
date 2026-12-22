@@ -290,6 +290,12 @@ pub(super) fn init_host_services(
         })
     };
     let mut system_status = host_system.detect_status();
+    let profiles = config.map(|c| c.idle.clone()).unwrap_or_default();
+    system_status.power_profile = profiles.status(
+        &profiles.active,
+        system_status.power.on_battery,
+        host.name() != "drm",
+    );
     apply_network_snapshot(&mut system_status, &network.snapshot());
     let bluetooth = if is_preview {
         log::info!("bluetooth subsystem: running preview session; using mock backend");
@@ -596,7 +602,7 @@ pub(super) fn init_ipc_and_ingress(
         preferences: desktop_preferences.clone(),
         idle: config
             .as_ref()
-            .map(|config| config.idle)
+            .map(|config| config.idle.clone())
             .unwrap_or_default(),
         dock: config
             .as_ref()
@@ -606,15 +612,7 @@ pub(super) fn init_ipc_and_ingress(
             .unwrap_or_default(),
         wallpaper: config
             .as_ref()
-            .map(|config| tessera_desktop::settings::WallpaperSettings {
-                mode: match config.wallpaper.mode {
-                    tessera_config::WallpaperMode::Image => "image".into(),
-                    tessera_config::WallpaperMode::Video => "video".into(),
-                    tessera_config::WallpaperMode::ThreeD => "3d".into(),
-                    tessera_config::WallpaperMode::Parallax => "parallax".into(),
-                },
-                source: config.wallpaper.source.clone(),
-            })
+            .map(|config| tessera_desktop::settings::WallpaperSettings::from(&config.wallpaper))
             .unwrap_or_default(),
         material: shell.material_resolution(),
     };

@@ -1,7 +1,7 @@
 // backdrop_stats.comp.slang
 // Per-region backdrop statistics for the liquid-glass material (ADR-0065, ADR-0156).
 
-#include "optics/gfx/shaders/optics_gfx_bindless.slang"
+#include "bindless.slang"
 
 struct BackdropStatsPush {
     uint input_handle;
@@ -14,8 +14,7 @@ struct BackdropStatsPush {
     uint rect_width;
     uint rect_height;
     uint group_index;
-    /* Device address of this group's statistics slot; optics-sc reflects a
-     * pointer as a uint64_t on the host. */
+    /* Device address of this group's statistics slot (uint64_t on the host). */
     float2* stats;
 };
 [[vk::push_constant]] BackdropStatsPush pc;
@@ -31,7 +30,7 @@ float luminance_rec709(float3 colour)
 
 float3 sample_rgb(uint handle, float2 uv)
 {
-    return optics_gfx_bindless_sample_level(
+    return bindless_sample_level(
         handle,
         pc.sampler_handle,
         clamp(uv, float2(0.0), float2(1.0)),

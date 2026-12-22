@@ -21,11 +21,8 @@
 #include <optics/gfx/vulkan.h>
 
 #include "material_frame.h"
+#include "material_push.h"
 #include "regions.h"
-
-/* Generated push block (optics-sc, ADR-0197): field order, offsets and extent
- * are reflected from the shader, so the host initialiser below cannot drift. */
-#include "liquid_glass.comp.shader.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -306,6 +303,7 @@ static inline void tessera_material_glass_record_batch(
         .policy_curvature = policy->curvature,
         .contact_ao = policy->contact_ao,
         .ambient_fresnel = policy->ambient_fresnel,
+        ._pad = 0.0f,
     };
     uint32_t gx = (batch->width + TESSERA_MATERIAL_GLASS_WG - 1u) / TESSERA_MATERIAL_GLASS_WG;
     uint32_t gy = (batch->height + TESSERA_MATERIAL_GLASS_WG - 1u) / TESSERA_MATERIAL_GLASS_WG;

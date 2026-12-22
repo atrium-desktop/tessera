@@ -1,0 +1,7 @@
+{"_BOOT_ID":"boot","__MONOTONIC_TIMESTAMP":"24380121","USER_UNIT":"tessera.service","_COMM":"systemd","USER_INVOCATION_ID":"first","MESSAGE_ID":"7d4958e842da4a758f6c1cdc7b36dcc5"}
+{"_BOOT_ID":"boot","__MONOTONIC_TIMESTAMP":"17380000000","_SYSTEMD_USER_UNIT":"tessera.service","_SYSTEMD_INVOCATION_ID":"first","_COMM":"tessera","_PID":"1910","MESSAGE":"compositor: frame render/presentation took 129.7ms total=129.7ms render=126.5ms"}
+{"_BOOT_ID":"boot","__MONOTONIC_TIMESTAMP":"17418871884","__REALTIME_TIMESTAMP":"1797784732995952","USER_UNIT":"tessera.service","_COMM":"systemd","EXIT_CODE":"killed","EXIT_STATUS":"9","MESSAGE":"tessera.service: Main process exited, code=killed, status=9/KILL"}
+{"_BOOT_ID":"boot","__MONOTONIC_TIMESTAMP":"17418963345","USER_UNIT":"tessera.service","_COMM":"systemd","USER_INVOCATION_ID":"first","UNIT_RESULT":"signal"}
+{"_BOOT_ID":"boot","__MONOTONIC_TIMESTAMP":"17418963883","USER_UNIT":"tessera.service","_COMM":"systemd","USER_INVOCATION_ID":"first","MESSAGE":"tessera.service: Consumed 2.3G memory peak, 1.9G memory swap peak."}
+{"_BOOT_ID":"boot","__MONOTONIC_TIMESTAMP":"17423496109","USER_UNIT":"tessera.service","_COMM":"systemd","USER_INVOCATION_ID":"second","MESSAGE_ID":"7d4958e842da4a758f6c1cdc7b36dcc5"}
+{"_BOOT_ID":"boot","__MONOTONIC_TIMESTAMP":"17423798029","_SYSTEMD_USER_UNIT":"tessera.service","_SYSTEMD_INVOCATION_ID":"second","_COMM":"tessera","_PID":"677629"}

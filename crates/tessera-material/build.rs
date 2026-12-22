@@ -1,44 +1,39 @@
 //! Compile Tessera's vendored backdrop-material filters (ADR-0262) against the
 //! Optics gfx public headers, generate their Rust bindings, and compile the
-//! Slang filters through `optics-sc` in the build script (Optics ADR-0197 /
-//! ADR-0199).
+//! Slang filters directly to validated Vulkan 1.3 SPIR-V in `OUT_DIR` (Optics
+//! ADR-0210).
 //!
-//! The generated `.spv` and `.shader.h` are ordinary build artifacts under
-//! `OUT_DIR`; the header embeds its bytecode and states the reflected push
-//! block and module descriptor. Nothing shader-related is committed, and the
-//! build fails loudly if `slangc` or `spirv-val` is unavailable.
+//! Nothing shader-related is committed, and the build fails loudly if `slangc`
+//! or `spirv-val` is unavailable.
 
 mod gfx_headers;
+mod shader_compile;
 
 use std::path::{Path, PathBuf};
 
-use optics_build::{
-    ShaderCompile, ShaderStage, bindgen, compile_shader, shader_dir, write_bindings,
-};
+use optics_build::{bindgen, write_bindings};
+use shader_compile::{ShaderStage, SlangArtifact, compile_slang_batch};
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let include = manifest.join("csrc/include");
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     println!("cargo:rerun-if-changed=csrc");
+    println!("cargo:rerun-if-changed=shaders");
     println!("cargo:rerun-if-changed=wrapper.h");
     println!("cargo:rerun-if-changed=gfx_headers.rs");
+    println!("cargo:rerun-if-changed=shader_compile.rs");
     for var in [
         "OPTICS_SOURCE_DIR",
         "OPTICS_BUILD_DIR",
         "OPTICS_PREBUILT_DIR",
-        "OPTICS_SHADER_DIR",
-        "OPTICS_SC",
-        "OPTICS_SLANGC",
-        "OPTICS_SPIRV_VAL",
         "PKG_CONFIG_PATH",
     ] {
         println!("cargo:rerun-if-env-changed={var}");
     }
 
-    compile_shaders(&out_dir);
-
     let include_dirs = gfx_headers::gfx_include_dirs();
+    compile_shaders(&out_dir, &include_dirs);
 
     let mut build = cc::Build::new();
     build
@@ -48,10 +43,9 @@ fn main() {
         .define("TESSERA_MATERIAL_BUILDING", "1")
         .define("TESSERA_MATERIAL_STATIC", "1")
         .flag("-fvisibility=hidden")
+        .flag(format!("--embed-dir={}", out_dir.display()))
         .include(&include)
-        .include(manifest.join("csrc/src"))
-        // Generated shader headers live beside the .spv they #embed.
-        .include(&out_dir);
+        .include(manifest.join("csrc/src"));
     for dir in &include_dirs {
         build.include(dir);
     }
@@ -98,85 +92,41 @@ fn main() {
     optics_build::relay_rpaths(&["DEP_OPTICS_GFX_RPATHS"], false);
 }
 
-/// Compile every material shader through `optics-sc` into `OUT_DIR`.
-///
-/// The tool and the `optics-gfx-shaders` contract are discovered through
-/// `optics-build`, so an installed Optics and a Meson build tree are consumed
-/// identically. The 16F variants are separate artifacts selected by the host's
-/// storage class at runtime, never by file name.
-fn compile_shaders(out_dir: &Path) {
-    let gfx_shader_dir = shader_dir();
-    let gfx_include = gfx_shader_dir
-        .ancestors()
-        .nth(3)
-        .expect("optics-gfx-shaders shaderdir has an include root")
-        .to_path_buf();
-    let shaders_dir = PathBuf::from("shaders");
-    let includes = [shaders_dir, gfx_include];
-    let debug = std::env::var("PROFILE").as_deref() == Ok("debug");
+/// Compile every material shader with `slangc` into validated Vulkan 1.3 SPIR-V
+/// under `OUT_DIR`. The 16F variants are separate artifacts selected by the
+/// host's storage class at runtime.
+fn compile_shaders(out_dir: &Path, gfx_include_dirs: &[PathBuf]) {
+    let mut includes = vec![PathBuf::from("shaders")];
+    includes.extend(gfx_include_dirs.iter().cloned());
 
     let shaders = [
-        (
-            "liquid_glass.comp",
-            "liquid_glass.comp",
-            ShaderStage::Compute,
-            false,
-        ),
-        (
-            "liquid_glass.comp",
-            "liquid_glass_16f.comp",
-            ShaderStage::Compute,
-            true,
-        ),
-        ("frosted.comp", "frosted.comp", ShaderStage::Compute, false),
-        (
-            "frosted.comp",
-            "frosted_16f.comp",
-            ShaderStage::Compute,
-            true,
-        ),
-        (
-            "storage_clear.comp",
-            "storage_clear.comp",
-            ShaderStage::Compute,
-            false,
-        ),
-        (
-            "storage_clear.comp",
-            "storage_clear_16f.comp",
-            ShaderStage::Compute,
-            true,
-        ),
-        (
-            "backdrop_stats.comp",
-            "backdrop_stats.comp",
-            ShaderStage::Compute,
-            false,
-        ),
-        (
-            "workspace_glow.comp",
-            "workspace_glow.comp",
-            ShaderStage::Compute,
-            false,
-        ),
+        ("liquid_glass.comp.slang", "liquid_glass.comp", false),
+        ("liquid_glass.comp.slang", "liquid_glass_16f.comp", true),
+        ("frosted.comp.slang", "frosted.comp", false),
+        ("frosted.comp.slang", "frosted_16f.comp", true),
+        ("storage_clear.comp.slang", "storage_clear.comp", false),
+        ("storage_clear.comp.slang", "storage_clear_16f.comp", true),
+        ("backdrop_stats.comp.slang", "backdrop_stats.comp", false),
+        ("workspace_glow.comp.slang", "workspace_glow.comp", false),
     ];
-    for (source_stem, name, stage, is16f) in shaders {
-        let source = Path::new("shaders").join(format!("{source_stem}.slang"));
-        let defines: &[&str] = if is16f {
-            &["TESSERA_MATERIAL_STORAGE_RGBA16F"]
-        } else {
-            &[]
-        };
-        compile_shader(&ShaderCompile {
-            source: &source,
-            stage,
-            name,
-            out_dir,
-            includes: &includes,
-            defines,
-            debug,
-            ..ShaderCompile::default()
+    let paths: Vec<PathBuf> = shaders
+        .iter()
+        .map(|(file, _, _)| Path::new("shaders").join(file))
+        .collect();
+    let artifacts: Vec<SlangArtifact<'_>> = shaders
+        .iter()
+        .zip(&paths)
+        .map(|(&(_, output_name, is16f), source)| SlangArtifact {
+            source: source.as_path(),
+            output_name,
+            stage: ShaderStage::Compute,
+            defines: if is16f {
+                &["TESSERA_MATERIAL_STORAGE_RGBA16F"]
+            } else {
+                &[]
+            },
         })
-        .unwrap_or_else(|error| panic!("compiling {name}: {error}"));
-    }
+        .collect();
+
+    compile_slang_batch(out_dir, &includes, &artifacts);
 }

@@ -59,6 +59,8 @@ impl SettingsHost {
         let mut kit = Kit::new(design, i18n, *palette, page_w, self.text_scale());
         kit.zone_event = self.zone_event.take();
         kit.portrait_status = self.portrait_status;
+        kit.wallpaper_picked = self.wallpaper_picked.take();
+        kit.wallpaper_status = self.wallpaper_status;
         kit.editor = self.editor.as_ref();
         let metadata = self.modules.get(self.selected);
         let explicit = metadata.is_some_and(|module| module.apply_policy == ApplyPolicy::Explicit);
@@ -73,98 +75,104 @@ impl SettingsHost {
                 ..Default::default()
             })
             .show(|f| {
-                f.flex(1.0);
-                f.scroll(self.selected.as_str(), |f| {
-                    f.column()
-                        .with_opts(&LayoutOpts {
-                            width: size.0.max(1.0),
-                            padding: Insets::trbl(
-                                if compact { m.space_xl } else { 28.0 },
-                                0.0,
-                                40.0,
-                                0.0,
-                            ),
-                            cross: Align::Center,
-                            ..Default::default()
-                        })
-                        .show(|f| {
-                            f.column()
-                                .with_opts(&LayoutOpts {
-                                    width: page_w,
-                                    gap: m.space_xl,
-                                    cross: Align::Stretch,
-                                    ..Default::default()
-                                })
-                                .show(|f| {
-                                    let local = metadata
-                                        .is_some_and(|m| m.apply_policy == ApplyPolicy::Local);
-                                    if self.snapshot.is_none() && !local {
-                                        kit.space(f, m.space_xxl);
-                                        kit.empty_state(
-                                            f,
-                                            Glyph::RefreshCw.id(),
-                                            i18n.text(Message::ConnectingToDesktop),
-                                            "",
-                                        );
-                                        return;
-                                    }
-                                    if let Some(module) = metadata
-                                        && kit.editor.is_none()
-                                    {
-                                        kit.page_header(
-                                            f,
-                                            module.icon,
-                                            module.tint,
-                                            i18n.text(module.title),
-                                            i18n.text(module.summary),
-                                        );
-                                    }
-                                    if !local {
-                                        match &self.connection {
-                                            Connection::ReadOnly { reason } => {
-                                                kit.callout(
-                                                    f,
-                                                    &Callout::new(
-                                                        "settings-read-only",
-                                                        Tone::Warning,
-                                                        i18n.text(Message::SettingsReadOnly),
-                                                    )
-                                                    .detail(reason),
-                                                );
-                                            }
-                                            Connection::Lost { .. } => {
-                                                kit.callout(
-                                                    f,
-                                                    &Callout::new(
-                                                        "settings-link-lost",
-                                                        Tone::Info,
-                                                        i18n.text(Message::SettingsConnectionLost),
-                                                    ),
-                                                );
-                                            }
-                                            Connection::Connecting | Connection::Connected => {}
+                f.scroll_area(self.selected.as_str())
+                    .flex(1.0)
+                    .padding_insets(Insets::trbl(
+                        if compact { m.space_xl } else { 28.0 },
+                        0.0,
+                        40.0,
+                        0.0,
+                    ))
+                    .show(|f| {
+                        f.column()
+                            .with_opts(&LayoutOpts {
+                                width: size.0.max(1.0),
+                                cross: Align::Center,
+                                ..Default::default()
+                            })
+                            .show(|f| {
+                                f.column()
+                                    .with_opts(&LayoutOpts {
+                                        width: page_w,
+                                        gap: m.space_xl,
+                                        cross: Align::Stretch,
+                                        ..Default::default()
+                                    })
+                                    .show(|f| {
+                                        let local = metadata
+                                            .is_some_and(|m| m.apply_policy == ApplyPolicy::Local);
+                                        if self.snapshot.is_none() && !local {
+                                            kit.space(f, m.space_xxl);
+                                            kit.empty_state(
+                                                f,
+                                                Glyph::RefreshCw.id(),
+                                                i18n.text(Message::ConnectingToDesktop),
+                                                "",
+                                            );
+                                            return;
                                         }
-                                        if let Some(notice) = &self.notice {
-                                            dismiss_notice = kit
-                                                .callout(
-                                                    f,
-                                                    &Callout::new(
-                                                        "settings-rejected",
-                                                        Tone::Critical,
-                                                        i18n.text(Message::SettingsChangeRejected),
-                                                    )
-                                                    .detail(&notice.detail)
-                                                    .dismissible(),
-                                                )
-                                                .dismissed;
+                                        if let Some(module) = metadata
+                                            && kit.editor.is_none()
+                                        {
+                                            kit.page_header(
+                                                f,
+                                                module.icon,
+                                                module.tint,
+                                                i18n.text(module.title),
+                                                i18n.text(module.summary),
+                                            );
                                         }
-                                    }
-                                    if let Some(module) = self.modules.module_mut(self.selected) {
-                                        module.render(f, &kit, &mut events);
-                                    }
-                                });
-                        });
-                });
+                                        if !local {
+                                            match &self.connection {
+                                                Connection::ReadOnly { reason } => {
+                                                    kit.callout(
+                                                        f,
+                                                        &Callout::new(
+                                                            "settings-read-only",
+                                                            Tone::Warning,
+                                                            i18n.text(Message::SettingsReadOnly),
+                                                        )
+                                                        .detail(reason),
+                                                    );
+                                                }
+                                                Connection::Lost { .. } => {
+                                                    kit.callout(
+                                                        f,
+                                                        &Callout::new(
+                                                            "settings-link-lost",
+                                                            Tone::Info,
+                                                            i18n.text(
+                                                                Message::SettingsConnectionLost,
+                                                            ),
+                                                        ),
+                                                    );
+                                                }
+                                                Connection::Connecting | Connection::Connected => {}
+                                            }
+                                            if let Some(notice) = &self.notice {
+                                                dismiss_notice = kit
+                                                    .callout(
+                                                        f,
+                                                        &Callout::new(
+                                                            "settings-rejected",
+                                                            Tone::Critical,
+                                                            i18n.text(
+                                                                Message::SettingsChangeRejected,
+                                                            ),
+                                                        )
+                                                        .detail(&notice.detail)
+                                                        .dismissible(),
+                                                    )
+                                                    .dismissed;
+                                            }
+                                        }
+                                        if let Some(module) = self.modules.module_mut(self.selected)
+                                        {
+                                            module.render(f, &kit, &mut events);
+                                        }
+                                    });
+                            });
+                    });
                 if explicit && self.snapshot.is_some() {
                     let state = self.modules.draft_state(self.selected);
                     if state != DraftState::Clean {

@@ -267,7 +267,7 @@ impl CompositorRuntime<'_> {
                 .min(MAINTENANCE_INTERVAL);
         }
         let mut wait = wallpaper.next_frame_in().unwrap_or(MAINTENANCE_INTERVAL);
-        if wallpaper.has_model() {
+        if wallpaper.has_active_model() {
             wait = wait
                 .min(MODEL_WALLPAPER_INTERVAL.saturating_sub(self.previous_render_at.elapsed()));
         }

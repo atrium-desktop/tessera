@@ -50,7 +50,7 @@ build = []
 dev = []
 
 [tessera-control]
-normal = ["serde", "serde_json", "tessera-authority", "tessera-config", "tessera-desktop", "tessera-env", "tessera-i18n", "tessera-ipc", "tessera-launch-services", "tessera-primitives", "tessera-protocol", "tessera-telemetry", "zeroize"]
+normal = ["rustix", "serde", "serde_json", "tessera-authority", "tessera-config", "tessera-desktop", "tessera-env", "tessera-i18n", "tessera-ipc", "tessera-launch-services", "tessera-primitives", "tessera-protocol", "tessera-telemetry", "zeroize"]
 build = []
 dev = []
 
@@ -156,7 +156,7 @@ build = []
 dev = ["flate2"]
 
 [tessera-wallpaper]
-normal = ["optics-gfx", "optics-ui", "tessera-image", "log", "tessera-scene"]
+normal = ["libc", "optics-gfx", "optics-ui", "tessera-image", "log", "tessera-scene"]
 build = []
 dev = ["tessera-composite"]
 

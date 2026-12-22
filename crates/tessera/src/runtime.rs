@@ -395,8 +395,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let idle_process = session::IdleProcess::start(
         config
             .as_ref()
-            .map(|config| config.idle)
+            .map(|config| config.idle.clone())
             .unwrap_or_default(),
+        probes.system_status.power.on_battery,
         host.name() != "drm",
         ipc.is_some(),
         child_spawner::ChildSpawner::new(capture_worker.wake_handle())?,

@@ -31,6 +31,7 @@ debugging, and hot reload.
 | [`support-matrix.md`](support-matrix.md) | Support matrix | 2–4 | Recorded status of every area, with date, environment, and procedure. |
 | [`previews.md`](previews.md) | Preview guide | 2 | Using `settings-preview` and `lock-preview`; the authoring contract for new previews. |
 | [`surface-verification.md`](surface-verification.md) | Procedure | 2–4 | Control Center, Settings, and lock screen: previews, agent pixel capture, nested lock, physical lock, production exclusion. |
+| [`mcp-verification.md`](mcp-verification.md) | Procedure | 3–4 | `tessera-mcp` three-scope verification (`window`, `workspace`, `desktop`): nested visual chrome (`WorkspaceGlow`, `AgentFeedback`, `AI • Esc`), consent/handoff, and Layer 4 KMS fallback checks. |
 | [`overview-pacing.md`](overview-pacing.md) | Procedure | 2–4 | Controlled overview workload, render intervals, native flips and gesture checks. |
 | [`runtime-architecture.md`](runtime-architecture.md) | Verification contract | 1–4 | Runtime ownership boundaries, shell supervision invariants, and non-blocking service-work gates. |
 | [`vt-drm-verification.md`](vt-drm-verification.md) | Procedure | 4 | Bare-metal DRM/KMS session: desktop pass, presentation loop, planes and direct scanout, client GPU acceleration. |

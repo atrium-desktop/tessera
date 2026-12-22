@@ -298,7 +298,7 @@ impl CompositorRuntime<'_> {
         let wallpaper_full = !session_locked
             && !self.space_use.client_owns_output()
             && self.wallpaper.as_ref().is_some_and(|w| {
-                w.has_model()
+                w.has_active_model()
                     || w.next_frame_in()
                         .is_some_and(|remaining| remaining.is_zero())
             });
@@ -341,6 +341,15 @@ impl CompositorRuntime<'_> {
             // Re-upload cursor sprites and per-output placements on the next
             // frame in case any output's transform, origin, or scale changed.
             self.damage.reset_cursor_baseline();
+            // Re-negotiate video wallpaper decode resolution off the frame
+            // thread when output geometry changes.
+            if self
+                .wallpaper
+                .as_ref()
+                .is_some_and(wallpaper::Wallpaper::is_video)
+            {
+                self.wallpaper_reload_pending = true;
+            }
         }
         // Window changes move fullscreen ownership and the scanout candidate's
         // output assignment; a display config reload (`output_policy_dirty`)

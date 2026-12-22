@@ -139,14 +139,17 @@ fn settings_query_and_confirmed_transaction_round_trip() {
     );
     assert_eq!(client.settings().unwrap().preferences, preferences);
 
-    let idle = tessera_desktop::settings::IdleSettings {
+    let mut idle = tessera_desktop::power::PowerProfiles::default();
+    idle.profiles[0].plugged_in = tessera_desktop::settings::IdleSettings {
         dim_after_seconds: 120,
         lock_after_seconds: 300,
-        display_off_after_seconds: 360,
+        off_after_lock_seconds: 60,
         suspend_after_seconds: 900,
         ..Default::default()
     };
-    let idle_action = SettingsAction::SetIdle { settings: idle };
+    let idle_action = SettingsAction::SetIdle {
+        settings: idle.clone(),
+    };
     let receipt = client
         .apply_settings(Some(9), idle_action.clone())
         .expect("confirmed idle-policy apply");
@@ -477,6 +480,16 @@ fn cast_video_mutation_requires_protocol_48() {
         48,
         SettingsAction::SetCastVideo {
             preferences: Default::default(),
+        },
+    );
+}
+
+#[test]
+fn profile_mutation_and_journal_require_protocol_50() {
+    check_settings_gate(
+        50,
+        SettingsAction::SetIdle {
+            settings: Default::default(),
         },
     );
 }

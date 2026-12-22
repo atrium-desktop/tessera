@@ -26,8 +26,9 @@ and `Ctrl+V` pastes from any other client.
 | `display` | Hardware | 15-second preview, then explicit Keep changes | Tessera output model and direct DRM backend: default topology, automatic/extend/mirror role, mode, scale, primary, arrangement |
 | `cast` | Hardware | Explicit Apply, effective on reconnect | [Wireless display video preferences](config.md#cast) and negotiated receiver modes |
 | `input` | Hardware | Instant | Tessera input policy and libinput backend (keyboard repeat, mouse and touchpad) |
-| `power` | System | Explicit Apply button | Tessera idle policy, session lock, output power, and logind sleep |
+| `power` | System | Explicit Apply button | Named profiles for dimming, locking, display power and sleep on each power source |
 | `appearance` | Personalization | Preview locally, then Apply | [Color themes](config.md#color-themes), accent, scheme, contrast, desktop preferences and portal projection |
+| `wallpaper` | Personalization | Live WYSIWYG preview, then Apply | Image, video, 3D model (with optional background), layered parallax editor, file chooser, and battery pause policy |
 | `sound` | Personalization | Instant, gain commits on release | [System sound effects](config.md#system-sounds), theme, independent gain and five event categories |
 | `dock` | Personalization | Instant | Tessera `[dock]` configuration |
 | `hot-zones` | Personalization | Explicit Apply button | Tessera [hot zone bindings](config.md#hot-zones) |
@@ -73,6 +74,17 @@ data directory. The default data home is `~/.local/share`. Cancel, Escape,
 switching models and leaving the page discard the current draft. **Automatic
 portrait** resumes normal photo and model discovery. Original files remain
 intact. The development preview keeps changes in memory.
+
+## Wallpaper
+
+Open **Settings → Wallpaper** or run `tessera-settings wallpaper`.
+The 16:9 preview canvas renders the active draft live using the same wallpaper
+engine as the compositor — including animated images, video playback, 3D models,
+and interactive pointer-driven parallax depth as you move the cursor over the
+preview. Choose **Apply** to persist and activate the wallpaper, or **Revert**
+to discard draft edits. **Pause animated wallpaper on battery** suspends
+animated decoding and motion on battery or in Power Saver mode; fullscreen
+occlusion and the lock screen always suspend playback automatically.
 
 ## Dock
 
@@ -158,7 +170,7 @@ scope claim is refused has nothing it may observe and reports the refusal.
 
 | Surface | Access | Scope |
 |---------|--------|-------|
-| Control Center | `Super+S`, left-click the shared edge or use IPC | Wi-Fi, Bluetooth, Cast, Do Not Disturb, color scheme, volume, brightness, microphone, keyboard backlight, Stay Awake, battery, media, tray |
+| Control Center | `Super+S`, left-click the shared edge or use IPC | Wi-Fi, Bluetooth, Cast, Do Not Disturb, color scheme, volume, brightness, microphone, keyboard backlight, Power profile, battery, media, tray |
 | Notifications | `Super+N` or right-click the shared top-edge slot | Read and dismiss messages |
 
 Live controls change service state, not persistent configuration. Their wire

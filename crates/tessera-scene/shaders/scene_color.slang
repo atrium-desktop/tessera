@@ -9,15 +9,24 @@
 #ifndef SCENE_COLOR_SLANG
 #define SCENE_COLOR_SLANG
 
-#include "optics/gfx/shaders/optics_gfx_bindless.slang"
+#include "optics/gfx/shader_abi.h"
 
-/* Apply the reflected push-block MVP.
+[[vk::binding(OPTICS_GFX_SHADER_BINDING_SAMPLED_IMAGE, 0)]]
+Texture2D<float4> scene_bindless_sampled[];
+[[vk::binding(OPTICS_GFX_SHADER_BINDING_SAMPLER, 0)]]
+SamplerState scene_bindless_samplers[];
+
+float4 scene_bindless_sample(uint32_t image_handle, uint32_t sampler_handle, float2 uv)
+{
+    uint32_t ih = image_handle & OPTICS_GFX_SHADER_SLOT_MASK;
+    uint32_t sh = sampler_handle & OPTICS_GFX_SHADER_SLOT_MASK;
+    return scene_bindless_sampled[ih].Sample(scene_bindless_samplers[sh], uv);
+}
+
+/* Apply the push-block MVP.
  *
- * optics_gfx_mat4 is column-major in memory, so the four reflected vec4 fields
- * are its four columns. Slang lowers `mul(vector, matrix)` to matrix × vector,
- * which is exactly the transform the previous single `float4x4` push field
- * produced. Keeping the four reflected rows and this one helper is what lets
- * optics-sc verify every field offset (Tessera ADR-0282). */
+ * optics_gfx_mat4 is column-major in memory, so the four vec4 fields are its
+ * four columns. Slang lowers `mul(vector, matrix)` to matrix × vector. */
 float4 scene_apply_mvp(float4 col0, float4 col1, float4 col2, float4 col3, float4 v)
 {
     return mul(v, float4x4(col0, col1, col2, col3));
@@ -89,7 +98,7 @@ float4 scene_surface_color(float4 base_color, float4 uv_scale_offset, float4 uv_
 
     float4 base_col = base_color;
     if (texture_info.w != 0u) {
-        float4 texel = optics_gfx_bindless_sample(texture_info.x, texture_info.y, uv);
+        float4 texel = scene_bindless_sample(texture_info.x, texture_info.y, uv);
         if ((color_flags & SCENE_COLOR_DECODE) != 0u)
             texel.rgb = scene_srgb_decode3(texel.rgb);
         base_col *= texel;

@@ -142,10 +142,13 @@ fn hover_tooltip_is_non_interactive_and_never_captures_pointer() {
 }
 
 #[test]
-fn open_context_menu_and_beak_stay_inside_input_region() {
+fn open_context_menu_captures_full_output_and_dismisses_on_outside_click_or_modal_dismiss() {
     let mut dock = Dock::new();
     dock.position = DockPosition::Bottom;
     let display = (1920.0, 1080.0);
+    let ws = tessera_desktop::workspace::WorkspaceSnapshot {
+        outputs: Vec::new(),
+    };
     let owner = Rect {
         x: 932.0,
         y: 1006.0,
@@ -162,7 +165,96 @@ fn open_context_menu_and_beak_stay_inside_input_region() {
         bounds.y + bounds.h <= owner.y,
         "menu callout + beak must open above a bottom dock icon"
     );
+    // While the menu is open, clicks anywhere outside the dock and menu (e.g.
+    // the desktop) must be captured by the dock so the menu can dismiss cleanly
+    // instead of remaining stuck open.
+    assert!(dock.captures_pointer(40.0, 40.0, display, &[], &ws));
+    assert_eq!(
+        dock.input_region(display, &[], &ws),
+        vec![Rect {
+            x: 0.0,
+            y: 0.0,
+            w: display.0,
+            h: display.1,
+        }]
+    );
     crate::tests::assert_input_region_covers_capture(&dock, display);
+
+    // DismissModal also closes an open context menu.
+    let mut events = ChromeEvents::default();
+    dock.command(&crate::component::ChromeCommand::DismissModal, &mut events);
+    assert!(!dock.app_menu.is_open());
+    assert!(events.scene_changed);
+    assert!(!dock.captures_pointer(40.0, 40.0, display, &[], &ws));
+}
+
+#[test]
+fn clicking_desktop_outside_dock_dismisses_open_context_menu_and_retires_damage() {
+    let mut ui = optics_ui::Ui::headless().unwrap();
+    let i18n = Localizer::new("en-US");
+    let ws = tessera_desktop::workspace::WorkspaceSnapshot {
+        outputs: Vec::new(),
+    };
+    let mut dock = Dock::new();
+    let app = sample_entry("org.tessera.Alpha", "Alpha");
+    dock.update_app_catalog(&AppCatalog {
+        apps: vec![app.clone()],
+        pinned: vec![app],
+        icons: IconSet::default(),
+        position: DockPosition::Bottom,
+    });
+    let windows = [sample_window(1, "org.tessera.Alpha", "Doc")];
+    dock.update_all_windows(&windows);
+
+    let display = (1280.0, 800.0);
+    let owner = Rect {
+        x: 612.0,
+        y: 726.0,
+        w: 56.0,
+        h: 56.0,
+    };
+    dock.app_menu.open(
+        "Alpha",
+        None,
+        [WindowId(1)],
+        owner,
+        Some(PinAction::Unpin("org.tessera.Alpha".into())),
+    );
+    dock.menu_tile = Some("app:org.tessera.Alpha".into());
+
+    // Frame 1: menu renders open and claims full-output input_region.
+    let mut input = Input::default();
+    input.set_display_size(display.0, display.1);
+    input.set_cursor(640.0, 750.0);
+    let mut events = ChromeEvents::default();
+    ui.frame(&input, |f| {
+        dock.render(f, &input, &windows, &ws, &i18n, &mut events);
+    });
+    assert!(dock.app_menu.is_open());
+    assert!(dock.captures_pointer(40.0, 40.0, display, &windows, &ws));
+
+    // Frame 2: left-click on the desktop well outside the dock and menu.
+    let mut click_input = Input::default();
+    click_input.set_display_size(display.0, display.1);
+    click_input.set_cursor(40.0, 40.0);
+    click_input.set_mouse_down(optics_ui::MouseButton::Left, true);
+    click_input.set_mouse_pressed(optics_ui::MouseButton::Left, true);
+    let mut events = ChromeEvents::default();
+    ui.frame(&click_input, |f| {
+        dock.render(f, &click_input, &windows, &ws, &i18n, &mut events);
+    });
+
+    assert!(
+        !dock.app_menu.is_open(),
+        "clicking outside the dock and menu must dismiss the context menu"
+    );
+    assert!(events.scene_changed);
+    assert!(dock.menu_retire_frames > 0);
+    assert!(dock.menu_damage_rect.is_some());
+    assert!(
+        !dock.captures_pointer(40.0, 40.0, display, &windows, &ws),
+        "input capture must release the desktop immediately after dismissal"
+    );
 }
 
 #[test]

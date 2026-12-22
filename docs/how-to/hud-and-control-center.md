@@ -158,10 +158,7 @@ Hover a button to see its name.
 - **Wi-Fi** and **Bluetooth** tiles toggle their radio; their chevron opens
   the network or device list.
 - **Cast** opens the list of wireless displays.
-- **Stay Awake** (coffee cup) keeps the screen on and the session unlocked
-  when idle. The screen can still dim. Click again to restore the configured
-  idle stages. The switch resets at the next session. Manual lock and
-  low-battery warnings still work.
+- **Power profile** opens the list of profiles for this session.
 - **Do Not Disturb** (crescent moon) suppresses popups while keeping the list.
 - **Dark Mode** (half-filled circle) switches the desktop color scheme.
 - Continuous sliders show a percentage. Click the speaker
@@ -174,8 +171,8 @@ Hover a button to see its name.
   play or pause, and next controls. A player that supplies no usable
   local or embedded cover uses its desktop icon.
 
-For the full set of session modes, including keeping a locked display on,
-see [Locking and Idle](lock-and-idle.md#choose-a-session-power-mode).
+For profile settings and login defaults,
+see [Locking and Idle](lock-and-idle.md#choose-a-session-power-profile).
 
 ## Choose the Audio Output
 

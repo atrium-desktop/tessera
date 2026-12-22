@@ -51,18 +51,24 @@ struct Target {
     pin_action: Option<PinAction>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubmenuId {
+    Window(WindowId),
+    Options,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum MenuAction {
     None,
-    OpenOptionsSubmenu,
+    OpenSubmenu(SubmenuId),
     Spawn(Box<Entry>),
     Focus(WindowId),
     ShowAllWindows,
-    Hide(Vec<WindowId>),
-    Show(Vec<WindowId>),
+    Minimize(Vec<WindowId>),
+    Restore(Vec<WindowId>),
     SetMaximized(WindowId, bool),
     SetAlwaysOnTop(WindowId, bool),
-    Quit(Vec<WindowId>),
+    Close(Vec<WindowId>),
     Page(usize),
     Pin(String),
     Unpin(String),
@@ -80,7 +86,8 @@ struct MenuRow {
     label: String,
     mark: LeadingMark,
     window_icon: bool,
-    submenu_chevron: bool,
+    always_on_top_badge: bool,
+    submenu: Option<SubmenuId>,
     disabled: bool,
     action: MenuAction,
 }
@@ -91,7 +98,8 @@ impl MenuRow {
             label: label.into(),
             mark: LeadingMark::None,
             window_icon: false,
-            submenu_chevron: false,
+            always_on_top_badge: false,
+            submenu: None,
             disabled: matches!(action, MenuAction::None),
             action,
         }
@@ -114,18 +122,19 @@ pub struct AppMenu {
     side: PopupSide,
     /// Design snapshot relayed via [`ChromeUpdate::Appearance`].
     design: Design,
-    /// Whether the `Options ▸` flyout submenu is currently open.
-    options_open: bool,
+    /// Which flyout submenu (a window's action menu or `Options ▸`) is open.
+    open_submenu: Option<SubmenuId>,
     /// Cached main-menu layout from the latest render (for accurate submenu
     /// anchoring, hit-testing, and damage envelopes).
     last_main_layout: Option<CalloutLayout>,
-    /// Cached `Options ▸` row rect in screen coordinates from the latest render.
-    last_options_row: Option<Rect>,
-    /// Cached `Options ▸` submenu rect from the latest render.
+    /// Cached trigger row rects in screen coordinates from the latest render,
+    /// keyed by [`SubmenuId`].
+    last_submenu_triggers: Vec<(SubmenuId, Rect)>,
+    /// Cached open flyout submenu rect from the latest render.
     last_submenu_rect: Option<Rect>,
     /// Highlighted row index in the main menu (keyboard or pointer).
     active_main_row: Option<usize>,
-    /// Highlighted row index in the `Options ▸` submenu (keyboard or pointer).
+    /// Highlighted row index in the open flyout submenu (keyboard or pointer).
     active_sub_row: Option<usize>,
     /// Last pointer coordinate seen by `render`, to detect pointer movement vs
     /// keyboard navigation.
@@ -146,9 +155,9 @@ impl AppMenu {
             maximize_controls,
             side: PopupSide::default(),
             design: Design::dark(),
-            options_open: false,
+            open_submenu: None,
             last_main_layout: None,
-            last_options_row: None,
+            last_submenu_triggers: Vec::new(),
             last_submenu_rect: None,
             active_main_row: None,
             active_sub_row: None,
@@ -184,9 +193,9 @@ impl AppMenu {
         self.owner = owner;
         self.just_opened = true;
         self.window_offset = 0;
-        self.options_open = false;
+        self.open_submenu = None;
         self.last_main_layout = None;
-        self.last_options_row = None;
+        self.last_submenu_triggers.clear();
         self.last_submenu_rect = None;
         self.active_main_row = None;
         self.active_sub_row = None;
@@ -213,9 +222,9 @@ impl AppMenu {
         self.target = None;
         self.just_opened = false;
         self.window_offset = 0;
-        self.options_open = false;
+        self.open_submenu = None;
         self.last_main_layout = None;
-        self.last_options_row = None;
+        self.last_submenu_triggers.clear();
         self.last_submenu_rect = None;
         self.active_main_row = None;
         self.active_sub_row = None;
@@ -232,8 +241,8 @@ impl AppMenu {
         let action = key_action(key.keysym, key.ch);
         match action {
             KeyAction::Escape => {
-                if self.options_open {
-                    self.options_open = false;
+                if self.open_submenu.is_some() {
+                    self.open_submenu = None;
                     self.active_sub_row = None;
                 } else {
                     self.dismiss();
@@ -253,11 +262,11 @@ impl AppMenu {
     }
 
     /// Conservative bounding box covering the main callout (including beak) and
-    /// any open `Options ▸` submenu. Used for damage retirement and hit tests.
+    /// any open flyout submenu. Used for damage retirement and hit tests.
     pub fn bounds(&self, display: (f32, f32)) -> Option<Rect> {
         let main = self.main_callout_layout(display)?;
         let mut rect = main.outer;
-        if self.options_open
+        if self.open_submenu.is_some()
             && let Some(sub) = self.last_submenu_rect
         {
             rect = union_rect(rect, sub);
@@ -270,7 +279,7 @@ impl AppMenu {
     pub fn damage_bounds(&self, display: (f32, f32)) -> Option<Rect> {
         let main = self.main_callout_layout(display)?;
         let mut rect = callout_damage_bounds(&self.design, SurfaceRole::Menu, main, 1.0);
-        if self.options_open
+        if self.open_submenu.is_some()
             && let Some(sub) = self.last_submenu_rect
         {
             let sub_env = materials::elevation_bounds(&self.design, SurfaceRole::Menu, sub, 1.0);
@@ -280,13 +289,13 @@ impl AppMenu {
     }
 
     /// Disjoint input rectangles covering the main callout and (when open) the
-    /// `Options ▸` submenu + narrow bridge between them.
+    /// active flyout submenu + narrow bridge between them.
     pub fn input_rects(&self, display: (f32, f32)) -> Vec<Rect> {
         let Some(main) = self.main_callout_layout(display) else {
             return Vec::new();
         };
         let mut rects = vec![main.outer];
-        if self.options_open
+        if self.open_submenu.is_some()
             && let Some(sub) = self.last_submenu_rect
         {
             rects.push(sub);
@@ -304,7 +313,7 @@ impl AppMenu {
         if contains(main.outer, x, y) {
             return true;
         }
-        if self.options_open
+        if self.open_submenu.is_some()
             && let Some(sub) = self.last_submenu_rect
         {
             if contains(sub, x, y) {
@@ -354,9 +363,7 @@ impl AppMenu {
             0
         };
         let app_row = usize::from(target.entry.is_some());
-        let options_row = usize::from(
-            target.pin_action.is_some() || (self.maximize_controls && target.windows.len() == 1),
-        );
+        let options_row = usize::from(target.pin_action.is_some());
         let lifecycle_rows = if target.windows.is_empty() { 0 } else { 3 };
         let rows = window_rows + paging + app_row + options_row + lifecycle_rows;
         let groups = usize::from(!target.windows.is_empty())
@@ -420,7 +427,7 @@ impl AppMenu {
         let last_page = live.len().saturating_sub(1) / MAX_WINDOW_ROWS * MAX_WINDOW_ROWS;
         self.window_offset = self.window_offset.min(last_page);
 
-        let (main_groups, options_groups) = build_menu_groups(
+        let (main_groups, submenus) = build_menu_groups(
             &target,
             &live,
             self.window_offset,
@@ -432,9 +439,10 @@ impl AppMenu {
             return;
         }
 
-        let has_options = !options_groups.is_empty();
-        if !has_options {
-            self.options_open = false;
+        if let Some(open_id) = self.open_submenu
+            && !submenus.iter().any(|(id, _)| *id == open_id)
+        {
+            self.open_submenu = None;
             self.active_sub_row = None;
             self.last_submenu_rect = None;
         }
@@ -460,28 +468,20 @@ impl AppMenu {
         );
         self.last_main_layout = Some(main_layout);
 
-        // Compute exact row rectangles for the main menu.
+        // Compute exact row rectangles for the main menu and cache every
+        // submenu trigger rect.
         let main_rows_flat = flatten_group_rects(&main_groups, main_body);
-        let options_row_entry = main_rows_flat
-            .iter()
-            .enumerate()
-            .find(|(_, (row, _))| matches!(row.action, MenuAction::OpenOptionsSubmenu));
-        let options_row_index = options_row_entry.map(|(i, _)| i);
-        self.last_options_row = options_row_entry.map(|(_, (_, rect))| *rect);
-
-        // Compute submenu rect if Options exists.
-        let sub_row_count: usize = options_groups.iter().map(Vec::len).sum();
-        let sub_height = menu_height(sub_row_count, options_groups.len().saturating_sub(1));
-        let submenu_rect = self.last_options_row.map(|opt_rect| {
-            place_submenu(main_body, opt_rect, (SUBMENU_WIDTH, sub_height), display)
-        });
-        let sub_rows_flat = submenu_rect
-            .map(|rect| flatten_group_rects(&options_groups, rect))
-            .unwrap_or_default();
+        self.last_submenu_triggers.clear();
+        for (row, rect) in &main_rows_flat {
+            if let Some(sub_id) = row.submenu {
+                self.last_submenu_triggers.push((sub_id, *rect));
+            }
+        }
 
         // Pointer movement updates hover state; keyboard navigation overrides
         // until the pointer moves again.
-        let pointer_moved = self.last_pointer.is_none_or(|prev| {
+        let prev_pointer = self.last_pointer;
+        let pointer_moved = prev_pointer.is_none_or(|prev| {
             (prev.0 - pointer.0).abs() > 0.5 || (prev.1 - pointer.1).abs() > 0.5
         });
         self.last_pointer = Some(pointer);
@@ -491,34 +491,80 @@ impl AppMenu {
             .enumerate()
             .find(|(_, (_, rect))| contains(*rect, pointer.0, pointer.1))
             .map(|(i, _)| i);
-        let hovered_sub = if self.options_open {
-            sub_rows_flat
+
+        // Compute the currently open submenu's geometry before hover resolution
+        // so moving across the bridge (or diagonally toward it) keeps it open.
+        let active_sub_groups_before = self.open_submenu.and_then(|open_id| {
+            submenus
                 .iter()
-                .enumerate()
-                .find(|(_, (_, rect))| contains(*rect, pointer.0, pointer.1))
-                .map(|(i, _)| i)
-        } else {
-            None
-        };
+                .find(|(id, _)| *id == open_id)
+                .map(|(_, groups)| groups)
+        });
+        let parent_row_before = self.open_submenu.and_then(|open_id| {
+            main_rows_flat
+                .iter()
+                .position(|(row, _)| row.submenu == Some(open_id))
+        });
+        let submenu_rect_before =
+            self.open_submenu
+                .zip(active_sub_groups_before)
+                .and_then(|(open_id, groups)| {
+                    let trigger = self
+                        .last_submenu_triggers
+                        .iter()
+                        .find(|(id, _)| *id == open_id)
+                        .map(|(_, rect)| *rect)?;
+                    let count: usize = groups.iter().map(Vec::len).sum();
+                    let height = menu_height(count, groups.len().saturating_sub(1));
+                    Some(place_submenu(
+                        main_body,
+                        trigger,
+                        (SUBMENU_WIDTH, height),
+                        display,
+                    ))
+                });
+        let sub_rows_before = submenu_rect_before
+            .zip(active_sub_groups_before)
+            .map(|(rect, groups)| flatten_group_rects(groups, rect))
+            .unwrap_or_default();
 
-        let in_submenu_or_bridge = self.options_open
-            && submenu_rect.is_some_and(|sub| {
-                contains(sub, pointer.0, pointer.1)
-                    || submenu_bridge(main_body, sub)
-                        .is_some_and(|bridge| contains(bridge, pointer.0, pointer.1))
-            });
+        let hovered_sub_before = sub_rows_before
+            .iter()
+            .enumerate()
+            .find(|(_, (_, rect))| contains(*rect, pointer.0, pointer.1))
+            .map(|(i, _)| i);
 
+        let in_submenu_or_bridge = submenu_rect_before.is_some_and(|sub| {
+            contains(sub, pointer.0, pointer.1)
+                || submenu_bridge(main_body, sub)
+                    .is_some_and(|bridge| contains(bridge, pointer.0, pointer.1))
+        });
+
+        let aiming_at_open_submenu = prev_pointer
+            .zip(submenu_rect_before)
+            .is_some_and(|(prev, sub)| aiming_at_submenu(prev, pointer, main_body, sub));
+
+        let prev_open_submenu = self.open_submenu;
         if pointer_moved {
-            if let Some(sub_i) = hovered_sub {
+            if let Some(sub_i) = hovered_sub_before {
                 self.active_sub_row = Some(sub_i);
-                self.active_main_row = options_row_index;
+                self.active_main_row = parent_row_before;
             } else if in_submenu_or_bridge {
                 self.active_sub_row = None;
-                self.active_main_row = options_row_index;
+                self.active_main_row = parent_row_before;
             } else if let Some(main_i) = hovered_main {
-                self.active_main_row = Some(main_i);
-                self.active_sub_row = None;
-                self.options_open = Some(main_i) == options_row_index && has_options;
+                if aiming_at_open_submenu && Some(main_i) != parent_row_before {
+                    // Preserve the open submenu while the pointer travels
+                    // diagonally across a sibling row toward the flyout.
+                    self.active_main_row = parent_row_before;
+                    self.active_sub_row = None;
+                } else {
+                    self.active_main_row = Some(main_i);
+                    self.active_sub_row = None;
+                    let row_sub = main_rows_flat[main_i].0.submenu;
+                    self.open_submenu =
+                        row_sub.filter(|id| submenus.iter().any(|(sub_id, _)| sub_id == id));
+                }
             } else if !contains(main_body, pointer.0, pointer.1) {
                 self.active_main_row = None;
                 self.active_sub_row = None;
@@ -526,45 +572,58 @@ impl AppMenu {
         }
 
         // Resolve any queued keyboard action.
+        // Keyboard navigation stays on the main menu until the user explicitly
+        // enters a submenu (via Right or by moving the pointer into it).
         let mut selected: Option<MenuAction> = None;
         if let Some(key) = self.pending_key.take() {
             out.scene_changed = true;
+            let in_submenu_focus = self.open_submenu.is_some() && self.active_sub_row.is_some();
             match key {
                 KeyAction::Up => {
-                    if self.options_open {
-                        self.active_sub_row = step_enabled(&sub_rows_flat, self.active_sub_row, -1);
+                    if in_submenu_focus {
+                        self.active_sub_row =
+                            step_enabled(&sub_rows_before, self.active_sub_row, -1);
                     } else {
+                        self.open_submenu = None;
+                        self.active_sub_row = None;
                         self.active_main_row =
                             step_enabled(&main_rows_flat, self.active_main_row, -1);
                     }
                 }
                 KeyAction::Down => {
-                    if self.options_open {
-                        self.active_sub_row = step_enabled(&sub_rows_flat, self.active_sub_row, 1);
+                    if in_submenu_focus {
+                        self.active_sub_row =
+                            step_enabled(&sub_rows_before, self.active_sub_row, 1);
                     } else {
+                        self.open_submenu = None;
+                        self.active_sub_row = None;
                         self.active_main_row =
                             step_enabled(&main_rows_flat, self.active_main_row, 1);
                     }
                 }
                 KeyAction::Right => {
-                    if !self.options_open
-                        && has_options
-                        && self.active_main_row == options_row_index
+                    if !in_submenu_focus
+                        && let Some(idx) = self.active_main_row
+                        && let Some((row, _)) = main_rows_flat.get(idx)
+                        && let Some(sub_id) = row.submenu
+                        && let Some((_, groups)) = submenus.iter().find(|(id, _)| *id == sub_id)
                     {
-                        self.options_open = true;
-                        self.active_sub_row = first_enabled(&sub_rows_flat);
+                        self.open_submenu = Some(sub_id);
+                        let temp = flatten_group_rects(groups, Rect::ZERO);
+                        self.active_sub_row = first_enabled(&temp);
                     }
                 }
                 KeyAction::Left => {
-                    if self.options_open {
-                        self.options_open = false;
+                    if self.open_submenu.is_some() {
+                        self.open_submenu = None;
                         self.active_sub_row = None;
                     }
                 }
                 KeyAction::Enter => {
-                    if self.options_open {
-                        if let Some(idx) = self.active_sub_row
-                            && let Some((row, _)) = sub_rows_flat.get(idx)
+                    if let Some(idx) = self.active_sub_row
+                        && self.open_submenu.is_some()
+                    {
+                        if let Some((row, _)) = sub_rows_before.get(idx)
                             && !row.disabled
                         {
                             selected = Some(row.action.clone());
@@ -573,9 +632,13 @@ impl AppMenu {
                         && let Some((row, _)) = main_rows_flat.get(idx)
                         && !row.disabled
                     {
-                        if matches!(row.action, MenuAction::OpenOptionsSubmenu) {
-                            self.options_open = true;
-                            self.active_sub_row = first_enabled(&sub_rows_flat);
+                        if let MenuAction::OpenSubmenu(sub_id) = row.action {
+                            if let Some((_, groups)) = submenus.iter().find(|(id, _)| *id == sub_id)
+                            {
+                                self.open_submenu = Some(sub_id);
+                                let temp = flatten_group_rects(groups, Rect::ZERO);
+                                self.active_sub_row = first_enabled(&temp);
+                            }
                         } else {
                             selected = Some(row.action.clone());
                         }
@@ -583,6 +646,45 @@ impl AppMenu {
                 }
                 _ => {}
             }
+        }
+
+        // Recompute the active submenu geometry after pointer/keyboard updates.
+        let active_sub_groups = self.open_submenu.and_then(|open_id| {
+            submenus
+                .iter()
+                .find(|(id, _)| *id == open_id)
+                .map(|(_, groups)| groups)
+        });
+        let submenu_rect =
+            self.open_submenu
+                .zip(active_sub_groups)
+                .and_then(|(open_id, groups)| {
+                    let trigger = self
+                        .last_submenu_triggers
+                        .iter()
+                        .find(|(id, _)| *id == open_id)
+                        .map(|(_, rect)| *rect)?;
+                    let count: usize = groups.iter().map(Vec::len).sum();
+                    let height = menu_height(count, groups.len().saturating_sub(1));
+                    Some(place_submenu(
+                        main_body,
+                        trigger,
+                        (SUBMENU_WIDTH, height),
+                        display,
+                    ))
+                });
+        let sub_rows_flat = submenu_rect
+            .zip(active_sub_groups)
+            .map(|(rect, groups)| flatten_group_rects(groups, rect))
+            .unwrap_or_default();
+        let hovered_sub = sub_rows_flat
+            .iter()
+            .enumerate()
+            .find(|(_, (_, rect))| contains(*rect, pointer.0, pointer.1))
+            .map(|(i, _)| i);
+
+        if self.open_submenu != prev_open_submenu {
+            out.scene_changed = true;
         }
 
         // Pointer click activation.
@@ -596,8 +698,8 @@ impl AppMenu {
                 && let Some((row, _)) = main_rows_flat.get(main_i)
                 && !row.disabled
             {
-                if matches!(row.action, MenuAction::OpenOptionsSubmenu) {
-                    self.options_open = true;
+                if let MenuAction::OpenSubmenu(sub_id) = row.action {
+                    self.open_submenu = Some(sub_id);
                     out.scene_changed = true;
                 } else {
                     selected = Some(row.action.clone());
@@ -605,11 +707,7 @@ impl AppMenu {
             }
         }
 
-        self.last_submenu_rect = if self.options_open {
-            submenu_rect
-        } else {
-            None
-        };
+        self.last_submenu_rect = submenu_rect;
 
         // ---- Paint main G2 callout menu -----------------------------------
         let design = self.design;
@@ -618,7 +716,7 @@ impl AppMenu {
         frame.set_theme(menu_theme);
 
         let active_main = self.active_main_row;
-        let options_open = self.options_open;
+        let open_submenu = self.open_submenu;
         place_callout(
             frame,
             self.layer_id,
@@ -637,15 +735,15 @@ impl AppMenu {
                     &main_groups,
                     has_window_gutter,
                     active_main,
-                    options_open,
+                    open_submenu,
                     "main",
                 );
             },
         );
 
-        // ---- Paint `Options ▸` G2 flyout submenu --------------------------
-        if self.options_open
-            && let Some(sub_rect) = submenu_rect
+        // ---- Paint active G2 flyout submenu -------------------------------
+        if let (Some(sub_id_enum), Some(sub_rect), Some(sub_groups)) =
+            (self.open_submenu, submenu_rect, active_sub_groups)
         {
             let sub_layout = CalloutLayout {
                 body: sub_rect,
@@ -653,10 +751,13 @@ impl AppMenu {
                 beak: None,
             };
             let active_sub = self.active_sub_row;
-            let sub_id = format!("{}-options", self.layer_id);
+            let sub_layer_id = match sub_id_enum {
+                SubmenuId::Options => format!("{}-options", self.layer_id),
+                SubmenuId::Window(id) => format!("{}-window-{}", self.layer_id, id.0),
+            };
             place_callout(
                 frame,
-                &sub_id,
+                &sub_layer_id,
                 SurfaceRole::Menu,
                 &design,
                 sub_layout,
@@ -664,16 +765,8 @@ impl AppMenu {
                 1.0,
                 |frame| {
                     render_menu_contents(
-                        frame,
-                        &design,
-                        menu_theme,
-                        sub_rect.w,
-                        sub_rect.h,
-                        &options_groups,
-                        true,
-                        active_sub,
-                        false,
-                        "sub",
+                        frame, &design, menu_theme, sub_rect.w, sub_rect.h, sub_groups, true,
+                        active_sub, None, "sub",
                     );
                 },
             );
@@ -684,20 +777,21 @@ impl AppMenu {
         // ---- Dispatch chosen action ---------------------------------------
         if let Some(action) = selected {
             match action {
-                MenuAction::None | MenuAction::OpenOptionsSubmenu => return,
+                MenuAction::None | MenuAction::OpenSubmenu(_) => return,
                 MenuAction::Page(offset) => {
                     self.window_offset = offset;
                     self.active_main_row = None;
+                    self.open_submenu = None;
                     out.scene_changed = true;
                     return;
                 }
                 MenuAction::Spawn(entry) => out.activate_entry(*entry),
                 MenuAction::Focus(id) => out.window_actions.push(WindowAction::Focus(id)),
                 MenuAction::ShowAllWindows => out.toggle_vista = true,
-                MenuAction::Hide(ids) => out
+                MenuAction::Minimize(ids) => out
                     .window_actions
                     .extend(ids.into_iter().map(WindowAction::Minimize)),
-                MenuAction::Show(ids) => out
+                MenuAction::Restore(ids) => out
                     .window_actions
                     .extend(ids.into_iter().map(WindowAction::Focus)),
                 MenuAction::SetMaximized(id, maximized) => out
@@ -706,7 +800,7 @@ impl AppMenu {
                 MenuAction::SetAlwaysOnTop(id, on_top) => out
                     .window_actions
                     .push(WindowAction::SetAlwaysOnTop(id, on_top)),
-                MenuAction::Quit(ids) => out
+                MenuAction::Close(ids) => out
                     .window_actions
                     .extend(ids.into_iter().map(WindowAction::Close)),
                 MenuAction::Pin(id) => out.dock_pin_actions.push(PinAction::Pin(id)),
@@ -718,15 +812,22 @@ impl AppMenu {
     }
 }
 
-/// Build the macOS-ordered main-menu groups and `Options ▸` submenu groups.
+type MenuGroups = Vec<Vec<MenuRow>>;
+type SubmenuEntry = (SubmenuId, MenuGroups);
+
+/// Build the main-menu groups and all flyout submenus (one per controllable
+/// window + app-level `Options ▸`).
 fn build_menu_groups(
     target: &Target,
     live: &[&Window],
     window_offset: usize,
     maximize_controls: bool,
     i18n: &Localizer,
-) -> (Vec<Vec<MenuRow>>, Vec<Vec<MenuRow>>) {
-    // 1. Open windows (aligned checkmark + window icon + title).
+) -> (MenuGroups, Vec<SubmenuEntry>) {
+    let mut submenus: Vec<SubmenuEntry> = Vec::new();
+
+    // 1. Open windows: clicking a row focuses that window immediately;
+    // hovering (or pressing Right) opens its per-window actions submenu.
     let mut window_rows = Vec::new();
     if window_offset > 0 {
         window_rows.push(MenuRow::plain(
@@ -751,11 +852,24 @@ fn build_menu_groups(
         } else {
             title.to_string()
         };
+        let submenu = if window.read_only {
+            None
+        } else {
+            let sub_id = SubmenuId::Window(window.id);
+            submenus.push((
+                sub_id,
+                build_window_submenu_groups(window, maximize_controls, i18n),
+            ));
+            Some(sub_id)
+        };
         window_rows.push(MenuRow {
             label,
             mark,
             window_icon: true,
-            submenu_chevron: false,
+            always_on_top_badge: window.always_on_top
+                && !window.read_only
+                && !window.state.fullscreen,
+            submenu,
             disabled: window.read_only,
             action: if window.read_only {
                 MenuAction::None
@@ -784,15 +898,16 @@ fn build_menu_groups(
         ));
     }
 
-    // 3. `Options ▸` submenu contents.
-    let mut options_groups = Vec::new();
+    // 3. App-level `Options ▸` submenu (Dock pin state).
+    let mut options_trigger_rows = Vec::new();
     if let Some(pin_action) = &target.pin_action {
         let pin_row = match pin_action {
             PinAction::Pin(id) => MenuRow {
                 label: i18n.text(Message::PinToDock).to_string(),
                 mark: LeadingMark::None,
                 window_icon: false,
-                submenu_chevron: false,
+                always_on_top_badge: false,
+                submenu: None,
                 disabled: false,
                 action: MenuAction::Pin(id.clone()),
             },
@@ -800,46 +915,29 @@ fn build_menu_groups(
                 label: i18n.text(Message::PinToDock).to_string(),
                 mark: LeadingMark::Check,
                 window_icon: false,
-                submenu_chevron: false,
+                always_on_top_badge: false,
+                submenu: None,
                 disabled: false,
                 action: MenuAction::Unpin(id.clone()),
             },
         };
-        options_groups.push(vec![pin_row]);
-    }
-    if maximize_controls && live.len() == 1 {
-        let window = live[0];
-        if !window.read_only && !window.minimized && !window.state.fullscreen {
-            let mut win_opts = Vec::with_capacity(2);
-            win_opts.push(MenuRow::plain(
-                if window.state.maximized {
-                    i18n.text(Message::RestoreWindow)
-                } else {
-                    i18n.text(Message::MaximizeWindow)
-                },
-                MenuAction::SetMaximized(window.id, !window.state.maximized),
-            ));
-            win_opts.push(always_on_top_row(window, i18n));
-            options_groups.push(win_opts);
-        }
-    }
-
-    let mut options_trigger_rows = Vec::new();
-    if !options_groups.is_empty() {
+        submenus.push((SubmenuId::Options, vec![vec![pin_row]]));
         options_trigger_rows.push(MenuRow {
             label: i18n.text(Message::Options).to_string(),
             mark: LeadingMark::None,
             window_icon: false,
-            submenu_chevron: true,
+            always_on_top_badge: false,
+            submenu: Some(SubmenuId::Options),
             disabled: false,
-            action: MenuAction::OpenOptionsSubmenu,
+            action: MenuAction::OpenSubmenu(SubmenuId::Options),
         });
     }
 
-    // 4. Bottom macOS lifecycle group: Show All Windows / Hide (or Show) / Quit.
+    // 4. Bottom app-level lifecycle group with unified Minimize / Restore / Close semantics.
     let mut lifecycle_rows = Vec::new();
     let controllable: Vec<&Window> = live.iter().copied().filter(|w| !w.read_only).collect();
     if !controllable.is_empty() {
+        let multi = controllable.len() > 1;
         lifecycle_rows.push(MenuRow::plain(
             i18n.text(Message::ShowAllWindows),
             MenuAction::ShowAllWindows,
@@ -850,22 +948,28 @@ fn build_menu_groups(
             .map(|w| w.id)
             .collect();
         if !visible.is_empty() {
-            lifecycle_rows.push(MenuRow::plain(
-                i18n.text(Message::Hide),
-                MenuAction::Hide(visible),
-            ));
+            let label = if multi {
+                i18n.text(Message::MinimizeAllWindows)
+            } else {
+                i18n.text(Message::MinimizeWindow)
+            };
+            lifecycle_rows.push(MenuRow::plain(label, MenuAction::Minimize(visible)));
         } else {
             let hidden: Vec<WindowId> = controllable.iter().map(|w| w.id).collect();
-            lifecycle_rows.push(MenuRow::plain(
-                i18n.text(Message::Show),
-                MenuAction::Show(hidden),
-            ));
+            let label = if multi {
+                i18n.text(Message::RestoreAllWindows)
+            } else {
+                i18n.text(Message::RestoreWindow)
+            };
+            lifecycle_rows.push(MenuRow::plain(label, MenuAction::Restore(hidden)));
         }
         let all_ids: Vec<WindowId> = controllable.iter().map(|w| w.id).collect();
-        lifecycle_rows.push(MenuRow::plain(
-            i18n.text(Message::Quit),
-            MenuAction::Quit(all_ids),
-        ));
+        let close_label = if multi {
+            i18n.text(Message::CloseAllWindows)
+        } else {
+            i18n.text(Message::CloseWindow)
+        };
+        lifecycle_rows.push(MenuRow::plain(close_label, MenuAction::Close(all_ids)));
     }
 
     let main_groups = [
@@ -877,7 +981,48 @@ fn build_menu_groups(
     .into_iter()
     .filter(|group| !group.is_empty())
     .collect();
-    (main_groups, options_groups)
+    (main_groups, submenus)
+}
+
+/// Build the per-window action submenu groups for a single controllable window.
+fn build_window_submenu_groups(
+    window: &Window,
+    maximize_controls: bool,
+    i18n: &Localizer,
+) -> Vec<Vec<MenuRow>> {
+    let mut state_rows = Vec::new();
+    if window.minimized {
+        state_rows.push(MenuRow::plain(
+            i18n.text(Message::RestoreWindow),
+            MenuAction::Focus(window.id),
+        ));
+        if maximize_controls && !window.state.fullscreen {
+            state_rows.push(always_on_top_row(window, i18n));
+        }
+    } else {
+        state_rows.push(MenuRow::plain(
+            i18n.text(Message::MinimizeWindow),
+            MenuAction::Minimize(vec![window.id]),
+        ));
+        if maximize_controls && !window.state.fullscreen {
+            state_rows.push(MenuRow::plain(
+                if window.state.maximized {
+                    i18n.text(Message::RestoreWindow)
+                } else {
+                    i18n.text(Message::MaximizeWindow)
+                },
+                MenuAction::SetMaximized(window.id, !window.state.maximized),
+            ));
+            state_rows.push(always_on_top_row(window, i18n));
+        }
+    }
+
+    let close_rows = vec![MenuRow::plain(
+        i18n.text(Message::CloseWindow),
+        MenuAction::Close(vec![window.id]),
+    )];
+
+    vec![state_rows, close_rows]
 }
 
 fn render_menu_contents(
@@ -889,7 +1034,7 @@ fn render_menu_contents(
     groups: &[Vec<MenuRow>],
     leading_gutter: bool,
     active_row: Option<usize>,
-    submenu_open: bool,
+    open_submenu: Option<SubmenuId>,
     id_prefix: &str,
 ) {
     let inner_w = (width - MENU_PAD * 2.0).max(1.0);
@@ -946,7 +1091,9 @@ fn render_menu_contents(
                     |frame, (offset, row)| {
                         let current_row = group_start + offset;
                         let is_active = !row.disabled && active_row == Some(current_row);
-                        let is_submenu_parent = submenu_open && row.submenu_chevron && !is_active;
+                        let has_submenu = row.submenu.is_some();
+                        let is_submenu_parent =
+                            open_submenu.is_some() && row.submenu == open_submenu && !is_active;
                         let row_bg = if is_active {
                             accent
                         } else if is_submenu_parent {
@@ -965,7 +1112,8 @@ fn render_menu_contents(
 
                         let pad_left = 6.0;
                         let pad_right = 8.0;
-                        let chevron_space = if row.submenu_chevron { 16.0 } else { 0.0 };
+                        let chevron_space = if has_submenu { 16.0 } else { 0.0 };
+                        let badge_space = if row.always_on_top_badge { 12.0 } else { 0.0 };
                         let gutter_space = if leading_gutter { GUTTER_WIDTH } else { 4.0 };
                         let icon_space = if row.window_icon {
                             WINDOW_ICON_WIDTH + ICON_TEXT_GAP
@@ -977,6 +1125,7 @@ fn render_menu_contents(
                             - pad_right
                             - gutter_space
                             - icon_space
+                            - badge_space
                             - chevron_space)
                             .max(12.0);
                         let label = ellipsize(frame, &row.label, font_size, text_max);
@@ -1078,8 +1227,38 @@ fn render_menu_contents(
                                         );
                                     });
 
-                                // 4. Right-aligned submenu chevron (`Options ▸`).
-                                if row.submenu_chevron {
+                                // 4. Optional Always-on-Top dot indicator.
+                                if row.always_on_top_badge {
+                                    let dot_color = if is_active {
+                                        design.colors.on_accent
+                                    } else {
+                                        accent
+                                    };
+                                    frame
+                                        .row()
+                                        .with_opts(&LayoutOpts {
+                                            width: badge_space,
+                                            height: ROW_HEIGHT,
+                                            align: Align::Center,
+                                            cross: Align::Center,
+                                            ..Default::default()
+                                        })
+                                        .show(|frame| {
+                                            frame
+                                                .column()
+                                                .with_opts(&LayoutOpts {
+                                                    width: 6.0,
+                                                    height: 6.0,
+                                                    bg: dot_color,
+                                                    corner_radii: CornerRadii::uniform(3.0),
+                                                    ..Default::default()
+                                                })
+                                                .show(|_| {});
+                                        });
+                                }
+
+                                // 5. Right-aligned submenu chevron (`▸`).
+                                if has_submenu {
                                     frame
                                         .row()
                                         .with_opts(&LayoutOpts {
@@ -1174,6 +1353,42 @@ fn submenu_bridge(parent: Rect, sub: Rect) -> Option<Rect> {
     }
 }
 
+/// Safe aim-triangle check: returns `true` while the pointer moves horizontally
+/// toward an open flyout submenu inside the triangle from `prev` to the
+/// submenu's near vertical edge, preventing diagonal motion across sibling rows
+/// from prematurely switching submenus.
+fn aiming_at_submenu(prev: (f32, f32), curr: (f32, f32), parent: Rect, sub: Rect) -> bool {
+    let dx = curr.0 - prev.0;
+    let edge_x = if sub.x >= parent.x + parent.w {
+        if dx <= 0.5 {
+            return false;
+        }
+        sub.x
+    } else if parent.x >= sub.x + sub.w {
+        if dx >= -0.5 {
+            return false;
+        }
+        sub.x + sub.w
+    } else {
+        return false;
+    };
+    let top = (edge_x, sub.y - SUBMENU_BRIDGE_PAD);
+    let bottom = (edge_x, sub.y + sub.h + SUBMENU_BRIDGE_PAD);
+    point_in_triangle(curr, prev, top, bottom)
+}
+
+fn point_in_triangle(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
+    let cross = |u: (f32, f32), v: (f32, f32), w: (f32, f32)| {
+        (u.0 - w.0) * (v.1 - w.1) - (v.0 - w.0) * (u.1 - w.1)
+    };
+    let d1 = cross(p, a, b);
+    let d2 = cross(p, b, c);
+    let d3 = cross(p, c, a);
+    let has_neg = (d1 < 0.0) || (d2 < 0.0) || (d3 < 0.0);
+    let has_pos = (d1 > 0.0) || (d2 > 0.0) || (d3 > 0.0);
+    !(has_neg && has_pos)
+}
+
 fn first_enabled(rows: &[(MenuRow, Rect)]) -> Option<usize> {
     rows.iter().position(|(row, _)| !row.disabled)
 }
@@ -1234,7 +1449,7 @@ fn union_rect(a: Rect, b: Rect) -> Rect {
 }
 
 /// Build the Always on Top toggle row for `window`: uses a checkmark indicator
-/// in the macOS `Options ▸` submenu instead of flipping the title wording.
+/// in the per-window flyout submenu instead of flipping the title wording.
 fn always_on_top_row(window: &Window, i18n: &Localizer) -> MenuRow {
     MenuRow {
         label: i18n.text(Message::AlwaysOnTop).to_string(),
@@ -1244,7 +1459,8 @@ fn always_on_top_row(window: &Window, i18n: &Localizer) -> MenuRow {
             LeadingMark::None
         },
         window_icon: false,
-        submenu_chevron: false,
+        always_on_top_badge: false,
+        submenu: None,
         disabled: false,
         action: MenuAction::SetAlwaysOnTop(window.id, !window.always_on_top),
     }
@@ -1333,11 +1549,12 @@ mod tests {
     }
 
     #[test]
-    fn macos_menu_groups_match_reference_layout_and_options_submenu() {
+    fn multi_window_menu_exposes_per_window_submenus_and_unified_batch_actions() {
         let i18n = Localizer::new("en-US");
         let mut w1 = Window::new(WindowId(1));
         w1.title = Some("Document A.txt".into());
         w1.state.activated = true;
+        w1.always_on_top = true;
         let mut w2 = Window::new(WindowId(2));
         w2.title = Some("Document B.txt".into());
         w2.minimized = true;
@@ -1353,29 +1570,64 @@ mod tests {
             windows: vec![WindowId(1), WindowId(2)],
             pin_action: Some(PinAction::Unpin("textedit.desktop".into())),
         };
-        let (main, options) = build_menu_groups(&target, &[&w1, &w2], 0, true, &i18n);
+        let (main, submenus) = build_menu_groups(&target, &[&w1, &w2], 0, true, &i18n);
         assert_eq!(main.len(), 4, "Windows | New Window | Options | Lifecycle");
         assert_eq!(main[0].len(), 2);
         assert_eq!(main[0][0].mark, LeadingMark::Check);
         assert!(main[0][0].window_icon);
+        assert!(main[0][0].always_on_top_badge);
+        assert_eq!(main[0][0].submenu, Some(SubmenuId::Window(WindowId(1))));
+        assert_eq!(main[0][0].action, MenuAction::Focus(WindowId(1)));
         assert_eq!(main[0][1].mark, LeadingMark::Minimized);
+        assert!(!main[0][1].always_on_top_badge);
+        assert_eq!(main[0][1].submenu, Some(SubmenuId::Window(WindowId(2))));
 
         assert_eq!(main[1][0].label, "New Window");
         assert_eq!(main[2][0].label, "Options");
-        assert!(main[2][0].submenu_chevron);
+        assert_eq!(main[2][0].submenu, Some(SubmenuId::Options));
 
         assert_eq!(main[3].len(), 3);
         assert_eq!(main[3][0].label, "Show All Windows");
-        assert_eq!(main[3][1].label, "Hide");
-        assert_eq!(main[3][2].label, "Quit");
+        assert_eq!(main[3][1].label, "Minimize All Windows");
+        assert_eq!(main[3][2].label, "Close All Windows");
 
+        // Per-window submenu for Window 1 exposes Minimize, Maximize, Always on Top (checked), Close.
+        let (_, w1_sub) = submenus
+            .iter()
+            .find(|(id, _)| *id == SubmenuId::Window(WindowId(1)))
+            .expect("window 1 submenu");
+        assert_eq!(w1_sub.len(), 2);
+        assert_eq!(w1_sub[0][0].label, "Minimize Window");
+        assert_eq!(w1_sub[0][1].label, "Maximize Window");
+        assert_eq!(w1_sub[0][2].label, "Always on Top");
+        assert_eq!(w1_sub[0][2].mark, LeadingMark::Check);
+        assert_eq!(
+            w1_sub[0][2].action,
+            MenuAction::SetAlwaysOnTop(WindowId(1), false)
+        );
+        assert_eq!(w1_sub[1][0].label, "Close Window");
+
+        // Per-window submenu for minimized Window 2 exposes Restore, Always on Top, Close.
+        let (_, w2_sub) = submenus
+            .iter()
+            .find(|(id, _)| *id == SubmenuId::Window(WindowId(2)))
+            .expect("window 2 submenu");
+        assert_eq!(w2_sub[0][0].label, "Restore Window");
+        assert_eq!(w2_sub[0][1].label, "Always on Top");
+        assert_eq!(w2_sub[1][0].label, "Close Window");
+
+        // App-level Options submenu only contains Keep in Dock.
+        let (_, options) = submenus
+            .iter()
+            .find(|(id, _)| *id == SubmenuId::Options)
+            .expect("options submenu");
         assert_eq!(options.len(), 1);
         assert_eq!(options[0][0].label, "Keep in Dock");
         assert_eq!(options[0][0].mark, LeadingMark::Check);
     }
 
     #[test]
-    fn minimized_app_flips_hide_to_show_and_single_window_exposes_options() {
+    fn minimized_windows_flip_minimize_to_restore_for_single_and_multi() {
         let i18n = Localizer::new("en-US");
         let mut w = Window::new(WindowId(7));
         w.title = Some("Solo".into());
@@ -1387,18 +1639,37 @@ mod tests {
             windows: vec![WindowId(7)],
             pin_action: Some(PinAction::Pin("solo.desktop".into())),
         };
-        let (main, options) = build_menu_groups(&target, &[&w], 0, true, &i18n);
-        assert_eq!(main.last().unwrap()[1].label, "Hide");
-        // Single visible window exposes Maximize + Always on Top in Options ▸.
-        assert_eq!(options.len(), 2);
-        assert_eq!(options[0][0].mark, LeadingMark::None);
-        assert_eq!(options[1][1].label, "Always on Top");
-        assert_eq!(options[1][1].mark, LeadingMark::Check);
+        let (main, submenus) = build_menu_groups(&target, &[&w], 0, true, &i18n);
+        assert_eq!(main.last().unwrap()[1].label, "Minimize Window");
+        assert_eq!(main.last().unwrap()[2].label, "Close Window");
+        let (_, w_sub) = submenus
+            .iter()
+            .find(|(id, _)| *id == SubmenuId::Window(WindowId(7)))
+            .expect("solo window submenu");
+        assert_eq!(w_sub[0][2].label, "Always on Top");
+        assert_eq!(w_sub[0][2].mark, LeadingMark::Check);
 
-        // When minimized, Hide becomes Show.
+        // When single window is minimized, Minimize Window becomes Restore Window.
         w.minimized = true;
         let (main_min, _) = build_menu_groups(&target, &[&w], 0, true, &i18n);
-        assert_eq!(main_min.last().unwrap()[1].label, "Show");
+        assert_eq!(main_min.last().unwrap()[1].label, "Restore Window");
+
+        // When all windows of a multi-window app are minimized, Restore All Windows is shown.
+        let mut w2 = Window::new(WindowId(8));
+        w2.title = Some("Duo".into());
+        w2.minimized = true;
+        let multi_target = Target {
+            _label: "Solo".into(),
+            entry: None,
+            windows: vec![WindowId(7), WindowId(8)],
+            pin_action: None,
+        };
+        let (main_multi_min, _) = build_menu_groups(&multi_target, &[&w, &w2], 0, true, &i18n);
+        assert_eq!(
+            main_multi_min.last().unwrap()[1].label,
+            "Restore All Windows"
+        );
+        assert_eq!(main_multi_min.last().unwrap()[2].label, "Close All Windows");
     }
 
     #[test]
@@ -1445,7 +1716,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_menu_renders_options_submenu_and_emits_toggle_vista_and_quit() {
+    fn headless_menu_renders_window_and_options_submenus_and_emits_actions() {
         let mut ui = optics_ui::Ui::headless().unwrap();
         let i18n = Localizer::new("en-US");
         let mut menu = AppMenu::new("test-dock-menu", true);
@@ -1455,15 +1726,17 @@ mod tests {
             w: 56.0,
             h: 56.0,
         };
-        let mut w = Window::new(WindowId(42));
-        w.title = Some("Notes.txt".into());
-        w.state.activated = true;
-        let windows = [w];
+        let mut w1 = Window::new(WindowId(42));
+        w1.title = Some("Notes.txt".into());
+        w1.state.activated = true;
+        let mut w2 = Window::new(WindowId(43));
+        w2.title = Some("Draft.txt".into());
+        let windows = [w1, w2];
 
         menu.open(
             "Notes",
             None,
-            [WindowId(42)],
+            [WindowId(42), WindowId(43)],
             owner,
             Some(PinAction::Pin("notes.desktop".into())),
         );
@@ -1476,18 +1749,39 @@ mod tests {
             menu.render(f, &input, &windows, &i18n, &mut events);
         });
         assert!(menu.is_open());
-        let opt_row = menu.last_options_row.expect("Options row should exist");
 
-        // Hovering Options opens the flyout submenu.
+        // Hovering Window 2 opens its per-window submenu.
+        let w2_row = menu
+            .last_submenu_triggers
+            .iter()
+            .find(|(id, _)| *id == SubmenuId::Window(WindowId(43)))
+            .map(|(_, rect)| *rect)
+            .expect("window 2 submenu trigger should exist");
+        input.set_cursor(w2_row.x + 12.0, w2_row.y + w2_row.h * 0.5);
+        ui.frame(&input, |f| {
+            menu.render(f, &input, &windows, &i18n, &mut events);
+        });
+        assert_eq!(
+            menu.open_submenu,
+            Some(SubmenuId::Window(WindowId(43))),
+            "hovering a window row must open its per-window submenu"
+        );
+        assert!(menu.last_submenu_rect.is_some());
+
+        // Hovering Options switches to the Options submenu.
+        let opt_row = menu
+            .last_submenu_triggers
+            .iter()
+            .find(|(id, _)| *id == SubmenuId::Options)
+            .map(|(_, rect)| *rect)
+            .expect("Options row should exist");
         input.set_cursor(opt_row.x + 12.0, opt_row.y + opt_row.h * 0.5);
         ui.frame(&input, |f| {
             menu.render(f, &input, &windows, &i18n, &mut events);
         });
-        assert!(menu.options_open, "hovering Options must open submenu");
-        assert!(menu.last_submenu_rect.is_some());
+        assert_eq!(menu.open_submenu, Some(SubmenuId::Options));
 
-        // Keyboard Down from Options (index 1) -> Show All Windows (index 2),
-        // then Enter emits toggle_vista and dismisses the menu.
+        // Keyboard Left closes submenu, Down -> Show All Windows, Enter emits toggle_vista.
         menu.key_char(&KeyChar {
             keysym: 0xff51, // Left closes submenu
             ch: None,
@@ -1496,7 +1790,7 @@ mod tests {
         ui.frame(&input, |f| {
             menu.render(f, &input, &windows, &i18n, &mut events);
         });
-        assert!(!menu.options_open);
+        assert_eq!(menu.open_submenu, None);
 
         menu.key_char(&KeyChar {
             keysym: 0xff54, // Down -> Show All Windows
@@ -1547,5 +1841,127 @@ mod tests {
             tessera_design::materials::CalloutBeakSide::Top,
             "beak must flip to Top edge so it points up toward the owner"
         );
+    }
+
+    #[test]
+    fn hovering_window_row_keeps_keyboard_on_main_menu_until_right_enters_submenu() {
+        let mut ui = optics_ui::Ui::headless().unwrap();
+        let i18n = Localizer::new("en-US");
+        let mut menu = AppMenu::new("test-kbd-submenu", true);
+        let owner = Rect {
+            x: 600.0,
+            y: 700.0,
+            w: 56.0,
+            h: 56.0,
+        };
+        let mut w1 = Window::new(WindowId(10));
+        w1.title = Some("First".into());
+        let mut w2 = Window::new(WindowId(20));
+        w2.title = Some("Second".into());
+        let windows = [w1, w2];
+
+        menu.open("Editor", None, [WindowId(10), WindowId(20)], owner, None);
+
+        let mut input = Input::default();
+        input.set_display_size(1280.0, 800.0);
+        input.set_cursor(628.0, 728.0);
+        let mut events = ChromeEvents::default();
+        ui.frame(&input, |f| {
+            menu.render(f, &input, &windows, &i18n, &mut events);
+        });
+
+        // Hover Window 1 -> opens Window 1's submenu, but keyboard focus stays
+        // on the main menu (active_sub_row == None).
+        let w1_row = menu
+            .last_submenu_triggers
+            .iter()
+            .find(|(id, _)| *id == SubmenuId::Window(WindowId(10)))
+            .map(|(_, rect)| *rect)
+            .unwrap();
+        input.set_cursor(w1_row.x + 12.0, w1_row.y + w1_row.h * 0.5);
+        ui.frame(&input, |f| {
+            menu.render(f, &input, &windows, &i18n, &mut events);
+        });
+        assert_eq!(menu.open_submenu, Some(SubmenuId::Window(WindowId(10))));
+        assert_eq!(menu.active_sub_row, None);
+
+        // Pressing Down advances to Window 2 on the main menu (not into Window 1's submenu).
+        menu.key_char(&KeyChar {
+            keysym: 0xff54, // Down
+            ch: None,
+            mods: tessera_primitives::input::Mods::default(),
+        });
+        ui.frame(&input, |f| {
+            menu.render(f, &input, &windows, &i18n, &mut events);
+        });
+        assert_eq!(menu.active_main_row, Some(1));
+        assert_eq!(menu.open_submenu, None);
+
+        // Pressing Right enters Window 2's submenu; Down twice reaches Always on Top;
+        // Enter sets Always on Top specifically on Window 2.
+        menu.key_char(&KeyChar {
+            keysym: 0xff53, // Right -> enter Window 2 submenu (row 0 = Minimize)
+            ch: None,
+            mods: tessera_primitives::input::Mods::default(),
+        });
+        ui.frame(&input, |f| {
+            menu.render(f, &input, &windows, &i18n, &mut events);
+        });
+        assert_eq!(menu.open_submenu, Some(SubmenuId::Window(WindowId(20))));
+        assert_eq!(menu.active_sub_row, Some(0));
+
+        for _ in 0..2 {
+            menu.key_char(&KeyChar {
+                keysym: 0xff54, // Down -> Maximize -> Always on Top
+                ch: None,
+                mods: tessera_primitives::input::Mods::default(),
+            });
+            ui.frame(&input, |f| {
+                menu.render(f, &input, &windows, &i18n, &mut events);
+            });
+        }
+        menu.key_char(&KeyChar {
+            keysym: 0xff0d, // Enter
+            ch: None,
+            mods: tessera_primitives::input::Mods::default(),
+        });
+        ui.frame(&input, |f| {
+            menu.render(f, &input, &windows, &i18n, &mut events);
+        });
+        assert_eq!(
+            events.window_actions,
+            vec![WindowAction::SetAlwaysOnTop(WindowId(20), true)]
+        );
+        assert!(!menu.is_open());
+    }
+
+    #[test]
+    fn diagonal_pointer_motion_toward_submenu_preserves_open_submenu() {
+        let parent = Rect {
+            x: 400.0,
+            y: 400.0,
+            w: MENU_WIDTH,
+            h: 200.0,
+        };
+        let sub = Rect {
+            x: parent.x + parent.w + SUBMENU_GAP,
+            y: 406.0,
+            w: SUBMENU_WIDTH,
+            h: 140.0,
+        };
+        // Moving diagonally down-right from row 1 toward the bottom of the submenu.
+        assert!(aiming_at_submenu(
+            (480.0, 420.0),
+            (540.0, 448.0),
+            parent,
+            sub
+        ));
+        // Moving straight down to the next row is NOT aiming at the submenu.
+        assert!(!aiming_at_submenu(
+            (480.0, 420.0),
+            (480.0, 448.0),
+            parent,
+            sub
+        ));
     }
 }

@@ -18,7 +18,7 @@ use tessera_desktop::output::{
 };
 use tessera_desktop::settings::{
     AccentColor, ColorScheme, Contrast, DesktopPreferences, DisplaySettings, DisplayStatus,
-    DockSettings, IdleSettings, Material, MaterialCeiling, MaterialCeilingReason, ResolvedMaterial,
+    DockSettings, Material, MaterialCeiling, MaterialCeilingReason, ResolvedMaterial,
     SettingsAction, SettingsReceipt, SettingsSnapshot, WallpaperSettings, resolve_material,
 };
 use tessera_desktop::workspace::WorkspaceSnapshot;
@@ -527,7 +527,7 @@ fn snapshot_desktop() -> SettingsSnapshot {
         hot_zones: Default::default(),
         material: Some(resolve_material(preferences.material, [])),
         preferences,
-        idle: IdleSettings::default(),
+        idle: Default::default(),
         sounds: Default::default(),
         dock: DockSettings::default(),
         wallpaper: WallpaperSettings::default(),
@@ -639,7 +639,7 @@ fn snapshot_laptop() -> SettingsSnapshot {
         hot_zones: Default::default(),
         material: Some(material),
         preferences,
-        idle: IdleSettings::default(),
+        idle: Default::default(),
         sounds: Default::default(),
         dock: DockSettings::default(),
         wallpaper: WallpaperSettings::default(),
@@ -679,7 +679,7 @@ fn snapshot_minimal() -> SettingsSnapshot {
         hot_zones: Default::default(),
         material: Some(resolve_material(preferences.material, [])),
         preferences,
-        idle: IdleSettings::default(),
+        idle: Default::default(),
         sounds: Default::default(),
         dock: DockSettings::default(),
         wallpaper: WallpaperSettings::default(),

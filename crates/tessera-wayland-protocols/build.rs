@@ -8,6 +8,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
+    println!("cargo:rerun-if-env-changed=PKG_CONFIG_SYSROOT_DIR");
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
     let pkgdatadir = Command::new("pkg-config")
@@ -131,8 +134,6 @@ fn main() {
     }
 
     build.compile("tessera_wayland_protocols");
-
-    println!("cargo:rerun-if-changed=build.rs");
 }
 
 /// Parse `-I<dir>` flags out of `pkg-config --cflags-only-I <pkg>`. Returns

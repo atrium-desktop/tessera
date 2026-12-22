@@ -1,14 +1,14 @@
 ---
 id: ADR-0140
 title: "Session power modes over the staged idle pipeline"
-status: accepted
+status: superseded
 date: 2026-08-23
-superseded_by: null
+superseded_by: ADR-0336
 ---
 
 # ADR-0140: Session power modes over the staged idle pipeline
 
-- Status: Accepted
+- Status: Superseded by [ADR-0336](0336-power-profiles.md)
 - Date: 2026-08-23
 - Note (2026-11-25): the *command panel* this record names is the **Control Center**; the surface was renamed, and [ADR-0239](0239-the-control-center-is-a-right-anchored-sheet.md) removed its last `command_panel` aliases and fixes its current shape. The decision applies to it unchanged.
 

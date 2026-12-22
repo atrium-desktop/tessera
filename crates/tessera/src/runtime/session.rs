@@ -308,7 +308,8 @@ fn export_activation_environment() {
 
 const CONTROL_MESSAGE_LOCK: &[u8] = b"LOCK";
 const CONTROL_MESSAGE_STOP: &[u8] = b"STOP";
-const CONTROL_MESSAGE_MODE_PREFIX: &[u8] = b"MODE ";
+use tessera_desktop::power::{PowerProfiles, PowerStatus};
+use tessera_desktop::settings::IdleSettings;
 const RESTART_BACKOFF: std::time::Duration = std::time::Duration::from_secs(5);
 /// Ceiling for the crash-backoff series. A permanently broken sibling binary
 /// is retried at most every 5 minutes instead of every 5 seconds forever.
@@ -390,8 +391,7 @@ impl OutputWakeRecovery {
 ///
 /// The compositor owns lifecycle but not policy execution: `tessera-idle` is a
 /// normal Wayland client using ext-idle-notify-v1. A crashing coordinator is
-/// restarted, and a config update asks the old process to restore any dimmed
-/// or powered-down outputs before the replacement starts.
+/// restarted. Policy updates normally rearm the existing coordinator in place.
 ///
 /// A coordinator that exits immediately is treated as a crash: the restart
 /// backoff doubles on every consecutive failure (capped) so a persistently
@@ -401,7 +401,7 @@ pub(super) struct IdleProcess {
     spawner: super::child_spawner::ChildSpawner,
     spawning: bool,
     child: Option<std::process::Child>,
-    settings: tessera_desktop::settings::IdleSettings,
+    profiles: PowerProfiles,
     nested: bool,
     available: bool,
     stop_deadline: Option<std::time::Instant>,
@@ -412,15 +412,14 @@ pub(super) struct IdleProcess {
     /// When the current child was spawned; used to reset the streak once a
     /// coordinator survives past [`IDLE_CRASH_THRESHOLD`].
     spawned_at: Option<std::time::Instant>,
-    /// Current session power mode (ADR-0140). Cached so a respawned
-    /// coordinator re-arms the same mode the session selected, and so
-    /// `set_mode` can skip redundant datagrams.
-    mode: tessera_desktop::power::PowerMode,
+    selected: String,
+    on_battery: bool,
 }
 
 impl IdleProcess {
     pub(super) fn start(
-        settings: tessera_desktop::settings::IdleSettings,
+        profiles: PowerProfiles,
+        on_battery: bool,
         nested: bool,
         available: bool,
         spawner: super::child_spawner::ChildSpawner,
@@ -430,7 +429,8 @@ impl IdleProcess {
             spawner,
             spawning: false,
             child: None,
-            settings,
+            selected: profiles.active.clone(),
+            profiles,
             nested,
             available,
             stop_deadline: None,
@@ -438,7 +438,7 @@ impl IdleProcess {
             output_wake: OutputWakeRecovery::new(now),
             crash_streak: 0,
             spawned_at: None,
-            mode: tessera_desktop::power::PowerMode::default(),
+            on_battery,
         };
         if available {
             process.spawn();
@@ -450,40 +450,60 @@ impl IdleProcess {
         process
     }
 
-    pub(super) fn reconfigure(&mut self, settings: tessera_desktop::settings::IdleSettings) {
-        if self.settings == settings {
-            return;
-        }
-        self.settings = settings;
-        if !self.available {
-            return;
-        }
-        self.output_wake.require(
-            OutputWakeReason::CoordinatorRecovery,
-            std::time::Instant::now(),
-        );
-        self.request_replacement();
+    fn policy(&self) -> IdleSettings {
+        self.profiles
+            .find(&self.selected)
+            .or_else(|| self.profiles.profiles.first())
+            .map(|p| p.policy(self.on_battery).effective(self.nested))
+            .unwrap_or_default()
     }
 
-    /// Switch the session power mode live (ADR-0140). The hot path is one
-    /// datagram to the running coordinator, which re-arms its stage
-    /// notifications without a process bounce; if the coordinator is
-    /// between exec and bind the mode is cached and applied on the next
-    /// spawn through `--mode`, and an unreachable coordinator is replaced.
-    pub(super) fn set_mode(&mut self, mode: tessera_desktop::power::PowerMode) {
-        if self.mode == mode {
+    pub(super) fn status(&self) -> PowerStatus {
+        self.profiles
+            .status(&self.selected, self.on_battery, self.nested)
+    }
+
+    pub(super) fn reconfigure(&mut self, profiles: PowerProfiles) {
+        if self.profiles == profiles {
             return;
         }
-        self.mode = mode;
-        if !self.available {
+        let old = self.policy();
+        self.selected.clone_from(&profiles.active);
+        self.profiles = profiles;
+        self.update_policy(old);
+    }
+
+    pub(super) fn select(&mut self, name: &str) -> Result<(), String> {
+        if self.profiles.find(name).is_none() {
+            return Err("unknown power profile".into());
+        }
+        let old = self.policy();
+        name.clone_into(&mut self.selected);
+        self.update_policy(old);
+        Ok(())
+    }
+
+    pub(super) fn power_source(&mut self, on_battery: bool) {
+        if self.on_battery == on_battery {
             return;
         }
-        self.maintain();
-        let message = [CONTROL_MESSAGE_MODE_PREFIX, mode.as_str().as_bytes()].concat();
-        if self.stop_deadline.is_none() && send_control(&message) {
+        let old = self.policy();
+        self.on_battery = on_battery;
+        self.update_policy(old);
+    }
+
+    fn update_policy(&mut self, old: IdleSettings) {
+        let policy = self.policy();
+        if !self.available || old == policy {
             return;
         }
-        log::debug!("session: idle coordinator not reachable for mode change; replacing it");
+        if self.child.is_some()
+            && self.stop_deadline.is_none()
+            && tessera_ipc::idle_control::encode(&policy)
+                .is_some_and(|message| send_control(&message))
+        {
+            return;
+        }
         self.output_wake.require(
             OutputWakeReason::CoordinatorRecovery,
             std::time::Instant::now(),
@@ -505,11 +525,6 @@ impl IdleProcess {
                 },
             );
         }
-    }
-
-    /// The session's current power mode (ADR-0140).
-    pub(super) fn mode(&self) -> tessera_desktop::power::PowerMode {
-        self.mode
     }
 
     /// Reap/restart the coordinator. Output-wake recovery remains sticky until
@@ -643,13 +658,10 @@ impl IdleProcess {
     }
 
     fn spawn(&mut self) {
-        let settings = self.settings;
+        let settings = self.policy();
         let nested = self.nested;
-        let mode = self.mode;
-        match self
-            .spawner
-            .submit(move || launch_idle(settings, nested, mode))
-        {
+
+        match self.spawner.submit(move || launch_idle(settings, nested)) {
             Ok(()) => self.spawning = true,
             Err(error) => self.record_spawn_failure(error),
         }
@@ -665,48 +677,25 @@ impl IdleProcess {
 fn launch_idle(
     settings: tessera_desktop::settings::IdleSettings,
     nested: bool,
-    mode: tessera_desktop::power::PowerMode,
 ) -> std::io::Result<std::process::Child> {
-    let enabled_timeout = |seconds: u32| {
-        if settings.enabled && seconds != 0 {
-            seconds.to_string()
-        } else {
+    let timeout = |seconds: u32| {
+        if seconds == 0 {
             "off".to_owned()
+        } else {
+            seconds.to_string()
         }
     };
     let program = trusted_sibling_program("tessera-idle")?;
     let mut command = std::process::Command::new(program);
     command
+        .args(["--dim-after", &timeout(settings.dim_after_seconds)])
+        .args(["--lock-after", &timeout(settings.lock_after_seconds)])
         .args([
-            "--dim-after",
-            &enabled_timeout(if nested {
-                0
-            } else {
-                settings.dim_after_seconds
-            }),
+            "--off-after-lock",
+            &timeout(settings.off_after_lock_seconds),
         ])
-        .args([
-            "--lock-after",
-            &enabled_timeout(settings.lock_after_seconds),
-        ])
-        .args([
-            "--display-off-after",
-            &enabled_timeout(if nested {
-                0
-            } else {
-                settings.display_off_after_seconds
-            }),
-        ])
-        .args([
-            "--suspend-after",
-            &enabled_timeout(if nested {
-                0
-            } else {
-                settings.suspend_after_seconds
-            }),
-        ])
+        .args(["--suspend-after", &timeout(settings.suspend_after_seconds)])
         .args(["--dim-percent", &settings.dim_percent.to_string()])
-        .args(["--mode", mode.as_str()])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null());
     if nested {
@@ -859,6 +848,29 @@ mod tests {
     }
 
     #[test]
+    fn profile_session_switch_tracks_source_and_rejects_missing_names() {
+        let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        assert!(fd >= 0);
+        use std::os::fd::{FromRawFd, OwnedFd};
+        let wake = std::sync::Arc::new(unsafe { OwnedFd::from_raw_fd(fd) });
+        let spawner = super::super::child_spawner::ChildSpawner::new(wake).unwrap();
+        let mut idle = IdleProcess::start(Default::default(), true, false, false, spawner);
+        assert_eq!(idle.status().policy.off_after_lock_seconds, 15);
+        idle.select("energy-saver").unwrap();
+        assert_eq!(idle.status().policy.suspend_after_seconds, 900);
+        idle.power_source(false);
+        assert_eq!(idle.status().policy.suspend_after_seconds, 3600);
+        assert!(idle.select("missing").is_err());
+        idle.reconfigure(Default::default());
+        assert_eq!(idle.status().name, "energy-saver");
+        let mut changed = PowerProfiles::default();
+        changed.profiles.pop();
+        idle.reconfigure(changed);
+        assert_eq!(idle.status().name, "recommended");
+        assert_eq!(idle.status().policy.suspend_after_seconds, 0);
+    }
+
+    #[test]
     fn a_coordinator_that_ignores_stop_is_killed_at_the_deadline() {
         use std::os::fd::{FromRawFd, OwnedFd};
         use std::os::unix::process::ExitStatusExt;
@@ -868,7 +880,7 @@ mod tests {
         assert!(fd >= 0);
         let wake = std::sync::Arc::new(unsafe { OwnedFd::from_raw_fd(fd) });
         let spawner = super::super::child_spawner::ChildSpawner::new(wake).unwrap();
-        let mut idle = IdleProcess::start(Default::default(), true, false, spawner);
+        let mut idle = IdleProcess::start(Default::default(), false, true, false, spawner);
         idle.child = Some(
             std::process::Command::new("/bin/sleep")
                 .arg("30")

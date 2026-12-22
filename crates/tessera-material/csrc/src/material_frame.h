@@ -99,7 +99,7 @@ static inline void tessera_material_slab_for_footprint(uint32_t w, uint32_t h, u
  * One table per filter. It is written during recording (the frame's own
  * sub-range of the table cannot be observed by another frame because a filter
  * slot is owned by one frame at a time) and read by the shader through a
- * pointer in the push block, which optics-sc reflects as a uint64_t. */
+ * uint64_t device address in the push block. */
 typedef struct tessera_material_body_table {
     optics_gfx_buffer *buffer;
     uint8_t *mapped;
@@ -295,11 +295,6 @@ typedef struct tessera_material_deferred_pass {
 
     optics_gfx_image *output;
     const char *label;
-    /* The compute module this pass's dispatches run (Optics ADR-0197). gfx
-     * checks the output image's format against the module's reflected storage
-     * format at registration, so a variant built for the other colour class is
-     * a named error instead of a black frame. */
-    const optics_gfx_shader_module *module;
 } tessera_material_deferred_pass;
 
 #define TESSERA_MATERIAL_DEFERRED_PASS_INIT {.input_count = 0}
@@ -327,7 +322,6 @@ tessera_material_deferred_register(optics_gfx_frame *frame,
     desc.params = (void *)params;
     desc.params_size = params_size;
     desc.label = pass->label;
-    desc.module = pass->module;
     desc.input_count = pass->input_count;
     desc.output_count = 1u;
     desc.outputs[0] = pass->output;
@@ -374,39 +368,12 @@ typedef struct tessera_material__pipeline_opts {
     bool is16f; /* rgba16f storage variant (working-space content, ADR-0069) */
 } tessera_material__pipeline_opts;
 
-/* A compute pipeline and the shader module it was built from.
- *
- * The module is retained here for one reason: a deferred pass names it so gfx
- * can reject an output image of the wrong storage class at registration
- * (Optics ADR-0197). The pipeline holds its own reference, so this one is
- * exactly the lifetime of the material's use of the shader. */
-typedef struct tessera_material__pipeline {
-    optics_gfx_compute_pipeline *pipeline;
-    optics_gfx_shader_module *module;
-} tessera_material__pipeline;
-
-#define TESSERA_MATERIAL__PIPELINE_INIT {.pipeline = nullptr, .module = nullptr}
-
-/* Create `out->pipeline` if it is still NULL; leaves an existing one alone.
- * The module, its validated bytecode and its reflected push extent all come
- * from the optics-sc generated header, so no call site restates a shader fact.
+/* Create `*out` if it is still NULL; leaves an existing one alone.
  * Pipelines are per filter and built lazily: the filter contract already
  * requires callers to serialize per device, so no lock is needed. */
 [[nodiscard]] optics_gfx_result
-tessera_material__pipeline_ensure(optics_gfx_device *device, tessera_material__pipeline *out,
+tessera_material__pipeline_ensure(optics_gfx_device *device, optics_gfx_compute_pipeline **out,
                                  const tessera_material__pipeline_opts *opts);
-
-/* Drop the pipeline and the module reference this struct owns. */
-void tessera_material__pipeline_release(tessera_material__pipeline *p);
-
-/* The module a deferred pass should name: the material's own when it was
- * built, otherwise the clear pass's (a submission with no bodies still writes
- * the same storage class). */
-static inline const optics_gfx_shader_module *
-tessera_material__pipeline_module(const tessera_material__pipeline *preferred,
-                                 const tessera_material__pipeline *fallback) {
-    return preferred->module ? preferred->module : fallback->module;
-}
 
 /* ------------------------------------------------------------------ */
 /*  Slab output image (material_frame.c)                              */
@@ -448,7 +415,7 @@ void tessera_material__slab_release(tessera_material__slab *slab);
 typedef struct tessera_material__clear_opts {
     VkCommandBuffer cmd;
     /* The STORAGE_CLEAR pipeline in the image's storage class. */
-    const tessera_material__pipeline *pipeline;
+    optics_gfx_compute_pipeline *pipeline;
     optics_gfx_image *image;
     /* Regions to clear to transparent; nullptr clears the whole image. */
     const tessera_material__rect *regions;

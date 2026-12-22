@@ -34,7 +34,7 @@ reserved edges. Only the active sheet contributes a body to the frame.
   Suspend, Restart, Power off — and every action leaves through the
   system-level confirmation.
 - **Toggles** — Wi-Fi and Bluetooth (with disclosures to their pages), Cast
-  (opens the receiver list), Stay Awake, Do Not Disturb, and Dark Mode.
+  (opens the receiver list), Power profile (session picker), Do Not Disturb, and Dark Mode.
 - **Faders** show an icon, a track and one percentage on the same line.
   The microphone icon highlights live capture. Stepped backlights get
   one mark per level and a named reading (ADR-0168). Display and keyboard brightness share a row unless the

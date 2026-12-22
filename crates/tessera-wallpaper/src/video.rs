@@ -30,6 +30,29 @@ use super::{Error, Source, VideoOptions};
 const VIDEO_FPS: u32 = 24;
 const VIDEO_FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / VIDEO_FPS as u64);
 
+/// Maximum decoded dimension along either axis for video wallpapers. Capping
+/// decode at 2560 px keeps raw pipe bandwidth and CPU scaling bounded on
+/// 4K/5K/8K displays while the GPU scales smoothly to the output surface.
+const MAX_VIDEO_DIM: u32 = 2560;
+
+/// Compute aspect-preserving, even-aligned decode dimensions bounded by
+/// [`MAX_VIDEO_DIM`].
+pub(super) fn capped_video_dimensions(target_w: u32, target_h: u32) -> (u32, u32) {
+    let max_side = target_w.max(target_h);
+    let (w, h) = if max_side > MAX_VIDEO_DIM {
+        let scale = MAX_VIDEO_DIM as f64 / max_side as f64;
+        (
+            ((target_w as f64 * scale).round() as u32).max(2),
+            ((target_h as f64 * scale).round() as u32).max(2),
+        )
+    } else {
+        (target_w, target_h)
+    };
+    // Ensure even dimensions when >= 2 for YUV/hardware decoders.
+    let even = |v: u32| if v >= 2 { v & !1 } else { v };
+    (even(w), even(h))
+}
+
 /// How long `open` waits for the first frame before declaring ffmpeg
 /// unusable for this source. High-resolution (e.g. 8K) videos may need a few
 /// seconds to probe, decode, and scale the initial frame on slower CPUs.
@@ -55,6 +78,7 @@ pub(super) struct VideoSource {
     height: u32,
     slot: Arc<Mutex<Slot>>,
     shutdown: Arc<AtomicBool>,
+    suspended: Arc<AtomicBool>,
     active_child: Arc<Mutex<Option<Child>>>,
     /// Background decode reader thread; joined cleanly on `Drop`.
     reader: Option<thread::JoinHandle<()>>,
@@ -69,6 +93,8 @@ pub(super) struct VideoSource {
     next_poll_at: Instant,
     /// Accessibility reduced-motion mode freezes playback on the current frame.
     reduced_motion: bool,
+    /// External pause (session lock, fullscreen occlusion, power saving).
+    paused: bool,
 }
 
 impl VideoSource {
@@ -83,6 +109,7 @@ impl VideoSource {
         if target_w == 0 || target_h == 0 {
             return Err(Error::UnsupportedFormat(path.to_path_buf(), None));
         }
+        let (target_w, target_h) = capped_video_dimensions(target_w, target_h);
         if options
             .cancelled
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
@@ -95,6 +122,7 @@ impl VideoSource {
             seq: 0,
         }));
         let shutdown = Arc::new(AtomicBool::new(false));
+        let suspended = Arc::new(AtomicBool::new(false));
         let active_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
 
         let on_worker_start = options.on_worker_start;
@@ -104,12 +132,21 @@ impl VideoSource {
                 let path = path.to_path_buf();
                 let slot = slot.clone();
                 let shutdown = shutdown.clone();
+                let suspended = suspended.clone();
                 let active_child = active_child.clone();
                 move || {
                     if let Some(init) = on_worker_start {
                         init();
                     }
-                    reader_loop(path, target_w, target_h, slot, shutdown, active_child)
+                    reader_loop(
+                        path,
+                        target_w,
+                        target_h,
+                        slot,
+                        shutdown,
+                        suspended,
+                        active_child,
+                    )
                 }
             })
             .map_err(Error::FfmpegSpawn)?;
@@ -147,6 +184,7 @@ impl VideoSource {
             height: target_h,
             slot,
             shutdown,
+            suspended,
             active_child,
             reader: Some(reader),
             current,
@@ -154,14 +192,48 @@ impl VideoSource {
             r#gen: 1,
             next_poll_at: Instant::now(),
             reduced_motion: false,
+            paused: false,
         })
     }
 
     pub(super) fn set_reduced_motion(&mut self, reduced: bool) {
         if self.reduced_motion != reduced {
             self.reduced_motion = reduced;
-            if !reduced {
-                self.next_poll_at = Instant::now();
+            self.sync_decoder_suspend();
+        }
+    }
+
+    pub(super) fn set_paused(&mut self, paused: bool) {
+        if self.paused != paused {
+            self.paused = paused;
+            self.sync_decoder_suspend();
+        }
+    }
+
+    fn is_suspended(&self) -> bool {
+        self.paused || self.reduced_motion
+    }
+
+    fn sync_decoder_suspend(&mut self) {
+        let should_suspend = self.is_suspended();
+        let prev = self.suspended.swap(should_suspend, Ordering::AcqRel);
+        if prev == should_suspend {
+            return;
+        }
+        if !should_suspend {
+            self.next_poll_at = Instant::now();
+        }
+        let guard = self.active_child.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref child) = *guard {
+            let signal = if should_suspend {
+                libc::SIGSTOP
+            } else {
+                libc::SIGCONT
+            };
+            // SAFETY: `child.id()` is the live child process spawned by this
+            // `VideoSource`, guarded by `active_child` until reaped.
+            unsafe {
+                libc::kill(child.id() as libc::pid_t, signal);
             }
         }
     }
@@ -188,12 +260,19 @@ fn reader_loop(
     h: u32,
     slot: Arc<Mutex<Slot>>,
     shutdown: Arc<AtomicBool>,
+    suspended: Arc<AtomicBool>,
     active_child: Arc<Mutex<Option<Child>>>,
 ) {
     let frame_size = (w as usize) * (h as usize) * 4;
     let mut buf = vec![0u8; frame_size];
 
     while !shutdown.load(Ordering::Acquire) {
+        while suspended.load(Ordering::Acquire) {
+            if shutdown.load(Ordering::Acquire) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
         let mut child = match spawn_ffmpeg(&path, w, h) {
             Ok(c) => c,
             Err(e) => {
@@ -222,6 +301,12 @@ fn reader_loop(
                 let _ = child.kill();
                 let _ = child.wait();
                 return;
+            }
+            if suspended.load(Ordering::Acquire) {
+                // SAFETY: `child.id()` is the live child we just spawned.
+                unsafe {
+                    libc::kill(child.id() as libc::pid_t, libc::SIGSTOP);
+                }
             }
             *guard = Some(child);
         }
@@ -277,6 +362,10 @@ fn spawn_ffmpeg(path: &Path, w: u32, h: u32) -> Result<Child, std::io::Error> {
         .arg("-nostdin")
         .arg("-loglevel")
         .arg("error")
+        // Use hardware-accelerated decoding (VA-API / Vulkan / NVDEC / QSV)
+        // when available, falling back seamlessly to CPU decode otherwise.
+        .arg("-hwaccel")
+        .arg("auto")
         // Loop seamlessly inside a single ffmpeg process so short videos do
         // not hitch while respawning the decoder at every loop boundary.
         .arg("-stream_loop")
@@ -321,10 +410,10 @@ impl Source for VideoSource {
     }
 
     fn poll(&mut self, now: Instant) -> (&[u8], u64) {
-        // Under reduced motion, hold the current frame once at least one frame
-        // has been decoded so the desktop still shows a valid image without
-        // continuous motion.
-        if self.reduced_motion && !self.current.is_empty() {
+        // Under reduced motion or pause, hold the current frame once at least
+        // one frame has been decoded so the desktop still shows a valid image
+        // without continuous motion or decoder traffic.
+        if self.is_suspended() && !self.current.is_empty() {
             return (&self.current, self.r#gen);
         }
 
@@ -361,7 +450,7 @@ impl Source for VideoSource {
     }
 
     fn next_frame_in(&self) -> Option<Duration> {
-        if self.reduced_motion && !self.current.is_empty() {
+        if self.is_suspended() && !self.current.is_empty() {
             return None;
         }
         let frame_ready = self
@@ -387,6 +476,15 @@ fn next_video_poll_in(frame_ready: bool, next_poll_at: Instant, now: Instant) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capped_video_dimensions_bounds_high_dpi_and_aligns_even() {
+        assert_eq!(capped_video_dimensions(1920, 1080), (1920, 1080));
+        assert_eq!(capped_video_dimensions(2560, 1440), (2560, 1440));
+        assert_eq!(capped_video_dimensions(3840, 2160), (2560, 1440));
+        assert_eq!(capped_video_dimensions(5120, 2880), (2560, 1440));
+        assert_eq!(capped_video_dimensions(1921, 1081), (1920, 1080));
+    }
 
     #[test]
     fn decoded_frame_wakes_the_compositor_immediately() {
@@ -479,6 +577,13 @@ mod tests {
 
         // Turning reduced motion off resumes scheduling.
         source.set_reduced_motion(false);
+        assert!(source.next_frame_in().is_some());
+
+        // External pause (e.g. lock, occlusion, battery) suspends ffmpeg via
+        // SIGSTOP and stops scheduling wakeups, then resumes cleanly.
+        source.set_paused(true);
+        assert_eq!(source.next_frame_in(), None);
+        source.set_paused(false);
         assert!(source.next_frame_in().is_some());
 
         // Drop must kill ffmpeg and join the reader thread promptly.

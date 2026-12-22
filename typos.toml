@@ -48,6 +48,8 @@ iy = "iy"
 SME = "SME"
 # Linux /proc/<pid>/status capability field (`CapInh`, `Cap(Inh|Prm|Eff|Amb)`).
 Inh = "Inh"
+# GPU shader level-of-detail parameter (`lod`).
+lod = "lod"
 
 [files]
 extend-exclude = [

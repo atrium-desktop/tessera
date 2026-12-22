@@ -14,6 +14,26 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.130] - 2026-12-22
+
+### Added
+- Named [power profiles](docs/reference/config.md#idle-and-locking) with separate
+  battery and AC deadlines and a lock-relative display blanking timer
+  ([ADR-0336](docs/adr/0336-power-profiles.md)). Manage profiles in
+  `tessera-settings power` and switch the active profile from Control Center or
+  `tessera system power-profile <name>`.
+- Previous-session failure diagnosis with `tessera doctor --previous` and
+  external pressure recording with `tessera doctor --record`
+  ([ADR-0337](docs/adr/0337-previous-session.md)).
+- Dedicated Wallpaper module and preview panel in `tessera-settings`.
+
+### Changed
+- Update the Optics libraries and Rust bindings to `v0.0.117` and compile
+  `tessera-material` and `tessera-scene` Slang shaders directly to validated
+  Vulkan 1.3 SPIR-V.
+- Protocol 50 updates the power settings schema and replaces fixed power modes
+  with named profiles. Update first-party components together.
+
 ## [0.0.129] - 2026-12-20
 
 ### Added

@@ -1407,7 +1407,7 @@ mod tests {
     }
 
     /// Alpha of the veil at a given cover opacity, through the material's own
-    /// premultiplied colour.
+    /// colour.
     fn material_alpha_at(design: &tessera_design::Design, opacity: f32) -> u8 {
         tessera_design::materials::modal_scrim(design, opacity)
             .bg

@@ -83,6 +83,8 @@ pub struct Vista {
     icons: IconSet,
     /// Workspace rail tile index under the cursor this frame.
     rail_hovered: Option<usize>,
+    /// Whether the hovered rail tile is a clickable switch target (unfocused).
+    rail_hovered_clickable: bool,
     /// Left button level last frame, so a click fires once on the press edge.
     prev_down: bool,
     /// Complete authority snapshot supplied by the compositor.
@@ -131,6 +133,7 @@ impl Vista {
             selection_dirty: false,
             icons: IconSet::default(),
             rail_hovered: None,
+            rail_hovered_clickable: false,
             prev_down: false,
             interaction_domains:
                 tessera_authority::interaction_domain::InteractionDomainModel::new().snapshot(),
@@ -507,6 +510,7 @@ impl Chrome for Vista {
             self.layout = Arc::default();
             self.selection_dirty = false;
             self.rail_hovered = None;
+            self.rail_hovered_clickable = false;
             self.reset_drag();
             return;
         }
@@ -591,6 +595,7 @@ impl Chrome for Vista {
         // Resolve overlaps in compositor stacking order during transitions.
         self.hovered = None;
         self.rail_hovered = None;
+        self.rail_hovered_clickable = false;
         self.interaction_domain_hovered = None;
         let chrome_opacity = ((frame_t - 0.65) / 0.35).clamp(0.0, 1.0);
         let allow_window_pick = pick_mode.is_none() || pick_mode == Some(VistaPickMode::Window);
@@ -627,7 +632,9 @@ impl Chrome for Vista {
         for (i, tile) in tiles.iter().enumerate() {
             if self.open && contains_rect(*tile, cursor.0, cursor.1) {
                 self.rail_hovered = Some(i);
-                if pressed && self.drag_candidate.is_none() {
+                let is_current = Some(rail_tiles[i].id) == current_workspace;
+                self.rail_hovered_clickable = !is_current;
+                if pressed && self.drag_candidate.is_none() && !is_current {
                     out.vista_switch = Some(rail_tiles[i].id);
                     // Keep the vista open on the destination workspace.
                 }
@@ -714,80 +721,51 @@ impl Chrome for Vista {
             let current = Some(rail_tiles[i].id) == current_workspace;
             let hovered = self.rail_hovered == Some(i);
             let content = to_ui(geom::tile_content(*tile));
-            let high = design.contrast == tessera_desktop::settings::Contrast::High;
+            let style = rail_tile_style(current, hovered, &design);
+            let overlay_label = if style.show_overlay_label {
+                let raw = rail_tiles[i]
+                    .label
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map_or_else(|| (i + 1).to_string(), str::to_owned);
+                let size = rail_overlay_font_size(&raw, content.h, &design);
+                let pad_x = (content.w * 0.14).min(12.0);
+                let max_w = (content.w - pad_x).max(1.0);
+                let text = ellipsize(frame, &raw, size, max_w);
+                Some((text, size))
+            } else {
+                None
+            };
+            let text_color = style.text;
             frame.place(
                 &format!("tessera-vista-ws-{i}"),
                 &chrome_place(
                     content,
                     LayoutOpts {
-                        bg: if hovered {
-                            design.selection.hover_tint
-                        } else {
-                            Color::TRANSPARENT
-                        },
-                        border: colors.application_text.with_alpha(if high {
-                            255
-                        } else if hovered {
-                            145
-                        } else {
-                            52
-                        }),
-                        border_width: design.strokes.hairline,
+                        bg: style.bg,
+                        border: style.border,
+                        border_width: style.border_width,
                         corner_radii: CornerRadii::uniform(radii.menu_item),
                         ..surface_layout()
                     },
                 ),
-                |_| {},
-            );
-            let caption = Rect {
-                x: content.x,
-                y: content.y + content.h + 3.0,
-                w: content.w,
-                h: 18.0,
-            };
-            let name = rail_tiles[i]
-                .label
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .map_or_else(|| (i + 1).to_string(), str::to_owned);
-            let label = ellipsize(frame, &name, typography.label, caption.w);
-            frame.place(
-                &format!("tessera-vista-ws-label-{i}"),
-                &chrome_place(caption, LayoutOpts::default()),
                 move |frame| {
-                    frame.centered(caption.w, caption.h, move |frame| {
-                        frame.label_with(
-                            &label,
-                            &optics_ui::LabelOpts {
-                                size: typography.label,
-                                weight: if current { 600.0 } else { 400.0 },
-                                ..Default::default()
-                            },
-                        )
-                    });
+                    if let Some((label, size)) = overlay_label {
+                        frame.centered(content.w, content.h, move |frame| {
+                            frame.push_style(optics_ui::Style::new().with_fg(text_color));
+                            frame.label_with(
+                                &label,
+                                &optics_ui::LabelOpts {
+                                    size,
+                                    weight: 600.0,
+                                    ..Default::default()
+                                },
+                            );
+                            frame.pop_style();
+                        });
+                    }
                 },
             );
-            if current {
-                let w = 20.0_f32.min(content.w);
-                let mark = Rect {
-                    x: content.x + (content.w - w) * 0.5,
-                    y: caption.y + 21.0,
-                    w,
-                    h: 2.0,
-                };
-                frame.place(
-                    "tessera-vista-current",
-                    &chrome_place(
-                        mark,
-                        LayoutOpts {
-                            bg: colors.application_text,
-                            corner_radii: CornerRadii::uniform(1.0),
-                            ..surface_layout()
-                        },
-                    ),
-                    |_| {},
-                );
-            }
         }
 
         // Interaction Domain shelf: active targets accept a dragged interaction group.
@@ -1185,6 +1163,7 @@ impl Chrome for Vista {
         Some(if self.dragging {
             CursorShape::Grabbing
         } else if self.pick_pill_hovered
+            || self.rail_hovered_clickable
             || (self.pick_mode.is_some() && (self.hovered.is_some() || self.rail_hovered.is_some()))
         {
             CursorShape::Pointer
@@ -1330,6 +1309,67 @@ impl Chrome for Vista {
             }
             _ => {}
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RailTileStyle {
+    bg: Color,
+    border: Color,
+    border_width: f32,
+    text: Color,
+    show_overlay_label: bool,
+}
+
+fn rail_tile_style(current: bool, hovered: bool, design: &Design) -> RailTileStyle {
+    let colors = design.colors;
+    let high = design.contrast == tessera_desktop::settings::Contrast::High;
+    if current {
+        RailTileStyle {
+            bg: Color::TRANSPARENT,
+            border: if high {
+                colors.application_text
+            } else {
+                colors.application_accent
+            },
+            border_width: 2.0,
+            text: colors.modal_scrim_text,
+            show_overlay_label: false,
+        }
+    } else {
+        RailTileStyle {
+            bg: colors.modal_scrim.with_alpha(match (hovered, high) {
+                (true, true) => 112,
+                (true, false) => 64,
+                (false, true) => 168,
+                (false, false) => 120,
+            }),
+            border: colors.application_text.with_alpha(if high {
+                255
+            } else if hovered {
+                150
+            } else {
+                48
+            }),
+            border_width: design.strokes.hairline,
+            text: colors.modal_scrim_text,
+            show_overlay_label: true,
+        }
+    }
+}
+
+fn rail_overlay_font_size(raw: &str, tile_h: f32, design: &Design) -> f32 {
+    let typography = design.typography;
+    if raw.chars().count() <= 2 {
+        if tile_h >= 40.0 {
+            typography.title
+        } else if tile_h >= 28.0 {
+            typography.headline
+        } else {
+            typography.label
+        }
+    } else {
+        typography.label
     }
 }
 
@@ -1621,5 +1661,45 @@ mod tests {
         assert!(out_cancel.pick_cancelled);
         assert!(!vista.open);
         assert_eq!(vista.pick_mode, None);
+    }
+
+    #[test]
+    fn rail_tile_style_hides_overlay_on_current_and_uses_dark_scrim_on_unfocused() {
+        for design in [Design::dark(), Design::light()] {
+            let focused = rail_tile_style(true, false, &design);
+            assert_eq!(focused.bg, Color::TRANSPARENT);
+            assert!(!focused.show_overlay_label);
+            assert_eq!(focused.border, design.colors.application_accent);
+            assert_eq!(focused.border_width, 2.0);
+
+            let unfocused = rail_tile_style(false, false, &design);
+            assert!(unfocused.show_overlay_label);
+            let (r, g, b, a) = unfocused.bg.components();
+            assert!(r < 80 && g < 80 && b < 100 && a == 120);
+            let (tr, tg, tb, ta) = unfocused.text.components();
+            assert!(tr > 220 && tg > 220 && tb > 220 && ta == 255);
+
+            let hovered = rail_tile_style(false, true, &design);
+            assert!(hovered.show_overlay_label);
+            assert!(hovered.bg.components().3 < unfocused.bg.components().3);
+            assert!(hovered.border.components().3 > unfocused.border.components().3);
+        }
+
+        let high = Design::dark().with_contrast(tessera_desktop::settings::Contrast::High);
+        let focused_hc = rail_tile_style(true, false, &high);
+        assert_eq!(focused_hc.border, high.colors.application_text);
+        let unfocused_hc = rail_tile_style(false, false, &high);
+        assert!(unfocused_hc.bg.components().3 > 120);
+    }
+
+    #[test]
+    fn rail_overlay_font_size_scales_down_for_compact_tiles_and_long_labels() {
+        let design = Design::dark();
+        let t = design.typography;
+        assert_eq!(rail_overlay_font_size("2", 68.0, &design), t.title);
+        assert_eq!(rail_overlay_font_size("12", 50.0, &design), t.title);
+        assert_eq!(rail_overlay_font_size("2", 34.0, &design), t.headline);
+        assert_eq!(rail_overlay_font_size("2", 22.0, &design), t.label);
+        assert_eq!(rail_overlay_font_size("Work", 68.0, &design), t.label);
     }
 }

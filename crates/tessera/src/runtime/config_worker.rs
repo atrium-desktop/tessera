@@ -146,19 +146,39 @@ fn edit_config(
     if !matches!(mode, EditMode::Persist) && !watcher.is_current(store.path()) {
         return Err("display configuration changed on disk".into());
     }
-    if let ConfigEdit::SetWallpaper {
-        mode,
-        source: Some(source),
-    } = &edit
-        && !(*mode == tessera_config::WallpaperMode::ThreeD && source == "builtin")
-        && *mode != tessera_config::WallpaperMode::Parallax
-    {
-        let path = super::configured_asset_path(Some(store.path()), source);
-        if !std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
-            return Err(format!(
-                "wallpaper source '{}' is not a regular file",
-                path.display()
-            ));
+    if let ConfigEdit::SetWallpaper { settings } = &edit {
+        use tessera_config::WallpaperMode;
+        let check_file = |raw: &str, label: &str| -> Result<(), String> {
+            let path = super::configured_asset_path(Some(store.path()), raw);
+            if !std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+                return Err(format!(
+                    "wallpaper {label} '{}' is not a regular file",
+                    path.display()
+                ));
+            }
+            Ok(())
+        };
+        match settings.mode {
+            WallpaperMode::Image | WallpaperMode::Video => {
+                if let Some(source) = settings.source.as_deref() {
+                    check_file(source, "source")?;
+                }
+            }
+            WallpaperMode::ThreeD => {
+                if let Some(source) = settings.source.as_deref()
+                    && source != "builtin"
+                {
+                    check_file(source, "model")?;
+                }
+                if let Some(background) = settings.background.as_deref() {
+                    check_file(background, "background")?;
+                }
+            }
+            WallpaperMode::Parallax => {
+                for (index, layer) in settings.layers.iter().enumerate() {
+                    check_file(&layer.path, &format!("layer {}", index + 1))?;
+                }
+            }
         }
     }
     if matches!(mode, EditMode::Preview) {

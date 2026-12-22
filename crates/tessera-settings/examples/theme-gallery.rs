@@ -1,6 +1,6 @@
 //! Render the actual Appearance page to PNG on a CPU canvas, without a session.
 //! cargo run -p tessera-settings --example theme-gallery -- /tmp/themes zh-CN
-use optics_gfx::{Canvas, CanvasPassOptions, rgba};
+use optics_gfx::{Canvas, CanvasPassOptions};
 use optics_ui::{Input, Ui};
 use tessera_desktop::settings::{ColorScheme, Contrast, SettingsSnapshot};
 use tessera_i18n::Localizer;
@@ -29,7 +29,7 @@ fn page(snapshot: SettingsSnapshot, locale: &Localizer) -> Result<RgbaImage> {
     let session = canvas.begin_session(
         (),
         CanvasPassOptions {
-            clear: Some(rgba(bg.r(), bg.g(), bg.b(), 255)),
+            clear: Some(bg.with_alpha(255).raw()),
             ..Default::default()
         },
     )?;

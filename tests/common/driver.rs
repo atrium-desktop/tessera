@@ -338,6 +338,19 @@ impl DesktopDriver {
                 .env_remove("DISPLAY");
         } else if let Some(socket) = parent {
             cmd.env("WAYLAND_DISPLAY", socket);
+        } else if let Some(display) = std::env::var_os("WAYLAND_DISPLAY") {
+            // `XDG_RUNTIME_DIR` was overridden to the isolated temp dir above;
+            // resolve a relative host `WAYLAND_DISPLAY` (e.g. `wayland-0`) to
+            // its absolute host socket path so the nested backend can connect.
+            let display_path = PathBuf::from(&display);
+            if !display_path.is_absolute()
+                && let Some(host_runtime) = std::env::var_os("XDG_RUNTIME_DIR")
+            {
+                cmd.env(
+                    "WAYLAND_DISPLAY",
+                    PathBuf::from(host_runtime).join(display_path),
+                );
+            }
         }
 
         let session_bus = if native {
@@ -531,6 +544,10 @@ impl DesktopDriver {
 
     pub fn primary_connector(&self) -> &str {
         &self.primary_connector
+    }
+
+    pub fn primary_scale(&self) -> f32 {
+        self.primary_scale
     }
 
     pub fn trace_offset(&self) -> u64 {
