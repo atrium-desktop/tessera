@@ -2,8 +2,8 @@
 
 How Tessera distinguishes recoverable errors from unrecoverable states, and the
 two mechanically enforced rules that keep panics from becoming an availability
-defect. The normative rules are checked by
-`cargo run -p xtask -- check-panics` (ADR-0195, `INV-ARCH-51`).
+defect. The normative rules are enforced by Clippy (`[workspace.lints.clippy]` in
+`Cargo.toml` and `clippy.toml`; ADR-0195, `INV-ARCH-51`).
 
 ---
 
@@ -49,34 +49,26 @@ let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
 Prefer `try_lock` with a defined fallback where blocking is unacceptable (the
 render thread must never stall on a worker, see `tray::TrayProjection`).
 
-## 3. Rule 2 — No New Panic Sites (Ratchet)
+## 3. Rule 2 — Zero Panic Sites
 
-The production panic sites that remain are grandfathered in
-[`xtask/panic-baseline.toml`](../../xtask/panic-baseline.toml).
-The gate fails if any crate's count rises, or if a new crate appears with
-sites and no baseline. Counts may fall freely; when they do, regenerate the
-baseline in the same change so the ledger reflects reality:
+Production crates enforce zero `.unwrap()` / `.expect()` / `todo!()` / `unimplemented!()`
+directly through `[workspace.lints.clippy]` in `Cargo.toml` (with tests allowed via
+`allow-unwrap-in-tests` and `allow-expect-in-tests` in `clippy.toml`).
 
-```bash
-cargo run -p xtask -- check-panics --update
-```
-
-Raising a baseline is a review decision: it must name the site and why the
+Any exception is a review decision: it must name the site and why the
 state is unreachable without a type-level proof, the same bar as a new
 invariant tag.
 
 ## 4. Scope and Exclusions
 
-The gate measures **production** code only: `crates/*/src/**` minus any
-`#[cfg(test)]` item (brace-aware, so a mid-file test helper does not hide the
-production code below it) and minus `tests/` directories and `tests.rs` modules.
-Tests are unrestricted — `unwrap` in a test is a failure signal, not a defect.
-
-Crate `build.rs` files and `examples/` are outside `src/` and are not counted.
+`allow-unwrap-in-tests = true` and `allow-expect-in-tests = true` in
+`clippy.toml` (mirrored in `crates/tessera-shell/clippy.toml`) keep unit tests
+unrestricted — `unwrap` in a test is a failure signal, not a defect. Build
+scripts (`build.rs`), development examples, and integration test helpers opt
+out explicitly at the file root.
 
 ## 5. Verifying
 
 ```bash
-cargo run -p xtask -- check-panics        # fail-closed in CI
-cargo run -p xtask -- check-panics --update  # rewrite the baseline (review it)
+cargo clippy --workspace --all-targets -- -D warnings
 ```

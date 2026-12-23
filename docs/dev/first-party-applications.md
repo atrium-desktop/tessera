@@ -58,8 +58,8 @@ must agree with the installed executable, icon name, and Wayland application
 id. Do not use an absolute build-directory path in packaged metadata.
 
 Cargo does not install desktop entries or icons. Distribution packages and
-installation tooling stage the files declared in `data/manifest.toml` alongside
-the compiled binaries via `make install DESTDIR=...` (see
+installation tooling stage the files under `data/` alongside the compiled
+binaries via `make install DESTDIR=...` (see
 [Install Manifest](../how-to/build-and-run.md#install-manifest)).
 
 ## Development Staging

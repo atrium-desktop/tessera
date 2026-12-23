@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Root end-to-end suite.
 //!
 //! One test binary contains every end-to-end module. Tests that need a native

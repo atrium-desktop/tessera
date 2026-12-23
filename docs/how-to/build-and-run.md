@@ -216,10 +216,10 @@ notification history command. The compositor ignores the retired live
 preview request. If you install `tessera-mcp`, include it in the same upgrade. [Computer use](../reference/tessera-mcp.md)
 requires native IPC 40.
 
-The canonical logical prefix is `/usr`. The machine-readable install contract
-lives in `data/manifest.toml` (ADR-0311); files under `data/` are grouped by
-function, and `.in` templates (such as `data/systemd/user/tessera.service.in`)
-expand `@bindir@` and other GNU/systemd directory variables at staging time.
+The canonical logical prefix is `/usr`. The staging contract lives in the root
+`Makefile` (ADR-0311); files under `data/` are grouped by function, and `.in`
+templates (such as `data/systemd/user/tessera.service.in`) expand `@bindir@`
+and other GNU/systemd directory variables at staging time.
 
 After `cargo build --locked --release`, stage the default package (or
 individual components via `COMPONENTS=core,agent,casting`) into `DESTDIR`:
@@ -228,11 +228,11 @@ individual components via `COMPONENTS=core,agent,casting`) into `DESTDIR`:
 make install DESTDIR="$pkgdir" PREFIX=/usr SYSCONFDIR=/etc
 ```
 
-`DESTDIR` is required; `make install` and `cargo run --locked -p xtask -- install`
-never write directly into `/` or `~/.local`. By default, staging installs the
-`core` and `agent` components; pass `COMPONENTS=casting` or `COMPONENTS=all` to
-include the optional Miracast binaries. Pass `make install-data DESTDIR=...`
-(or `--data-only`) to stage only `data/` and `LICENSE` without compiled binaries.
+`DESTDIR` is required; `make install` never writes directly into `/` or
+`~/.local`. By default, staging installs the `core` and `agent` components;
+pass `COMPONENTS=casting` or `COMPONENTS=all` to include the optional Miracast
+binaries. Pass `make install-data DESTDIR=...` to stage only `data/` and
+`LICENSE` without compiled binaries.
 
 | Source | Destination | Component |
 |--------|-------------|-----------|

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Re-emit the Optics native-library rpaths for the root test harnesses.
 //!
 //! The suites link the compositor stack, whose shared libraries are only

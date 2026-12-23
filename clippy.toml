@@ -2,6 +2,8 @@
 # Architectural constraints and lints for Tessera workspace.
 
 avoid-breaking-exported-api = false
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
 
 disallowed-methods = [
     # Discourage unbuffered streaming reads from serde_json

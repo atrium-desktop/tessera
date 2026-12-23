@@ -39,7 +39,7 @@ Launchers, doctor and the commit hook check that only the local branch uses the 
 
 ## Promote to main
 
-Review `git log main..local` and `git diff main...local`. Make sure every feature being promoted can use a published Optics release. In a clean main checkout, use `git merge --squash local` only for a fully reviewed batch, or select individual commits. Inspect the staged diff. If an approved upgrade is needed, use `cargo run -p xtask -- optics --set vX.Y.Z` and refresh the canonical lock with `cargo metadata --format-version 1`. Check the graph with `python3 -B scripts/dev.py verify-graph`. Run the locked checks above and the relevant session tests before committing.
+Review `git log main..local` and `git diff main...local`. Make sure every feature being promoted can use a published Optics release. In a clean main checkout, use `git merge --squash local` only for a fully reviewed batch, or select individual commits. Inspect the staged diff. If an approved upgrade is needed, update the Optics `tag` pins in `Cargo.toml` and refresh the canonical lock with `cargo metadata --format-version 1`. Check the graph with `python3 -B scripts/dev.py verify-graph`. Run the locked checks above and the relevant session tests before committing.
 
 ## Synchronize local
 

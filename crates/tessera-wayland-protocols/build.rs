@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Generate and compile the Wayland extension `wl_interface` tables once, here,
 //! so the client-side nested backend and server share each symbol definition.
 //! Compiling them in both consumers would duplicate symbols at the final link.

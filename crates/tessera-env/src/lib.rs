@@ -3,7 +3,7 @@
 //! Every first-party binary calls [`init`] before doing anything else;
 //! library crates never link this crate and keep using the `log` facade.
 //! The seam owns exactly the responsibilities enumerated by ADR-0147
-//! Decision 2, gated by the `check-bootstrap-admission` xtask:
+//! Decision 2:
 //!
 //! 1. **Observability assembly** — the process-global structured `log`
 //!    logger and `RUST_LOG` filter (ADR-0079).

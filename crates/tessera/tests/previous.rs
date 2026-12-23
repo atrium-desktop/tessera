@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Exercise argv, socket bypass and journal collection in a separate process.
 use serde_json::Value;
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};

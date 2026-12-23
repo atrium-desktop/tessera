@@ -3,10 +3,9 @@
 This document codifies the workspace topology, subsystem boundaries, and
 non-negotiable architectural red-lines of Tessera.
 
-The normative source of truth for any individual edge is
-`xtask/dependency-policy.toml`, checked from Cargo metadata by
+The hard architectural dependency invariants are checked from Cargo metadata by
 `cargo run -p xtask -- check-boundaries`. This document states the layering
-intent that policy encodes.
+intent those invariants protect.
 
 ---
 
@@ -172,9 +171,10 @@ on the server, platform, compositing engine or composition root
 2. **Modules by Default**: Retain a package only for a real API, process,
    platform boundary, feature boundary, or resource-ownership boundary. A large
    module with one owner remains a module.
-3. **Explicit Dependency Policy**: Every production package has an explicit
-   entry in `xtask/dependency-policy.toml`. Unknown packages fail
-   validation — there is no default unrestricted role.
+3. **Explicit Dependency Invariants**: Hard boundary rules (application
+   isolation, `tessera` never depending on `tessera-dbus`, `tessera-i18n`
+   staying dependency-free, `tessera-cast` remaining optional) are enforced
+   mechanically by `cargo run -p xtask -- check-boundaries`.
 4. **Moving Code Preserves Behavior**: Refactors must preserve tests and
    behavior, and must not leave compatibility facade packages for removed names.
 

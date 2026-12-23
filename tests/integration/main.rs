@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Root integration suite.
 //!
 //! One test binary contains every integration module. Cargo compiles and links

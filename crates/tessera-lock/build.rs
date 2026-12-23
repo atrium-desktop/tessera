@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Link the native session dependencies and preserve local Optics rpaths.
 
 fn main() {

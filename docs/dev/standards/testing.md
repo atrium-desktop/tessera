@@ -46,8 +46,8 @@ cargo nextest run --locked
 Tessera follows standard Rust testing conventions: **`cargo-nextest`** (and
 `cargo test`) directly owns test discovery, filtering, setup scripts, timeouts,
 and reporting. `xtask` is reserved strictly for repository engineering tasks
-outside Cargo's scope (`check-boundaries`, `check-panics`, `check-docs`,
-`i18n`, `install`, etc.). All automated suites are **100% self-contained** and
+outside Cargo's scope (`check-boundaries`, `check-vtables`, `check-adrs`,
+`check-docs`, `i18n`, `package-conformity`). All automated suites are **100% self-contained** and
 exercise only first-party binaries (`tessera`, `tessera-shell`,
 `tessera-settings`, `tessera-mcp`) and in-repo Rust Wayland test clients —
 never external desktop applications such as Qt6 or Chrome.

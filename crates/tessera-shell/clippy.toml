@@ -5,6 +5,8 @@
 # rule. Keep the shared part identical to /clippy.toml.
 
 avoid-breaking-exported-api = false
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
 
 disallowed-methods = [
     # Shared with /clippy.toml.

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Discover system `librsvg-2.0` + `cairo` and generate embedded cursor tables.
 
 use std::fmt::Write as _;

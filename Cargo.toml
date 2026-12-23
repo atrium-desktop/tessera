@@ -22,7 +22,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.0.133"
+version = "0.0.134"
 edition = "2024"
 # Workspace crates contain MIT-licensed source, including the bundled cursor
 # art under crates/tessera-assets/assets/cursors (original, generated in-tree).
@@ -55,21 +55,21 @@ tessera-audit = { path = "crates/tessera-audit" }
 # Tessera's native crates compile their Slang shaders in build.rs directly to
 # validated Vulkan 1.3 SPIR-V against Optics' `<optics/gfx/shader_abi.h>`
 # contract (Optics ADR-0210).
-optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.120", features = ["static"] }
-optics-gfx-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.120", features = ["static"] }
+optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.121", features = ["static"] }
+optics-gfx-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.121", features = ["static"] }
 # optics-ui (immediate-mode UI engine) is the Chrome layer above the graphics
 # canvas: layout, widget store, damage tracking, motion primitives, and the
 # accessibility tree. Since Optics v0.0.88 (Optics ADR-0174) it carries no
 # icon pack: Tessera registers its own vector glyphs per UI context
 # (`tessera-design::icons`). Since Optics v0.0.91 (Optics ADR-0177) it also
 # provides the pure Safe Rust motion primitives at `optics_ui::motion`.
-optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.120", features = ["static"] }
-optics-ui-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.120", features = ["static"] }
+optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.121", features = ["static"] }
+optics-ui-sys = { git = "https://github.com/ming2k/optics", tag = "v0.0.121", features = ["static"] }
 # optics-build is the shared Optics build-script plumbing (uninstalled-tree
 # discovery, pkg-config probing, link mode, bindgen defaults). Tessera's own
 # native crates (`tessera-material`, `tessera-scene`) use it to find the gfx
 # headers they compile against, exactly as Optics' -sys crates do.
-optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.120" }
+optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.121" }
 # Tessera-owned native graphics built on the Optics gfx public RHI (ADR-0262).
 # Optics v0.0.88 retired its material, scene and SVG libraries (Optics
 # ADR-0174); the frosted/liquid-glass backdrop materials and the glTF/VRM
@@ -157,7 +157,6 @@ tessera-test-support = { path = "crates/tessera-test-support" }
 
 palette = { version = "0.7.6", default-features = false, features = ["std"] }
 
-syn = { version = "2", features = ["full", "visit"] }
 
 # Declarative configuration (ADR-0026). `serde` drives the schema; `toml` is
 # the chosen file format over KDL/YAML/INI for tooling maturity and an
@@ -225,9 +224,6 @@ opt-level = 1
 # leave `perf` samples and panic backtraces unresolved. `line-tables-only`
 # keeps symbol names and line numbers at a fraction of `full`'s size;
 # single-stepping with local variables stays the `dev` profile's job (ADR-0279).
-#
-# `cargo xtask check-profile` fails closed on any profile that enables debuginfo
-# while its effective `strip` removes it.
 [profile.release-fast]
 inherits = "release"
 debug = "line-tables-only"
@@ -239,8 +235,7 @@ codegen-units = 16
 # deduplicates generics across crate boundaries, and the symbol table is
 # stripped. Panic messages still carry file:line, but stripped binaries
 # resolve no function names in backtraces — that evidence belongs to
-# `release-fast`, never to the artifact users install. The `check-profile`
-# gate keeps this profile stripped and debuginfo-free.
+# `release-fast`, never to the artifact users install.
 [profile.release]
 opt-level = 2
 lto = "thin"
@@ -253,6 +248,9 @@ unexpected_cfgs = { level = "allow" }
 [workspace.lints.clippy]
 dbg_macro = "deny"
 todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
 declare_interior_mutable_const = "deny"
 redundant_clone = "deny"
 disallowed_methods = "deny"

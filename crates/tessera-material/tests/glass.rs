@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Compile-and-link coverage for the liquid-glass wrapper: the safe types
 //! keep their documented shape, defaults match `OPTICS_MATERIAL_LIQUID_GLASS_DESC_INIT`,
 //! and the material + gfx shared libraries link and run. The filter itself

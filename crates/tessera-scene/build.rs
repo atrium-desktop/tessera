@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Compile Tessera's vendored scene runtime and renderer (ADR-0262) against the
 //! Optics gfx public headers, generate their Rust bindings, and compile the
 //! Slang scene shaders directly to validated Vulkan 1.3 SPIR-V in `OUT_DIR`
@@ -25,14 +27,6 @@ fn main() {
     println!("cargo:rerun-if-changed=wrapper.h");
     println!("cargo:rerun-if-changed=../tessera-material/gfx_headers.rs");
     println!("cargo:rerun-if-changed=../tessera-material/shader_compile.rs");
-    for var in [
-        "OPTICS_SOURCE_DIR",
-        "OPTICS_BUILD_DIR",
-        "OPTICS_PREBUILT_DIR",
-        "PKG_CONFIG_PATH",
-    ] {
-        println!("cargo:rerun-if-env-changed={var}");
-    }
 
     let include_dirs = gfx_headers::gfx_include_dirs();
     compile_shaders(&out_dir, &include_dirs);

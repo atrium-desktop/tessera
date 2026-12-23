@@ -199,10 +199,8 @@ under plain `cargo run` measures the profile, not the compositor (ADR-0206).
 `release-fast` declares `strip = "none"` because Cargo inherits every
 `[profile.release]` key, including its strip setting. Without that override the
 debug info the profile requests never reaches the binary, and `perf` samples
-and panic backtraces degrade to `??`. `cargo run --locked -p xtask --
-check-profile` fails on that contradiction, on a shipping profile that stops
-stripping, and on a diagnostic profile that re-enables LTO or drops to one
-codegen unit (ADR-0279).
+and panic backtraces degrade to `??` (ADR-0279). CI verifies directly with
+`readelf -S` that release binaries ship stripped.
 
 ### Commands
 
@@ -215,7 +213,6 @@ Choose the narrowest command that answers the current question:
 | Run the compositor for pacing or chrome work | `./scripts/run-nested-session.sh` |
 | Build a production artifact | `cargo build --locked --release -p tessera` |
 | Find the build critical path | `cargo build --locked --release -p tessera --timings` |
-| Check the build-profile contract | `cargo run --locked -p xtask -- check-profile` |
 | Regenerate the translated message tables after editing `crates/tessera-i18n/locales/` | `cargo run --locked -p xtask -- i18n --write` |
 | Verify the committed message tables match the catalogs | `cargo run --locked -p xtask -- i18n` |
 

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Link libwayland-client for the nested host window. The xdg-shell interface
 //! tables come from the shared `tessera-wayland-protocols` crate, so they are not generated
 //! here.

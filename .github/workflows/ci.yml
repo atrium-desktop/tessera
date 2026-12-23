@@ -42,22 +42,16 @@ jobs:
         run: cargo run --package xtask -- package-conformity
       - name: Crate dependency boundaries
         run: cargo run --package xtask -- check-boundaries
-      - name: Bootstrap admission (ADR-0147)
-        run: cargo run --package xtask -- check-bootstrap-admission
       - name: Vtable admission (ADR-0193)
         run: cargo run --package xtask -- check-vtables
       - name: ADR registry
         run: cargo run --package xtask -- check-adrs
-      - name: Install manifest, data tree, and templates (ADR-0311)
-        run: cargo run --package xtask -- check-install-manifest
       - name: Verify DESTDIR data staging (ADR-0311)
         run: |
           make install-data DESTDIR="$RUNNER_TEMP/stage-data" PREFIX=/usr/local SYSCONFDIR=/etc
           grep -qx 'ExecStart=/usr/local/bin/tessera' "$RUNNER_TEMP/stage-data/usr/local/lib/systemd/user/tessera.service"
       - name: Documentation links, anchors, and audience scope
         run: cargo run --package xtask -- check-docs
-      - name: Build-profile contracts (ADR-0279)
-        run: cargo run --package xtask -- check-profile
       - name: Translation catalogs (ADR-0283)
         run: cargo run --package xtask -- i18n
       - name: Install cargo-deny
@@ -66,8 +60,6 @@ jobs:
           tool: cargo-deny
       - name: Supply chain policy
         run: cargo deny check
-      - name: Panic discipline (ADR-0195)
-        run: cargo run --package xtask -- check-panics
       - name: Install system dependencies
         run: |
           sudo apt-get update

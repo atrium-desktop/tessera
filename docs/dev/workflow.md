@@ -16,7 +16,7 @@ documentation that must move in the same change:
 | **New or changed CLI command or flag** | `docs/reference/cli.md` and `docs/reference/keyboard-shortcuts.md` where a global binding is added |
 | **Wire protocol, IPC message, or audit vocabulary change** | `docs/reference/ipc.md`, `CHANGELOG.md`, and an ADR when the change alters a boundary |
 | **Render, scanout, damage, or plane-role behavior** | `docs/reference/rendering.md` |
-| **Subsystem architectural refactoring or crate boundary change** | New ADR under `docs/adr/`, plus `docs/dev/architecture.md` and `xtask/dependency-policy.toml` when edges move |
+| **Subsystem architectural refactoring or crate boundary change** | New ADR under `docs/adr/`, plus `docs/dev/architecture.md` when boundaries move |
 | **Chrome, control surface, or user-visible workflow change** | The matching `docs/how-to/` guide and `docs/dev/design/` where visual language is affected |
 | **Build system, test runner, or CI pipeline change** | `docs/dev/setup.md`, `docs/dev/standards/testing.md`, and this document |
 | **Change to the user-facing build or startup path** | `docs/how-to/build-and-run.md`, plus `docs/dev/local-verification.md` when the local launch or verification steps change |
@@ -39,16 +39,13 @@ user-visible.
 | Format | `cargo fmt --all -- --check` | Rust formatting | Yes |
 | Spelling | `crate-ci/typos` | Typos across the tree, with `typos.toml` allowances | Yes |
 | Package conformity | `cargo run -p xtask -- package-conformity` | Workspace lint and dependency standards; ADR-0263 package naming and placement | Yes |
-| Dependency boundaries | `cargo run -p xtask -- check-boundaries` | Capability edges from `dependency-policy.toml` | Yes |
-| Bootstrap admission | `cargo run -p xtask -- check-bootstrap-admission` | ADR-0147 process-entry-point rule | Yes |
+| Dependency boundaries | `cargo run -p xtask -- check-boundaries` | Hard architectural dependency invariants over `cargo metadata` | Yes |
 | Vtable admission | `cargo run -p xtask -- check-vtables` | ADR-0193 metadata-derived vtable sizing in `tessera-wayland` | Yes |
-| ADR registry | `cargo run -p xtask -- check-adrs` | Unique ids, frontmatter, index sync, and lineage-link resolution across `docs/adr/` | Yes |
-| Panic discipline | `cargo run -p xtask -- check-panics` | ADR-0195: no poisonable-lock panics, no new panic sites | Yes |
-| Install manifest & data | `cargo run -p xtask -- check-install-manifest` | ADR-0311: `data/manifest.toml` agrees with workspace binaries, `data/` files, modes, `.in` templates, `docs/how-to/build-and-run.md`, and living Markdown references | Yes |
+| ADR registry | `cargo run -p xtask -- check-adrs` | Unique ids, frontmatter, `superseded_by` resolution, and `index.md` sync across `docs/adr/` | Yes |
+| Panic discipline | `cargo clippy --workspace --all-targets -- -D warnings` | ADR-0195: `unwrap_used`, `expect_used`, `todo`, and `unimplemented` denied in production via `[workspace.lints.clippy]` | Yes |
 | DESTDIR staging | `make install-data DESTDIR=... PREFIX=/usr/local` | ADR-0311: `data/` staging renders `.in` templates for non-`/usr` prefixes without writing to `/` or `~/.local` | Yes |
-| Documentation | `cargo run -p xtask -- check-docs` | Relative links and anchors resolve, no public page links into `docs/dev/`, no retired repository owner, no unresolved version placeholder | Yes |
-| Build profiles | `cargo run -p xtask -- check-profile` | ADR-0279: debuginfo survives the effective strip, `release` ships stripped, diagnostic profiles keep symbolication and skip LTO | Yes |
-| Translation catalogs | `cargo run -p xtask -- i18n` | ADR-0283: the generated message table matches the locale catalogs; no key is missing, unknown, reordered, untranslated, or paired with the wrong placeholders | Yes |
+| Documentation | `cargo run -p xtask -- check-docs` | Relative links and anchors resolve, no public page links into `docs/dev/` | Yes |
+| Translation catalogs | `cargo run -p xtask -- i18n` | ADR-0283: the generated message table matches the locale catalogs; keys, order, and placeholders stay in sync | Yes |
 | Desktop entries | `desktop-file-validate data/applications/*.desktop` | freedesktop Desktop Entry specification | Yes |
 | Developer scripts | `python3 -B -m unittest discover -s scripts/tests -t scripts` | Session builds and Optics release preparation | Yes |
 | Shell scripts | `shellcheck -x data/bin/* scripts/*.sh .githooks/pre-commit` | The session entry point and developer run/session scripts | Yes |

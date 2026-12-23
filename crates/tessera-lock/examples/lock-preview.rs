@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! `lock-preview`: development-only xdg-shell host for the production
 //! lock-screen renderer (ADR-0278).
 //!

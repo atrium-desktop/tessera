@@ -1,8 +1,8 @@
 //! Workspace facts shared by every task.
 //!
 //! Package discovery goes through `cargo metadata`, never through directory
-//! globs or hand-parsed manifests: Cargo resolves members, renames, targets,
-//! and platform-specific edges, so a check cannot disagree with the build.
+//! globs or hand-parsed manifests: Cargo resolves members, renames, and
+//! platform-specific edges, so a check cannot disagree with the build.
 
 use crate::error::{Context, Result, bail};
 use serde::Deserialize;
@@ -13,15 +13,7 @@ use std::process::Command;
 /// Absolute path to the workspace root (the parent of this package).
 pub fn root() -> PathBuf {
     let xtask = Path::new(env!("CARGO_MANIFEST_DIR"));
-    xtask
-        .parent()
-        .expect("xtask lives inside the workspace")
-        .to_path_buf()
-}
-
-/// Absolute path to a file owned by the xtask package itself.
-pub fn xtask_path(relative: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
+    xtask.parent().unwrap_or(xtask).to_path_buf()
 }
 
 #[derive(Debug, Deserialize)]
@@ -35,7 +27,6 @@ pub struct Package {
     pub name: String,
     pub manifest_path: PathBuf,
     pub dependencies: Vec<Dependency>,
-    pub targets: Vec<Target>,
 }
 
 impl Package {
@@ -43,15 +34,7 @@ impl Package {
     pub fn dir(&self) -> &Path {
         self.manifest_path
             .parent()
-            .expect("a manifest path always has a parent")
-    }
-
-    /// Entry-point source files of every binary target.
-    pub fn bin_sources(&self) -> impl Iterator<Item = &Path> {
-        self.targets
-            .iter()
-            .filter(|target| target.kind.iter().any(|kind| kind == "bin"))
-            .map(|target| target.src_path.as_path())
+            .unwrap_or_else(|| Path::new("."))
     }
 }
 
@@ -69,13 +52,6 @@ impl Dependency {
     pub fn kind(&self) -> &str {
         self.kind.as_deref().unwrap_or("normal")
     }
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Target {
-    pub name: String,
-    pub kind: Vec<String>,
-    pub src_path: PathBuf,
 }
 
 /// Every workspace member, sorted by name.

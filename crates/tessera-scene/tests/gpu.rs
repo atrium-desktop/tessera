@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! GPU test for the scene MVP push block.
 //!
 //! The scene push carries the model-view-projection matrix as four `vec4`

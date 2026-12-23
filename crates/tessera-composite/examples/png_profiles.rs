@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Privacy-safe synthetic PNG comparison; run with --profile release-fast.
 //! CSV times exclude scene generation/input cloning, include RGB preparation,
 //! and report median/min/max over five encodes after one warm-up per case.

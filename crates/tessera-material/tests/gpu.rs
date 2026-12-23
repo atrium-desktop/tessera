@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! GPU smoke tests: both filters dispatch on a real device and composite a
 //! body that differs from the sharp capture beneath it.
 //!

@@ -18,6 +18,8 @@
 //!    `interaction_domain_act` returns typed `refused(occluded_or_popup_changed)`
 //!    with ZERO stale deliveries -> `interaction_domain_wait` catches the
 //!    already-opened dialog immediately via `view_cursor` (ADR-0300, ADR-0301).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! 5. Chinese text input via `commit_text` over the Agent domain seat (Stage 4).
 //! 6. Bridge crash/restart recovery: kill `tessera-mcp`, respawn with the same
 //!    `TESSERA_MCP_INSTANCE_ID`, and call `interaction_domain_lookup(action_id)`

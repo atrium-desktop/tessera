@@ -6,6 +6,7 @@
 //! workspace path/binary lookup instead of copying helpers per crate.
 
 #![forbid(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod dbus;
 pub mod env;

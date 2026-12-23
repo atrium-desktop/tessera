@@ -8,12 +8,6 @@ use crate::workspace;
 use std::fs;
 use toml::Value;
 
-#[derive(Debug, Default)]
-pub struct Args {
-    /// Append `[lints] workspace = true` to members that lack it.
-    pub fix: bool,
-}
-
 const SECTIONS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
 
 /// The product namespace every first-party package carries (ADR-0066).
@@ -124,7 +118,7 @@ fn uninherited_dependencies(manifest: &Value) -> Vec<String> {
     found
 }
 
-pub fn run(args: Args) -> Result<()> {
+pub fn run() -> Result<()> {
     let packages = workspace::packages()?;
     let mut violations = Vec::new();
     for package in &packages {
@@ -138,12 +132,7 @@ pub fn run(args: Args) -> Result<()> {
         violations.extend(naming_violations(&package.name, &dir));
 
         if !inherits_lints(&manifest) {
-            if args.fix && manifest.get("lints").is_none() {
-                fs::write(path, format!("{text}\n[lints]\nworkspace = true\n"))?;
-                println!("fixed: {shown} now inherits workspace lints");
-            } else {
-                violations.push(format!("{shown}: missing `[lints] workspace = true`"));
-            }
+            violations.push(format!("{shown}: missing `[lints] workspace = true`"));
         }
         for dependency in uninherited_dependencies(&manifest) {
             violations.push(format!(

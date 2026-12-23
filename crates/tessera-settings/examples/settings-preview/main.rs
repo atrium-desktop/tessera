@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! `settings-preview`: development-only inspection host for Tessera Settings
 //! (ADR-0257, ADR-0278).
 //!

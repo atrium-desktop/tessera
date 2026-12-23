@@ -55,9 +55,9 @@ crates/
   tessera-wl-client       shared Wayland client event-loop and XKB keyboard helpers
   tessera-test-support    shared test-only infrastructure (dev-dependency only)
 tests/                    root external suites: common/, integration/, e2e/, fixtures/
-data/                     installable system integration files and `manifest.toml` (ADR-0311)
-xtask/                    repository architecture gates, DESTDIR staging installer, and Optics pin management (`cargo run -p xtask --`)
-Makefile                  standard GNU/DESTDIR packaging wrapper over `xtask install` (ADR-0311)
+data/                     installable system integration files (ADR-0311)
+xtask/                    repository architecture gates and i18n codegen (`cargo run -p xtask --`)
+Makefile                  standard GNU/DESTDIR packaging installer (ADR-0311)
 ```
 
 Embedded binary assets live inside the crate that owns them

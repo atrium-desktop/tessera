@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Propagate the Optics native-library paths to this crate's test harness.
 
 fn main() {

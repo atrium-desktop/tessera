@@ -188,13 +188,9 @@ Every preview must implement:
 
 ### 3.4 Workspace Gates
 
-Examples are not `bin` targets, so there is nothing to register:
-`xtask check-install-manifest` only sees `bin` targets, and `DEV_ONLY` lists
-`xtask` alone. `xtask check-panics` (`INV-ARCH-51`) and
-`xtask check-bootstrap-admission` (ADR-0147) measure production code under
-`src/` and production entry points, so a preview is outside both by
-construction. Clippy still covers it through `--all-targets`, and its tests run
-through `test = true`.
+Examples are not `bin` targets, so they are excluded from `target/release/`
+distribution builds by construction. Clippy still covers them through
+`--all-targets`, and their tests run through `test = true`.
 
 ```bash
 # 1. Unit tests (library, binary, and preview) and clippy
@@ -202,7 +198,6 @@ cargo nextest run --locked -p tessera-<name>
 cargo clippy --locked -p tessera-<name> --all-targets -- -D warnings
 
 # 2. Repository architecture gates
-cargo run --locked -p xtask -- check-install-manifest
 cargo run --locked -p xtask -- check-boundaries
 cargo run --locked -p xtask -- check-docs
 

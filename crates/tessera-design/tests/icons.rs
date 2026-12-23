@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Glyph registration against headless optics-ui contexts.
 
 use optics_ui::sys::optics_ui_icon_id;

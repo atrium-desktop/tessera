@@ -14,6 +14,20 @@ project cuts a tagged release.
 
 ## [Unreleased]
 
+## [0.0.134] - 2026-12-23
+
+### Changed
+- Streamlined workspace verification by moving panic discipline (`unwrap_used`,
+  `expect_used`, `unimplemented`) to workspace Clippy lints
+  ([ADR-0195](docs/adr/0195-panic-discipline-and-poison-recovery.md)),
+  replacing custom `xtask` install-manifest checks with direct `Makefile`
+  staging ([ADR-0311](docs/adr/0311-functional-data-tree-crate-owned-assets-and-declarative-destdir-install.md)),
+  and retiring redundant `xtask` gates.
+- Simplified `tessera-material` and `tessera-scene` build scripts to consume
+  Optics header paths directly from `optics-gfx-sys`
+  (`DEP_OPTICS_GFX_INCLUDE_PATHS`).
+- Update the Optics libraries and Rust bindings to `v0.0.121`.
+
 ## [0.0.133] - 2026-12-23
 
 ### Added

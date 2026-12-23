@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Link libwayland-server. The server drives libwayland's C API directly; the
 //! core `wl_*` interface tables and the shm implementation are provided by the
 //! library itself, so no protocol code is generated for the core globals.

@@ -63,8 +63,7 @@ with `unwrap_or_else(|e| e.into_inner())`; the gate fails on any occurrence. All
 (today: panic; after: recover), so it cannot change non-poison behaviour.
 
 **Rule 2 — no new panic sites (ratchet).** The remaining production panic sites
-are recorded per crate in
-[`xtask/panic-baseline.toml`](../../xtask/panic-baseline.toml).
+were recorded per crate in `xtask/panic-baseline.toml` (retired once all crates reached zero; now enforced directly via Clippy `unwrap_used`/`expect_used`/`unimplemented`).
 The gate fails when a count rises or a new crate appears with sites and no
 baseline; counts may fall, and `--update` rewrites the ledger so a reduction is
 recorded in the same change.

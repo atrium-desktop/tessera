@@ -18,8 +18,8 @@ The current architecture is recorded by [ADR-0158](../adr/0158-clean-break-works
 
 The compositor and supervised shell client are separate binaries. Both use
 the shell library. The table shows selected direct Cargo dependencies.
-The complete policy lives in [the dependency manifest](../../xtask/dependency-policy.toml)
-and is checked by `cargo run -p xtask -- check-boundaries`.
+The hard architectural dependency invariants are checked by
+`cargo run -p xtask -- check-boundaries`.
 
 | Consumer | Direct dependencies | Responsibility |
 |---|---|---|
